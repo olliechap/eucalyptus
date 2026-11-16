@@ -26,6 +26,32 @@ pub fn lut_decode(u: f32) -> f32 {
     MIDDLE_GREY * (LUT_MIN_EV + u.clamp(0.0, 1.0) * (LUT_MAX_EV - LUT_MIN_EV)).exp2()
 }
 
+/// Rec. 2020 luminance weights.
+pub const LUMA_2020: [f32; 3] = [0.2627, 0.6780, 0.0593];
+
+/// The primaries contrast and saturation work in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WorkingSpace {
+    /// Rec. 709, the space the scene is lit in. The default, and what the grade always was.
+    #[default]
+    Rec709,
+    /// Rec. 2020: a wider gamut, so raising saturation or contrast clips a saturated colour
+    /// later. The grade goes back to Rec. 709 before the tonemapper.
+    Rec2020,
+}
+
+/// Where an authored LUT applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LutSpace {
+    /// On the sRGB-encoded display image, after the tonemapper: a LUT made on a finished SDR
+    /// picture. The default, and what an authored LUT always was.
+    #[default]
+    Display,
+    /// On scene light in the grade's log encoding ([`lut_encode`]), before the tonemapper: log
+    /// in, log out. Highlights above display white pass through it, so the look holds in HDR.
+    Log,
+}
+
 /// The curve that maps scene light to the display (`r.post.tonemapper`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tonemapper {
@@ -351,9 +377,13 @@ pub struct ColorGrade {
     pub saturation: f32,
     /// Contrast around middle grey in log space.
     pub contrast: f32,
-    /// An authored LUT applied after the tonemapper.
+    /// An authored LUT, applied where [`Self::lut_space`] says.
     pub lut: Option<Arc<CubeLut>>,
     pub lut_weight: f32,
+    /// Whether the authored LUT is a display LUT or a log one.
+    pub lut_space: LutSpace,
+    /// The primaries contrast and saturation work in.
+    pub working_space: WorkingSpace,
     pub tonemapper: Tonemapper,
 }
 
@@ -369,6 +399,8 @@ impl Default for ColorGrade {
             contrast: 1.0,
             lut: None,
             lut_weight: 1.0,
+            lut_space: LutSpace::Display,
+            working_space: WorkingSpace::Rec709,
             tonemapper: Tonemapper::Agx,
         }
     }
@@ -384,6 +416,72 @@ impl ColorGrade {
         let l = dot(gains, LUMA).max(1e-4);
         gains.map(|g| g / l)
     }
+
+    /// The grade as the GPU bake reads it (`GradeParams` in `LUT_BAKE_WGSL`): seven `vec4`s,
+    /// for a baked LUT of `size` texels a side.
+    pub(crate) fn gpu_params(&self, size: u32) -> [f32; 28] {
+        let gains = self.white_balance_gains();
+        let tonemapper = match self.tonemapper {
+            Tonemapper::Agx => 0.0,
+            Tonemapper::AcesFitted => 1.0,
+            Tonemapper::Neutral => 2.0,
+        };
+        let (lut_min, lut_inv_range, lut_size, lut_space) = match &self.lut {
+            Some(lut) => (
+                lut.domain_min,
+                [0, 1, 2].map(|i| 1.0 / (lut.domain_max[i] - lut.domain_min[i])),
+                lut.table.size as f32,
+                match self.lut_space {
+                    LutSpace::Display => 1.0,
+                    LutSpace::Log => 2.0,
+                },
+            ),
+            None => ([0.0; 3], [1.0; 3], 2.0, 0.0),
+        };
+        let wide = if self.working_space == WorkingSpace::Rec2020 {
+            1.0
+        } else {
+            0.0
+        };
+        let ch = |i: usize| {
+            (
+                self.lift[i] + self.lift[3],
+                1.0 / (self.gamma[i] * self.gamma[3]).max(0.01),
+                self.gain[i] * self.gain[3],
+            )
+        };
+        let (c0, c1, c2) = (ch(0), ch(1), ch(2));
+        [
+            gains[0],
+            gains[1],
+            gains[2],
+            self.contrast,
+            c0.0,
+            c1.0,
+            c2.0,
+            self.saturation,
+            c0.1,
+            c1.1,
+            c2.1,
+            self.lut_weight,
+            c0.2,
+            c1.2,
+            c2.2,
+            tonemapper,
+            lut_min[0],
+            lut_min[1],
+            lut_min[2],
+            lut_size,
+            lut_inv_range[0],
+            lut_inv_range[1],
+            lut_inv_range[2],
+            lut_space,
+            wide,
+            size as f32,
+            0.0,
+            0.0,
+        ]
+    }
 }
 
 /// The full grade of one exposed scene-linear colour, to display-linear 0..1.
@@ -394,12 +492,29 @@ pub fn grade_color(grade: &ColorGrade, c: [f32; 3]) -> [f32; 3] {
 
 fn grade_with_gains(grade: &ColorGrade, gains: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     let mut c = [0, 1, 2].map(|i| (c[i] * gains[i]).max(0.0));
+    let wide = grade.working_space == WorkingSpace::Rec2020;
+    let luma = if wide { LUMA_2020 } else { LUMA };
+    if wide {
+        c = crate::output::mat3(&crate::output::REC709_TO_REC2020, c).map(|x| x.max(0.0));
+    }
     if grade.contrast != 1.0 {
         c = c.map(|x| MIDDLE_GREY * (x / MIDDLE_GREY).max(0.0).powf(grade.contrast.max(0.0)));
     }
     if grade.saturation != 1.0 {
-        let l = dot(c, LUMA);
-        c = c.map(|x| (l + (x - l) * grade.saturation.max(0.0)).max(0.0));
+        let l = dot(c, luma);
+        // The wide space keeps what leaves its gamut until the fit back to Rec. 709.
+        let floor = if wide { f32::MIN } else { 0.0 };
+        c = c.map(|x| (l + (x - l) * grade.saturation.max(0.0)).max(floor));
+    }
+    let weight = grade.lut_weight.clamp(0.0, 1.0);
+    if let (Some(lut), LutSpace::Log) = (&grade.lut, grade.lut_space) {
+        // Log in, log out: scene light through the shaper on both sides.
+        let enc = c.map(lut_encode);
+        let looked = lut.apply(enc);
+        c = [0, 1, 2].map(|i| lut_decode(enc[i] + (looked[i] - enc[i]) * weight));
+    }
+    if wide {
+        c = fit_rec709(crate::output::mat3(&crate::output::REC2020_TO_REC709, c));
     }
     let display = grade.tonemapper.apply(c);
     let mut encoded = [0, 1, 2].map(|i| {
@@ -409,12 +524,25 @@ fn grade_with_gains(grade: &ColorGrade, gains: [f32; 3], c: [f32; 3]) -> [f32; 3
         let x = (srgb_encode(display[i]) + lift).clamp(0.0, 1.0);
         (x.powf(1.0 / gamma) * gain).clamp(0.0, 1.0)
     });
-    if let Some(lut) = &grade.lut {
-        let w = grade.lut_weight.clamp(0.0, 1.0);
+    if let (Some(lut), LutSpace::Display) = (&grade.lut, grade.lut_space) {
         let looked = lut.apply(encoded);
-        encoded = [0, 1, 2].map(|i| (encoded[i] + (looked[i] - encoded[i]) * w).clamp(0.0, 1.0));
+        encoded =
+            [0, 1, 2].map(|i| (encoded[i] + (looked[i] - encoded[i]) * weight).clamp(0.0, 1.0));
     }
     encoded.map(srgb_decode)
+}
+
+/// Brings a linear Rec. 709 colour with a negative channel (one outside the gamut, as a grade
+/// in a wider space can make) back to the gamut's edge by drawing it toward the grey of its own
+/// luminance. Hue and luminance hold, where clipping the channel would shift both.
+pub fn fit_rec709(c: [f32; 3]) -> [f32; 3] {
+    let low = c[0].min(c[1]).min(c[2]);
+    if low >= 0.0 {
+        return c;
+    }
+    let l = dot(c, LUMA).max(0.0);
+    let t = l / (l - low);
+    c.map(|x| (l + (x - l) * t).max(0.0))
 }
 
 /// Bakes the grade into a `size³` LUT indexed by [`lut_encode`] of exposed scene-linear colour.
@@ -551,6 +679,161 @@ mod tests {
         let (coarse, fine) = (worst_at(33), worst_at(65));
         assert!(coarse < 0.04, "33: {coarse}");
         assert!(fine < 0.02 && fine < coarse / 2.0, "65: {fine}");
+    }
+
+    /// A `.cube` LUT of `n` texels a side from a function of its input coordinate.
+    pub(crate) fn cube_from(n: u32, f: impl Fn([f32; 3]) -> [f32; 3]) -> Arc<CubeLut> {
+        let mut text = format!("LUT_3D_SIZE {n}\n");
+        let at = |i: u32| i as f32 / (n - 1) as f32;
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let out = f([at(r), at(g), at(b)]);
+                    text.push_str(&format!("{} {} {}\n", out[0], out[1], out[2]));
+                }
+            }
+        }
+        Arc::new(CubeLut::parse(&text).unwrap())
+    }
+
+    #[test]
+    fn a_log_lut_works_on_scene_light_before_the_tonemapper() {
+        // One stop up in the log encoding: every coordinate moves by one stop of the shaper.
+        let stop = 1.0 / (LUT_MAX_EV - LUT_MIN_EV);
+        let brighter = cube_from(17, |c| c.map(|x| (x + stop).min(1.0)));
+        let log = ColorGrade {
+            lut: Some(brighter.clone()),
+            lut_space: LutSpace::Log,
+            ..ColorGrade::default()
+        };
+        // It is the same as doubling the exposed colour, highlights above white included.
+        for c in [[0.02, 0.05, 0.01], [0.18, 0.18, 0.18], [3.0, 1.0, 0.4]] {
+            let got = grade_color(&log, c);
+            let want = grade_color(&ColorGrade::default(), c.map(|x| x * 2.0));
+            for i in 0..3 {
+                assert!(
+                    (got[i] - want[i]).abs() < 2e-3,
+                    "{c:?}: {got:?} vs {want:?}"
+                );
+            }
+        }
+        // Half weight is half a stop.
+        let half = ColorGrade {
+            lut_weight: 0.5,
+            ..log.clone()
+        };
+        let got = grade_color(&half, [0.18; 3]);
+        let want = grade_color(&ColorGrade::default(), [0.18 * 2.0f32.sqrt(); 3]);
+        assert!((got[0] - want[0]).abs() < 2e-3, "{got:?} vs {want:?}");
+        // The same table as a display LUT is a different picture: it lifts the encoded image.
+        let display = ColorGrade {
+            lut_space: LutSpace::Display,
+            ..log.clone()
+        };
+        let a = grade_color(&display, [0.18; 3])[0];
+        let b = grade_color(&log, [0.18; 3])[0];
+        assert!((a - b).abs() > 0.01, "{a} {b}");
+        // An identity LUT changes nothing in either space.
+        let identity = cube_from(9, |c| c);
+        for lut_space in [LutSpace::Display, LutSpace::Log] {
+            let grade = ColorGrade {
+                lut: Some(identity.clone()),
+                lut_space,
+                ..ColorGrade::default()
+            };
+            let got = grade_color(&grade, [0.5, 0.2, 0.05]);
+            let want = grade_color(&ColorGrade::default(), [0.5, 0.2, 0.05]);
+            for i in 0..3 {
+                assert!((got[i] - want[i]).abs() < 2e-3, "{lut_space:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wide_working_space_clips_saturated_colours_later() {
+        let grade = |working_space, saturation| ColorGrade {
+            working_space,
+            saturation,
+            tonemapper: Tonemapper::Neutral,
+            ..ColorGrade::default()
+        };
+        // With no grade the working space changes nothing, and greys never change.
+        for c in [[0.3, 0.1, 0.02], [0.18; 3], [2.0, 2.0, 2.0]] {
+            let a = grade_color(&grade(WorkingSpace::Rec709, 1.0), c);
+            let b = grade_color(&grade(WorkingSpace::Rec2020, 1.0), c);
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 1e-4, "{c:?}: {a:?} {b:?}");
+            }
+        }
+        let grey = grade_color(&grade(WorkingSpace::Rec2020, 1.8), [0.18; 3]);
+        let plain = grade_color(&grade(WorkingSpace::Rec709, 1.0), [0.18; 3]);
+        assert!((grey[0] - plain[0]).abs() < 1e-4);
+        // Past the edge of the gamut the two part. In Rec. 709 each channel clips on its own,
+        // so more saturation keeps pushing the hue toward red. In Rec. 2020 the colour is
+        // brought back to the gamut's edge along its own hue, so once it is there more
+        // saturation changes nothing.
+        let orange = [0.4, 0.2, 0.06];
+        let narrow = |s| grade_color(&grade(WorkingSpace::Rec709, s), orange);
+        let wide = |s| grade_color(&grade(WorkingSpace::Rec2020, s), orange);
+        assert!(
+            narrow(2.0)[2] < 1e-4 && wide(2.0)[2] < 1e-4,
+            "both at the edge"
+        );
+        let hue = |c: [f32; 3]| c[1] / c[0];
+        assert!(
+            hue(narrow(3.0)) < hue(narrow(2.0)) - 0.02,
+            "clipping shifts the hue"
+        );
+        assert!(
+            (hue(wide(3.0)) - hue(wide(2.0))).abs() < 2e-3,
+            "the fit holds it"
+        );
+        assert!(hue(wide(3.0)) > hue(narrow(3.0)) + 0.02);
+        // Both are more saturated than the ungraded colour.
+        let base = narrow(1.0);
+        assert!(wide(2.0)[0] - wide(2.0)[2] > base[0] - base[2]);
+    }
+
+    #[test]
+    fn fit_rec709_holds_luminance_and_leaves_colours_in_gamut_alone() {
+        assert_eq!(fit_rec709([0.3, 0.2, 0.1]), [0.3, 0.2, 0.1]);
+        let out = [0.6, 0.25, -0.05];
+        let fitted = fit_rec709(out);
+        assert!(
+            fitted[2].abs() < 1e-6 && fitted[0] > fitted[1],
+            "{fitted:?}"
+        );
+        assert!((dot(fitted, LUMA) - dot(out, LUMA)).abs() < 1e-6);
+        // A colour with no luminance left goes to black.
+        assert_eq!(fit_rec709([0.0, 0.0, -1.0]), [0.0; 3]);
+    }
+
+    #[test]
+    fn gpu_params_carry_the_grade() {
+        let grade = ColorGrade {
+            lift: [0.01, 0.0, 0.0, 0.02],
+            gamma: [1.0, 2.0, 1.0, 1.0],
+            gain: [1.0, 1.0, 0.5, 2.0],
+            saturation: 1.3,
+            contrast: 0.9,
+            tonemapper: Tonemapper::Neutral,
+            working_space: WorkingSpace::Rec2020,
+            ..ColorGrade::default()
+        };
+        let p = grade.gpu_params(33);
+        assert_eq!(
+            (p[3], p[7], p[15], p[24], p[25]),
+            (0.9, 1.3, 2.0, 1.0, 33.0)
+        );
+        assert!((p[4] - 0.03).abs() < 1e-6 && p[9] == 0.5 && p[14] == 1.0);
+        assert_eq!(p[23], 0.0, "no authored LUT");
+        let log = ColorGrade {
+            lut: Some(cube_from(5, |c| c)),
+            lut_space: LutSpace::Log,
+            ..ColorGrade::default()
+        };
+        let p = log.gpu_params(65);
+        assert_eq!((p[19], p[23], p[20]), (5.0, 2.0, 1.0));
     }
 
     #[test]
