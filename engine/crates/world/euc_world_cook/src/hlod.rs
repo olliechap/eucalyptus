@@ -11,6 +11,13 @@
 //! ground, so detail thins by a quarter per level, and no proxy is built from more than its own
 //! children whatever the size of the world.
 //!
+//! From the impostor level up (level 2 by default), an object that has an impostor asset is not
+//! merged: the proxy's descriptor lists where its impostor is drawn, and the mesh holds the
+//! rest. This cook never bakes an impostor; geometry does, and an object only names the asset.
+//! Below the impostor level a cell that has such objects is built twice: the proxy that is
+//! shown, with everything merged, and the proxy its parent is built from, with the impostors
+//! left as placements.
+//!
 //! A proxy keeps positions, normals and the first UV set, and one submesh per source material,
 //! in material id order. It has no tangents, second UVs, colours, skin or blend shapes, and no
 //! baked material atlas (v2).
@@ -18,7 +25,7 @@
 //! Cook output is deterministic: sources are taken in guid order and children in cell order, so
 //! the same world gives the same bytes whatever order its objects arrive in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_asset_db::{AssetId, ContentHash};
 use euc_asset_pipeline::ir::Submesh;
@@ -28,7 +35,8 @@ use euc_asset_pipeline::{
 };
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_world::{
-    hlod_origin, CellId, GridDesc, HlodDesc, PayloadRecord, HLOD_DESC_KIND, HLOD_MESH_KIND,
+    hlod_origin, CellId, GridDesc, HlodDesc, HlodImpostor, PayloadRecord, HLOD_DESC_KIND,
+    HLOD_MESH_KIND,
 };
 
 use crate::ManifestBuilder;
@@ -51,6 +59,9 @@ pub struct HlodSource {
     /// The object's materials, by the material index of the mesh's submeshes. A submesh with no
     /// index, or one past the end, gets the default material ([`AssetId::NONE`]).
     pub materials: Vec<AssetId>,
+    /// The object's impostor asset, if geometry bakes one for it. From the impostor level up
+    /// the object is drawn as this impostor and left out of the merged mesh.
+    pub impostor: Option<AssetId>,
 }
 
 /// Where the HLOD cook reads cooked meshes from.
@@ -78,6 +89,9 @@ pub struct HlodSettings {
     /// An object smaller than this share of the proxy's cell is left out
     /// (`world.hlod_min_size_ratio`).
     pub min_size_ratio: f32,
+    /// The lowest cell level whose proxy draws objects that have an impostor as impostors
+    /// (`world.hlod_impostor_level`). A level above the grid's top means never.
+    pub impostor_level: u8,
 }
 
 impl Default for HlodSettings {
@@ -86,6 +100,7 @@ impl Default for HlodSettings {
             max_triangles: 20_000,
             max_error: 0.005,
             min_size_ratio: 1.0 / 128.0,
+            impostor_level: 2,
         }
     }
 }
@@ -138,6 +153,8 @@ pub struct HlodProxyStats {
     /// Triangles before and after simplification.
     pub triangles_in: u32,
     pub triangles_out: u32,
+    /// Objects the proxy draws as impostors.
+    pub impostors: u32,
 }
 
 /// One cell's cooked HLOD proxy.
@@ -147,7 +164,8 @@ pub struct HlodProxy {
     /// Sub-assets of the world: `hlod/<cell>/mesh` and `hlod/<cell>/desc`.
     pub mesh_id: AssetId,
     pub desc_id: AssetId,
-    /// The proxy mesh, a cooked mesh (`MSH2`) with meshlets.
+    /// The proxy mesh, a cooked mesh (`MSH2`) with meshlets. Empty when the proxy is impostors
+    /// alone.
     pub mesh: Vec<u8>,
     /// The encoded [`HlodDesc`].
     pub desc_bytes: Vec<u8>,
@@ -167,14 +185,18 @@ impl HlodBuild {
         self.proxies.iter().find(|p| p.cell == cell)
     }
 
-    /// Lists every proxy in the world manifest: its mesh and its descriptor as payloads of its
-    /// cell, its materials as the cell's dependencies, and its height range.
+    /// Lists every proxy in the world manifest: its mesh (if it has one) and its descriptor as
+    /// payloads of its cell, its materials and impostor assets as the cell's dependencies, and
+    /// its height range.
     pub fn add_to_manifest(&self, manifest: &mut ManifestBuilder) {
         for proxy in &self.proxies {
             for (kind, asset, bytes) in [
                 (HLOD_MESH_KIND, proxy.mesh_id, &proxy.mesh),
                 (HLOD_DESC_KIND, proxy.desc_id, &proxy.desc_bytes),
             ] {
+                if bytes.is_empty() {
+                    continue;
+                }
                 manifest.add_payload(
                     proxy.cell,
                     PayloadRecord {
@@ -187,9 +209,17 @@ impl HlodBuild {
                     },
                 );
             }
-            for material in &proxy.desc.materials {
-                if *material != AssetId::NONE {
-                    manifest.add_dependency(proxy.cell, *material);
+            let impostors = proxy.desc.impostors.iter().map(|i| i.asset);
+            let needs: BTreeSet<AssetId> = proxy
+                .desc
+                .materials
+                .iter()
+                .copied()
+                .chain(impostors)
+                .collect();
+            for asset in needs {
+                if asset != AssetId::NONE {
+                    manifest.add_dependency(proxy.cell, asset);
                 }
             }
             manifest.include_height(
@@ -221,13 +251,19 @@ pub fn build_hlod(
     settings: &HlodSettings,
 ) -> Result<HlodBuild, HlodError> {
     let by_parent = check_inputs(grid, sources, settings)?;
-    let built = walk_levels(grid, &by_parent, 1, &|cell, input| {
-        build_proxy(grid, world, cell, input, meshes, settings).map(|proxy| (proxy, ()))
-    })?;
+    let built = walk_levels(
+        grid,
+        &by_parent,
+        settings.impostor_level,
+        1,
+        &|cell, input| {
+            build_proxy(grid, world, cell, input, meshes, settings).map(|proxy| (proxy, ()))
+        },
+    )?;
     Ok(HlodBuild {
         proxies: built
             .into_iter()
-            .filter_map(|(_, proxy, ())| proxy)
+            .filter_map(|walked| walked.shown)
             .collect(),
     })
 }
@@ -245,10 +281,38 @@ pub(crate) fn check_inputs<'a>(
     group_sources(grid, sources)
 }
 
-/// What [`walk_levels`] calls for each cell: the cell, what its proxy is built from, and back
+/// What [`walk_levels`] calls for each proxy: the cell, what the proxy is built from, and back
 /// the proxy (or none) and whatever the caller wants to know about the build.
 pub(crate) type BuildFn<'f, T> =
     dyn Fn(CellId, &ProxyInput<'_>) -> Result<(Option<HlodProxy>, T), HlodError> + Sync + 'f;
+
+/// One cell's result in [`walk_levels`].
+pub(crate) struct Walked<T> {
+    pub(crate) cell: CellId,
+    /// The cell's proxy: what the manifest lists.
+    pub(crate) shown: Option<HlodProxy>,
+    /// The proxy the cell's parent is built from, when it is not `shown`: a cell below the
+    /// impostor level with impostor objects under it.
+    upward: Option<Option<HlodProxy>>,
+    /// What the caller's build returned, once per proxy built for the cell (one or two).
+    pub(crate) ran: Vec<T>,
+}
+
+impl<T> Walked<T> {
+    fn upward(&self) -> Option<&HlodProxy> {
+        match &self.upward {
+            Some(upward) => upward.as_ref(),
+            None => self.shown.as_ref(),
+        }
+    }
+}
+
+struct Job<'a> {
+    cell: CellId,
+    sources: Vec<&'a HlodSource>,
+    children_shown: Vec<&'a HlodProxy>,
+    children_upward: Vec<&'a HlodProxy>,
+}
 
 /// Builds every proxy, level by level from level 1 up, so each cell's children are built
 /// before it. The cells of one level are built on up to `workers` threads; the result is in
@@ -256,59 +320,100 @@ pub(crate) type BuildFn<'f, T> =
 pub(crate) fn walk_levels<T: Send>(
     grid: &GridDesc,
     by_parent: &BTreeMap<CellId, Vec<&HlodSource>>,
+    impostor_level: u8,
     workers: usize,
     build: &BuildFn<'_, T>,
-) -> Result<Vec<(CellId, Option<HlodProxy>, T)>, HlodError> {
-    let mut done: Vec<(CellId, Option<HlodProxy>, T)> = Vec::new();
+) -> Result<Vec<Walked<T>>, HlodError> {
+    // The cells below the impostor level that have an object with an impostor under them:
+    // their parents need them without those objects merged in.
+    let mut twice: BTreeSet<CellId> = BTreeSet::new();
+    for (parent, sources) in by_parent {
+        if sources.iter().any(|s| s.impostor.is_some()) {
+            let mut up = Some(*parent);
+            while let Some(cell) = up.filter(|c| c.level() < impostor_level) {
+                if !grid.contains_cell(cell) || !twice.insert(cell) {
+                    break;
+                }
+                up = cell.parent();
+            }
+        }
+    }
+    let mut done: Vec<Walked<T>> = Vec::new();
     // Where the level below the one being built starts in `done`.
     let mut below = 0;
     for level in 1..=grid.top_level() {
-        let mut inputs: BTreeMap<CellId, ProxyInput<'_>> = BTreeMap::new();
+        let mut jobs: BTreeMap<CellId, Job<'_>> = BTreeMap::new();
+        let job = |cell: CellId| Job {
+            cell,
+            sources: Vec::new(),
+            children_shown: Vec::new(),
+            children_upward: Vec::new(),
+        };
         for (cell, sources) in by_parent.range(level_range(level)) {
-            inputs.entry(*cell).or_default().sources = sources.clone();
+            jobs.entry(*cell).or_insert_with(|| job(*cell)).sources = sources.clone();
         }
-        for (child, proxy, _) in &done[below..] {
-            let parent = child.parent().filter(|p| grid.contains_cell(*p));
-            if let (Some(parent), Some(proxy)) = (parent, proxy) {
-                inputs.entry(parent).or_default().children.push(proxy);
+        for child in &done[below..] {
+            let Some(parent) = child.cell.parent().filter(|p| grid.contains_cell(*p)) else {
+                continue;
+            };
+            let entry = jobs.entry(parent).or_insert_with(|| job(parent));
+            entry.children_shown.extend(child.shown.as_ref());
+            entry.children_upward.extend(child.upward());
+        }
+        let jobs: Vec<Job<'_>> = jobs.into_values().collect();
+        let impostors = level >= impostor_level;
+        let twice = &twice;
+        let built = par_map(workers, &jobs, &|job: &Job<'_>| {
+            let run = |children: &[&HlodProxy], impostors: bool| {
+                let input = ProxyInput {
+                    sources: job.sources.clone(),
+                    children: children.to_vec(),
+                    impostors,
+                };
+                build(job.cell, &input)
+            };
+            if impostors {
+                // From the impostor level up there is one proxy, built from what the children
+                // hand up.
+                let (shown, ran) = run(&job.children_upward, true)?;
+                return Ok((shown, None, vec![ran]));
             }
-        }
-        let jobs: Vec<(CellId, ProxyInput<'_>)> = inputs.into_iter().collect();
-        let built = par_map(workers, &jobs, &|(cell, input)| build(*cell, input));
+            let (shown, ran) = run(&job.children_shown, false)?;
+            if !twice.contains(&job.cell) {
+                return Ok((shown, None, vec![ran]));
+            }
+            let (upward, ran_upward) = run(&job.children_upward, true)?;
+            Ok((shown, Some(upward), vec![ran, ran_upward]))
+        });
+        let cells: Vec<CellId> = jobs.iter().map(|job| job.cell).collect();
         drop(jobs);
         below = done.len();
         // In cell order, so the first error is the same for any worker count.
-        for (cell, result) in built {
-            let (proxy, extra) = result?;
-            done.push((cell, proxy, extra));
+        for (cell, result) in cells.into_iter().zip(built) {
+            let (shown, upward, ran): (_, _, Vec<T>) = result?;
+            done.push(Walked {
+                cell,
+                shown,
+                upward,
+                ran,
+            });
         }
     }
-    done.sort_by_key(|(cell, _, _)| cell.morton_key());
+    done.sort_by_key(|walked| walked.cell.morton_key());
     Ok(done)
 }
 
-/// Maps `items` on up to `workers` threads and returns the results in input order, each with
-/// its item's cell.
-fn par_map<'i, R: Send>(
-    workers: usize,
-    items: &'i [(CellId, ProxyInput<'i>)],
-    f: &(dyn Fn(&(CellId, ProxyInput<'i>)) -> R + Sync),
-) -> Vec<(CellId, R)> {
+/// Maps `items` on up to `workers` threads and returns the results in input order.
+fn par_map<I: Sync, R: Send>(workers: usize, items: &[I], f: &(dyn Fn(&I) -> R + Sync)) -> Vec<R> {
     let workers = workers.clamp(1, items.len().max(1));
     if workers == 1 {
-        return items.iter().map(|item| (item.0, f(item))).collect();
+        return items.iter().map(f).collect();
     }
     let chunk = items.len().div_ceil(workers);
     std::thread::scope(|scope| {
         let handles: Vec<_> = items
             .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || {
-                    part.iter()
-                        .map(|item| (item.0, f(item)))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<R>>()))
             .collect();
         handles
             .into_iter()
@@ -330,6 +435,9 @@ fn check_settings(settings: &HlodSettings) -> Result<(), HlodError> {
     }
     if !settings.min_size_ratio.is_finite() || !(0.0..=1.0).contains(&settings.min_size_ratio) {
         return bad("the smallest object kept is a share of the cell, from 0 to 1");
+    }
+    if settings.impostor_level == 0 {
+        return bad("level 0 cells have no proxy: the impostor level is 1 or above");
     }
     Ok(())
 }
@@ -382,6 +490,13 @@ fn group_sources<'a>(
         if ![s.x, s.y, s.z].iter().all(|v| v.is_finite() && *v != 0.0) {
             return bad("the scale is zero or not finite");
         }
+        if source.impostor == Some(AssetId::NONE) {
+            return Err(HlodError::Mesh {
+                guid,
+                mesh: source.mesh,
+                reason: "its impostor is the zero asset id".into(),
+            });
+        }
         if let Some(parent) = source.cell.parent().filter(|p| grid.contains_cell(*p)) {
             by_parent.entry(parent).or_default().push(source);
         }
@@ -395,6 +510,8 @@ pub(crate) struct ProxyInput<'a> {
     pub(crate) sources: Vec<&'a HlodSource>,
     /// The children's proxies, in cell order.
     pub(crate) children: Vec<&'a HlodProxy>,
+    /// Whether an object with an impostor is placed as one, not merged.
+    pub(crate) impostors: bool,
 }
 
 /// The triangles of one material, as they are merged.
@@ -476,13 +593,45 @@ pub(crate) fn build_proxy(
     let mut stats = HlodProxyStats::default();
     let mut source_count = 0u64;
     let mut child_error = 0.0f32;
+    let mut impostors: Vec<HlodImpostor> = Vec::new();
+    // The box around everything drawn as an impostor.
+    let mut impostor_bounds: Option<([f32; 3], [f32; 3])> = None;
+    let mut grow = |low: [f32; 3], high: [f32; 3]| {
+        let (min, max) = impostor_bounds.get_or_insert((low, high));
+        for axis in 0..3 {
+            min[axis] = min[axis].min(low[axis]);
+            max[axis] = max[axis].max(high[axis]);
+        }
+    };
 
     // The children's proxies first, in cell order: each moved from its own origin to this one.
     for child in &input.children {
-        let mesh = decode_cooked_mesh(&child.mesh)
-            .map_err(|e| fail(format!("the proxy of {} does not decode: {e}", child.cell)))?;
         let from = hlod_origin(child.cell, grid).0;
         let shift = [(from.x - origin.x) as f32, 0.0, (from.z - origin.z) as f32];
+        stats.child_proxies += 1;
+        source_count += u64::from(child.desc.source_count);
+        child_error = child_error.max(child.desc.error_m);
+        if !child.desc.impostors.is_empty() {
+            // The child's bounds hold its impostors' boxes.
+            let (low, high) = (child.desc.bounds_min, child.desc.bounds_max);
+            grow(
+                [low[0] + shift[0], low[1], low[2] + shift[2]],
+                [high[0] + shift[0], high[1], high[2] + shift[2]],
+            );
+        }
+        impostors.extend(child.desc.impostors.iter().map(|impostor| HlodImpostor {
+            position: [
+                impostor.position[0] + shift[0],
+                impostor.position[1],
+                impostor.position[2] + shift[2],
+            ],
+            ..*impostor
+        }));
+        if child.mesh.is_empty() {
+            continue;
+        }
+        let mesh = decode_cooked_mesh(&child.mesh)
+            .map_err(|e| fail(format!("the proxy of {} does not decode: {e}", child.cell)))?;
         let ranges = submesh_ranges(&mesh);
         if mesh.normals.len() != mesh.positions.len() || ranges.len() != child.desc.materials.len()
         {
@@ -501,9 +650,6 @@ pub(crate) fn build_proxy(
                 &|p, n| ([p[0] + shift[0], p[1], p[2] + shift[2]], n),
             );
         }
-        stats.child_proxies += 1;
-        source_count += u64::from(child.desc.source_count);
-        child_error = child_error.max(child.desc.error_m);
     }
 
     // Then the objects placed in the children, in guid order. A mesh many objects share is
@@ -566,6 +712,23 @@ pub(crate) fn build_proxy(
             let normal = rotation.rotate(Vec3::new(n[0] / scale.x, n[1] / scale.y, n[2] / scale.z));
             (position, normalize(normal))
         };
+        if let Some(asset) = source.impostor.filter(|_| input.impostors) {
+            // Drawn as its impostor: only its place and the box it fills go into the proxy.
+            for corner in 0..8 {
+                let pick = |axis: usize| if corner >> axis & 1 == 0 { low } else { high }[axis];
+                let (p, _) = place([pick(0), pick(1), pick(2)], [0.0, 1.0, 0.0]);
+                grow(p, p);
+            }
+            impostors.push(HlodImpostor {
+                asset,
+                position: [offset[0] as f32, offset[1] as f32, offset[2] as f32],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                scale: [scale.x, scale.y, scale.z],
+            });
+            stats.direct_sources += 1;
+            source_count += 1;
+            continue;
+        }
         let flip = scale.x * scale.y * scale.z < 0.0;
         for range in submesh_ranges(mesh) {
             let material = range
@@ -617,50 +780,83 @@ pub(crate) fn build_proxy(
         });
         materials.push(*material);
     }
-    if merged.indices.is_empty() {
-        return Ok(None);
-    }
     if merged.positions.iter().flatten().any(|v| !v.is_finite()) {
         return Err(fail("a vertex is not finite once placed".into()));
     }
+    impostors.sort_by(|a, b| a.order(b));
+    stats.impostors = u32::try_from(impostors.len())
+        .map_err(|_| fail("it has more than 2^32 impostors".into()))?;
     let extent = merged
         .bounds()
         .map(|(low, high)| (0..3).map(|a| high[a] - low[a]).fold(0.0f32, f32::max))
         .unwrap_or(0.0);
-    let (mut mesh, simplified) = simplify_mesh(
-        &merged,
-        &SimplifySettings {
-            max_triangles: settings.max_triangles as usize,
-            max_error: settings.max_error,
-            force_count: true,
-        },
-    )
-    .map_err(|e| fail(e.to_string()))?;
-    stats.triangles_in = simplified.triangles_in as u32;
-    stats.triangles_out = simplified.triangles_out as u32;
-    if mesh.indices.is_empty() {
-        return Ok(None);
+    let mut cut = None;
+    if !merged.indices.is_empty() {
+        let (mut mesh, simplified) = simplify_mesh(
+            &merged,
+            &SimplifySettings {
+                max_triangles: settings.max_triangles as usize,
+                max_error: settings.max_error,
+                force_count: true,
+            },
+        )
+        .map_err(|e| fail(e.to_string()))?;
+        stats.triangles_in = simplified.triangles_in as u32;
+        stats.triangles_out = simplified.triangles_out as u32;
+        if !mesh.indices.is_empty() {
+            // The simplifier drops a submesh it leaves empty: keep the materials of those
+            // that stay.
+            let mut kept = Vec::with_capacity(mesh.submeshes.len());
+            for (slot, submesh) in mesh.submeshes.iter_mut().enumerate() {
+                kept.push(materials[submesh.material.unwrap_or(0) as usize]);
+                submesh.material = Some(slot as u32);
+            }
+            cut = Some((mesh, kept, simplified.error * extent));
+        }
     }
-    // The simplifier drops a submesh it leaves empty: keep the materials of those that stay.
-    let mut kept = Vec::with_capacity(mesh.submeshes.len());
-    for (slot, submesh) in mesh.submeshes.iter_mut().enumerate() {
-        kept.push(materials[submesh.material.unwrap_or(0) as usize]);
-        submesh.material = Some(slot as u32);
-    }
-    let (bounds_min, bounds_max) = mesh.bounds().unwrap_or(([0.0; 3], [0.0; 3]));
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
-    let desc = HlodDesc {
-        cell,
-        mesh: mesh_id,
-        source_count: u32::try_from(source_count).unwrap_or(u32::MAX),
-        triangle_count: mesh.triangle_count() as u32,
-        error_m: child_error + simplified.error * extent,
-        bounds_min,
-        bounds_max,
-        materials: kept,
+    let source_count = u32::try_from(source_count).unwrap_or(u32::MAX);
+    let (mesh, desc) = match (cut, impostor_bounds) {
+        (None, None) => return Ok(None),
+        // Impostors alone: no mesh.
+        (None, Some((bounds_min, bounds_max))) => (
+            Vec::new(),
+            HlodDesc {
+                cell,
+                mesh: AssetId::NONE,
+                source_count,
+                triangle_count: 0,
+                error_m: child_error,
+                bounds_min,
+                bounds_max,
+                materials: Vec::new(),
+                impostors,
+            },
+        ),
+        (Some((mesh, materials, error_m)), around) => {
+            let (mut bounds_min, mut bounds_max) = mesh.bounds().unwrap_or(([0.0; 3], [0.0; 3]));
+            if let Some((low, high)) = around {
+                for axis in 0..3 {
+                    bounds_min[axis] = bounds_min[axis].min(low[axis]);
+                    bounds_max[axis] = bounds_max[axis].max(high[axis]);
+                }
+            }
+            let desc = HlodDesc {
+                cell,
+                mesh: mesh_id,
+                source_count,
+                triangle_count: mesh.triangle_count() as u32,
+                error_m: child_error + error_m,
+                bounds_min,
+                bounds_max,
+                materials,
+                impostors,
+            };
+            let mesh = encode_cooked_mesh(&mesh).map_err(|e| fail(e.to_string()))?;
+            (mesh, desc)
+        }
     };
     let desc_bytes = desc.encode().map_err(|e| fail(e.to_string()))?;
-    let mesh = encode_cooked_mesh(&mesh).map_err(|e| fail(e.to_string()))?;
     Ok(Some(HlodProxy {
         cell,
         mesh_id,

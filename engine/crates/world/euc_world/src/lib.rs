@@ -46,7 +46,8 @@ pub use entities::{
 };
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use hlod::{
-    hlod_origin, HlodDesc, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION, HLOD_MESH_KIND,
+    hlod_origin, HlodDesc, HlodImpostor, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION,
+    HLOD_MESH_KIND,
 };
 pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
