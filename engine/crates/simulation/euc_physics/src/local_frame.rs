@@ -27,6 +27,9 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
+mod composite;
+pub(crate) use composite::composite_contact;
+
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
 /// overlap is C5's 0.8 m row for the whole capsule (0.45 m for its core), so 1 m covers it (S1).
 /// Deeper than that, the cut grows with the depth (`SubBox::cut`), so a capsule anywhere inside
@@ -96,11 +99,12 @@ fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
     ]
 }
 
-/// A box's sub-box near a segment: its half-extents and its centre in the box's frame.
-/// A query's local frame: a shape's own axes at `pose`, moved to `centre` (in those axes).
+/// A query's local frame: a shape's own axes at `pose`, moved to `centre` (in those axes). A
+/// compound's part has its own axes at `part` within the compound, composed in `f64`.
 struct Frame {
     centre: D3,
     pose: Pose,
+    part: Option<Pose>,
 }
 
 /// The sub-box of a cuboid near a segment, in its [`Frame`].
@@ -120,6 +124,18 @@ impl SubBox {
         let t = d(pose.translation);
         let la = rotate(pose.rotation, sub(wa, t), true);
         let lb = rotate(pose.rotation, sub(wb, t), true);
+        let (sub_box, centre, a, b2) = Self::cut_local(b, la, lb, margin)?;
+        let frame = Frame {
+            centre,
+            pose: *pose,
+            part: None,
+        };
+        Some((sub_box, frame, a, b2))
+    }
+
+    /// As [`SubBox::cut`], with the segment `la`–`lb` already in `b`'s frame: the sub-box, its
+    /// centre in that frame and the segment moved to it.
+    fn cut_local(b: &Cuboid, la: D3, lb: D3, margin: f32) -> Option<(Cuboid, D3, D3, D3)> {
         // Deep inside a thick box every face within `margin` could be a clip face, and the
         // query would push out through one of them. Each real face's push-out is the depth of
         // the segment's deeper end below it; the cut reaches past the smallest of those by
@@ -159,13 +175,9 @@ impl SubBox {
                 };
             }
         }
-        let frame = Frame {
-            centre,
-            pose: *pose,
-        };
         Some((
             Cuboid::new(Vector::new(half[0], half[1], half[2])),
-            frame,
+            centre,
             sub(la, centre),
             sub(lb, centre),
         ))
@@ -182,6 +194,7 @@ impl Frame {
             Frame {
                 centre: [0.0; 3],
                 pose: *pose,
+                part: None,
             },
             la,
             lb,
@@ -189,14 +202,21 @@ impl Frame {
     }
 
     fn point_out(&self, p: Vector) -> Vector {
+        let mut p = add(d(p), self.centre);
+        if let Some(part) = &self.part {
+            p = add(rotate(part.rotation, p, false), d(part.translation));
+        }
         f(add(
-            rotate(self.pose.rotation, add(d(p), self.centre), false),
+            rotate(self.pose.rotation, p, false),
             d(self.pose.translation),
         ))
     }
 
     fn dir_out(&self, n: Vector) -> Vector {
-        self.pose.rotation * n
+        match &self.part {
+            Some(part) => self.pose.rotation * (part.rotation * n),
+            None => self.pose.rotation * n,
+        }
     }
 
     /// `shape` (first) against `other` (second), both in this frame, returned in the caller's
@@ -241,13 +261,27 @@ fn core_steps(
     prediction: f32,
     handover: f32,
 ) -> Option<pq::Contact> {
+    core_steps_with(frame, shape, (a, b), r, prediction, handover, true)
+}
+
+/// As [`core_steps`], handing over only when `hands_over` (a flat-faced shape: `query.rs`'s
+/// `hands_over`); a round part of a compound stays on the core.
+fn core_steps_with(
+    frame: &Frame,
+    shape: &dyn Shape,
+    (a, b): (D3, D3),
+    r: f32,
+    prediction: f32,
+    handover: f32,
+    hands_over: bool,
+) -> Option<pq::Contact> {
     let (a, b) = (f(a), f(b));
     let mut c = Frame::contact(shape, &Segment::new(a, b), prediction + r)?;
     #[cfg(feature = "test-faults")]
     if c.dist < r {
         crate::faults::count_old_epa();
     }
-    if c.dist < handover {
+    if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
         return Some(frame.out(Frame::contact(shape, &Capsule::new(a, b, r), prediction)?));
     }

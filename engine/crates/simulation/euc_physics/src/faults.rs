@@ -15,7 +15,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
 fn before(change: &str) -> bool {
@@ -33,6 +33,10 @@ thread_local! {
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
     static CUBOID_CLIP_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip"));
     static CLIPPED: Cell<u64> = const { Cell::new(0) };
+    static REBASE_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip") || before("rebase"));
+    static TRICLIP_OFF: Cell<bool> =
+        Cell::new(before("phys24") || before("clip") || before("rebase") || before("triclip"));
+    static REBASED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -161,4 +165,35 @@ pub fn clipped_queries() -> u64 {
 
 pub(crate) fn count_clipped() {
     CLIPPED.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-29's composite rebase off on this thread (`true`), or back on: a triangle mesh
+/// or height field is queried through parry's composite dispatch in its own frame, and a
+/// compound part by part with its pose composed in `f32`, as PHYS-24 left them
+/// (`reviews/phys29-plan-review.md`, D1). It also turns the triangle clip off.
+pub fn set_rebase_off(off: bool) -> bool {
+    REBASE_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn rebase_off() -> bool {
+    REBASE_OFF.with(Cell::get)
+}
+
+/// Turns PHYS-29's triangle clip off on this thread (`true`), or back on: a large triangle is
+/// rebased whole rather than cut to the query's neighbourhood (D4).
+pub fn set_triclip_off(off: bool) -> bool {
+    TRICLIP_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn triclip_off() -> bool {
+    TRICLIP_OFF.with(Cell::get)
+}
+
+/// How many composite parts on this thread were queried in a query-centred frame (PHYS-29).
+pub fn rebased_parts() -> u64 {
+    REBASED.with(Cell::get)
+}
+
+pub(crate) fn count_rebased() {
+    REBASED.with(|c| c.set(c.get() + 1));
 }

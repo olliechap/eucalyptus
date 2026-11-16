@@ -254,7 +254,7 @@ const CORE_HANDOVER: f32 = 1e-2;
 ///   That covers a ball, a cylinder and a cone: there the core is exact until its segment is
 ///   inside, and the whole capsule's query is no better (a level cylinder is 90° off at every
 ///   depth on it; `ci-logs/phys24-round-inside.txt`).
-fn hands_over(shape: &dyn Shape) -> bool {
+pub(crate) fn hands_over(shape: &dyn Shape) -> bool {
     use rapier3d::parry::shape::TypedShape as T;
     match shape.as_typed_shape() {
         T::Cuboid(_)
@@ -348,6 +348,18 @@ pub(crate) fn core_contact(
             prediction,
             CORE_HANDOVER,
         );
+    }
+    // A triangle mesh, height field or compound: part by part in a frame centred on the query
+    // (PHYS-29).
+    if let Some(c) = crate::local_frame::composite_contact(
+        at,
+        capsule,
+        pose2,
+        shape2,
+        prediction,
+        CORE_HANDOVER,
+    ) {
+        return c;
     }
     if crate::local_frame::rebases(shape2) {
         return crate::local_frame::hull_contact(
@@ -1538,6 +1550,9 @@ mod core_tests {
         // PR #443's review, F4: two hulls and a cuboid in a compound. The result is the minimum
         // over the parts queried alone, bit for bit, with the part's index as `subshape2`; on an
         // exact tie (parts 0 and 2 are the same hull at the same pose) the lower index wins.
+        // PHYS-24's loop composes each part's pose in `f32`, as this reference does; PHYS-29's
+        // rebase composes it in `f64`, and its own tests cover that path.
+        let was = crate::faults::set_rebase_off(true);
         use rapier3d::parry::shape::{Compound, SharedShape};
         let hull = || {
             SharedShape::new(
@@ -1596,6 +1611,7 @@ mod core_tests {
             seen[0] > 100 && seen[1] > 100 && seen[2] == 0,
             "{seen:?} {ties}"
         );
+        crate::faults::set_rebase_off(was);
     }
 
     fn box_points(half: Vector) -> Vec<Vector> {
