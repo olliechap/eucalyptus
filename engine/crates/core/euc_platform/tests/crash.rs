@@ -228,3 +228,44 @@ fn panic_writes_report() {
     assert_eq!(report.thread, "crashing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// MCP-23 C16: installing the stop flag (SIGINT, SIGTERM) after the crash handler leaves the
+/// crash handler's signals alone, so a crash is still reported.
+#[test]
+fn child_segfaults_with_the_stop_flag() {
+    as_child("child_segfaults_with_the_stop_flag", || {
+        euc_platform::install_stop_signals().unwrap();
+        // SAFETY: raising a signal is how the test crashes on purpose.
+        unsafe { libc::raise(libc::SIGSEGV) };
+    });
+}
+
+#[test]
+fn a_crash_is_still_reported_with_the_stop_flag_installed() {
+    let dir = temp("segv_stop");
+    let status = run_child("child_segfaults_with_the_stop_flag", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}");
+    assert_eq!(only_report(&dir).kind, CrashKind::Signal(libc::SIGSEGV));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SIGTERM and SIGINT, with the flag installed, set it instead of ending the process.
+#[test]
+fn a_stop_signal_sets_the_flag() {
+    if std::env::var(CHILD_ENV).is_ok() {
+        return;
+    }
+    euc_platform::install_stop_signals().unwrap();
+    // SAFETY: raising a signal whose handler only stores to an atomic.
+    unsafe { libc::raise(libc::SIGTERM) };
+    assert_eq!(
+        euc_platform::stop_requested(),
+        Some(euc_platform::StopSignal::Terminate)
+    );
+    // SAFETY: as above.
+    unsafe { libc::raise(libc::SIGINT) };
+    assert_eq!(
+        euc_platform::stop_requested(),
+        Some(euc_platform::StopSignal::Interrupt)
+    );
+}
