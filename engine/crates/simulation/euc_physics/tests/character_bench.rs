@@ -1,7 +1,7 @@
-//! PHYS-21 and PHYS-22 cost: `move_and_slide` in an open field, along a wall, in a pinch and in
-//! a crowd of 16 pawns in contact, now and as main had it before them (the `test-faults`
-//! switches). Run with `--ignored --nocapture`; each sample is 1,000 moves (the crowd: 100
-//! ticks of 16).
+//! PHYS-21, PHYS-22 and PHYS-24 cost: `move_and_slide` in an open field, along a wall, in a
+//! pinch and in a crowd of 16 pawns in contact, now and as main had it before them (the
+//! `test-faults` switches; PHYS-24's both with its clip off and before its core query). Run with
+//! `--ignored --nocapture`; each sample is 1,000 moves (the crowd: 100 ticks of 16).
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::*;
@@ -67,6 +67,13 @@ fn wall(world: &mut PhysicsWorld, face_x: f64) {
 
 fn both(name: &str, mut body: impl FnMut()) {
     measure(&format!("euc_physics::{name}"), &mut body);
+    // PHYS-24: the core query with no clip or hull frame, and without the core query.
+    let was = euc_physics::faults::set_cuboid_clip_off(true);
+    measure(&format!("euc_physics::{name}_unclipped"), &mut body);
+    euc_physics::faults::set_cuboid_clip_off(was);
+    let was = euc_physics::faults::set_core_query_off(true);
+    measure(&format!("euc_physics::{name}_before_phys24"), &mut body);
+    euc_physics::faults::set_core_query_off(was);
     let was_static_last = euc_physics::faults::set_static_last_off(true);
     let was_pair = euc_physics::faults::set_capsule_pair_off(true);
     measure(&format!("euc_physics::{name}_before"), &mut body);

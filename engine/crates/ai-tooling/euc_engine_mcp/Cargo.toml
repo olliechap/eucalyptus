@@ -59,7 +59,8 @@ euc_vfx = { workspace = true, features = ["tools"] }
 euc_netcode = { workspace = true, features = ["tools"] }
 euc_replication = { workspace = true, features = ["tools"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
-# harness:soak, a scene a networked session can open (MCP-23).
+# harness:soak, a scene a networked session can open, and the process runtime: the launcher of
+# every session child and the UDP session's host side (MCP-23, PR 2 layering addendum L1).
 euc_verify_scenes = { workspace = true }
 euc_transport = { workspace = true, features = ["tools"] }
 euc_rhi = { workspace = true }
@@ -71,11 +72,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
-# Tests only (MCP-23, #440 review F3): records each UDP session key the OS gives, so a test can
-# look for it where it must never be. It changes nothing on the path the key takes. Enabled only by
-# this crate's own dev-dependency below, so no normal build, and no release build of
-# eucalyptus-mcp, resolves it.
-test-hooks = []
+# Tests only (MCP-23, #440 review F3): turns on euc_verify_scenes' tap, which records each UDP
+# session key the OS gives, so a test can look for it where it must never be. It changes nothing on
+# the path the key takes. Enabled only by this crate's own dev-dependency below, so no normal build,
+# and no release build of eucalyptus-mcp, resolves it.
+test-hooks = ["euc_verify_scenes/test-hooks"]
 
 [dev-dependencies]
 euc_engine_mcp = { path = ".", features = ["test-hooks"] }

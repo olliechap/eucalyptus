@@ -113,6 +113,9 @@ pub enum TerrainError {
     /// A tile's parts do not make a valid tile, or the tile does not fit the terrain's grid.
     #[error("bad tile: {0}")]
     BadTile(&'static str),
+    /// A spline the cook cannot use.
+    #[error("invalid spline {id}: {reason}")]
+    BadSpline { id: u32, reason: &'static str },
     /// Bytes that are not a cooked tile payload this build reads.
     #[error("terrain payload does not decode: {0}")]
     PayloadDecode(&'static str),

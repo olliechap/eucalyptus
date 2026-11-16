@@ -39,11 +39,10 @@ use crate::net_session::{
 };
 use crate::process::{encode_result, resident_mb, EXIT_MEMORY};
 use crate::sessions::state_hash;
+use euc_verify_scenes::udp;
 
 /// The exit code of a UDP session child whose session's wall time ran out.
-pub const EXIT_WALL: i32 = 4;
-/// Bytes of the session key.
-const KEY_BYTES: usize = 32;
+pub use euc_verify_scenes::process::EXIT_WALL;
 /// One tick at 60 Hz.
 const PERIOD: Duration = Duration::from_nanos(16_666_667);
 /// Ticks a client stands, connected, synced and predicting, before its script starts: as
@@ -57,23 +56,7 @@ const MAX_CATCH_UP: u32 = 60;
 
 /// Whether a child's first line asks for this mode.
 pub(crate) fn is_start(value: &Value) -> bool {
-    value.get("net_udp").is_some()
-}
-
-/// The session's connect key in the form the first line carries it.
-pub(crate) fn key_hex(key: &Key) -> String {
-    key.0.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn key_from_hex(text: &str) -> Option<Key> {
-    if text.len() != KEY_BYTES * 2 {
-        return None;
-    }
-    let mut key = [0u8; KEY_BYTES];
-    for (i, byte) in key.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
-    }
-    Some(Key(key))
+    udp::Start::is_start(value)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,7 +70,8 @@ enum Role {
     },
 }
 
-/// What the first line says. It has no `Debug`; the key's own is redacted.
+/// What the first line says (the shared protocol's [`udp::Start`]), with the scene and the link
+/// read. It has no `Debug`; the key's own is redacted.
 struct Start {
     role: Role,
     clients: usize,
@@ -99,51 +83,30 @@ struct Start {
 impl Start {
     /// Reads the first line's `net_udp` object. The errors name the field, never its value.
     fn parse(value: &Value) -> Result<Self, String> {
-        let start = &value["net_udp"];
+        let start = udp::Start::parse(value, crate::MAX_NET_CLIENTS)?;
         let bad = |field: &str| format!("the net_udp line's `{field}` is missing or out of range");
-        let clients = start["clients"]
-            .as_u64()
-            .filter(|n| (1..=crate::MAX_NET_CLIENTS).contains(n))
-            .ok_or_else(|| bad("clients"))? as usize;
-        let (_, setup) =
-            scene_setup(start["scene"].as_str().unwrap_or("course")).map_err(|_| bad("scene"))?;
-        let key = start["key"]
-            .as_str()
-            .and_then(key_from_hex)
-            .ok_or_else(|| bad("key"))?;
-        let wall_s = start["wall_s"]
-            .as_u64()
-            .filter(|s| (1..=86_400).contains(s))
-            .ok_or_else(|| bad("wall_s"))?;
-        let role = match start["role"].as_str() {
-            Some("server") => Role::Server,
-            Some("client") => {
-                let index = start["client"]
-                    .as_u64()
-                    .filter(|&i| (i as usize) < clients)
-                    .ok_or_else(|| bad("client"))? as usize;
-                let server_port = start["server_port"]
-                    .as_u64()
-                    .and_then(|p| u16::try_from(p).ok())
-                    .filter(|&p| p != 0)
-                    .ok_or_else(|| bad("server_port"))?;
-                let link = LinkArgs::parse(start.get("link"), "/link").map_err(|_| bad("link"))?;
-                let seed = start["seed"].as_u64().ok_or_else(|| bad("seed"))?;
-                Role::Client {
-                    index,
-                    server_port,
-                    link,
-                    seed,
-                }
-            }
-            _ => return Err(bad("role")),
+        let (_, setup) = scene_setup(&start.scene).map_err(|_| bad("scene"))?;
+        let role = match &start.role {
+            udp::Role::Server => Role::Server,
+            udp::Role::Client {
+                index,
+                server_port,
+                link,
+                seed,
+            } => Role::Client {
+                index: *index,
+                server_port: *server_port,
+                link: LinkArgs::parse(Some(link).filter(|l| !l.is_null()), "/link")
+                    .map_err(|_| bad("link"))?,
+                seed: *seed,
+            },
         };
         Ok(Self {
             role,
-            clients,
+            clients: start.clients,
             setup,
-            key,
-            wall_s,
+            key: start.key(),
+            wall_s: start.wall_s,
         })
     }
 }

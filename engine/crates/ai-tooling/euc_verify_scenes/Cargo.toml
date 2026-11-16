@@ -1,6 +1,6 @@
 [package]
 name = "euc_verify_scenes"
-description = "The verification scenes eucalyptus-session and the net soak share: harness:soak's setup, scripts and plugins."
+description = "The verification scenes and the networked-session process runtime that eucalyptus-session, the engine MCP server and the net soak share: harness:soak, the session launcher and the UDP session's host side."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,15 @@ euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+# The UDP session's stdin and stdout lines (MCP-23, PR 2 layering addendum L1).
+serde_json = { workspace = true }
+
+[features]
+# Tests only (MCP-23, #440 review F3): records each UDP session key the OS gives, so a test can
+# look for it where it must never be. It changes nothing on the path the key takes. Enabled only
+# through dev-dependencies (euc_engine_mcp's `test-hooks`, which only its own dev-dependency turns
+# on), so no normal build resolves it.
+test-hooks = []
 
 [lints.rust]
 unsafe_code = "forbid"

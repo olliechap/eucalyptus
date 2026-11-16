@@ -267,6 +267,9 @@ pub enum CookError {
     Degenerate(String),
     #[error(transparent)]
     Format(#[from] FormatError),
+    /// A hull over PHYS-24's cap (`euc_physics_format::MAX_HULL_HALF_EXTENT_M`).
+    #[error("size: {0}")]
+    HullTooLarge(#[from] euc_physics_format::HullTooLarge),
 }
 
 pub(crate) fn input<T>(why: impl Into<String>) -> Result<T, CookError> {
@@ -282,6 +285,7 @@ pub(crate) fn budget<T>(rule: &'static str, actual: f64, limit: f64) -> Result<T
 }
 
 fn finish(shape: CookedShape, report: CookReport) -> Result<CookedCollider, CookError> {
+    euc_physics_format::check_hulls(&shape)?;
     let kind = shape.kind();
     let bytes = euc_physics_format::encode(&shape, cook_fingerprint(kind))?;
     Ok(CookedCollider {
