@@ -1005,8 +1005,11 @@ only after that measurement, with one function for client and server.
 in yard seed 3 starting with its core 4 cm inside a single cuboid
 (`ci-logs/phys29-m3-band-entries.log`). PR B's measurement shows that no step-up, probe or move
 evaluation is accepted from a pose whose core is inside a solid, with a counter that is 0 on
-the three seeds, and reports how often a hypothetical probe pose is inside one. Every line it
-prints carries the tick and the client.
+the three seeds, and reports how often a hypothetical probe pose is inside one, or has its core
+below a trimesh or height-field sheet. Every line it prints carries the tick and the client.
+Spawns and teleports place a pawn by a downward probe and never rely on depenetrating through a
+sheet (PHYS-29's D17 and Amendment 5). Nothing may key on a height field's contact `subshape2`:
+it is the triangle at and above `CORE_EXACT_GAP` and 0 below it (#466's F4).
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
@@ -1184,17 +1187,27 @@ recheck before merge.
   `CORE_EXACT_GAP` (3e-3 m, `query.rs`, from `ci-logs/phys29-m4-epsilon.log`); below it,
   PHYS-24's composite path unchanged, bit for bit. The decision is made per composite on its
   nearest part.
-- T4's cap: every row to 2 km edges within 2.1e-7 m, so `MAX_TRIANGLE_EDGE_M` is 1 km, refused
+- T4's cap: every row to 2 km edges measured within 2.1e-7 m (guarded at S4's 1e-5 m), so `MAX_TRIANGLE_EDGE_M` is 1 km, refused
   at cook (`euc_physics_cook`) and registration (`convert::check_triangles`). Nothing in the
   repository's tests, starters or examples is over it.
 - D8: `COMPOSITE_WARN_M` and `far_composites` removed; `WORLD_EXTENT_M` (1 km) warns and counts
-  (`PhysicsWorld::beyond_world_extent`).
-- A height field's contact names the triangle holding its witness; parry gave 0. No reader of a
-  contact's `subshape` depended on 0.
+  (`PhysicsWorld::beyond_world_extent`). A public rename: a game that read
+  `PhysicsWorld::far_composites` records it in its `docs/engine-improvements.md`.
+- A height field's contact names the triangle holding its witness; parry gave 0, and below
+  `CORE_EXACT_GAP` (PHYS-24's path) it is still 0. No reader of a contact's `subshape`
+  depended on 0, and none may key on a height field's.
+- F1 of `reviews/phys29-pr466-review.md`: the clip's polygon cannot overflow (a checked push,
+  the whole rebased triangle queried on overflow or when every fan piece collapses when
+  rounded; collapsed pieces skipped), with a 100,000-case fuzz test. The fuzz found the test
+  reference's segment-through-triangle check comparing a rounded point to 0.0; it is a sign
+  test now, and every graded row was rerun against it.
+- D17 (Amendment 5): below a sheet the contact is finite, deterministic and main's, bit for bit
+  (`below_a_sheet_the_contact_is_finite_deterministic_and_along_the_face`); the angle table is
+  `ci-logs/phys29-d17-below-a-sheet.log`, PHYS-31's input.
 - Tests: rows A to D, the 2.7e-4 row, far hulls, far triangles and compounds, holes, ties with
   decoys, shared-feature rows at 0 and 500 m against an `f64` reference, the bit-equality below
   ε, the crossing rule in `f64`, and no ShapeRef or cooked shape becoming a half-space or a lone
-  triangle. Mutations: `ci-logs/phys29-mutations.log`. Measurements M1 to M4 and D14/D31 are
+  triangle. Mutations: `ci-logs/phys29-mutations-final.log`. Measurements M1 to M4 and D14/D31 are
   in `ci-logs/phys29-*.log`.
 - Tokens (`EUC_PHYSICS_BEFORE`) nest: `rebase` off is the whole of PHYS-29 off, so `triclip`,
   `hullshift` and `handover` go with it; each of those three alone turns off only its own change.
@@ -1260,6 +1273,11 @@ that never goes through. Until it lands, PHYS-29's composites keep main's behavi
   deterministic, no worse than today). A union-aware depth over overlapping parts is a
   candidate to measure. Today compound parts entered at a seam go through in 1 to 33 of 72
   cases at −1e-3 to −r/2, on main and under PHYS-29 alike.
+- A capsule whose core has crossed a trimesh or height-field sheet (PHYS-29's D17, Amendment 5):
+  main's push is up to 90° off at shared vertices and on faces deeper than about 1 cm, and
+  points down through the sheet in 366 of 5,184 measured cases
+  (`ci-logs/phys29-d17-below-a-sheet.log`); for terrain, down is falling through the world.
+  The bar here is "never through".
 - Rows that must pass, from PHYS-29's evidence: the compound seam rows
   (`ci-logs/phys29-d14-flush-pair.log`) and D31's flush-cuboid rows, two separate cuboid
   colliders flush at a seam and entered there (`ci-logs/phys29-d31-entered-flush-pair.log`);
