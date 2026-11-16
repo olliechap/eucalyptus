@@ -1,0 +1,32 @@
+{
+  "crate": "euc_terrain",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_terrain::bench_sample",
+      "metric": "`Terrain::sample`",
+      "unit": "s",
+      "dimension": "time",
+      "target": 3.0000000000000004e-8,
+      "hard_limit": 6.000000000000001e-8,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_terrain::bench_sample_batch",
+      "metric": "`sample_batch` 10k points",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

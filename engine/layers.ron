@@ -92,6 +92,12 @@
         // World partition's cook side: cell assignment, and later the manifest writer and the HLOD
         // builder (world partition spec, Crate(s); WPART-01).
         "euc_world_cook": 3,
+        // Terrain and foliage: cooked heightfield tiles and height sampling, and later the cell
+        // payload kinds, colliders, splines and foliage (terrain spec, Crate(s); TERR-01).
+        "euc_terrain": 3,
+        // Terrain's cook side: source tiles quantised into cooked tiles with shared edges, and
+        // later HLOD heightfields, roads and the foliage bake (terrain spec, Crate(s); TERR-01).
+        "euc_terrain_cook": 3,
         // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
@@ -229,6 +235,14 @@
         // The cook sorts objects into euc_world's cells and writes the manifest it reads (world
         // partition spec, Crate(s)). euc_world never depends on its cook.
         ("euc_world_cook", "euc_world"),
+        // A terrain tile belongs to a leaf cell of euc_world's grid and streams as its cell
+        // payloads (terrain spec, Depends on; world partition spec, Integration points).
+        // euc_world never depends on terrain.
+        ("euc_terrain", "euc_world"),
+        // The cook writes the tiles euc_terrain reads, over euc_world's grid (terrain spec,
+        // Crate(s)). Neither depends on the cook.
+        ("euc_terrain_cook", "euc_terrain"),
+        ("euc_terrain_cook", "euc_world"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
