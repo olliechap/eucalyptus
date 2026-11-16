@@ -1327,22 +1327,13 @@ impl PhysicsWorld {
             ShapeRef::Cooked(cooked) => self.cooked_shape(cooked)?,
             shape => shared_shape(shape)?,
         };
-        // PHYS-24: a hull over the cap is refused, logged with the same text; a composite or
-        // hull far from its origin is only warned about. Both name the entity and the body.
+        // PHYS-24 and PHYS-29: a hull or triangle over its cap is refused, logged with the same
+        // text, naming the entity and the body.
         let whose = || format!("entity {:?}, body {:?}", desc.entity, body);
-        if let Err(e) = crate::convert::check_hulls(&*shape) {
+        if let Err(e) = crate::convert::check_caps(&*shape) {
             let why = format!("{}: {e}", whose());
             tracing::warn!("physics refused a collider: {why}");
             return Err(PhysicsError::InvalidShape(why));
-        }
-        if let Some(reach) = crate::convert::composite_reach(&*shape)
-            && reach > crate::convert::COMPOSITE_WARN_M
-        {
-            tracing::warn!(
-                "physics: a collider ({}) reaches {reach} m from its own origin; contacts on it lose about 3e-7 m per metre past {} m until its parts are queried in a local frame (PHYS-29)",
-                whose(),
-                crate::convert::COMPOSITE_WARN_M
-            );
         }
         // A cooked trimesh brings its own triangle materials when the collider gives none.
         let triangle_materials = desc
@@ -1396,6 +1387,15 @@ impl PhysicsWorld {
             rb.recompute_mass_properties_from_colliders(&st.colliders);
         }
         let handle = collider_handle(raw);
+        if let Some(c) = st.colliders.get(raw)
+            && crate::convert::beyond_world_extent(&c.compute_aabb())
+        {
+            tracing::warn!(
+                "physics: a collider ({}) reaches past {} m from the physics origin, where contacts are not measured (S8)",
+                whose(),
+                crate::convert::WORLD_EXTENT_M
+            );
+        }
         if desc.hit_relevant && meta.kind != BodyKind::Static {
             st.hit_index.insert(handle, (body, meta.kind));
         }
@@ -1444,17 +1444,14 @@ impl PhysicsWorld {
         Ok(shape)
     }
 
-    /// How many of the world's colliders are triangle meshes, height fields, compounds or hulls
-    /// that reach past `COMPOSITE_WARN_M` (35 m, to the farthest corner of their local bounds)
-    /// from their own origin: each drew a load-time warning (PHYS-24, until PHYS-29).
-    pub fn far_composites(&self) -> usize {
+    /// How many of the world's colliders reach past `WORLD_EXTENT_M` (1 km) from the physics
+    /// origin on any axis, where contacts are not measured: each drew a load-time warning when it
+    /// was attached (PHYS-24's S8, PHYS-29's D8). Bodies that moved there since are counted too.
+    pub fn beyond_world_extent(&self) -> usize {
         self.state
             .colliders
             .iter()
-            .filter(|(_, c)| {
-                crate::convert::composite_reach(c.shape())
-                    .is_some_and(|r| r > crate::convert::COMPOSITE_WARN_M)
-            })
+            .filter(|(_, c)| crate::convert::beyond_world_extent(&c.compute_aabb()))
             .count()
     }
 
