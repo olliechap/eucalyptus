@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine and the planner (WPART-01 to WPART-04, review); the spatial index and queries (WPART-12, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -14,7 +14,9 @@ The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, lo
 the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
 (WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
 (WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
-drives it from streaming sources, without look-ahead yet. The spatial index is built too
+drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
+cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
+three together. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
@@ -600,34 +602,279 @@ inflated. Sorting uses scores and ids only, so the plan is the same for any sour
   farthest cells" until WPART-09.
 - **The planner is a plain struct called once a tick**, not yet a kernel job in `PreTick`;
   WPART-14 adds the plugin, the `euc.world.plan` span and its budget monitor.
-- `StreamingSource` has position and velocity fields the spec's sketch does not, and
-  `MotionModel` has no `Path` or `Cinematic` variant yet (they name a spline asset and a camera
-  entity; WPART-05 adds them with the prediction that reads them). `layers` is a `Vec`, not a
-  `SmallVec`: the workspace has no `smallvec`, and a source is not on a hot path.
+- `StreamingSource` has position and velocity fields the spec's sketch does not. `layers` is a
+  `Vec`, not a `SmallVec`: the workspace has no `smallvec`, and a source is not on a hot path.
 - Prefetch hints (streaming loop step 6) wait for the look-ahead band of WPART-05.
 
 ### WPART-05 Predictive look-ahead
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04 | todo |
+| P4 | M | WPART-04 | review |
 
-**Scope.** Motion models (static, ground vehicle, aircraft, scripted path, spline), time-to-need per
-cell turned into IO deadlines. Gate: the `drive_300` bot on `grid_test`.
+**Goal.** The planner looks ahead of a moving source: it samples where the source is expected
+to be over the next seconds, wants the cells within the load radius of each sample, and gives
+each the tick the source gets there as its due tick. A car at 300 km/h never arrives at a cell
+that is not there yet.
 
-**Spec.** Task slicing step 6; What to build item 5.
+**Read first.** Module spec: What to build item 5, "Streaming loop" steps 2 and 4, WORLD-D3,
+the budget rows for `drive_300` and `fly_500`, the Risk "Prediction misses", the Known trap on
+inflating radii. `euc_world/src/planner.rs`; `PayloadRequest::due_tick` in `stream.rs`;
+`IoBridge` (due tick to `Deadline`).
+
+**Change.** `euc_world`: `src/planner.rs`, `src/scripted.rs` (`IoEvent::Requested` records the
+due tick), `tests/lookahead.rs`.
+
+**API.**
+
+```rust
+pub enum MotionModel { Static, Ground { max_speed_mps: f32 },
+    Air { max_speed_mps: f32, max_turn_rate_rad_s: f32 }, Scripted }
+
+// StreamingSource and PlannerSource gain:
+pub acceleration_m_s2: Vec3,          // zero when the owner does not know it
+pub future: Vec<(f32, WorldPos)>,     // for Scripted: (seconds from now, position)
+// PlannerSource also gains velocity_m_s and motion, is no longer Copy, and has
+impl PlannerSource { pub fn new(position: WorldPos, priority: SourcePriority) -> Self; }
+
+// PlannerConfig gains:
+pub lookahead_s: f32,     // 4.0; 0 turns look-ahead off
+pub air_lookahead_s: f32, // 8.0
+pub tick_hz: u32,         // 60
+
+pub const MAX_LOOKAHEAD_SAMPLES: usize = 16;
+pub struct LookaheadSample { pub time_s: f32, pub position: WorldPos, pub spread_m: f32 }
+pub fn lookahead_samples(source: &PlannerSource, config: &PlannerConfig, cell_size_m: f64,
+    out: &mut Vec<LookaheadSample>);
+```
+
+**Steps.**
+1. `lookahead_samples`, per source and level: the position now, then, for `Ground` and `Air`,
+   positions at constant acceleration (`p + v t + ½ a t²` on the ground plane, no further than
+   the top speed allows) spaced no more than half a cell of that level apart over the horizon,
+   at most 16. `Air` uses the longer horizon and gives each sample a spread, half the sideways
+   reach of a turn at its maximum rate, which widens the load radius there. `Scripted` uses the
+   owner's `future` entries within the horizon as they are. `Static`, a stopped source and bad
+   numbers give the position alone.
+2. Each sample is one visit of the planner. At the position now, cells are kept out to the keep
+   margin as before. At a predicted position, cells within the load radius (plus the spread)
+   are wanted.
+3. A cell's time-to-need is the time of the sample *before* the first one that reaches it: it
+   came into reach some time after that, so the due tick is never late. The score is (under a
+   source, ticks until needed, source priority, distance), so requests go out soonest needed
+   first. A cell kept only by the margin, or always loaded, has no due tick. A wanted cell
+   that becomes due sooner has its due tick brought forward.
+4. Radii are unchanged: look-ahead adds cells along the predicted path, not all round.
+
+**Tests.** `tests/lookahead.rs`: `drive_300_in_a_straight_line_has_no_pop_in` (the gate: a
+launch at 10 m/s² to 300 km/h and 60 s across `grid_test`, on a disk of 200 to 500 ms per read
+with 600-entity cells, counting every in-range cell that is not active each tick),
+`drive_300_round_a_bend_has_no_pop_in` (a 1 km radius bend), `without_look_ahead_the_same_drive_pops`
+(the same drive with `lookahead_s` 0 has over 1,000 pop-ins),
+`cells_ahead_are_asked_for_with_the_tick_the_source_gets_there`,
+`a_source_that_stops_lets_go_of_what_was_only_ahead`,
+`a_ground_source_is_not_looked_ahead_faster_than_its_top_speed`,
+`fly_500_through_a_turn_has_no_pop_in` (an aircraft that reports no acceleration, covered by
+its turn-rate spread), `a_scripted_source_has_its_next_place_ready_before_it_cuts_there`.
+`src/planner.rs`: `a_static_or_stopped_source_is_sampled_where_it_is`,
+`a_ground_source_is_sampled_along_its_velocity_every_half_cell`,
+`acceleration_bends_and_stretches_the_samples`,
+`an_aircraft_looks_further_and_spreads_with_its_turn_rate`,
+`a_scripted_source_is_sampled_where_its_owner_says`.
+
+**Settings.** None change. `PlannerConfig::default()` carries `world.lookahead_s`' default; the
+air horizon has no setting yet.
+
+**Done when.** `cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The gate fails with look-ahead off. No radius grew. The cells examined per tick
+stay bounded at any speed (the straight drive asserts under 1,500).
+
+**Built (review).** As above. Provisional on: WPART-04 (review). Choices made here:
+- **Sources report acceleration.** The spec's ground model is constant acceleration; without
+  it a launch from rest and a fast bend both outrun a straight-line guess. The owner of the
+  entity (a vehicle, a character controller) knows it; zero is a valid answer.
+- **No road graph.** The spec clamps a ground vehicle's prediction to the road it is on; the
+  lane graph is not built (terrain's roads are TERR-07, traffic later). Acceleration carries
+  the bend instead.
+- **`Scripted` replaces `Path` and `Cinematic`.** Whoever owns the spline or the camera samples
+  it into `future`, so this crate needs neither the spline asset nor the camera entity, and a
+  cinematic cut is one entry.
+- **Samples are per level, half a cell apart**, not the spec's fixed 0, 0.5, 1, 2, 4 s: a fixed
+  list leaves gaps at speed on small cells and wastes visits on large ones.
+- **The first second of a launch from rest is outside the gate.** Nothing can see a standing
+  start coming: a cell a metre past the radius is asked for when the car first moves and
+  arrives after the disk's latency. The tests count pop-ins from one second in.
+- `drive_300` and `fly_500` here are tests on a generated grid with a scripted disk, not the
+  verification bots on the P4 world; those, and the `world.pop_in` metric, are WPART-14's.
+- Prefetch hints for the 4 to 12 s band (streaming loop step 6) are not sent: `euc_io` takes
+  them by manifest target, which the bridge does not have yet.
 
 ### WPART-06 Activation pipeline and payload kinds
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03, ECS-06 | todo |
+| P4 | L | WPART-03, ECS-06 | review |
 
-**Scope.** Decode jobs, `spawn_batch` sliced to `world.activate_budget_ms`, cross-cell references,
-`CellActivated`; the `CellPayloadKind` trait with a fake payload. Each real payload kind is its owning
-module's WP (terrain, nav, population, procgen, weather).
+**Goal.** A loaded cell becomes live content and goes away again, a slice at a time: its
+entity payloads become entities with their guids and reflected components, every other payload
+goes to the `CellPayloadKind` another module registered, and `CellActivated` and
+`CellDeactivated` are sent. `WorldPartition` runs the planner, the state machine and
+activation together once a tick.
 
-**Spec.** Task slicing steps 7 and 8; What to build items 3 and 8; invariants 3 and 7.
+**Read first.** Module spec: What to build items 3 and 8, "Cell state machine" (the Loaded →
+Active bullets), "Data formats" (cell entity payload), the level-instance Resolution on
+`DuplicateGuid`, invariants 3 and 7, the Known trap on spawning a whole cell at once.
+`euc_world/src/stream.rs` (`CellActivator`); `euc_ecs/src/lib.rs` (`spawn`, `assign_guid`,
+`guid_entity`, `set_value`, `register_reflect`, `despawn`, `send_event`);
+`euc_reflect::{to_binary, from_binary}`.
+
+**Change.** `euc_world`: `src/entities.rs` (the entity payload reader), `src/activate.rs`,
+`src/partition.rs`, `tests/activation.rs`; new dependency `euc_reflect`.
+`euc_world_cook`: `src/entities.rs` (the writer); new dependency `euc_reflect`.
+
+**API.**
+
+```rust
+// euc_world
+pub const ENTITIES_KIND: &str = "entities";
+pub const ENTITY_PAYLOAD_MAGIC: [u8; 4] = *b"MCEL";
+pub const ENTITY_PAYLOAD_VERSION: u16 = 1;
+pub struct PayloadComponent<'a> { pub type_path: &'a str, pub value: &'a [u8] }
+pub struct EntityPayload<'a> { /* checked view */ }
+impl<'a> EntityPayload<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, String>; // never panics
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn types(&self) -> &[&'a str];
+    pub fn guid(&self, index: usize) -> Option<u64>;
+    pub fn components(&self, index: usize) -> impl Iterator<Item = PayloadComponent<'a>> + '_;
+}
+
+pub trait CellPayloadKind: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn server_relevant(&self) -> bool;
+    fn on_loaded(&mut self, cell: CellId, layer: Option<DataLayerId>, bytes: &[u8],
+        world: &mut World) -> Result<(), WorldError>;
+    fn on_activate(&mut self, cell: CellId, world: &mut World);
+    fn on_deactivate(&mut self, cell: CellId, world: &mut World);
+    fn on_unloaded(&mut self, cell: CellId, world: &mut World);
+}
+
+pub struct ActivationCounters { pub entities_spawned: u64, pub entities_despawned: u64,
+    pub guids_already_live: u64, pub unknown_kind_payloads: u64, pub client_only_payloads: u64 }
+pub struct Activation { /* kinds, live cells */ }
+impl Activation {
+    pub fn new(role: PartitionRole) -> Self;
+    pub fn register_payload_kind(&mut self, kind: Box<dyn CellPayloadKind>) -> Result<(), WorldError>;
+    pub fn payload_kinds(&self) -> impl Iterator<Item = &'static str> + '_;
+    pub fn counters(&self) -> ActivationCounters;
+    pub fn entities(&self, cell: CellId) -> &[Entity];
+    pub fn live_entities(&self) -> usize;
+    pub fn with_world<'a>(&'a mut self, world: &'a mut World) -> WorldActivator<'a>; // CellActivator
+}
+
+pub struct WorldPartition<B = Vec<u8>> { /* planner, streamer, activation */ }
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn new(manifest: WorldManifest<B>, role: PartitionRole, planner: PlannerConfig,
+        stream: StreamConfig) -> Self;
+    pub fn register_payload_kind(&mut self, kind: Box<dyn CellPayloadKind>) -> Result<(), WorldError>;
+    pub fn update(&mut self, tick: u64, world: &mut World, io: &mut dyn CellIo) -> PlanStats;
+    pub fn update_with_sources(&mut self, tick: u64, sources: &[PlannerSource], world: &mut World,
+        io: &mut dyn CellIo) -> PlanStats;
+    pub fn planner(&self) -> &StreamingPlanner;
+    pub fn streamer(&self) -> &CellStreamer<B>;
+    pub fn streamer_mut(&mut self) -> &mut CellStreamer<B>;
+    pub fn activation(&self) -> &Activation;
+    pub fn manifest(&self) -> &WorldManifest<B>;
+    pub fn cell_state(&self, cell: CellId) -> CellState;
+    pub fn cells_in_state(&self, state: CellState) -> impl Iterator<Item = CellId> + '_;
+    pub fn is_region_ready(&self, bounds: DAabb) -> bool;
+}
+
+// euc_world_cook
+pub struct EntityPayloadBuilder; // new, add_entity, add_component, add_value, len, is_empty, finish
+pub enum EntityPayloadError { ZeroGuid, EmptyTypePath(u64), ComponentConflict { .. },
+    TooMany(&'static str), Unreadable(String) }
+```
+
+**Steps.**
+1. The entity payload (`MCEL`, version 1, little-endian): a 16-byte header, a sorted table of
+   component type paths, then entities ascending by guid, each with its components ascending
+   by type, each value `euc_reflect::to_binary` of the reflected value. One valid encoding of a
+   content; `parse` checks the structure once and never panics. The cook's builder takes
+   entities and components in any order.
+2. `Activation::activate`, called every tick while the cell is `Activating`: on the first call
+   every entity payload is parsed (so damage fails the cell with nothing spawned) and every
+   other payload goes to its kind's `on_loaded`; then entities are spawned while the tick's
+   budget lasts: `spawn`, `assign_guid`, `set_value` per component by its path. When the last
+   is in, each loaded kind gets `on_activate` in registration order and `CellActivated` is sent.
+3. An authored entity whose guid a live entity already holds is skipped and counted, and the
+   live one is left alone (the spec's Resolution: carried or persistent entities). The cell
+   never fails for it and never despawns it.
+4. `deactivate`: `on_deactivate` in reverse order (only if the cell was activated), entities
+   despawned newest first within the budget (one the game already despawned is not an error),
+   then `on_unloaded` in reverse order for every kind that was loaded, and `CellDeactivated` if
+   the cell had been activated.
+5. A payload whose kind nobody registered is skipped and counted. On a server a payload whose
+   kind is not server-relevant is skipped and counted; entities are always spawned.
+6. `WorldPartition`: gather sources, plan, step the streamer with the activation over the
+   world. `is_region_ready` is true when every cell with content that can reach into the
+   bounds is `Active`.
+
+**Tests.** `tests/activation.rs`: the payload (`an_entity_payload_reads_back_what_was_written`,
+`the_payload_bytes_do_not_depend_on_the_order_of_the_cook`, `bad_entity_content_is_refused`,
+`a_damaged_entity_payload_never_panics_the_reader`); activation
+(`a_cells_entities_are_spawned_with_their_guids_and_components`,
+`spawning_and_despawning_never_exceed_the_slice_in_a_tick`,
+`an_entity_whose_guid_is_already_live_is_not_spawned_again`,
+`an_entity_despawned_by_the_game_is_not_missed_at_deactivation`,
+`a_damaged_entity_payload_fails_the_cell_before_anything_is_spawned`,
+`a_component_the_world_does_not_know_fails_the_cell_and_undoes_the_part_done`); kinds
+(`payload_kinds_get_their_callbacks_in_order_around_the_entities`,
+`a_server_skips_kinds_that_are_not_server_relevant`,
+`a_kind_is_registered_once_and_never_as_entities`,
+`a_kind_that_refuses_its_payload_fails_the_cell_and_is_told_to_unload`); the whole partition
+(`a_source_in_the_world_streams_entities_in_and_out`,
+`wandering_over_slow_io_never_double_spawns_or_leaks`: 40 seeded runs of 500 ticks over
+jittery, failing IO with a 25-entity slice, checking every tick that each live guid is on the
+entity its cell spawned and that the world holds exactly the cells' entities).
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_world` names no component type and no other module's payload. No path
+spawns more than the budget in a tick. Every `on_loaded` is matched by one `on_unloaded`.
+
+**Built (review).** As above. Provisional on: WPART-03 (review), ECS-06 (review). Differences
+from the module spec's sketch, each chosen here:
+- **Callbacks take `&mut World`, not `Commands`.** `update` holds the world exclusively at the
+  one point in the tick its caller chooses, which is the sync point the invariant asks for; a
+  kind can do what it needs without a second deferral. The trait also takes `&mut self`, gets
+  the payload's layer, and has `on_unloaded`, so a kind can free what it staged.
+- **Entities are spawned one by one through reflection** (`set_value` by type path). The ECS
+  has no `spawn_batch`, and this way `euc_world` needs no knowledge of archetypes. Decode and
+  spawn both happen in the slice on the calling thread; decode on worker jobs into staged
+  columns, and frame-allocator staging, are for when the ECS has a batch path and a budget row
+  shows the need.
+- **The slice is counted in entities, not milliseconds.** `world.activate_budget_ms` needs a
+  clock, which simulation code does not read; the entity count is the deterministic stand-in,
+  and the span and budget monitor (WPART-14) will show whether it holds the 1 ms row.
+- **Positions are whatever the components hold.** The spec's "`f32` offsets from the cell
+  centre, widened on activation" needs this crate to know which component is a position; a
+  reflected `WorldPos` already round-trips in `f64`.
+- **Cross-cell references need no step here**: components refer to other entities by
+  `EntityGuid`, which the ECS resolves when asked.
+- The payload is not compressed by this crate: `euc_io` hands back decompressed bytes.
+- `WorldPartition` is a plain struct beside the world, not a `Resource`, because `update`
+  takes the world exclusively. The kernel plugin that owns it is WPART-14's.
+
+Still open:
+- Person check: the entity payload format (module spec, Human review required: format changes
+  invalidate cooks).
+- The activation budget bench (`euc.world.activate` ≤ 0.6 ms, 1.0 ms hard) is not measured
+  here; it needs the span and the reference machine (WPART-14).
 
 ### WPART-07 Origin rebasing
 

@@ -10,8 +10,10 @@
 
 #![forbid(unsafe_code)]
 
+mod entities;
 mod manifest;
 
+pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use manifest::{ManifestBuilder, ManifestError};
 
 use euc_math::DAabb;

@@ -121,6 +121,7 @@ fn a_node_reads_typed_inputs_and_parameters() {
     let node = Toy(desc("test.a@1"));
     let ctx = GenContext {
         seed: 1,
+        node: euc_procgen::NodeStableId(1),
         region: euc_procgen::GridRect::new(0, 0, 1, 1),
         tile: None,
         resolution_m: 1.0,
