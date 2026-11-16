@@ -14,7 +14,7 @@
 |---|---|
 | Group | world |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`) |
+| Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`), `euc_terrain_render` (client: the render features) |
 | Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders); the three rendering crates only with the `client` feature |
 | Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield), world-editor (studio). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
@@ -38,17 +38,27 @@ priority), `find_junctions` (crossings and road ends, clustered, with arms and a
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
 navigation reads as data.
 
+Drawing (TERR-04, review), in `euc_terrain_render`: `TerrainFeature`, a render feature that
+mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
+and draws CDLOD patches, selected on the CPU and blended between levels in the vertex shader,
+into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
+`terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
+
 Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
 `sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
 power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
 private fields with accessors and a `spacing_m`; `TerrainSample` has a `hole` flag. For roads
 (TERR-07): the conform keeps 1.5 samples beyond a road's edge on its surface before the falloff;
 `SplineRoad` has an `id` and an inline profile instead of a profile asset id; junctions are
-generated fan pads, not placed templates; lane metadata carries each lane's centre line.
+generated fan pads, not placed templates; lane metadata carries each lane's centre line. For
+drawing (TERR-04): the render features are in a client crate of their own, not behind a `client`
+feature of `euc_terrain`; the quadtree is walked on the CPU; a vertex blends on through the
+levels by distance, not by its patch's level alone.
 
-**Still to do.** Everything else: cell payload kinds and HLOD heightfields, colliders, the render
-features, layers as assets, the virtual texture, foliage, the exports, editing and the agent
-surface. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
+**Still to do.** Everything else: cell payload kinds and HLOD heightfields (far terrain), colliders,
+layers as assets and drawn, the virtual texture, foliage and its render features, the exports,
+editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
+views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
 
