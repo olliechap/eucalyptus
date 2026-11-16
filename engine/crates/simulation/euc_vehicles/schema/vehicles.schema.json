@@ -1,0 +1,1030 @@
+{
+  "format": 1,
+  "root": "euc_vehicles::VehicleDesc",
+  "types": {
+    "euc_vehicles::AeroDesc": {
+      "fields": [
+        {
+          "name": "drag_coefficient",
+          "type": "f32"
+        },
+        {
+          "name": "frontal_area_m2",
+          "type": "f32",
+          "unit": "m²"
+        },
+        {
+          "doc": "Lift coefficient by speed: `x` in metres per second, `y` the coefficient, negative for downforce. Empty for none.",
+          "name": "lift_by_speed",
+          "type": "Vec<CurvePoint>"
+        },
+        {
+          "doc": "Where the aerodynamic forces act.",
+          "name": "centre_of_pressure",
+          "type": "[f32;3]"
+        }
+      ],
+      "kind": "struct",
+      "name": "AeroDesc"
+    },
+    "euc_vehicles::AssistDesc": {
+      "fields": [
+        {
+          "name": "abs",
+          "type": "bool"
+        },
+        {
+          "name": "tcs",
+          "type": "bool"
+        },
+        {
+          "name": "esc",
+          "type": "bool"
+        },
+        {
+          "doc": "Limits steering lock with speed.",
+          "name": "steering",
+          "type": "bool"
+        },
+        {
+          "doc": "Steers into a slide.",
+          "name": "countersteer",
+          "type": "bool"
+        },
+        {
+          "doc": "ABS and TCS hold the slip ratio near this.",
+          "name": "target_slip_ratio",
+          "type": "f32"
+        },
+        {
+          "doc": "Two-wheelers: how hard the rider-balance controller holds the lean, 0 for none.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "balance",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "AssistDesc"
+    },
+    "euc_vehicles::AssistMask": {
+      "fields": [
+        {
+          "name": "abs",
+          "type": "bool"
+        },
+        {
+          "name": "tcs",
+          "type": "bool"
+        },
+        {
+          "name": "esc",
+          "type": "bool"
+        },
+        {
+          "name": "steering",
+          "type": "bool"
+        },
+        {
+          "name": "countersteer",
+          "type": "bool"
+        }
+      ],
+      "kind": "struct",
+      "name": "AssistMask"
+    },
+    "euc_vehicles::AxleDesc": {
+      "fields": [
+        {
+          "doc": "Where the suspension meets the chassis, at the middle of the axle.",
+          "name": "position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "Half the distance between the two wheels. 0 makes this a single wheel on the centre line (a motorbike's, a bicycle's, an aircraft's nose wheel).",
+          "name": "half_track_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "name": "wheel",
+          "type": "WheelDesc"
+        },
+        {
+          "doc": "Steering angle at full lock. 0 for an axle that does not steer; negative steers against the input (rear-wheel steering).",
+          "name": "max_steer_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "doc": "This axle's share of the drive torque. The shares of all axles add up to 1, or to 0 for a vehicle nothing drives.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "drive_share",
+          "type": "f32"
+        },
+        {
+          "doc": "Brake torque per wheel at full brake.",
+          "name": "brake_torque_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
+          "doc": "True when the handbrake locks this axle.",
+          "name": "handbrake",
+          "type": "bool"
+        },
+        {
+          "doc": "Anti-roll bar rate between the two wheels. 0 for none, and for a single wheel.",
+          "name": "anti_roll_n_per_m",
+          "type": "f32",
+          "unit": "N/m"
+        }
+      ],
+      "kind": "struct",
+      "name": "AxleDesc"
+    },
+    "euc_vehicles::BuoyancyPoint": {
+      "fields": [
+        {
+          "name": "position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "The volume of hull this point stands for when fully under water.",
+          "name": "volume_m3",
+          "type": "f32",
+          "unit": "m³"
+        }
+      ],
+      "kind": "struct",
+      "name": "BuoyancyPoint"
+    },
+    "euc_vehicles::ChassisDesc": {
+      "fields": [
+        {
+          "doc": "Mass of the whole vehicle without its occupants.",
+          "name": "mass_kg",
+          "type": "f32",
+          "unit": "kg"
+        },
+        {
+          "doc": "Principal moments of inertia about the centre of mass (pitch about X, yaw about Y, roll about Z), in kg m².",
+          "name": "inertia",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "Centre of mass, from the body's origin.",
+          "name": "com_offset",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "The cooked collision shape. Without one the chassis collides as the box `half_extents_m`.",
+          "name": "collider",
+          "type": "Option<AssetId>"
+        },
+        {
+          "doc": "Half the size of the chassis box: the collider when `collider` is `None`, and the bounds tools draw.",
+          "name": "half_extents_m",
+          "type": "[f32;3]"
+        }
+      ],
+      "kind": "struct",
+      "name": "ChassisDesc"
+    },
+    "euc_vehicles::ControlAxis": {
+      "kind": "enum",
+      "name": "ControlAxis",
+      "variants": [
+        {
+          "fields": [],
+          "name": "None"
+        },
+        {
+          "fields": [],
+          "name": "Pitch"
+        },
+        {
+          "fields": [],
+          "name": "Roll"
+        },
+        {
+          "fields": [],
+          "name": "Yaw"
+        }
+      ]
+    },
+    "euc_vehicles::CurvePoint": {
+      "fields": [
+        {
+          "name": "x",
+          "type": "f32"
+        },
+        {
+          "name": "y",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "CurvePoint"
+    },
+    "euc_vehicles::DamageComponentDesc": {
+      "fields": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "part",
+          "type": "DamagePart"
+        },
+        {
+          "name": "max_health",
+          "type": "f32"
+        },
+        {
+          "doc": "Impacts below this impulse do no damage.",
+          "name": "impulse_threshold",
+          "type": "f32",
+          "unit": "N s"
+        },
+        {
+          "doc": "Health lost per newton second of impulse above the threshold.",
+          "name": "damage_per_impulse",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of the part's function is left at zero health: 0 none, 1 all.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "function_at_zero",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "DamageComponentDesc"
+    },
+    "euc_vehicles::DamageDesc": {
+      "fields": [
+        {
+          "name": "components",
+          "type": "Vec<DamageComponentDesc>"
+        },
+        {
+          "doc": "True when a fuel tank at zero health sets the vehicle on fire.",
+          "name": "can_burn",
+          "type": "bool"
+        },
+        {
+          "doc": "How long a burning vehicle takes to explode. 0 never explodes.",
+          "name": "explode_after_s",
+          "type": "f32",
+          "unit": "s"
+        }
+      ],
+      "kind": "struct",
+      "name": "DamageDesc"
+    },
+    "euc_vehicles::DamagePart": {
+      "kind": "enum",
+      "name": "DamagePart",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Engine"
+        },
+        {
+          "fields": [
+            {
+              "name": "0",
+              "type": "u8"
+            }
+          ],
+          "name": "Wheel"
+        },
+        {
+          "fields": [
+            {
+              "name": "0",
+              "type": "u8"
+            }
+          ],
+          "name": "Tyre"
+        },
+        {
+          "fields": [],
+          "name": "Steering"
+        },
+        {
+          "fields": [],
+          "name": "Rotor"
+        },
+        {
+          "fields": [],
+          "name": "Hull"
+        },
+        {
+          "fields": [],
+          "name": "FuelTank"
+        }
+      ]
+    },
+    "euc_vehicles::DiffDesc": {
+      "fields": [
+        {
+          "name": "location",
+          "type": "DiffLocation"
+        },
+        {
+          "name": "kind",
+          "type": "DiffKind"
+        },
+        {
+          "doc": "Limited slip only: the torque the two outputs may differ by before they slip.",
+          "name": "preload_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
+          "doc": "Limited slip only: how much of the input torque adds to the locking torque.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "lock_ratio",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "DiffDesc"
+    },
+    "euc_vehicles::DiffKind": {
+      "kind": "enum",
+      "name": "DiffKind",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Open"
+        },
+        {
+          "fields": [],
+          "name": "Locked"
+        },
+        {
+          "fields": [],
+          "name": "LimitedSlip"
+        }
+      ]
+    },
+    "euc_vehicles::DiffLocation": {
+      "kind": "enum",
+      "name": "DiffLocation",
+      "variants": [
+        {
+          "fields": [
+            {
+              "name": "0",
+              "type": "u8"
+            }
+          ],
+          "name": "Axle"
+        },
+        {
+          "fields": [],
+          "name": "Centre"
+        }
+      ]
+    },
+    "euc_vehicles::EngineDesc": {
+      "fields": [
+        {
+          "doc": "Torque at full throttle by engine speed: `x` in rpm, `y` in newton metres.",
+          "name": "torque_curve",
+          "type": "Vec<CurvePoint>"
+        },
+        {
+          "name": "idle_rpm",
+          "type": "f32",
+          "unit": "rpm"
+        },
+        {
+          "doc": "The rev limiter cuts torque above this.",
+          "name": "redline_rpm",
+          "type": "f32",
+          "unit": "rpm"
+        },
+        {
+          "doc": "Moment of inertia of the engine and flywheel, in kg m².",
+          "name": "inertia",
+          "type": "f32"
+        },
+        {
+          "doc": "Braking torque with the throttle closed, at the redline; it scales with engine speed.",
+          "name": "engine_brake_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
+          "doc": "True for an electric motor: no idle, no clutch, torque from standstill.",
+          "name": "electric",
+          "type": "bool"
+        }
+      ],
+      "kind": "struct",
+      "name": "EngineDesc"
+    },
+    "euc_vehicles::Fidelity": {
+      "kind": "enum",
+      "name": "Fidelity",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Full"
+        },
+        {
+          "fields": [],
+          "name": "Reduced"
+        },
+        {
+          "fields": [],
+          "name": "Kinematic"
+        }
+      ]
+    },
+    "euc_vehicles::GearRequest": {
+      "kind": "enum",
+      "name": "GearRequest",
+      "variants": [
+        {
+          "fields": [],
+          "name": "None"
+        },
+        {
+          "fields": [],
+          "name": "Up"
+        },
+        {
+          "fields": [],
+          "name": "Down"
+        },
+        {
+          "fields": [
+            {
+              "name": "0",
+              "type": "i32"
+            }
+          ],
+          "name": "Set"
+        }
+      ]
+    },
+    "euc_vehicles::GearboxDesc": {
+      "fields": [
+        {
+          "doc": "Forward gear ratios, first gear first. One ratio is a single-speed drive.",
+          "name": "ratios",
+          "type": "Vec<f32>"
+        },
+        {
+          "doc": "Reverse gear ratio, as a positive number. 0 for no reverse gear.",
+          "name": "reverse_ratio",
+          "type": "f32"
+        },
+        {
+          "name": "final_drive",
+          "type": "f32"
+        },
+        {
+          "doc": "How long a shift takes; drive torque is cut for that long.",
+          "name": "shift_time_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "True when the gearbox shifts by itself.",
+          "name": "automatic",
+          "type": "bool"
+        },
+        {
+          "doc": "An automatic shifts up above this engine speed at full throttle.",
+          "name": "upshift_rpm",
+          "type": "f32",
+          "unit": "rpm"
+        },
+        {
+          "doc": "An automatic shifts down below this engine speed.",
+          "name": "downshift_rpm",
+          "type": "f32",
+          "unit": "rpm"
+        }
+      ],
+      "kind": "struct",
+      "name": "GearboxDesc"
+    },
+    "euc_vehicles::HullDesc": {
+      "fields": [
+        {
+          "doc": "1 to 64 points sampling the hull's volume.",
+          "name": "buoyancy_points",
+          "type": "Vec<BuoyancyPoint>"
+        },
+        {
+          "doc": "Drag per point in proportion to speed through the water.",
+          "name": "linear_drag",
+          "type": "f32"
+        },
+        {
+          "doc": "Drag per point in proportion to the square of speed through the water.",
+          "name": "quadratic_drag",
+          "type": "f32"
+        },
+        {
+          "doc": "The hull starts to plane above this speed.",
+          "name": "planing_speed_mps",
+          "type": "f32",
+          "unit": "m/s"
+        },
+        {
+          "doc": "Lift coefficient once planing.",
+          "name": "planing_lift",
+          "type": "f32"
+        },
+        {
+          "doc": "Thrust at full throttle.",
+          "name": "max_thrust_n",
+          "type": "f32",
+          "unit": "N"
+        },
+        {
+          "doc": "Where the propeller pushes and the rudder turns.",
+          "name": "propeller_position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "Rudder or thrust angle at full steer.",
+          "name": "max_rudder_rad",
+          "type": "f32",
+          "unit": "rad"
+        }
+      ],
+      "kind": "struct",
+      "name": "HullDesc"
+    },
+    "euc_vehicles::LodDesc": {
+      "fields": [
+        {
+          "doc": "AI vehicles of this model within this distance run at full fidelity.",
+          "name": "full_distance_m",
+          "type": "Option<f32>"
+        },
+        {
+          "doc": "AI vehicles of this model within this distance run at reduced fidelity.",
+          "name": "reduced_distance_m",
+          "type": "Option<f32>"
+        },
+        {
+          "doc": "A vehicle is demoted this much farther out than it is promoted, so it does not flicker between two fidelities at a boundary.",
+          "name": "hysteresis_m",
+          "type": "f32",
+          "unit": "m"
+        }
+      ],
+      "kind": "struct",
+      "name": "LodDesc"
+    },
+    "euc_vehicles::RotorDesc": {
+      "fields": [
+        {
+          "doc": "Where the main rotor's thrust acts.",
+          "name": "position",
+          "type": "[f32;3]"
+        },
+        {
+          "name": "radius_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "Thrust at full collective in still air out of ground effect.",
+          "name": "max_thrust_n",
+          "type": "f32",
+          "unit": "N"
+        },
+        {
+          "doc": "Torque at full cyclic.",
+          "name": "cyclic_torque_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
+          "doc": "Torque the tail rotor gives at full yaw, beyond cancelling the main rotor's.",
+          "name": "tail_torque_nm",
+          "type": "f32",
+          "unit": "N m"
+        },
+        {
+          "doc": "Ground effect fades out at this height above the ground.",
+          "name": "ground_effect_height_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "name": "nominal_rpm",
+          "type": "f32",
+          "unit": "rpm"
+        }
+      ],
+      "kind": "struct",
+      "name": "RotorDesc"
+    },
+    "euc_vehicles::SeatDesc": {
+      "fields": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "role",
+          "type": "SeatRole"
+        },
+        {
+          "doc": "Where the occupant sits.",
+          "name": "position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "Where the occupant stands after getting out.",
+          "name": "exit_position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "Where a camera that follows this seat's occupant looks from, relative to the seat.",
+          "name": "camera_offset",
+          "type": "[f32;3]"
+        }
+      ],
+      "kind": "struct",
+      "name": "SeatDesc"
+    },
+    "euc_vehicles::SeatRole": {
+      "kind": "enum",
+      "name": "SeatRole",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Driver"
+        },
+        {
+          "fields": [],
+          "name": "Passenger"
+        }
+      ]
+    },
+    "euc_vehicles::SuspensionDesc": {
+      "fields": [
+        {
+          "doc": "Length at no load.",
+          "name": "rest_length_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "How far the wheel can move up from rest before the bump stop.",
+          "name": "travel_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "Spring rate.",
+          "name": "spring_n_per_m",
+          "type": "f32",
+          "unit": "N/m"
+        },
+        {
+          "doc": "How much the spring rate rises over the travel: 0 is linear, 1 doubles it at full compression.",
+          "name": "progression",
+          "type": "f32"
+        },
+        {
+          "doc": "Damping while compressing.",
+          "name": "bump_damping",
+          "type": "f32",
+          "unit": "N s/m"
+        },
+        {
+          "doc": "Damping while extending.",
+          "name": "rebound_damping",
+          "type": "f32",
+          "unit": "N s/m"
+        },
+        {
+          "doc": "The bump stop's spring rate, added past `travel_m`.",
+          "name": "bump_stop_n_per_m",
+          "type": "f32",
+          "unit": "N/m"
+        }
+      ],
+      "kind": "struct",
+      "name": "SuspensionDesc"
+    },
+    "euc_vehicles::TyreParams": {
+      "fields": [
+        {
+          "doc": "Longitudinal force per unit slip ratio at the nominal load.",
+          "name": "longitudinal_stiffness",
+          "type": "f32",
+          "unit": "N"
+        },
+        {
+          "doc": "Lateral force per radian of slip angle at the nominal load.",
+          "name": "cornering_stiffness",
+          "type": "f32",
+          "unit": "N/rad"
+        },
+        {
+          "doc": "Peak friction coefficient at the nominal load on a surface of grip 1.",
+          "name": "peak_mu",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of the peak is lost per doubling of load: 0 keeps the peak at every load.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "load_sensitivity",
+          "type": "f32"
+        },
+        {
+          "doc": "The load the stiffnesses and the peak are given at.",
+          "name": "nominal_load_n",
+          "type": "f32",
+          "unit": "N"
+        },
+        {
+          "doc": "Distance the tyre rolls before its slip catches up with the wheel's.",
+          "name": "relaxation_length_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "Rolling resistance as a fraction of the load.",
+          "name": "rolling_resistance",
+          "type": "f32"
+        }
+      ],
+      "kind": "struct",
+      "name": "TyreParams"
+    },
+    "euc_vehicles::VehicleClass": {
+      "kind": "enum",
+      "name": "VehicleClass",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Car"
+        },
+        {
+          "fields": [],
+          "name": "Truck"
+        },
+        {
+          "fields": [],
+          "name": "Motorbike"
+        },
+        {
+          "fields": [],
+          "name": "Bicycle"
+        },
+        {
+          "fields": [],
+          "name": "Boat"
+        },
+        {
+          "fields": [],
+          "name": "Helicopter"
+        },
+        {
+          "fields": [],
+          "name": "FixedWing"
+        },
+        {
+          "fields": [],
+          "name": "Mount"
+        }
+      ]
+    },
+    "euc_vehicles::VehicleDesc": {
+      "fields": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "class",
+          "type": "VehicleClass"
+        },
+        {
+          "name": "chassis",
+          "type": "ChassisDesc"
+        },
+        {
+          "doc": "Axles, front first.",
+          "name": "axles",
+          "type": "Vec<AxleDesc>"
+        },
+        {
+          "doc": "`None` for a vehicle nothing powers (a gravity cart, a glider, a mount).",
+          "name": "engine",
+          "type": "Option<EngineDesc>"
+        },
+        {
+          "doc": "`None` connects the engine straight to the wheels at a ratio of 1.",
+          "name": "gearbox",
+          "type": "Option<GearboxDesc>"
+        },
+        {
+          "name": "differentials",
+          "type": "Vec<DiffDesc>"
+        },
+        {
+          "name": "aero",
+          "type": "AeroDesc"
+        },
+        {
+          "name": "hull",
+          "type": "Option<HullDesc>"
+        },
+        {
+          "name": "rotor",
+          "type": "Option<RotorDesc>"
+        },
+        {
+          "name": "wings",
+          "type": "Vec<WingSurfaceDesc>"
+        },
+        {
+          "name": "assists",
+          "type": "AssistDesc"
+        },
+        {
+          "name": "damage",
+          "type": "DamageDesc"
+        },
+        {
+          "name": "seats",
+          "type": "Vec<SeatDesc>"
+        },
+        {
+          "name": "lod",
+          "type": "LodDesc"
+        }
+      ],
+      "kind": "struct",
+      "name": "VehicleDesc"
+    },
+    "euc_vehicles::VehicleInput": {
+      "fields": [
+        {
+          "doc": "0 to 1.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "throttle",
+          "type": "f32"
+        },
+        {
+          "doc": "0 to 1.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "brake",
+          "type": "f32"
+        },
+        {
+          "doc": "-1 (full left) to 1 (full right).",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "steer",
+          "type": "f32"
+        },
+        {
+          "name": "handbrake",
+          "type": "bool"
+        },
+        {
+          "doc": "0 (engaged) to 1 (pedal down). Manual gearboxes only.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "clutch",
+          "type": "f32"
+        },
+        {
+          "name": "gear_request",
+          "type": "GearRequest"
+        },
+        {
+          "doc": "Aircraft: -1 to 1.",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "collective",
+          "type": "f32"
+        },
+        {
+          "max": 1.0,
+          "min": -1.0,
+          "name": "pitch",
+          "type": "f32"
+        },
+        {
+          "max": 1.0,
+          "min": -1.0,
+          "name": "roll",
+          "type": "f32"
+        },
+        {
+          "max": 1.0,
+          "min": -1.0,
+          "name": "yaw",
+          "type": "f32"
+        },
+        {
+          "doc": "Replaces the description's assist switches for this tick.",
+          "name": "assists_override",
+          "type": "Option<AssistMask>"
+        }
+      ],
+      "kind": "struct",
+      "name": "VehicleInput"
+    },
+    "euc_vehicles::WheelDesc": {
+      "fields": [
+        {
+          "name": "radius_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "name": "width_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "name": "mass_kg",
+          "type": "f32",
+          "unit": "kg"
+        },
+        {
+          "doc": "Moment of inertia about the axle, in kg m².",
+          "name": "inertia",
+          "type": "f32"
+        },
+        {
+          "name": "suspension",
+          "type": "SuspensionDesc"
+        },
+        {
+          "name": "tyre",
+          "type": "TyreParams"
+        }
+      ],
+      "kind": "struct",
+      "name": "WheelDesc"
+    },
+    "euc_vehicles::WingSurfaceDesc": {
+      "fields": [
+        {
+          "doc": "The surface's centre of pressure.",
+          "name": "position",
+          "type": "[f32;3]"
+        },
+        {
+          "doc": "The direction lift acts in at zero angle of attack. Normalised at load.",
+          "name": "normal",
+          "type": "[f32;3]"
+        },
+        {
+          "name": "area_m2",
+          "type": "f32",
+          "unit": "m²"
+        },
+        {
+          "doc": "Lift coefficient by angle of attack: `x` in radians.",
+          "name": "lift_curve",
+          "type": "Vec<CurvePoint>"
+        },
+        {
+          "doc": "Drag coefficient by angle of attack: `x` in radians.",
+          "name": "drag_curve",
+          "type": "Vec<CurvePoint>"
+        },
+        {
+          "name": "control",
+          "type": "ControlAxis"
+        },
+        {
+          "doc": "Angle of attack the control adds at full input; negative for the surface on the other side of a roll pair.",
+          "name": "control_authority_rad",
+          "type": "f32",
+          "unit": "rad"
+        }
+      ],
+      "kind": "struct",
+      "name": "WingSurfaceDesc"
+    }
+  }
+}

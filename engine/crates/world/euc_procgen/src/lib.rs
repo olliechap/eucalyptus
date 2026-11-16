@@ -10,8 +10,9 @@
 //! lattice ([`GridRect`], [`TileKey`]) generation is laid out on (PROC-01), and the compiler
 //! ([`compile`]), which checks a graph against the registry and orders it for evaluation
 //! (PROC-02), and the tiled [`Evaluator`], which runs a compiled graph over a region on kernel
-//! jobs with an in-memory [`ProcCache`] (PROC-03). The node library arrives with its work
-//! packages.
+//! jobs with an in-memory [`ProcCache`] (PROC-03), and the first of the node library in [`nodes`]: noise, remaps,
+//! blends, terraces and slope, curvature and distance masks (PROC-05). [`gate`] is the tiling
+//! check every node must pass.
 //!
 //! # Determinism
 //!
@@ -28,9 +29,11 @@ mod domain;
 mod error;
 mod evaluator;
 mod field;
+pub mod gate;
 mod graph;
 mod ids;
 mod node;
+pub mod nodes;
 mod params;
 mod registry;
 mod value;

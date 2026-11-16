@@ -20,9 +20,11 @@
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
   each off by default (POST-07, review).
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
-  (POST-08, review). 21 of 30 settings live.
+  (POST-08, review).
+  Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
+  (POST-09, review). 21 of 30 settings live.
 - **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
-  generation, DRS, a wide-gamut display transform, post volumes, the rest of the `post.*` surface (`set_stack`,
+  generation, DRS, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter against the Harding test and the colour-vision matrices, from the
   [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
@@ -543,12 +545,173 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
-**Scope.** Volumes that blend post settings by position and per-camera overrides for cinematics.
-Gate: blending tests.
+**Goal.** The look changes with where the camera is and which camera it is: post volumes blend
+their settings in as a camera enters them, and a camera carries its own overrides (a
+cinematic's lens and grade). Each view gets its own stack, parameters and grading LUT, and the
+profile's rules have the last word.
 
-**Spec.** Task slicing step 8.
+**Read first.**
+- Module spec: `PostVolume` and the `PostStack` comment in the API sketch ("blended from
+  defaults, post volumes and camera overrides"), [Exposure and colour](../../modules/rendering/post-upscaling.md#exposure-and-colour)
+  (volumes blend the grade by baking a new LUT), What to build's volume item, task slicing
+  step 8.
+- `euc_post/src/feature.rs` as POST-08 left it (`ViewState`, `params_bytes`, `prepare`'s LUT
+  readiness, `build`), `stack.rs` (`enforce`), `effects.rs`, `color.rs`.
+- POST-07's and POST-08's Built paragraphs.
+
+**Change.**
+- New `euc_post/src/volume.rs`: `VolumeShape`, `PostOverrides`, `PostVolume`, `blend_volumes`.
+- `feature.rs`: the parameters buffer, the grading LUT, its bake parameters and the authored
+  LUT texture move from the feature to each view; `build` blends the view's stack;
+  `PostHandle::set_volumes`, `volumes`, `set_view_overrides`, `view_stack`.
+- `tests/gpu.rs`: the tests below.
+- Docs: the module spec's Implementation status, `progress.md`.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **Volumes are plain data handed to the feature**, not ECS components. `euc_post` has no ECS
+  edge; whoever owns volumes (entities in a level, a cinematic track, the world editor) gathers
+  them and calls `PostHandle::set_volumes`. The spec's `#[derive(Component)]` on `PostVolume`
+  and `PostStack` waits for a crate that may hold both.
+- **A view's stack is base, then volumes, then the camera, then the rules.** Volumes apply in
+  rising priority (ties in list order), each at its weight over the result so far; the view's
+  own overrides apply at full weight; `PostStack::enforce` runs last, so neither a volume nor a
+  camera can turn on what a game mode forbids or leave a ruled range.
+- **Weight is distance outside the shape over the blend distance**, 1 inside. The spec's sketch
+  does not say which side the blend is on; outside keeps the authored shape as the region where
+  the look is fully the volume's.
+- **`PostOverrides` is a struct of options** over the settings a look is made of (exposure
+  compensation and a fixed exposure, bloom, the grade and its LUT, sharpening, depth of field,
+  motion blur, vignette, chromatic aberration, grain). It does not reach the settings that
+  shape the frame (TAA, render scale, the output mode, accessibility filters, the profile):
+  those are the player's and the game mode's.
+- **An effect that is off blends in from nothing**: a vignette, grain, chromatic aberration and
+  a LUT fade in by strength; depth of field by its largest circle of confusion; motion blur by
+  its shutter angle. What has no in-between (the tonemapper, a fixed exposure, one authored LUT
+  for another) switches at half weight.
+- **Each view owns its parameters and its LUT.** Two cameras in one frame can be in different
+  volumes. A 33-texel LUT is 0.3 MB, a 65-texel one 2.2 MB, a view. While a camera crosses a
+  blend region its grade changes every frame and its LUT is baked every frame, by POST-08's
+  one compute pass; a steady view bakes nothing.
+- **Only main and editor views blend volumes.** Captures and probes draw with the base stack,
+  so a reflection does not take the look of the room its probe sits in.
+
+**API.**
+```rust
+// euc_post::volume, re-exported at the crate root
+pub enum VolumeShape {
+    Sphere { center: WorldPos, radius_m: f32 },
+    Box { center: WorldPos, half_extents: Vec3, rotation: Quat },
+}
+impl VolumeShape { pub fn distance(&self, position: WorldPos) -> f32; }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostOverrides {
+    pub exposure_compensation_ev: Option<f32>, pub exposure_ev100: Option<f32>,
+    pub bloom_intensity: Option<f32>, pub bloom_threshold: Option<f32>,
+    pub white_balance_k: Option<f32>, pub tint: Option<f32>,
+    pub saturation: Option<f32>, pub contrast: Option<f32>,
+    pub lift: Option<[f32; 4]>, pub gamma: Option<[f32; 4]>, pub gain: Option<[f32; 4]>,
+    pub lut: Option<(Arc<CubeLut>, LutSpace)>, pub lut_weight: Option<f32>,
+    pub tonemapper: Option<Tonemapper>, pub sharpen: Option<f32>,
+    pub dof_enabled: Option<bool>, pub dof_focus_distance_m: Option<f32>,
+    pub dof_aperture_f: Option<f32>,
+    pub motion_blur_enabled: Option<bool>, pub shutter_angle_deg: Option<f32>,
+    pub vignette_intensity: Option<f32>, pub chromatic_strength: Option<f32>,
+    pub grain_intensity: Option<f32>,
+}
+impl PostOverrides {
+    pub fn is_empty(&self) -> bool;
+    pub fn apply(&self, stack: &mut PostStack, weight: f32);
+}
+
+pub struct PostVolume { pub shape: VolumeShape, pub priority: i16, pub blend_distance_m: f32,
+    pub overrides: PostOverrides, pub unbounded: bool }
+impl PostVolume {
+    pub fn new(shape: VolumeShape, overrides: PostOverrides) -> Self;
+    pub fn weight(&self, position: WorldPos) -> f32;
+}
+pub fn blend_volumes(base: &PostStack, volumes: &[PostVolume], position: WorldPos,
+    camera: Option<&PostOverrides>) -> PostStack;
+
+impl PostHandle {
+    pub fn set_volumes(&self, volumes: Vec<PostVolume>);
+    pub fn volumes(&self) -> Vec<PostVolume>;
+    pub fn set_view_overrides(&self, view: ViewId, overrides: Option<PostOverrides>);
+    pub fn view_stack(&self, view: ViewId) -> Option<PostStack>;
+}
+```
+
+**Steps.**
+1. `volume.rs`: the shapes' distance (a box in its own frame, so any rotation), the weight, the
+   override blend rules above, and `blend_volumes`.
+2. `ViewState` gains the view's `PostParams` buffer, `GradeParams` buffer, grading LUT with the
+   grade it holds, and authored LUT texture; the feature keeps none of them. `ready_lut` is
+   POST-08's readiness step for one view.
+3. `build`: blend the view's stack (skipped when there are no volumes and no overrides for the
+   view), ready its LUT, write its parameters, record the stack for `view_stack`, and build the
+   passes from that stack. The render-scale and jitter hooks keep reading the base stack.
+4. The handle's four methods.
+
+**Tests.**
+- `volume.rs`: `shapes_measure_the_distance_outside` (sphere, box, a turned box, far from the
+  origin), `weight_is_one_inside_and_falls_over_the_blend_distance`,
+  `numbers_blend_by_the_weight_and_no_volume_is_the_base`, `higher_priority_has_the_last_word`,
+  `effects_fade_in_from_nothing`, `what_cannot_blend_switches_at_half_weight`,
+  `a_lut_fades_in_and_another_lut_switches`,
+  `a_cameras_overrides_come_last_and_the_profile_has_the_final_say`.
+- `tests/gpu.rs`:
+  - `a_volume_blends_in_as_the_camera_enters_it` (the spec's blending gate: the colour drains
+    with the weight, the LUT is baked only when the weight changes, leaving restores the base);
+  - `two_views_in_one_frame_keep_their_own_stacks` (one inside a volume, one outside, one LUT
+    each; a camera's overrides reach its view only and clear again);
+  - `a_volume_cannot_turn_on_what_the_profile_forbids` (no effect passes in the competitive
+    profile; the same volume adds them in single player).
+- Every earlier test passes unchanged.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With no volumes and no overrides a view's stack is the base stack, cloned, and the output is
+  what it was: every earlier GPU test passes with its bounds unchanged.
+- `enforce` runs after the last override in `blend_volumes`, and nothing applies overrides
+  outside it.
+- The competitive rules' hash covers the rules, not the volumes; a volume cannot change it.
+- A view that is no longer drawn keeps its state (as its exposure buffer always did); nothing
+  frees a view's LUT.
+
+**Follow-ups (named, not in this WP).**
+- `PostVolume` and a camera's overrides as components, gathered by an ECS system (the spec's
+  shape), and volumes found through world partition's spatial index (WPART-12) once levels
+  hold thousands.
+- Freeing a view's state when the renderer drops the view.
+- `post_set_stack` and a volumes tool on the agent surface.
+- Blending two authored LUTs (today the second takes over at half weight).
+
+**Built (review).** As above. On lavapipe a camera half way through a volume's blend distance
+shows the colour half drained, with its stack's saturation at 0.5 to four decimal places; a
+still camera, or one moving where no volume's weight changes, bakes nothing; two views in one
+frame hold one LUT each and are not baked again.
+
+Differences from the text and limits:
+- Everything under "Decisions made here"; in particular volumes are a list on the handle, not
+  components.
+- Blending costs a clone of the stack a view a frame, and a sort of the volumes that reach the
+  camera; every volume is weighed for every main view. That is fine for tens of volumes and is
+  why the spatial index is a follow-up.
+- Exposure adapts per view as before; a volume's fixed exposure switches at half weight and
+  auto exposure then adapts from there.
+
+Provisional on: POST-07 and POST-08 (while they are at `review`).
+
+Still open:
+- Person check: walk a camera through a blend region on a real GPU and look for banding or
+  popping where a tonemapper or a second LUT switches at half weight.
 
 ### POST-10 ML upscaler
 

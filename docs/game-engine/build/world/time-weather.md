@@ -24,8 +24,10 @@
 - `WeatherFront` and `WeatherOverride` (WTHR-04, review): up to 32 fronts that move in game time
   and blend the regions under them toward their weather, and a ranked override stack with holds,
   both inside the grid.
-- **Missing:** weather-driven wind, wetness, snow, replication, the agent
-  surface. Settings: 15 keys, 7 live (there are no wind settings).
+- Weather-driven `WindField` (WTHR-05, review): a prevailing wind drawn from the climate's wind
+  rose each six game hours, scaled per region by the weather, cross-faded between epochs; pure.
+- **Missing:** wetness, snow, replication, the agent surface. Settings: 15 keys, 7 live (there
+  are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
 
@@ -608,11 +610,101 @@ impl WeatherGrid {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04 | todo |
+| P4 | S | WTHR-04 | review |
 
-**Scope.** `WindField` driven by regions and fronts, still pure; no clipmap yet. Gate: the purity test.
+**Goal.** The wind follows the weather: a prevailing wind from the climate's wind rose, scaled in
+speed and gustiness by each region's weather, fronts and overrides included, and still a pure
+function every machine computes alike.
 
-**Spec.** Task slicing step 5.
+**Read first.** Module spec: "Wind field", "What to build" item 8, ENV-D4 and ENV-D6, invariant 2,
+module rule 2 of this file. Code: `WindField` in `euc_weather/src/lib.rs` (the P2 stub),
+`grid.rs`, `climate.rs` (`WindRose`).
+
+**Change.** `euc_weather`: `WindField` gains a weather-driven mode in `lib.rs`; `WeatherKind` gains
+wind and gust factors (`state.rs`); the grid's looks carry them and `grid.rs` gains
+`region_wind`; `plugin.rs` makes a `WindField` in the world follow its `WeatherGrid`. New
+`tests/wind.rs`.
+
+**API.**
+
+```rust
+pub const WIND_EPOCH_S: f64 = 6.0 * 3600.0;
+pub const WIND_TURN_SHARE: f64 = 0.25;
+pub const FRONT_WIND_FACTOR: f32 = 1.5;
+
+impl WindField {
+    pub fn follow(&mut self, grid: &WeatherGrid);
+    pub fn unfollow(&mut self);
+    pub fn follows_weather(&self) -> bool;
+    pub fn set_auto_follow(&mut self, on: bool);   pub fn auto_follow(&self) -> bool;
+    pub fn prevailing(&self, t_game_s: f64) -> (Vec3, f32);
+    pub fn front_velocity(&self, t_game_s: f64) -> Vec3;
+    // sample and sample_batch keep their signatures.
+}
+impl WeatherKind { pub fn wind_factor(self) -> f32; pub fn gust_factor(self) -> f32; }
+impl WeatherGrid { pub fn region_wind(&self, id: RegionId) -> Option<(f32, f32)>; }
+```
+
+**Steps.**
+1. Prevailing wind: one draw from the climate's `WindRose` per `WIND_EPOCH_S` of game time (a
+   compass bin by weight, a direction within the bin, the bin's speed give or take a quarter),
+   counter-based on the grid's seed and the epoch number. The rose names where the wind comes
+   from, clockwise from north.
+2. Within an epoch the wind is a steady flow with the profile's height curve, gusts and
+   turbulence, its gust pattern keyed by the epoch and carried along from the epoch's start. Over
+   the last `WIND_TURN_SHARE` of an epoch the sample cross-fades to the next epoch's flow, so the
+   wind turns without a jump and no state is kept.
+3. Each region's weather scales the mean speed and the gusts (`region_wind`); the factors are part
+   of the look, so they ramp with the weather and blend under fronts. `sample` blends the four
+   nearest regions' factors like the weather.
+4. `follow` copies the grid's layout, seed and rose and one `(speed, gust)` pair per region. The
+   plugin calls it each tick for a world with both resources, unless the field's auto-follow is
+   off. A field that follows nothing is the P2 wind, bit for bit.
+
+**Tests.** `tests/wind.rs`:
+- `wind_from_the_weather_is_pure` (gate): two fields built apart from one seed and clock history
+  give bit-identical samples for 10k queries across several epochs; repeated and batched samples
+  agree; another seed differs.
+- `the_prevailing_wind_comes_from_the_climates_wind_rose`.
+- `the_wind_turns_between_epochs_without_a_jump`.
+- `stormy_regions_are_windier_and_gustier_than_clear_ones`.
+- `fronts_and_overrides_reach_the_wind`.
+- `a_field_that_follows_nothing_is_the_p2_wind`.
+- `the_plugin_makes_a_wind_field_follow_the_grid`.
+The stub's seven unit tests in `lib.rs` are unchanged and still pass.
+
+**Settings.** None (there are no wind settings).
+
+**Done when.** `cargo test -p euc_weather` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `sample` takes `&self` and reads no clock; nothing in the wind is replicated state of
+its own.
+
+**Built (review).** As the text. Provisional on: WTHR-01, WTHR-03, WTHR-04 (review).
+- **Purity with a turning wind.** A prevailing wind that changes direction cannot carry one gust
+  pattern (the pattern's travel would be an integral over history). Each epoch has its own
+  steady flow and pattern, and the turn is a cross-fade of two flows; the sample is a closed
+  form of `(pos, altitude, t)` and the field's state, at twice the cost only during a turn.
+- **The spec's gust model is not built as written.** The spec names an Ornstein–Uhlenbeck process
+  per region; that is state integrated tick by tick, which a pure sample cannot read at an
+  arbitrary `t`. Gusts stay the stub's travelling value noise, with their strength scaled per
+  region by the weather. Channelling, curl noise and local sources are WTHR-11's.
+- **Per-region factors are copied every tick** by `follow`: one pass over the regions, so its cost grows with the region
+  count (not measured; WTHR-11's 10,240-region grid should refresh changed regions only). The copy is what lets `sample` keep the spec's signature without
+  reaching into the grid.
+- **Factors, not kinds.** Speed and gust multipliers ramp with the look (storm 2.2 and 2.5, fog
+  0.4 and 0.5 at full intensity), so the wind does not jump when a region's kind flips half way
+  through a ramp.
+- **The profile's `direction_xz` and `speed_m_s` are not used while following**; the rose's are.
+  `prevailing` and `front_velocity` (the prevailing wind times 1.5, the spec's wind aloft) are
+  for callers that spawn fronts.
+- **Wind time is game time**, as `sample`'s `t_game_s` always was: on a fast clock gusts move
+  fast.
+- **Mutations run, with the tests that fail:** region factors ignored (`stormy_regions_…`,
+  `fronts_and_overrides_…`); no cross-fade (`the_wind_turns_…`); the plugin not following
+  (`the_plugin_makes_…`).
+- **Still open.** `bench_wind_one` and `bench_wind_batch` are not written. Environment rendering's
+  GPU wind texture still uploads the P2 parameters; reading a following field is its WP.
 
 ### WTHR-06 Snapshot and replication
 

@@ -19,6 +19,7 @@ pub mod profile;
 pub mod shaders;
 pub mod stack;
 pub mod timing;
+pub mod volume;
 
 pub use access::{
     cas_sharpen, cas_sharpen_hdr, sharpen_proxy, sharpen_unproxy, AccessSettings, ColorVision,
@@ -46,6 +47,7 @@ pub use profile::{
 pub use stack::{
     halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings, REDUCED_MOTION,
 };
+pub use volume::{blend_volumes, PostOverrides, PostVolume, VolumeShape};
 
 /// Errors from post.
 #[derive(Debug, thiserror::Error)]

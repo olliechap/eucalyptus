@@ -204,6 +204,9 @@ struct Look {
     /// How much of the weather is snow, `0..=1`: that share of the temperature is held at or
     /// below freezing.
     snow: f32,
+    /// The wind's mean speed and its gusts under this weather, as multiples of the climate's.
+    wind_factor: f32,
+    gust_factor: f32,
 }
 
 impl Look {
@@ -222,6 +225,8 @@ impl Look {
             } else {
                 0.0
             },
+            wind_factor: 1.0 + (state.kind.wind_factor() - 1.0) * state.intensity,
+            gust_factor: 1.0 + (state.kind.gust_factor() - 1.0) * state.intensity,
         }
     }
 
@@ -241,6 +246,8 @@ impl Look {
             temperature_offset_c: mix(self.temperature_offset_c, other.temperature_offset_c),
             humidity_offset: mix(self.humidity_offset, other.humidity_offset),
             snow: mix(self.snow, other.snow),
+            wind_factor: mix(self.wind_factor, other.wind_factor),
+            gust_factor: mix(self.gust_factor, other.gust_factor),
         }
     }
 }
@@ -523,21 +530,42 @@ impl WeatherGrid {
         if let Some(over) = self.winning_override(id) {
             return Some(over.state.cleaned());
         }
+        let look = self.look_under_fronts(id, region);
+        Some(self.dress(&look))
+    }
+
+    /// The chain's look of a region now, blended toward each front over its centre.
+    fn look_under_fronts(&self, id: RegionId, region: &Region) -> Look {
         let mut look = region_look(region, self.now_s);
-        if !self.fronts.is_empty() {
-            let centre = self.region_centre(id)?;
-            for slot in &self.fronts {
-                let front = &slot.front;
-                let (dx, dz) = (centre.0.x - front.centre.0.x, centre.0.z - front.centre.0.z);
-                let weight = front.weight_at((dx * dx + dz * dz).sqrt());
-                if weight > 0.0 {
-                    let mut carried = Look::of(&front.profile.cleaned());
-                    carried.temperature_offset_c += front.kind.temperature_delta_c();
-                    look = look.lerp(&carried, weight);
-                }
+        if self.fronts.is_empty() {
+            return look;
+        }
+        let Some(centre) = self.region_centre(id) else {
+            return look;
+        };
+        for slot in &self.fronts {
+            let front = &slot.front;
+            let (dx, dz) = (centre.0.x - front.centre.0.x, centre.0.z - front.centre.0.z);
+            let weight = front.weight_at((dx * dx + dz * dz).sqrt());
+            if weight > 0.0 {
+                let mut carried = Look::of(&front.profile.cleaned());
+                carried.temperature_offset_c += front.kind.temperature_delta_c();
+                look = look.lerp(&carried, weight);
             }
         }
-        Some(self.dress(&look))
+        look
+    }
+
+    /// How a region's weather scales the wind now: `(speed, gusts)` as multiples of the
+    /// climate's mean speed and the wind profile's gusts. Both ramp with the weather, under
+    /// fronts too. `None` for an id outside the grid.
+    pub fn region_wind(&self, id: RegionId) -> Option<(f32, f32)> {
+        let region = self.regions.get(id.0 as usize)?;
+        let look = match self.winning_override(id) {
+            Some(over) => Look::of(&over.state.cleaned()),
+            None => self.look_under_fronts(id, region),
+        };
+        Some((look.wind_factor, look.gust_factor))
     }
 
     // ---------- Fronts ----------

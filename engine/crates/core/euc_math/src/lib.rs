@@ -1,8 +1,8 @@
 //! `euc_math`: vectors, matrices ([`matrix`]), transforms, AABBs, world positions, PCG streams
 //! derived with SplitMix64, a stateless hashing RNG, quantisers ([`quant`]), a bit writer and
 //! reader ([`bits`]), deterministic transcendentals ([`det`]), Poisson-disc sampling
-//! ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]) and fixed-size glyph layout
-//! ([`glyph_grid`]).
+//! ([`distributions`]), seeded noise ([`noise`]), splines ([`spline`]), cell-relative world positions ([`world_quant`]) and fixed-size glyph
+//! layout ([`glyph_grid`]).
 //!
 //! The full module (SIMD lanes, fixed point) is specified in the math module
 //! doc. This crate implements the public behaviour the rest of the engine calls.
@@ -20,6 +20,7 @@ pub mod noise;
 pub mod quant;
 pub mod sight;
 pub mod spline;
+pub mod world_quant;
 
 pub use bits::{BitError, BitReader, BitWriter};
 pub use bounds::{error_bounds, BoundUnit, ErrorBound};
@@ -31,6 +32,7 @@ pub use noise::Noise;
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
 pub use sight::{SightShape, SightVolume};
 pub use spline::{MathError, Spline, SplineKind};
+pub use world_quant::{CellFrame, QuantBits, QuantizedWorldPos};
 
 use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
