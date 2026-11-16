@@ -871,9 +871,11 @@ fixed-input regression tests; no PR has to change them.
 - Mutations: 9 of 9 on the core query (`ci-logs/phys24-mutations.log`) and 13 of 13 on the
   clip, the hull frame, the `f32` frame change and the refusal sites
   (`ci-logs/phys24-pr1-mutations.log`).
-- Cost: the clip and frame change add 7% to 55% (0.02 to 0.16 µs) per call over the unclipped
-  core query, still cheaper than main's whole-capsule query except the 1 km box from the top,
-  level with it; `move_and_slide` is at or below main's in every scene
+- Cost, on a quiet host: the clip and frame change add 9% to 62% (0.03 to 0.15 µs) per call
+  over the unclipped core query on a single shape, still cheaper than main's whole-capsule
+  query (the 1 km box least, 0.85× from the top and 0.99× from the side); a compound of 64 hulls
+  seen from the side, its bounds meeting many parts, is 1.12× main's query and 0.84× the
+  unclipped core's. `move_and_slide` is below main's in every scene
   (`ci-logs/phys24-cuboid-clip.md`).
 - Soaks (10 minutes, 16 clients, seeds 1 to 3, `ci-logs/phys24-soak-seed*.txt`): 0 `Review`
   and 0 `Restrict` on every seed, 0 final-check zeroings (PR A's soaks had 4, 0 and 2, of
