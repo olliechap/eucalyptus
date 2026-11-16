@@ -1,0 +1,595 @@
+//! The HLOD builder: for every cell at level 1 and above with content below it, one proxy mesh
+//! that stands in for that content while it is not loaded.
+//!
+//! The grid's levels are the HLOD levels. A cell's proxy is built from its four children: the
+//! objects placed in them, and the children's own proxies, which stand for everything further
+//! down. So a level 1 proxy merges the objects of its level 0 cells, a level 2 proxy merges four
+//! level 1 proxies and the objects placed at level 1, and so on to the top of the grid. Each
+//! proxy is merged, cut to a triangle budget with the asset pipeline's simplifier
+//! ([`euc_asset_pipeline::simplify_mesh`]) and written as a regular cooked mesh, with an
+//! [`HlodDesc`] that names its materials. Every level has the same budget and four times the
+//! ground, so detail thins by a quarter per level, and no proxy is built from more than its own
+//! children whatever the size of the world.
+//!
+//! A proxy keeps positions, normals and the first UV set, and one submesh per source material,
+//! in material id order. It has no tangents, second UVs, colours, skin or blend shapes, and no
+//! baked material atlas (v2).
+//!
+//! Cook output is deterministic: sources are taken in guid order and children in cell order, so
+//! the same world gives the same bytes whatever order its objects arrive in.
+
+use std::collections::BTreeMap;
+
+use euc_asset_db::{AssetId, ContentHash};
+use euc_asset_pipeline::ir::Submesh;
+use euc_asset_pipeline::{
+    decode_cooked_mesh, encode_cooked_mesh, generate_normals, simplify_mesh, MeshIr,
+    SimplifySettings,
+};
+use euc_math::{Quat, Vec3, WorldPos};
+use euc_world::{
+    hlod_origin, CellId, GridDesc, HlodDesc, PayloadRecord, HLOD_DESC_KIND, HLOD_MESH_KIND,
+};
+
+use crate::ManifestBuilder;
+
+/// One placed object the HLOD cook can stand in for: a static mesh with a transform.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HlodSource {
+    /// The object's persistent identity (`EntityGuid`'s value).
+    pub guid: u64,
+    /// The cell the object is assigned to ([`crate::assign_objects`]).
+    pub cell: CellId,
+    /// The object's cooked mesh.
+    pub mesh: AssetId,
+    /// The hash of that cooked mesh's bytes. The cook refuses a mesh whose bytes do not match,
+    /// so a proxy is a function of the hashes its sources name.
+    pub mesh_hash: ContentHash,
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub scale: Vec3,
+    /// The object's materials, by the material index of the mesh's submeshes. A submesh with no
+    /// index, or one past the end, gets the default material ([`AssetId::NONE`]).
+    pub materials: Vec<AssetId>,
+}
+
+/// Where the HLOD cook reads cooked meshes from.
+pub trait HlodMeshes: Sync {
+    /// The cooked bytes (`MSH2`) of `mesh`, or why there are none.
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String>;
+}
+
+impl HlodMeshes for BTreeMap<AssetId, Vec<u8>> {
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String> {
+        self.get(&mesh)
+            .cloned()
+            .ok_or_else(|| "no such mesh".to_string())
+    }
+}
+
+/// How proxies are built. The defaults are those of the `world.hlod_*` settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HlodSettings {
+    /// Most triangles in one proxy (`world.hlod_max_triangles`). A hard cap.
+    pub max_triangles: u32,
+    /// How far the simplifier may move a surface before it stops being careful, as a share of
+    /// the proxy's extent (`world.hlod_max_error`). Past it the triangle cap still holds.
+    pub max_error: f32,
+    /// An object smaller than this share of the proxy's cell is left out
+    /// (`world.hlod_min_size_ratio`).
+    pub min_size_ratio: f32,
+}
+
+impl Default for HlodSettings {
+    fn default() -> Self {
+        Self {
+            max_triangles: 20_000,
+            max_error: 0.005,
+            min_size_ratio: 1.0 / 128.0,
+        }
+    }
+}
+
+/// Why the HLOD cook stopped.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum HlodError {
+    #[error("bad HLOD settings: {0}")]
+    BadSettings(String),
+    #[error("bad cell grid: {0}")]
+    BadGrid(String),
+    #[error("two objects have the guid {0:016x}")]
+    DuplicateGuid(u64),
+    #[error("object {guid:016x} is in cell {cell}, which is not in the world's grid")]
+    CellOutsideGrid { guid: u64, cell: CellId },
+    #[error("object {guid:016x} has a transform the cook cannot use: {reason}")]
+    BadTransform { guid: u64, reason: &'static str },
+    #[error("object {guid:016x}: mesh {mesh}: {reason}")]
+    Mesh {
+        guid: u64,
+        mesh: AssetId,
+        reason: String,
+    },
+    #[error(
+        "object {guid:016x}: mesh {mesh} is not the bytes the object names \
+         (it was cooked again since the object's hash was taken)"
+    )]
+    StaleMesh { guid: u64, mesh: AssetId },
+    #[error("the proxy of cell {cell} could not be built: {reason}")]
+    Proxy { cell: CellId, reason: String },
+}
+
+/// What one proxy was built from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HlodProxyStats {
+    /// Objects placed in the cell's children that are in the proxy.
+    pub direct_sources: u32,
+    /// Objects placed in the cell's children that were too small to keep.
+    pub skipped_small: u32,
+    /// Child proxies merged in.
+    pub child_proxies: u32,
+    /// Triangles before and after simplification.
+    pub triangles_in: u32,
+    pub triangles_out: u32,
+}
+
+/// One cell's cooked HLOD proxy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HlodProxy {
+    pub cell: CellId,
+    /// Sub-assets of the world: `hlod/<cell>/mesh` and `hlod/<cell>/desc`.
+    pub mesh_id: AssetId,
+    pub desc_id: AssetId,
+    /// The proxy mesh, a cooked mesh (`MSH2`) with meshlets.
+    pub mesh: Vec<u8>,
+    /// The encoded [`HlodDesc`].
+    pub desc_bytes: Vec<u8>,
+    pub desc: HlodDesc,
+    pub stats: HlodProxyStats,
+}
+
+/// Result of [`build_hlod`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HlodBuild {
+    /// Every proxy, in manifest order ([`CellId::morton_key`]).
+    pub proxies: Vec<HlodProxy>,
+}
+
+impl HlodBuild {
+    pub fn proxy(&self, cell: CellId) -> Option<&HlodProxy> {
+        self.proxies.iter().find(|p| p.cell == cell)
+    }
+
+    /// Lists every proxy in the world manifest: its mesh and its descriptor as payloads of its
+    /// cell, its materials as the cell's dependencies, and its height range.
+    pub fn add_to_manifest(&self, manifest: &mut ManifestBuilder) {
+        for proxy in &self.proxies {
+            for (kind, asset, bytes) in [
+                (HLOD_MESH_KIND, proxy.mesh_id, &proxy.mesh),
+                (HLOD_DESC_KIND, proxy.desc_id, &proxy.desc_bytes),
+            ] {
+                manifest.add_payload(
+                    proxy.cell,
+                    PayloadRecord {
+                        kind,
+                        layer: None,
+                        asset,
+                        level: 0,
+                        stored_bytes: bytes.len() as u32,
+                        raw_bytes: bytes.len() as u32,
+                    },
+                );
+            }
+            for material in &proxy.desc.materials {
+                if *material != AssetId::NONE {
+                    manifest.add_dependency(proxy.cell, *material);
+                }
+            }
+            manifest.include_height(
+                proxy.cell,
+                proxy.desc.bounds_min[1],
+                proxy.desc.bounds_max[1],
+            );
+        }
+    }
+}
+
+/// The asset ids of a cell's proxy mesh and descriptor: sub-assets of `world`.
+pub fn hlod_asset_ids(world: AssetId, cell: CellId) -> (AssetId, AssetId) {
+    (
+        AssetId::derive(world, &format!("hlod/{cell}/mesh")),
+        AssetId::derive(world, &format!("hlod/{cell}/desc")),
+    )
+}
+
+/// Builds the HLOD proxy of every cell at level 1 and above that has an object below it.
+///
+/// `world` is the world's asset id; the proxies are its sub-assets. A cell whose content is all
+/// too small to keep gets no proxy. The result does not depend on the order of `sources`.
+pub fn build_hlod(
+    grid: &GridDesc,
+    world: AssetId,
+    sources: &[HlodSource],
+    meshes: &dyn HlodMeshes,
+    settings: &HlodSettings,
+) -> Result<HlodBuild, HlodError> {
+    check_settings(settings)?;
+    grid.validate()
+        .map_err(|e| HlodError::BadGrid(e.to_string()))?;
+    let by_parent = group_sources(grid, sources)?;
+    let mut proxies: Vec<HlodProxy> = Vec::new();
+    // The proxies of the level below the one being built, by cell.
+    let mut below: BTreeMap<CellId, HlodProxy> = BTreeMap::new();
+    for level in 1..=grid.top_level() {
+        let mut inputs: BTreeMap<CellId, ProxyInput<'_>> = BTreeMap::new();
+        for (cell, sources) in by_parent.range(level_range(level)) {
+            inputs.entry(*cell).or_default().sources = sources.clone();
+        }
+        for (child, proxy) in &below {
+            if let Some(parent) = child.parent().filter(|p| grid.contains_cell(*p)) {
+                inputs.entry(parent).or_default().children.push(proxy);
+            }
+        }
+        let mut built = BTreeMap::new();
+        for (cell, input) in &inputs {
+            if let Some(proxy) = build_proxy(grid, world, *cell, input, meshes, settings)? {
+                built.insert(*cell, proxy);
+            }
+        }
+        proxies.extend(std::mem::replace(&mut below, built).into_values());
+    }
+    proxies.extend(below.into_values());
+    proxies.sort_unstable_by_key(|p| p.cell.morton_key());
+    Ok(HlodBuild { proxies })
+}
+
+fn check_settings(settings: &HlodSettings) -> Result<(), HlodError> {
+    let bad = |what: &str| Err(HlodError::BadSettings(what.to_string()));
+    if settings.max_triangles == 0 {
+        return bad("a proxy needs a triangle budget of at least 1");
+    }
+    if !settings.max_error.is_finite() || !(0.0..=1.0).contains(&settings.max_error) {
+        return bad("the error bound is a share of the proxy's extent, from 0 to 1");
+    }
+    if !settings.min_size_ratio.is_finite() || !(0.0..=1.0).contains(&settings.min_size_ratio) {
+        return bad("the smallest object kept is a share of the cell, from 0 to 1");
+    }
+    Ok(())
+}
+
+/// Every id of `level`, as a range of the id order (level is the id's top field).
+fn level_range(level: u8) -> std::ops::RangeInclusive<CellId> {
+    let low = CellId::new(level, 0, 0, 0);
+    let high = CellId::new(
+        level,
+        CellId::MAX_COORD,
+        CellId::MAX_COORD,
+        CellId::MAX_SLAB,
+    );
+    match (low, high) {
+        (Some(low), Some(high)) => low..=high,
+        // No such level: an empty range.
+        _ => CellId::from_bits(1)..=CellId::from_bits(0),
+    }
+}
+
+/// Checks the sources and groups them by the parent of their cell, each group in guid order.
+/// An object in a top-level cell has no cell above it and is in no proxy.
+fn group_sources<'a>(
+    grid: &GridDesc,
+    sources: &'a [HlodSource],
+) -> Result<BTreeMap<CellId, Vec<&'a HlodSource>>, HlodError> {
+    let mut ordered: Vec<&HlodSource> = sources.iter().collect();
+    ordered.sort_unstable_by_key(|s| s.guid);
+    if let Some(pair) = ordered.windows(2).find(|w| w[0].guid == w[1].guid) {
+        return Err(HlodError::DuplicateGuid(pair[0].guid));
+    }
+    let mut by_parent: BTreeMap<CellId, Vec<&HlodSource>> = BTreeMap::new();
+    for source in ordered {
+        let guid = source.guid;
+        if !grid.contains_cell(source.cell) {
+            return Err(HlodError::CellOutsideGrid {
+                guid,
+                cell: source.cell,
+            });
+        }
+        let bad = |reason| Err(HlodError::BadTransform { guid, reason });
+        let p = source.position.0;
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return bad("the position is not finite");
+        }
+        if !source.rotation.is_normalized() {
+            return bad("the rotation is not a unit quaternion");
+        }
+        let s = source.scale;
+        if ![s.x, s.y, s.z].iter().all(|v| v.is_finite() && *v != 0.0) {
+            return bad("the scale is zero or not finite");
+        }
+        if let Some(parent) = source.cell.parent().filter(|p| grid.contains_cell(*p)) {
+            by_parent.entry(parent).or_default().push(source);
+        }
+    }
+    Ok(by_parent)
+}
+
+#[derive(Default)]
+struct ProxyInput<'a> {
+    /// Objects placed in the cell's children, in guid order.
+    sources: Vec<&'a HlodSource>,
+    /// The children's proxies, in cell order.
+    children: Vec<&'a HlodProxy>,
+}
+
+/// The triangles of one material, as they are merged.
+#[derive(Default)]
+struct Group {
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uv0: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+/// The index ranges of a mesh and the material index each is drawn with.
+fn submesh_ranges(mesh: &MeshIr) -> Vec<Submesh> {
+    if mesh.submeshes.is_empty() {
+        vec![Submesh {
+            first_index: 0,
+            index_count: mesh.indices.len() as u32,
+            material: Some(0),
+        }]
+    } else {
+        mesh.submeshes.clone()
+    }
+}
+
+/// Appends one submesh of `mesh` to `group`, each vertex it uses once, placed by `place`.
+/// `flip` reverses the winding (a mirrored object).
+fn append(
+    group: &mut Group,
+    mesh: &MeshIr,
+    normals: &[[f32; 3]],
+    range: &Submesh,
+    flip: bool,
+    place: &dyn Fn([f32; 3], [f32; 3]) -> ([f32; 3], [f32; 3]),
+) {
+    let mut remap = vec![u32::MAX; mesh.positions.len()];
+    let start = range.first_index as usize;
+    let indices = &mesh.indices[start..start + range.index_count as usize];
+    for triangle in indices.as_chunks::<3>().0 {
+        let mut corners = *triangle;
+        if flip {
+            corners.swap(1, 2);
+        }
+        for corner in corners {
+            let v = corner as usize;
+            if remap[v] == u32::MAX {
+                remap[v] = group.positions.len() as u32;
+                let (position, normal) = place(mesh.positions[v], normals[v]);
+                group.positions.push(position);
+                group.normals.push(normal);
+                group
+                    .uv0
+                    .push(mesh.uv0.get(v).copied().unwrap_or([0.0, 0.0]));
+            }
+            group.indices.push(remap[v]);
+        }
+    }
+}
+
+fn normalize(n: Vec3) -> [f32; 3] {
+    let unit = n.normalize_or_zero();
+    if unit == Vec3::ZERO {
+        [0.0, 1.0, 0.0]
+    } else {
+        [unit.x, unit.y, unit.z]
+    }
+}
+
+fn build_proxy(
+    grid: &GridDesc,
+    world: AssetId,
+    cell: CellId,
+    input: &ProxyInput<'_>,
+    meshes: &dyn HlodMeshes,
+    settings: &HlodSettings,
+) -> Result<Option<HlodProxy>, HlodError> {
+    let fail = |reason: String| HlodError::Proxy { cell, reason };
+    let origin = hlod_origin(cell, grid).0;
+    let mut groups: BTreeMap<AssetId, Group> = BTreeMap::new();
+    let mut stats = HlodProxyStats::default();
+    let mut source_count = 0u64;
+    let mut child_error = 0.0f32;
+
+    // The children's proxies first, in cell order: each moved from its own origin to this one.
+    for child in &input.children {
+        let mesh = decode_cooked_mesh(&child.mesh)
+            .map_err(|e| fail(format!("the proxy of {} does not decode: {e}", child.cell)))?;
+        let from = hlod_origin(child.cell, grid).0;
+        let shift = [(from.x - origin.x) as f32, 0.0, (from.z - origin.z) as f32];
+        let ranges = submesh_ranges(&mesh);
+        if mesh.normals.len() != mesh.positions.len() || ranges.len() != child.desc.materials.len()
+        {
+            return Err(fail(format!(
+                "the proxy of {} does not match its descriptor",
+                child.cell
+            )));
+        }
+        for (range, material) in ranges.iter().zip(&child.desc.materials) {
+            append(
+                groups.entry(*material).or_default(),
+                &mesh,
+                &mesh.normals,
+                range,
+                false,
+                &|p, n| ([p[0] + shift[0], p[1], p[2] + shift[2]], n),
+            );
+        }
+        stats.child_proxies += 1;
+        source_count += u64::from(child.desc.source_count);
+        child_error = child_error.max(child.desc.error_m);
+    }
+
+    // Then the objects placed in the children, in guid order. A mesh many objects share is
+    // read and decoded once.
+    let min_size = settings.min_size_ratio * grid.cell_size_m(cell.level()) as f32;
+    let mut decoded: BTreeMap<AssetId, (ContentHash, MeshIr, Vec<[f32; 3]>)> = BTreeMap::new();
+    for source in &input.sources {
+        let guid = source.guid;
+        let mesh_error = |reason: String| HlodError::Mesh {
+            guid,
+            mesh: source.mesh,
+            reason,
+        };
+        if let std::collections::btree_map::Entry::Vacant(slot) = decoded.entry(source.mesh) {
+            let bytes = meshes.cooked_mesh(source.mesh).map_err(mesh_error)?;
+            let mesh = decode_cooked_mesh(&bytes).map_err(|e| mesh_error(e.to_string()))?;
+            mesh.validate().map_err(|e| mesh_error(e.to_string()))?;
+            let normals = if mesh.normals.len() == mesh.positions.len() {
+                mesh.normals.clone()
+            } else {
+                generate_normals(&mesh.positions, &mesh.indices)
+            };
+            slot.insert((ContentHash::of(&bytes), mesh, normals));
+        }
+        let (hash, mesh, normals) = &decoded[&source.mesh];
+        if *hash != source.mesh_hash {
+            return Err(HlodError::StaleMesh {
+                guid,
+                mesh: source.mesh,
+            });
+        }
+        let Some((low, high)) = mesh.bounds() else {
+            continue;
+        };
+        let scale = source.scale;
+        let size = [scale.x, scale.y, scale.z]
+            .iter()
+            .enumerate()
+            .map(|(axis, s)| (high[axis] - low[axis]) * s.abs())
+            .fold(0.0f32, f32::max);
+        if size < min_size {
+            stats.skipped_small += 1;
+            continue;
+        }
+        let rotation = source.rotation;
+        let offset = [
+            source.position.0.x - origin.x,
+            source.position.0.y - origin.y,
+            source.position.0.z - origin.z,
+        ];
+        let place = |p: [f32; 3], n: [f32; 3]| {
+            let turned = rotation.rotate(Vec3::new(p[0] * scale.x, p[1] * scale.y, p[2] * scale.z));
+            // The object's offset is added in f64, so a far cell keeps its precision.
+            let position = [
+                (f64::from(turned.x) + offset[0]) as f32,
+                (f64::from(turned.y) + offset[1]) as f32,
+                (f64::from(turned.z) + offset[2]) as f32,
+            ];
+            // A normal goes through the inverse scale.
+            let normal = rotation.rotate(Vec3::new(n[0] / scale.x, n[1] / scale.y, n[2] / scale.z));
+            (position, normalize(normal))
+        };
+        let flip = scale.x * scale.y * scale.z < 0.0;
+        for range in submesh_ranges(mesh) {
+            let material = range
+                .material
+                .and_then(|index| source.materials.get(index as usize))
+                .copied()
+                .unwrap_or(AssetId::NONE);
+            append(
+                groups.entry(material).or_default(),
+                mesh,
+                normals,
+                &range,
+                flip,
+                &place,
+            );
+        }
+        stats.direct_sources += 1;
+        source_count += 1;
+    }
+
+    // One mesh, one submesh per material, in material order.
+    let mut merged = MeshIr {
+        name: format!("hlod {cell}"),
+        ..MeshIr::default()
+    };
+    let mut materials: Vec<AssetId> = Vec::new();
+    for (material, group) in &groups {
+        if group.indices.is_empty() {
+            continue;
+        }
+        let base = u32::try_from(merged.positions.len())
+            .ok()
+            .filter(|base| base.checked_add(group.positions.len() as u32).is_some())
+            .ok_or_else(|| fail("its content has more than 2^32 vertices".into()))?;
+        let first_index = u32::try_from(merged.indices.len())
+            .ok()
+            .filter(|first| first.checked_add(group.indices.len() as u32).is_some())
+            .ok_or_else(|| fail("its content has more than 2^32 indices".into()))?;
+        merged.positions.extend(&group.positions);
+        merged.normals.extend(&group.normals);
+        merged.uv0.extend(&group.uv0);
+        merged
+            .indices
+            .extend(group.indices.iter().map(|i| i + base));
+        merged.submeshes.push(Submesh {
+            first_index,
+            index_count: group.indices.len() as u32,
+            material: Some(materials.len() as u32),
+        });
+        materials.push(*material);
+    }
+    if merged.indices.is_empty() {
+        return Ok(None);
+    }
+    if merged.positions.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(fail("a vertex is not finite once placed".into()));
+    }
+    let extent = merged
+        .bounds()
+        .map(|(low, high)| (0..3).map(|a| high[a] - low[a]).fold(0.0f32, f32::max))
+        .unwrap_or(0.0);
+    let (mut mesh, simplified) = simplify_mesh(
+        &merged,
+        &SimplifySettings {
+            max_triangles: settings.max_triangles as usize,
+            max_error: settings.max_error,
+            force_count: true,
+        },
+    )
+    .map_err(|e| fail(e.to_string()))?;
+    stats.triangles_in = simplified.triangles_in as u32;
+    stats.triangles_out = simplified.triangles_out as u32;
+    if mesh.indices.is_empty() {
+        return Ok(None);
+    }
+    // The simplifier drops a submesh it leaves empty: keep the materials of those that stay.
+    let mut kept = Vec::with_capacity(mesh.submeshes.len());
+    for (slot, submesh) in mesh.submeshes.iter_mut().enumerate() {
+        kept.push(materials[submesh.material.unwrap_or(0) as usize]);
+        submesh.material = Some(slot as u32);
+    }
+    let (bounds_min, bounds_max) = mesh.bounds().unwrap_or(([0.0; 3], [0.0; 3]));
+    let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
+    let desc = HlodDesc {
+        cell,
+        mesh: mesh_id,
+        source_count: u32::try_from(source_count).unwrap_or(u32::MAX),
+        triangle_count: mesh.triangle_count() as u32,
+        error_m: child_error + simplified.error * extent,
+        bounds_min,
+        bounds_max,
+        materials: kept,
+    };
+    let desc_bytes = desc.encode().map_err(|e| fail(e.to_string()))?;
+    let mesh = encode_cooked_mesh(&mesh).map_err(|e| fail(e.to_string()))?;
+    Ok(Some(HlodProxy {
+        cell,
+        mesh_id,
+        desc_id,
+        mesh,
+        desc_bytes,
+        desc,
+        stats,
+    }))
+}
