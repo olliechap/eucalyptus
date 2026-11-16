@@ -138,6 +138,8 @@ pub struct PredictionStats {
     pub ahead: u64,
     /// See [`ReconcileReport::before_history`].
     pub before_history: u64,
+    /// Server states the client snapped to: `too_old` plus `ahead` (NETC-28).
+    pub snaps: u64,
     pub late_ownership: u64,
     pub resyncs: u64,
     /// Predicted spawns a server entity matched by key (NETC-14).
@@ -286,6 +288,10 @@ pub struct PredictionClient {
     /// their pending values are kept, and compared whole with the first state inside the
     /// history. Sorted by entity.
     carried: Vec<(Entity, u64)>,
+    /// Whether the last reconcile snapped, and the newest tick of the last snap warning: one
+    /// warning a streak of snapping reconciles, at most one a `tick_hz` predicted ticks.
+    snapping: bool,
+    snap_warned: Option<u64>,
     /// Pending ownership changes seen, by NetEntity bits: their `at_tick`.
     seen: BTreeMap<u32, u64>,
     /// The NetEntities mapped at the last update, sorted.
@@ -345,6 +351,8 @@ impl PredictionClient {
             newest: None,
             history_from: None,
             carried: Vec::new(),
+            snapping: false,
+            snap_warned: None,
             seen: BTreeMap::new(),
             mapped: Vec::new(),
             late: 0,
@@ -1218,6 +1226,29 @@ impl PredictionClient {
         }
     }
 
+    /// One warning a streak of snapping reconciles, at most one a second of predicted ticks
+    /// (never wall clock: this runs on the fixed tick).
+    /// Returns whether it warned.
+    fn warn_snap(&mut self, first: Option<(u64, &'static str)>, newest: u64) -> bool {
+        let Some((t, why)) = first else {
+            self.snapping = false;
+            return false;
+        };
+        let hz = u64::from(self.config.tick_hz.max(1));
+        let due = self
+            .snap_warned
+            .is_none_or(|w| newest < w || newest - w >= hz);
+        let warn = !self.snapping && due;
+        if warn {
+            tracing::warn!(
+                "netcode: snapped to the server state of tick {t} at predicted tick {newest} ({why})"
+            );
+            self.snap_warned = Some(newest);
+        }
+        self.snapping = true;
+        warn
+    }
+
     /// Writes every pending server value of `entity` and moves its body.
     fn write_server(&self, world: &mut World, entity: Entity) {
         let poses: Vec<BodyPose> = lock(&self.shared)
@@ -1275,6 +1306,8 @@ impl PredictionClient {
         let mut wrong: Vec<(Entity, u64)> = Vec::new();
         let mut snapped: Vec<Entity> = Vec::new();
         let mut snap = false;
+        // The first state snapped to, and why, for the warning.
+        let mut first_snap: Option<(u64, &'static str)> = None;
         for &e in &entities {
             let Some(t) = lock(&self.shared)
                 .iter()
@@ -1331,6 +1364,7 @@ impl PredictionClient {
             let _ = world.insert(e, state(ServerStateOutcome::Matched));
             if t > newest {
                 report.ahead += 1;
+                first_snap.get_or_insert((t, "ahead"));
                 let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
@@ -1339,6 +1373,7 @@ impl PredictionClient {
             }
             let Some(slot) = self.slot(t).filter(|_| t >= oldest) else {
                 report.too_old += 1;
+                first_snap.get_or_insert((t, "too_old"));
                 let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
@@ -1379,6 +1414,14 @@ impl PredictionClient {
             }
             self.capture(world, newest);
             self.history_from = Some(newest);
+        }
+        let _ = self.warn_snap(first_snap, newest);
+        if report.before_history > 0 {
+            tracing::debug!(
+                "netcode: skipped {} server states from before the history, which starts at tick {:?}",
+                report.before_history,
+                self.history_from
+            );
         }
         // Local predicted spawns whose server entity is here (NETC-16): one whose server state
         // equals the copy's history at its tick is put in the copy's place now, history and all;
@@ -1484,6 +1527,7 @@ impl PredictionClient {
         s.too_old += u64::from(report.too_old);
         s.ahead += u64::from(report.ahead);
         s.before_history += u64::from(report.before_history);
+        s.snaps += u64::from(report.too_old) + u64::from(report.ahead);
         s.late_ownership += u64::from(report.late_ownership);
         self.last = report.clone();
         report
@@ -1682,4 +1726,29 @@ pub fn take_timing_report(
 ) -> Option<Result<ServerTimingReport, NetcodeError>> {
     let (_, bytes) = client.take_owner_slot()?;
     Some(ServerTimingReport::from_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NETC-28: the snap warning comes once a streak of snapping reconciles, and at most once a
+    /// `tick_hz` predicted ticks, counted in ticks.
+    #[test]
+    fn the_snap_warning_is_once_a_streak_and_at_most_once_a_second_of_ticks() {
+        let mut p = PredictionClient::new(Prediction::new(), PredictionConfig::default());
+        let snap = Some((90, "too_old"));
+        // A streak: the first snap warns, the rest of the streak does not.
+        assert!(p.warn_snap(snap, 100));
+        assert!(!p.warn_snap(snap, 101));
+        assert!(!p.warn_snap(snap, 102));
+        // A reconcile with no snap ends the streak, but a new one inside 60 ticks stays quiet.
+        assert!(!p.warn_snap(None, 103));
+        assert!(!p.warn_snap(snap, 159));
+        assert!(!p.warn_snap(None, 160));
+        // 60 ticks after the last warning, a new streak warns again.
+        assert!(p.warn_snap(snap, 161));
+        assert!(!p.warn_snap(None, 162));
+        assert!(!p.warn_snap(snap, 163));
+    }
 }
