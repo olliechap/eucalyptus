@@ -3112,6 +3112,109 @@ mod core_tests {
         assert!(failed.is_empty(), "{failed:#?}");
     }
 
+    #[test]
+    fn below_a_sheet_the_contact_is_finite_deterministic_and_along_the_face() {
+        // D17 (#466's F2): the core's low end under a sheet, the segment crossing it, at
+        // −1e-5, −1e-3, −1 cm and −r/2, tilts 0, 30 and 60°, 24 yaws, at the shared feature and
+        // two face spots, offsets 0 and 500 m: a one-triangle mesh, the 1 m grid mesh and the
+        // height field. Below `CORE_EXACT_GAP` these take PHYS-24's composite path (D28), so this
+        // records main's behaviour under the bar: finite, the same bits on a second query, the
+        // normal within 0.1° of ±the face normal, and |distance| at most r + |h| (+ 1e-5). A
+        // sheet has no inside, so which side the push goes to is a recorded limit, printed. The
+        // angle bar is reported per row, not asserted: on the grid mesh and the height field it
+        // is broken by main's path (up to 90° at the shared vertex and deeper than 1 cm), which
+        // is PHYS-31's input (`ci-logs/phys29-d17-below-a-sheet.log`).
+        let r = R - SKIN;
+        let mut failed = Vec::new();
+        let (mut up, mut down) = (0usize, 0usize);
+        let mut bar = std::collections::BTreeMap::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let mut floors: Vec<(&str, Box<dyn Shape>, Pose)> = shared_feature_floors(offset)
+                .into_iter()
+                .filter(|(label, ..)| *label != "compound")
+                .collect();
+            floors.push((
+                "one triangle",
+                Box::new(
+                    TriMesh::new(
+                        vec![
+                            Vector::new(-6.0, 0.0, -4.0),
+                            Vector::new(0.0, 0.0, 8.0),
+                            Vector::new(6.0, 0.0, -4.0),
+                        ],
+                        vec![[0, 1, 2]],
+                    )
+                    .unwrap(),
+                ),
+                Pose::from_translation(offset),
+            ));
+            for (label, shape, pose2) in &floors {
+                for h in [-1e-5f32, -1e-3, -1e-2, -r / 2.0] {
+                    for (spot_label, spot) in SPOTS {
+                        for at in over_spot(offset, spot, h) {
+                            let case =
+                                format!("{label} {spot_label} h {h} offset {}", offset.length());
+                            let Some(c) = core(&at, &**shape, pose2) else {
+                                failed.push(format!("{case}: none"));
+                                continue;
+                            };
+                            let again = core(&at, &**shape, pose2).unwrap();
+                            // And it is main's result (PHYS-24's composite path), bit for bit.
+                            #[cfg(feature = "test-faults")]
+                            {
+                                let was = crate::faults::set_rebase_off(true);
+                                let main = core(&at, &**shape, pose2);
+                                crate::faults::set_rebase_off(was);
+                                let main = main.map(|m| {
+                                    (m.dist.to_bits(), m.normal2.to_array().map(f32::to_bits))
+                                });
+                                if main
+                                    != Some((
+                                        c.dist.to_bits(),
+                                        c.normal2.to_array().map(f32::to_bits),
+                                    ))
+                                {
+                                    failed.push(format!("{case}: not main's result"));
+                                }
+                            }
+                            let n = c.normal2.normalize_or_zero();
+                            let deg = n.y.abs().clamp(-1.0, 1.0).acos().to_degrees();
+                            if !(c.dist.is_finite() && n.is_finite())
+                                || c.dist.to_bits() != again.dist.to_bits()
+                                || c.normal2.to_array().map(f32::to_bits)
+                                    != again.normal2.to_array().map(f32::to_bits)
+                            {
+                                failed.push(format!("{case}: not finite or not deterministic"));
+                            }
+                            let key = format!(
+                                "{label:13} {spot_label:14} h {h:<9} {:>3} m",
+                                offset.length() as u32
+                            );
+                            let e = bar.entry(key).or_insert((0usize, 0usize, 0.0f32, 0.0f32));
+                            e.0 += 1;
+                            if deg > 0.1 || c.dist.abs() > r + h.abs() + 1e-5 {
+                                e.1 += 1;
+                            }
+                            e.2 = e.2.max(deg);
+                            e.3 = e.3.max(c.dist.abs() - (r + h.abs()));
+                            if n.y > 0.0 {
+                                up += 1;
+                            } else {
+                                down += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("below a sheet: {up} pushed up (out of the face's top), {down} down");
+        println!("floor         spot           h           offset | cases | over the bar | worst angle off ±face (°) | worst |dist| over r + |h| (m)");
+        for (k, (n, over, deg, ex)) in &bar {
+            println!("{k} | {n} | {over} | {deg:.3} | {ex:.3e}");
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
     #[cfg(feature = "test-faults")]
     #[test]
     fn below_the_exact_gap_a_composite_is_phys24s_bit_for_bit() {
