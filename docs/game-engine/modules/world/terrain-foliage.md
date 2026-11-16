@@ -30,14 +30,27 @@ which quantises float source tiles so that neighbouring tiles decode their share
 bits. The plain-data types (`TerrainLayerId`, `TerrainSample`, `FoliageInstanceId`, `SplinePoint`,
 `TerrainError` and the small enums) are in place.
 
+Roads at cook time (TERR-07, review): `SplineRoad` with its lanes and inline `RoadProfile`; the
+cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::apply_roads`
+(height conform to the banked surface with a smoothstep falloff, surface and shoulder paint, by
+priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
+`extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
+with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
+navigation reads as data.
+
 Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
 `sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
 power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
-private fields with accessors and a `spacing_m`; `TerrainSample` has a `hole` flag.
+private fields with accessors and a `spacing_m`; `TerrainSample` has a `hole` flag. For roads
+(TERR-07): the conform keeps 1.5 samples beyond a road's edge on its surface before the falloff;
+`SplineRoad` has an `id` and an inline profile instead of a profile asset id; junctions are
+generated fan pads, not placed templates; lane metadata carries each lane's centre line.
 
 **Still to do.** Everything else: cell payload kinds and HLOD heightfields, colliders, the render
-features, layers as assets, the virtual texture, splines and roads, foliage, the exports, editing
-and the agent surface.
+features, layers as assets, the virtual texture, foliage, the exports, editing and the agent
+surface. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
+from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
+re-cook.
 
 ## Purpose and scope
 

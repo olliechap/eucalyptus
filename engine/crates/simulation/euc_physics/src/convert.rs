@@ -162,3 +162,70 @@ pub(crate) fn shared_shape(shape: &ShapeRef) -> Result<SharedShape, PhysicsError
         ShapeRef::Cooked(cooked) => crate::cooked::backend_shape(cooked),
     }
 }
+
+/// PHYS-24's hull cap at registration (`reviews/phys24-plan-review.md`, Addendum 3, T5 and T8):
+/// a hull, alone or as a compound's part, over `euc_physics_format::MAX_HULL_HALF_EXTENT_M`.
+/// The same check the cooker makes, here for every collider, cooked or built from a
+/// `ShapeRef`, in every build.
+pub(crate) fn check_hulls(
+    shape: &dyn rapier3d::parry::shape::Shape,
+) -> Result<(), euc_physics_format::HullTooLarge> {
+    fn one(
+        shape: &dyn rapier3d::parry::shape::Shape,
+        part: Option<usize>,
+    ) -> Result<(), euc_physics_format::HullTooLarge> {
+        let points = |h: &rapier3d::parry::shape::ConvexPolyhedron| {
+            h.points()
+                .iter()
+                .map(|p| [p.x, p.y, p.z])
+                .collect::<Vec<_>>()
+        };
+        if let Some(h) = shape.as_convex_polyhedron() {
+            return euc_physics_format::check_hull(points(h), part);
+        }
+        if let Some(h) = shape.as_round_convex_polyhedron() {
+            let half_extent =
+                euc_physics_format::hull_half_extent(points(&h.inner_shape)) + h.border_radius;
+            if half_extent > euc_physics_format::MAX_HULL_HALF_EXTENT_M || half_extent.is_nan() {
+                return Err(euc_physics_format::HullTooLarge { part, half_extent });
+            }
+        }
+        Ok(())
+    }
+    match shape.as_compound() {
+        Some(c) => c
+            .shapes()
+            .iter()
+            .enumerate()
+            .try_for_each(|(i, (_, s))| one(&**s, Some(i))),
+        None => one(shape, None),
+    }
+}
+
+/// A composite collider's parts, and a hull's points, are queried in the shape's own frame
+/// until PHYS-29's rebase, and lose about 3e-7 m of contact accuracy per metre from its
+/// origin (`ci-logs/phys24-cuboid-clip.md`): past this distance a load-time warning names it.
+pub(crate) const COMPOSITE_WARN_M: f32 = 35.0;
+
+/// How far a triangle mesh, height field, compound or hull reaches from its own origin (the
+/// farthest corner of its local AABB), or `None` for any other shape. A small hull far from its
+/// own origin, as a level-chunk export leaves it, has the same effect as a large composite
+/// (PR #443's review, F3).
+pub(crate) fn composite_reach(shape: &dyn rapier3d::parry::shape::Shape) -> Option<f32> {
+    if shape.as_trimesh().is_none()
+        && shape.as_heightfield().is_none()
+        && shape.as_compound().is_none()
+        && shape.as_convex_polyhedron().is_none()
+        && shape.as_round_convex_polyhedron().is_none()
+    {
+        return None;
+    }
+    let aabb = shape.compute_local_aabb();
+    let far = |lo: f32, hi: f32| lo.abs().max(hi.abs());
+    let (x, y, z) = (
+        far(aabb.mins.x, aabb.maxs.x),
+        far(aabb.mins.y, aabb.maxs.y),
+        far(aabb.mins.z, aabb.maxs.z),
+    );
+    Some((x * x + y * y + z * z).sqrt())
+}

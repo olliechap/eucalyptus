@@ -15,7 +15,7 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::query::{self as pq, Ray as PRay, ShapeCastOptions, ShapeCastStatus};
-use rapier3d::parry::shape::{FeatureId, Shape, SharedShape};
+use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
@@ -239,6 +239,184 @@ fn capsule_pairs() -> bool {
     }
 }
 
+/// The core segment's distance below which `core_contact` hands over to parry's general path:
+/// both are exact from 1e-3 m to 0.1 m, and the handover sits in the middle of that range.
+const CORE_HANDOVER: f32 = 1e-2;
+
+/// Whether `core_contact` hands a deep contact against `shape` over to parry's general path.
+/// The rule: shapes with flat faces hand over, and every other shape stays on the core.
+/// - Flat-faced: a cuboid, a convex hull, their rounded forms, a triangle, a triangle mesh, a
+///   height field and a half-space. Against a box or hull the whole capsule's query is exact
+///   once it is nearly its radius deep, where the segment's is not (`ci-logs/phys24-deep-rows.md`).
+/// - A compound hands over when every part does: parry's query runs part by part, and a cooked
+///   compound is made of convex hulls.
+/// - Everything else stays on the core, so a shape type parry adds later is on the safe side.
+///   That covers a ball, a cylinder and a cone: there the core is exact until its segment is
+///   inside, and the whole capsule's query is no better (a level cylinder is 90° off at every
+///   depth on it; `ci-logs/phys24-round-inside.txt`).
+fn hands_over(shape: &dyn Shape) -> bool {
+    use rapier3d::parry::shape::TypedShape as T;
+    match shape.as_typed_shape() {
+        T::Cuboid(_)
+        | T::RoundCuboid(_)
+        | T::ConvexPolyhedron(_)
+        | T::RoundConvexPolyhedron(_)
+        | T::Triangle(_)
+        | T::RoundTriangle(_)
+        | T::TriMesh(_)
+        | T::HeightField(_)
+        | T::HalfSpace(_) => true,
+        T::Compound(c) => c.shapes().iter().all(|(_, part)| hands_over(&**part)),
+        _ => false,
+    }
+}
+
+/// Whether the character capsule's contacts are computed on its core segment (PHYS-24). Off
+/// only under the `test-faults` switch that restores parry's general path for pin proofs.
+fn core_query() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::core_query_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// A capsule at `at` against `shape2` at `pose2`, measured on the capsule's core segment with
+/// its radius as a margin, as parry's own manifold path does for round shapes
+/// (`contact_manifold_pfm_pfm`): the segment is queried with `prediction + radius` through
+/// parry's normal dispatch, then the radius is taken off `dist` and `point1` is moved by it
+/// along `normal1`, onto the capsule's surface. GJK distance on the segment stays exact until
+/// the segment itself enters the shape; parry's query on the whole capsule runs EPA on a curved
+/// difference at any overlap and can be up to 90° off at a near touch (PHYS-24). Once the
+/// segment is within `CORE_HANDOVER` of the shape (the capsule nearly its radius deep), the
+/// whole capsule's query is used instead for a shape with flat faces (`hands_over`): against a
+/// box or hull it is exact there, and the segment's is not. In world
+/// space: `normal2` points out of `shape2`, towards the capsule. `None` beyond `prediction`.
+///
+/// The segment and radius are the capsule's own fields, which are what parry's
+/// `as_polygonal_feature_map` returns for a capsule (a test holds them equal); its result is a
+/// feature map, not a `Shape`, so it cannot go through the dispatch itself.
+pub(crate) fn core_contact(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape2: &dyn Shape,
+    prediction: f32,
+) -> Option<pq::Contact> {
+    // The handover distance is absolute: a capsule of radius 1 cm or less would hand over at a
+    // shallow overlap and bring back EPA at a near touch. Only the character capsule (0.33 m)
+    // comes here (PR #443's review, ruling 2).
+    debug_assert!(capsule.radius > 4.0 * CORE_HANDOVER, "{capsule:?}");
+    // A round cuboid or round hull is its inner shape with the border added to the capsule's
+    // radius: parry's segment query against the round shape itself can return no contact with
+    // the segment 1e-4 m from it (PR #443's recheck, `within_the_handover_the_push_is_along_the_face`),
+    // and the inner shape then takes the clip or the hull frame. The points go back to each
+    // shape's own surface.
+    if crate::local_frame::clips() {
+        let inner = if let Some(s) = shape2.as_round_cuboid() {
+            Some((&s.inner_shape as &dyn Shape, s.border_radius))
+        } else {
+            shape2
+                .as_round_convex_polyhedron()
+                .map(|s| (&s.inner_shape as &dyn Shape, s.border_radius))
+        };
+        if let Some((inner, border)) = inner {
+            let grown = Capsule {
+                segment: capsule.segment,
+                radius: capsule.radius + border,
+            };
+            let mut c = core_contact(at, &grown, pose2, inner, prediction)?;
+            c.point1 -= c.normal1 * border;
+            c.point2 += c.normal2 * border;
+            return Some(c);
+        }
+    }
+    // A cuboid, alone or as a compound's part, on a sub-box near the capsule, and a hull in its
+    // own frame built in `f64` (PHYS-24's Addenda 2 and 3): far support points and a rounded
+    // relative pose cost GJK accuracy in `f32`.
+    if let Some(b) = shape2.as_cuboid()
+        && crate::local_frame::clips()
+    {
+        return crate::local_frame::cuboid_contact(
+            at,
+            capsule,
+            pose2,
+            b,
+            prediction,
+            CORE_HANDOVER,
+        );
+    }
+    if crate::local_frame::rebases(shape2) {
+        return crate::local_frame::hull_contact(
+            at,
+            capsule,
+            pose2,
+            shape2,
+            prediction,
+            CORE_HANDOVER,
+        );
+    }
+    if let Some(parts) = shape2.as_compound()
+        && crate::local_frame::clips()
+        && parts
+            .shapes()
+            .iter()
+            .any(|(_, s)| s.as_cuboid().is_some() || crate::local_frame::rebases(&**s))
+    {
+        // Part by part, the nearest contact; in part order on a tie, reporting the part's index
+        // as `subshape2`, as parry's compound query does. A part whose bounds (the compound's
+        // own, in its frame) miss the segment's, loosened by the radius, the prediction and a
+        // millimetre for the frame change's rounding, cannot be within the prediction and is
+        // skipped (PR #443's review, F4).
+        let reach = capsule.radius + prediction + 1e-3;
+        let to_local = pose2.inverse() * *at;
+        let (a, b) = (to_local * capsule.segment.a, to_local * capsule.segment.b);
+        let (lo, hi) = (
+            a.min(b) - Vector::splat(reach),
+            a.max(b) + Vector::splat(reach),
+        );
+        let mut best: Option<pq::Contact> = None;
+        for (i, ((part_pose, part), bounds)) in parts.shapes().iter().zip(parts.aabbs()).enumerate()
+        {
+            if bounds.mins.cmpgt(hi).any() || bounds.maxs.cmplt(lo).any() {
+                continue;
+            }
+            let pose = *pose2 * *part_pose;
+            if let Some(c) = core_contact(at, capsule, &pose, &**part, prediction)
+                && best.is_none_or(|b| c.dist < b.dist)
+            {
+                best = Some(pq::Contact {
+                    subshape2: i as u32,
+                    ..c
+                });
+            }
+        }
+        return best;
+    }
+    let r = capsule.radius;
+    let mut c = pq::contact(at, &capsule.segment, pose2, shape2, prediction + r).ok()??;
+    #[cfg(feature = "test-faults")]
+    if c.dist < r {
+        // The whole capsule overlaps: the general path reached EPA here.
+        crate::faults::count_old_epa();
+    }
+    if c.dist < CORE_HANDOVER && hands_over(shape2) {
+        // The segment is inside the shape, or within 1 cm of it: GJK on the segment loses its
+        // normal as it reaches the face (17.6° off 1e-5 m short of it) and EPA on the segment
+        // against a polytope can push through the face (23 of 216 against a hull at 0.8 m),
+        // where parry's general path on the whole capsule, overlapping by nearly its radius, is
+        // exact (`ci-logs/phys24-deep-rows.md`, `phys24-handover-scan.txt`). A fixed
+        // comparison on the core's own signed distance, with no band to flicker in.
+        return pq::contact(at, capsule, pose2, shape2, prediction).ok()?;
+    }
+    c.dist -= r;
+    c.point1 += c.normal1 * r;
+    Some(c)
+}
+
 /// Orders a query against a collider for two capsules whose segments meet: the query is first
 /// when its own body (the filter's first excluded body) has the lower handle, or it has none.
 /// The two are then pushed apart along `+X` and `-X` (PHYS-22, C4).
@@ -247,8 +425,10 @@ fn query_first(filter: &QueryFilter, other: BodyHandle) -> bool {
 }
 
 /// `shape` at `at` against one collider: the surface distance and the unit push-out normal,
-/// out of the collider towards the shape, or `None` beyond `prediction`. Two capsules are
-/// measured from their segments; parry's general path is wrong for level pawns (PHYS-22).
+/// out of the collider towards the shape, or `None` beyond `prediction`. Three paths, in this
+/// order: two capsules are measured from their segments, since parry's general path is wrong
+/// for level pawns (PHYS-22); a capsule against anything else on its core segment
+/// (`core_contact`, PHYS-24); any other shape (a ball) through parry unchanged.
 fn contact_pair(
     at: &Pose,
     shape: &dyn Shape,
@@ -262,6 +442,14 @@ fn contact_pair(
         let first = query_first(filter, e.body);
         return capsule_pair::contact(at, c1, &e.pose, c2, prediction, first)
             .map(|c| (c.dist, c.normal));
+    }
+    // The character capsule against anything that is not a capsule: on its core (PHYS-24).
+    if core_query()
+        && let Some(c1) = shape.as_capsule()
+        && e.shape.as_capsule().is_none()
+    {
+        return core_contact(at, c1, &e.pose, &*e.shape, prediction)
+            .map(|c| (c.dist, c.normal2.normalize_or_zero()));
     }
     // In world space; normal2 points out of the obstacle, towards the shape.
     match pq::contact(at, shape, &e.pose, &*e.shape, prediction) {
@@ -1231,5 +1419,1314 @@ impl SceneQuery {
             }
         }
         best
+    }
+}
+
+#[cfg(test)]
+mod core_tests {
+    //! PHYS-24: the character capsule's contact on its core segment, against the rows of
+    //! `ci-logs/phys22-measure.md` and the ruling's added rows (`reviews/phys24-plan-review.md`).
+    use super::*;
+    use rapier3d::math::Rotation;
+    use rapier3d::parry::query::PointQuery;
+    use rapier3d::parry::shape::{
+        Ball, ConvexPolyhedron, Cuboid, Cylinder, HeightField, RoundCuboid, RoundShape, TriMesh,
+        Triangle,
+    };
+    use rapier3d::parry::utils::Array2;
+
+    const R: f32 = 0.35;
+    const HH: f32 = 0.55;
+    const SKIN: f32 = 0.02;
+    /// Depenetration's query: the capsule shrunk by the skin, with twice the skin as prediction.
+    const WANT: f32 = 2.0 * SKIN;
+    const DEPTHS: [f32; 5] = [-0.03, 0.001, 0.01, 0.08, 0.25];
+    const NEAR: [f32; 5] = [0.0001, 0.0005, 0.001, 0.002, 0.005];
+
+    fn inner() -> Capsule {
+        Capsule::new_y(HH, R - SKIN)
+    }
+
+    fn yaw(a: f32) -> Rotation {
+        Rotation::from_rotation_y(a)
+    }
+
+    /// The worst normal (degrees) and distance (metres) error over a set of cases, and how many
+    /// gave no contact.
+    #[derive(Default, Debug)]
+    struct Worst {
+        cases: usize,
+        none: usize,
+        deg: f32,
+        dist: f32,
+    }
+
+    impl Worst {
+        fn add(&mut self, got: Option<pq::Contact>, n: Vector, d: f32) {
+            self.cases += 1;
+            let Some(c) = got else {
+                self.none += 1;
+                return;
+            };
+            let deg = c
+                .normal2
+                .normalize_or_zero()
+                .dot(n)
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            self.deg = self.deg.max(deg);
+            self.dist = self.dist.max((c.dist - d).abs());
+        }
+
+        /// Within 0.1° and 0.1 mm, with a contact in every case (PHYS-24's C10).
+        fn exact(&self, label: &str) {
+            assert!(
+                self.cases > 0 && self.none == 0 && self.deg <= 0.1 && self.dist <= 1e-4,
+                "{label}: {self:?}"
+            );
+        }
+    }
+
+    fn core(at: &Pose, shape2: &dyn Shape, pose2: &Pose) -> Option<pq::Contact> {
+        core_contact(at, &inner(), pose2, shape2, WANT)
+    }
+
+    /// A wall whose −X face is `depth` into the inner capsule, yawed about it, at three offsets
+    /// along the face (the measurement's wall rows).
+    fn wall(shape: &dyn Shape, half_x: f32, extra: Vector, depths: &[f32]) -> Worst {
+        let mut w = Worst::default();
+        for &depth in depths {
+            for deg in (0..360).step_by(5) {
+                for slide in [0.0f32, 0.37, -0.81] {
+                    let rot = yaw((deg as f32).to_radians());
+                    let face = (R - SKIN) - depth;
+                    let pose = Pose::from_parts(
+                        rot * (Vector::new(face + half_x, 0.0, slide) + extra),
+                        rot,
+                    );
+                    w.add(
+                        core(&Pose::IDENTITY, shape, &pose),
+                        rot * -Vector::X,
+                        -depth,
+                    );
+                }
+            }
+        }
+        w
+    }
+
+    /// A round shape level with the capsule at every 5° around it, `depth` into it.
+    fn around(shape: &dyn Shape, reach: f32, depths: &[f32]) -> Worst {
+        let mut w = Worst::default();
+        for &depth in depths {
+            for deg in (0..360).step_by(5) {
+                let a = (deg as f32).to_radians();
+                let h = Vector::new(a.cos(), 0.0, a.sin()) * (reach - depth);
+                w.add(
+                    core(&Pose::IDENTITY, shape, &Pose::from_translation(h)),
+                    -h.normalize(),
+                    -depth,
+                );
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn a_compound_reports_its_nearest_part_and_that_parts_index() {
+        // PR #443's review, F4: two hulls and a cuboid in a compound. The result is the minimum
+        // over the parts queried alone, bit for bit, with the part's index as `subshape2`; on an
+        // exact tie (parts 0 and 2 are the same hull at the same pose) the lower index wins.
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let hull = || {
+            SharedShape::new(
+                ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(1.0, 2.0, 1.0)))
+                    .unwrap(),
+            )
+        };
+        let parts = vec![
+            (Pose::from_translation(Vector::new(-1.5, 0.0, 0.0)), hull()),
+            (
+                Pose::from_translation(Vector::new(1.5, 0.0, 0.0)),
+                SharedShape::cuboid(1.0, 2.0, 1.0),
+            ),
+            (Pose::from_translation(Vector::new(-1.5, 0.0, 0.0)), hull()),
+        ];
+        let compound = Compound::new(parts.clone());
+        let pose2 = Pose::from_parts(Vector::new(30.0, 1.0, -12.0), yaw(0.4));
+        let capsule = inner();
+        let mut seed = 0x0f4u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (mut seen, mut ties) = ([0u32; 3], 0);
+        for _ in 0..2_000 {
+            let local = Vector::new(next() * 8.0 - 4.0, next() * 3.0 - 1.5, next() * 4.0 - 2.0);
+            let at = Pose::from_parts(pose2 * local, yaw(next() * std::f32::consts::TAU));
+            let got = core_contact(&at, &capsule, &pose2, &compound, WANT);
+            let mut want: Option<(usize, pq::Contact)> = None;
+            for (i, (part_pose, part)) in parts.iter().enumerate() {
+                if let Some(c) = core_contact(&at, &capsule, &(pose2 * *part_pose), &**part, WANT)
+                    && want.is_none_or(|(_, b)| c.dist < b.dist)
+                {
+                    want = Some((i, c));
+                }
+            }
+            match (got, want) {
+                (None, None) => {}
+                (Some(g), Some((i, w))) => {
+                    assert_eq!(g.subshape2, i as u32);
+                    assert_eq!(
+                        (g.dist.to_bits(), g.point1, g.point2, g.normal1, g.normal2),
+                        (w.dist.to_bits(), w.point1, w.point2, w.normal1, w.normal2)
+                    );
+                    seen[i] += 1;
+                    ties += u32::from(i == 0);
+                }
+                (g, w) => panic!("{local:?}: {g:?} against {w:?}"),
+            }
+        }
+        // Both kinds of part are reached, and every hull-side contact (an exact tie between
+        // parts 0 and 2) went to part 0.
+        assert!(
+            seen[0] > 100 && seen[1] > 100 && seen[2] == 0,
+            "{seen:?} {ties}"
+        );
+    }
+
+    fn box_points(half: Vector) -> Vec<Vector> {
+        let mut p = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                for z in [-1.0, 1.0] {
+                    p.push(Vector::new(x, y, z) * half);
+                }
+            }
+        }
+        p
+    }
+
+    fn wall_mesh(scale_y: f32) -> TriMesh {
+        let s = Vector::new(1.0, scale_y, 1.0);
+        TriMesh::new(
+            vec![
+                Vector::new(0.0, -HH, -2.0) * s,
+                Vector::new(0.0, HH, -2.0) * s,
+                Vector::new(0.0, HH, 2.0) * s,
+                Vector::new(0.0, -HH, 2.0) * s,
+            ],
+            vec![[0, 1, 2], [0, 2, 3]],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn every_measured_wall_row_is_exact_on_the_core() {
+        let hx = 0.5;
+        let tall = Cuboid::new(Vector::new(hx, 2.0, 2.0));
+        let flush = Cuboid::new(Vector::new(hx, HH, 2.0));
+        for (label, w) in [
+            (
+                "cuboid, edges at the segment ends",
+                wall(&flush, hx, Vector::ZERO, &DEPTHS),
+            ),
+            ("cuboid, tall", wall(&tall, hx, Vector::ZERO, &DEPTHS)),
+            (
+                "cuboid, tall, 0.1 to 5 mm",
+                wall(&tall, hx, Vector::ZERO, &NEAR),
+            ),
+            (
+                "convex hull (box), tall, 0.1 to 5 mm",
+                wall(
+                    &ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(hx, 2.0, 2.0)))
+                        .unwrap(),
+                    hx,
+                    Vector::ZERO,
+                    &NEAR,
+                ),
+            ),
+            (
+                "cuboid, top 0.3 m below the segment top",
+                wall(&flush, hx, Vector::new(0.0, -0.3, 0.0), &DEPTHS),
+            ),
+            (
+                "convex hull (box), edges at the segment ends",
+                wall(
+                    &ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(hx, HH, 2.0)))
+                        .unwrap(),
+                    hx,
+                    Vector::ZERO,
+                    &DEPTHS,
+                ),
+            ),
+            (
+                "scaled convex hull (unit box scaled)",
+                wall(
+                    &ConvexPolyhedron::from_convex_hull(&box_points(Vector::ONE))
+                        .unwrap()
+                        .scaled(Vector::new(hx, HH, 2.0))
+                        .unwrap(),
+                    hx,
+                    Vector::ZERO,
+                    &DEPTHS,
+                ),
+            ),
+            (
+                "triangle, top edge at the segment top",
+                wall(
+                    &Triangle::new(
+                        Vector::new(0.0, -HH, -2.0),
+                        Vector::new(0.0, HH, 3.0),
+                        Vector::new(0.0, -HH, -3.0),
+                    ),
+                    0.0,
+                    Vector::ZERO,
+                    &DEPTHS,
+                ),
+            ),
+            (
+                "trimesh wall, edges at the segment ends",
+                wall(&wall_mesh(1.0), 0.0, Vector::ZERO, &DEPTHS),
+            ),
+            (
+                "trimesh wall, tall",
+                wall(&wall_mesh(4.0), 0.0, Vector::ZERO, &DEPTHS),
+            ),
+        ] {
+            w.exact(label);
+        }
+    }
+
+    #[test]
+    fn the_level_cylinder_is_exact_on_the_core() {
+        // PHYS-23, closed by PHYS-24 (C6): parry's general path had 152 of 360 wrong.
+        around(&Cylinder::new(HH, R), 2.0 * R - SKIN, &DEPTHS).exact("cylinder, level");
+        around(&Cylinder::new(HH + 0.5, R), 2.0 * R - SKIN, &DEPTHS)
+            .exact("cylinder, 0.5 m taller");
+    }
+
+    #[test]
+    fn floors_are_exact_on_the_core() {
+        let spots = [
+            (0.0f32, 0.0f32),
+            (0.5, 0.0),
+            (0.0, 0.5),
+            (0.25, 0.75),
+            (1.0, 1.0),
+            (0.13, 0.41),
+        ];
+        let hf = HeightField::new(Array2::repeat(9, 9, 0.0), Vector::new(8.0, 1.0, 8.0));
+        let mesh = TriMesh::new(
+            vec![
+                Vector::new(-4.0, 0.0, -4.0),
+                Vector::new(4.0, 0.0, -4.0),
+                Vector::new(4.0, 0.0, 4.0),
+                Vector::new(-4.0, 0.0, 4.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        )
+        .unwrap();
+        let cub = Cuboid::new(Vector::new(4.0, 0.5, 4.0));
+        let floors: [(&str, &dyn Shape, Pose); 3] = [
+            ("height field", &hf, Pose::IDENTITY),
+            ("trimesh floor", &mesh, Pose::IDENTITY),
+            (
+                "cuboid floor",
+                &cub,
+                Pose::from_translation(Vector::new(0.0, -0.5, 0.0)),
+            ),
+        ];
+        for (label, shape, pose) in floors {
+            let mut w = Worst::default();
+            for depth in DEPTHS {
+                for (x, z) in spots {
+                    let at = Pose::from_translation(Vector::new(x, HH + (R - SKIN) - depth, z));
+                    w.add(core(&at, shape, &pose), Vector::Y, -depth);
+                }
+            }
+            w.exact(label);
+        }
+    }
+
+    #[test]
+    fn round_shapes_are_exact_on_the_core() {
+        // C4: the other shape's own rounding is kept; only the query's margin is stripped.
+        around(&Ball::new(0.4), R - SKIN + 0.4, &DEPTHS).exact("ball");
+        let rc = RoundCuboid {
+            inner_shape: Cuboid::new(Vector::new(0.4, 2.0, 2.0)),
+            border_radius: 0.05,
+        };
+        // A round cuboid's face, approached along its axes and diagonals' faces: walls.
+        wall(&rc, 0.45, Vector::ZERO, &DEPTHS).exact("round cuboid");
+        let rh = RoundShape {
+            inner_shape: ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(
+                0.4, 2.0, 2.0,
+            )))
+            .unwrap(),
+            border_radius: 0.05,
+        };
+        wall(&rh, 0.45, Vector::ZERO, &DEPTHS).exact("rounded convex hull");
+    }
+
+    /// The core query alone, without the fallback past the radius: for the deep table only.
+    fn core_only(at: &Pose, shape2: &dyn Shape, pose2: &Pose) -> Option<pq::Contact> {
+        let c = inner();
+        let mut k = pq::contact(at, &c.segment, pose2, shape2, WANT + c.radius).ok()??;
+        k.dist -= c.radius;
+        k.point1 += k.normal1 * c.radius;
+        Some(k)
+    }
+
+    fn general(at: &Pose, shape2: &dyn Shape, pose2: &Pose) -> Option<pq::Contact> {
+        pq::contact(at, &inner(), pose2, shape2, WANT).ok()?
+    }
+
+    type Query = fn(&Pose, &dyn Shape, &Pose) -> Option<pq::Contact>;
+
+    /// One deep row (C5): a tall wall `depth` into the capsule at 72 yaws and 3 offsets. How
+    /// many pushed through the face rather than out of it, and the worst normal (degrees off
+    /// the face) and depth error (metres) over the rest.
+    #[derive(Debug, Default)]
+    struct Deep {
+        cases: usize,
+        none: usize,
+        through: usize,
+        deg: f32,
+        dist: f32,
+    }
+
+    fn deep(query: Query, shape: &dyn Shape, half_x: f32, depth: f32) -> Deep {
+        let mut d = Deep::default();
+        for deg in (0..360).step_by(5) {
+            for slide in [0.0f32, 0.37, -0.81] {
+                let rot = yaw((deg as f32).to_radians());
+                let face = (R - SKIN) - depth;
+                let pose = Pose::from_parts(rot * Vector::new(face + half_x, 0.0, slide), rot);
+                let out = rot * -Vector::X;
+                d.cases += 1;
+                let Some(c) = query(&Pose::IDENTITY, shape, &pose) else {
+                    d.none += 1;
+                    continue;
+                };
+                let n = c.normal2.normalize_or_zero();
+                assert!(c.dist.is_finite() && n.is_finite(), "{depth}: {c:?}");
+                if n.dot(out) <= 0.0 {
+                    d.through += 1;
+                } else {
+                    d.deg = d.deg.max(n.dot(out).clamp(-1.0, 1.0).acos().to_degrees());
+                    d.dist = d.dist.max((c.dist + depth).abs());
+                }
+            }
+        }
+        d
+    }
+
+    fn walls() -> [(&'static str, Box<dyn Shape>, f32); 4] {
+        let hx = 0.5;
+        [
+            (
+                "cuboid",
+                Box::new(Cuboid::new(Vector::new(hx, 2.0, 2.0))),
+                hx,
+            ),
+            (
+                "hull",
+                Box::new(
+                    ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(hx, 2.0, 2.0)))
+                        .unwrap(),
+                ),
+                hx,
+            ),
+            // Not clipped or rebased: its handover is `core_contact`'s own, not `core_steps`'s.
+            ("trimesh wall", Box::new(wall_mesh(4.0)), 0.0),
+            // Through its inner cuboid with the border added to the radius, on the clipped path
+            // (`core_contact`'s round-shape route).
+            (
+                "round cuboid",
+                Box::new(RoundCuboid {
+                    inner_shape: Cuboid::new(Vector::new(hx - 0.05, 2.0, 2.0)),
+                    border_radius: 0.05,
+                }),
+                hx,
+            ),
+        ]
+    }
+
+    #[test]
+    fn deeper_than_the_radius_still_pushes_out_along_the_face() {
+        // C5, as amended at review: once the segment is inside a box or hull, EPA on the segment
+        // against the polytope pushes through the face (up to 23 of 216), so the whole capsule's
+        // query takes over there, which is exact. Printed for the evidence:
+        // `cargo test -p euc_physics --lib deeper_than -- --nocapture`.
+        println!("| shape, depth | cases | core alone: through | core alone: worst ° | general: through | general: worst ° | PHYS-24: through | PHYS-24: worst ° | PHYS-24: worst m |");
+        for depth in [0.35f32, 0.5, 0.8] {
+            for (label, shape, half_x) in walls() {
+                let (a, g, p) = (
+                    deep(core_only, &*shape, half_x, depth),
+                    deep(general, &*shape, half_x, depth),
+                    deep(core, &*shape, half_x, depth),
+                );
+                println!(
+                    "| {label}, {depth} m | {} | {} | {:.2} | {} | {:.2} | {} | {:.2} | {:.4} |",
+                    p.cases, a.through, a.deg, g.through, g.deg, p.through, p.deg, p.dist
+                );
+                if label == "trimesh wall" {
+                    // A thin two-sided wall: past the radius both paths push out through its far
+                    // side, as on main. Not PHYS-24's to fix.
+                    assert_eq!(
+                        (p.through, p.none),
+                        (g.through, g.none),
+                        "{label} at {depth}: {p:?} {g:?}"
+                    );
+                } else {
+                    assert!(
+                        p.none == 0 && p.through == 0 && p.deg <= 0.1 && p.dist <= 1e-4,
+                        "{label} at {depth}: {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn within_the_handover_the_push_is_along_the_face() {
+        // PR #443's review, F9: the handover itself. With the segment within 1e-3 m of the face,
+        // on either side, the core alone loses the face's normal (17.6° on a cuboid, 180° on a
+        // hull, `ci-logs/phys24-handover-scan.txt`); the whole capsule's query does not. Covers
+        // `core_steps`' handover (cuboid, hull) and `core_contact`'s own (round cuboid).
+        for core_distance in [1e-3f32, 1e-4, 3e-5, 1e-5, -1e-5, -1e-4, -1e-3] {
+            let round_hull: Box<dyn Shape> = Box::new(RoundShape {
+                inner_shape: ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(
+                    0.45, 2.0, 2.0,
+                )))
+                .unwrap(),
+                border_radius: 0.05,
+            });
+            for (label, shape, half_x) in
+                walls().into_iter().chain([("round hull", round_hull, 0.5)])
+            {
+                if label == "trimesh wall" {
+                    continue;
+                }
+                let p = deep(core, &*shape, half_x, R - SKIN - core_distance);
+                assert!(
+                    p.none == 0 && p.through == 0 && p.deg <= 0.1,
+                    "{label} at core distance {core_distance}: {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_paths_agree_where_one_hands_over_to_the_other() {
+        // At the handover, where the core's distance crosses `CORE_HANDOVER`, the core and the
+        // whole capsule's query agree within the C10 tolerance, so a pawn crossing it sees no
+        // jump in its push.
+        let r = R - SKIN - CORE_HANDOVER;
+        let rc = RoundCuboid {
+            inner_shape: Cuboid::new(Vector::new(0.45, 2.0, 2.0)),
+            border_radius: 0.05,
+        };
+        for eps in [1e-4f32, 1e-3] {
+            for depth in [r - eps, r + eps] {
+                for (label, shape, half_x) in walls().into_iter().take(2).chain([(
+                    "round cuboid",
+                    Box::new(rc) as Box<dyn Shape>,
+                    0.5,
+                )]) {
+                    for deg in (0..360).step_by(5) {
+                        let rot = yaw((deg as f32).to_radians());
+                        let pose = Pose::from_parts(
+                            rot * Vector::new(R - SKIN - depth + half_x, 0.0, 0.37),
+                            rot,
+                        );
+                        let (a, g) = (
+                            core_only(&Pose::IDENTITY, &*shape, &pose).unwrap(),
+                            general(&Pose::IDENTITY, &*shape, &pose).unwrap(),
+                        );
+                        let off = a
+                            .normal2
+                            .normalize_or_zero()
+                            .dot(g.normal2.normalize_or_zero())
+                            .clamp(-1.0, 1.0)
+                            .acos()
+                            .to_degrees();
+                        assert!(
+                            off <= 0.1 && (a.dist - g.dist).abs() <= 1e-4,
+                            "{label} at {depth}, {deg}°: {a:?} {g:?}"
+                        );
+                    }
+                }
+                // A cylinder never hands over (`hands_over`): its contact there is the core's, exact.
+                let cyl = Cylinder::new(HH, R);
+                for deg in (0..360).step_by(5) {
+                    let a = (deg as f32).to_radians();
+                    let h = Vector::new(a.cos(), 0.0, a.sin()) * (R - SKIN + R - depth);
+                    let c = core(&Pose::IDENTITY, &cyl, &Pose::from_translation(h)).unwrap();
+                    let off = c
+                        .normal2
+                        .normalize_or_zero()
+                        .dot(-h.normalize())
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees();
+                    assert!(
+                        off <= 0.1 && (c.dist + depth).abs() <= 1e-4,
+                        "cylinder at {depth}, {deg}°: {c:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A level ball, cylinder or cone `depth` into the capsule at 72 yaws, from the side, on
+    /// `query`: the cases whose push points the wrong way. The right way is the shorter way out,
+    /// along the line between the two axes (a level pawn never leaves through a top or bottom
+    /// here), which is through the far side once the capsule's axis is past the other's.
+    fn round_wrong_way(query: Query, shape: &dyn Shape, reach: f32, depth: f32) -> (usize, usize) {
+        let (mut wrong, mut none) = (0, 0);
+        for d in (0..360).step_by(5) {
+            let a = (d as f32).to_radians();
+            let radial = Vector::new(a.cos(), 0.0, a.sin());
+            let other = radial * (reach - depth);
+            // Out of the other shape towards the capsule's axis, horizontally.
+            let out = if reach - depth > 0.0 { -radial } else { radial };
+            match query(&Pose::IDENTITY, shape, &Pose::from_translation(other)) {
+                None => none += 1,
+                Some(c) => {
+                    let n = c.normal2.normalize_or_zero();
+                    assert!(c.dist.is_finite() && n.is_finite(), "{depth}: {c:?}");
+                    if n.dot(out).clamp(-1.0, 1.0).acos().to_degrees() > 5.0 {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        (wrong, none)
+    }
+
+    #[test]
+    fn a_level_cylinder_with_the_segment_inside_is_pinned_as_it_is() {
+        // Neither path can do a level upright cylinder once the capsule's core segment is inside
+        // it (deeper than the radius): a finite push that can point the wrong way, on both.
+        // Pinned as measured (`ci-logs/phys24-round-inside.txt`), so the WP filed for it has to
+        // move this. A ball is exact on both; a cylinder never hands over (`hands_over`).
+        let r = R - SKIN;
+        let cyl = Cylinder::new(HH, R);
+        let ball = Ball::new(0.5);
+        let mut cyl_rows = Vec::new();
+        for depth in [0.35f32, 0.5, 0.8] {
+            let core_row = round_wrong_way(core, &cyl, r + R, depth);
+            let general_row = round_wrong_way(general, &cyl, r + R, depth);
+            cyl_rows.push((depth, core_row, general_row));
+            assert_eq!(
+                round_wrong_way(core, &ball, r + 0.5, depth),
+                (0, 0),
+                "ball at {depth}"
+            );
+            assert_eq!(
+                round_wrong_way(general, &ball, r + 0.5, depth),
+                (0, 0),
+                "ball at {depth}"
+            );
+        }
+        // (depth, (wrong, none) on PHYS-24's path, the same on parry's general path), of 72;
+        // wrong is more than 5° off the shorter way out.
+        assert_eq!(
+            cyl_rows,
+            vec![
+                (0.35, (45, 0), (14, 0)),
+                (0.5, (15, 0), (9, 0)),
+                (0.8, (17, 0), (11, 0)),
+            ]
+        );
+    }
+
+    /// The full character capsule (radius 0.35) a gap `g` from a flat surface tilted `tilt`
+    /// from the floor (0°) to a wall (90°), at a coordinate offset: the core query's distance
+    /// error and normal error, worst over 24 yaws and 3 offsets along the surface. For PHYS-25
+    /// PR B's mover, which rests on this number (addendum §5).
+    fn accuracy(
+        shape: &dyn Shape,
+        surface: Pose,
+        tilt: f32,
+        gap: f32,
+        offset: Vector,
+    ) -> (f32, f32) {
+        accuracy_on(shape, surface, tilt, gap, offset, false)
+    }
+
+    /// As [`accuracy`], on parry's general path for the whole capsule when `general`.
+    fn accuracy_on(
+        shape: &dyn Shape,
+        surface: Pose,
+        tilt: f32,
+        gap: f32,
+        offset: Vector,
+        general: bool,
+    ) -> (f32, f32) {
+        let capsule = Capsule::new_y(HH, R);
+        let (mut dist, mut deg) = (0.0f32, 0.0f32);
+        for k in 0..24 {
+            for along in [0.0f32, 0.37, -0.81] {
+                let yaw_r = yaw(k as f32 * std::f32::consts::TAU / 24.0);
+                let tilt_r = Rotation::from_rotation_z(-tilt);
+                // The surface's normal is local +Y turned by the tilt then the yaw.
+                let rot = yaw_r * tilt_r;
+                let n = rot * Vector::Y;
+                let side = rot * Vector::Z;
+                // The capsule's nearest point to a tilted plane is on a sphere at a segment end.
+                let reach = R + HH * n.dot(Vector::Y).abs();
+                let at = offset + n * (reach + gap) + side * along;
+                let pose2 =
+                    Pose::from_parts(offset + rot * surface.translation, rot * surface.rotation);
+                let c = if general {
+                    pq::contact(
+                        &Pose::from_translation(at),
+                        &capsule,
+                        &pose2,
+                        shape,
+                        2.0 * SKIN + 1e-3,
+                    )
+                    .ok()
+                    .flatten()
+                } else {
+                    core_contact(
+                        &Pose::from_translation(at),
+                        &capsule,
+                        &pose2,
+                        shape,
+                        2.0 * SKIN + 1e-3,
+                    )
+                };
+                // A missed contact counts as an infinite error.
+                let Some(c) = c else {
+                    dist = f32::INFINITY;
+                    continue;
+                };
+                // The exact gap of the f32 poses the query was given, in f64: the error measured
+                // is the query's, not the rounding of the test's own positions far from 0.
+                let nn = pose2.rotation * Vector::Y;
+                let d64 = |v: Vector| [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+                let (a, p0, n64) = (d64(at), d64(pose2.translation), d64(nn));
+                let len = (n64[0] * n64[0] + n64[1] * n64[1] + n64[2] * n64[2]).sqrt();
+                // The face is local y = -surface.y in the shape's frame (0.5 above a slab's centre).
+                let along: f64 = (0..3).map(|i| (a[i] - p0[i]) * n64[i] / len).sum::<f64>()
+                    + f64::from(surface.translation.y);
+                let exact = along - f64::from(R) - f64::from(HH) * (n64[1] / len).abs();
+                dist = dist.max((f64::from(c.dist) - exact).abs() as f32);
+                deg = deg.max(
+                    c.normal2
+                        .normalize_or_zero()
+                        .dot(n)
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees(),
+                );
+            }
+        }
+        (dist, deg)
+    }
+
+    #[test]
+    #[ignore = "a measurement: cargo test -p euc_physics --lib distance_accuracy -- --ignored --nocapture"]
+    fn distance_accuracy_in_the_band() {
+        const TAU: f32 = 1e-4;
+        let gaps = [
+            0.0,
+            TAU,
+            SKIN - 2.0 * TAU,
+            SKIN - TAU,
+            SKIN,
+            SKIN + TAU,
+            1.5 * SKIN,
+            2.0 * SKIN,
+        ];
+        // Each surface's top face is local y = 0 through its pose's origin.
+        let cuboid = Cuboid::new(Vector::new(5.0, 0.5, 5.0));
+        let hull =
+            ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(5.0, 0.5, 5.0))).unwrap();
+        let mesh = TriMesh::new(
+            vec![
+                Vector::new(-5.0, 0.0, -5.0),
+                Vector::new(5.0, 0.0, -5.0),
+                Vector::new(5.0, 0.0, 5.0),
+                Vector::new(-5.0, 0.0, 5.0),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        )
+        .unwrap();
+        let hf = HeightField::new(Array2::repeat(11, 11, 0.0), Vector::new(10.0, 1.0, 10.0));
+        let below = Pose::from_translation(Vector::new(0.0, -0.5, 0.0));
+        let shapes: [(&str, &dyn Shape, Pose); 4] = [
+            ("cuboid", &cuboid, below),
+            ("hull", &hull, below),
+            ("trimesh", &mesh, Pose::IDENTITY),
+            ("height field", &hf, Pose::IDENTITY),
+        ];
+        println!("| surface | offset | tilt | worst |dist error| over gaps 0 to 2 skin (m) | worst in the band skin-2tau to skin+tau (m) | worst normal (deg) |");
+        println!("|---|---|---|---|---|---|");
+        for offset in [0.0f32, 100.0, 1000.0] {
+            let o = Vector::new(offset, 0.0, offset);
+            for (label, shape, surface) in shapes {
+                for tilt_deg in [0.0f32, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0] {
+                    let tilt = tilt_deg.to_radians();
+                    let (mut all, mut band, mut deg) = (0.0f32, 0.0f32, 0.0f32);
+                    for g in gaps {
+                        let (d, n) = accuracy(shape, surface, tilt, g, o);
+                        all = all.max(d);
+                        if (SKIN - 2.0 * TAU..=SKIN + TAU).contains(&g) {
+                            band = band.max(d);
+                        }
+                        deg = deg.max(n);
+                    }
+                    println!("| {label} | {offset} m | {tilt_deg}° | {all:.2e} | {band:.2e} | {deg:.3} |");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a measurement: cargo test -p euc_physics --lib distance_accuracy -- --ignored --nocapture"]
+    fn distance_accuracy_by_surface_size() {
+        // The same grading as above, with the surface's half-size swept: GJK works on the
+        // shapes' support points in `f32`, and a face's far corners are as far away as the
+        // surface is big, so the error grows with the surface (`ci-logs/phys24-distance-accuracy.md`).
+        const TAU: f32 = 1e-4;
+        let gaps = [
+            0.0,
+            TAU,
+            SKIN - 2.0 * TAU,
+            SKIN - TAU,
+            SKIN,
+            SKIN + TAU,
+            1.5 * SKIN,
+            2.0 * SKIN,
+        ];
+        println!("| surface | half-size (m) | core: worst |dist error| over gaps 0 to 2 skin (m) | core: in the band (m) | core: worst normal (deg) | general path: worst |dist error| (m) | general path: worst normal (deg) |");
+        println!("|---|---|---|---|---|---|---|");
+        for half in [5.0f32, 20.0, 50.0, 100.0, 250.0, 500.0, 1000.0] {
+            let cuboid = Cuboid::new(Vector::new(half, 0.5, half));
+            let hull =
+                ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(half, 0.5, half)))
+                    .unwrap();
+            let mesh = TriMesh::new(
+                vec![
+                    Vector::new(-half, 0.0, -half),
+                    Vector::new(half, 0.0, -half),
+                    Vector::new(half, 0.0, half),
+                    Vector::new(-half, 0.0, half),
+                ],
+                vec![[0, 2, 1], [0, 3, 2]],
+            )
+            .unwrap();
+            let hf = HeightField::new(
+                Array2::repeat(11, 11, 0.0),
+                Vector::new(2.0 * half, 1.0, 2.0 * half),
+            );
+            let below = Pose::from_translation(Vector::new(0.0, -0.5, 0.0));
+            let shapes: [(&str, &dyn Shape, Pose); 4] = [
+                ("cuboid", &cuboid, below),
+                ("hull", &hull, below),
+                ("trimesh", &mesh, Pose::IDENTITY),
+                ("height field", &hf, Pose::IDENTITY),
+            ];
+            for (label, shape, surface) in shapes {
+                let (mut all, mut band, mut deg) = (0.0f32, 0.0f32, 0.0f32);
+                let (mut gen_all, mut gen_deg) = (0.0f32, 0.0f32);
+                for tilt_deg in [0.0f32, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0] {
+                    for g in gaps {
+                        let (d, n) = accuracy_on(
+                            shape,
+                            surface,
+                            tilt_deg.to_radians(),
+                            g,
+                            Vector::ZERO,
+                            true,
+                        );
+                        gen_all = gen_all.max(d);
+                        gen_deg = gen_deg.max(n);
+                        let (d, n) =
+                            accuracy(shape, surface, tilt_deg.to_radians(), g, Vector::ZERO);
+                        all = all.max(d);
+                        if (SKIN - 2.0 * TAU..=SKIN + TAU).contains(&g) {
+                            band = band.max(d);
+                        }
+                        deg = deg.max(n);
+                    }
+                }
+                println!("| {label} | {half} | {all:.2e} | {band:.2e} | {deg:.3} | {gen_all:.2e} | {gen_deg:.3} |");
+            }
+        }
+    }
+
+    #[test]
+    fn canary_parrys_cast_is_still_off_near_its_target() {
+        // The cast/mover addendum (2026-11-15, `reviews/phys24-plan-review.md` §5): parry's
+        // shape cast starting within about 2e-3 m of its target is not exact. The full capsule a
+        // skin from a 10 m cuboid wall, cast 0.1 m at 1° into it with target `skin − τ`: the
+        // exact time of impact is τ / sin 1° = 0.0057 m; parry gives 0.0160 m (in the C5
+        // harness's scene, 0.0011 m with a normal 76° off). It pins parry's wrong value on
+        // purpose: a parry bump that moves it fails here and gets looked at, and if the cast is
+        // fixed PHYS-25's mover can be revisited.
+        let tau = 1e-4f32;
+        let wall = Cuboid::new(Vector::new(5.0, 0.5, 5.0));
+        let pose2 = Pose::from_parts(
+            Vector::new(-0.5, 0.0, 0.0),
+            Rotation::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+        );
+        let a = 1f32.to_radians();
+        let dir = Vector::new(-a.sin(), 0.0, a.cos());
+        let opts = ShapeCastOptions {
+            max_time_of_impact: 0.1,
+            target_distance: SKIN - tau,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let at = Pose::from_translation(Vector::new(R + SKIN, 0.0, 0.0));
+        let hit = pq::cast_shapes(
+            &at,
+            dir,
+            &Capsule::new_y(HH, R),
+            &pose2,
+            Vector::ZERO,
+            &wall,
+            opts,
+        )
+        .unwrap();
+        let exact = tau / a.sin();
+        let h = hit.expect("the cast reaches the wall");
+        let off = (h.time_of_impact - exact).abs();
+        assert!(
+            off > 1e-3,
+            "the cast addendum: parry's near-target cast is now within {off} m: {h:?}"
+        );
+    }
+
+    /// The configurations of `ci-logs/phys22-measure.md`'s near-touch rows (a tall cuboid or a
+    /// hull box wall 0.1 to 5 mm into the shrunk capsule depenetration queries) where parry's
+    /// general path is more than 1° off: (wall pose, the wall's normal).
+    fn general_path_failures(shape: &dyn Shape) -> Vec<(Pose, Vector)> {
+        let mut out = Vec::new();
+        for depth in NEAR {
+            for deg in (0..360).step_by(5) {
+                for slide in [0.0f32, 0.37, -0.81] {
+                    let rot = yaw((deg as f32).to_radians());
+                    let pose = Pose::from_parts(
+                        rot * Vector::new((R - SKIN) - depth + 0.5, 0.0, slide),
+                        rot,
+                    );
+                    let face = rot * -Vector::X;
+                    if let Some(c) = general(&Pose::IDENTITY, shape, &pose)
+                        && c.normal2
+                            .normalize_or_zero()
+                            .dot(face)
+                            .clamp(-1.0, 1.0)
+                            .acos()
+                            .to_degrees()
+                            > 1.0
+                    {
+                        out.push((pose, face));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_pawn_walking_along_a_wall_at_a_near_touch_is_never_pushed_up() {
+        // The original symptom, through `move_and_slide`: at every configuration where parry's
+        // general path is off (14 against a tall cuboid, 68 against a hull box; PHYS-22's
+        // measurement), a pawn walking along the wall moves along it with no push upwards. The
+        // general path (`faults::set_core_query_off`) pushes up to 4 cm upwards there.
+        use crate::{
+            BodyDesc, CharacterShape, ColliderDesc, MoveSettings, PhysicsWorld, PhysicsWorldDesc,
+            ShapeRef,
+        };
+        use euc_math::{DVec3, Quat as EQuat, Vec3 as EVec3};
+        let hull_shape =
+            ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5, 2.0, 2.0))).unwrap();
+        let cases = [
+            (
+                ShapeRef::cuboid(EVec3::new(0.5, 2.0, 2.0)),
+                general_path_failures(&Cuboid::new(Vector::new(0.5, 2.0, 2.0))),
+                14,
+            ),
+            (
+                ShapeRef::ConvexHull {
+                    points: box_points(Vector::new(0.5, 2.0, 2.0))
+                        .iter()
+                        .map(|p| EVec3::new(p.x, p.y, p.z))
+                        .collect(),
+                },
+                general_path_failures(&hull_shape),
+                68,
+            ),
+        ];
+        let shape = CharacterShape::default();
+        let (mut up_now, mut up_before) = (0.0f32, 0.0f32);
+        for (wall, failures, count) in cases {
+            assert_eq!(failures.len(), count, "{wall:?}");
+            for (pose, face) in failures {
+                let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+                    deterministic: true,
+                    ..PhysicsWorldDesc::default()
+                })
+                .unwrap();
+                let q = pose.rotation;
+                let body = world
+                    .create_body(&BodyDesc {
+                        rotation: EQuat::from_axis_angle(
+                            EVec3::new(0.0, 1.0, 0.0),
+                            2.0 * q.y.atan2(q.w),
+                        ),
+                        ..BodyDesc::fixed(WorldPos(DVec3::new(
+                            f64::from(pose.translation.x),
+                            f64::from(pose.translation.y),
+                            f64::from(pose.translation.z),
+                        )))
+                    })
+                    .unwrap();
+                world
+                    .attach_collider(body, &ColliderDesc::new(wall.clone()))
+                    .unwrap();
+                let query = world.query();
+                // The capsule's centre at the origin, as in the measurement.
+                let foot = WorldPos(DVec3::new(0.0, -f64::from(shape.center_height()), 0.0));
+                let along = face.cross(Vector::Y) * 0.05;
+                let walk = |off: bool| {
+                    let was = crate::faults::set_core_query_off(off);
+                    let r = crate::move_and_slide(
+                        &query,
+                        &shape,
+                        foot,
+                        EVec3::new(along.x, along.y, along.z),
+                        &MoveSettings::default(),
+                        &QueryFilter::default(),
+                    );
+                    crate::faults::set_core_query_off(was);
+                    r
+                };
+                let now = walk(false);
+                assert!(
+                    now.displacement.y.abs() <= 1e-4,
+                    "{wall:?} at {pose:?}: {now:?}"
+                );
+                up_now = up_now.max(now.displacement.y.abs());
+                up_before = up_before.max(walk(true).displacement.y);
+            }
+        }
+        assert!(
+            up_now <= 1e-4 && up_before > 0.01,
+            "now {up_now}, before PHYS-24 {up_before}"
+        );
+    }
+
+    /// A seeded sweep of core contacts against `shapes` in turn, at depths on both sides of the
+    /// radius and of `CORE_HANDOVER` (both paths), hashed bit for bit: the distance, both
+    /// normals and both witness points.
+    fn seeded_core_hash(shapes: &[(Box<dyn Shape>, f32)]) -> String {
+        let mut seed = 0x0024_c0e5u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (mut h, mut deep_side, mut shallow_side) = (blake3::Hasher::new(), 0, 0);
+        let (mut handed_over, mut on_core) = (0, 0);
+        for i in 0..2_000 {
+            let (shape, half_x) = &shapes[i % shapes.len()];
+            let depth = next() * 0.8 - 0.03;
+            let rot = yaw(next() * std::f32::consts::TAU);
+            let at = Pose::from_translation(Vector::new(
+                next() * 100.0 - 50.0,
+                next() * 5.0,
+                next() * 100.0 - 50.0,
+            ));
+            let pose = Pose::from_parts(
+                at.translation
+                    + rot * Vector::new((R - SKIN) - depth + half_x, next() - 0.5, next() - 0.5),
+                rot,
+            );
+            if depth > R - SKIN {
+                deep_side += 1;
+            } else {
+                shallow_side += 1;
+            }
+            if (R - SKIN) - depth < CORE_HANDOVER {
+                handed_over += 1;
+            } else {
+                on_core += 1;
+            }
+            if let Some(c) = core(&at, &**shape, &pose) {
+                for v in [
+                    c.dist,
+                    c.normal1.x,
+                    c.normal1.y,
+                    c.normal1.z,
+                    c.normal2.x,
+                    c.normal2.y,
+                    c.normal2.z,
+                    c.point1.x,
+                    c.point1.y,
+                    c.point1.z,
+                    c.point2.x,
+                    c.point2.y,
+                    c.point2.z,
+                ] {
+                    h.update(&v.to_bits().to_le_bytes());
+                }
+            }
+        }
+        assert!(
+            deep_side > 300 && shallow_side > 300 && handed_over > 300 && on_core > 300,
+            "{deep_side} {shallow_side} {handed_over} {on_core}"
+        );
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_core_results_hash_the_same_on_every_build() {
+        // Determinism: a box, a hull, a round cuboid and a cylinder, no composite, so PHYS-29's
+        // rebase must leave it as it is (PR #443's delta review, G5).
+        let shapes: [(Box<dyn Shape>, f32); 4] = [
+            (Box::new(Cuboid::new(Vector::new(0.5, 2.0, 2.0))), 0.5),
+            (
+                Box::new(
+                    ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5, 2.0, 2.0)))
+                        .unwrap(),
+                ),
+                0.5,
+            ),
+            (
+                Box::new(RoundCuboid {
+                    inner_shape: Cuboid::new(Vector::new(0.45, 2.0, 2.0)),
+                    border_radius: 0.05,
+                }),
+                0.5,
+            ),
+            (Box::new(Cylinder::new(HH, 0.5)), 0.5),
+        ];
+        assert_eq!(
+            seeded_core_hash(&shapes),
+            "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+        );
+    }
+
+    #[test]
+    fn the_trimesh_core_hash_the_same_on_every_build() {
+        // A trimesh wall alone: it takes `core_contact`'s own handover, which no accuracy test
+        // can tell apart (both sides of it are exact there). The one pin PHYS-29's rebase is
+        // expected to move (PR #443's delta review, G5).
+        let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
+        assert_eq!(
+            seeded_core_hash(&shapes),
+            "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
+        );
+    }
+
+    #[test]
+    fn a_contact_at_the_bands_edge_is_kept() {
+        // C1: whether a contact is reported does not change by moving the radius into the
+        // prediction: at the edge, ±1e-4.
+        let tall = Cuboid::new(Vector::new(0.5, 2.0, 2.0));
+        for (gap, reported) in [(WANT - 1e-4, true), (WANT + 1e-4, false)] {
+            for deg in (0..360).step_by(5) {
+                let rot = yaw((deg as f32).to_radians());
+                let pose =
+                    Pose::from_parts(rot * Vector::new((R - SKIN) + gap + 0.5, 0.0, 0.0), rot);
+                let general = pq::contact(&Pose::IDENTITY, &inner(), &pose, &tall, WANT).unwrap();
+                let c = core(&Pose::IDENTITY, &tall, &pose);
+                assert_eq!(c.is_some(), reported, "{gap} at {deg}°");
+                assert_eq!(general.is_some(), reported, "{gap} at {deg}°");
+            }
+        }
+    }
+
+    #[test]
+    fn the_witness_points_lie_on_both_surfaces() {
+        // C2: the core's witness is on the segment; the capsule's is the radius further out.
+        let tall = Cuboid::new(Vector::new(0.5, 2.0, 2.0));
+        // A round cuboid and a round hull go through their inner shape with the border added to
+        // the radius: the witnesses go back to the capsule and out to the rounded surface (PR
+        // #443's delta review, G1), at every depth and one past the border.
+        let border = 0.05;
+        let inner_box = Cuboid::new(Vector::new(0.5 - border, 2.0, 2.0));
+        let inner_hull =
+            ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5 - border, 2.0, 2.0)))
+                .unwrap();
+        let rc = RoundCuboid {
+            inner_shape: inner_box,
+            border_radius: border,
+        };
+        let rh = RoundShape {
+            inner_shape: inner_hull.clone(),
+            border_radius: border,
+        };
+        let rounds: [(&str, &dyn Shape, &dyn PointQuery); 2] = [
+            ("round cuboid", &rc, &inner_box),
+            ("round hull", &rh, &inner_hull),
+        ];
+        for (label, shape, inner_shape) in rounds {
+            for depth in DEPTHS.into_iter().chain([R - SKIN + 2.0 * border]) {
+                for deg in (0..360).step_by(5) {
+                    let rot = yaw((deg as f32).to_radians());
+                    let pose = Pose::from_parts(
+                        rot * Vector::new((R - SKIN) - depth + 0.5, 0.1, 0.37),
+                        rot,
+                    );
+                    let c = core(&Pose::IDENTITY, shape, &pose).unwrap();
+                    let on_capsule =
+                        inner().segment.distance_to_local_point(c.point1, true) - (R - SKIN);
+                    assert!(
+                        on_capsule.abs() <= 1e-5,
+                        "{label}, {depth} at {deg}°: {on_capsule}"
+                    );
+                    let local = pose.inverse_transform_point(c.point2);
+                    let off = inner_shape.distance_to_local_point(local, true) - border;
+                    assert!(
+                        off.abs() <= 1e-5,
+                        "{label}, {depth} at {deg}°: {local:?} {off}"
+                    );
+                }
+            }
+        }
+        for depth in DEPTHS {
+            for deg in (0..360).step_by(5) {
+                let rot = yaw((deg as f32).to_radians());
+                let pose =
+                    Pose::from_parts(rot * Vector::new((R - SKIN) - depth + 0.5, 0.1, 0.37), rot);
+                let c = core(&Pose::IDENTITY, &tall, &pose).unwrap();
+                let on_capsule =
+                    inner().segment.distance_to_local_point(c.point1, true) - (R - SKIN);
+                assert!(on_capsule.abs() <= 1e-5, "{depth} at {deg}°: {on_capsule}");
+                let local = pose.inverse_transform_point(c.point2);
+                let on_box = (local.x.abs() - 0.5)
+                    .abs()
+                    .min((local.y.abs() - 2.0).abs())
+                    .min((local.z.abs() - 2.0).abs());
+                assert!(on_box <= 1e-5, "{depth} at {deg}°: {local:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_engine_shape_is_placed_in_one_group() {
+        // A new `ShapeRef` or cooked shape kind fails to compile here until it is placed: flat
+        // faces hand over past the radius, everything else stays on the core.
+        use crate::ShapeRef as S;
+        use euc_math::Vec3 as V;
+        let group = |s: &S| -> bool {
+            match s {
+                S::Box { .. }
+                | S::ConvexHull { .. }
+                | S::TriMesh { .. }
+                | S::HeightField { .. } => true,
+                S::Sphere { .. } | S::Capsule { .. } | S::Cylinder { .. } => false,
+                S::Cooked(c) => match c.shape() {
+                    euc_physics_format::CookedShape::Convex(_)
+                    | euc_physics_format::CookedShape::Compound(_)
+                    | euc_physics_format::CookedShape::TriMesh(_)
+                    | euc_physics_format::CookedShape::HeightField(_) => true,
+                },
+            }
+        };
+        let shapes = [
+            S::cuboid(V::new(1.0, 1.0, 1.0)),
+            S::ConvexHull {
+                points: box_points(Vector::ONE)
+                    .iter()
+                    .map(|p| V::new(p.x, p.y, p.z))
+                    .collect(),
+            },
+            S::TriMesh {
+                vertices: vec![
+                    V::new(0.0, 0.0, 0.0),
+                    V::new(1.0, 0.0, 0.0),
+                    V::new(0.0, 0.0, 1.0),
+                ],
+                indices: vec![[0, 2, 1]],
+            },
+            S::HeightField {
+                rows: 3,
+                cols: 3,
+                heights: vec![0.0; 9],
+                scale: V::new(4.0, 1.0, 4.0),
+            },
+            S::sphere(0.5),
+            S::capsule(0.5, 0.3),
+            S::Cylinder {
+                half_height: 0.5,
+                radius: 0.3,
+            },
+        ];
+        for s in &shapes {
+            let built = crate::convert::shared_shape(s).unwrap();
+            assert_eq!(hands_over(&*built), group(s), "{s:?}");
+        }
+        // Parry's own shapes the rule names, built directly.
+        let rc = RoundCuboid {
+            inner_shape: Cuboid::new(Vector::ONE),
+            border_radius: 0.05,
+        };
+        assert!(hands_over(&rc));
+        let parts = vec![
+            (Pose::IDENTITY, SharedShape::cuboid(1.0, 1.0, 1.0)),
+            (
+                Pose::from_translation(Vector::X * 3.0),
+                SharedShape::convex_hull(&box_points(Vector::ONE)).unwrap(),
+            ),
+        ];
+        assert!(hands_over(&*SharedShape::compound(parts.clone())));
+        let mut mixed = parts;
+        mixed.push((
+            Pose::from_translation(Vector::Z * 3.0),
+            SharedShape::ball(0.5),
+        ));
+        assert!(!hands_over(&*SharedShape::compound(mixed)));
+        assert!(!hands_over(&rapier3d::parry::shape::Cone::new(0.5, 0.3)));
+    }
+
+    #[test]
+    fn the_core_and_margin_are_the_ones_parry_uses() {
+        // C1: `as_polygonal_feature_map` gives the capsule's segment and radius.
+        let c = inner();
+        let (_, r) = c.as_polygonal_feature_map().unwrap();
+        assert_eq!(r, c.radius);
+    }
+
+    #[test]
+    fn canary_parrys_whole_capsule_contact_is_still_off_at_a_near_touch() {
+        // It pins parry's wrong result on purpose: a parry bump that moves it fails here and gets
+        // looked at, and if the general path is fixed PHYS-24 can be revisited.
+        let tall = Cuboid::new(Vector::new(0.5, 2.0, 2.0));
+        let mut worst = 0.0f32;
+        for deg in (0..360).step_by(5) {
+            for slide in [0.0f32, 0.37, -0.81] {
+                let rot = yaw((deg as f32).to_radians());
+                let pose =
+                    Pose::from_parts(rot * Vector::new((R - SKIN) - 0.001 + 0.5, 0.0, slide), rot);
+                if let Some(c) = pq::contact(&Pose::IDENTITY, &inner(), &pose, &tall, WANT).unwrap()
+                {
+                    let off = c
+                        .normal2
+                        .normalize_or_zero()
+                        .dot(rot * -Vector::X)
+                        .clamp(-1.0, 1.0)
+                        .acos();
+                    worst = worst.max(off.to_degrees());
+                }
+            }
+        }
+        assert!(
+            worst > 10.0,
+            "PHYS-24: parry's general path is now within {worst}° at 1 mm"
+        );
     }
 }

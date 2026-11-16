@@ -11,10 +11,8 @@
 //! killed server.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -89,6 +87,15 @@ impl ProcessConfig {
         }
     }
 
+    /// The launcher every child of this server starts from.
+    pub(crate) fn launcher(&self) -> euc_verify_scenes::process::Launcher {
+        euc_verify_scenes::process::Launcher {
+            exe: self.exe.clone(),
+            root: self.root.clone(),
+            workers: self.workers,
+        }
+    }
+
     /// The config for `eucalyptus-mcp serve`: children run the `eucalyptus-session` built
     /// beside it, or the binary `EUCALYPTUS_SESSION_EXE` names. `None` when there is neither,
     /// as in a test or the studio, which then run sessions in process only.
@@ -107,56 +114,19 @@ impl ProcessConfig {
 /// The game plugin and memory limit a warm child was started with.
 pub(crate) type PoolKey = (Option<PathBuf>, u64);
 
-/// One `eucalyptus-session` child.
-pub(crate) struct Child {
-    process: std::process::Child,
-    stdin: ChildStdin,
-    /// The child's stdout, a line at a time; disconnected when the child exits.
-    lines: Receiver<String>,
-}
+/// One `eucalyptus-session` child, started by the shared launcher (MCP-23, PR 2 layering
+/// addendum L1, L3), with its answers read as tool results.
+pub(crate) struct Child(euc_verify_scenes::process::Child);
 
 impl Child {
     pub(crate) fn spawn(config: &ProcessConfig, key: &PoolKey) -> Result<Self, ToolError> {
-        let mut command = Command::new(&config.exe);
-        command
-            .arg("--root")
-            .arg(&config.root)
-            .args(["--memory-mb", &key.1.to_string()])
-            .args(["--workers", &config.workers.to_string()]);
-        if let Some(plugin) = &key.0 {
-            command.arg("--plugin").arg(plugin);
-        }
-        let mut process = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|err| {
-                ToolError::failed(format!(
-                    "could not start {} for a process session: {err}",
-                    config.exe.display()
-                ))
-            })?;
-        let stdin = process.stdin.take().expect("stdin is piped");
-        let stdout = process.stdout.take().expect("stdout is piped");
-        let (send, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if send.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Self {
-            process,
-            stdin,
-            lines,
-        })
+        euc_verify_scenes::process::Child::spawn(&config.launcher(), key.0.as_deref(), key.1)
+            .map(Self)
+            .map_err(ToolError::failed)
     }
 
     pub(crate) fn pid(&self) -> u32 {
-        self.process.id()
+        self.0.pid()
     }
 
     /// Runs one call in the child. `Err` when the child is gone or had to be stopped; the child
@@ -168,88 +138,20 @@ impl Child {
         deadline: Instant,
         memory_mb: u64,
     ) -> Result<Result<ToolOutput, ToolError>, String> {
-        self.send(&json!({ "tool": tool, "args": args }))?;
-        self.receive(deadline, memory_mb)
-    }
-
-    /// Writes one line to the child. `Err` when the child is gone; it is then reaped.
-    pub(crate) fn send(&mut self, line: &Value) -> Result<(), String> {
-        if writeln!(self.stdin, "{line}")
-            .and_then(|()| self.stdin.flush())
-            .is_err()
-        {
-            return Err(self.ended());
-        }
-        Ok(())
-    }
-
-    /// Waits for the child's answer to the line sent last, stopping the child past `deadline`
-    /// or `memory_mb`.
-    pub(crate) fn receive(
-        &mut self,
-        deadline: Instant,
-        memory_mb: u64,
-    ) -> Result<Result<ToolOutput, ToolError>, String> {
-        loop {
-            match self.lines.recv_timeout(Duration::from_millis(100)) {
-                // Anything else on stdout, such as a game's `println!`, is passed to stderr.
-                Ok(line) => match decode_result(&line) {
-                    Some(result) => return Ok(result),
-                    None => eprintln!("{line}"),
-                },
-                Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            if Instant::now() >= deadline {
-                self.kill();
-                return Err("it passed its wall time".into());
-            }
-            if resident_mb(self.pid()).is_some_and(|mb| mb > memory_mb) {
-                self.kill();
-                return Err(format!("it went over its memory limit of {memory_mb} MB"));
-            }
-        }
-    }
-
-    /// Why the child stopped answering, once it has exited.
-    fn ended(&mut self) -> String {
-        match self.process.wait() {
-            Ok(status) if status.code() == Some(EXIT_MEMORY) => {
-                "it went over its memory limit".into()
-            }
-            Ok(status) if status.code() == Some(crate::net_udp::EXIT_WALL) => {
-                "it passed its wall time".into()
-            }
-            Ok(status) => format!("its process crashed ({status})"),
-            Err(err) => format!("its process stopped answering ({err})"),
-        }
+        self.0
+            .call(tool, args, deadline, memory_mb)
+            .map(|line| decode_result(&line))
     }
 
     pub(crate) fn kill(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-
-    /// Why the child stopped, if it has exited (it is then reaped); `None` while it runs.
-    pub(crate) fn exited(&mut self) -> Option<String> {
-        match self.process.try_wait() {
-            Ok(Some(_)) => Some(self.ended()),
-            Ok(None) => None,
-            Err(err) => Some(format!("its process could not be checked ({err})")),
-        }
+        self.0.kill();
     }
 }
-
-/// The exit code of a session child that went over its memory limit.
-pub const EXIT_MEMORY: i32 = 3;
 
 /// Resident memory of process `pid` in MB, where the platform says (Linux).
-pub fn resident_mb(pid: u32) -> Option<u64> {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb / 1024)
-}
+pub use euc_verify_scenes::process::resident_mb;
+/// The exit code of a session child that went over its memory limit.
+pub use euc_verify_scenes::process::EXIT_MEMORY;
 
 /// Ended process sessions whose reason the server keeps.
 const MAX_ENDED: usize = 64;
@@ -784,18 +686,16 @@ pub(crate) fn encode_result(result: &Result<ToolOutput, ToolError>) -> String {
     .to_string()
 }
 
-/// A child's result line; `None` for a line that is not one.
-fn decode_result(line: &str) -> Option<Result<ToolOutput, ToolError>> {
-    let value = serde_json::from_str::<Value>(line).ok()?;
+/// A child's answer line as a tool result.
+pub(crate) fn decode_result(value: &Value) -> Result<ToolOutput, ToolError> {
     if let Some(err) = value.get("error") {
         let text = |key: &str| err[key].as_str().unwrap_or_default().to_string();
-        return Some(Err(match err["code"].as_str() {
+        return Err(match err["code"].as_str() {
             Some("invalid_input") => ToolError::invalid(text("pointer"), text("message")),
             Some("not_found") => ToolError::not_found(text("what"), text("hint")),
             _ => ToolError::failed(text("message")),
-        }));
+        });
     }
-    value.get("ok")?;
     let mut output = ToolOutput::new(value["ok"].clone());
     for image in value["images"].as_array().into_iter().flatten() {
         let mime = match image["mime"].as_str() {
@@ -806,7 +706,7 @@ fn decode_result(line: &str) -> Option<Result<ToolOutput, ToolError>> {
             output = output.with_image(Image { mime, bytes });
         }
     }
-    Some(Ok(output))
+    Ok(output)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [ai-tooling/verification.md](../../modules/ai-tooling/verification.md) |
-| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`, `euc_verify_bots` (playtest bots and the net soak), and `euc_verify_scenes` (L5 tool crate: the soak scene `harness:soak`, shared by the net soak and `eucalyptus-session`, MCP-23) |
+| Crates | `euc_verify` (L6, the `euc-verify` binary), `euc_verify_harness` and `euc_verify_harness_macros`, `euc_verify_bots` (playtest bots and the net soak), and `euc_verify_scenes` (L5 tool crate: the soak scene `harness:soak`, and the networked-session process runtime, the one launcher of `eucalyptus-session` children and the UDP session's host side, shared by `euc_engine_mcp` and the net soak; MCP-23 C3, C4 as amended by the PR 2 layering addendum) |
 | Level now | v1 partial |
 | Next level | determinism double-run in `xtask ci` (M0), flake quarantine (M1), bots and hit-registration scenarios (P3a), the 16-client soak (P3b) |
 | Checked against | `main` at `7ae8947` |
@@ -295,7 +295,9 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   push normals at oblique offsets, filed by ACHT-12 PR A's review), PHYS-24 (a capsule against a
   box or hull wall at a near touch, filed by PHYS-22's measurements), PHYS-25 (a glancing move
   that ends inside a wall's skin, whose pop out reads as the pawn's own motion: the one movement
-  `Review` left in seeds 1 and 2 after PHYS-21/22, filed by ACHT-12's 2026-11-15 addendum), MCP-23
+  `Review` left in seeds 1 and 2 after PHYS-21/22, filed by ACHT-12's 2026-11-15 addendum),
+  PHYS-29 (contacts against meshes, height fields and compounds far from their origin, split
+  from PHYS-24 by its Addendum 3), MCP-23
   (the same soak over real UDP processes), TRAN-21, NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec), and TRAN-27
   (honest inputs lost when the kernel's receive buffer overruns behind a flood, filed by

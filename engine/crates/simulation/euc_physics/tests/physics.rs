@@ -2833,11 +2833,33 @@ fn a_wedge_pinch_is_resolved_deepest_wall_first() {
     for w in walls() {
         assert!(inside(r.displacement, &w) <= 1e-3, "{r:?}");
     }
+    // The pin moved twice with PHYS-24, each move kept under its own switch: the capsule's
+    // contact with each wall now comes from its core segment (5.4e-7 m in x, 3.0e-6 m in z),
+    // then each wall is clipped to a box round the segment (`clip`, 2.2e-8 m in x and 7.5e-8 m
+    // in z).
     let p = r.position.0;
     assert_eq!(
         (p.x, p.z),
-        (-0.0654718354344368, 0.06941688060760498),
+        (-0.06547234952449799, 0.06941983103752136),
         "{r:?}"
+    );
+    let was = euc_physics::faults::set_cuboid_clip_off(true);
+    let unclipped = pinch(&[west(0.15)], &walls(), false);
+    euc_physics::faults::set_cuboid_clip_off(was);
+    let p = unclipped.position.0;
+    assert_eq!(
+        (p.x, p.z),
+        (-0.06547237187623978, 0.06941990554332733),
+        "{unclipped:?}"
+    );
+    let was = euc_physics::faults::set_core_query_off(true);
+    let old = pinch(&[west(0.15)], &walls(), false);
+    euc_physics::faults::set_core_query_off(was);
+    let p = old.position.0;
+    assert_eq!(
+        (p.x, p.z),
+        (-0.0654718354344368, 0.06941688060760498),
+        "{old:?}"
     );
 }
 

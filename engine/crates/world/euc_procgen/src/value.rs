@@ -46,7 +46,7 @@ fn param_value(value: &ParamValue) -> Value {
     }
 }
 
-fn params_value(params: &Params) -> Value {
+pub(crate) fn params_value(params: &Params) -> Value {
     Value::Struct {
         name: "Params".into(),
         fields: params
