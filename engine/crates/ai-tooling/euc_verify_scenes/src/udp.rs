@@ -233,7 +233,11 @@ pub enum UdpError {
     /// A child was built from another tree than its host (L4): the child's identity, and the
     /// host's.
     Identity { child: String, host: String },
+    /// A call named a client the session does not have (#446 review, a note for 2b).
+    NoSuchClient(usize),
 }
+
+impl std::error::Error for UdpError {}
 
 impl std::fmt::Display for UdpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -249,6 +253,7 @@ impl std::fmt::Display for UdpError {
                 "a child built from {child} answered a host built from {host}: build both from one \
                  tree (xtask soak net builds eucalyptus-session first, then net-soak)"
             ),
+            Self::NoSuchClient(i) => write!(f, "the session has no client {i}"),
         }
     }
 }
@@ -489,7 +494,7 @@ impl UdpSession {
         let (deadline, memory_mb) = (self.call_deadline(), self.memory_mb);
         let child = match side {
             Side::Server => &mut self.server,
-            Side::Client(i) => &mut self.clients[i],
+            Side::Client(i) => self.clients.get_mut(i).ok_or(UdpError::NoSuchClient(i))?,
         };
         let line = child
             .call(tool, args, deadline, memory_mb)
@@ -509,7 +514,10 @@ impl UdpSession {
         let (deadline, memory_mb) = (self.call_deadline(), self.memory_mb);
         let (child, limits) = match side {
             Side::Server => (&mut self.server, &mut self.records[0]),
-            Side::Client(i) => (&mut self.clients[i], &mut self.records[i + 1]),
+            Side::Client(i) if i < self.clients.len() => {
+                (&mut self.clients[i], &mut self.records[i + 1])
+            }
+            Side::Client(i) => return Err(UdpError::NoSuchClient(i)),
         };
         let ended = |why: String| UdpError::Ended(format!("{} {why}", side.name()));
         child

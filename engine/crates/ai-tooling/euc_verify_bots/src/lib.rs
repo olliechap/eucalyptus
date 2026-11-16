@@ -28,6 +28,7 @@ mod explorer;
 pub mod fixture;
 pub mod hitreg;
 pub mod net_soak;
+pub mod net_soak_udp;
 mod run;
 mod scripted;
 mod session;
@@ -45,7 +46,7 @@ pub use explorer::{cell_of, ExplorerBot};
 pub use run::{BotReport, BotRun};
 pub use scripted::{BotScript, ScriptedBot, Waypoint};
 pub use session::{SessionWorld, SANDBOX_MOVE, SESSION_TICK_HZ};
-pub use settings::BotSettings;
+pub use settings::{BotSettings, HostRule};
 
 use euc_math::{Vec3, WorldPos};
 

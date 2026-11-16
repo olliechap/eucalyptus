@@ -17,6 +17,68 @@ pub const EXPLOSION_SPEED_MPS: &str = "verify.detect.explosion_speed_mps";
 pub const EXPLOSION_ENERGY_RATIO: &str = "verify.detect.explosion_energy_ratio";
 pub const HITCH_RATIO: &str = "verify.detect.hitch_ratio";
 pub const SOFT_LOCK_S: &str = "verify.detect.soft_lock_s";
+pub const SOAK_UDP_PROBE_P99_MS: &str = "verify.soak_udp.probe_p99_ms";
+pub const SOAK_UDP_PROBE_MAX_MS: &str = "verify.soak_udp.probe_max_ms";
+pub const SOAK_UDP_STEAL_PCT: &str = "verify.soak_udp.steal_pct";
+pub const SOAK_UDP_SESSION_CPU_SHARE: &str = "verify.soak_udp.session_cpu_share";
+
+/// When the net soak over UDP is inconclusive because of its host (MCP-23 C8): provisional
+/// thresholds, set by a person after the recorded runs.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct HostRule {
+    pub probe_p99_ms: f64,
+    pub probe_max_ms: f64,
+    pub steal_pct: f64,
+    pub session_cpu_share: f64,
+}
+
+impl Default for HostRule {
+    fn default() -> Self {
+        Self {
+            probe_p99_ms: 4.0,
+            probe_max_ms: 100.0,
+            steal_pct: 5.0,
+            session_cpu_share: 0.5,
+        }
+    }
+}
+
+impl HostRule {
+    /// The rule by key; a key `lookup` does not know keeps its default.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let d = Self::default();
+        let number = |key: &str, default: f64| {
+            lookup(key)
+                .and_then(|value| value.as_f64())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(default)
+        };
+        Self {
+            probe_p99_ms: number(SOAK_UDP_PROBE_P99_MS, d.probe_p99_ms),
+            probe_max_ms: number(SOAK_UDP_PROBE_MAX_MS, d.probe_max_ms),
+            steal_pct: number(SOAK_UDP_STEAL_PCT, d.steal_pct),
+            session_cpu_share: number(SOAK_UDP_SESSION_CPU_SHARE, d.session_cpu_share),
+        }
+    }
+
+    /// The project's effective values, as [`BotSettings::load`] reads its own.
+    pub fn load(project_root: &Path) -> Self {
+        resolved(project_root).map_or_else(Self::default, |resolved| {
+            Self::from_lookup(&|key| resolved.get(key).cloned())
+        })
+    }
+}
+
+/// The project's resolved settings, or `None` when the files do not read.
+fn resolved(project_root: &Path) -> Option<euc_reflect::settings::Resolved> {
+    let loaded = load_catalogue(project_root).ok()?;
+    let catalogue = loaded.catalogue;
+    let dir = config_dir(Scope::Project, None)
+        .map(|dir| project_root.join(dir))
+        .unwrap_or_else(|| project_root.join("config"));
+    let (saved, _) = load_values(&dir, &catalogue);
+    Some(catalogue.resolve(&saved, None))
+}
 
 /// What bots and detectors read, with the spec's defaults.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +177,8 @@ mod tests {
         let resolved = loaded.resolve(&Default::default(), None);
         let from_files = BotSettings::from_lookup(&|key| resolved.get(key).cloned());
         assert_eq!(from_files, BotSettings::default());
+        let rule = HostRule::from_lookup(&|key| resolved.get(key).cloned());
+        assert_eq!(rule, HostRule::default());
         let quick =
             BotSettings::from_lookup(&|key| (key == STUCK_S).then_some(SettingValue::Int(2)));
         assert_eq!(quick.stuck_s, 2.0);
