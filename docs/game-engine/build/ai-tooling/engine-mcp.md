@@ -829,9 +829,73 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   line and its key (F2); a dropped `Child` is killed and reaped (F3); `UdpSession::open` refuses
   clients outside 1 to 32, a wall time outside 1 s to a day and a zero or over-a-day open budget
   or call wait, with `UdpError::OutOfBounds`, before it draws a key or starts a child (F4).
-- **Not built yet (PR 2b).** `xtask soak net --transport udp`, its report and judgement (C8 to
-  C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
-  `gate.net_soak_udp` (C12).
+- **The soak over UDP (PR 2b).** `cargo run -p xtask -- soak net --transport udp` builds
+  `eucalyptus-session`, then `net-soak`, as two cargo invocations into one target directory, both
+  with `EUC_BUILD_IDENTITY` set to HEAD (`-dirty` for uncommitted changes); never one build
+  naming both, `--all-targets` or a test build, so `net-soak`'s features are its own and the
+  `test-hooks` tap is not compiled in. Only `euc_verify_scenes` reads the variable
+  (`rerun-if-env-changed`), so a new commit rebuilds it and the crates above it, not the engine.
+  `net-soak` refuses an unnamed or dirty build unless `--scratch` (marked in the report), and a
+  child of another build is refused at open (`UdpError::Identity`, exit 2): each child's first
+  answer carries its build. `euc_verify_bots::net_soak_udp::run` opens a session of the `soak`
+  scene through the shared runtime, gives every client one script start, measures the wall
+  seconds while it drains the server's detector rows every second, ends every side's window,
+  stands the players still for 240 ticks (30 more at a time, to 300, while a client's copy is
+  outside `END_STATE_M`, C9), then reads each side's record: the server's, then each client's
+  with the server's verdicts for it. Records cross stdout as tagged lines split by item count
+  and size, at most 256 KiB a line and 16,384 lines a child, enforced in the reader (L6); no
+  record holds the key. The report pairs them per client and is judged as VER-05's with the
+  plan review's UDP changes: convergence replaces desync (C9); the shot-to-verdict fence is
+  reported, not judged, while every fired shot must have a heard verdict and unfired shots
+  follow the nightly strict rule (C10); bandwidth peaks over 60-tick windows, the wall-second
+  peak reported; the server's kernel drops judged at 0 with no flooder and reported with one;
+  tick time, late ticks and client kernel drops reported (C11). Unfired shots under the strict
+  rule carry `known_red: "NETC-25"`, and anti-cheat Review findings that are all movement carry
+  `known_red: "PHYS-25"`; both still fail (C13). The host probe (C8) sleeps 1 ms in a loop on a
+  thread of its own and records the overshoot, and the driver samples the host's steal time and
+  the session's processes' CPU time from `/proc`: the run is inconclusive (first line
+  `INCONCLUSIVE: host ...`, exit 2, never green) when the probe's p99 or max or the steal is
+  over `verify.soak_udp.*` and the session used under the set share of the host's CPU. Peak RSS
+  is summed over the children each second. The flooder (C19) lives only in `net-soak`
+  (`--flood RATE[:PAYLOAD]`, 1 to 100,000 datagrams a second of at most 1,200 bytes), sends only
+  to its own session's server on 127.0.0.1 (`UdpSession::server_addr`, added for it) and stops
+  with the run. `net-soak` has its own deadline (the run, the open budget, the settle and 5
+  minutes) and installs `euc_platform`'s stop flag: SIGINT or SIGTERM closes the session, kills
+  and reaps every child, writes the report and exits 128 plus the signal; on Windows it refuses
+  to run. Exit codes: 0 green, 1 red, 2 a usage error, a refused build or an inconclusive host.
+  `gate.net_soak_udp` is in `verify/gates/engine.ron` exactly as C12 signed it. `xtask
+  check-test-hooks`, a step of `xtask ci`, reads the normal feature trees of `euc_engine_mcp`,
+  `euc_verify_bots` and `euc_verify` and fails on `test-hooks` anywhere in them, or on `tools`
+  for `euc_transport`, `euc_replication`, `euc_physics`, `euc_ecs` or `euc_kernel` under
+  `net-soak`. `xtask ci` also builds `eucalyptus-session` before the tests, since `net-soak`'s
+  process tests start the one beside it.
+- **Tests (PR 2b).** `euc_verify_bots/src/net_soak_udp.rs`: `every_judged_udp_row_can_fail`
+  (no sockets; each judged row, and the known-red rows still failing), `a_flooded_run_reports_its_kernel_drops`,
+  `an_overloaded_host_is_inconclusive_only_when_the_session_did_not_load_it` and
+  `a_flood_outside_its_bounds_is_refused`. `euc_verify_bots/tests/net_soak_udp.rs`, serialised:
+  `a_short_udp_soak_assembles_a_full_report` (shape only), `a_flooder_is_reported_not_judged`
+  (at most 2 s and 50,000 datagrams), `the_session_key_is_never_shown_by_net_soak`,
+  `sigterm_to_net_soak_leaves_no_child` and `sigint_...` (exit 143 and 130, every child reaped
+  before it exits), and `sigkill_to_net_soak_leaves_no_child_within_two_seconds`. The key test
+  cannot use a tap in another process, so it re-runs its own test binary as a helper that does
+  what `net-soak` does with the same `run`; the helper's tap records the key it draws, it reads
+  every child's `cmdline` and `environ` while the run is live and every record line through the
+  tap, and prints the key only after its summary and report file are written; the outer test
+  greps the helper's stdout, its stderr (which the children inherit) and the report for the
+  key's hex, base64 and decimal forms. `euc_verify_scenes`: `a_child_of_another_build_is_refused`
+  and the record-line limits. `euc_platform/tests/crash.rs`: the stop flag. `xtask`:
+  `a_test_hook_or_a_tool_below_net_soak_is_found`.
+- **Resolution (2b, builds; amends L4 in wording only).** xtask builds `eucalyptus-session`
+  first, then `net-soak`, as two cargo invocations into the same target directory with
+  `EUC_BUILD_IDENTITY` = HEAD plus a dirty flag; a dirty tree is refused for a gate run and
+  allowed with `--scratch`, marked in the report; a child of another build is refused with exit
+  2; `net-soak`'s feature tree shows no `tools` on `euc_transport`, `euc_replication`,
+  `euc_physics`, `euc_ecs` or `euc_kernel`; the variable rebuilds only `euc_verify_scenes` and
+  the crates above it.
+- **Resolution (2b, signals; amends L8 in wording only).** The stop flag lives in
+  `euc_platform`, with a test that a crash is still reported after it is installed; Windows
+  gets a clear "not supported" error; SIGTERM and SIGINT to `net-soak` each leave no child and
+  give the stated exit code.
 
 ### MCP-24 Networked session snapshots
 

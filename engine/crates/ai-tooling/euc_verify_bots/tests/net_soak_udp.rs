@@ -16,6 +16,9 @@
 //! outer test greps the helper's stdout, its stderr (which the children inherit) and the report
 //! file for the key's forms.
 
+// Waiting on processes reads the wall clock.
+#![allow(clippy::disallowed_methods)]
+
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
