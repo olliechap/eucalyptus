@@ -7,8 +7,9 @@
 //! the planner ([`StreamingSource`], [`StreamingPlanner`]; WPART-04), and activation: entity
 //! payloads spawned a slice at a time and other modules' payload kinds ([`Activation`],
 //! [`CellPayloadKind`], [`EntityPayload`]), with [`WorldPartition`] running all of it once a
-//! tick (WPART-06). Look-ahead, HLOD, origin rebasing, data layer switching, level instances
-//! and the spatial index are later work packages.
+//! tick (WPART-06), look-ahead for moving sources ([`lookahead_samples`]; WPART-05), and the
+//! spatial index ([`SpatialIndex`], [`SpatialQuery`]; WPART-12). HLOD, origin rebasing, data
+//! layer switching and level instances are later work packages.
 //!
 //! The spatial index (WPART-12): a [`SpatialIndex`] is a loose quadtree of entity bounds on the
 //! same grid, a few levels finer, updated one entry at a time, and [`SpatialQuery`] is the coarse
@@ -45,8 +46,8 @@ pub use manifest::{
 };
 pub use partition::WorldPartition;
 pub use planner::{
-    gather_sources, MotionModel, PlanStats, PlannerConfig, PlannerSource, StreamingPlanner,
-    StreamingSource,
+    gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
+    PlannerSource, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
 };
 pub use scripted::{IoEvent, ScriptedIo};
 pub use spatial::{
