@@ -22,9 +22,11 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** The cell grid (WPART-01, review), in `euc_world`: `GridDesc` with validation, `CellId` (level, slab, y, x in a `u64`) with parent, children, world bounds, loose bounds and the manifest's Morton sort key, the cells a box touches (`GridDesc::cell_range`), and loose assignment of an object's streaming bounds to exactly one cell (`GridDesc::assign`). `euc_world_cook::assign_objects` sorts placed objects into cells in manifest order, whatever order they arrive in. The plain-data types of the API sketch exist (`CellState`, `Fidelity`, `DataLayerId`, `LayerState`, `OriginShift`, the cell events, `PartitionConfig`, `WorldError`) and nothing drives them yet.
 
-**Still to do.** This module, as specified below.
+Assignment is a loose grid in the usual sense, which differs from the wording under "Cell hierarchy": an object goes to the cell that holds its centre, at the lowest level whose cells are at least as wide as its streaming bounds, so the cell's loose bounds (the cell grown by half a cell on each side) contain it. A slab-0 cell spans ±2^20 m in height.
+
+**Still to do.** Everything else below: the manifest, the state machine, streaming sources and the planner, look-ahead, activation and payload kinds, origin rebasing, HLOD, data layers, level instances, the spatial index, persistence hooks, budgets and the agent surface. No type derives `Reflect` yet, and no setting is live.
 
 ## Purpose and scope
 

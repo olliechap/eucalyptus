@@ -1,0 +1,19 @@
+{
+  "crate": "euc_world",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_world::bench_sphere_query",
+      "metric": "Spatial query: sphere 50 m in dense city",
+      "unit": "s",
+      "dimension": "time",
+      "target": 4e-6,
+      "hard_limit": 9.999999999999999e-6,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/world-partition.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}
