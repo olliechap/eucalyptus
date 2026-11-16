@@ -23,17 +23,49 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every line, before the file's `#[cfg(test)]`, that names `Command` as a word.
+/// Every line that names `Command` as a word, outside a file's test modules. A test module is a
+/// `#[cfg(test)]` line directly followed by `mod <name> {`, up to the `}` at that `mod` line's
+/// indentation (the sources are rustfmt'd); `#[cfg(test)]` on any other item exempts nothing
+/// (#446 review F1).
 fn commands(text: &str) -> Vec<(usize, String)> {
-    text.lines()
-        .take_while(|line| line.trim() != "#[cfg(test)]")
-        .enumerate()
-        .filter(|(_, line)| {
-            line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .any(|word| word == "Command")
-        })
-        .map(|(i, line)| (i + 1, line.trim().to_string()))
-        .collect()
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() == "#[cfg(test)]"
+            && let Some(end) = test_module_end(&lines, i + 1)
+        {
+            i = end + 1;
+            continue;
+        }
+        let line = lines[i];
+        if line
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "Command")
+        {
+            found.push((i + 1, line.trim().to_string()));
+        }
+        i += 1;
+    }
+    found
+}
+
+/// When `lines[at]` opens an inline module (`mod <name> {`, maybe `pub`), the index of its closing
+/// `}`: the first later line that is that `}` alone at the `mod` line's indentation.
+fn test_module_end(lines: &[&str], at: usize) -> Option<usize> {
+    let line = *lines.get(at)?;
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let rest = line.trim_start();
+    let rest = rest
+        .strip_prefix("pub(crate) ")
+        .or_else(|| rest.strip_prefix("pub "))
+        .unwrap_or(rest);
+    let name = rest.strip_prefix("mod ")?.strip_suffix(" {")?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let close = format!("{indent}}}");
+    (at + 1..lines.len()).find(|&j| lines[j] == close)
 }
 
 #[test]
@@ -73,10 +105,31 @@ fn no_session_child_is_started_outside_the_launcher() {
 
 #[test]
 fn the_check_sees_a_command_and_skips_test_modules() {
-    let text = "use std::process::Command;\nfn f() {}\n#[cfg(test)]\nmod tests { fn g() { Command::new(\"git\"); } }\n";
+    let text = "use std::process::Command;\nfn f() {}\n#[cfg(test)]\nmod tests {\n    fn g() { Command::new(\"git\"); }\n}\n";
     assert_eq!(
         commands(text),
         [(1, "use std::process::Command;".to_string())]
     );
     assert!(commands("let c = CommandLine::new();").is_empty());
+}
+
+#[test]
+fn a_cfg_test_on_one_item_exempts_only_a_test_module() {
+    // #446 F1: a `#[cfg(test)]` on a `use` or a function exempts nothing after it.
+    let on_a_use = "#[cfg(test)]\nuse std::fmt;\nfn f() { std::process::Command::new(\"x\"); }\n";
+    assert_eq!(commands(on_a_use).len(), 1, "{:?}", commands(on_a_use));
+    let on_a_fn = "#[cfg(test)]\nfn t() {}\nfn f() { Command::new(\"x\"); }\n";
+    assert_eq!(commands(on_a_fn).len(), 1);
+    // A test module ends at its own closing brace: code after it is read again.
+    let after = "#[cfg(test)]\nmod tests {\n    fn g() { Command::new(\"a\"); }\n}\nfn f() { Command::new(\"b\"); }\n";
+    assert_eq!(
+        commands(after),
+        [(5, "fn f() { Command::new(\"b\"); }".to_string())]
+    );
+    // A nested module's brace does not end it early.
+    let nested = "#[cfg(test)]\nmod tests {\n    mod inner {\n    }\n    fn g() { Command::new(\"a\"); }\n}\n";
+    assert!(commands(nested).is_empty(), "{:?}", commands(nested));
+    // A test module kept in its own file (`mod tests;`) exempts nothing here.
+    let out_of_line = "#[cfg(test)]\nmod tests;\nfn f() { Command::new(\"x\"); }\n";
+    assert_eq!(commands(out_of_line).len(), 1);
 }

@@ -132,7 +132,10 @@ impl Start {
         })
     }
 
-    /// The session's connect key, for the child's own part only.
+    /// The session's connect key, for the child side only: the child reads it from the first
+    /// line its host wrote. No host-side function takes or returns a key; a host cannot choose
+    /// one, because a `Start` is built only by [`Start::parse`] and only `UdpSession::open`
+    /// writes the line (#446 review F2).
     pub fn key(&self) -> Key {
         self.key
     }
@@ -152,6 +155,11 @@ fn key_from_hex(text: &str) -> Option<Key> {
     }
     Some(Key(key))
 }
+
+/// The most clients a UDP session takes (C17: with its server, 33 children).
+pub const MAX_CLIENTS: usize = 32;
+/// The longest wall time a UDP session takes, in seconds (a day, the MCP tools' own bound).
+pub const MAX_WALL_S: u64 = 86_400;
 
 /// What a UDP session gets: its time limits and each child's memory limit, from the host's own
 /// configuration.
@@ -206,6 +214,9 @@ pub enum UdpError {
     Answer(Value),
     /// A side of an open session is gone or was stopped: which, and why.
     Ended(String),
+    /// The session was asked for something outside its bounds, so nothing was started (#446
+    /// review F4): the field, and its bounds.
+    OutOfBounds(&'static str),
 }
 
 impl std::fmt::Display for UdpError {
@@ -216,8 +227,32 @@ impl std::fmt::Display for UdpError {
             Self::NotStarted(why) => write!(f, "the UDP session did not start: {why}"),
             Self::Answer(err) => write!(f, "{}", err["message"].as_str().unwrap_or_default()),
             Self::Ended(why) => write!(f, "its {why}"),
+            Self::OutOfBounds(what) => write!(f, "the UDP session was not started: {what}"),
         }
     }
+}
+
+/// Refuses a session outside its bounds before any key is drawn or child started (#446 F4):
+/// the client cap holds for every host, not only where a schema checked it, and no wall time
+/// can overflow an `Instant`.
+fn check_bounds(config: &UdpConfig, scene: &UdpScene) -> Result<(), UdpError> {
+    if !(1..=MAX_CLIENTS).contains(&scene.clients) {
+        return Err(UdpError::OutOfBounds("clients must be 1 to 32"));
+    }
+    if !(1..=MAX_WALL_S).contains(&config.wall_s) {
+        return Err(UdpError::OutOfBounds("wall_s must be 1 to 86400"));
+    }
+    if config.open_budget.is_zero() || config.open_budget > Duration::from_secs(MAX_WALL_S) {
+        return Err(UdpError::OutOfBounds(
+            "the open budget must be over 0 s and at most a day",
+        ));
+    }
+    if config.call_wait.is_zero() || config.call_wait > Duration::from_secs(MAX_WALL_S) {
+        return Err(UdpError::OutOfBounds(
+            "the call wait must be over 0 s and at most a day",
+        ));
+    }
+    Ok(())
 }
 
 /// An answer line's value, or its error.
@@ -289,6 +324,7 @@ impl UdpSession {
         config: &UdpConfig,
         scene: &UdpScene,
     ) -> Result<Self, UdpError> {
+        check_bounds(config, scene)?;
         let deadline = Instant::now() + Duration::from_secs(config.wall_s);
         let by = (Instant::now() + config.open_budget).min(deadline);
         let memory_mb = config.memory_mb;

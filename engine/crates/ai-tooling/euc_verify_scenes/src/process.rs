@@ -42,7 +42,9 @@ pub struct Launcher {
     pub workers: usize,
 }
 
-/// One `eucalyptus-session` child.
+/// One `eucalyptus-session` child. Dropping it kills and reaps it (#446 review F3). A caller
+/// can only start it, ask it calls and kill it: what it is sent is this crate's to write, so no
+/// caller can write a networked session's first line itself (F2).
 pub struct Child {
     process: std::process::Child,
     stdin: ChildStdin,
@@ -114,7 +116,7 @@ impl Child {
     }
 
     /// Writes one line to the child. `Err` when the child is gone; it is then reaped.
-    pub fn send(&mut self, line: &Value) -> Result<(), String> {
+    pub(crate) fn send(&mut self, line: &Value) -> Result<(), String> {
         if writeln!(self.stdin, "{line}")
             .and_then(|()| self.stdin.flush())
             .is_err()
@@ -126,7 +128,7 @@ impl Child {
 
     /// Waits for the child's answer line to the line sent last, stopping the child past
     /// `deadline` or `memory_mb`.
-    pub fn receive(&mut self, deadline: Instant, memory_mb: u64) -> Result<Value, String> {
+    pub(crate) fn receive(&mut self, deadline: Instant, memory_mb: u64) -> Result<Value, String> {
         loop {
             match self.lines.recv_timeout(Duration::from_millis(100)) {
                 // Anything else on stdout, such as a game's `println!`, is passed to stderr.
@@ -167,7 +169,7 @@ impl Child {
     }
 
     /// Why the child stopped, if it has exited (it is then reaped); `None` while it runs.
-    pub fn exited(&mut self) -> Option<String> {
+    pub(crate) fn exited(&mut self) -> Option<String> {
         match self.process.try_wait() {
             Ok(Some(_)) => Some(self.ended()),
             Ok(None) => None,
@@ -176,8 +178,14 @@ impl Child {
     }
 }
 
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// A child's answer line, parsed; `None` for a line that is not one.
-pub fn answer_line(line: &str) -> Option<Value> {
+fn answer_line(line: &str) -> Option<Value> {
     let value = serde_json::from_str::<Value>(line).ok()?;
     (value.get("error").is_some() || value.get("ok").is_some()).then_some(value)
 }

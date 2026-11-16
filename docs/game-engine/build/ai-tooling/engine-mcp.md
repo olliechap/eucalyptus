@@ -821,9 +821,14 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   `euc_verify_scenes` gained one dependency, `serde_json`. `layers.ron` changes only the
   crate's comment (L2). `euc_verify_scenes/tests/one_spawner.rs` fails if a source of
   `euc_engine_mcp`, `euc_verify_bots` or `euc_verify_scenes` outside the launcher names
-  `std::process::Command`, tests excepted (L3); `euc_engine_mcp/tests/udp_runtime.rs` runs the
-  C15 cleanup cases (drop, a panic, a failed open, SIGKILL of the host) and the two-keys test
-  against the runtime directly (L7).
+  `std::process::Command`, outside a `#[cfg(test)] mod … { … }` block (L3, #446 review F1: a
+  `#[cfg(test)]` on any other item exempts nothing); `euc_engine_mcp/tests/udp_runtime.rs` runs
+  the C15 cleanup cases (drop, a panic, a failed open, SIGKILL of the host) and the two-keys test
+  against the runtime directly (L7). After the #446 review: a caller of `process::Child` can only
+  spawn it, call, read its pid and kill it, so only `UdpSession::open` writes a session's first
+  line and its key (F2); a dropped `Child` is killed and reaped (F3); `UdpSession::open` refuses
+  clients outside 1 to 32, a wall time outside 1 s to a day and a zero or over-a-day open budget
+  or call wait, with `UdpError::OutOfBounds`, before it draws a key or starts a child (F4).
 - **Not built yet (PR 2b).** `xtask soak net --transport udp`, its report and judgement (C8 to
   C11), the flooder (C19), the soak driver's own deadline and signal handling (C16) and
   `gate.net_soak_udp` (C12).

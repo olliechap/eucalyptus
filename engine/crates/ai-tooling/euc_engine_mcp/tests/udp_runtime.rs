@@ -6,6 +6,8 @@
 //! - A failed open (one client killed mid-open) leaves no child.
 //! - A host killed with SIGKILL leaves no child within 2 s.
 //! - Two sessions draw different keys.
+//! - A bare child dropped is killed and reaped (#446 review F3).
+//! - A session outside its bounds is refused before any key is drawn or child started (F4).
 //!
 //! Children are named by pid and start time (`euc_verify_scenes::process::start_time`), so a
 //! reused pid never passes. One session at a time in this binary, at most four children each.
@@ -17,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use euc_verify_scenes::process::{start_time, still_running, Launcher};
+use euc_verify_scenes::process::{start_time, still_running, Child, Launcher};
 use euc_verify_scenes::udp::{test_hooks, Side, UdpConfig, UdpError, UdpScene, UdpSession};
 use serde_json::json;
 
@@ -256,6 +258,68 @@ fn two_sessions_draw_different_keys() {
 
 /// A host for [`a_killed_host_leaves_no_child`], by `EUC_UDP_RT_HELPER`: opens a session,
 /// prints its pids and waits to be killed.
+#[test]
+fn dropping_a_child_kills_and_reaps_it() {
+    let _one = serial();
+    let project = project("drop_child");
+    let child = Child::spawn(&launcher(&project.0), None, 4096).expect("a child");
+    let proc = Proc::of(child.pid());
+    let _reaper = Reaper(vec![proc]);
+    assert!(proc.alive());
+    drop(child);
+    // Reaped, not only killed: a zombie keeps its /proc entry and start time until waited for.
+    assert_eq!(
+        start_time(proc.pid).filter(|&s| s == proc.start),
+        None,
+        "not reaped"
+    );
+}
+
+#[test]
+fn a_session_outside_its_bounds_starts_nothing() {
+    let _one = serial();
+    // No binary at this path: a session that got as far as starting a child would fail with
+    // `Spawn`, so `OutOfBounds` shows the check ran first.
+    let nowhere = Launcher {
+        exe: PathBuf::from("/nonexistent/eucalyptus-session"),
+        root: PathBuf::from("/nonexistent"),
+        workers: 1,
+    };
+    let _ = test_hooks::take_session_keys();
+    type Change<'a> = &'a dyn Fn(&mut UdpConfig, &mut UdpScene);
+    let with = |f: Change| {
+        let (mut c, mut s) = (config(), scene(1));
+        f(&mut c, &mut s);
+        UdpSession::open(&nowhere, &c, &s).err().expect("refused")
+    };
+    let cases: [(&str, Change); 8] = [
+        ("no clients", &|_, s| s.clients = 0),
+        ("33 clients", &|_, s| s.clients = 33),
+        ("no wall time", &|c, _| c.wall_s = 0),
+        ("a wall time over a day", &|c, _| c.wall_s = 86_401),
+        ("a wall time near u64::MAX", &|c, _| c.wall_s = u64::MAX),
+        ("no open budget", &|c, _| c.open_budget = Duration::ZERO),
+        ("no call wait", &|c, _| c.call_wait = Duration::ZERO),
+        ("a call wait near Duration::MAX", &|c, _| {
+            c.call_wait = Duration::MAX
+        }),
+    ];
+    for (what, f) in cases {
+        let err = with(f);
+        assert!(matches!(err, UdpError::OutOfBounds(_)), "{what}: {err:?}");
+    }
+    assert!(
+        test_hooks::take_session_keys().is_empty(),
+        "a key was drawn"
+    );
+    // In bounds, the same launcher gets as far as starting a child.
+    let err = UdpSession::open(&nowhere, &config(), &scene(32))
+        .err()
+        .expect("no binary");
+    assert!(matches!(err, UdpError::Spawn(_)), "{err:?}");
+    let _ = test_hooks::take_session_keys();
+}
+
 #[test]
 fn helper_host() {
     let Some(root) = std::env::var_os("EUC_UDP_RT_HELPER") else {
