@@ -1677,6 +1677,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2114,6 +2115,7 @@ dependencies = [
  "euc_physics",
  "euc_replication",
  "euc_transport",
+ "serde_json",
 ]
 
 [[package]]
@@ -2190,6 +2192,7 @@ dependencies = [
  "euc_ecs",
  "euc_io",
  "euc_math",
+ "euc_verify_harness",
  "euc_world_cook",
  "thiserror 2.0.21",
 ]

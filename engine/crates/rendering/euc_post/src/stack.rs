@@ -9,7 +9,12 @@ use crate::access::{
     SHARPEN,
 };
 use crate::color::{ColorGrade, Tonemapper};
+use crate::effects::{
+    DofQuality, DofSettings, LensSettings, MotionBlurSettings, CHROMATIC_ABERRATION, DOF,
+    DOF_QUALITY, EFFECT_TOGGLES, GRAIN, LENS_DIRT, LENS_FLARE, MOTION_BLUR, VIGNETTE,
+};
 use crate::exposure::ExposureSettings;
+use crate::exposure::{ExposureMode, PhysicalCamera};
 use crate::profile::{PostProfileRules, ProfileViolation};
 
 /// `r.post.taa_gamma`: width of the TAA history clip box in standard deviations.
@@ -49,6 +54,14 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_SIMULATION,
     REDUCED_MOTION,
     SCALE,
+    DOF,
+    DOF_QUALITY,
+    MOTION_BLUR,
+    GRAIN,
+    CHROMATIC_ABERRATION,
+    VIGNETTE,
+    LENS_FLARE,
+    LENS_DIRT,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -151,6 +164,12 @@ pub struct PostStack {
     pub bloom: BloomSettings,
     pub taa: TaaSettings,
     pub upscale: UpscaleSettings,
+    /// Depth of field (`r.post.dof`), off by default.
+    pub dof: DofSettings,
+    /// Motion blur (`r.post.mblur`), off by default.
+    pub motion_blur: MotionBlurSettings,
+    /// Chromatic aberration, vignette, flare, dirt and grain, each off by default.
+    pub lens: LensSettings,
     pub grade: ColorGrade,
     /// Texels per side of the baked grading LUT (`r.post.lut_size`).
     pub lut_size: u32,
@@ -173,6 +192,9 @@ impl Default for PostStack {
             bloom: BloomSettings::default(),
             taa: TaaSettings::default(),
             upscale: UpscaleSettings::default(),
+            dof: DofSettings::default(),
+            motion_blur: MotionBlurSettings::default(),
+            lens: LensSettings::default(),
             grade: ColorGrade::default(),
             lut_size: 33,
             debug: PostDebug::Off,
@@ -209,12 +231,41 @@ impl PostStack {
         self.enforce();
     }
 
+    /// One physical camera for exposure and depth of field: exposure switches to the camera's
+    /// EV100 and the circle of confusion comes from its lens. Motion blur keeps its shutter
+    /// angle; [`MotionBlurSettings::angle_from_shutter`] gives the camera's for a frame time.
+    pub fn set_camera(&mut self, camera: PhysicalCamera) {
+        self.exposure.mode = ExposureMode::PhysicalCamera(camera);
+        self.dof.camera = camera;
+    }
+
+    /// The on-off switch of a camera effect, by its setting key.
+    fn effect_toggle(&mut self, key: &str) -> Option<&mut bool> {
+        match key {
+            DOF => Some(&mut self.dof.enabled),
+            MOTION_BLUR => Some(&mut self.motion_blur.enabled),
+            GRAIN => Some(&mut self.lens.grain),
+            CHROMATIC_ABERRATION => Some(&mut self.lens.chromatic_aberration),
+            VIGNETTE => Some(&mut self.lens.vignette),
+            LENS_FLARE => Some(&mut self.lens.flare),
+            LENS_DIRT => Some(&mut self.lens.dirt),
+            _ => None,
+        }
+    }
+
     /// Pulls the stack's values inside its rules (exposure compensation into its range, a kept
-    /// toggle on).
+    /// toggle on, a forbidden camera effect off).
     pub fn enforce(&mut self) {
-        let Some(rules) = &self.rules else {
+        let Some(rules) = self.rules.clone() else {
             return;
         };
+        for key in EFFECT_TOGGLES {
+            if rules.check(key, &SettingValue::Bool(true)).is_err()
+                && let Some(on) = self.effect_toggle(key)
+            {
+                *on = false;
+            }
+        }
         if rules.keep_on.iter().any(|k| k == FLASH_LIMITER) {
             self.access.flash_limiter = true;
         }
@@ -260,7 +311,17 @@ impl PostStack {
         if self.access.apply_setting(key, value) {
             return true;
         }
+        if let Some(on) = self.effect_toggle(key) {
+            return value.as_bool().is_some_and(|v| {
+                *on = v;
+                true
+            });
+        }
         match key {
+            DOF_QUALITY => value.as_str().and_then(DofQuality::parse).is_some_and(|q| {
+                self.dof.quality = q;
+                true
+            }),
             TAA_GAMMA => value.as_f64().is_some_and(|v| {
                 self.taa.gamma = (v as f32).clamp(0.5, 2.0);
                 true
@@ -299,9 +360,17 @@ impl PostStack {
     }
 
     /// The values `post-upscaling.settings.ron` gives each quality preset: the grading LUT is
-    /// 65³ on Ultra (and Cinematic) and 33³ below.
+    /// 65³ on Ultra (and Cinematic) and 33³ below, and depth of field gathers one ring on Low,
+    /// two on Medium and High, and three with bokeh weighting on Ultra.
     pub fn set_quality(&mut self, tier: QualityTier) {
         self.lut_size = if tier >= QualityTier::Ultra { 65 } else { 33 };
+        self.dof.quality = if tier >= QualityTier::Ultra {
+            DofQuality::Bokeh
+        } else if tier <= QualityTier::Low {
+            DofQuality::Gaussian
+        } else {
+            DofQuality::Gather
+        };
     }
 }
 
@@ -409,10 +478,91 @@ mod tests {
         assert_eq!(stack.taa.gamma, 1.25);
         assert!(stack.apply_setting(EXPOSURE_COMPENSATION, &SettingValue::Float(-1.0)));
         assert_eq!(stack.exposure.compensation_ev, -1.0);
-        assert!(!stack.apply_setting("r.post.dof", &SettingValue::Bool(true)));
+        assert!(!stack.apply_setting("r.post.framegen", &SettingValue::Bool(true)));
         stack.set_quality(QualityTier::Ultra);
         assert_eq!(stack.lut_size, 65);
         stack.set_quality(QualityTier::High);
         assert_eq!(stack.lut_size, 33);
+    }
+
+    #[test]
+    fn camera_effects_apply_by_key_and_are_off_by_default() {
+        let mut stack = PostStack::default();
+        assert!(!stack.dof.enabled && !stack.motion_blur.enabled);
+        assert!(!stack.lens.pass_needed() && !stack.lens.grain);
+        let on = SettingValue::Bool(true);
+        for key in EFFECT_TOGGLES {
+            assert!(SETTINGS.contains(key), "{key}");
+            assert!(stack.apply_setting(key, &on), "{key}");
+            assert!(!stack.apply_setting(key, &SettingValue::Text("yes".into())));
+        }
+        assert!(stack.dof.enabled && stack.motion_blur.enabled);
+        let l = stack.lens;
+        assert!(l.grain && l.chromatic_aberration && l.vignette && l.flare && l.dirt);
+        assert!(stack.apply_setting(DOF, &SettingValue::Bool(false)));
+        assert!(!stack.dof.enabled);
+        assert!(stack.apply_setting(DOF_QUALITY, &SettingValue::Text("bokeh".into())));
+        assert_eq!(stack.dof.quality, DofQuality::Bokeh);
+        assert!(!stack.apply_setting(DOF_QUALITY, &SettingValue::Text("tiles".into())));
+        // The quality presets: one ring on Low, bokeh on Ultra.
+        stack.set_quality(QualityTier::Low);
+        assert_eq!(stack.dof.quality, DofQuality::Gaussian);
+        stack.set_quality(QualityTier::Medium);
+        assert_eq!(stack.dof.quality, DofQuality::Gather);
+        stack.set_quality(QualityTier::Ultra);
+        assert_eq!(stack.dof.quality, DofQuality::Bokeh);
+        // One camera for exposure and the lens.
+        let camera = PhysicalCamera {
+            aperture_f: 1.4,
+            focal_length_mm: 85.0,
+            ..PhysicalCamera::default()
+        };
+        stack.set_camera(camera);
+        assert_eq!(stack.exposure.mode, ExposureMode::PhysicalCamera(camera));
+        assert_eq!(stack.dof.camera, camera);
+    }
+
+    #[test]
+    fn profiles_turn_forbidden_camera_effects_off() {
+        let all_on = || {
+            let mut stack = PostStack::default();
+            for key in EFFECT_TOGGLES {
+                assert!(stack.apply_setting(key, &SettingValue::Bool(true)));
+            }
+            stack
+        };
+        // Competitive: everything but lens dirt is forbidden, and stays refused.
+        let mut stack = all_on();
+        stack.set_profile(PostProfile::Competitive);
+        assert!(!stack.dof.enabled && !stack.motion_blur.enabled);
+        let l = stack.lens;
+        assert!(!l.grain && !l.chromatic_aberration && !l.vignette && !l.flare);
+        assert!(l.dirt, "the competitive rules do not name lens dirt");
+        for key in [
+            DOF,
+            MOTION_BLUR,
+            GRAIN,
+            CHROMATIC_ABERRATION,
+            VIGNETTE,
+            LENS_FLARE,
+        ] {
+            assert!(
+                stack.try_setting(key, &SettingValue::Bool(true)).is_err(),
+                "{key}"
+            );
+            assert!(
+                stack.apply_setting(key, &SettingValue::Bool(false)),
+                "{key}"
+            );
+        }
+        assert!(!stack.dof.enabled && !stack.motion_blur.enabled && !stack.lens.grain);
+        // Reduced motion: what moves on its own goes; depth of field and the vignette stay.
+        let mut stack = all_on();
+        stack.set_reduced_motion(true);
+        assert!(!stack.motion_blur.enabled && !stack.lens.grain && !stack.lens.flare);
+        assert!(stack.dof.enabled && stack.lens.vignette && stack.lens.chromatic_aberration);
+        assert!(stack
+            .try_setting(MOTION_BLUR, &SettingValue::Bool(true))
+            .is_err());
     }
 }
