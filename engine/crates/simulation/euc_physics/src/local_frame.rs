@@ -692,10 +692,13 @@ mod tests {
         let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
         let (da, db) = (dot3(n, sub(a, tri[0])), dot3(n, sub(b, tri[0])));
         if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            // Where the segment meets the triangle's plane: inside the triangle when it is on
+            // the inner side of all three edges (a sign test, not a nearest-point comparison,
+            // which rounding defeats; #466's F1 fuzz found that).
             let p = add(a, scaled(sub(b, a), da / (da - db)));
-            let q = nearest_on_triangle(p, tri);
-            if dot3(sub(p, q), sub(p, q)) == 0.0 {
-                take((0.0, p, q));
+            let side = |i: usize| dot3(n, cross(sub(tri[(i + 1) % 3], tri[i]), sub(p, tri[i])));
+            if (0..3).all(|i| side(i) >= 0.0) || (0..3).all(|i| side(i) <= 0.0) {
+                take((0.0, p, p));
             }
         }
         best

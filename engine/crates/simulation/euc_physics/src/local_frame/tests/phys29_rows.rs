@@ -849,3 +849,126 @@ fn composite_cost_against_phys24() {
         crate::faults::set_rebase_off(was);
     }
 }
+
+/// #466's F1: the triangle clip never panics and never loses a contact, on 100,000 seeded
+/// near-degenerate triangles against a box `K` whose planes are `f32` values: slivers crossing a
+/// plane, vertices exactly on a plane and one `f32` ulp either side, and triangles through K's
+/// edges and corners. Every piece is finite, and wherever the whole rebased triangle is within
+/// reach of the segment, the nearest piece is within S4's 1e-5 m of it (graded in `f64` with
+/// [`segment_triangle`]).
+#[test]
+fn the_triangle_clip_survives_near_degenerate_triangles() {
+    use crate::local_frame::composite::{clip_triangle, Box64};
+    use rapier3d::parry::shape::Triangle;
+    let k: Box64 = ([-1.5, -2.0, -1.5], [1.5, 2.0, 1.5]);
+    let (a, b) = ([0.1, -0.55, 0.2], [0.1, 0.55, 0.2]);
+    let reach = f64::from(R + PREDICTION);
+    let seed = std::cell::Cell::new(0x2545_f491_4f6c_dd1du64);
+    let unit = || {
+        let mut x = seed.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        seed.set(x);
+        (x >> 11) as f64 / (1u64 << 53) as f64
+    };
+    // A coordinate on one of K's planes, or one f32 ulp either side of it.
+    let plane = |u: f64, w: f64| -> f32 {
+        let axis_lo = [-1.5f32, -2.0, -1.5];
+        let axis_hi = [1.5f32, 2.0, 1.5];
+        let i = (u * 3.0) as usize % 3;
+        let p = if w < 0.5 { axis_lo[i] } else { axis_hi[i] };
+        match ((w * 6.0) as usize) % 3 {
+            0 => p,
+            1 => p.next_up(),
+            _ => p.next_down(),
+        }
+    };
+    let (mut checked, mut pieces_total) = (0usize, 0usize);
+    for case in 0..100_000 {
+        let r = |s: f64| (unit() * 2.0 - 1.0) * s;
+        let v: [Vector; 3] = match case % 3 {
+            // A sliver: two vertices within 1e-7 to 1e-3 of each other, crossing a plane.
+            0 => {
+                let p = Vector::new(r(3.0) as f32, r(4.0) as f32, r(3.0) as f32);
+                let e = 10f64.powf(-7.0 + 4.0 * unit());
+                let q = p + Vector::new(
+                    (r(1.0) * e) as f32,
+                    (r(1.0) * e) as f32,
+                    (r(1.0) * e) as f32,
+                );
+                [
+                    p,
+                    q,
+                    Vector::new(r(3.0) as f32, r(4.0) as f32, r(3.0) as f32),
+                ]
+            }
+            // Vertices exactly on, or one ulp either side of, K's planes.
+            1 => [0, 1, 2].map(|_| {
+                let mut x = [r(3.0) as f32, r(4.0) as f32, r(3.0) as f32];
+                let i = (unit() * 3.0) as usize % 3;
+                x[i] = plane(i as f64 / 3.0 + 1e-3, unit());
+                Vector::new(x[0], x[1], x[2])
+            }),
+            // Through K's edges and corners: vertices near a corner, two or three coordinates on
+            // its planes.
+            _ => [0, 1, 2].map(|_| {
+                let c = [0, 1, 2].map(|i| {
+                    let lo_hi = if unit() < 0.5 { k.0[i] } else { k.1[i] } as f32;
+                    if unit() < 0.6 {
+                        lo_hi
+                    } else {
+                        lo_hi + (r(0.5)) as f32
+                    }
+                });
+                Vector::new(c[0], c[1], c[2])
+            }),
+        };
+        let t = Triangle::new(v[0], v[1], v[2]);
+        let mut pieces: Vec<[D3; 3]> = Vec::new();
+        clip_triangle(&t, [0.0; 3], &k, &mut |p| {
+            let w = [p.a, p.b, p.c].map(d);
+            assert!(
+                w.iter().flatten().all(|x| x.is_finite()),
+                "case {case}: {t:?}"
+            );
+            pieces.push(w);
+        });
+        pieces_total += pieces.len();
+        let whole = segment_triangle(a, b, [t.a, t.b, t.c].map(d)).0;
+        if whole <= reach {
+            checked += 1;
+            let near = pieces
+                .iter()
+                .map(|w| segment_triangle(a, b, *w).0)
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (near - whole).abs() <= 1e-5,
+                "case {case}: whole {whole:e}, pieces {near:e} ({} pieces), {t:?}",
+                pieces.len()
+            );
+        }
+    }
+    println!("{checked} of 100000 within reach; {pieces_total} pieces");
+    #[cfg(feature = "test-faults")]
+    println!("{} clip overflows", crate::faults::clip_overflows());
+    assert!(checked > 10_000, "{checked}");
+}
+
+/// #466's F1: a cut that needs more than [`MAX_POLY`] vertices returns `None` instead of writing
+/// past the array: a hand-built nine-vertex polygon whose vertices alternate across the plane, so
+/// every edge crosses it.
+#[test]
+fn a_cut_past_the_polygon_bound_is_refused_not_written() {
+    use crate::local_frame::composite::{cut_plane, MAX_POLY};
+    let src: Vec<D3> = (0..9)
+        .map(|i| {
+            let a = i as f64 * std::f64::consts::TAU / 9.0;
+            [a.cos(), if i % 2 == 0 { 1e-9 } else { -1e-9 }, a.sin()]
+        })
+        .collect();
+    let mut dst = [[0.0; 3]; MAX_POLY];
+    assert_eq!(cut_plane(&src, &mut dst, 1, 0.0, true), None);
+    let mut dst = [[0.0; 3]; MAX_POLY];
+    assert_eq!(cut_plane(&src[..3], &mut dst, 1, 0.0, true), Some(4));
+}

@@ -44,6 +44,7 @@ thread_local! {
     static REBASED: Cell<u64> = const { Cell::new(0) };
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
     static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
+    static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -214,6 +215,16 @@ pub fn triclipped_parts() -> u64 {
 
 pub(crate) fn count_triclipped() {
     TRICLIPPED.with(|c| c.set(c.get() + 1));
+}
+
+/// How many composite triangles on this thread were queried whole because their cut would
+/// overflow the clip's polygon (#466's F1).
+pub fn clip_overflows() -> u64 {
+    CLIP_OVERFLOW.with(Cell::get)
+}
+
+pub(crate) fn count_clip_overflow() {
+    CLIP_OVERFLOW.with(|c| c.set(c.get() + 1));
 }
 
 /// Turns PHYS-29's moved hull support map off on this thread (`true`), or back on: a hull is

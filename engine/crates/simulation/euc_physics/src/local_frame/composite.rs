@@ -148,10 +148,10 @@ fn rebase_triangle(t: &Triangle, centre: D3) -> Triangle {
 }
 
 /// A box in the query frame, `f64`: `(lo, hi)`.
-type Box64 = (D3, D3);
+pub(super) type Box64 = (D3, D3);
 
 /// At most 3 vertices plus one per clipping plane.
-const MAX_POLY: usize = 9;
+pub(super) const MAX_POLY: usize = 9;
 
 /// `true` when `p` sorts before `q` (lexicographically on x, y, z): the order an edge's crossing
 /// is computed in, so that both triangles sharing the edge get the same point (D4).
@@ -170,30 +170,45 @@ fn crossing(p: D3, q: D3, axis: usize, at: f64) -> D3 {
 }
 
 /// One Sutherland–Hodgman step: the polygon `src[..n]` cut to the side of `axis = at` that
-/// `keep` names (`true`: at or above), into `dst`; returns its vertex count.
-fn cut_plane(src: &[D3], dst: &mut [D3; MAX_POLY], axis: usize, at: f64, above: bool) -> usize {
+/// `above` names (`true`: at or above), into `dst`; returns its vertex count, or `None` when the
+/// cut would need more than [`MAX_POLY`] vertices. Nine bounds a convex polygon, but crossings
+/// are rounded, so a near-degenerate sliver lying within rounding of a later plane can alternate
+/// sides and gain a vertex per edge (#466's F1); a panic there would take a server down.
+pub(super) fn cut_plane(
+    src: &[D3],
+    dst: &mut [D3; MAX_POLY],
+    axis: usize,
+    at: f64,
+    above: bool,
+) -> Option<usize> {
     let inside = |p: &D3| if above { p[axis] >= at } else { p[axis] <= at };
     let mut m = 0;
+    let mut push = |x: D3| {
+        *dst.get_mut(m)? = x;
+        m += 1;
+        Some(())
+    };
     for (i, &p) in src.iter().enumerate() {
         let q = src[(i + 1) % src.len()];
         let (pin, qin) = (inside(&p), inside(&q));
         if pin {
-            dst[m] = p;
-            m += 1;
+            push(p)?;
         }
         if pin != qin {
-            dst[m] = crossing(p, q, axis, at);
-            m += 1;
+            push(crossing(p, q, axis, at))?;
         }
     }
-    m
+    Some(m)
 }
 
 /// `t` (composite frame) in the query frame centred on `centre`, cut to the box `k` there when
 /// it reaches outside it (D4), then fanned into triangles from the polygon's first vertex; each
 /// piece's vertices are rounded to `f32` once. A triangle inside `k` is only rebased. Calls
-/// `each` per piece.
-fn clip_triangle(t: &Triangle, centre: D3, k: &Box64, each: &mut dyn FnMut(Triangle)) {
+/// `each` per piece. A piece whose `f32` vertices are not pairwise distinct is skipped: it is a
+/// segment on the edge of a neighbouring piece of the fan, so it changes no minimum (#466's F1).
+/// If every piece collapses so, or a cut would overflow [`MAX_POLY`], the whole rebased triangle
+/// is queried instead, uncut.
+pub(super) fn clip_triangle(t: &Triangle, centre: D3, k: &Box64, each: &mut dyn FnMut(Triangle)) {
     let v = [t.a, t.b, t.c].map(|p| sub(d(p), centre));
     let inside = v
         .iter()
@@ -208,18 +223,38 @@ fn clip_triangle(t: &Triangle, centre: D3, k: &Box64, each: &mut dyn FnMut(Trian
     let mut b = [[0.0; 3]; MAX_POLY];
     a[..3].copy_from_slice(&v);
     let mut n = 3;
+    let whole = |each: &mut dyn FnMut(Triangle)| {
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_clip_overflow();
+        each(Triangle::new(f(v[0]), f(v[1]), f(v[2])));
+    };
     for axis in 0..3 {
-        n = cut_plane(&a[..n], &mut b, axis, k.0[axis], true);
-        if n < 3 {
+        let Some(m) = cut_plane(&a[..n], &mut b, axis, k.0[axis], true) else {
+            return whole(each);
+        };
+        if m < 3 {
             return;
         }
-        n = cut_plane(&b[..n], &mut a, axis, k.1[axis], false);
-        if n < 3 {
+        let Some(m) = cut_plane(&b[..m], &mut a, axis, k.1[axis], false) else {
+            return whole(each);
+        };
+        if m < 3 {
             return;
         }
+        n = m;
     }
     let first = f(a[0]);
-    for i in 1..n - 1 {
+    let distinct = |i: usize| {
+        let (p, q) = (f(a[i]), f(a[i + 1]));
+        first != p && p != q && q != first
+    };
+    if !(1..n - 1).any(distinct) {
+        // Every piece collapsed to a segment when rounded (a sliver, or a degenerate triangle):
+        // query the whole rebased triangle, as without the cut.
+        each(Triangle::new(f(v[0]), f(v[1]), f(v[2])));
+        return;
+    }
+    for i in (1..n - 1).filter(|&i| distinct(i)) {
         each(Triangle::new(first, f(a[i]), f(a[i + 1])));
     }
 }
