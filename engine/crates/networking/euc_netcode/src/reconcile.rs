@@ -7,7 +7,11 @@
 //! the reconciler through a [`ReplicationSink`]. Each `reconcile` compares the newest server
 //! state of each entity with the history at its tick; on a mismatch it restores that tick,
 //! writes the server values, moves the bodies to their `body_pose`, and re-simulates to the
-//! newest predicted tick. A server state older than the ring snaps the entity to it.
+//! newest predicted tick. A server state older than the ring, or newer than the newest predicted
+//! tick, snaps the entity to it and drops the ring. A state inside the ring's window but from
+//! before the current history began (the history starts again at a snap, a resync and the first
+//! predicted tick) has nothing to compare with: it is skipped and counted `before_history`, and
+//! its values are kept for the first state inside the history (NETC-28).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -99,6 +103,10 @@ pub struct ReconcileReport {
     pub components_mismatched: Vec<&'static str>,
     /// Server states older than the history ring: the entity snapped to them.
     pub too_old: u32,
+    /// Server states inside the ring's window but from before the current history began (a
+    /// snap, a resync or the first predicted tick started it): skipped, neither compared nor
+    /// snapped, their values kept for the first state inside the history (NETC-28).
+    pub before_history: u32,
     /// Server states newer than the newest predicted tick (the client fell behind): snapped.
     pub ahead: u32,
     /// Ownership changes whose `at_tick` the predicted timeline had already passed when they
@@ -128,6 +136,8 @@ pub struct PredictionStats {
     pub ticks_resimulated: u64,
     pub too_old: u64,
     pub ahead: u64,
+    /// See [`ReconcileReport::before_history`].
+    pub before_history: u64,
     pub late_ownership: u64,
     pub resyncs: u64,
     /// Predicted spawns a server entity matched by key (NETC-14).
@@ -269,6 +279,13 @@ pub struct PredictionClient {
     ring: Vec<Slot>,
     /// The newest predicted tick captured.
     newest: Option<u64>,
+    /// The first tick of the current unbroken history: the newest tick at the last snap, or the
+    /// first tick predicted after a resync or at the start (NETC-28).
+    history_from: Option<u64>,
+    /// Entities whose server state was skipped as before the history, with that state's tick:
+    /// their pending values are kept, and compared whole with the first state inside the
+    /// history. Sorted by entity.
+    carried: Vec<(Entity, u64)>,
     /// Pending ownership changes seen, by NetEntity bits: their `at_tick`.
     seen: BTreeMap<u32, u64>,
     /// The NetEntities mapped at the last update, sorted.
@@ -326,6 +343,8 @@ impl PredictionClient {
             set: None,
             ring,
             newest: None,
+            history_from: None,
+            carried: Vec::new(),
             seen: BTreeMap::new(),
             mapped: Vec::new(),
             late: 0,
@@ -409,6 +428,12 @@ impl PredictionClient {
     /// The newest predicted tick.
     pub fn newest_tick(&self) -> Option<u64> {
         self.newest
+    }
+
+    /// The first tick of the current unbroken history (NETC-28): server states inside the
+    /// window from before it are skipped.
+    pub fn history_from(&self) -> Option<u64> {
+        self.history_from
     }
 
     /// One frame of interpolation (NETC-05): the world's [`InterpolationClock`] steps its delay
@@ -511,6 +536,9 @@ impl PredictionClient {
             slot.tick = None;
         }
         self.newest = None;
+        // The history starts again at the next predicted tick.
+        self.history_from = None;
+        self.carried.clear();
         for c in lock(&self.shared).iter_mut() {
             c.clear();
         }
@@ -535,6 +563,10 @@ impl PredictionClient {
         self.expire_spawns(world, client, tick);
         self.run_tick(world, tick, input, true);
         self.capture(world, tick);
+        if self.newest.is_none() {
+            // The first tick predicted, or the first after a resync: the history starts here.
+            self.history_from = Some(tick);
+        }
         self.newest = Some(tick);
         self.stats.predicted_ticks += 1;
     }
@@ -1251,6 +1283,34 @@ impl PredictionClient {
             else {
                 continue;
             };
+            let carried = match self
+                .carried
+                .binary_search_by_key(&e.to_bits(), |c| c.0.to_bits())
+            {
+                // No newer state since the skip: its kept values wait for one.
+                Ok(k) if t <= self.carried[k].1 => continue,
+                Ok(_) => true,
+                Err(_) => false,
+            };
+            // A state inside the window from before the current history began has nothing to
+            // compare with (NETC-28). It is skipped before anything reads or labels it, and its
+            // values are kept for the first state inside the history: a value the server sends
+            // only on a change is not sent again.
+            if t >= oldest
+                && self.history_from.is_some_and(|from| t < from)
+                && (world.get::<Predicted>(e).is_some()
+                    || world.get::<PredictedDespawn>(e).is_some())
+            {
+                report.before_history += 1;
+                match self
+                    .carried
+                    .binary_search_by_key(&e.to_bits(), |c| c.0.to_bits())
+                {
+                    Ok(k) => self.carried[k].1 = t,
+                    Err(k) => self.carried.insert(k, (e, t)),
+                }
+                continue;
+            }
             // A server state at or after a predicted despawn overrules it: the entity is
             // predicted again from that state.
             let mut overruled = false;
@@ -1291,9 +1351,14 @@ impl PredictionClient {
                 continue;
             }
             let shared = lock(&self.shared);
+            // A value kept from a skipped state is the server's at `t` too: it has not changed
+            // since, or a newer one would have replaced it.
             let mismatched: Vec<&'static str> = shared
                 .iter()
-                .filter(|c| c.pending_tick(e) == Some(t) && !c.matches(e, &slot.columns))
+                .filter(|c| {
+                    let at = c.pending_tick(e);
+                    (at == Some(t) || (carried && at.is_some())) && !c.matches(e, &slot.columns)
+                })
                 .map(|c| c.name())
                 .collect();
             drop(shared);
@@ -1313,6 +1378,7 @@ impl PredictionClient {
                 slot.tick = None;
             }
             self.capture(world, newest);
+            self.history_from = Some(newest);
         }
         // Local predicted spawns whose server entity is here (NETC-16): one whose server state
         // equals the copy's history at its tick is put in the copy's place now, history and all;
@@ -1395,8 +1461,20 @@ impl PredictionClient {
             report.max_drawn_snap_m = report.max_drawn_snap_m.max(drawn.length());
         }
         self.keep_server_states(world);
+        // What a skipped state carried stays for the first state inside the history; the rest
+        // is consumed. An entity that left prediction or lost its values since is let go.
+        let keep: Vec<u64> = {
+            let shared = lock(&self.shared);
+            // Still carried: no newer state came (or it was skipped too), and the entity is
+            // still predicted or waiting on its predicted despawn.
+            self.carried.retain(|&(e, at)| {
+                (world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some())
+                    && shared.iter().filter_map(|c| c.pending_tick(e)).max() == Some(at)
+            });
+            self.carried.iter().map(|(e, _)| e.to_bits()).collect()
+        };
         for c in lock(&self.shared).iter_mut() {
-            c.clear();
+            c.keep_only(&keep);
         }
         self.entities = entities;
         let s = &mut self.stats;
@@ -1405,6 +1483,7 @@ impl PredictionClient {
         s.ticks_resimulated += u64::from(report.ticks_resimulated);
         s.too_old += u64::from(report.too_old);
         s.ahead += u64::from(report.ahead);
+        s.before_history += u64::from(report.before_history);
         s.late_ownership += u64::from(report.late_ownership);
         self.last = report.clone();
         report
