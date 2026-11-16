@@ -566,3 +566,50 @@ fn a_hull_over_the_cap_is_refused_alone_or_as_a_part() {
     let floor = Mesh::boxes(&[([-200.0, -1.0, -200.0], [200.0, 0.0, 200.0])]);
     cook_trimesh(&floor.input(), &b).unwrap();
 }
+
+#[test]
+fn a_triangle_over_the_cap_is_refused_in_a_mesh_and_a_height_field() {
+    // PHYS-29 (`reviews/phys29-plan-review.md`, D5): every measured row up to 2 km of edge is
+    // exact once triangles are cut to the query, so the cooker refuses a triangle whose longest
+    // edge is over half of that, 1 km, naming it.
+    let b = CookBudgets::default();
+    let square = |s: f32| Mesh {
+        points: vec![[0.0, 0.0, 0.0], [s, 0.0, 0.0], [s, 0.0, s], [0.0, 0.0, s]],
+        tris: vec![[0, 2, 1], [0, 3, 2]],
+    };
+    // A 700 m square's diagonal is 989.9 m; an 800 m square's is 1131.4 m.
+    cook_trimesh(&square(700.0).input(), &b).unwrap();
+    let err = cook_trimesh(&square(800.0).input(), &b).unwrap_err();
+    assert!(matches!(err, CookError::TriangleTooLarge(_)), "{err}");
+    assert!(
+        err.to_string()
+            .starts_with("size: triangle 0: longest edge 1131.37")
+            && err.to_string().contains("m is over the 1000 m cap"),
+        "{err}"
+    );
+    // A height field: by the cell's triangles, height included, holes skipped.
+    let mut heights = vec![0.0f32; 9];
+    let hf = |heights: &[f32], cell: f32, holes: Option<&[bool]>| {
+        let mut f = field(heights, 3, 3);
+        f.scale = [2.0 * cell, 1.0, 2.0 * cell];
+        f.holes = holes;
+        cook_heightfield(&f, &b)
+    };
+    hf(&heights, 700.0, None).unwrap();
+    let err = hf(&heights, 750.0, None).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("size: height field cell (row 0, column 0): longest edge 1060.66"),
+        "{err}"
+    );
+    hf(&heights, 750.0, Some(&[true; 4])).unwrap();
+    // Sample (row 2, column 1) 500 m up: the diagonal of cell (1, 1) runs from it to sample
+    // (1, 2), 1109.05 m; cell (1, 0)'s edges to it are 860 m.
+    heights[2 * 3 + 1] = 500.0;
+    let err = hf(&heights, 700.0, None).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("size: height field cell (row 1, column 1): longest edge 1109.05"),
+        "{err}"
+    );
+}

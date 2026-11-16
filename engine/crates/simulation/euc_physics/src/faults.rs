@@ -15,9 +15,14 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
+///
+/// PHYS-29's four tokens nest. `rebase` off turns off the whole of PHYS-29: a composite takes
+/// PHYS-24's path, so `triclip`, `hullshift` and `handover` are off with it (each asks
+/// `rebases()` first). `triclip`, `hullshift` and `handover` each turn off only their own change,
+/// with the other two and the rebase on. PHYS-24's `phys24` and `clip` imply `rebase`.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -33,6 +38,15 @@ thread_local! {
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
     static CUBOID_CLIP_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip"));
     static CLIPPED: Cell<u64> = const { Cell::new(0) };
+    static REBASE_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip") || before("rebase"));
+    static TRICLIP_OFF: Cell<bool> =
+        Cell::new(before("phys24") || before("clip") || before("rebase") || before("triclip"));
+    static REBASED: Cell<u64> = const { Cell::new(0) };
+    static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
+    static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
+    static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
+    static HULLSHIFT_OFF: Cell<bool> =
+        Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -161,4 +175,157 @@ pub fn clipped_queries() -> u64 {
 
 pub(crate) fn count_clipped() {
     CLIPPED.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-29's composite rebase off on this thread (`true`), or back on: a triangle mesh
+/// or height field is queried through parry's composite dispatch in its own frame, and a
+/// compound part by part with its pose composed in `f32`, as PHYS-24 left them
+/// (`reviews/phys29-plan-review.md`, D1). It also turns the triangle clip off.
+pub fn set_rebase_off(off: bool) -> bool {
+    REBASE_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn rebase_off() -> bool {
+    REBASE_OFF.with(Cell::get)
+}
+
+/// Turns PHYS-29's triangle clip off on this thread (`true`), or back on: a large triangle is
+/// rebased whole rather than cut to the query's neighbourhood (D4).
+pub fn set_triclip_off(off: bool) -> bool {
+    TRICLIP_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn triclip_off() -> bool {
+    TRICLIP_OFF.with(Cell::get)
+}
+
+/// How many composite parts on this thread were queried in a query-centred frame (PHYS-29).
+pub fn rebased_parts() -> u64 {
+    REBASED.with(Cell::get)
+}
+
+pub(crate) fn count_rebased() {
+    REBASED.with(|c| c.set(c.get() + 1));
+}
+
+/// How many composite triangles on this thread were cut to the query's neighbourhood (D4).
+pub fn triclipped_parts() -> u64 {
+    TRICLIPPED.with(Cell::get)
+}
+
+pub(crate) fn count_triclipped() {
+    TRICLIPPED.with(|c| c.set(c.get() + 1));
+}
+
+/// How many composite triangles on this thread were queried whole because their cut would
+/// overflow the clip's polygon (#466's F1).
+pub fn clip_overflows() -> u64 {
+    CLIP_OVERFLOW.with(Cell::get)
+}
+
+pub(crate) fn count_clip_overflow() {
+    CLIP_OVERFLOW.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-29's moved hull support map off on this thread (`true`), or back on: a hull is
+/// queried in its own frame as PHYS-24 left it (D6).
+pub fn set_hullshift_off(off: bool) -> bool {
+    HULLSHIFT_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn hullshift_off() -> bool {
+    HULLSHIFT_OFF.with(Cell::get)
+}
+
+/// D2's no-allocation scene: a 2 m grid 500 m from its own origin, a height field of 50 m
+/// cells, a two-triangle mesh with 1.5 km edges and a compound with a cuboid and a hull part
+/// 300 m from its origin, built once; the closure runs twelve character-capsule contact
+/// queries on them, 1 km from the physics origin, and returns how many found a contact. For
+/// `tests/composite_alloc.rs`, which counts what a warm run allocates.
+pub fn composite_queries() -> impl FnMut() -> usize {
+    use rapier3d::math::{Pose, Vector};
+    use rapier3d::parry::shape::{Capsule, Compound, HeightField, Shape, SharedShape, TriMesh};
+    use rapier3d::parry::utils::Array2;
+    let grid = {
+        let n = 40u32;
+        let mut v = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                v.push(Vector::new(
+                    260.0 + j as f32 * 2.0,
+                    0.0,
+                    -440.0 + i as f32 * 2.0,
+                ));
+            }
+        }
+        let id = |i: u32, j: u32| i * (n + 1) + j;
+        let mut t = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            }
+        }
+        TriMesh::new(v, t).expect("a grid")
+    };
+    let field = HeightField::new(
+        Array2::repeat(21, 21, 0.0),
+        Vector::new(1000.0, 1.0, 1000.0),
+    );
+    let s = 1500.0 / (2.0 * std::f32::consts::SQRT_2);
+    let big = TriMesh::new(
+        vec![
+            Vector::new(-s, 0.0, -s),
+            Vector::new(s, 0.0, -s),
+            Vector::new(s, 0.0, s),
+            Vector::new(-s, 0.0, s),
+        ],
+        vec![[0, 2, 1], [0, 3, 2]],
+    )
+    .expect("two triangles");
+    let cube: Vec<Vector> = (0..8)
+        .map(|i| {
+            let c = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+            Vector::new(c(1), c(2), c(4))
+        })
+        .collect();
+    let compound = Compound::new(vec![
+        (
+            Pose::from_translation(Vector::new(290.0, -0.5, 0.0)),
+            SharedShape::cuboid(5.0, 0.5, 5.0),
+        ),
+        (
+            Pose::from_translation(Vector::new(300.0, -1.0, 0.0)),
+            SharedShape::convex_hull(&cube).expect("a cube"),
+        ),
+    ]);
+    let shapes: Vec<(Box<dyn Shape>, Vector)> = vec![
+        (Box::new(grid), Vector::new(300.37, 0.0, -400.81)),
+        (Box::new(field), Vector::new(13.0, 0.0, -7.0)),
+        (Box::new(big), Vector::new(37.0, 0.0, -81.0)),
+        (Box::new(compound), Vector::new(290.0, 0.0, 1.0)),
+    ];
+    let capsule = Capsule::new_y(0.55, 0.35);
+    move || {
+        let mut found = 0;
+        for (shape, p) in &shapes {
+            for gap in [0.0f32, 0.01, 0.03] {
+                let pose2 = Pose::from_translation(Vector::new(1000.0, 0.0, 1000.0));
+                let at = Pose::from_translation(pose2 * *p + Vector::Y * (0.9 + gap));
+                let c = crate::query::core_contact(&at, &capsule, &pose2, &**shape, 0.04);
+                found += usize::from(c.is_some());
+            }
+        }
+        found
+    }
+}
+
+/// Turns PHYS-29's D28 off on this thread (`true`), or back on: a composite's rebased parts then
+/// hand over to the whole capsule within `CORE_HANDOVER` of the core, part by part, as before it.
+pub fn set_handover_off(off: bool) -> bool {
+    HANDOVER_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn handover_off() -> bool {
+    HANDOVER_OFF.with(Cell::get)
 }

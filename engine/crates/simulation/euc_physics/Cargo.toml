@@ -56,3 +56,8 @@ serde_json = { workspace = true }
 [[test]]
 name = "tick_interp_alloc"
 harness = false
+
+# PHYS-29's D2: a warm composite query allocates nothing, counted alone.
+[[test]]
+name = "composite_alloc"
+harness = false

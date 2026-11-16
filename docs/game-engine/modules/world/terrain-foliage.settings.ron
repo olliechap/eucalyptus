@@ -28,6 +28,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -39,6 +40,7 @@
             default: 0.3,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -53,6 +55,7 @@
             cost: [Vram],
             restart: true,
             phase: 4,
+            live: true,
             spec: "Heightfield and LOD",
         ),
         (
