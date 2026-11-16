@@ -30,6 +30,11 @@
         // by the cook, read by the renderer, the client and any simulation code. Depends on no
         // euc_* crate; owned by the asset-pipeline spec (APIPE-21).
         "euc_asset_format": 0,
+        // The derived-data cache and the cook step harness: keyed cooked bytes on disk, the
+        // shared cache behind them and the double-cook, for the asset pipeline and for any
+        // module's bake steps. Depends on no euc_* crate but euc_math; owned by the
+        // asset-pipeline spec (APIPE-09).
+        "euc_ddc": 0,
         // TLS for every module: rustls with the ring provider, the platform verifier, pinned and
         // PEM roots, a blocking client stream, server configs and self-signed certificates
         // (delegated review 2026-11-01). Depends on no euc_* crate; owned by the transport spec.

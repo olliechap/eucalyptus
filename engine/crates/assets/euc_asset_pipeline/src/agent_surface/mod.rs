@@ -309,6 +309,8 @@ impl AssetSurface {
         let dir = self.root.join(DDC_DIR);
         let settings = PipelineSettings::load(&self.root).map_err(fail)?;
         let max_bytes = settings.ddc_max_bytes();
+        let shared = (!settings.ddc_shared_url.is_empty())
+            .then(|| json!({ "url": settings.ddc_shared_url, "write": settings.ddc_shared_write }));
         if !dir.is_dir() {
             // Opening the cache would create it; an absent cache is empty.
             return Ok(json!({
@@ -317,6 +319,7 @@ impl AssetSurface {
                 "entries": 0,
                 "bytes": 0,
                 "max_bytes": max_bytes,
+                "shared": shared,
             }));
         }
         let ddc = DerivedDataCache::open(&dir, max_bytes).map_err(fail)?;
@@ -327,6 +330,7 @@ impl AssetSurface {
             "entries": stats.entries,
             "bytes": stats.bytes,
             "max_bytes": ddc.max_bytes(),
+            "shared": shared,
         }))
     }
 
@@ -511,6 +515,12 @@ fn ddc_json(stats: &crate::DdcStats) -> Value {
         "hit_rate": stats.hit_rate(),
         "entries": stats.entries,
         "bytes": stats.bytes,
+        "shared_hits": stats.shared_hits,
+        "shared_misses": stats.shared_misses,
+        "shared_puts": stats.shared_puts,
+        "shared_errors": stats.shared_errors + stats.shared_corrupt,
+        "bytes_down": stats.bytes_down,
+        "bytes_up": stats.bytes_up,
     })
 }
 

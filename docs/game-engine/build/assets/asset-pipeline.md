@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [assets/asset-pipeline.md](../../modules/assets/asset-pipeline.md) |
-| Crates | `euc_asset_pipeline` (L1, with the `eucalyptus-cook` binary); `euc_asset_import` and `euc_ddc` are specified, not built |
+| Crates | `euc_asset_pipeline` (L1, with the `eucalyptus-cook` binary); `euc_ddc` (L0, the cache and the cook step harness; APIPE-09); `euc_asset_import` is specified, not built |
 | Level now | v1 |
 | Next level | v1 complete (M1), formats the 3D slice needs (P3a), shared DDC and cook farm (P4) |
 | Checked against | `main` at `7ae8947` |
@@ -22,10 +22,13 @@
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
   `PerHost` with a host math fingerprint.
 - **Missing:** partitioned BC7 and BC6H modes (APIPE-14), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
-  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, shared DDC, cook farm,
+  FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, an object-store shared DDC (APIPE-22), cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
-  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, 7 live.
+  texture arrays if bleed shows at VFX-14 frame sizes). Settings: 9 keys, all live.
+- APIPE-09 (review): `euc_ddc` holds the cache; a folder-share shared cache behind it
+  (`ddc.shared_url`, written only with `ddc.shared_write`); `CookStep`, `CookCtx` and `StepRunner`
+  for other modules' bake steps; `Cooker::double_cook` and `eucalyptus-cook double-cook`.
 - APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
@@ -217,12 +220,273 @@ codec choice (Ollie closes the audio spec's open question).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-04 | todo |
+| P4 | L | APIPE-04 | review |
 
-**Scope.** `ddc.shared_url` read and write to a shared cache (object store or a folder share), the
-determinism double-cook job that catches a non-deterministic processor, `CookCtx` restrictions.
+**Goal.** A team shares cooked results: a cook reads through to the shared cache `ddc.shared_url`
+names and, on machines told to (`ddc.shared_write`), fills it. Bake steps in other modules (HLOD,
+lightmaps, impostors, cluster builds, procedural nodes) get a keyed, cached, determinism-checked
+way to run, and a double-cook job catches a step whose output is not a function of its inputs.
 
-**Spec.** Task slicing steps 7 and 11.
+**Read first.**
+- Module spec: [Cook graph and cache keys](../../modules/assets/asset-pipeline.md#cook-graph-and-cache-keys),
+  [Determinism rules](../../modules/assets/asset-pipeline.md#determinism-rules),
+  [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache), the
+  `CookCtx` part of the API sketch, and task slicing steps 7 and 11.
+- `euc_asset_pipeline/src/ddc.rs` (the local cache), `cook.rs` (`Cooker`, `cook_job`,
+  `cook_sources` and its verify sample, `source_key`), `settings.rs`, `bin/eucalyptus-cook.rs`,
+  `agent_surface/mod.rs` (`cache_stats`, `ddc_json`).
+- `euc_asset_format` and `euc_physics_format` as the pattern for a small L0 crate.
+- APIPE-04's Built paragraph (the verify sample this WP builds on).
+
+**Change.**
+- New `engine/crates/assets/euc_ddc/` (L0, `side = "shared"`, `unsafe_code = "forbid"`, the
+  shared-crate clippy denies; dependencies `euc_math`, `blake3`, `thiserror`): `key.rs`,
+  `cache.rs`, `shared.rs`, `step.rs`. `euc_asset_pipeline/src/ddc.rs` moves there.
+- `engine/Cargo.toml` (member and `[workspace.dependencies]`), `engine/layers.ron` (a row; a
+  protected file, so a person approves it).
+- `euc_asset_pipeline`: `Cargo.toml`, `lib.rs` (re-exports at the old `ddc` paths,
+  `From<DdcError>` and `From<StepError>` for `AssetError`), `settings.rs` (the two `ddc.shared_*`
+  keys), `cook.rs` (the shared cache behind the cooker's cache, `Cooker::step_runner`,
+  `Cooker::double_cook`, the report lines), `bin/eucalyptus-cook.rs` (`double-cook`, the shared
+  line of `ddc-stats`), `agent_surface/mod.rs` (shared counters and address in `asset_cook` and
+  `asset_cache_stats`).
+- `asset-pipeline.settings.ron`: `ddc.shared_url` and `ddc.shared_write` go live.
+- Docs: the module spec's Crate(s) row and Implementation status, `progress.md`.
+
+**Decisions made here** (the owner delegated design decisions; none marks an Open section Decided).
+- **The cache is its own L0 crate.** A procedural-generation node, an HLOD build or a lightmap
+  bake caches through `euc_ddc` without linking the importers, `image` or `gltf`, at any layer and
+  with no peer edge. The module spec already names `euc_ddc`.
+- **The shared cache is a trait with a folder backend.** `SharedCache` moves whole framed entries
+  (get, contains, put); the write policy, read-through, integrity check and counters live in
+  `DerivedDataCache`. `FolderShare` covers a network share, a synced folder and a CI cache
+  directory, which is what a small team needs, and needs no HTTP client. An object store
+  (`s3://`, `https://`) is four methods on the same trait and is APIPE-22: it needs a blocking
+  HTTP client through `euc_tls`, which is networking work this WP leaves alone. Such an address
+  is refused with an error that says so.
+- **Integrity is the reader's job.** Every entry carries its payload hash; a shared entry that
+  fails it is a miss, is not kept, and is not deleted by a reader. A writer's next put replaces
+  it.
+- **Write policy.** Only a machine with `ddc.shared_write` writes. A writer that cannot open the
+  shared cache fails the cook (a CI cook that silently filled nothing would look healthy); a
+  reader that cannot cooks with the local cache and the report says so. Eight shared errors in
+  a row take the shared cache offline for the life of that cache, so an unplugged share costs
+  eight failed reads and not one per step. A writer's local hit uploads an entry the shared
+  cache lacks, so turning the setting on fills the shared cache from a warm local one.
+- **Writes are synchronous**, on the cook worker that produced the entry. The spec's async
+  write-back matters for an object store with network latency and belongs with APIPE-22.
+- **The step harness is `CookStep` + `CookCtx` + `StepRunner`**, bytes in and bytes out, not the
+  spec's reflected `Processor` and IR registry. The built-in steps stay inside `Cooker` as they
+  are; moving them onto `CookStep` is a refactor with no behaviour change and is not needed for
+  the modules waiting on this WP. `CookCtx` gives a step its declared inputs, an RNG seeded from
+  the step key and an order-preserving `par_map`, and nothing else.
+- **The double-cook varies the worker count**, the one source of nondeterminism a single machine
+  can vary. Across machines the check is the sample on a cache hit: a machine re-cooks a sampled
+  entry another machine put in the shared cache and compares.
+
+**API.**
+```rust
+// euc_ddc
+pub struct CacheKey(pub [u8; 32]);          // was CacheKey(ContentHash); the bytes are unchanged
+impl CacheKey {
+    pub fn builder(processor: &str, version: u32) -> CacheKeyBuilder;
+    pub fn to_hex(&self) -> String;
+    pub fn parse(text: &str) -> Option<Self>;
+    pub fn prefix_u64(&self) -> u64;
+}
+impl CacheKeyBuilder {
+    pub fn input(self, name: &str, bytes: &[u8]) -> Self;
+    pub fn hash(self, name: &str, hash: [u8; 32]) -> Self;
+    pub fn finish(self) -> CacheKey;
+}
+
+pub enum DdcError { Io { path: String, reason: String }, SharedUrl { url: String, reason: String } }
+pub struct DdcStats { /* hits, misses, puts, corrupt, evictions, entries, bytes, and */
+    pub shared_hits: u64, pub shared_misses: u64, pub shared_puts: u64, pub shared_corrupt: u64,
+    pub shared_errors: u64, pub bytes_down: u64, pub bytes_up: u64 }
+impl DdcStats { pub fn hit_rate(&self) -> f64; pub fn since(&self, before: &DdcStats) -> DdcStats; }
+
+pub trait SharedCache: Send + Sync + 'static {
+    fn describe(&self) -> String;
+    fn get(&self, key: &CacheKey) -> Result<Option<Vec<u8>>, DdcError>;
+    fn contains(&self, key: &CacheKey) -> Result<bool, DdcError>;
+    fn put(&self, key: &CacheKey, entry: &[u8]) -> Result<(), DdcError>;
+}
+pub struct FolderShare;                      // <root>/v1/entries/ab/<key>
+impl FolderShare { pub fn open(root: &Path, create: bool) -> Result<Self, DdcError>; }
+pub fn open_shared(url: &str, project_root: &Path, create: bool)
+    -> Result<Option<Arc<dyn SharedCache>>, DdcError>;
+
+impl DerivedDataCache {
+    pub fn open_project(project_root: &Path, max_bytes: u64) -> Result<Self, DdcError>;
+    pub fn open(root: &Path, max_bytes: u64) -> Result<Self, DdcError>;
+    pub fn with_shared(self, cache: Arc<dyn SharedCache>, write: bool) -> Self;
+    pub fn shared(&self) -> Option<(String, bool)>;
+    pub fn shared_offline(&self) -> bool;
+    pub fn contains(&self, key: &CacheKey) -> bool;
+    pub fn get(&self, key: &CacheKey) -> Option<Vec<u8>>;
+    pub fn put(&self, key: &CacheKey, bytes: &[u8]) -> Result<(), DdcError>;
+    pub fn get_or_cook<E: From<DdcError>>(&self, key: &CacheKey,
+        cook: impl FnOnce() -> Result<Vec<u8>, E>) -> Result<(Vec<u8>, bool), E>;
+    pub fn trim(&self, target: u64) -> usize;
+    pub fn stats(&self) -> DdcStats;
+}
+
+pub enum Determinism { Strict, PerHost }
+pub trait CookStep: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> u32;
+    fn determinism(&self) -> Determinism { Determinism::Strict }
+    fn run(&self, ctx: &mut CookCtx<'_>) -> Result<Vec<u8>, String>;
+}
+pub struct StepInputs<'a>;                   // new(), with(name, bytes), get(name), names()
+impl CookCtx<'_> {
+    pub fn input(&self, name: &str) -> Result<&[u8], String>;
+    pub fn input_names(&self) -> impl Iterator<Item = &str>;
+    pub fn rng(&self, stream: u64) -> euc_math::Rng;
+    pub fn par_map<T: Sync, R: Send>(&self, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>;
+    pub fn warn(&mut self, message: impl Into<String>);
+}
+pub enum StepError { Failed { .. }, NonDeterministic { step, key, first, second, against }, Ddc(DdcError) }
+pub struct StepOutput { pub key: CacheKey, pub bytes: Vec<u8>, pub cache_hit: bool,
+    pub verified: Option<bool>, pub warnings: Vec<String> }
+pub struct DoubleCook { pub key: CacheKey, pub first: [u8; 32], pub second: [u8; 32] }
+impl StepRunner {
+    pub fn new(ddc: Arc<DerivedDataCache>) -> Self;
+    pub fn with_verify_pct(self, pct: u32) -> Self;
+    pub fn with_workers(self, workers: usize) -> Self;
+    pub fn with_host_tag(self, tag: &[u8]) -> Self;
+    pub fn key(&self, step: &dyn CookStep, inputs: &StepInputs<'_>) -> CacheKey;
+    pub fn run(&self, step: &dyn CookStep, inputs: &StepInputs<'_>) -> Result<StepOutput, StepError>;
+    pub fn double_cook(&self, step: &dyn CookStep, inputs: &StepInputs<'_>) -> Result<DoubleCook, StepError>;
+    pub fn stats(&self) -> StepStats;
+}
+pub fn verify_picks(seed: u64, pct: u32) -> bool;
+
+// euc_asset_pipeline
+pub struct PipelineSettings { /* … */ pub ddc_shared_url: String, pub ddc_shared_write: bool } // no longer Copy
+impl Cooker {
+    pub fn step_runner(&self) -> StepRunner;
+    pub fn double_cook(&self, db: &mut AssetDb, target: &CookTarget) -> Result<DoubleCookReport, AssetError>;
+    pub fn shared_cache_warning(&self) -> Option<&str>;
+}
+pub struct DoubleCookReport { pub target: String, pub sources: usize, pub artifacts: usize,
+    pub mismatches: Vec<String>, pub errors: Vec<String> }
+pub struct CookReport { /* … */ pub shared_cache: Option<(String, bool)>,
+    pub shared_cache_warning: Option<String> }
+```
+
+**Steps.**
+1. Create `euc_ddc` and move the local cache into it unchanged: the entry frame (`MDDC`, hash,
+   length), the folder layout, LRU trimming, and the key bytes (`key_bytes_are_pinned`), so
+   existing local caches stay valid. `CacheKey` wraps `[u8; 32]` so the crate needs no
+   `ContentHash`; the pipeline's two call sites pass `.0`.
+2. Add `SharedCache`, `FolderShare` and `open_shared`. A folder entry is written through a
+   temporary file named with the process id, a counter and the entry's hash, then renamed, so
+   two machines with the same process id only collide on identical bytes.
+3. Put the shared cache behind `DerivedDataCache`: read-through on a local miss with the hash
+   check, write on put and backfill on a local hit for a writer, the counters, and the offline
+   limit.
+4. Add `CookStep`, `CookCtx`, `StepInputs` and `StepRunner`. The key is the step's name and
+   version, every input by name (hashed first), and the host tag for a `PerHost` step. A cached
+   output is stored with its warnings (`MSTP`), so a hit reports them again. The sample
+   (`verify_picks`, by the key) cooks a second time with a different worker count: against the
+   first cook on a miss and against the cache's entry on a hit. A mismatch is
+   `StepError::NonDeterministic` and stores nothing. `double_cook` cooks twice past the cache.
+5. In the pipeline: read the two settings; open the shared cache in `Cooker::with_settings`
+   under the write policy above; `Cooker::step_runner` (the cooker's cache, workers, sample and
+   host tag); `Cooker::double_cook` (every source twice past the cache, on one thread and then
+   across the workers, comparing artifact hashes and keeping only hashes in memory); the shared
+   line and warning in `CookReport::lines`.
+6. `eucalyptus-cook double-cook` (fails on a mismatch) and the shared line of `ddc-stats`; the
+   shared counters in `asset_cook`'s `ddc` object and the address in `asset_cache_stats`.
+7. Settings and docs.
+
+**Tests.**
+- `euc_ddc`: `keys_cover_every_input`, `key_bytes_are_pinned`;
+  `hits_misses_corruption_and_the_size_cap` (moved);
+  `a_writer_fills_the_shared_cache_and_a_reader_reads_through` (a shared hit is kept locally);
+  `a_reader_never_writes_to_the_shared_cache`;
+  `a_corrupt_shared_entry_is_a_miss_and_is_not_kept`;
+  `a_writers_local_hit_backfills_the_shared_cache`;
+  `an_unreachable_shared_cache_degrades_to_local` (counted, then offline);
+  `get_or_cook_cooks_once`; `shared_url_forms` (empty, relative, absolute, `file://`, and
+  `s3://` and `https://` refused); `folder_share_round_trips_and_reports_a_missing_share`;
+  `a_step_cooks_once_and_then_hits`; `warnings_come_back_on_a_hit`;
+  `an_undeclared_input_is_an_error`; `par_map_keeps_input_order_for_any_worker_count`;
+  `rng_streams_come_from_the_key`; `a_nondeterministic_step_is_caught_by_the_sample` (the gate
+  of task slicing step 7); `double_cook_reports_every_mismatch`;
+  `the_sample_is_stable_and_proportional`; `a_per_host_step_is_keyed_by_the_host_tag`;
+  `a_second_machine_catches_an_entry_another_machine_cooked_differently`;
+  `stored_outputs_round_trip`.
+- `euc_asset_pipeline`: `shared_cache_serves_a_second_machine` (a second checkout with an empty
+  local cache cooks nothing and writes nothing to the share); `shared_cache_write_policy` (an
+  unreachable share warns a reader and fails a writer; so does an unsupported address);
+  `double_cook_passes_the_built_in_steps_and_writes_nothing`;
+  `a_nondeterministic_processor_is_caught` (through `Cooker::step_runner`);
+  `saved_values_are_read` gains the two keys. Every existing pipeline test passes unchanged.
+
+**Settings.** `ddc.shared_url` and `ddc.shared_write` get `live: true`.
+
+**Done when.**
+- `cargo test -p euc_ddc` and `cargo test -p euc_asset_pipeline`, and
+  `cargo test -p euc_asset_pipeline --no-default-features --lib`
+- `cargo tree -p euc_ddc -e normal --prefix none | grep -c '^euc_'` prints 2 (itself and `euc_math`)
+- `cargo run -p xtask -- check-deps`, `check-server` and `check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- Cache key composition, the determinism rules and the DDC write policy are on the module spec's
+  "Human review required" list: check `StepRunner::key`, the write policy in
+  `Cooker::with_settings`, and that a reader's code path never calls `SharedCache::put`.
+- The moved cache is unchanged: same frame, same layout, same key bytes.
+- No clock, environment or file system reaches a step through `CookCtx`.
+- Nothing in `euc_ddc` iterates a `HashMap`; inputs are a `BTreeMap`.
+- The double-cook writes no cache entry and no database record.
+- `layers.ron` gains one row and no peer edge.
+
+**Follow-ups (named, not in this WP).**
+- APIPE-22: the object-store backend, batched lookups and asynchronous write-back.
+- The built-in steps (`cook_job`) move onto `CookStep`, so the sample and the double-cook run
+  per step instead of per source. The cook's record entry is keyed on the source alone and
+  checked against its references' hashes on read; that stays correct with a shared cache (a
+  record whose references differ is a miss and is replaced) but two machines whose referenced
+  files differ can replace each other's record. Keying the record on its references ends that.
+- `pipeline.verify_determinism` as an agent tool over `Cooker::double_cook`.
+- A lint or `xtask` check that a crate implementing `CookStep` denies the clippy determinism
+  lints; today it is the crate's own `[lints.clippy]` and the double-cook.
+- Shared-cache retention (time since last access, pins for release builds) is the share's
+  owner's job until the cache service of APIPE-12.
+
+**Built (review).** `engine/crates/assets/euc_ddc` (L0, shared; `euc_math`, `blake3`,
+`thiserror`) holds the cache and the harness as the API block gives them, and
+`euc_asset_pipeline::ddc` re-exports it. The local cache moved with its frame, layout and key
+bytes unchanged. `Cooker` opens `ddc.shared_url` behind its cache under the write policy above,
+and `CookReport::lines` gains a shared line (hits, misses, uploads, bytes each way, errors) and a
+warning when the address is set and unused. `Cooker::step_runner` is the entry point for other
+modules' bake steps; `Cooker::double_cook` and `eucalyptus-cook double-cook` are the determinism
+job. 22 tests in `euc_ddc` and 4 new ones in the pipeline, as listed.
+
+Differences from the text and choices:
+- Every decision under "Decisions made here" is this WP's own; the module spec's REAPI or
+  object-store remote (PIPE-D6), its two-level manifest and blob keying, the `redb` index and the
+  reflected `Processor` registry are not built. The cook keeps its record-then-artifacts keying.
+- `PipelineSettings` is no longer `Copy` (it holds the address).
+- The cooker's own verify sample still picks sources by asset id, as APIPE-04 built it;
+  `euc_ddc::verify_picks` picks steps by key. Both are stable across machines.
+- `CookCtx::par_map` runs on scoped threads of its own, not the kernel job system, whose jobs
+  must be `'static`; the result order is the input order for any worker count.
+- No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.
+
+Provisional on: APIPE-04 (while it is at `review`).
+
+Still open:
+- Person check: approve the `euc_ddc` row in `engine/layers.ron`, a protected file.
+- Person check: review the cache key composition (`StepRunner::key`), the determinism harness and
+  the shared-cache write policy, which the module spec lists under "Human review required".
+- Person check: run two real machines against one network share (one with `ddc.shared_write`),
+  and confirm the second cooks nothing; the tests stand in for the machines with two projects on
+  one disk.
 
 ### APIPE-10 Cook farm
 
@@ -1006,6 +1270,20 @@ and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
 Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
+
+### APIPE-22 Object-store shared cache
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | APIPE-09 | todo |
+
+**Scope.** A `SharedCache` backend for an S3-compatible object store or a plain HTTP cache
+(`s3://`, `https://` in `ddc.shared_url`), over a blocking HTTP client through `euc_tls` with no
+async runtime; batched existence checks (`bench_ddc_remote_batch`); write-back off the cook
+worker; credentials from the environment of CI and farm workers only, never from a project file.
+Gate: the write-policy tests of APIPE-09 against a loopback server, and the remote lookup budget.
+
+**Spec.** Task slicing step 11; [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
 
 ## Module rules for implementers
 
