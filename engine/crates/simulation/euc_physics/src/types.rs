@@ -232,8 +232,7 @@ impl ShapeRef {
     /// Checks sizes, point data and PHYS-24's hull cap, as `attach_collider` does.
     pub fn validate(&self) -> Result<(), PhysicsError> {
         let shape = crate::convert::shared_shape(self)?;
-        crate::convert::check_hulls(&*shape)
-            .map_err(|e| PhysicsError::InvalidShape(e.to_string()))
+        crate::convert::check_hulls(&*shape).map_err(|e| PhysicsError::InvalidShape(e.to_string()))
     }
 }
 

@@ -128,9 +128,7 @@ impl SubBox {
         let mut nearest = f64::INFINITY;
         for i in 0..3 {
             let h = f64::from(b.half_extents[i]);
-            nearest = nearest
-                .min(h - la[i].min(lb[i]))
-                .min(la[i].max(lb[i]) + h);
+            nearest = nearest.min(h - la[i].min(lb[i])).min(la[i].max(lb[i]) + h);
         }
         let m = f64::from(margin).max(nearest + f64::from(M_DEEP));
         let mut half = [0.0f32; 3];
@@ -412,9 +410,21 @@ mod tests {
         let n = (x * x + y * y + z * z + w * w).sqrt();
         let (x, y, z, w) = (x / n, y / n, z / n, w / n);
         let m = [
-            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
-            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
-            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+            [
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - z * w),
+                2.0 * (x * z + y * w),
+            ],
+            [
+                2.0 * (x * y + z * w),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - x * w),
+            ],
+            [
+                2.0 * (x * z - y * w),
+                2.0 * (y * z + x * w),
+                1.0 - 2.0 * (x * x + y * y),
+            ],
         ];
         let e = |i: usize, j: usize| if inverse { m[j][i] } else { m[i][j] };
         [0, 1, 2].map(|i| e(i, 0) * v[0] + e(i, 1) * v[1] + e(i, 2) * v[2])
@@ -768,6 +778,82 @@ mod tests {
     }
 
     #[test]
+    fn a_contact_within_a_prediction_larger_than_m_deep_is_reported() {
+        // PR #443's review, F5: the prediction is the caller's (T7: PHYS-25's probe passes its
+        // snap distance), so the cut must cover it. A capsule 1.5 m above a 500 m box, with a
+        // prediction of 2 m, at every yaw and the seeded rotations: reported, and within S4's
+        // bar of the exact distance (the unclipped path on a box this size is not).
+        let capsule = Capsule::new_y(HH, R);
+        let b = Cuboid::new(Vector::new(500.0, 0.5, 500.0));
+        let mut rotations: Vec<Rotation> = (0..24)
+            .map(|k| Rotation::from_rotation_y(k as f32 * std::f32::consts::TAU / 24.0))
+            .collect();
+        rotations.extend(
+            seeded_rotations(16)
+                .into_iter()
+                .filter(|q| (*q * Vector::Y).y > 0.5),
+        );
+        for rot in &rotations {
+            let pose2 = Pose::from_parts(Vector::new(12.0, -0.5, -40.0), *rot);
+            let n = rot * Vector::Y;
+            let at =
+                Pose::from_translation(pose2 * Vector::new(37.0, 0.5, -81.0) + n * (R + HH + 1.5));
+            let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
+            let (e, _) = exact(
+                &pose2,
+                b.half_extents,
+                world(capsule.segment.a),
+                world(capsule.segment.b),
+            );
+            assert!(e > 1.0 && e < 1.99, "the placement: {e}");
+            let c = crate::query::core_contact(&at, &capsule, &pose2, &b, 2.0)
+                .expect("within the prediction");
+            assert!((f64::from(c.dist) - e).abs() <= 1e-5, "{c:?} against {e}");
+        }
+    }
+
+    #[test]
+    fn every_hull_takes_the_f64_frame() {
+        // PR #443's review, F5: a lone hull, a round hull and each hull part of a compound are
+        // queried in the hull frame, once each (the path, not only its precision).
+        use rapier3d::parry::shape::{
+            Compound, ConvexPolyhedron, RoundConvexPolyhedron, SharedShape,
+        };
+        let capsule = Capsule::new_y(HH, R);
+        let hull = || ConvexPolyhedron::from_convex_hull(&box_points(Vector::splat(1.0))).unwrap();
+        let round = RoundConvexPolyhedron {
+            inner_shape: hull(),
+            border_radius: 0.05,
+        };
+        let parts: Vec<(Pose, SharedShape)> = [-2.2f32, 0.0, 2.2]
+            .into_iter()
+            .map(|x| {
+                (
+                    Pose::from_translation(Vector::new(x, 0.0, 0.0)),
+                    SharedShape::new(hull()),
+                )
+            })
+            .collect();
+        let compound = Compound::new(parts);
+        // Over the middle part, within the prediction of all three.
+        let at = Pose::from_translation(Vector::new(0.0, 1.0 + R + HH + 0.01, 0.0));
+        let wide = Pose::from_parts(
+            at.translation,
+            Rotation::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        );
+        for (label, shape, query_at, want) in [
+            ("hull", &hull() as &dyn Shape, at, 1),
+            ("round hull", &round as &dyn Shape, at, 1),
+            ("compound of three hulls", &compound as &dyn Shape, wide, 3),
+        ] {
+            let before = crate::faults::clipped_queries();
+            crate::query::core_contact(&query_at, &capsule, &Pose::IDENTITY, shape, 2.0)
+                .expect("within the prediction");
+            assert_eq!(crate::faults::clipped_queries() - before, want, "{label}");
+        }
+    }
+
+    #[test]
     fn far_inside_a_thick_box_pushes_out_through_the_nearest_real_face() {
         // PR #443's review, F2: deeper than `M_DEEP` below every real face, the cut must still
         // reach the nearest real face, or the query pushes towards a clip face and the pawn
@@ -785,7 +871,11 @@ mod tests {
                 .filter(|q| (*q * Vector::Y).y > 0.5),
         );
         for (half, over, depths) in [
-            (Vector::splat(10.0), Vector::new(0.3, 10.0, -0.7), &[2.0f32, 5.0][..]),
+            (
+                Vector::splat(10.0),
+                Vector::new(0.3, 10.0, -0.7),
+                &[2.0f32, 5.0][..],
+            ),
             (
                 Vector::new(500.0, 25.0, 500.0),
                 Vector::new(37.0, 25.0, -81.0),
@@ -1320,6 +1410,22 @@ mod tests {
         for (name, h) in [("2 m", 1.0f32), ("20 m", 10.0)] {
             shapes.push((format!("hull {name}"), Box::new(hull(h)), h));
         }
+        // F4: a 64-part compound of 1 m hulls on an 8 × 8 grid 1.2 m apart (a cooked
+        // decomposition's shape), the capsule over the part at the origin and beside the grid.
+        let parts = (0..64)
+            .map(|k| {
+                let at = Vector::new((k % 8 - 3) as f32 * 1.2, 0.0, (k / 8 - 3) as f32 * 1.2);
+                (
+                    Pose::from_translation(at),
+                    rapier3d::parry::shape::SharedShape::new(hull(0.5)),
+                )
+            })
+            .collect();
+        shapes.push((
+            "compound of 64 hulls".into(),
+            Box::new(rapier3d::parry::shape::Compound::new(parts)),
+            0.5,
+        ));
         for (name, shape, h) in &shapes {
             for (place, at) in [
                 (

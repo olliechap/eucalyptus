@@ -306,6 +306,10 @@ pub(crate) fn core_contact(
     shape2: &dyn Shape,
     prediction: f32,
 ) -> Option<pq::Contact> {
+    // The handover distance is absolute: a capsule of radius 1 cm or less would hand over at a
+    // shallow overlap and bring back EPA at a near touch. Only the character capsule (0.33 m)
+    // comes here (PR #443's review, ruling 2).
+    debug_assert!(capsule.radius > 4.0 * CORE_HANDOVER, "{capsule:?}");
     // A cuboid, alone or as a compound's part, on a sub-box near the capsule, and a hull in its
     // own frame built in `f64` (PHYS-24's Addenda 2 and 3): far support points and a rounded
     // relative pose cost GJK accuracy in `f32`.
@@ -338,14 +342,32 @@ pub(crate) fn core_contact(
             .iter()
             .any(|(_, s)| s.as_cuboid().is_some() || crate::local_frame::rebases(&**s))
     {
-        // Part by part, the nearest contact; in part order on a tie.
+        // Part by part, the nearest contact; in part order on a tie, reporting the part's index
+        // as `subshape2`, as parry's compound query does. A part whose bounds (the compound's
+        // own, in its frame) miss the segment's, loosened by the radius, the prediction and a
+        // millimetre for the frame change's rounding, cannot be within the prediction and is
+        // skipped (PR #443's review, F4).
+        let reach = capsule.radius + prediction + 1e-3;
+        let to_local = pose2.inverse() * *at;
+        let (a, b) = (to_local * capsule.segment.a, to_local * capsule.segment.b);
+        let (lo, hi) = (
+            a.min(b) - Vector::splat(reach),
+            a.max(b) + Vector::splat(reach),
+        );
         let mut best: Option<pq::Contact> = None;
-        for (part_pose, part) in parts.shapes() {
+        for (i, ((part_pose, part), bounds)) in parts.shapes().iter().zip(parts.aabbs()).enumerate()
+        {
+            if bounds.mins.cmpgt(hi).any() || bounds.maxs.cmplt(lo).any() {
+                continue;
+            }
             let pose = *pose2 * *part_pose;
             if let Some(c) = core_contact(at, capsule, &pose, &**part, prediction)
                 && best.is_none_or(|b| c.dist < b.dist)
             {
-                best = Some(c);
+                best = Some(pq::Contact {
+                    subshape2: i as u32,
+                    ..c
+                });
             }
         }
         return best;
@@ -1485,6 +1507,71 @@ mod core_tests {
             }
         }
         w
+    }
+
+    #[test]
+    fn a_compound_reports_its_nearest_part_and_that_parts_index() {
+        // PR #443's review, F4: two hulls and a cuboid in a compound. The result is the minimum
+        // over the parts queried alone, bit for bit, with the part's index as `subshape2`; on an
+        // exact tie (parts 0 and 2 are the same hull at the same pose) the lower index wins.
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let hull = || {
+            SharedShape::new(
+                ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(1.0, 2.0, 1.0)))
+                    .unwrap(),
+            )
+        };
+        let parts = vec![
+            (Pose::from_translation(Vector::new(-1.5, 0.0, 0.0)), hull()),
+            (
+                Pose::from_translation(Vector::new(1.5, 0.0, 0.0)),
+                SharedShape::cuboid(1.0, 2.0, 1.0),
+            ),
+            (Pose::from_translation(Vector::new(-1.5, 0.0, 0.0)), hull()),
+        ];
+        let compound = Compound::new(parts.clone());
+        let pose2 = Pose::from_parts(Vector::new(30.0, 1.0, -12.0), yaw(0.4));
+        let capsule = inner();
+        let mut seed = 0x0f4u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (mut seen, mut ties) = ([0u32; 3], 0);
+        for _ in 0..2_000 {
+            let local = Vector::new(next() * 8.0 - 4.0, next() * 3.0 - 1.5, next() * 4.0 - 2.0);
+            let at = Pose::from_parts(pose2 * local, yaw(next() * std::f32::consts::TAU));
+            let got = core_contact(&at, &capsule, &pose2, &compound, WANT);
+            let mut want: Option<(usize, pq::Contact)> = None;
+            for (i, (part_pose, part)) in parts.iter().enumerate() {
+                if let Some(c) = core_contact(&at, &capsule, &(pose2 * *part_pose), &**part, WANT)
+                    && want.is_none_or(|(_, b)| c.dist < b.dist)
+                {
+                    want = Some((i, c));
+                }
+            }
+            match (got, want) {
+                (None, None) => {}
+                (Some(g), Some((i, w))) => {
+                    assert_eq!(g.subshape2, i as u32);
+                    assert_eq!(
+                        (g.dist.to_bits(), g.point1, g.point2, g.normal1, g.normal2),
+                        (w.dist.to_bits(), w.point1, w.point2, w.normal1, w.normal2)
+                    );
+                    seen[i] += 1;
+                    ties += u32::from(i == 0);
+                }
+                (g, w) => panic!("{local:?}: {g:?} against {w:?}"),
+            }
+        }
+        // Both kinds of part are reached, and every hull-side contact (an exact tie between
+        // parts 0 and 2) went to part 0.
+        assert!(
+            seen[0] > 100 && seen[1] > 100 && seen[2] == 0,
+            "{seen:?} {ties}"
+        );
     }
 
     fn box_points(half: Vector) -> Vec<Vector> {
