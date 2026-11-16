@@ -229,18 +229,6 @@
             spec: "HLOD",
         ),
         (
-            key: "world.hlod_impostor_level",
-            name: "HLOD impostor level",
-            help: "The lowest cell level whose HLOD proxy draws objects that have an impostor as impostors, not as merged geometry. 2 is the 512 m cells. A level above the grid's top turns impostors off. A change needs a re-cook.",
-            section: "HLOD and origin",
-            kind: Int(min: 1, max: 16),
-            default: 2,
-            scope: Game,
-            restart: true,
-            phase: 4,
-            spec: "HLOD",
-        ),
-        (
             key: "world.rebase_distance_m",
             name: "Origin rebase distance",
             help: "How far the primary source may move from the render origin before the origin moves to it. Clients only, servers do not rebase.",
