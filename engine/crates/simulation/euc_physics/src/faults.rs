@@ -219,3 +219,86 @@ pub fn set_hullshift_off(off: bool) -> bool {
 pub(crate) fn hullshift_off() -> bool {
     HULLSHIFT_OFF.with(Cell::get)
 }
+
+/// D2's no-allocation scene: a 2 m grid 500 m from its own origin, a height field of 50 m
+/// cells, a two-triangle mesh with 1.5 km edges and a compound with a cuboid and a hull part
+/// 300 m from its origin, built once; the closure runs twelve character-capsule contact
+/// queries on them, 1 km from the physics origin, and returns how many found a contact. For
+/// `tests/composite_alloc.rs`, which counts what a warm run allocates.
+pub fn composite_queries() -> impl FnMut() -> usize {
+    use rapier3d::math::{Pose, Vector};
+    use rapier3d::parry::shape::{Capsule, Compound, HeightField, Shape, SharedShape, TriMesh};
+    use rapier3d::parry::utils::Array2;
+    let grid = {
+        let n = 40u32;
+        let mut v = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                v.push(Vector::new(
+                    260.0 + j as f32 * 2.0,
+                    0.0,
+                    -440.0 + i as f32 * 2.0,
+                ));
+            }
+        }
+        let id = |i: u32, j: u32| i * (n + 1) + j;
+        let mut t = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+            }
+        }
+        TriMesh::new(v, t).expect("a grid")
+    };
+    let field = HeightField::new(
+        Array2::repeat(21, 21, 0.0),
+        Vector::new(1000.0, 1.0, 1000.0),
+    );
+    let s = 1500.0 / (2.0 * std::f32::consts::SQRT_2);
+    let big = TriMesh::new(
+        vec![
+            Vector::new(-s, 0.0, -s),
+            Vector::new(s, 0.0, -s),
+            Vector::new(s, 0.0, s),
+            Vector::new(-s, 0.0, s),
+        ],
+        vec![[0, 2, 1], [0, 3, 2]],
+    )
+    .expect("two triangles");
+    let cube: Vec<Vector> = (0..8)
+        .map(|i| {
+            let c = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+            Vector::new(c(1), c(2), c(4))
+        })
+        .collect();
+    let compound = Compound::new(vec![
+        (
+            Pose::from_translation(Vector::new(290.0, -0.5, 0.0)),
+            SharedShape::cuboid(5.0, 0.5, 5.0),
+        ),
+        (
+            Pose::from_translation(Vector::new(300.0, -1.0, 0.0)),
+            SharedShape::convex_hull(&cube).expect("a cube"),
+        ),
+    ]);
+    let shapes: Vec<(Box<dyn Shape>, Vector)> = vec![
+        (Box::new(grid), Vector::new(300.37, 0.0, -400.81)),
+        (Box::new(field), Vector::new(13.0, 0.0, -7.0)),
+        (Box::new(big), Vector::new(37.0, 0.0, -81.0)),
+        (Box::new(compound), Vector::new(290.0, 0.0, 1.0)),
+    ];
+    let capsule = Capsule::new_y(0.55, 0.35);
+    move || {
+        let mut found = 0;
+        for (shape, p) in &shapes {
+            for gap in [0.0f32, 0.01, 0.03] {
+                let pose2 = Pose::from_translation(Vector::new(1000.0, 0.0, 1000.0));
+                let at = Pose::from_translation(pose2 * *p + Vector::Y * (0.9 + gap));
+                let c = crate::query::core_contact(&at, &capsule, &pose2, &**shape, 0.04);
+                found += usize::from(c.is_some());
+            }
+        }
+        found
+    }
+}

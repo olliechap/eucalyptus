@@ -2627,9 +2627,24 @@ mod core_tests {
         ]);
         // Each shape with points on its top face, in its own frame.
         let shapes: [(&dyn Shape, [Vector; 2]); 4] = [
-            (&grid, [Vector::new(300.37, 0.0, -400.81), Vector::new(302.0, 0.0, -398.0)]),
-            (&field, [Vector::new(100.0, 0.0, 60.0), Vector::new(-37.0, 0.0, 81.0)]),
-            (&big, [Vector::new(37.0, 0.0, -81.0), Vector::new(-300.0, 0.0, 200.0)]),
+            (
+                &grid,
+                [
+                    Vector::new(300.37, 0.0, -400.81),
+                    Vector::new(302.0, 0.0, -398.0),
+                ],
+            ),
+            (
+                &field,
+                [Vector::new(100.0, 0.0, 60.0), Vector::new(-37.0, 0.0, 81.0)],
+            ),
+            (
+                &big,
+                [
+                    Vector::new(37.0, 0.0, -81.0),
+                    Vector::new(-300.0, 0.0, 200.0),
+                ],
+            ),
             (
                 &compound,
                 [
@@ -2723,7 +2738,10 @@ mod core_tests {
             assert_eq!(composite_scene_hash(offset), on, "at {offset} m");
             #[cfg(feature = "test-faults")]
             for (off, want) in [
-                (crate::faults::set_triclip_off as fn(bool) -> bool, _no_triclip),
+                (
+                    crate::faults::set_triclip_off as fn(bool) -> bool,
+                    _no_triclip,
+                ),
                 (crate::faults::set_hullshift_off, _no_hullshift),
                 (crate::faults::set_rebase_off, _before),
             ] {
