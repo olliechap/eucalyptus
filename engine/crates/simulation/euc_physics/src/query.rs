@@ -1801,7 +1801,7 @@ mod core_tests {
         d
     }
 
-    fn walls() -> [(&'static str, Box<dyn Shape>, f32); 3] {
+    fn walls() -> [(&'static str, Box<dyn Shape>, f32); 4] {
         let hx = 0.5;
         [
             (
@@ -1818,6 +1818,15 @@ mod core_tests {
                 hx,
             ),
             ("trimesh wall", Box::new(wall_mesh(4.0)), 0.0),
+            // Not clipped or rebased: its handover is `core_contact`'s own, not `core_steps`'s.
+            (
+                "round cuboid",
+                Box::new(RoundCuboid {
+                    inner_shape: Cuboid::new(Vector::new(hx - 0.05, 2.0, 2.0)),
+                    border_radius: 0.05,
+                }),
+                hx,
+            ),
         ]
     }
 
