@@ -35,6 +35,16 @@
         // module's bake steps. Depends on no euc_* crate; owned by the
         // asset-pipeline spec (APIPE-09).
         "euc_ddc": 0,
+        // The cooked cluster mesh (`MCLM`, `ClusterMesh`): clusters at every level of detail and
+        // the rule that picks one, with no cook or mesh-optimiser code. The cluster builder writes
+        // it; the geometry runtime reads it. Depends on no euc_* crate; owned by the geometry spec
+        // (GEOM-06).
+        "euc_geometry_format": 0,
+        // The cluster builder over meshoptimizer: clusters, groups, locked-boundary
+        // simplification and error propagation, for the cook and tools. Depends on no euc_* crate
+        // but euc_geometry_format; owned by the geometry spec (GEOM-06). The geometry runtime never
+        // depends on it.
+        "euc_geometry_build": 0,
         // TLS for every module: rustls with the ring provider, the platform verifier, pinned and
         // PEM roots, a blocking client stream, server configs and self-signed certificates
         // (delegated review 2026-11-01). Depends on no euc_* crate; owned by the transport spec.
@@ -212,6 +222,8 @@
         ("euc_agent_surface", "euc_reflect"),
         // The cook writes the cooked collider format it does not own (PHYS-04 decision).
         ("euc_physics_cook", "euc_physics_format"),
+        // The cluster builder writes the format the runtime reads (GEOM-06).
+        ("euc_geometry_build", "euc_geometry_format"),
         // The ecs_* agent surface, behind ECS's `tools` feature (ECS-15, EMCP-D1, MCP-15).
         ("euc_ecs", "euc_agent_surface"),
         ("euc_ecs", "euc_kernel"),
