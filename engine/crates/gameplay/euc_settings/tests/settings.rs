@@ -396,7 +396,11 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         "the client applies the vsync row"
     );
     assert!(
-        !all.contains(&"r.post.grain"),
+        all.contains(&"r.post.grain"),
+        "post reads the camera effect rows (POST-07)"
+    );
+    assert!(
+        !all.contains(&"r.post.framegen"),
         "graphics rows the engine does not read stay hidden"
     );
     assert!(!all.contains(&"r.quality"), "not a player setting");

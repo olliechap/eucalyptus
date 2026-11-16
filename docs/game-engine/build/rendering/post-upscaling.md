@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/post-upscaling.md](../../modules/rendering/post-upscaling.md) |
 | Crates | `euc_post` (L3); `euc_post_ml` is specified, not built |
-| Level now | v1 plus the P3 competitive profile, sharpening and accessibility |
+| Level now | v1 plus the P3 competitive profile, sharpening, accessibility and the camera effects |
 | Next level | v1 gaps (M1, P3a), upscalers and DRS (P4), ML upscaler (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,10 +16,11 @@
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
   MCP server (POST-01, review). The reduced-motion profile and profile combining, the stricter
   rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
-  fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review). 11 of
-  30 settings live.
+  fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
+  Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
+  each off by default (POST-07, review). 19 of 30 settings live.
 - **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
-  generation, DRS, DOF, motion blur, lens effects, HDR output, wider-gamut grading and a GPU LUT
+  generation, DRS, HDR output, wider-gamut grading and a GPU LUT
   bake, post volumes, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter against the Harding test and the colour-vision matrices, from the
@@ -155,11 +156,218 @@ tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | todo |
+| P4 | L | — | review |
 
-**Scope.** DOF, motion blur, lens effects; all off in the competitive profile. Gate: goldens, perf.
+**Goal.** A camera can blur what is out of focus, smear what moves, and show its lens: depth of
+field from a physical lens, motion blur along the motion vectors, and chromatic aberration,
+vignette, flare ghosts, lens dirt and film grain. Each is off by default, costs nothing while off,
+and the competitive and reduced-motion profiles turn off what they forbid.
 
-**Spec.** Task slicing steps 4 and 9.
+**Read first.**
+- Module spec: [Pass order](../../modules/rendering/post-upscaling.md#pass-order), What to build
+  items 7 and 9 to 11, the `PostStack` part of the API sketch, the competitive profile
+  (item 17) and task slicing steps 4 and 9.
+- `euc_post/src/feature.rs` (`PostFeature::build`, the bloom chain, `params_bytes`, `Stage`),
+  `shaders.rs` (`COMMON_WGSL`, `TAA_WGSL`'s `view_distance` and `camera_motion`,
+  `TONEMAP_WGSL`), `stack.rs` (`apply_unchecked`, `enforce`, `set_quality`), `profile.rs`
+  (`COMPETITIVE_RULES`, `REDUCED_MOTION_RULES`), `exposure.rs` (`PhysicalCamera`),
+  `tests/gpu.rs` (`Rig`, `HdrSource`).
+- `euc_renderer`'s `GBUFFER_DEPTH` (reverse Z) and `GBUFFER_MOTION` (screen-UV motion since the
+  last frame, at the render size).
+
+**Change.**
+- New `euc_post/src/effects.rs`: the settings and the CPU references.
+- `stack.rs`: three fields on `PostStack`, eight setting keys, the profile enforcement,
+  `set_camera`, the depth of field quality per tier.
+- `shaders.rs`: five `vec4`s on `PostParams`, the grain in the tonemap pass, and `DEPTH_WGSL`,
+  `DOF_WGSL`, `MOTION_BLUR_WGSL`, `LENS_WGSL`.
+- `feature.rs`: the passes, the lens dirt texture and `PostHandle::set_lens_dirt`, the frame
+  counter for the grain.
+- `agent_surface.rs`: `post_get_stack` reports the three groups.
+- `tests/gpu.rs`: the GPU tests below.
+- `post-upscaling.settings.ron`: eight keys go live.
+- Docs: the module spec's Implementation status, `progress.md`.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **Settings are structs with `enabled`**, like `BloomSettings`, not the sketch's
+  `Option<DofSettings>`: a toggle setting then maps to one field and the tuned values survive
+  being switched off.
+- **Depth of field is one half-resolution gather for every quality.** `gaussian`, `gather` and
+  `bokeh` are 1, 2 and 3 rings of taps (9, 25 and 49 with the centre); `bokeh` also weighs a
+  sample brighter than the centre up, so highlights keep a disc. The spec's tile-classified
+  gather and sprite scatter for bright bokeh are not built: a pixel finds how far to gather
+  from its own circle of confusion and a 16-tap probe for nearer, blurrier neighbours.
+- **A sample counts where its own circle reaches** (scatter as gather). A sample behind the pixel
+  blurs no further than the pixel does, so a blurred background does not spread over a sharp
+  foreground; behind a blurred foreground it shows through, so the foreground's edge is soft on
+  both sides.
+- **Motion blur follows McGuire et al. 2012**: per-pixel blur vectors, the longest per 16 pixel
+  tile, the longest of each tile's neighbours, then a gather along it weighted by depth order.
+  The camera's and objects' shares of the motion have their own scales, the camera's found by
+  reprojecting depth.
+- **The shutter is an angle** on `MotionBlurSettings`. `angle_from_shutter` gives a physical
+  camera's angle for a frame time; post does not know the frame time, so the caller sets it.
+- **Flare is screen-space ghosts only**, read from the bloom chain's second level, which the
+  flare and the dirt build even with bloom off. Sprite flares at light positions need the light
+  list and wait for a consumer.
+- **Lens dirt has a built-in mask** (fixed smudges) and `PostHandle::set_lens_dirt` for a game's
+  own. A mask is one byte a texel, not an asset reference: post has no asset edge.
+- **Grain is applied in the tonemap pass** on the display-linear image, scaled by
+  `2·sqrt(l·(1−l))` of the luminance, so black and white take none, nothing clips and the mean
+  holds. Its noise is an integer hash of the pixel and the frame, the same on the CPU.
+- **Camera effects run on main and editor views only**, never on capture or shadow views.
+- Rain on the lens and underwater distortion need environment's inputs and are not built.
+
+**API.**
+```rust
+// euc_post::effects, re-exported at the crate root
+pub enum DofQuality { Gaussian, Gather, Bokeh }       // key(), parse(), rings(), taps()
+pub struct DofSettings { pub enabled: bool, pub quality: DofQuality, pub focus_distance_m: f32,
+    pub camera: PhysicalCamera, pub max_coc: f32 }
+impl DofSettings {
+    pub fn coc_at_infinity(&self) -> f32;             // diameter, share of the view height
+    pub fn coc(&self, distance_m: f32) -> f32;        // signed: negative in front of focus
+}
+pub struct MotionBlurSettings { pub enabled: bool, pub shutter_angle_deg: f32, pub max_blur: f32,
+    pub samples: u32, pub camera_scale: f32, pub object_scale: f32 }
+impl MotionBlurSettings {
+    pub fn shutter_fraction(&self) -> f32;
+    pub fn angle_from_shutter(shutter_s: f32, frame_s: f32) -> f32;
+    pub fn blur_radius_px(&self, motion_px: f32, height_px: f32) -> f32;
+}
+pub struct LensSettings { pub chromatic_aberration: bool, pub chromatic_strength: f32,
+    pub vignette: bool, pub vignette_intensity: f32, pub vignette_falloff: f32,
+    pub grain: bool, pub grain_intensity: f32,
+    pub flare: bool, pub flare_intensity: f32, pub flare_threshold: f32, pub flare_ghosts: u32,
+    pub dirt: bool, pub dirt_intensity: f32 }
+impl LensSettings {
+    pub fn pass_needed(&self) -> bool;
+    pub fn needs_blur(&self) -> bool;
+    pub fn vignette_gain(&self, uv: [f32; 2]) -> f32;
+    pub fn chromatic_red_uv(&self, uv: [f32; 2]) -> [f32; 2];
+    pub fn ghost_uv(uv: [f32; 2], index: usize) -> [f32; 2];
+}
+pub fn grain_noise(x: u32, y: u32, frame: u32) -> f32;
+pub fn apply_grain(color: [f32; 3], noise: f32, intensity: f32) -> [f32; 3];
+pub fn default_lens_dirt(size: u32) -> Vec<u8>;
+
+// euc_post
+pub struct PostStack { /* … */ pub dof: DofSettings, pub motion_blur: MotionBlurSettings,
+    pub lens: LensSettings }
+impl PostStack { pub fn set_camera(&mut self, camera: PhysicalCamera); }
+impl PostHandle {
+    pub fn set_lens_dirt(&self, width: u32, height: u32, mask: Vec<u8>) -> Result<(), PostError>;
+}
+pub const DOF_COLOR: &str = "post.dof";
+pub const MOTION_BLUR_COLOR: &str = "post.mblur";
+pub const LENS_COLOR: &str = "post.lens";
+```
+
+**Steps.**
+1. `effects.rs`: the settings, their defaults (all off) and the CPU references. The circle of
+   confusion is the thin lens's: `f² / (N (s − f))` over the sensor height at infinity, times
+   `(d − s) / d` at distance `d`, signed and capped at `max_coc`.
+2. `PostStack`: the fields; `r.post.dof`, `r.post.dof_quality`, `r.post.mblur`, `r.post.grain`,
+   `r.post.chromatic_aberration`, `r.post.vignette`, `r.post.lens_flare` and `r.post.lens_dirt`
+   in `SETTINGS` and `apply_unchecked`; `enforce` turns off every toggle the rules forbid;
+   `set_quality` picks the rings (Low one, Medium and High two, Ultra and up three with bokeh).
+3. `PostParams` grows from 176 to 256 bytes (`dof`, `mblur`, `lens0`, `lens1`, `fx`); a switch
+   that is off writes 0, which each shader reads as off.
+4. Passes, after TAA or the upscale and before bloom, all at the output size except where said:
+   - `post.dof.prefilter` (half size: the mean of four texels with the nearest one's circle of
+     confusion in alpha), `post.dof.blur` (half size), `post.dof.composite`.
+   - `post.mblur.velocity`, `post.mblur.tiles` and `post.mblur.neighbors` (a sixteenth of the
+     size, rounded up), `post.mblur.gather`.
+   - After the bloom composite: `post.lens` (chromatic aberration, flare, dirt, vignette).
+   - The grain in `post.tonemap`, after the colour-vision filter and before the encoding.
+   A pass and its textures exist only while its effect is on. `Stage::PostUpscale` stays the
+   image before the camera effects; `Stage::PreGrade` is after them.
+5. `post_get_stack` gains `dof`, `motion_blur` and `lens`.
+6. Settings and docs.
+
+**Tests.**
+- `effects.rs`: `coc_follows_the_thin_lens`, `dof_quality_keys_and_taps`,
+  `shutter_angle_sets_the_blur_length`, `vignette_darkens_toward_the_corners_only`,
+  `chromatic_aberration_parts_red_and_blue_radially`, `ghosts_mirror_through_the_centre`,
+  `grain_is_centred_changes_each_frame_and_never_clips`, `the_default_dirt_is_fixed_and_uneven`.
+- `stack.rs`: `camera_effects_apply_by_key_and_are_off_by_default`,
+  `profiles_turn_forbidden_camera_effects_off` (competitive and reduced motion).
+- `tests/gpu.rs`, on whatever adapter is present, checking measured properties, not stored
+  pictures:
+  - `dof_blurs_what_is_out_of_focus_and_keeps_the_focus_plane` (stripes over a near box and a
+    far wall; focus on either; off is the source texel for texel);
+  - `dof_blur_follows_the_aperture_and_every_quality_blurs`;
+  - `dof_spreads_a_blurred_foreground_but_not_a_sharp_one`;
+  - `motion_blur_smears_along_the_motion_only` (edges across the motion stay as they were);
+  - `motion_blur_follows_the_shutter_and_leaves_a_still_scene_alone` (a still scene is
+    unchanged texel for texel);
+  - `motion_blur_separates_the_cameras_motion_from_objects`;
+  - `the_vignette_matches_its_cpu_reference`;
+  - `chromatic_aberration_parts_red_and_blue_and_leaves_green`;
+  - `flare_ghosts_mirror_a_bright_area_through_the_centre`;
+  - `lens_dirt_lights_up_where_the_mask_is_marked`;
+  - `grain_matches_its_cpu_reference_and_changes_every_frame`;
+  - `camera_effects_add_passes_only_when_on` (and the competitive profile removes them).
+- Every existing `euc_post` test passes unchanged, but for one line of
+  `settings_apply_by_key`, which used `r.post.dof` as its example of a key post does not read
+  and now uses `r.post.framegen`. `euc_settings`' `menu_lists_live_player_rows_and_draws_with_ui_widgets`
+  used `r.post.grain` as its example of a row the engine does not read; it now expects grain in
+  the menu and uses `r.post.framegen` for the hidden row.
+
+**Settings.** `r.post.dof`, `r.post.dof_quality`, `r.post.mblur`, `r.post.grain`,
+`r.post.chromatic_aberration`, `r.post.vignette`, `r.post.lens_flare` and `r.post.lens_dirt` get
+`live: true`.
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo test -p euc_settings -p euc_renderer` (the session locks and the settings path)
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With every effect off, the graph has no `post.dof`, `post.mblur` or `post.lens` texture and
+  the output is what it was: every earlier GPU test passes with its bounds unchanged.
+- The competitive rules' hash is unchanged (`COMPETITIVE_RULES` is not edited).
+- Each shader constant has its CPU twin in `effects.rs` (the ghost scales, the grain hash, the
+  vignette curve).
+- No budget row is added; the spec's "DOF cinematic (4K)" row has no bench yet.
+- The grain's frame counter is the only state that changes a still image between frames, and
+  reduced motion forbids it.
+
+**Follow-ups (named, not in this WP).**
+- Tile classification and sprite scatter for depth of field, and its 4K budget bench, when a
+  cinematic consumer exists.
+- Sprite lens flares from the light list; rain on the lens and underwater distortion from
+  environment.
+- An authored lens dirt texture through the asset pipeline (today a game hands the mask in).
+- Sharpening stepping back under motion blur and depth of field is not built.
+
+**Built (review).** As above: `effects.rs`, the passes in `feature.rs` through one `effect_pass`
+helper, the four shader sources, and the eight settings. Measured on lavapipe at a 64 by 64
+view. Depth of field: an 85 mm f/1.2 lens focused at 2 m leaves 0.030 of the contrast of
+two-pixel stripes on a wall 20 m away and all of it on the focus plane (0.017 and all of it
+the other way round); f/2.8 leaves 0.238 and f/8 0.996; one, two and three rings leave 0.064,
+0.030 and 0.012, each keeping the mean within 0.013. A sharp bright box puts 0.011 of its
+light two pixels into the blurred wall beside it; a blurred one puts 0.59 one pixel past its
+edge and keeps 0.71 one pixel inside. Motion blur: a box moving 8 pixels a frame gets ramps of
+about 8 pixels at a fully open shutter, with the edges across the motion unchanged to a
+half-float step; the frame's total light rises 11% at 360 degrees and 4% at 180. The test
+bounds are these with a margin.
+
+Differences from the text and limits:
+- The first wall pixel beside a sharp foreground takes 0.28 of the foreground's light, and the
+  foreground's own edge pixel drops to 0.96: the two share a half-resolution texel's filter.
+- A blurred foreground's spread stops about two pixels short of its circle of confusion at
+  this size, where the probe reads a half-resolution texel that straddles the edge.
+- Motion blur is not energy-conserving for a bright mover over a dark ground (the 11% above):
+  a nearer tap is weighted by its own motion, as in the paper.
+- Nothing was measured above 64 pixels or on real hardware, and no budget is checked.
+
+Still open:
+- Person check: look at depth of field, motion blur and each lens effect at a real resolution
+  on a real GPU, and approve or change the test bounds above; no stored picture was approved.
+- Person check: time `post.dof.*` at 4K on the reference GPU against the spec's 0.8 ms target
+  (1.2 ms limit) for the cinematic tier, and `post.mblur.*`, which has no budget row yet.
 
 ### POST-08 HDR output and wide-gamut grading
 
