@@ -867,20 +867,26 @@ fixed-input regression tests; no PR has to change them.
 - A thin trimesh wall can still be pushed through from a deep overlap, as before; the core
   query does not change it.
 - Pins: the core-results hash (moved again at the review's fix head by F1, F2 and the round
-  shapes' inner-shape route, and now hashing `point2` too), the new local-frame hash (the same
-  in debug and release) and
+  shapes' inner-shape route, and now hashing both normals and both witness points), the new
+  local-frame hash and the new trimesh core hash (each the same in debug and release) and
   the wedge pinch (5.4e-7 m in x and 3.0e-6 m in z from the core query, then 2.2e-8 and
   7.5e-8 m from the clip, each kept under its switch). No other pin in the workspace moved.
-  Expected to move again in PHYS-29: only the core-results hash, whose scene gained a
-  trimesh wall at the fix head (it covers `core_contact`'s own handover), as PHYS-29 rebases
-  trimesh parts; any other pin that moves there goes to the reviewer.
-- Mutations: 34 of 34 on the review's fix head, in one run (`ci-logs/phys24-pr1-fix-mutations.log`):
-  C10's nine on the core query, the thirteen on the clip, the hull frame, the `f32` frame
-  change and the refusal sites, and the review's rows (the quaternion not normalised, the
-  adaptive cut removed or on the wrong end, the compound loop removed, its tie order reversed,
-  its cull too tight, its part index dropped, the round shapes' inner-shape route and its point
-  moves, and the clipped path's handover). The two handovers are caught only by the hashes:
-  both sides of each are exact on every measured row, so no accuracy test can tell them apart.
+  Expected to move in PHYS-29: only the trimesh core hash, under `rebase` (and under `triclip`
+  if T4's triangle clip lands), and under `handover` only the hashes D13 lists in advance; with
+  `rebase` and `triclip` on, the core-results hash, the local-frame hash, the wedge pin and
+  Class A do not move. Any other pin that moves goes to the reviewer.
+- Mutations (`ci-logs/phys24-pr1-fix-mutations.log`): 33 of 34 on `43c53e50`; the miss,
+  `core_contact`'s own handover, was closed by adding a trimesh wall to the core-results hash
+  in `e14a054c`, where both handover rows were rerun and caught by the hashes only; the other
+  32 rows' code is unchanged between the two. At the final head the trimesh is its own hash
+  (G5) and the rows G1 and G5 touch are rerun. The rows: C10's nine on the core query, the
+  thirteen on the clip, the hull frame, the `f32` frame change and the refusal sites, and the
+  review's (the quaternion not normalised, the adaptive cut removed or on the wrong end, the
+  compound loop removed, its tie order reversed, its cull too tight, its part index dropped,
+  the round shapes' inner-shape route and its witness moves, the clipped path's handover). The
+  two handovers, `M_DEEP` and the radius in the margin are caught only by the hashes and the
+  wedge pin: both sides of each are exact on every measured row, so they are equivalent at the
+  bars (the delta review). Removing the handover is PHYS-29's D13.
 - Cost, on a quiet host: the clip and frame change add 9% to 62% (0.03 to 0.15 µs) per call
   over the unclipped core query on a single shape, still cheaper than main's whole-capsule
   query (the 1 km box least, 0.85× from the top and 0.99× from the side); a compound of 64 hulls
@@ -889,7 +895,8 @@ fixed-input regression tests; no PR has to change them.
   (`ci-logs/phys24-cuboid-clip.md`).
 - Soaks on the fix head (10 minutes, 16 clients, seeds 1 to 3,
   `ci-logs/phys24-fix-soak-seed*.txt`): 0 `Review` and 0 `Restrict` on every seed, 0
-  final-check zeroings (PR A's soaks had 4, 0 and 2, of which 2 were new cases), no movement
+  final-check zeroings (with PHYS-24 switched off on this head: seed 1 has 4, two of them PR
+  A's cases, seed 3 has 2, one case printed twice, and seed 2 was not run), no movement
   finding on any axis (horizontal, up or down, at any severity), visible snaps 0, pushes over
   ACHT-11's cap 0, server tick p99 1.43 to 1.46 ms. The yard's largest collider is a 30 m
   half-extent cuboid; no shape was refused or warned about. Each seed still fails only
@@ -897,7 +904,8 @@ fixed-input regression tests; no PR has to change them.
 - Attribution (ruling 7), the same head with `EUC_PHYSICS_BEFORE=phys24`
   (`ci-logs/phys24-fix-ab-before-phys24-seed{1,3}.txt`): seed 1 has 4 final-check zeroings and
   one horizontal movement `Review` at tick 32234 (2.1806 m/s, limit 2.1), PR A's own; seed 3
-  has 2 zeroings and no `Review`. With PHYS-24 on, both are 0. This attributes them to the
+  has 2 zeroing lines (one case printed twice) and no `Review`. The zeroing lines print no tick
+  or client; PR B's must (ruling 7). With PHYS-24 on, both are 0. This attributes them to the
   contact query; it does not show PHYS-25's mechanism is fixed, which PR B still owns. The 3
   and the 2 zeroings kept in `character.rs` are the credit rule's fixed-input regression
   tests, not PHYS-24 evidence.

@@ -1841,8 +1841,10 @@ mod core_tests {
                 ),
                 hx,
             ),
-            ("trimesh wall", Box::new(wall_mesh(4.0)), 0.0),
             // Not clipped or rebased: its handover is `core_contact`'s own, not `core_steps`'s.
+            ("trimesh wall", Box::new(wall_mesh(4.0)), 0.0),
+            // Through its inner cuboid with the border added to the radius, on the clipped path
+            // (`core_contact`'s round-shape route).
             (
                 "round cuboid",
                 Box::new(RoundCuboid {
@@ -2425,12 +2427,10 @@ mod core_tests {
         );
     }
 
-    #[test]
-    fn the_core_results_hash_the_same_on_every_build() {
-        // Determinism: a seeded sweep of contacts against a box, a hull, a round cuboid, a
-        // cylinder and a trimesh wall, at depths on both sides of the radius (both paths), hashed
-        // bit for bit. The trimesh takes `core_contact`'s own handover, which no accuracy test
-        // can tell apart: both sides of it are exact there (PR #443's recheck).
+    /// A seeded sweep of core contacts against `shapes` in turn, at depths on both sides of the
+    /// radius and of `CORE_HANDOVER` (both paths), hashed bit for bit: the distance, both
+    /// normals and both witness points.
+    fn seeded_core_hash(shapes: &[(Box<dyn Shape>, f32)]) -> String {
         let mut seed = 0x0024_c0e5u32;
         let mut next = move || {
             seed ^= seed << 13;
@@ -2438,28 +2438,10 @@ mod core_tests {
             seed ^= seed << 5;
             seed as f32 / u32::MAX as f32
         };
-        let shapes: [(Box<dyn Shape>, f32); 5] = [
-            (Box::new(Cuboid::new(Vector::new(0.5, 2.0, 2.0))), 0.5),
-            (
-                Box::new(
-                    ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5, 2.0, 2.0)))
-                        .unwrap(),
-                ),
-                0.5,
-            ),
-            (
-                Box::new(RoundCuboid {
-                    inner_shape: Cuboid::new(Vector::new(0.45, 2.0, 2.0)),
-                    border_radius: 0.05,
-                }),
-                0.5,
-            ),
-            (Box::new(Cylinder::new(HH, 0.5)), 0.5),
-            (Box::new(wall_mesh(4.0)), 0.0),
-        ];
         let (mut h, mut deep_side, mut shallow_side) = (blake3::Hasher::new(), 0, 0);
+        let (mut handed_over, mut on_core) = (0, 0);
         for i in 0..2_000 {
-            let (shape, half_x) = &shapes[i % 5];
+            let (shape, half_x) = &shapes[i % shapes.len()];
             let depth = next() * 0.8 - 0.03;
             let rot = yaw(next() * std::f32::consts::TAU);
             let at = Pose::from_translation(Vector::new(
@@ -2477,9 +2459,17 @@ mod core_tests {
             } else {
                 shallow_side += 1;
             }
+            if (R - SKIN) - depth < CORE_HANDOVER {
+                handed_over += 1;
+            } else {
+                on_core += 1;
+            }
             if let Some(c) = core(&at, &**shape, &pose) {
                 for v in [
                     c.dist,
+                    c.normal1.x,
+                    c.normal1.y,
+                    c.normal1.z,
                     c.normal2.x,
                     c.normal2.y,
                     c.normal2.z,
@@ -2495,12 +2485,49 @@ mod core_tests {
             }
         }
         assert!(
-            deep_side > 300 && shallow_side > 300,
-            "{deep_side} {shallow_side}"
+            deep_side > 300 && shallow_side > 300 && handed_over > 300 && on_core > 300,
+            "{deep_side} {shallow_side} {handed_over} {on_core}"
         );
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_core_results_hash_the_same_on_every_build() {
+        // Determinism: a box, a hull, a round cuboid and a cylinder, no composite, so PHYS-29's
+        // rebase must leave it as it is (PR #443's delta review, G5).
+        let shapes: [(Box<dyn Shape>, f32); 4] = [
+            (Box::new(Cuboid::new(Vector::new(0.5, 2.0, 2.0))), 0.5),
+            (
+                Box::new(
+                    ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5, 2.0, 2.0)))
+                        .unwrap(),
+                ),
+                0.5,
+            ),
+            (
+                Box::new(RoundCuboid {
+                    inner_shape: Cuboid::new(Vector::new(0.45, 2.0, 2.0)),
+                    border_radius: 0.05,
+                }),
+                0.5,
+            ),
+            (Box::new(Cylinder::new(HH, 0.5)), 0.5),
+        ];
         assert_eq!(
-            h.finalize().to_hex().as_str(),
-            "7b5d384e04199c22ebe9865b8eb20e6db6a4d973b1cc69a1ca28609cdc88cfb4"
+            seeded_core_hash(&shapes),
+            "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+        );
+    }
+
+    #[test]
+    fn the_trimesh_core_hash_the_same_on_every_build() {
+        // A trimesh wall alone: it takes `core_contact`'s own handover, which no accuracy test
+        // can tell apart (both sides of it are exact there). The one pin PHYS-29's rebase is
+        // expected to move (PR #443's delta review, G5).
+        let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
+        assert_eq!(
+            seeded_core_hash(&shapes),
+            "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
         );
     }
 
@@ -2526,6 +2553,50 @@ mod core_tests {
     fn the_witness_points_lie_on_both_surfaces() {
         // C2: the core's witness is on the segment; the capsule's is the radius further out.
         let tall = Cuboid::new(Vector::new(0.5, 2.0, 2.0));
+        // A round cuboid and a round hull go through their inner shape with the border added to
+        // the radius: the witnesses go back to the capsule and out to the rounded surface (PR
+        // #443's delta review, G1), at every depth and one past the border.
+        let border = 0.05;
+        let inner_box = Cuboid::new(Vector::new(0.5 - border, 2.0, 2.0));
+        let inner_hull =
+            ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(0.5 - border, 2.0, 2.0)))
+                .unwrap();
+        let rc = RoundCuboid {
+            inner_shape: inner_box,
+            border_radius: border,
+        };
+        let rh = RoundShape {
+            inner_shape: inner_hull.clone(),
+            border_radius: border,
+        };
+        let rounds: [(&str, &dyn Shape, &dyn PointQuery); 2] = [
+            ("round cuboid", &rc, &inner_box),
+            ("round hull", &rh, &inner_hull),
+        ];
+        for (label, shape, inner_shape) in rounds {
+            for depth in DEPTHS.into_iter().chain([R - SKIN + 2.0 * border]) {
+                for deg in (0..360).step_by(5) {
+                    let rot = yaw((deg as f32).to_radians());
+                    let pose = Pose::from_parts(
+                        rot * Vector::new((R - SKIN) - depth + 0.5, 0.1, 0.37),
+                        rot,
+                    );
+                    let c = core(&Pose::IDENTITY, shape, &pose).unwrap();
+                    let on_capsule =
+                        inner().segment.distance_to_local_point(c.point1, true) - (R - SKIN);
+                    assert!(
+                        on_capsule.abs() <= 1e-5,
+                        "{label}, {depth} at {deg}°: {on_capsule}"
+                    );
+                    let local = pose.inverse_transform_point(c.point2);
+                    let off = inner_shape.distance_to_local_point(local, true) - border;
+                    assert!(
+                        off.abs() <= 1e-5,
+                        "{label}, {depth} at {deg}°: {local:?} {off}"
+                    );
+                }
+            }
+        }
         for depth in DEPTHS {
             for deg in (0..360).step_by(5) {
                 let rot = yaw((deg as f32).to_radians());
