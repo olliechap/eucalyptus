@@ -64,6 +64,16 @@ suspended). Both are fixed-iteration stencils in plain arithmetic, so they are b
 material, have an exact halo (1 and 3 samples per iteration) and pass the tiling gate. They are the
 CPU reference; there is no GPU version yet.
 
+Hydrology and biomes (PROC-07, review). `terrain.hydrology@1` (offline crate, a `Global` node) runs a
+priority flood over the whole requested region: hollows fill to their spill point (`lakes`,
+`surface`), every cell drains to a receiver, catchment areas accumulate (`flow`), and cells past a
+catchment threshold become rivers whose width and cut depth grow downstream (`rivers`, carved
+`height`). Its result depends on the region asked for, whose edge is where water leaves. In
+`euc_procgen::nodes::climate`: `climate.temperature@1` (altitude lapse and latitude),
+`climate.moisture@1` (nearby water, rain, altitude), `biome.classify@1` (first matching row of a
+temperature and moisture table, by default Whittaker's diagram in ten biomes, then rock and water)
+and `biome.weight@1` (one biome as a mask).
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
@@ -72,7 +82,7 @@ requested pins. `GlobalThenTiled` nodes are refused for now. Hydraulic erosion i
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The proc DDC, the rest of the node library (GPU erosion, hydrology, biomes, scatter,
+**Still to do.** The proc DDC, the rest of the node library (GPU erosion, rivers as splines, scatter,
 roads), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
