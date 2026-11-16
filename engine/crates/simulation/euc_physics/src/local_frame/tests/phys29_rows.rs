@@ -1,0 +1,349 @@
+//! PHYS-29's rows (`reviews/phys29-plan-review.md`, D7): triangle meshes, height fields and a
+//! far hull, graded by S5's sweep with PHYS-24's bars (S4), against their own triangles in
+//! `f64` (`exact_triangles`, which shares no code with the query).
+//!
+//! In CI: row A as patches of the 1 km grids, row B at every cell size, rows C and D, the
+//! 2.7e-4 row and a hull 40 m from its origin, at the near and far world offsets. Ignored and
+//! reported: the same rows at all three offsets with the clip on and off, and the full 1 km
+//! grids.
+
+use super::*;
+use rapier3d::parry::shape::{ConvexPolyhedron, HeightField, Shape, TriMesh};
+use rapier3d::parry::utils::Array2;
+
+/// The world offsets CI runs: the near and the far end of S5's three.
+const CI: [f32; 2] = [0.0, 1000.0];
+/// S5's three.
+const ALL: [f32; 3] = [0.0, 100.0, 1000.0];
+
+fn edge_out() -> Vector {
+    Vector::new(1.0, 1.0, 0.0).normalize()
+}
+
+fn corner_out() -> Vector {
+    Vector::new(1.0, 1.0, 1.0).normalize()
+}
+
+/// A flat grid of `n` × `n` cells of `cell` metres centred on `at` (its own frame): a patch of
+/// a larger mesh, with the larger mesh's distance from the origin.
+fn patch(n: u32, cell: f32, at: Vector) -> TriMesh {
+    let l = n as f32 * cell * 0.5;
+    let mut v = Vec::new();
+    for i in 0..=n {
+        for j in 0..=n {
+            v.push(Vector::new(
+                at.x + (-l + j as f32 * cell),
+                0.0,
+                at.z + (-l + i as f32 * cell),
+            ));
+        }
+    }
+    let mut t = Vec::new();
+    let id = |i: u32, j: u32| i * (n + 1) + j;
+    for i in 0..n {
+        for j in 0..n {
+            t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+            t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+        }
+    }
+    TriMesh::new(v, t).unwrap()
+}
+
+/// Two triangles making a square whose diagonal (the longest edge) is `edge` metres.
+fn two_triangles(edge: f32) -> (TriMesh, f32) {
+    let s = edge / (2.0 * std::f32::consts::SQRT_2);
+    let mesh = TriMesh::new(
+        vec![
+            Vector::new(-s, 0.0, -s),
+            Vector::new(s, 0.0, -s),
+            Vector::new(s, 0.0, s),
+            Vector::new(-s, 0.0, s),
+        ],
+        vec![[0, 2, 1], [0, 3, 2]],
+    )
+    .unwrap();
+    (mesh, s)
+}
+
+/// A flat height field of `n` × `n` cells of `cell` metres.
+fn field(n: usize, cell: f32) -> HeightField {
+    let l = n as f32 * cell;
+    HeightField::new(Array2::repeat(n + 1, n + 1, 0.0), Vector::new(l, 1.0, l))
+}
+
+/// The sweep of `shape` whose graded box (`half`) is centred at `centre` in the shape's frame.
+fn sweep_around(
+    shape: &dyn Shape,
+    half: Vector,
+    centre: Vector,
+    features: &[(Vector, Vector)],
+    offsets: &[f32],
+) -> Worst {
+    SHIFT.with(|s| s.set(centre));
+    END_ON.with(|e| e.set(true));
+    let w = sweep_features(Some(shape), half, features, offsets);
+    END_ON.with(|e| e.set(false));
+    SHIFT.with(|s| s.set(Vector::ZERO));
+    w
+}
+
+/// One row: its label and its worst case.
+type Row = (String, Worst);
+
+/// Row A: patches of the 1 km grids of 2 m and 10 m triangles: over a face, an interior edge
+/// and an interior vertex near the origin, at 250 m and at 500 m, and a boundary edge (0.2 m
+/// inside it and on it) and the corner at 500 m.
+fn row_a(offsets: &[f32]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let dir = Vector::new(0.6, 0.0, -0.8);
+    for cell in [2.0f32, 10.0] {
+        let n = 10;
+        let l = n as f32 * cell * 0.5;
+        let half = Vector::new(l, 0.0, l);
+        for far in [0.0f32, 250.0, 500.0] {
+            let at = dir * far;
+            let mesh = patch(n, cell, at);
+            let features = [
+                (Vector::new(0.37, 0.0, -0.81), Vector::Y),
+                (Vector::new(0.0, 0.0, 0.73), Vector::Y),
+                (Vector::new(cell, 0.0, -cell), Vector::Y),
+            ];
+            for (name, f) in ["face", "interior edge", "interior vertex"]
+                .iter()
+                .zip(features)
+            {
+                let w = sweep_around(&mesh, half, at, &[f], offsets);
+                rows.push((format!("A: {cell} m grid, {name} at {far} m"), w));
+            }
+        }
+        let at = Vector::new(500.0 - l, 0.0, 500.0 - l);
+        let mesh = patch(n, cell, at);
+        let features = [
+            (Vector::new(l - 0.2, 0.0, 0.37), Vector::Y),
+            (Vector::new(l, 0.0, 0.37), edge_out()),
+            (half, corner_out()),
+        ];
+        for (name, f) in ["0.2 m inside the boundary", "boundary edge", "corner"]
+            .iter()
+            .zip(features)
+        {
+            let w = sweep_around(&mesh, half, at, &[f], offsets);
+            rows.push((format!("A: {cell} m grid, {name} at 500 m"), w));
+        }
+    }
+    rows
+}
+
+/// Row B: flat height fields 1 km across with cells of 1, 2, 5, 25, 100 and 200 m: over a face,
+/// an interior edge and an interior vertex near the middle and near 250 m, and the boundary
+/// (0.2 m inside it, on its edge, its corner).
+fn row_b(offsets: &[f32]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for cell in [1.0f32, 2.0, 5.0, 25.0, 100.0, 200.0] {
+        let n = (1000.0 / cell) as usize;
+        let l = n as f32 * cell * 0.5;
+        let hf = field(n, cell);
+        let half = Vector::new(l, 0.0, l);
+        // The grid line nearest `x`.
+        let line = |x: f32| -l + ((x + l) / cell).round() * cell;
+        for near in [0.0f32, 250.0] {
+            let x = line(near);
+            let z = line(-0.6 * near);
+            let features = [
+                (Vector::new(x + 0.3 * cell, 0.0, z + 0.2 * cell), Vector::Y),
+                (Vector::new(x, 0.0, z + 0.37 * cell), Vector::Y),
+                (Vector::new(x, 0.0, z), Vector::Y),
+            ];
+            for (name, f) in ["face", "interior edge", "interior vertex"]
+                .iter()
+                .zip(features)
+            {
+                let w = sweep_around(&hf, half, Vector::ZERO, &[f], offsets);
+                rows.push((format!("B: {cell} m cells, {name} near {near} m"), w));
+            }
+        }
+        let features = [
+            (Vector::new(l - 0.2, 0.0, 0.37), Vector::Y),
+            (Vector::new(l, 0.0, 0.37), edge_out()),
+            (half, corner_out()),
+        ];
+        for (name, f) in ["0.2 m inside the boundary", "boundary edge", "corner"]
+            .iter()
+            .zip(features)
+        {
+            let w = sweep_around(&hf, half, Vector::ZERO, &[f], offsets);
+            rows.push((format!("B: {cell} m cells, {name}"), w));
+        }
+    }
+    rows
+}
+
+/// Row C: the face-parallel touch on two-triangle meshes with a longest edge of 10, 50, 100,
+/// 300 and 1000 m, over the face's middle and 0.2 m inside an edge. S5's sweep has the segment
+/// parallel to the face (tilt 90°) at gap 0 among its cases.
+fn row_c(offsets: &[f32]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for edge in [10.0f32, 50.0, 100.0, 300.0, 1000.0] {
+        let (mesh, s) = two_triangles(edge);
+        let half = Vector::new(s, 0.0, s);
+        for (name, f) in [
+            ("middle", (Vector::new(0.37, 0.0, -0.81), Vector::Y)),
+            (
+                "0.2 m inside an edge",
+                (Vector::new(s - 0.2, 0.0, 0.37), Vector::Y),
+            ),
+        ] {
+            let w = sweep_around(&mesh, half, Vector::ZERO, &[f], offsets);
+            rows.push((format!("C: {edge} m triangles, {name}"), w));
+        }
+    }
+    rows
+}
+
+/// Row D: S6's two-triangle meshes from 100 m to 2 km, over the face, near an edge and over a
+/// corner.
+fn row_d(offsets: &[f32]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for edge in [100.0f32, 250.0, 500.0, 1000.0, 1500.0, 2000.0] {
+        let (mesh, s) = two_triangles(edge);
+        let w = sweep_at(Some(&mesh), Vector::new(s, 0.0, s), 3, offsets);
+        rows.push((format!("D: {edge} m triangles"), w));
+    }
+    rows
+}
+
+/// PHYS-24's 2.7e-4 row: a height field of 50 m cells (70.7 m triangles), over the face, near
+/// an edge and over a corner.
+fn row_27e4(offsets: &[f32]) -> Vec<Row> {
+    let hf = field(10, 50.0);
+    vec![(
+        "the 2.7e-4 row: 50 m cells".into(),
+        sweep_at(Some(&hf), Vector::new(250.0, 0.0, 250.0), 3, offsets),
+    )]
+}
+
+/// D6: a 2 m cube hull whose points sit 40 m from its own origin.
+fn row_far_hull(offsets: &[f32]) -> Vec<Row> {
+    let half = Vector::splat(1.0);
+    let c = Vector::new(24.0, 0.0, -32.0);
+    let points: Vec<Vector> = box_points(half).into_iter().map(|p| p + c).collect();
+    let hull = ConvexPolyhedron::from_convex_hull(&points).unwrap();
+    SHIFT.with(|s| s.set(c));
+    let w = sweep_at(Some(&hull), half, 3, offsets);
+    SHIFT.with(|s| s.set(Vector::ZERO));
+    vec![("D6: 2 m hull 40 m from its origin".into(), w)]
+}
+
+fn print(rows: &[Row]) {
+    println!("| row | cases | missed | worst |dist error| (m) | in the band (m) | worst normal (deg) | witness (m) |");
+    println!("|---|---|---|---|---|---|---|");
+    for (label, w) in rows {
+        println!(
+            "| {label} | {} | {} | {:.2e} | {:.2e} | {:.3} | {:.2e} |",
+            w.cases, w.missed, w.dist, w.band, w.deg, w.witness
+        );
+    }
+}
+
+/// S4's bars: no contact missed within the prediction, |dist error| ≤ 1e-5 m, normals within
+/// 0.1°.
+fn assert_bars(rows: &[Row]) {
+    let bad: Vec<&Row> = rows
+        .iter()
+        .filter(|(_, w)| w.missed > 0 || w.dist > 1e-5 || w.deg > 0.1)
+        .collect();
+    assert!(bad.is_empty(), "rows over S4's bars: {bad:#?}");
+}
+
+#[test]
+fn large_meshes_meet_the_bars_far_from_their_origin() {
+    assert_bars(&row_a(&CI));
+}
+
+#[test]
+fn height_fields_meet_the_bars_at_every_cell_size() {
+    assert_bars(&row_b(&CI));
+    assert_bars(&row_27e4(&CI));
+}
+
+#[test]
+fn large_triangles_meet_the_bars_face_parallel_and_at_size() {
+    assert_bars(&row_c(&CI));
+    assert_bars(&row_d(&CI));
+}
+
+#[test]
+fn a_hull_far_from_its_origin_is_exact() {
+    let rows = row_far_hull(&CI);
+    assert_bars(&rows);
+    // D6's bar: within 2e-7 m, as a hull built around its origin is.
+    assert!(rows[0].1.dist <= 2e-7, "{rows:#?}");
+}
+
+#[test]
+#[ignore = "a measurement: cargo test -p euc_physics --features test-faults --lib phys29_rows_table -- --ignored --nocapture"]
+fn phys29_rows_table() {
+    let rows = || {
+        let mut r = row_a(&ALL);
+        r.extend(row_b(&ALL));
+        r.extend(row_c(&ALL));
+        r.extend(row_d(&ALL));
+        r.extend(row_27e4(&ALL));
+        r.extend(row_far_hull(&ALL));
+        r
+    };
+    println!("### rebase, triclip and hullshift on");
+    print(&rows());
+    #[cfg(feature = "test-faults")]
+    {
+        let was = crate::faults::set_triclip_off(true);
+        println!("\n### triclip off (rebase on)");
+        print(&rows());
+        crate::faults::set_triclip_off(was);
+        let was = crate::faults::set_rebase_off(true);
+        println!("\n### rebase off (PHYS-24 PR 1)");
+        print(&rows());
+        crate::faults::set_rebase_off(was);
+    }
+}
+
+#[test]
+#[ignore = "a measurement: cargo test -p euc_physics --lib phys29_full_grids_table -- --ignored --nocapture"]
+fn phys29_full_grids_table() {
+    // Row A on the whole 1 km grids (500,000 triangles at 2 m), at the placements of the patches.
+    let mut rows = Vec::new();
+    let dir = Vector::new(0.6, 0.0, -0.8);
+    for cell in [2.0f32, 10.0] {
+        let n = (1000.0 / cell) as u32;
+        let mesh = patch(n, cell, Vector::ZERO);
+        let half = Vector::new(500.0, 0.0, 500.0);
+        for far in [0.0f32, 250.0, 500.0] {
+            let at = dir * far;
+            let snap = |x: f32| (x / cell).round() * cell;
+            let (x, z) = (snap(at.x), snap(at.z));
+            for (name, f) in [
+                ("face", (Vector::new(x + 0.37, 0.0, z - 0.81), Vector::Y)),
+                ("interior edge", (Vector::new(x, 0.0, z + 0.73), Vector::Y)),
+                (
+                    "interior vertex",
+                    (Vector::new(x + cell, 0.0, z - cell), Vector::Y),
+                ),
+            ] {
+                let w = sweep_around(&mesh, half, Vector::ZERO, &[f], &ALL);
+                rows.push((format!("A (full): {cell} m grid, {name} at {far} m"), w));
+            }
+        }
+        for (name, f) in [
+            (
+                "0.2 m inside the boundary",
+                (Vector::new(499.8, 0.0, 0.37), Vector::Y),
+            ),
+            ("boundary edge", (Vector::new(500.0, 0.0, 0.37), edge_out())),
+            ("corner", (half, corner_out())),
+        ] {
+            let w = sweep_around(&mesh, half, Vector::ZERO, &[f], &ALL);
+            rows.push((format!("A (full): {cell} m grid, {name}"), w));
+        }
+    }
+    print(&rows);
+}

@@ -413,6 +413,8 @@ impl rapier3d::parry::shape::SupportMap for Moved<'_> {
 mod tests {
     use super::*;
 
+    mod phys29_rows;
+
     #[test]
     fn a_real_face_is_reproduced_bit_for_bit() {
         // S5's real-face bit test: for seeded half-extents and query points, the sub-box's face
@@ -633,9 +635,75 @@ mod tests {
         add(a, add(scaled(ab, vb * den), scaled(ac, vc * den)))
     }
 
+    /// The nearest points of segments `p1`–`q1` and `p2`–`q2`, and their distance, in `f64`
+    /// (Ericson's closest points of two segments).
+    fn segment_segment(p1: D3, q1: D3, p2: D3, q2: D3) -> (f64, D3, D3) {
+        let (d1, d2, r) = (sub(q1, p1), sub(q2, p2), sub(p1, p2));
+        let (a, e, f2) = (dot3(d1, d1), dot3(d2, d2), dot3(d2, r));
+        let (s, t) = if a <= f64::EPSILON && e <= f64::EPSILON {
+            (0.0, 0.0)
+        } else if a <= f64::EPSILON {
+            (0.0, (f2 / e).clamp(0.0, 1.0))
+        } else {
+            let c = dot3(d1, r);
+            if e <= f64::EPSILON {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else {
+                let b = dot3(d1, d2);
+                let den = a * e - b * b;
+                let mut s = if den > 0.0 {
+                    ((b * f2 - c * e) / den).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let mut t = (b * s + f2) / e;
+                if t < 0.0 {
+                    t = 0.0;
+                    s = (-c / a).clamp(0.0, 1.0);
+                } else if t > 1.0 {
+                    t = 1.0;
+                    s = ((b - c) / a).clamp(0.0, 1.0);
+                }
+                (s, t)
+            }
+        };
+        let (c1, c2) = (add(p1, scaled(d1, s)), add(p2, scaled(d2, t)));
+        (dot3(sub(c1, c2), sub(c1, c2)).sqrt(), c1, c2)
+    }
+
+    /// The nearest points of the segment `a`–`b` and the triangle `tri`, and their distance, in
+    /// `f64`: the least of each end against the triangle and the segment against each edge, or
+    /// zero where the segment passes through the triangle.
+    fn segment_triangle(a: D3, b: D3, tri: [D3; 3]) -> (f64, D3, D3) {
+        let point = |p: D3| {
+            let q = nearest_on_triangle(p, tri);
+            (dot3(sub(p, q), sub(p, q)).sqrt(), p, q)
+        };
+        let mut best = point(a);
+        let mut take = |x: (f64, D3, D3)| {
+            if x.0 < best.0 {
+                best = x;
+            }
+        };
+        take(point(b));
+        for i in 0..3 {
+            take(segment_segment(a, b, tri[i], tri[(i + 1) % 3]));
+        }
+        let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+        let (da, db) = (dot3(n, sub(a, tri[0])), dot3(n, sub(b, tri[0])));
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            let p = add(a, scaled(sub(b, a), da / (da - db)));
+            let q = nearest_on_triangle(p, tri);
+            if dot3(sub(p, q), sub(p, q)) == 0.0 {
+                take((0.0, p, q));
+            }
+        }
+        best
+    }
+
     /// As [`exact`], against the actual triangles of `shape` (a triangle mesh or height field at
-    /// `pose`, its `f32` vertices taken to `f64`), not the box: the segment's nearest distance to
-    /// each nearby triangle by a ternary search (convex per triangle), the least of them.
+    /// `pose`, its `f32` vertices taken to `f64`), not the box: the least of the segment's
+    /// distances to each nearby triangle ([`segment_triangle`]).
     /// `None` when `shape` has no triangles. parry is used only to list the nearby triangles.
     fn exact_triangles(
         pose: &Pose,
@@ -668,24 +736,9 @@ mod tests {
         }
         let mut best = (f64::INFINITY, [0.0; 3], [0.0; 3]);
         for tri in tris {
-            let at = |u: f64| -> (f64, D3, D3) {
-                let p = add(la, scaled(sub(lb, la), u));
-                let q = nearest_on_triangle(p, tri);
-                (dot3(sub(p, q), sub(p, q)).sqrt(), p, q)
-            };
-            let (mut lo, mut hi) = (0.0f64, 1.0f64);
-            for _ in 0..200 {
-                let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-                if at(m1).0 <= at(m2).0 {
-                    hi = m2;
-                } else {
-                    lo = m1;
-                }
-            }
-            for x in [at(0.0), at(1.0), at((lo + hi) * 0.5)] {
-                if x.0 < best.0 {
-                    best = x;
-                }
+            let x = segment_triangle(la, lb, tri);
+            if x.0 < best.0 {
+                best = x;
             }
         }
         if !best.0.is_finite() {
@@ -707,6 +760,9 @@ mod tests {
         dist: f64,
         band: f64,
         deg: f64,
+        /// The witness on the shape: how far its distance from the core segment is from the
+        /// exact `dist + R` (a witness that wandered along a face-parallel touch).
+        witness: f64,
     }
 
     /// The capsule (upright) placed `gap` off `feature` (a point on the box, box-local) along
@@ -732,7 +788,14 @@ mod tests {
         let fw = *pose * feature + f(shift);
         let ow = pose.rotation * out;
         let reach = R + HH * ow.y.abs();
-        let at = Pose::from_translation(offset + fw + ow * (reach + gap));
+        let at = if END_ON.with(|e| e.get()) {
+            // The end of the core facing the feature at `R + gap` along `out`, the core running
+            // away from it: the feature is then the nearest point of an edge or corner too.
+            let up = if ow.y >= 0.0 { HH } else { -HH };
+            Pose::from_translation(offset + fw + ow * (R + gap) + Vector::Y * up)
+        } else {
+            Pose::from_translation(offset + fw + ow * (reach + gap))
+        };
         let pose2 = Pose::from_parts(offset + pose.translation, pose.rotation);
         let capsule = Capsule::new_y(HH, R);
         let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
@@ -766,6 +829,9 @@ mod tests {
             .acos()
             .to_degrees();
         w.deg = w.deg.max(deg);
+        let p2 = d(c.point2);
+        let off = segment_segment(wa, wb, p2, p2).0 - (e + f64::from(R));
+        w.witness = w.witness.max(off.abs());
     }
 
     /// Every placement of S5 against one box size: the face's middle, near a real edge and over
@@ -1147,6 +1213,9 @@ mod tests {
         /// Where the graded shape's own origin is, box-local, from the graded box's centre:
         /// zero but in `far_hull_row`.
         static SHIFT: std::cell::Cell<Vector> = const { std::cell::Cell::new(Vector::ZERO) };
+        /// Whether the capsule is placed by its core's end (PHYS-29's rows), so that an edge or
+        /// corner placement's `out` is the exact normal at every tilt.
+        static END_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     #[test]
