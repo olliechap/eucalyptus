@@ -1,4 +1,4 @@
-//! Test-only fault switches and counters (PHYS-22, PHYS-21, ACHT-12's credit rule). Compiled only with the `test-faults` feature,
+//! Test-only fault switches and counters (PHYS-22, PHYS-21, ACHT-12's credit rule and PHYS-25's C6). Compiled only with the `test-faults` feature,
 //! which no shipped build turns on. Each is per thread: character moves run on the thread that
 //! calls them.
 
@@ -14,7 +14,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// value back, never `false`: under `EUC_PHYSICS_BEFORE` the thread started with the change off,
 /// and with one test thread a later test would otherwise run with it on.
 ///
-/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`) names `change`: every
+/// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`) names `change`: every
 /// thread then starts with that change switched off, so a whole test run shows the values main
 /// had before it (the pin proof's matrix). The switches below still set it per thread.
 fn before(change: &str) -> bool {
@@ -27,6 +27,7 @@ thread_local! {
     static CONTACT_QUERIES: Cell<u64> = const { Cell::new(0) };
     static WALL_CREDIT_OFF: Cell<bool> = Cell::new(before("credit"));
     static CREDIT_ZEROED: Cell<u64> = const { Cell::new(0) };
+    static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -72,6 +73,18 @@ pub(crate) fn wall_credit_off() -> bool {
     WALL_CREDIT_OFF.with(Cell::get)
 }
 
+/// Restores the credit rule's final check of the 2026-11-15 addendum on this thread (`true`),
+/// or turns it back off: every opposing contact checked, with the tilt allowance, which zeroes
+/// legitimate credit on a walkable slope beside an oblique wall and on normal noise between
+/// contacts on one face (PHYS-25's C6). Only for the switch matrix's proof.
+pub fn set_face_noise_off(off: bool) -> bool {
+    FACE_NOISE_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn face_noise_off() -> bool {
+    FACE_NOISE_OFF.with(Cell::get)
+}
+
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a
 /// wall it was pressed into (the rule's final check).
 pub fn credit_zeroed() -> u64 {
@@ -88,7 +101,7 @@ pub fn credit_zeroed_all() -> u64 {
     CREDIT_ZEROED_ALL.load(Ordering::Relaxed)
 }
 
-/// The largest final-check allowance (`tilt_allowance`, metres) any credit used on any thread
+/// The largest final-check tolerance (`final_tolerance`, or `tilt_allowance` under `facenoise`; metres) any credit used on any thread
 /// since the process started.
 pub fn allowance_max() -> f32 {
     f32::from_bits(ALLOWANCE_MAX_BITS.load(Ordering::Relaxed))

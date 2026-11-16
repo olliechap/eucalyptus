@@ -822,13 +822,18 @@ in exactly that state. On the P3b → P4 gate. Filed by PHYS-22's measurements; 
 through parry's normal dispatch, and the radius taken off: GJK distance on the core is not
 degenerate until the depth passes the radius. Capsule pairs keep PHYS-22's segment helper; a
 ball query stays on parry. Every contact and sweep row exact
-(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling.
+(`ci-logs/phys24-core-measure.md`). Conditions C1 to C12 of the ruling. Its evidence also
+replays PHYS-25 PR A's 51 traced zeroings (`TRACED_ZEROINGS` in `character.rs`) and the two
+from PR A's own soaks (`PR_A_SOAK_ZEROINGS`: seed 1's `c = (0.07702, 0, 0.00432)` and
+`c = (0.07710, 0, 0.00422)`) on its head, and reports how many of the 3 and the 2 that stay
+zeroed clear once capsule-against-box normals come from the core query; any that remain are
+filed then, with the trace.
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21 | todo |
+| P3b | M | PHYS-21 | doing |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -859,6 +864,37 @@ operations on every platform; an open field makes no extra query.
 
 **Pins.** Class B under PHYS-21's proof, with its own `test-faults` switch: pins with a
 character sliding along a wall move. Class A as in PHYS-21.
+
+**Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
+squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
+to `skin − τ` (C1 to C5), with the gate soaks.
+
+**Built (PR A, the credit rule, C6).** The final check covers only steep opposing contacts
+(`StaticPush::steep`, set by `depenetrate` from the controller's walkable test), with tolerance
+`1e-6 + Σ_{walkable} b + 1e-3·|r|`; the pass and the upright part are unchanged, and so is
+every position. `faults::set_face_noise_off` (`EUC_PHYSICS_BEFORE=facenoise`) restores the tilt
+allowance.
+
+Why contacts on what the trace shows as one face differ by that much is unconfirmed;
+capsule-against-box normals near an edge (PHYS-24) are the suspect. Tests in `character.rs`:
+- PR #437's 51 traced zeroings replayed: 48 credited, and the 3 whose wall contacts are 1.2e-3
+  to 1.2e-2 rad apart stay zeroed, conservatively, with the tolerance not widened. The tilt
+  rule zeroes 32 of the 51 on the printed 5-decimal values (all 51 at full precision in the
+  soak).
+- Two more zeroings from PR A's own soaks (seed 1's second and third, 1.7e-3 and 4.9e-3 rad
+  apart): both stay zeroed.
+- 1°, 10° and 30° ramps beside an oblique wall with the slide downhill: credited (zeroed under
+  `facenoise`).
+- 49.9° and 50.1° at the walkable limit.
+- A walkable 49.9° ramp in a narrow steep corner, the bound on both sides: zeroed when the
+  excess out of the wall is beyond the ramp's push across, credited within it.
+- A 20,000-case jittered sweep (floor normals and 2 to 4 contacts per face jittered by up to
+  1e-4) with no zeroing.
+- A 30° ramp's step out of a wall within the walkable sum.
+- `depenetrate` marking a push steep by the move's own walkable limit.
+
+Mutations: walkable contacts checked again, the walkable sum or the angular term dropped, and
+steep decided by another threshold, each caught (`ci-logs/phys25a-mutations.log`).
 
 ## Module rules for implementers
 

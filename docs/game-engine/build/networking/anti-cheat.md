@@ -848,6 +848,14 @@ push; the built continuous tilt allowance is confirmed in its place, with no cap
 cliff at the walkable limit, it is tighter on walkable ground (`b·|n_y|`, not `b`), and it
 checks every opposing contact; it can never make the credit longer than the push across.
 Security's sign-off on the rule, the allowance and `motion.rs`'s doc is in that review.
+**Superseded (delegated review, 2026-11-15), `reviews/phys25-plan-review.md` C6:** that
+confirmation of the tilt allowance is withdrawn. The tilt design zeroes legitimate credit on a
+walkable slope beside an oblique wall, and on normal noise between contacts on one face. The
+final check now covers only steep opposing contacts (`StaticPush::steep`, the controller's
+walkable test), with tolerance `1e-6 + Σ_{walkable} b + 1e-3·|r|`; the pass is unchanged. Of
+PR #437's 51 traced zeroings, 48 are now credited; 3 with wall contacts 1.2e-3 to 1.2e-2 rad
+apart stay zeroed. `faults::set_face_noise_off` (`EUC_PHYSICS_BEFORE=facenoise`) restores the
+tilt rule for the switch matrix. Built in PHYS-25's PR A.
 - **The rule.** `depenetrate` records its static pushes one by one (`StaticPush`, at most
   eight, a fixed array), and `kept_character_push(c, statics)` makes one pass over them in
   order: against each wall the credit still points into, it keeps the slide along the wall in
@@ -870,6 +878,29 @@ Security's sign-off on the rule, the allowance and `motion.rs`'s doc is in that 
   `a_pinch_through_move_and_slide_never_credits_the_walls_pop_out_of_its_skin` holds the rule
   through `depenetrate` over 384 slanted pinches and fails under that switch (the merged rule
   credits up to 4 cm out of the wall).
+
+### ACHT-13 A ceiling's normal noise never zeroes a slide's credit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ACHT-12, PHYS-25 | todo |
+
+**Goal.** The credit rule's final check judges a steep opposing contact by its normalised
+horizontal direction (`flat_unit`). A ceiling or overhang is steep, and its normal's horizontal
+part is only noise, 1e-6 to 1e-4. The contact still counts as opposing whenever the credit
+points into that noise direction. A later wall's slide out of that direction then zeroes a
+legitimate credit, for example a pawn pushed along a wall under a low ceiling. This predates
+PHYS-25 PR A (the tilt rule did the same). The soak's yard has no ceilings, so it is not on the
+P3b → P4 gate. Filed by the review of PR #442 (F7, `reviews/phys25a-pr442-review.md`).
+
+**Scope.** Compare `r·n_h` unnormalised, the motion out of the surface along its true normal,
+against the same tolerance:
+- unchanged for walls;
+- at most 1.3 times more lenient for steep slopes;
+- removes the ceiling noise.
+
+A test slides a pawn along a wall under a low ceiling, with the credit kept. It needs its own
+security review when built, like ACHT-12's rule.
 
 ## Module rules for implementers
 
