@@ -2524,22 +2524,215 @@ mod core_tests {
             ),
             (Box::new(Cylinder::new(HH, 0.5)), 0.5),
         ];
+        // PHYS-29's moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
         assert_eq!(
             seeded_core_hash(&shapes),
-            "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+            "dc93207221ff4341445270a0610f62af971b2386db2702d81c2b0a7d962d7468"
         );
+        #[cfg(feature = "test-faults")]
+        {
+            let was = crate::faults::set_hullshift_off(true);
+            let before = seeded_core_hash(&shapes);
+            crate::faults::set_hullshift_off(was);
+            assert_eq!(
+                before,
+                "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
+            );
+        }
     }
 
     #[test]
     fn the_trimesh_core_hash_the_same_on_every_build() {
         // A trimesh wall alone: it takes `core_contact`'s own handover, which no accuracy test
-        // can tell apart (both sides of it are exact there). The one pin PHYS-29's rebase is
-        // expected to move (PR #443's delta review, G5).
+        // can tell apart (both sides of it are exact there). The one existing pin PHYS-29's
+        // rebase and triangle clip move (PR #443's delta review, G5; PHYS-29's D10): with each
+        // switched off it is the value before it, PHYS-24's with `rebase` off.
         let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
         assert_eq!(
             seeded_core_hash(&shapes),
-            "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
+            "b0e4c6161e7d4b9b854d184075c5ecde1241a53cc9bb0a4b4d40ce606a2aed61"
         );
+        #[cfg(feature = "test-faults")]
+        {
+            let was = crate::faults::set_triclip_off(true);
+            let rebased = seeded_core_hash(&shapes);
+            crate::faults::set_triclip_off(was);
+            let was = crate::faults::set_rebase_off(true);
+            let before = seeded_core_hash(&shapes);
+            crate::faults::set_rebase_off(was);
+            assert_eq!(
+                rebased,
+                "82ef74924c41b6cfb90acd8d9f069491fbce6114971405389b8cc721e0761d70"
+            );
+            assert_eq!(
+                before,
+                "69107c8acaf4468aaa51455821120ba1eab48354fa87f5561d2c7a92d38b56dc"
+            );
+        }
+    }
+
+    /// PHYS-29's composite scene (`reviews/phys29-plan-review.md`, D1 and D10): a 2 m grid patch
+    /// 500 m from its own origin, a height field of 50 m cells, a two-triangle mesh with 1.5 km
+    /// edges, and a compound whose cuboid and hull parts sit 300 m from its origin (the hull's
+    /// points 20 m from the part's own). 2,000 seeded upright capsules over them, from 5 cm
+    /// clear to 25 cm deep, each shape at `offset` in x and z plus up to 50 m: the bits of every
+    /// contact, with its part index.
+    fn composite_scene_hash(offset: f32) -> String {
+        use rapier3d::parry::shape::{Compound, SharedShape};
+        let grid = {
+            let (n, cell, at) = (10u32, 2.0f32, Vector::new(300.0, 0.0, -400.0));
+            let mut v = Vec::new();
+            for i in 0..=n {
+                for j in 0..=n {
+                    let x = -10.0 + j as f32 * cell;
+                    let z = -10.0 + i as f32 * cell;
+                    v.push(Vector::new(at.x + x, 0.0, at.z + z));
+                }
+            }
+            let mut t = Vec::new();
+            let id = |i: u32, j: u32| i * (n + 1) + j;
+            for i in 0..n {
+                for j in 0..n {
+                    t.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
+                    t.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
+                }
+            }
+            TriMesh::new(v, t).unwrap()
+        };
+        let field = HeightField::new(Array2::repeat(11, 11, 0.0), Vector::new(500.0, 1.0, 500.0));
+        let s = 1500.0 / (2.0 * std::f32::consts::SQRT_2);
+        let big = TriMesh::new(
+            vec![
+                Vector::new(-s, 0.0, -s),
+                Vector::new(s, 0.0, -s),
+                Vector::new(s, 0.0, s),
+                Vector::new(-s, 0.0, s),
+            ],
+            vec![[0, 2, 1], [0, 3, 2]],
+        )
+        .unwrap();
+        let hull_points: Vec<Vector> = box_points(Vector::new(2.0, 0.5, 2.0))
+            .into_iter()
+            .map(|p| p + Vector::new(20.0, -0.5, 0.0))
+            .collect();
+        let compound = Compound::new(vec![
+            (
+                Pose::from_translation(Vector::new(290.0, -0.5, 0.0)),
+                SharedShape::cuboid(5.0, 0.5, 5.0),
+            ),
+            (
+                Pose::from_parts(Vector::new(300.0, 0.0, 0.0), yaw(0.3)),
+                SharedShape::convex_hull(&hull_points).unwrap(),
+            ),
+        ]);
+        // Each shape with points on its top face, in its own frame.
+        let shapes: [(&dyn Shape, [Vector; 2]); 4] = [
+            (&grid, [Vector::new(300.37, 0.0, -400.81), Vector::new(302.0, 0.0, -398.0)]),
+            (&field, [Vector::new(100.0, 0.0, 60.0), Vector::new(-37.0, 0.0, 81.0)]),
+            (&big, [Vector::new(37.0, 0.0, -81.0), Vector::new(-300.0, 0.0, 200.0)]),
+            (
+                &compound,
+                [
+                    Vector::new(290.0, 0.0, 1.0),
+                    Pose::from_parts(Vector::new(300.0, 0.0, 0.0), yaw(0.3))
+                        * Vector::new(20.5, 0.0, 0.5),
+                ],
+            ),
+        ];
+        let mut seed = 0x0029_c0e5u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let mut h = blake3::Hasher::new();
+        let mut contacts = 0;
+        for i in 0..2_000 {
+            let (shape, points) = shapes[i % shapes.len()];
+            let p = points[(i / shapes.len()) % 2];
+            let depth = next() * 0.3 - 0.05;
+            let rot = yaw(next() * std::f32::consts::TAU);
+            let pose = Pose::from_parts(
+                Vector::new(
+                    offset + next() * 100.0 - 50.0,
+                    next() * 5.0,
+                    offset + next() * 100.0 - 50.0,
+                ),
+                rot,
+            );
+            let slide = Vector::new(next() - 0.5, 0.0, next() - 0.5);
+            let at = Pose::from_translation(
+                pose * (p + slide) + Vector::new(0.0, HH + (R - SKIN) - depth, 0.0),
+            );
+            if let Some(c) = core(&at, shape, &pose) {
+                contacts += 1;
+                h.update(&c.subshape2.to_le_bytes());
+                for v in [
+                    c.dist,
+                    c.normal1.x,
+                    c.normal1.y,
+                    c.normal1.z,
+                    c.normal2.x,
+                    c.normal2.y,
+                    c.normal2.z,
+                    c.point1.x,
+                    c.point1.y,
+                    c.point1.z,
+                    c.point2.x,
+                    c.point2.y,
+                    c.point2.z,
+                ] {
+                    h.update(&v.to_bits().to_le_bytes());
+                }
+            }
+        }
+        assert!(contacts > 1_500, "{contacts}");
+        h.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_composite_scene_hashes_the_same_on_every_build() {
+        // PHYS-29's new pin (D10), at the world offsets of S5. With each switch off it is the
+        // value before that change; with `rebase` off, PHYS-24's (246e61f8, the same scene
+        // run there), bit for bit at every offset (D1).
+        let pins = [
+            (
+                0.0,
+                "90e562873286ec48d491899419982101486df7d77074be24db8d9e0d3195707f",
+                "bf99b696fae6a7b601f68d9dec0b05f1408e2e3f953c11e248a2e0332e4fdcf9",
+                "db4d8a6cb03a00891b959c860c1c7144304ed0dddb4758b1cd3efb6efce489f0",
+                "354e3af83ea161a40caa4e28be87724eb397fac20807b543c2497813ed12e344",
+            ),
+            (
+                100.0,
+                "38a8383f783797f288907735de8793b17067f4f21d4b65e7da2c13c152244b1a",
+                "db9f62672ed7edabaa808d4d405bd52f6435b445c54f7923da7e2525472810db",
+                "d0fbdaabd7a95aaf1e3ff24980f9ea146b2eed2dd92264d49c27265abe2fc678",
+                "ae64dd864318e9e6dbbe7149d6674ea28c6a7d2cce23f7b04789a6bb1efd6ad9",
+            ),
+            (
+                1000.0,
+                "78df5017104e59ced425432a2be0f60f7de2df8f0e42c95bfd1c48e8808e6732",
+                "37644e133ed301a3e5deb2cbc00e5b43767240127c4c618fa53a3dc27b5cbd3a",
+                "c20ee08e6b6eae83a80d887d1f675ba104b50beef3ab41a0900f380914acd3f4",
+                "8bf152433454e6425042be623a843c3adc142512a274f412950b8cd910fb37ac",
+            ),
+        ];
+        for (offset, on, _no_triclip, _no_hullshift, _before) in pins {
+            assert_eq!(composite_scene_hash(offset), on, "at {offset} m");
+            #[cfg(feature = "test-faults")]
+            for (off, want) in [
+                (crate::faults::set_triclip_off as fn(bool) -> bool, _no_triclip),
+                (crate::faults::set_hullshift_off, _no_hullshift),
+                (crate::faults::set_rebase_off, _before),
+            ] {
+                let was = off(true);
+                let got = composite_scene_hash(offset);
+                off(was);
+                assert_eq!(got, want, "at {offset} m");
+            }
+        }
     }
 
     #[test]

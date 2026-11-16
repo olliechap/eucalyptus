@@ -1583,7 +1583,25 @@ mod tests {
     fn the_local_frames_hash_the_same_on_every_build() {
         // T1: the frame change's outputs (the segment handed to parry, the sub-box, and the
         // contact brought back) over a seeded S5 set of cuboids and hulls, hashed bit for bit.
-        // The same value in debug and release (and across builds once VER-14 lands).
+        // The same value in debug and release (and across builds once VER-14 lands). PHYS-29's
+        // moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
+        assert_eq!(
+            local_frames_hash(),
+            "54ade386bec24db510912d69bfe89a53478b719e99f92083c94269a580affd6d"
+        );
+        #[cfg(feature = "test-faults")]
+        {
+            let was = crate::faults::set_hullshift_off(true);
+            let before = local_frames_hash();
+            crate::faults::set_hullshift_off(was);
+            assert_eq!(
+                before,
+                "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"
+            );
+        }
+    }
+
+    fn local_frames_hash() -> String {
         use rapier3d::parry::shape::ConvexPolyhedron;
         let mut rng = Rng(0x1234_5678_9abc_def1);
         let rotations = seeded_rotations(32);
@@ -1665,10 +1683,7 @@ mod tests {
             }
         }
         assert!(contacts > 1000, "{contacts}");
-        assert_eq!(
-            h.finalize().to_hex().as_str(),
-            "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"
-        );
+        h.finalize().to_hex().to_string()
     }
 
     /// C11 and T2's cost row: the helper per pair, clipped against the unclipped core path and
