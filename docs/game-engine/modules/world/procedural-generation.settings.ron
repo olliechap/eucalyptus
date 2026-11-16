@@ -18,6 +18,7 @@
             scope: Project,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "procgen.cache_remote",

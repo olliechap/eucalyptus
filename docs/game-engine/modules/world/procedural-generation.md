@@ -39,12 +39,24 @@ node's halo in samples, a key per node (a hash of its type, id, parameters and t
 and `margins`, the halo propagation that says how far beyond a requested region each node must
 produce. Compiling a 500-node graph takes about 2.5 ms.
 
-**Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
-a lattice `GridRect` (`region`) in place of `bounds: DAabb`, and has no `layer`, `cells` or
-`terrain()` yet; `ProcNode` has `halo_samples` beside `halo_m`. The build spec's PROC-01 gives the
-reasons.
+The tiled evaluator (PROC-03, review) runs a compiled graph over a region. Each needed node's
+rectangle (the region grown by its margin) is cut along the tile grid (`procgen.tile_size_m`) into
+pieces that run as kernel jobs, sources first; a piece's inputs are stitched from the upstream pieces
+covering it plus the node's halo; a `Global` node runs once. Results are memoised in an in-memory
+`ProcCache` keyed by node key, seed, resolution, mode, tile and rectangle, with an optional byte
+limit. `Field` is the height field and mask type. The gate holds: a stack of toy nodes gives the
+same bits for any tile size, worker count and job order, and equals plain loops over one rectangle;
+adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
+beyond its declared halo fails the run with the reason.
 
-**Still to do.** The tiled evaluator, the proc DDC, the node library, the bake,
+**Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
+a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
+no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
+`halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
+requested pins. `GlobalThenTiled` nodes are refused for now. The build spec's PROC-01 to PROC-03 give
+the reasons.
+
+**Still to do.** The proc DDC, the node library, the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
