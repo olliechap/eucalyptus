@@ -17,9 +17,14 @@
 #![forbid(unsafe_code)]
 
 mod grid;
+pub mod manifest;
 mod types;
 
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
+pub use manifest::{
+    payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
+    MANIFEST_VERSION, MAX_LAYERS,
+};
 pub use types::{
     CellActivated, CellDeactivated, CellState, DataLayerId, DataLayerKind, Fidelity, InteriorId,
     LayerState, OriginShift, PartitionConfig, PartitionRole, PortalId, SourcePriority, WorldError,

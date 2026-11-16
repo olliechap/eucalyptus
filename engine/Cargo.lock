@@ -2144,6 +2144,7 @@ dependencies = [
 name = "euc_world"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
  "euc_ecs",
  "euc_math",
  "thiserror 2.0.21",
@@ -2153,8 +2154,10 @@ dependencies = [
 name = "euc_world_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
  "euc_math",
  "euc_world",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
