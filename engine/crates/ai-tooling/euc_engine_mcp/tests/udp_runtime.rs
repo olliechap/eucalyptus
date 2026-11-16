@@ -256,8 +256,6 @@ fn two_sessions_draw_different_keys() {
     assert_ne!(keys[0].0, keys[1].0);
 }
 
-/// A host for [`a_killed_host_leaves_no_child`], by `EUC_UDP_RT_HELPER`: opens a session,
-/// prints its pids and waits to be killed.
 #[test]
 fn dropping_a_child_kills_and_reaps_it() {
     let _one = serial();
@@ -320,6 +318,8 @@ fn a_session_outside_its_bounds_starts_nothing() {
     let _ = test_hooks::take_session_keys();
 }
 
+/// A host for [`a_killed_host_leaves_no_child`], by `EUC_UDP_RT_HELPER`: opens a session,
+/// prints its pids and waits to be killed.
 #[test]
 fn helper_host() {
     let Some(root) = std::env::var_os("EUC_UDP_RT_HELPER") else {

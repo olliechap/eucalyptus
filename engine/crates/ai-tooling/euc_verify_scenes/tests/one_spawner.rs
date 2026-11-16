@@ -51,7 +51,7 @@ fn commands(text: &str) -> Vec<(usize, String)> {
 }
 
 /// When `lines[at]` opens an inline module (`mod <name> {`, maybe `pub`), the index of its closing
-/// `}`: the first later line that is that `}` alone at the `mod` line's indentation.
+/// `}`; `None`, so nothing is exempt, when the module's end is not a lone `}`.
 fn test_module_end(lines: &[&str], at: usize) -> Option<usize> {
     let line = *lines.get(at)?;
     let indent = &line[..line.len() - line.trim_start().len()];
@@ -64,8 +64,15 @@ fn test_module_end(lines: &[&str], at: usize) -> Option<usize> {
     if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         return None;
     }
-    let close = format!("{indent}}}");
-    (at + 1..lines.len()).find(|&j| lines[j] == close)
+    // The module ends at the first later non-blank line indented no deeper than its `mod` line;
+    // it is a test module only if that line, without a `//` comment, is its closing brace
+    // (#446 delta D1: `} // mod tests` must not run on to a later `}`).
+    let end = (at + 1..lines.len()).find(|&j| {
+        let l = lines[j];
+        !l.trim().is_empty() && l.len() - l.trim_start().len() <= indent.len()
+    })?;
+    let code = lines[end].split("//").next().unwrap_or_default().trim_end();
+    (code == format!("{indent}}}")).then_some(end)
 }
 
 #[test]
@@ -129,6 +136,12 @@ fn a_cfg_test_on_one_item_exempts_only_a_test_module() {
     // A nested module's brace does not end it early.
     let nested = "#[cfg(test)]\nmod tests {\n    mod inner {\n    }\n    fn g() { Command::new(\"a\"); }\n}\n";
     assert!(commands(nested).is_empty(), "{:?}", commands(nested));
+    // A comment after the closing brace still ends the module there (#446 delta D1).
+    let commented = "#[cfg(test)]\nmod tests {\n    fn g() {}\n} // mod tests\n\nfn f() {\n    Command::new(\"x\");\n}\n";
+    assert_eq!(
+        commands(commented),
+        [(7, "Command::new(\"x\");".to_string())]
+    );
     // A test module kept in its own file (`mod tests;`) exempts nothing here.
     let out_of_line = "#[cfg(test)]\nmod tests;\nfn f() { Command::new(\"x\"); }\n";
     assert_eq!(commands(out_of_line).len(), 1);
