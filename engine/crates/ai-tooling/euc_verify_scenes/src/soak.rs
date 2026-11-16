@@ -8,6 +8,8 @@
 //! [`set_idle`] lets every script go of its buttons, and [`take_anticheat`] hands over the
 //! server's anti-cheat handle once [`setup`]'s server plugins have run.
 
+pub mod records;
+
 use std::cell::{Cell, RefCell};
 
 use euc_anticheat::integrity::{anticheat_channels, AcceptedManifests};
