@@ -366,7 +366,7 @@ pub(crate) fn core_contact(
     // composite path unchanged, with no rebase (D28). PHYS-24's whole-capsule query is wrong at
     // a part's edges and corners within its 1 cm band (`ci-logs/phys29-m1-mechanism.log`), and
     // the core is exact above `CORE_EXACT_GAP` there; below it the core can go through at a
-    // shared vertex, so the composite keeps PHYS-24's result there (owned by PHYS-30).
+    // shared vertex, so the composite keeps PHYS-24's result there (owned by PHYS-31).
     if crate::local_frame::composite::hands_over_by_composite() {
         if let Some(c) = crate::local_frame::composite_contact(
             at,

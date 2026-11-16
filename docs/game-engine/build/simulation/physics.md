@@ -888,7 +888,7 @@ fixed-input regression tests; no PR has to change them.
   the round shapes' inner-shape route and its witness moves, the clipped path's handover). The
   two handovers, `M_DEEP` and the radius in the margin are caught only by the hashes and the
   wedge pin: both sides of each are exact on every measured row, so they are equivalent at the
-  bars (the delta review). Removing the handover is PHYS-29's D13.
+  bars (the delta review). Removing the handover was PHYS-29's D13, withdrawn: composites take D28's rule (PHYS-29), single shapes PHYS-30.
 - Cost, on a quiet host: the clip and frame change add 9% to 62% (0.03 to 0.15 µs) per call
   over the unclipped core query on a single shape, still cheaper than main's whole-capsule
   query (the 1 km box least, 0.85× from the top and 0.99× from the side); a compound of 64 hulls
@@ -1106,7 +1106,7 @@ scope.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-24 | todo |
+| P3b | M | PHYS-24 | review |
 
 **Goal.** A capsule's contact with a triangle mesh, a height field or a compound is as exact
 anywhere on it as near its local origin. PHYS-24 clips every cuboid and queries every hull in
@@ -1163,41 +1163,105 @@ stops the work and goes to the reviewer. Class A does not move.
 **Evidence.** Full CI on a fresh target, debug-on, the mutations above, and the reviewer's
 recheck before merge.
 
-### PHYS-30 Edges and vertices in the touch band, for every shape
+**Built (plan ruled in `reviews/phys29-plan-review.md`, D1 to D33 with Amendments 2 and 3).**
+- `local_frame/composite.rs` walks a trimesh's BVH, a height field's cell range or a compound's
+  parts over the query box (rounded outward, no allocation), queries each with the segment at
+  the origin and the part rebased in `f64`, and keeps the nearest with ties to the lower part
+  index (`rebase`). Triangles past the query box are cut to it at crossings computed the same
+  from either end of an edge (`triclip`); hulls take their support map moved to the query
+  (`hullshift`).
+- D28 (`handover`): the parts' core results while the nearest part's core gap is at least
+  `CORE_EXACT_GAP` (3e-3 m, `query.rs`, from `ci-logs/phys29-m4-epsilon.log`); below it,
+  PHYS-24's composite path unchanged, bit for bit. The decision is made per composite on its
+  nearest part.
+- T4's cap: every row to 2 km edges within 2.1e-7 m, so `MAX_TRIANGLE_EDGE_M` is 1 km, refused
+  at cook (`euc_physics_cook`) and registration (`convert::check_triangles`). Nothing in the
+  repository's tests, starters or examples is over it.
+- D8: `COMPOSITE_WARN_M` and `far_composites` removed; `WORLD_EXTENT_M` (1 km) warns and counts
+  (`PhysicsWorld::beyond_world_extent`).
+- A height field's contact names the triangle holding its witness; parry gave 0. No reader of a
+  contact's `subshape` depended on 0.
+- Tests: rows A to D, the 2.7e-4 row, far hulls, far triangles and compounds, holes, ties with
+  decoys, shared-feature rows at 0 and 500 m against an `f64` reference, the bit-equality below
+  ε, the crossing rule in `f64`, and no ShapeRef or cooked shape becoming a half-space or a lone
+  triangle. Mutations: `ci-logs/phys29-mutations.log`. Measurements M1 to M4 and D14/D31 are
+  in `ci-logs/phys29-*.log`.
+- Pins: only the trimesh core hash moves, attributed per token, and the new shared-feature
+  hash; the matrix is in the PR.
+
+### PHYS-30 A single shape's core query down to the exact gap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-29 | todo |
+| P3b | S | PHYS-29 | todo |
 
-**Goal.** A character capsule's contact is exact when its core segment is within 1 cm of an
-edge or a vertex, on single shapes and composite parts alike. Below 1 cm of core gap, PHYS-24
-hands a flat-faced shape over to parry's whole-capsule query, and at an edge or vertex that
-query is 5° to 89° off with depth errors up to 0.3 m (h = 1e-2 to 1e-5); the band was measured
-only in face regions (`ci-logs/phys29-m1-mechanism.log`, a lone box and hull with the low end
-over their own edge and corner). Filed by D23 of `reviews/phys29-plan-review.md` (Addendum 2,
-shared features, delegated review, 2026-11-16).
+**Goal.** A character capsule's contact with a single flat-faced shape is exact at its edges
+and vertices down to `CORE_EXACT_GAP` (3e-3 m) of core gap. Today PHYS-24 hands a flat-faced
+shape over to parry's whole-capsule query below `CORE_HANDOVER` (1e-2 m), and at an edge or
+vertex that query is 5° to 89° off with depth errors up to 0.3 m (h = 1e-2 to 1e-5); the band
+was measured only in face regions (`ci-logs/phys29-m1-mechanism.log`, a lone box and hull with
+the low end over their own edge and corner). Filed by D23 of `reviews/phys29-plan-review.md`
+(Addendum 2, delegated review, 2026-11-16) and split by D30 (Addendum 3): this WP is the
+threshold change, PHYS-31 the rest. **Off the P3b → P4 gate.**
+
+**Scope (D30).**
+- Lower `CORE_HANDOVER` to `CORE_EXACT_GAP`, the one constant PHYS-29 named for composites
+  (`ci-logs/phys29-m4-epsilon.log`: every row passes at 1e-3; the first to miss below it is the
+  hull at the 10 m cap, 0.11° to 0.18° at 5e-4). D23's first PR, under its own `test-faults`
+  token, not PHYS-29's.
+- Before the change, re-prove at 3e-3: PHYS-24's deep rows, the continuity test across the
+  handover, the radius `debug_assert` (r > 4·ε), and the character suite; list the pins that
+  move before the PR.
+- Rows: single cuboids, hulls and both round forms with the low end over their own edges and
+  corners, gaps 0.1 to ε, offsets 0 and 500 m, against an `f64` reference, at PR 1's bars
+  (0.1° and 2e-7 m).
+
+**Pins.** Its own token moves the core-results and local-frame hashes and PHYS-24's
+tripwires; the PR lists every hash that moves and attributes each one to the token.
+
+**Evidence.** Full CI on a fresh target, debug-on, mutations (threshold left at 1e-2; the
+token's path skipped), and the reviewer's recheck before merge.
+
+### PHYS-31 Edges and vertices below the exact gap, and segments inside a solid
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-30 | todo |
+
+**Goal.** A capsule's contact is exact below `CORE_EXACT_GAP` (3e-3 m) of core gap, on single
+shapes and composite parts alike, and a segment inside a solid gets a depenetration result
+that never goes through. Until it lands, PHYS-29's composites keep main's behaviour between
+3e-3 m and 0: wrong by up to the measured angles at shared features, but never through
+(`reviews/phys29-plan-review.md` D28, D33 and Amendment 3). Split from D23 by D30.
 
 **Scope (D23).**
-- The core query above a small ε for single shapes. M2 measured the core path alone (clip and
-  hull frame, no handover): single-shape edges and corners meet PR 1's bars down to 3e-4 and
-  not at 1e-4 (a cuboid edge 82°, a triangle edge 0.58° with 5 of 72 through), so ε is at
-  least 3e-4 on today's core (`ci-logs/phys29-m2-rule-and-epsilon.log`).
 - Under ε, an `f64` closest-feature re-solve: from GJK's closest features, recompute the
   closest points in `f64` from the `f32` inputs with `+ − × ÷ sqrt` only. A face gives the
-  face normal; an edge or a vertex the exact difference.
+  face normal; an edge or a vertex the exact difference. M2 measured the core path alone
+  (clip and hull frame, no handover): single-shape edges and corners meet PR 1's bars down to
+  3e-4 and not at 1e-4 (a cuboid edge 82°, a triangle edge 0.58° with 5 of 72 through)
+  (`ci-logs/phys29-m2-rule-and-epsilon.log`).
 - A segment inside a solid: a depenetration result with its own bar (never through, finite,
   deterministic, no worse than today). A union-aware depth over overlapping parts is a
   candidate to measure. Today compound parts entered at a seam go through in 1 to 33 of 72
-  cases at −1e-3 to −r/2, on main and under PHYS-29's D21 alike.
+  cases at −1e-3 to −r/2, on main and under PHYS-29 alike.
+- Rows that must pass, from PHYS-29's evidence: the compound seam rows
+  (`ci-logs/phys29-d14-flush-pair.log`) and D31's flush-cuboid rows, two separate cuboid
+  colliders flush at a seam and entered there (`ci-logs/phys29-d31-entered-flush-pair.log`);
+  PHYS-29's shared-feature rows (a 1 m grid trimesh, a height field, a two-cuboid compound,
+  offsets 0 and 500 m) extended below ε to 1e-5.
 - Rejected by the ruling: a lifted query, and a blanket face-normal fallback.
 
 **Milestone.** P4, off the P3b → P4 gate, as the reviewer recommends (a capsule reaches the
-band only when sunk by at least r − 1 cm; PHYS-25 PR B's mover queries at a core gap of about
-r; the soak yard has no reachable flush pair). The coordinator sets it. If PHYS-29's M3 finds a
-band entry in normal play, outside a spawn, it moves onto the gate.
+band only when sunk by at least r − ε; PHYS-25 PR B's mover queries at a core gap of about r;
+PHYS-29's M3 found no contact query with a core gap under 1e-2 in the course crossing, the seam
+spawn or three soak-yard runs; one step-up shape cast in seed 3 started 4 cm inside a single
+cuboid, a cast PHYS-25 PR B removes, `ci-logs/phys29-m3-band-entries.log`). The coordinator sets it. If a band entry is found in normal play,
+outside a spawn, it moves onto the gate.
 
 **Pins.** Its own `test-faults` token: it moves the core-results and local-frame hashes,
-PHYS-24's tripwires, and lists the hashes that move before the PR.
+PHYS-24's tripwires and PHYS-29's shared-feature hash, and lists the hashes that move before
+the PR.
 
 ## Module rules for implementers
 
