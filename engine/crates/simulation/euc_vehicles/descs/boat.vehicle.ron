@@ -1,0 +1,53 @@
+// A neutral small motor boat: a hull sampled at eight points, one propeller.
+(
+    name: "example_boat",
+    class: Boat,
+    chassis: (
+        mass_kg: 700.0,
+        inertia: (900.0, 1400.0, 500.0),
+        com_offset: (0.0, -0.1, -0.3),
+        half_extents_m: (1.0, 0.5, 2.6),
+    ),
+    engine: Some((
+        torque_curve: [(x: 800.0, y: 90.0), (x: 4000.0, y: 150.0), (x: 5500.0, y: 130.0)],
+        idle_rpm: 750.0,
+        redline_rpm: 5500.0,
+        inertia: 0.25,
+        engine_brake_nm: 30.0,
+    )),
+    aero: (drag_coefficient: 0.5, frontal_area_m2: 1.8),
+    hull: Some((
+        buoyancy_points: [
+            (position: (-0.7, -0.3, 2.0), volume_m3: 0.3),
+            (position: (0.7, -0.3, 2.0), volume_m3: 0.3),
+            (position: (-0.8, -0.3, 0.7), volume_m3: 0.45),
+            (position: (0.8, -0.3, 0.7), volume_m3: 0.45),
+            (position: (-0.8, -0.3, -0.7), volume_m3: 0.45),
+            (position: (0.8, -0.3, -0.7), volume_m3: 0.45),
+            (position: (-0.7, -0.3, -2.0), volume_m3: 0.4),
+            (position: (0.7, -0.3, -2.0), volume_m3: 0.4),
+        ],
+        linear_drag: 60.0,
+        quadratic_drag: 140.0,
+        planing_speed_mps: 7.0,
+        planing_lift: 0.35,
+        max_thrust_n: 5500.0,
+        propeller_position: (0.0, -0.45, -2.5),
+        max_rudder_rad: 0.5,
+    )),
+    damage: (
+        components: [
+            (name: "engine", part: Engine),
+            (name: "hull", part: Hull, max_health: 200.0, function_at_zero: 0.2),
+        ],
+    ),
+    seats: [
+        (
+            name: "helm",
+            role: Driver,
+            position: (0.3, 0.3, -0.4),
+            exit_position: (1.6, 0.2, -0.4),
+            camera_offset: (0.0, 2.0, -7.0),
+        ),
+    ],
+)
