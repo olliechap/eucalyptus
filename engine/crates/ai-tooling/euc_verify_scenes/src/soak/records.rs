@@ -616,43 +616,62 @@ impl ServerTrack {
 
 // ---------- a client's prediction (NETC-28) ----------
 
-/// Predicted ticks from a client's first one in which a snap or a skip is start-up, reported
-/// and not judged: two seconds at 60 Hz.
-pub const PREDICTION_WARMUP_TICKS: u64 = 120;
+/// Seconds from a client's first predicted tick in which a snap or a skip is start-up, reported
+/// and not judged. In ticks it is this times the client's `tick_hz`.
+pub const PREDICTION_WARMUP_SECONDS: u64 = 2;
 /// A client that compared more states than this and none inside its history is stuck.
 pub const PREDICTION_STUCK_COMPARED: u64 = 100;
 
 wire_struct! {
     /// A client's prediction from its first predicted tick (from connect, not only the measured
-    /// window) through the window's end, split at [`PREDICTION_WARMUP_TICKS`] (NETC-28). Before
-    /// NETC-28 one snap to a too-old state made a client snap on every state for the rest of
-    /// the session; this row fails that client.
+    /// window) through the window's end, split at its warm-up (NETC-28). Before NETC-28 one
+    /// snap to a too-old state made a client snap on every state for the rest of the session;
+    /// this row fails that client.
+    ///
+    /// The counts of states are per entity: a server state that holds two predicted entities
+    /// counts twice.
     pub struct PredictionRow {
         /// Predicted ticks, from the first.
         pub predicted_ticks: u64,
         /// The history ring's length in ticks.
         pub ring_ticks: u64,
+        /// The warm-up in predicted ticks: [`PREDICTION_WARMUP_SECONDS`] at the client's tick
+        /// rate.
+        pub warmup_ticks: u64,
         pub compared: u64,
-        /// States compared inside the history: compared less the snapped ones.
+        /// Entity states compared inside the history: compared less the snapped ones.
         pub in_history: u64,
         pub too_old: u64,
         pub ahead: u64,
+        /// Entity states skipped as from before the current history.
         pub before_history: u64,
         pub resyncs: u64,
         /// In the warm-up: snaps (too_old plus ahead) and skips (reported).
         pub start_snaps: u64,
         pub start_before_history: u64,
+        /// After the warm-up, outside an excused window: predicted ticks and the entity states
+        /// compared inside the history over them (judged: at least one for every two ticks).
+        pub late_predicted_ticks: u64,
+        pub late_in_history: u64,
         /// After the warm-up (judged).
         pub late_too_old: u64,
         pub late_ahead: u64,
+        /// After the warm-up: skips (reported), and the ones taken when the history had already
+        /// run a whole ring since it last began (judged: a skip is only for states in flight
+        /// when the history began).
         pub late_before_history: u64,
+        pub late_stale_skips: u64,
         pub late_resyncs: u64,
         /// After the warm-up, on ticks a scenario disturbed the link on purpose (the loopback
-        /// spike): snaps and skips there are reported, not judged.
+        /// spike): snaps, skips and resyncs there are reported, not judged.
         pub excused_snaps: u64,
         pub excused_before_history: u64,
-        /// The predicted tick of the first judged snap, or of the first skip past what resyncs
-        /// account for.
+        pub excused_resyncs: u64,
+        /// The newest predicted tick at the excused window's first tick, and the one at which
+        /// the client next compared a state inside its history after the window's last snap.
+        pub excused_from_tick: Option<u64>,
+        pub recovered_tick: Option<u64>,
+        /// The predicted tick of the first judged snap or stale skip.
         pub first_bad_tick: Option<u64>,
     }
 }
@@ -663,26 +682,56 @@ impl PredictionRow {
         let at = self.first_bad_tick.map_or(String::new(), |t| {
             format!(", the first at predicted tick {t}")
         });
-        let skips_allowed = self.late_resyncs * self.ring_ticks;
-        if self.late_too_old + self.late_ahead > 0 {
+        if self.predicted_ticks <= self.warmup_ticks {
             Some(format!(
-                "client {client} snapped to {} states older than its history and {} ahead of it after the {} s warm-up{at}",
-                self.late_too_old,
-                self.late_ahead,
-                PREDICTION_WARMUP_TICKS / 60,
+                "client {client} predicted {} ticks, not past its {}-tick warm-up",
+                self.predicted_ticks, self.warmup_ticks
+            ))
+        } else if self.late_too_old + self.late_ahead > 0 {
+            Some(format!(
+                "client {client} snapped to {} states older than its history and {} ahead of it after the {}-tick warm-up{at}",
+                self.late_too_old, self.late_ahead, self.warmup_ticks,
             ))
         } else if self.compared > PREDICTION_STUCK_COMPARED && self.in_history == 0 {
             Some(format!(
                 "client {client} compared {} server states and none inside its history",
                 self.compared
             ))
-        } else if self.late_before_history > skips_allowed {
+        } else if 2 * self.late_in_history < self.late_predicted_ticks {
             Some(format!(
-                "client {client} skipped {} states from before its history after the warm-up, past the {skips_allowed} its {} resyncs account for{at}",
-                self.late_before_history, self.late_resyncs
+                "client {client} compared {} states inside its history over the {} ticks it predicted after the warm-up, under one for every two ticks",
+                self.late_in_history, self.late_predicted_ticks
+            ))
+        } else if self.late_stale_skips > 0 {
+            Some(format!(
+                "client {client} skipped {} states as from before its history when the history had run a whole {}-tick ring{at}",
+                self.late_stale_skips, self.ring_ticks
             ))
         } else {
             None
+        }
+    }
+}
+
+/// What a [`PredictionWatch`] reads from a client's prediction after one of its ticks.
+#[derive(Clone, Debug)]
+pub struct PredictionSample {
+    pub stats: euc_netcode::PredictionStats,
+    pub newest: Option<u64>,
+    pub history_from: Option<u64>,
+    pub ring_ticks: usize,
+    pub tick_hz: u32,
+}
+
+impl PredictionSample {
+    /// The sample from a client's prediction.
+    pub fn of(p: &euc_netcode::PredictionClient) -> Self {
+        Self {
+            stats: p.stats().clone(),
+            newest: p.newest_tick(),
+            history_from: p.history_from(),
+            ring_ticks: p.config().ring_ticks(),
+            tick_hz: p.config().tick_hz,
         }
     }
 }
@@ -695,44 +744,72 @@ pub struct PredictionWatch {
 }
 
 impl PredictionWatch {
-    /// After one of the client's ticks: its totals `stats`, its newest predicted tick, its
-    /// ring's length, and whether a scenario disturbs its link on purpose on this tick.
-    pub fn observe(
-        &mut self,
-        stats: &euc_netcode::PredictionStats,
-        newest: Option<u64>,
-        ring_ticks: usize,
-        excused: bool,
-    ) {
+    /// After one of the client's ticks: what its prediction holds, and whether a scenario
+    /// disturbs its link on purpose on this tick.
+    pub fn observe(&mut self, sample: &PredictionSample, excused: bool) {
+        let PredictionSample {
+            stats,
+            newest,
+            history_from,
+            ring_ticks,
+            tick_hz,
+        } = sample;
         let d = |now: u64, then: u64| now.saturating_sub(then);
         let too_old = d(stats.too_old, self.last.too_old);
         let ahead = d(stats.ahead, self.last.ahead);
         let skipped = d(stats.before_history, self.last.before_history);
         let resyncs = d(stats.resyncs, self.last.resyncs);
+        let ticks = d(stats.predicted_ticks, self.last.predicted_ticks);
+        let in_history = d(stats.compared, self.last.compared).saturating_sub(too_old + ahead);
         let r = &mut self.row;
         r.predicted_ticks = stats.predicted_ticks;
-        r.ring_ticks = ring_ticks as u64;
+        r.ring_ticks = *ring_ticks as u64;
+        r.warmup_ticks = PREDICTION_WARMUP_SECONDS * u64::from(*tick_hz);
         r.compared = stats.compared;
         r.in_history = stats.compared.saturating_sub(stats.too_old + stats.ahead);
         r.too_old = stats.too_old;
         r.ahead = stats.ahead;
         r.before_history = stats.before_history;
         r.resyncs = stats.resyncs;
-        if stats.predicted_ticks <= PREDICTION_WARMUP_TICKS {
+        if stats.predicted_ticks <= r.warmup_ticks {
             r.start_snaps += too_old + ahead;
             r.start_before_history += skipped;
         } else if excused {
+            if r.excused_from_tick.is_none() {
+                r.excused_from_tick = *newest;
+            }
             r.excused_snaps += too_old + ahead;
             r.excused_before_history += skipped;
-            r.late_resyncs += resyncs;
+            r.excused_resyncs += resyncs;
         } else {
+            r.late_predicted_ticks += ticks;
+            r.late_in_history += in_history;
             r.late_too_old += too_old;
             r.late_ahead += ahead;
             r.late_before_history += skipped;
             r.late_resyncs += resyncs;
-            let past = r.late_before_history > r.late_resyncs * r.ring_ticks;
-            if r.first_bad_tick.is_none() && (too_old + ahead > 0 || (skipped > 0 && past)) {
-                r.first_bad_tick = newest;
+            // A skip is for a state from before the history inside the ring's window, so one
+            // taken a whole ring after the history began is wrong. The skips seen now were taken
+            // on one of the ticks predicted since the last observation: the oldest of them is
+            // the slack.
+            let stale = skipped > 0
+                && newest
+                    .zip(*history_from)
+                    .is_some_and(|(n, from)| n.saturating_sub(ticks) >= from + r.ring_ticks);
+            if stale {
+                r.late_stale_skips += skipped;
+            }
+            if r.first_bad_tick.is_none() && (too_old + ahead > 0 || stale) {
+                r.first_bad_tick = *newest;
+            }
+        }
+        // The recovery from an excused window: the first compare inside the history after its
+        // last snap.
+        if r.excused_snaps > 0 {
+            if excused && too_old + ahead > 0 {
+                r.recovered_tick = None;
+            } else if r.recovered_tick.is_none() && in_history > 0 {
+                r.recovered_tick = *newest;
             }
         }
         self.last = stats.clone();
@@ -923,11 +1000,8 @@ impl ClientTrack {
         let weapons = std::mem::take(&mut *lock(&client.weapons));
         if self.end_frame.is_none() {
             // From the client's first tick, before the window too (NETC-28).
-            if let Some((stats, newest, ring)) = client
-                .netcode
-                .inspect(|p, _, _| (p.stats().clone(), p.newest_tick(), p.config().ring_ticks()))
-            {
-                self.prediction.observe(&stats, newest, ring, false);
+            if let Some(sample) = client.netcode.inspect(|p, _, _| PredictionSample::of(p)) {
+                self.prediction.observe(&sample, false);
             }
         }
         if !self.measuring {
@@ -1265,6 +1339,110 @@ fn wall_now() -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client predicting one tick an observation and comparing one state a tick, its
+    /// history begun at `from`: `skips` states skipped at predicted tick `newest`.
+    struct Feed {
+        watch: PredictionWatch,
+        stats: euc_netcode::PredictionStats,
+        from: u64,
+    }
+
+    impl Feed {
+        fn new() -> Self {
+            Self {
+                watch: PredictionWatch::default(),
+                stats: euc_netcode::PredictionStats::default(),
+                from: 1,
+            }
+        }
+
+        fn tick(&mut self, compared: u64, skips: u64, snaps: u64, excused: bool) {
+            let st = &mut self.stats;
+            st.predicted_ticks += 1;
+            st.compared += compared + snaps;
+            st.too_old += snaps;
+            st.before_history += skips;
+            self.watch.observe(
+                &PredictionSample {
+                    stats: st.clone(),
+                    newest: Some(st.predicted_ticks),
+                    history_from: Some(self.from),
+                    ring_ticks: 16,
+                    tick_hz: 60,
+                },
+                excused,
+            );
+        }
+
+        fn row(&self) -> &PredictionRow {
+            self.watch.row()
+        }
+    }
+
+    /// NETC-28 P1, P2 and P7: the warm-up is two seconds of the client's tick rate; after it a
+    /// skip within a ring of the history's start passes and one past it fails; under one
+    /// compare inside the history for two ticks fails; and a client that never got past the
+    /// warm-up fails.
+    #[test]
+    fn the_prediction_row_judges_skips_against_the_history_start_and_a_floor() {
+        let mut f = Feed::new();
+        for _ in 0..200 {
+            f.tick(1, 0, 0, false);
+        }
+        assert_eq!(f.row().warmup_ticks, 120);
+        assert_eq!(f.row().late_predicted_ticks, 80);
+        assert_eq!(f.row().fault(0), None, "{:?}", f.row());
+        // A restart (a resync) at tick 201: skips in the next ring are states in flight.
+        f.from = 201;
+        for _ in 0..10 {
+            f.tick(0, 1, 0, false);
+        }
+        assert_eq!(f.row().fault(0), None, "{:?}", f.row());
+        for _ in 0..30 {
+            f.tick(1, 0, 0, false);
+        }
+        // A whole ring after the start: a skip is wrong.
+        f.tick(1, 1, 0, false);
+        let why = f.row().fault(0).unwrap();
+        assert!(why.contains("ring") && why.contains("tick 241"), "{why}");
+        // The floor: half the late ticks compare nothing.
+        let mut f = Feed::new();
+        for k in 0..400 {
+            f.tick(k % 3 % 2, 0, 0, false);
+        }
+        assert!(f.row().fault(0).unwrap().contains("one for every two"));
+        // Never past the warm-up.
+        let mut f = Feed::new();
+        for _ in 0..120 {
+            f.tick(1, 0, 0, false);
+        }
+        assert!(f.row().fault(0).unwrap().contains("warm-up"));
+    }
+
+    /// NETC-28 P3: an excused window records its first predicted tick and the client's
+    /// recovery, the first compare inside the history after the window's last snap.
+    #[test]
+    fn the_prediction_row_records_the_recovery_from_an_excused_window() {
+        let mut f = Feed::new();
+        for _ in 0..150 {
+            f.tick(1, 0, 0, false);
+        }
+        f.tick(1, 0, 0, true);
+        f.tick(0, 0, 2, true);
+        f.tick(1, 0, 0, true);
+        f.tick(0, 0, 1, true);
+        f.tick(0, 3, 0, true);
+        assert_eq!(f.row().recovered_tick, None);
+        f.tick(1, 0, 0, true);
+        let r = f.row();
+        assert_eq!(
+            (r.excused_from_tick, r.recovered_tick),
+            (Some(151), Some(156))
+        );
+        assert_eq!((r.excused_snaps, r.excused_before_history), (3, 3));
+        assert_eq!(r.fault(0), None, "{r:?}");
+    }
 
     fn fired(rows: &[(u32, u64, u64)]) -> BTreeMap<u32, (u64, u64)> {
         rows.iter().map(|&(s, f, t)| (s, (f, t))).collect()
