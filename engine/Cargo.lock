@@ -1392,10 +1392,12 @@ dependencies = [
 name = "euc_geometry"
 version = "0.1.0"
 dependencies = [
+ "euc_geometry_build",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
+ "euc_verify",
  "euc_verify_harness",
 ]
 
@@ -1404,6 +1406,7 @@ name = "euc_geometry_build"
 version = "0.1.0"
 dependencies = [
  "euc_geometry_format",
+ "euc_verify_harness",
  "meshopt",
  "thiserror 2.0.21",
 ]

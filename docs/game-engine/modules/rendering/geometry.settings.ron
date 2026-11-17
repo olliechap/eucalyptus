@@ -135,6 +135,7 @@
             unit: "triangles",
             scope: Project,
             phase: 2,
+            live: true,
             spec: "Public API sketch",
         ),
         (
