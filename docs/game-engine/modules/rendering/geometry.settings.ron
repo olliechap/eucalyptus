@@ -158,6 +158,7 @@
             default: 12,
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Imposters",
         ),
         (
@@ -170,6 +171,7 @@
             unit: "px",
             scope: Project,
             phase: 4,
+            live: true,
             spec: "Imposters",
         ),
         (
