@@ -11,7 +11,8 @@
 //! `"foliage"` ([`register_payload_kinds`]), far heightfields that sampling falls back to,
 //! and persistent foliage instances as data ([`FoliageCellData`]; magic `MTFL`;
 //! [`FoliageInstances`]) (TERR-02); a world's layer table ([`TerrainLayer`],
-//! [`Terrain::set_layers`]) (TERR-05). The plain-data types the rest of the module is written
+//! [`Terrain::set_layers`]) (TERR-05); the nav and surface exports ([`TerrainNavGrid`],
+//! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
 //! Colliders, layers as assets, the foliage bake and editing are later work packages, and
@@ -31,6 +32,7 @@
 mod foliage;
 mod format;
 mod layer;
+mod nav;
 mod payload;
 mod road;
 mod terrain;
@@ -43,6 +45,7 @@ pub use foliage::{
 };
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
+pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
 pub use payload::{
     register_payload_kinds, FoliageKind, TerrainTileKind, FOLIAGE_KIND, TERRAIN_HLOD_KIND,
     TERRAIN_KIND,

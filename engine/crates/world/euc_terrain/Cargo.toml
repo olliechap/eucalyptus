@@ -13,6 +13,8 @@ ships = true
 [dependencies]
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
+# The `terrain.*` settings the nav export reads (TERR-11).
+euc_reflect = { workspace = true }
 euc_world = { workspace = true }
 thiserror = { workspace = true }
 

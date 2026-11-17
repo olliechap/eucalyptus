@@ -145,6 +145,7 @@ fn tag_json(row: &TagReport) -> Value {
         "soft": row.soft_bytes,
         "hard": row.hard_bytes,
         "over_hard": row.over_hard,
+        "level": format!("{:?}", row.level),
     })
 }
 
