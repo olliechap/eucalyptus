@@ -7,7 +7,7 @@ use euc_asset_db::AssetId;
 use euc_diagnostics::{BudgetStatus, DebugDraw, MetricRegistry, Metrics};
 use euc_ecs::{Component, EntityGuid, World, WorldDesc};
 use euc_kernel::{App, AppDesc, AppMode, FramePhase};
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Vec3, WorldPos};
 use euc_reflect::settings::{Catalogue, ModuleSettings, Resolved, SettingValue, Values};
 use euc_reflect::Reflect;
 use euc_world::{
@@ -552,4 +552,52 @@ fn the_plugin_streams_once_a_tick() {
     // Frames of any length run the same ticks: wall time does not stream.
     app.step_frames(3, 0.0);
     assert_eq!(partition.lock().unwrap().stats().tick, 12);
+}
+
+#[test]
+fn a_pinned_region_loads_with_no_source_until_it_is_unpinned() {
+    let mut rig = Rig::new(leaf_settings(200.0, 0.0), 8, 2);
+    rig.io.set_latency(3, 0);
+    let bounds = DAabb {
+        min: pos(300.0, 300.0),
+        max: pos(450.0, 450.0),
+    };
+    assert!(!rig.partition.is_region_ready(bounds));
+    let pin = rig.partition.pin_region(bounds);
+    assert_eq!(
+        rig.partition.planner().pins().collect::<Vec<_>>(),
+        [(pin, bounds)]
+    );
+    rig.step(&[]);
+    assert!(!rig.partition.is_region_ready(bounds));
+    let stats = rig.run(&[], 8);
+    assert!(rig.partition.is_region_ready(bounds));
+    // The box touches two cells a side; content can reach in from one more on each side.
+    assert_eq!(stats.cells_in(CellState::Active), 16);
+    assert_eq!(stats.live_entities, 32);
+    // No source is near: a pinned cell on its way is not a pop-in, and has no deadline.
+    assert_eq!(stats.pop_in_events, 0);
+    assert_eq!((stats.deadlines_met, stats.deadlines_missed), (0, 0));
+    // A source elsewhere adds its own cells and takes none away.
+    let both = rig.run(&[player(-500.0, -500.0)], 8);
+    assert!(both.cells_in(CellState::Active) > 16);
+    assert!(rig.partition.is_region_ready(bounds));
+    let alone = rig.run(&[], 8);
+    assert_eq!(alone.cells_in(CellState::Active), 16);
+    // Unpinned, it all goes.
+    assert!(rig.partition.unpin(pin));
+    assert!(!rig.partition.unpin(pin));
+    let gone = rig.run(&[], 8);
+    assert_eq!(gone.cells.iter().sum::<u32>(), 0);
+    assert_eq!(gone.live_entities, 0);
+    // Pins are numbered as they are made, and count against the resident budget.
+    let mut settings = leaf_settings(200.0, 0.0);
+    settings.planner.max_resident_cells = 5;
+    let mut rig = Rig::new(settings, 8, 1);
+    let first = rig.partition.pin_region(bounds);
+    let second = rig.partition.pin_region(bounds);
+    assert!(first < second);
+    let capped = rig.run(&[], 8);
+    assert_eq!(capped.cells_in(CellState::Active), 5);
+    assert!(!rig.partition.is_region_ready(bounds));
 }

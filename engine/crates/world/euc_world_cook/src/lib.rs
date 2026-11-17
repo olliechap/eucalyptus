@@ -13,12 +13,19 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod entities;
 mod hlod;
 mod hlod_cache;
 mod instances;
 mod manifest;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{
+    install_partition, GeneratedProp, SessionPartition, WorldSurface, GENERATED_LAYER,
+    WORLD_INVARIANTS,
+};
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,

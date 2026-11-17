@@ -11,7 +11,7 @@ use crate::stats::{state_index, CELL_STATES};
 use crate::{
     gather_sources, Activation, CellId, CellIo, CellPayloadKind, CellState, CellStreamer,
     DataLayerId, DataLayerTable, HlodConfig, HlodRuntime, LayerContext, LayerState, PartitionRole,
-    PlanStats, PlannerConfig, PlannerSource, StreamConfig, StreamingPlanner, WorldError,
+    PlanStats, PlannerConfig, PlannerSource, RegionPin, StreamConfig, StreamingPlanner, WorldError,
     WorldManifest,
 };
 use crate::{
@@ -424,6 +424,18 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
     /// The cells in `state`, ascending by id.
     pub fn cells_in_state(&self, state: CellState) -> impl Iterator<Item = CellId> + '_ {
         self.streamer.cells_in_state(state)
+    }
+
+    /// Pins a region ([`StreamingPlanner::pin`]): its cells load and stay, whatever the
+    /// sources do, until [`Self::unpin`]. For a teleport's landing, a cutscene's set, an
+    /// editor's or a tool's forced load. It loads content, not proxies.
+    pub fn pin_region(&mut self, bounds: DAabb) -> RegionPin {
+        self.planner.pin(bounds)
+    }
+
+    /// Lets a pinned region go. False when there is no such pin.
+    pub fn unpin(&mut self, pin: RegionPin) -> bool {
+        self.planner.unpin(pin)
     }
 
     /// Whether every cell with content that can reach into `bounds` is active, at every level:

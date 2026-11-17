@@ -10,7 +10,15 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `world_*` agent surface over a host's headless sessions (WPART-21): tools builds only.
+# `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+euc_ecs = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_asset_db = { workspace = true }
@@ -21,6 +29,12 @@ euc_reflect = { workspace = true }
 # Each HLOD proxy is a cached cook step (WPART-19).
 euc_ddc = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+euc_ecs = { workspace = true }
+serde_json = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -7743,6 +7743,686 @@
           "version": 1
         }
       ]
+    },
+    {
+      "name": "world",
+      "summary": "A session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, and read cells, streaming stats, the state timeline and pop-ins.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "pos": [
+                  0,
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "The leaf cell at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "level": {
+                "description": "Grid level; 0 is the leaves. Default 0.",
+                "maximum": 15,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pos": {
+                "description": "A world position [x, y, z] in metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "world_cell_at",
+          "permission": "world.read",
+          "summary": "Returns the cell of a level that holds a position: its id, bounds, whether the world has content there, its stored bytes and its streaming state.",
+          "title": "Find the cell at a position",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "state": "Active"
+              },
+              "title": "The active cells"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "additionalProperties": false,
+                "description": "Only cells whose bounds touch this box on the ground (y is ignored).",
+                "properties": {
+                  "max": {
+                    "description": "The high corner [x, y, z] in metres.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "min": {
+                    "description": "The low corner [x, y, z] in metres.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              "level": {
+                "maximum": 15,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Default 100.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "Unloaded",
+                  "Requested",
+                  "Loaded",
+                  "Activating",
+                  "Active",
+                  "Deactivating",
+                  "Unloading"
+                ]
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_cells",
+          "permission": "world.read",
+          "summary": "Lists every cell the partition is doing anything with (requested, loaded, activating, active, deactivating, unloading, or wanted), ascending by id, with its state, bytes and bounds. Cells that are unloaded and not wanted are not listed. Filter by a box on the ground, a state or a level.",
+          "title": "List the cells being streamed",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "car",
+                "path": [
+                  [
+                    -900,
+                    0,
+                    0
+                  ],
+                  [
+                    900,
+                    0,
+                    0
+                  ]
+                ],
+                "session": "s1",
+                "speed_mps": 60
+              },
+              "title": "Drive east at 60 m/s"
+            },
+            {
+              "args": {
+                "name": "player",
+                "path": [
+                  [
+                    0,
+                    0,
+                    0
+                  ]
+                ],
+                "session": "s1"
+              },
+              "title": "Stand at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "motion": {
+                "description": "The planner's motion model for a driven source. Default ground.",
+                "enum": [
+                  "ground",
+                  "air"
+                ]
+              },
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "path": {
+                "items": {
+                  "description": "A world position [x, y, z] in metres.",
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "maxItems": 256,
+                "minItems": 1,
+                "type": "array"
+              },
+              "priority": {
+                "description": "Default Player for a new source; unchanged for an existing one.",
+                "enum": [
+                  "Player",
+                  "Cinematic",
+                  "Camera",
+                  "Server",
+                  "Editor"
+                ]
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "speed_mps": {
+                "description": "Metres per second along the path. 0 or absent: stand at the last point.",
+                "maximum": 2000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session",
+              "name",
+              "path"
+            ],
+            "type": "object"
+          },
+          "name": "world_drive_source",
+          "permission": "world.write",
+          "summary": "Makes a named streaming source, or takes the one with that name, and moves it. With a speed, the source travels the path at that speed, a step every tick the session steps (a new source starts at the first point; an existing one sets off from where it is), with its velocity set so the planner looks ahead of it. With no speed it is put at the last point and stands there. Returns the length of the trip in metres and ticks. It does not step the session: world_run_until runs until the source arrives.",
+          "title": "Place or drive a streaming source",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The grid of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_grid",
+          "permission": "world.read",
+          "summary": "Returns the cell grid (leaf size, levels, extent), the number of cells with content, the partition's tick, the local origin, the data layers with their states, and the pinned regions.",
+          "title": "Read the world's grid",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "bounds": {
+                  "max": [
+                    656,
+                    50,
+                    656
+                  ],
+                  "min": [
+                    400,
+                    0,
+                    400
+                  ]
+                },
+                "session": "s1"
+              },
+              "title": "Pin 256 m around a landing point"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "additionalProperties": false,
+                "description": "The region to load.",
+                "properties": {
+                  "max": {
+                    "description": "The high corner [x, y, z] in metres.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "min": {
+                    "description": "The low corner [x, y, z] in metres.",
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "bounds"
+            ],
+            "type": "object"
+          },
+          "name": "world_load_region",
+          "permission": "world.write",
+          "summary": "Pins a box: from the next tick every cell whose content can reach into it loads and stays, whatever the sources do, until world_unpin. Returns the pin and whether the region is ready now. It does not step the session: step it (world_run_until with the pin, or session_step) and the cells arrive.",
+          "title": "Pin a region so it loads",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "name": "car",
+                "session": "s1"
+              },
+              "title": "Remove the car"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "name"
+            ],
+            "type": "object"
+          },
+          "name": "world_remove_source",
+          "permission": "world.write",
+          "summary": "Despawns a source made by world_drive_source. The cells only it kept unload over the next ticks.",
+          "title": "Remove a streaming source",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Run the drive to its end"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "max_ticks": {
+                "description": "Stop after this many ticks. Default and most: 10,000.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pin": {
+                "description": "Also wait for this pinned region to be ready.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_run_until",
+          "permission": "session.manage",
+          "summary": "Steps the session's fixed ticks, at least one, until every driven source has arrived, every cell the partition tracks is active with none popping in and every data layer switch has reached its cells, and, when a pin is given, its region is ready. Everything in the session's world steps with it, exactly as session_step would. Returns the ticks run, whether it got there, the totals during the run (pop-ins, holes, deadlines, cells and entities in and out) and the stats now. One call runs at most 10,000 ticks; when reached is false, call again.",
+          "title": "Run until streaming settles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "layer": 1,
+                "session": "s1",
+                "state": "Active"
+              },
+              "title": "Turn layer 1 on"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "layer": {
+                "description": "The layer's id, as world_grid lists it.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "Inactive",
+                  "Loaded",
+                  "Active"
+                ]
+              }
+            },
+            "required": [
+              "session",
+              "layer",
+              "state"
+            ],
+            "type": "object"
+          },
+          "name": "world_set_layer",
+          "permission": "world.write",
+          "summary": "Sets a data layer to Inactive, Loaded or Active. Cells follow over the next ticks: new cells load with it, and active cells gain or lose only that layer's entities.",
+          "title": "Set a data layer's state",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "cells_per_side": 16,
+                "read_latency_ticks": 20,
+                "session": "s1"
+              },
+              "title": "A 2 km square on a slow disk"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cells_per_side": {
+                "description": "Leaf cells along each side; even. Default 16 (2,048 m).",
+                "maximum": 64,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "entities_per_cell": {
+                "description": "Default 4.",
+                "maximum": 64,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "layer_entities_per_cell": {
+                "description": "When not 0, the world has data layer 1 with this many more entities in every cell. Default 0.",
+                "maximum": 16,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "load_radius_m": {
+                "description": "Load radius of the leaf cells. Default: the engine's (384).",
+                "maximum": 20000,
+                "minimum": 1,
+                "type": "number"
+              },
+              "lookahead_s": {
+                "description": "Seconds a moving ground source is looked ahead of; twice that in the air. Default: the engine's (4).",
+                "maximum": 16,
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_resident_cells": {
+                "description": "Default: the engine's.",
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "read_jitter_ticks": {
+                "description": "Up to this many more ticks per read, from the seed. Default 0.",
+                "maximum": 600,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "read_latency_ticks": {
+                "description": "Ticks a read takes. Default 2.",
+                "maximum": 600,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "role": {
+                "description": "A server looks ahead a second at most and never moves its origin. Default client.",
+                "enum": [
+                  "client",
+                  "server"
+                ]
+              },
+              "seed": {
+                "description": "Seed for the disk's jitter. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_setup",
+          "permission": "world.write",
+          "summary": "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
+          "title": "Give a session a streamed world",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The sources of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_sources",
+          "permission": "world.read",
+          "summary": "Lists every streaming source in the session's world: its name when world_drive_source made it, position, velocity, priority, motion model, whether it is being driven, and where the planner expects it over its look-ahead time.",
+          "title": "List the streaming sources",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The stats of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "pop_in_limit": {
+                "description": "Most pop-in cells to list. Default 100.",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_streaming_stats",
+          "permission": "world.read",
+          "summary": "Returns the partition's numbers after its last tick: cells in each state, bytes in flight, live entities, the cells missing now (pop-ins: content cells inside a source's load radius that are not active; holes: those with no proxy shown either), totals since the world was set up (pop-in events and cell-ticks, deadlines met and missed, reads, failures, cells and entities in and out, origin shifts), the two budgets with their status, and the cells popping in now.",
+          "title": "Read the streaming stats",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "last": 20,
+                "session": "s1"
+              },
+              "title": "The last 20 changes"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "description": "A cell as level/x/y/slab, as the other world_* tools print it.",
+                "type": "string"
+              },
+              "last": {
+                "description": "Default 100.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "since_tick": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "world_timeline",
+          "permission": "world.read",
+          "summary": "Returns the newest cell state changes (the partition keeps the last 4,096), oldest first: the tick, the cell, and the states it left and entered. Filter by cell or from a tick.",
+          "title": "Read the cell state timeline",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "pin": 0,
+                "session": "s1"
+              },
+              "title": "Release pin 0"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "pin": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pin"
+            ],
+            "type": "object"
+          },
+          "name": "world_unpin",
+          "permission": "world.write",
+          "summary": "Removes a pin made by world_load_region. Its cells unload over the next ticks unless a source keeps them.",
+          "title": "Let a pinned region go",
+          "version": 1
+        }
+      ]
     }
   ]
 }
