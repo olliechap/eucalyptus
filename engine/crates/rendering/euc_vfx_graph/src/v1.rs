@@ -22,7 +22,7 @@ pub const MAX_EMITTER_PARTICLES: u32 = 1 << 20;
 pub const MAX_KEYS: usize = 4;
 
 /// Bytes of one emitter's GPU parameter block.
-pub const EMITTER_PARAMS_BYTES: usize = 272;
+pub const EMITTER_PARAMS_BYTES: usize = 304;
 
 /// Fixed simulation steps per second. Every `Cosmetic` effect steps at this rate whatever the
 /// frame rate, so two clients agree.
@@ -189,6 +189,15 @@ pub enum EmitterModule {
     Drag { per_second: f32 },
     /// Bounce off the main view's depth buffer. Off-screen particles do not collide.
     CollideDepth { bounce: f32, friction: f32 },
+    /// Pulls the velocity toward the wind where the particle is (VFX-12): after a time `t`
+    /// the difference is `exp(-response_per_s * t)` of what it was. With gravity `g` the
+    /// particle settles at `wind + g / response_per_s`. The wind is the runtime's: one
+    /// velocity or the environment's wind volume.
+    Wind { response_per_s: f32 },
+    /// Keeps particles in a box of these half-extents about the effect's origin, in world
+    /// axes (VFX-12): one that leaves comes back in on the far side. The box moves with the
+    /// effect, so an effect that follows the camera keeps its density.
+    WrapVolume { half_extents_m: [f32; 3] },
     /// Linear colour and alpha over normalised age, up to four keys.
     ColorOverLife { keys: Vec<(f32, [f32; 4])> },
     /// Size multiplier over normalised age, up to four keys.
@@ -319,6 +328,8 @@ impl EmitterModule {
             EmitterModule::Gravity { .. } => "Gravity",
             EmitterModule::Drag { .. } => "Drag",
             EmitterModule::CollideDepth { .. } => "CollideDepth",
+            EmitterModule::Wind { .. } => "Wind",
+            EmitterModule::WrapVolume { .. } => "WrapVolume",
             EmitterModule::ColorOverLife { .. } => "ColorOverLife",
             EmitterModule::SizeOverLife { .. } => "SizeOverLife",
             EmitterModule::Sprite { .. } => "Sprite",
@@ -479,6 +490,12 @@ impl CompiledEmitter {
             // The far corner of a box `stretch` long.
             VfxRenderer::Mesh => size * 0.5 * (2.0 + p[RENDERER + 1].powi(2)).sqrt(),
         };
+        // A wrapped emitter's particles never leave its box.
+        if p[WRAP + 3] > 0.5 {
+            let reach = |axis: usize| p[WRAP + axis] + draw;
+            let max = [reach(0), reach(1), reach(2)];
+            return (max.map(|v| -v), max);
+        }
         let reach = shape + speed * life + draw;
         let mut min = [-reach; 3];
         let mut max = [reach; 3];
@@ -565,6 +582,10 @@ const SPRITE: usize = 60;
 /// x: the renderer (`VfxRenderer::index`), y: a beam's `length_s` or a mesh's `stretch`, z: a
 /// mesh's shape (0 box, 1 prism), w: a mesh's `spin_rps`.
 const RENDERER: usize = 64;
+/// x: 1 when the emitter follows the wind, y: its response per second.
+const WIND: usize = 68;
+/// xyz: the wrap box's half-extents, w: 1 when the emitter wraps.
+const WRAP: usize = 72;
 
 fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     if e.name.trim().is_empty() {
@@ -688,6 +709,23 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                     return Err(bad(e, m, "bounce and friction must be 0 to 1"));
                 }
                 p[COLLIDE..COLLIDE + 3].copy_from_slice(&[1.0, *bounce, *friction]);
+            }
+            EmitterModule::Wind { response_per_s } => {
+                range(e, m, 0.0, *response_per_s)?;
+                if *response_per_s > 1000.0 {
+                    return Err(bad(e, m, "response_per_s must be 0 to 1000"));
+                }
+                p[WIND..WIND + 2].copy_from_slice(&[1.0, *response_per_s]);
+            }
+            EmitterModule::WrapVolume { half_extents_m: h } => {
+                if !finite(h) || h.iter().any(|v| *v < 0.01) {
+                    return Err(bad(
+                        e,
+                        m,
+                        "half_extents_m must be at least 0.01 on every axis",
+                    ));
+                }
+                p[WRAP..WRAP + 4].copy_from_slice(&[h[0], h[1], h[2], 1.0]);
             }
             EmitterModule::ColorOverLife { keys } => {
                 check_keys(e, m, keys.iter().map(|k| k.0))?;

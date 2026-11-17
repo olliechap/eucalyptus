@@ -34,7 +34,7 @@ struct VfxEmitter {
     shape: vec4<f32>, velocity: vec4<f32>, dir: vec4<f32>, life: vec4<f32>, forces: vec4<f32>,
     collide: vec4<f32>, colors: array<vec4<f32>, 4>, color_t: vec4<f32>, sizes: vec4<f32>,
     size_t: vec4<f32>, render: vec4<f32>, flipbook: vec4<f32>, sprite: vec4<f32>,
-    renderer: vec4<f32>,
+    renderer: vec4<f32>, wind: vec4<f32>, wrap: vec4<f32>,
 };
 // x: seconds since the last step; y: the step length.
 struct VfxDraw { lerp: vec4<f32> };

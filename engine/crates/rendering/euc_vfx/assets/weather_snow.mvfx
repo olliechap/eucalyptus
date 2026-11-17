@@ -1,0 +1,25 @@
+// A neutral example of snow (VFX-12): flakes in a box that follows the camera, settling at
+// about a metre a second and carried by the wind. It is not game content.
+(
+    version: 2,
+    name: "weather.snow.example",
+    category: Weather,
+    determinism: Cosmetic,
+    bounds_m: 14.0,
+    emitters: [(
+        name: "flakes",
+        max_particles: 8192,
+        nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(1000.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(5.0)), "max_s": Value(Float(7.0))}),
+            (module: "ShapeBox", stage: Init, inputs: {"half_extents_m": Value(Vec3((10.0, 6.0, 10.0)))}),
+            (module: "VelocityCone", stage: Init, inputs: {"direction": Value(Vec3((0.0, -1.0, 0.0))), "angle_deg": Value(Float(25.0)), "min_mps": Value(Float(0.6)), "max_mps": Value(Float(1.2))}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.012)), "max_m": Value(Float(0.03))}),
+            (module: "Gravity", stage: Update, inputs: {"acceleration": Value(Vec3((0.0, -9.81, 0.0)))}),
+            (module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(9.0))}),
+            (module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((10.0, 6.0, 10.0)))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.95, 0.95, 1.0, 0.0)), (0.1, (0.95, 0.95, 1.0, 0.8)), (0.9, (0.95, 0.95, 1.0, 0.8)), (1.0, (0.95, 0.95, 1.0, 0.0))]))}),
+            (module: "Sprite", stage: Render, inputs: {"blend": Value(Choice("Alpha")), "soft_m": Value(Float(0.1))}),
+        ],
+    )],
+)

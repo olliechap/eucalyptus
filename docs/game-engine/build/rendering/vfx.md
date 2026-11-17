@@ -5,7 +5,7 @@
 | Module spec | [rendering/vfx.md](../../modules/rendering/vfx.md) |
 | Crates | `euc_vfx` (L3); `euc_vfx_graph` (L3, shared; the runtime depends on it) |
 | Level now | v1 partial: GPU sprite particles from module lists |
-| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4), hero smoke (P5) |
+| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4, VFX-12 in review), hero smoke (P5) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -35,6 +35,9 @@
   exempt from tier, LOD, sleep, culling and category budgets, and paint a target of their own
   that a composite lays over the scene at exactly `vfx.competitive_smoke_floor` × the volume's
   opacity along every sight line (VFX-11, review).
+- Weather particles: the `Wind` and `WrapVolume` modules, the frame's wind as one velocity or
+  the environment's wind volume, a spawn scale on running effects, and `WeatherVfx`, which
+  runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, review).
 - **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
   VFX lights, physics collision, async compute, a page-use view, the
@@ -507,16 +510,140 @@ spawn to stop and whether or not the heap has room for their particles. Deviatio
 `StepJob::occluding` and `DrawKey::occluding` are public. Provisional on: VFX-10 (review), VFX-18
 (review).
 
-### VFX-12 Weather particles and physics collision
+### VFX-12 Weather particles
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WTHR-05, VFX-04 | todo |
+| P4 | M | WTHR-05, VFX-04 | review |
 
-**Scope.** Rain, snow and dust driven by weather and wind; collision against physics SDFs and the CPU
-for off-screen particles.
+**Goal.** Rain, snow and dust fall around the camera, as thick as the weather says and pushed by
+the wind: an effect can follow the wind field, stay in a box that travels with the camera, and
+have its spawn rate turned up and down while it runs; and a small controller starts, feeds and
+stops the three weather effects from one plain description of the weather.
 
-**Spec.** Task slicing step 12.
+This WP was "Weather particles and physics collision" (size L). Collision against physics
+SDFs and the CPU scene is VFX-20: it is a different interface (physics and lighting's distance
+fields) and is reviewed on its own.
+
+**Read first.** Module spec: What to build 13, "Integration points" (the environment and
+time-weather rows: VFX takes wind and rain rates as data, with no crate edge to either),
+task slicing step 12. `euc_vfx_graph`: `v1.rs` (the parameter block), `compile.rs`
+(`emit_builtin`, `force_order`), `graph.rs` (lowering). `euc_vfx`: `feature.rs` (`SIM_WGSL`,
+`SHARED_KERNEL_WGSL`, the `vfx.simulate` pass), `world.rs` (`plan_step`), `tests/fused.rs`.
+`euc_env_render`'s `WindVolume` and `WindTexture` (the wind volume's layout), and
+`euc_weather`'s `WeatherState` and `WindField::sample` (what a game feeds in).
+
+**Change.** `euc_vfx_graph`: `v1.rs` (`Wind`, `WrapVolume`, two `vec4`s more in the parameter
+block), `graph.rs`, `modules.rs`, `compile.rs`. `euc_vfx`: `src/weather.rs` (new),
+`src/feature.rs` (the wind in the step uniform, the wind volume binding, the shared kernel),
+`src/sprite.rs` (the block's layout), `src/world.rs` (spawn scale), `src/lib.rs`,
+`assets/weather_*.mvfx` (three neutral examples), `tests/weather.rs` (new).
+
+**API.**
+
+```rust
+// euc_vfx_graph: two Update modules
+EmitterModule::Wind { response_per_s: f32 }          // v += (wind(x) - v) * (1 - exp(-k dt))
+EmitterModule::WrapVolume { half_extents_m: [f32; 3] } // keeps x in a box about the effect
+pub const fn force_order::WIND: u8 = 5;
+
+// euc_vfx
+pub struct VfxWind { pub velocity_m_s: Vec3, pub volume: Option<WindVolumeRef> }
+pub struct WindVolumeRef { pub texture: Texture, pub min_corner: WorldPos, pub extent_m: Vec3 }
+impl Vfx {
+    pub fn set_wind(&self, wind: VfxWind);
+    pub fn wind(&self) -> VfxWind;
+    pub fn set_spawn_scale(&self, id: VfxInstanceId, scale: f32) -> Result<(), VfxError>;
+}
+pub fn wind_response(velocity: Vec3, wind: Vec3, response_per_s: f32, dt: f32) -> Vec3;
+pub fn wrap_volume(position: Vec3, centre: Vec3, half_extents: Vec3) -> Vec3;
+pub fn terminal_velocity(gravity: Vec3, wind: Vec3, response_per_s: f32) -> Vec3;
+
+pub struct WeatherDrive { pub rain_mm_per_h: f32, pub snow_mm_per_h: f32, pub dust: f32, pub wind_m_s: Vec3 }
+pub enum WeatherLayer { Rain, Snow, Dust }
+pub struct WeatherEffects { pub rain: Option<VfxSystemId>, pub snow: Option<VfxSystemId>, pub dust: Option<VfxSystemId> }
+pub fn weather_intensity(layer: WeatherLayer, drive: &WeatherDrive) -> f32;   // 0..=1
+pub struct WeatherVfx { /* the three running effects */ }
+impl WeatherVfx {
+    pub fn new(effects: WeatherEffects, seed: VfxSeed) -> Self;
+    pub fn update(&mut self, vfx: &Vfx, camera: WorldPos, drive: &WeatherDrive) -> Result<(), VfxError>;
+    pub fn instance(&self, layer: WeatherLayer) -> Option<VfxInstanceId>;
+    pub fn stop(&mut self, vfx: &Vfx);
+}
+pub const EXAMPLE_RAIN_EFFECT: &str; pub const EXAMPLE_SNOW_EFFECT: &str; pub const EXAMPLE_DUST_EFFECT: &str;
+```
+
+**Steps.**
+1. `Wind`: a force between the accelerations and the damping that pulls the velocity toward the
+   wind where the particle is, exactly over the step. With `Gravity` it gives a terminal
+   velocity of `wind + gravity / response`, so one number sets how fast rain or snow falls.
+   The wind is the frame's `VfxWind`: one velocity, or the environment's wind volume (a 3D
+   `Rgba32Float` texture read with `textureLoad` and blended by hand, clamped at its edges).
+2. `WrapVolume`: after the step, a particle that left the box about the effect's origin comes
+   back in on the far side. The box moves with the effect, so a camera-following effect keeps
+   its density however fast the camera goes.
+3. Both in the parameter block and the shared kernel, and in the fused kernel with the same
+   result; `local_bounds` of a wrapped emitter is its box.
+4. `set_spawn_scale`: an instance's spawn counts times a factor, applied at the next step.
+5. `WeatherVfx`: each layer's effect is started at the camera when its intensity rises above
+   zero, moved with the camera, scaled by its intensity and stopped (its particles finishing)
+   when the intensity is zero. Intensity: rain and snow as the square root of the rate over a
+   full rate (50 and 10 mm/h), dust as its level times the wind's speed over 10 m/s.
+6. Three example effects in the `Weather` category: rain as beams, snow and dust as sprites.
+
+**Tests.** `euc_vfx_graph`: the modules lower both ways, bad values are refused, the fused
+code. `weather.rs` unit tests: the response and wrap formulas, terminal velocity, intensities,
+the controller's starts, scales and stops on a CPU world. `tests/weather.rs` (GPU): particles in
+wind reach `terminal_velocity` and match `wind_response` step by step on a fixed seed; a wind
+volume with two halves blows each half its own way; a wrapped effect keeps every particle in
+its box while the effect moves 200 m; the fused and shared kernels agree; the spawn scale halves
+the live count; the example rain's count follows the rain rate.
+
+**Settings.** None. `vfx.budget.weather.particles` already caps the category.
+
+**Done when.** `cargo test -p euc_vfx_graph -p euc_vfx`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_vfx` has no edge to `euc_weather` or `euc_env_render` (`check-deps`). The same
+seed gives the same particles at 60 and 144 fps with wind on. No game content in the examples.
+
+**Built (review).** As above. Provisional on: WTHR-05 (review), VFX-04 (review). Choices made
+here, for a person to confirm:
+- **Split.** The outline was size L with two interfaces; collision is VFX-20.
+- **No crate edge.** The module spec says the weather reaches VFX as data through the
+  environment. `WetnessParams` and the `wind_volume` graph resource are not published yet, so the
+  data comes in through the `Vfx` handle (`set_wind`, `WeatherVfx::update`) and the game does
+  the wiring: `WeatherState` to a `WeatherDrive`, `EnvironmentHandle::wind_texture` to a
+  `WindVolumeRef`. `layers.ron` is unchanged.
+- **Wind as a pull toward the wind**, not a force added to the velocity: one number sets both
+  how fast a particle picks up the wind and, with gravity, how fast it falls.
+- **Wrap, not respawn.** Particles in a camera box are wrapped in world axes, so a fast camera
+  never outruns its rain. The box does not turn with the effect.
+- **Intensity curves** (square root of the rate over 50 and 10 mm/h; dust by wind over 10 m/s)
+  and the example effects' rates and sizes were chosen here.
+- **The parameter block grew** from 272 to 304 bytes for every emitter. The fused update
+  functions take one more argument (`o`), which a module registered outside the engine with
+  hand-written calls to them would notice; none exists.
+- The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
+
+Still open:
+- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read.
+- No GPU cost was measured: lavapipe only. The rain example holds 8,192 particles.
+- Person check: run `cargo test -p euc_vfx` on real GPU hardware and look at the three example
+  effects in a game, in wind and while moving fast.
+- Person check: confirm the intensity curves and that the weather data arrives through the
+  `Vfx` handle until the environment publishes `WetnessParams`.
+
+### VFX-20 Physics collision for particles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VFX-12 | todo |
+
+**Scope.** Collision for particles the depth buffer cannot see: the global distance field from
+lighting for GPU particles off-screen, and `VfxCollisionQuery` over physics' `SceneQuery` for
+flagged emitters on the CPU (at most `vfx.cpu_collision_queries` a frame). Split from VFX-12.
+
+**Spec.** What to build 16; the `VfxCollisionQuery` sketch; task slicing step 12.
 
 ### VFX-13 Low-res translucency, OIT and async compute
 
