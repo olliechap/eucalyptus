@@ -1,4 +1,12 @@
-//! The terrain shader. Group 0 is the view; group 1 is the terrain's own data.
+//! The terrain shader: the stage `euc_materials`' terrain domain draws with (MAT-10). Group
+//! 0 is the view, group 1 the terrain's tiles, group 2 the world's layers (their table and
+//! maps) and group 3 the terrain material's instance.
+//!
+//! [`TERRAIN_WGSL`] follows a compiled Terrain material in one module. The vertex entry and
+//! the depth-only fragment need nothing of the material; [`TERRAIN_DEPTH_WGSL`] puts the same
+//! vertex text behind the renderer's view prelude for the shadow pipeline. The G-buffer
+//! fragment finds the tile and its weights, has the material shade each layer that has
+//! weight there (`mat_terrain_layer`), and blends them by the material's shares.
 //!
 //! A patch is drawn without a vertex buffer: vertex `n` of an instance is corner `n % 6` of
 //! quad `n / 6` of the 16 × 16 grid, and the instance's entry in `patches` places the grid.
@@ -7,7 +15,11 @@
 /// Vertices of one patch: 16 × 16 quads of two triangles.
 pub const PATCH_VERTICES: u32 = 16 * 16 * 6;
 
-pub const TERRAIN_WGSL: &str = r#"
+/// Rows of the layer table a world layer has.
+pub const LAYER_ROWS: usize = 3;
+
+/// What the vertex entry and the depth-only fragment need: the tiles at group 1.
+pub const TERRAIN_GEOMETRY_WGSL: &str = r#"
 struct TerrainParams {
     // xyz: the window's anchor corner relative to the scene origin; w: metres per sample.
     anchor: vec4<f32>,
@@ -17,6 +29,9 @@ struct TerrainParams {
     ranges: array<vec4<f32>, 2>,
     // x: levels; y: window cells per side; z: debug view (1 levels, 2 weights).
     info: vec4<u32>,
+    // xy: where the window's anchor is on the ground, in metres, wrapped every
+    // GROUND_WRAP_M so it stays exact far from the world's origin.
+    ground: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> u_terrain: TerrainParams;
 // x, z: the patch's first sample in the window; y: its level.
@@ -33,11 +48,6 @@ struct TerrainParams {
 // Layer weights: slots 0 to 3, then slots 4 to 7.
 @group(1) @binding(7) var tile_weights_a: texture_2d_array<f32>;
 @group(1) @binding(8) var tile_weights_b: texture_2d_array<f32>;
-// Two rows a world layer: (colour, roughness), then (blend contrast, tiling, -, -).
-struct LayerTable {
-    rows: array<vec4<f32>, 32>,
-};
-@group(1) @binding(9) var<uniform> u_layers: LayerTable;
 
 const NO_TILE: u32 = 0xffffffffu;
 const TILE_QUADS: i32 = 128;
@@ -136,6 +146,8 @@ struct TerrainVsOut {
     @location(1) cur_clip: vec4<f32>,
     @location(2) prev_clip: vec4<f32>,
     @location(3) @interpolate(flat) level: u32,
+    // Relative to the scene origin.
+    @location(4) world: vec3<f32>,
 };
 
 @vertex
@@ -164,6 +176,7 @@ fn vs_terrain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     out.prev_clip = u_view.prev_view_proj * vec4<f32>(world, 1.0);
     out.sample_pos = placed.xz / u_terrain.anchor.w;
     out.level = u32(tile_patch.y);
+    out.world = world;
     return out;
 }
 
@@ -190,6 +203,55 @@ fn cut_out(texel: TileTexel) -> bool {
     let quad = min(vec2<i32>(texel.local), vec2<i32>(TILE_QUADS - 1));
     let info = u32(round(textureLoad(tile_quads, quad, i32(texel.slot), 0).x * 255.0));
     return (info & 128u) != 0u;
+}
+
+// Depth only, for shadow views: the same cut-outs.
+@fragment
+fn fs_terrain_depth(in: TerrainVsOut) {
+    if (cut_out(tile_under(in.sample_pos))) {
+        discard;
+    }
+}
+"#;
+
+/// The G-buffer fragment and the layers at group 2. It follows a Terrain material's module
+/// and [`TERRAIN_GEOMETRY_WGSL`].
+pub const TERRAIN_SURFACE_WGSL: &str = r#"
+// Three rows a world layer: (colour, roughness); (blend contrast, tiling in metres, the
+// window anchor's place in the layer's tiling, in repeats); (as bits: which maps the layer
+// has in bits 0 to 2 and their array layer in bits 8 to 15, -, -, -).
+struct LayerTable {
+    rows: array<vec4<f32>, 48>,
+};
+@group(2) @binding(0) var<uniform> u_layers: LayerTable;
+// Every layer's maps, an array layer each: colour (sRGB), tangent-space normal, and
+// occlusion, roughness, metallic and height.
+@group(2) @binding(1) var layer_base_color: texture_2d_array<f32>;
+@group(2) @binding(2) var layer_normal: texture_2d_array<f32>;
+@group(2) @binding(3) var layer_surface: texture_2d_array<f32>;
+@group(2) @binding(4) var layer_sampler: sampler;
+
+// The terrain domain's contract: map `map` of the world's layer `layer` at `uv`, or the
+// map's neutral value for a layer without it.
+fn terrain_layer_texel(map: u32, layer: u32, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> {
+    let info = bitcast<u32>(u_layers.rows[layer * 3u + 2u].x);
+    let slice = i32((info >> 8u) & 255u);
+    if (map == TERRAIN_MAP_BASE_COLOR) {
+        if ((info & 1u) == 0u) {
+            return vec4<f32>(1.0);
+        }
+        return textureSampleGrad(layer_base_color, layer_sampler, uv, slice, uv_dx, uv_dy);
+    }
+    if (map == TERRAIN_MAP_NORMAL) {
+        if ((info & 2u) == 0u) {
+            return vec4<f32>(0.5, 0.5, 1.0, 1.0);
+        }
+        return textureSampleGrad(layer_normal, layer_sampler, uv, slice, uv_dx, uv_dy);
+    }
+    if ((info & 4u) == 0u) {
+        return vec4<f32>(1.0, 1.0, 0.0, 0.5);
+    }
+    return textureSampleGrad(layer_surface, layer_sampler, uv, slice, uv_dx, uv_dy);
 }
 
 // euc_math's octahedral normal, 8 bits an axis.
@@ -225,62 +287,6 @@ fn plane_weights(plane: texture_2d_array<f32>, texel: TileTexel) -> vec4<f32> {
     return mix(mix(w00, w10, f.x), mix(w01, w11, f.x), f.y);
 }
 
-const UNPAINTED: vec4<f32> = vec4<f32>(0.35, 0.35, 0.35, 0.9);
-const CONTRAST_POWER: f32 = 8.0;
-
-// Adds four layer slots' shares to `sum` (colour times share, roughness times share) and
-// returns the shares' total. `ids` holds the slots' world layers, a byte each.
-fn add_layers(weights: vec4<f32>, ids: u32, sum: ptr<function, vec4<f32>>) -> f32 {
-    var total = 0.0;
-    for (var k = 0u; k < 4u; k = k + 1u) {
-        let id = (ids >> (8u * k)) & 255u;
-        let weight = weights[k];
-        if (id == 255u || weight <= 0.0) {
-            continue;
-        }
-        let surface = u_layers.rows[id * 2u];
-        let share = pow(weight, 1.0 + CONTRAST_POWER * u_layers.rows[id * 2u + 1u].x);
-        *sum = *sum + surface * share;
-        total = total + share;
-    }
-    return total;
-}
-
-// The colour (rgb) and roughness (a) of the tile's layers at the fragment.
-fn blend_layers(texel: TileTexel) -> vec4<f32> {
-    let params = slot_params[texel.slot];
-    let ids_a = bitcast<u32>(params.z);
-    let ids_b = bitcast<u32>(params.w);
-    var sum = vec4<f32>(0.0);
-    var total = add_layers(plane_weights(tile_weights_a, texel), ids_a, &sum);
-    // Most tiles have four layers or fewer: the second plane is read only when used.
-    if (ids_b != 0xffffffffu) {
-        total = total + add_layers(plane_weights(tile_weights_b, texel), ids_b, &sum);
-    }
-    if (total <= 0.0) {
-        return UNPAINTED;
-    }
-    return sum / total;
-}
-
-fn terrain_oct_wrap(v: vec2<f32>) -> vec2<f32> {
-    return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
-}
-
-// The G-buffer's normal encoding (euc_renderer's `oct_encode`).
-fn terrain_oct_encode(n: vec3<f32>) -> vec2<f32> {
-    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
-    return select(terrain_oct_wrap(p), p, n.z >= 0.0);
-}
-
-struct TerrainGBuffer {
-    @location(0) albedo: vec4<f32>,
-    @location(1) normal_material: vec4<f32>,
-    @location(2) emissive: vec4<f32>,
-    @location(3) motion: vec2<f32>,
-    @location(4) ids: u32,
-};
-
 fn level_colour(level: u32) -> vec3<f32> {
     var hues = array<vec3<f32>, 8>(
         vec3<f32>(0.9, 0.1, 0.1), vec3<f32>(0.9, 0.5, 0.1), vec3<f32>(0.9, 0.9, 0.1),
@@ -290,39 +296,90 @@ fn level_colour(level: u32) -> vec3<f32> {
     return hues[min(level, 7u)];
 }
 
+// What the fragment hands the material for every layer.
+struct TerrainGround {
+    s: SurfaceContext,
+    // Metres from the window's anchor, and their one-pixel differences.
+    at: vec2<f32>,
+    at_dx: vec2<f32>,
+    at_dy: vec2<f32>,
+};
+
+// Shades four layer slots and adds them to `blend`. `ids` holds the slots' world layers, a
+// byte each, 255 for none.
+fn shade_layers(weights: vec4<f32>, ids: u32, ground: TerrainGround, blend: ptr<function, MatTerrainBlend>) {
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let id = (ids >> (8u * k)) & 255u;
+        let weight = weights[k];
+        if (id == 255u || weight <= 0.0) {
+            continue;
+        }
+        let surface = u_layers.rows[id * 3u];
+        let placing = u_layers.rows[id * 3u + 1u];
+        let per_metre = 1.0 / placing.y;
+        var layer: MatTerrainLayer;
+        layer.index = id;
+        layer.weight = weight;
+        layer.color = surface.rgb;
+        layer.roughness = surface.a;
+        layer.uv = placing.zw + ground.at * per_metre;
+        layer.uv_dx = ground.at_dx * per_metre;
+        layer.uv_dy = ground.at_dy * per_metre;
+        let shaded = mat_terrain_layer(ground.s, layer);
+        mat_terrain_add(blend, shaded, mat_terrain_share(weight, placing.x, shaded.height));
+    }
+}
+
 @fragment
-fn fs_terrain(in: TerrainVsOut) -> TerrainGBuffer {
+fn fs_terrain(in: TerrainVsOut) -> MatTerrainOut {
+    // Screen differences first: they may not be taken after a branch.
+    var ground: TerrainGround;
+    ground.at = in.sample_pos * u_terrain.anchor.w;
+    ground.at_dx = dpdx(ground.at);
+    ground.at_dy = dpdy(ground.at);
+    let world_dx = dpdx(in.world);
+    let world_dy = dpdy(in.world);
     let texel = tile_under(in.sample_pos);
     if (cut_out(texel)) {
         discard;
     }
-    var out: TerrainGBuffer;
-    let surface = blend_layers(texel);
-    var colour = surface.rgb;
-    if (u_terrain.info.z == 1u) {
-        colour = level_colour(in.level);
-    } else if (u_terrain.info.z == 2u) {
-        colour = plane_weights(tile_weights_a, texel).rgb;
-    }
-    // Alpha is the occlusion.
-    out.albedo = vec4<f32>(colour, 1.0);
-    // Normal, roughness, metallic.
-    out.normal_material = vec4<f32>(terrain_oct_encode(tile_normal(texel)), surface.a, 0.0);
-    // No emission; the standard shading model.
-    out.emissive = vec4<f32>(0.0, 0.0, 0.0, gb_model_word(0u, 0u));
-    let cur = in.cur_clip.xy / in.cur_clip.w;
-    let prev = in.prev_clip.xy / in.prev_clip.w;
-    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
-    // Terrain is not an instance of the GPU scene.
-    out.ids = 0u;
-    return out;
-}
+    let n = tile_normal(texel);
+    ground.s.uv = u_terrain.ground.xy + ground.at;
+    ground.s.uv1 = ground.s.uv;
+    ground.s.world_position = in.world;
+    ground.s.normal = n;
+    ground.s.view_dir = mat_view_dir(in.world);
+    ground.s.time = u_view.params.z;
+    ground.s.uv_dx = ground.at_dx;
+    ground.s.uv_dy = ground.at_dy;
+    ground.s.uv1_dx = ground.at_dx;
+    ground.s.uv1_dy = ground.at_dy;
+    ground.s.world_dx = world_dx;
+    ground.s.world_dy = world_dy;
+    ground.s.color = vec4<f32>(1.0);
+    ground.s.particle = vec4<f32>(0.0);
+    ground.s.frame_size = vec2<f32>(1.0);
 
-// Depth only, for shadow views: the same cut-outs.
-@fragment
-fn fs_terrain_depth(in: TerrainVsOut) {
-    if (cut_out(tile_under(in.sample_pos))) {
-        discard;
+    let params = slot_params[texel.slot];
+    let ids_a = bitcast<u32>(params.z);
+    let ids_b = bitcast<u32>(params.w);
+    var blend: MatTerrainBlend;
+    shade_layers(plane_weights(tile_weights_a, texel), ids_a, ground, &blend);
+    // Most tiles have four layers or fewer: the second plane is read only when used.
+    if (ids_b != 0xffffffffu) {
+        shade_layers(plane_weights(tile_weights_b, texel), ids_b, ground, &blend);
     }
+    var surface = mat_terrain_finish(blend);
+    if (u_terrain.info.z == 1u) {
+        surface.base_color = level_colour(in.level);
+    } else if (u_terrain.info.z == 2u) {
+        surface.base_color = plane_weights(tile_weights_a, texel).rgb;
+    }
+    return mat_terrain_gbuffer(surface, mat_terrain_normal(n, surface.normal), in.cur_clip, in.prev_clip);
 }
 "#;
+
+/// The stage's text after a Terrain material's module: the tiles, then the surface.
+pub fn terrain_wgsl() -> String {
+    format!("{TERRAIN_GEOMETRY_WGSL}{TERRAIN_SURFACE_WGSL}")
+}
