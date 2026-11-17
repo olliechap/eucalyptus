@@ -34,7 +34,12 @@ until its proxy is on screen; a render feature to draw them is not built. `World
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
 runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
-generated world to stream, steer and read (WPART-21, review). The
+generated world to stream, steer and read (WPART-21, review). Verification's streaming gates
+(VER-06, review) drive, fly and teleport a source through a generated 8 km city on this module and
+pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
+which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
+cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
+(NAV-07, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -1665,8 +1670,9 @@ made here:
 Still open:
 - Person check: a look at proxies fading in a viewport once a render feature draws them, and
   the golden screenshots (module spec, Testing).
-- The `fly_500` bot on the P4 world, with the `world.hole` metric (WPART-14 and VER-06); the
-  gate here is a test on a generated city with a scripted disk.
+- The `fly_500` bot on the P4 world. VER-06 built the case (`euc_verify_bots::streaming`) and it
+  has no hole on a generated 8 km city; the P4 game's world and a gate in `verify/gates/engine.ron`
+  are left.
 
 ### WPART-10 Data layers
 
@@ -2662,8 +2668,9 @@ order (partition, IO, world).
 Still open:
 - Person check: the overlay in a viewport once something draws `DebugDraw` in the game
   window, and whether the pop-in rule matches what a person sees on the P4 world.
-- The `fly_500` and `drive_300` bots gating on `euc.world.hole` and `euc.world.pop_in`
-  (VER-06).
+- The `fly_500` and `drive_300` bots on the P4 world. VER-06 built them on a generated world
+  (`euc_verify_bots::streaming`, from these stats); a nightly gate in `verify/gates/engine.ron`
+  and the P4 world are left.
 
 ### WPART-21 Agent surface
 

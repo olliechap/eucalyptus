@@ -64,6 +64,8 @@ Override order: for each guid, the sources are the base payload and the active l
 
 **Still to do.** The save system's side of persistence (GAME-45), a render feature that draws the proxies, the index over unloaded cells and its ECS feed, opening a project's cooked world in a session, settings applied to a running partition, memory by tag per cell (the two budget monitors are tagged `MemTag::World` and `MemTag::Streaming`, and memory has the per-cell arena to build it on: WPART-22). Fourteen settings are not live.
 
+Measured by verification's streaming gates (VER-06, `euc_verify_bots::streaming`): on a generated 8 km city with a disk answering in 100 to 200 ms, ten minutes of `drive_300` had no pop-in, `fly_500` had no hole, and twenty teleports were ready within 15 ticks, with the engine's default settings. The partition's update cost about 2.7 ms a tick in a release build on a 4-core container; profile it before the P4 world. A teleport must pin its destination out to the leaf load radius with `pin_region` before it waits on `is_region_ready`; pinning less leaves the cells the source asks for on arrival to pop in.
+
 ## Purpose and scope
 
 World partition turns a world of hundreds of km² and 50M+ placed instances into a bounded working
@@ -728,7 +730,8 @@ O(world cells).
 - **Activation spikes in dense cities.** Mitigation: sliced activation, per-tick hard cap, and
   priority boost for cells nearest the player; diagnostics flag cells whose payload exceeds 4,000 entities.
 - **Prediction misses** (sudden U-turn, teleport, fast travel). Mitigation: minimum radius always
-  loaded; teleports go through `is_region_ready` with a short fade; HLOD guarantees a representation.
+  loaded; teleports pin the destination out to the leaf load radius (`pin_region`) and go through
+  `is_region_ready` with a short fade; HLOD guarantees a representation.
 - **HLOD cook time** at flagship scale. Mitigation: incremental by content hash, DDC sharing, cook
   farm; budget gate on incremental rebuild.
 - **Cell size choice** (128 m) may be wrong for interiors or open countryside. Mitigation: leaf size is a cook-time cvar per world; benchmark 64/128/256 m in P4.

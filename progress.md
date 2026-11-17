@@ -14,6 +14,7 @@
 - **The studio lives in its own repository** (`eucalyptus-studio`): the editor shell, world editor, graph tools and collaboration modules (rows 43 to 46 below) went with it. The engine keeps what the studio builds on: the agent surface, the task board, the engine MCP server and its studio link, the Play protocol (`euc_kernel::pie`) and the settings files.
 - **A 2D game built on the engine added modules and features:** a tilemap module (`euc_tilemap`), a voxel module (`euc_voxel`), the renderer's pixel canvas with an over-the-world overlay mode, 2D and 2D-plus-3D game clients, grid movement, dialogue text boxes, a menu cursor, and a sound-chip synthesiser and sequencer (now `euc_audio_chip`).
 - **Phase 3 is partly built:** the transport, math, input, kernel and diagnostics foundations, navigation v1 (partial), telemetry v1, the mission HUD, session-locked settings, the competitive audio cue bar and the competitive post-processing profile are merged. Replication, prediction and lag compensation, anti-cheat, online services, behaviour v1, character rendering v1 and parts of navigation v1 are not built; see the phase 3 status below. Phase 3 is built in two halves: P3a, the single-player slice, then P3b, the same slice online.
+- **Phase 4 has started:** world partition v1 is built and streaming is gated end to end on a generated world; terrain, procedural generation, time and weather, and the first P4 rendering features are in. See "P4 to P7" below.
 - **The local CI passes** (`cargo run -p xtask -- ci`: format, clippy, every test, determinism, the layer, server, settings and plan checks).
 
 ## Phase 3 status (P3a and P3b)
@@ -214,7 +215,16 @@ The P2 game was removed in October 2026, so the tables above record where it sto
 
 ### P4 to P7
 
-No work yet. World partition, terrain and foliage, procedural generation, vehicles, destruction and population are untouched, which matches the build plan. Phase 3 (P3a and P3b) is in the section above.
+P4 has started alongside P3b: 56 of its 212 work packages are at `review` (none is `done` until a person marks it) and 156 are `todo`; P5 to P7 have no work yet. Each module's row and section below says what is built. In short:
+
+- **World partition (v1 built, all at `review`):** the cell grid, the manifest, the cell state machine, the planner with look-ahead, activation and payload kinds, origin rebasing, HLOD cook and runtime, data layers, level instances, the spatial index, persistence hooks, settings, metrics and debug views, and the `world_*` agent tools (WPART-01 to 14, 19 to 21). Not built: the save system's side of cell deltas (GAME-45), a render feature that draws proxies, staging cell data in cell arenas (WPART-22), and the P5 to P7 packages.
+- **Streaming end to end:** terrain's nav and surface exports (TERR-11), nav tiles streamed as a world partition payload in the new crate `euc_nav_world` (NAV-07), per-cell memory arenas and scoped pressure (MEM-06), and streaming gates (VER-06): `drive_300`, `fly_500`, `teleport_random` and a lap circuit pass world partition's target limits on a generated 8 km city. Open: a nav cook processor and an incremental `NavMesh` refresh, a caller of `MemorySystem::end_frame` (MEM-13), the gates in `verify/gates/engine.ron`, and the P4 game's own world.
+- **Terrain, procgen, weather:** terrain tiles, sampling, streaming, roads and drawing (TERR-01 to 05, 07, 11); procedural generation PROC-01 to 03 and 05 to 08; time and weather WTHR-01 to 05, 07 and 08.
+- **Rendering:** the terrain material domain (MAT-10; volume, post and UI domains are MAT-16 to 18), the impostor baker (GEOM-05), instancing at volume (GEOM-15), the cluster DAG builder (GEOM-06), the cluster cook step with its fallback mesh and quality gate (GEOM-14), compact static instances and origin moves (REND-10), the Hillaire atmosphere and sky (ENV-03), weather particles (VFX-12; collision is VFX-20), depth of field, HDR output and post volumes (POST-07 to 09). All GPU tests ran on lavapipe only; every golden and real-GPU run is a person check.
+- **Elsewhere:** shared DDC and the double-cook harness (APIPE-09), `f64` world v2 (MATH-06), SoA batch kernels (MATH-12), reflection migrations (REFL-05), and the vehicle API skeleton (VEH-01).
+- **Measured and worth acting on:** world partition's update costs about 2.7 ms a tick in a release build on a 4-core container during the full-length streaming gates (VER-06); profile it before the P4 world. A teleport must pin its destination out to the leaf load radius (`WorldPartition::pin_region`) or the arrival pops in.
+
+Still to start at P4 includes physics regions (PHYS-06, the gate for vehicles), the Vulkan backend (RHI-10), population and traffic, and the network-flavoured packages shared with P3b. `cargo run -p xtask -- plan --ready --allow-review` lists what can start.
 
 ---
 
