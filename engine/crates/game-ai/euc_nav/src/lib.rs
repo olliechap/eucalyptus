@@ -32,7 +32,7 @@ pub use crowd::{
     CrowdLod, MoveTarget,
 };
 pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
-pub use format::{MNAV_EXTENSION, MNAV_VERSION};
+pub use format::{decode_tiles, encode_tiles, MNAV_EXTENSION, MNAV_VERSION};
 pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{
@@ -114,8 +114,9 @@ impl AreaId {
     pub const COUNT: usize = 64;
 }
 
-/// Where a tile sits: grid coordinates in tile widths, and the layer. World partition cells
-/// are not wired in yet, so a tile's grid position stands in for `(cell, x, y)`.
+/// Where a tile sits: grid coordinates in tile widths, and the layer. In a streamed world the
+/// coordinates count from the world's corner, so a tile's cell follows from its key
+/// (`euc_nav_world::NavCellLayout`) and tiles of neighbouring cells are neighbours here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct NavTileKey {
     pub x: i32,

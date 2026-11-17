@@ -141,7 +141,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Audio** | | | | | | |
 | 28 | Audio engine | `euc_audio`, `euc_audio_chip`, `euc_audio_codec`, `euc_audio_world` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools; ADPCM and streamed media on kernel jobs; Opus media through `euc_audio_codec` (libopus 1.6.1), streamed bit-identical to resident (APIPE-08, review); listener, emitters and occlusion rays from the ECS and physics in `euc_audio_world` (AUD-05, review); the cue bar's sector and duck gates pass headless (AUD-06, review); Opus behind a default `opus` feature, so a game can build without libopus and CMake (AUD-12, review); chip sound effects rendered frame by frame, 2D play with pan and pitch, and an overhead listener for placed 2D sounds (AUD-13, review) | **P2 debt:** streaming from disk, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
-| 29 | Navigation | `euc_nav` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points; mantle, ladder and gated door links with costs from the agent profile (in review); grid A* over a cost callback with smoothing, for 2D games (NAV-14, review) | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
+| 29 | Navigation | `euc_nav`, `euc_nav_build`, `euc_nav_world` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points; mantle, ladder and gated door links with costs from the agent profile (in review); grid A* over a cost callback with smoothing, for 2D games (NAV-14, review); nav tiles streamed with world partition cells and stitched across them, with data-layer overrides (NAV-07, review) | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
 | 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves; the brain scheduler, typed blackboards, behaviour trees, state machines and the brain asset; perception with batched rays, bot actions through the player path, cover points and sliced position queries, squads, attack tokens, combat bots by difficulty, traces and agent tools, smoke in sight checks (GAME-32), server bot fill on the server's own seats (BEH-10) (in review) | **P3 (v1):** perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** road traffic. **P5 (v2):** pedestrians, law response, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
@@ -830,7 +830,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 
 ### Game AI
 
-#### 29. Navigation: `euc_nav` (L3)
+#### 29. Navigation: `euc_nav`, `euc_nav_build`, `euc_nav_world` (L3)
 
 Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, dynamic tiles · P6 ↑ · P7 v3
 
@@ -839,6 +839,7 @@ Roadmap: P1 — · P2 S · P3 **v1** bots · P4 ↑ lane graph · P5 v2 crowds, 
 - `.mnav` save and load; `NavMesh` nearest polygon, A* with a 3D funnel, random points, reachability, area lookup.
 - Bakes from any `NavGeometrySource`, with `PhysicsSource` over physics colliders (NAV-02, review).
 - `HeightGrid`: a geometry source over a grid of heights with an area per quad, which terrain's nav export fills (TERR-11, review).
+- Streamed tiles: `euc_nav_world`'s `"nav"` cell payload kind puts a cell's cooked tiles into the world's `StreamedNavMesh` as the cell activates and takes them out as it goes, stitched across cell edges, with data layers overriding tiles by priority; cells bake from their own corner (`bake_block`) and swap in with one refresh (`NavMesh::swap_tiles`) (NAV-07, review).
 - Build, query and crowd settings are live; crowd LOD by viewer distance; `nav_bake`, `nav_find_path`, `nav_dump_tiles` and `nav_validate` engine tools (NAV-03, review).
 - Auto mantle links, ladder links from ladders and tagged colliders, gated doors, link costs and pace from the agent profile, traversal events in order (NAV-04, review).
 - Moving obstacles and runtime area marks in the tile cache, budgeted rebuilds on jobs swapped in whole batches, corridors mended in place (NAV-05, review).

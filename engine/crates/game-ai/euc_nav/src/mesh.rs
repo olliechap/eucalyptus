@@ -90,16 +90,81 @@ impl NavMesh {
 
     /// Adds a tile, stitches it to the loaded tiles beside it and connects its links.
     pub fn add_tile(&mut self, tile: Arc<NavTile>) -> Result<(), NavError> {
-        let key = tile.key();
-        if self.index.contains_key(&key) {
-            return Err(NavError::DuplicateTile(key));
+        self.swap_tiles(&[], vec![tile]).map(|_| ())
+    }
+
+    /// Removes the tile at `key`. Handles into it stop resolving.
+    pub fn remove_tile(&mut self, key: NavTileKey) -> Result<Arc<NavTile>, NavError> {
+        let mut removed = self.swap_tiles(&[key], Vec::new())?;
+        removed.pop().ok_or(NavError::UnknownTile(key))
+    }
+
+    /// Removes the tiles at `remove` and adds `add` in one step, with links re-resolved and
+    /// components recomputed once: how a streamed cell's tiles arrive and leave. Returns the
+    /// removed tiles in the order of `remove`.
+    ///
+    /// Nothing changes if a key in `remove` is not loaded or is named twice, a tile in `add`
+    /// has a key that is loaded and not in `remove`, or two tiles in `add` share a key.
+    pub fn swap_tiles(
+        &mut self,
+        remove: &[NavTileKey],
+        add: Vec<Arc<NavTile>>,
+    ) -> Result<Vec<Arc<NavTile>>, NavError> {
+        for (at, key) in remove.iter().enumerate() {
+            if !self.index.contains_key(key) || remove[..at].contains(key) {
+                return Err(NavError::UnknownTile(*key));
+            }
         }
+        for (at, tile) in add.iter().enumerate() {
+            let key = tile.key();
+            let stays = self.index.contains_key(&key) && !remove.contains(&key);
+            if stays || add[..at].iter().any(|other| other.key() == key) {
+                return Err(NavError::DuplicateTile(key));
+            }
+        }
+        let free = self.slots.iter().filter(|s| s.tile.is_none()).count() + remove.len();
+        if self.slots.len() + add.len().saturating_sub(free) > 1 << 24 {
+            return Err(NavError::TooLarge("2^24 tiles".into()));
+        }
+        let mut removed = Vec::with_capacity(remove.len());
+        let mut gone = Vec::with_capacity(remove.len());
+        for key in remove {
+            let Some(slot) = self.index.remove(key) else {
+                continue;
+            };
+            let s = &mut self.slots[slot as usize];
+            if let Some(old) = s.tile.take() {
+                removed.push(old);
+            }
+            s.conns.clear();
+            s.components.clear();
+            gone.push(slot);
+        }
+        if !gone.is_empty() {
+            for other in &mut self.slots {
+                for conns in &mut other.conns {
+                    conns.retain(|c| !gone.contains(&c.to.tile_slot()));
+                }
+            }
+            for entry in &mut self.links {
+                if entry.owner.is_some_and(|owner| remove.contains(&owner)) {
+                    entry.live = false;
+                }
+            }
+        }
+        for tile in add {
+            self.insert_tile(tile);
+        }
+        self.refresh();
+        Ok(removed)
+    }
+
+    /// Puts a checked tile into a free slot and stitches it to the loaded tiles beside it.
+    fn insert_tile(&mut self, tile: Arc<NavTile>) {
+        let key = tile.key();
         let slot = match self.slots.iter().position(|s| s.tile.is_none()) {
             Some(i) => i,
             None => {
-                if self.slots.len() >= 1 << 24 {
-                    return Err(NavError::TooLarge("2^24 tiles".into()));
-                }
                 self.slots.push(Slot::default());
                 self.slots.len() - 1
             }
@@ -125,32 +190,6 @@ impl NavMesh {
                 ends: None,
             });
         }
-        self.refresh();
-        Ok(())
-    }
-
-    /// Removes the tile at `key`. Handles into it stop resolving.
-    pub fn remove_tile(&mut self, key: NavTileKey) -> Result<Arc<NavTile>, NavError> {
-        let slot = self.index.remove(&key).ok_or(NavError::UnknownTile(key))? as usize;
-        for (i, other) in self.slots.iter_mut().enumerate() {
-            if i == slot {
-                continue;
-            }
-            for conns in &mut other.conns {
-                conns.retain(|c| c.to.tile_slot() as usize != slot);
-            }
-        }
-        for entry in &mut self.links {
-            if entry.owner == Some(key) {
-                entry.live = false;
-            }
-        }
-        let s = &mut self.slots[slot];
-        let old = s.tile.take().ok_or(NavError::UnknownTile(key))?;
-        s.conns.clear();
-        s.components.clear();
-        self.refresh();
-        Ok(old)
     }
 
     /// Swaps in a rebuilt tile in one step: the old one (if loaded) is removed and handles into

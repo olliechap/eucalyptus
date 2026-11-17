@@ -685,3 +685,61 @@ pub fn bake_level(
     }
     Ok(BakedLevel { tiles, stats })
 }
+
+/// Bakes the `tiles.0` by `tiles.1` tiles of a block whose minimum corner is `origin`: a
+/// streamed cell, baked from its own corner so the input stays in small `f32` metres however
+/// far the cell is from the world's origin. The input is in metres from that corner and may
+/// reach beyond the block, which the tiles at its edges need for their borders.
+///
+/// The tile at `(i, j)` of the block gets the key `(key_base.0 + i, key_base.1 + j)`, so
+/// blocks keyed from one grid stitch to each other in a `NavMesh` like tiles of one bake.
+/// Tiles come in block order, Z rows; a tile with nothing walkable is left out, and an empty
+/// result is not an error.
+pub fn bake_block(
+    input: &NavInput,
+    origin: WorldPos,
+    key_base: (i32, i32),
+    tiles: (u32, u32),
+    profile: &AgentProfile,
+    config: &NavBuildConfig,
+) -> Result<Vec<NavTile>, NavError> {
+    profile.validate()?;
+    config.validate()?;
+    if tiles.0 > 4096 || tiles.1 > 4096 {
+        return Err(NavError::TooLarge(
+            "a block of more than 4096 tiles a side".into(),
+        ));
+    }
+    let mut out = Vec::new();
+    if input.geometry.triangles.is_empty() {
+        return Ok(out);
+    }
+    let prep = prepare(&input.geometry)?;
+    let auto = config.auto_links.any();
+    let authored = ladders::authored_links(input, origin, profile);
+    for tz in 0..tiles.1 as i32 {
+        for tx in 0..tiles.0 as i32 {
+            let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config) else {
+                continue;
+            };
+            let (local, tile_origin) = tile_place(origin, tx, tz, profile, config);
+            let key = NavTileKey {
+                x: key_base.0.wrapping_add(local.x),
+                z: key_base.1.wrapping_add(local.z),
+                layer: local.layer,
+            };
+            let (tile, _, _) = build_tile(
+                &grid,
+                key,
+                tile_origin,
+                profile,
+                config,
+                config.partition,
+                &authored,
+                auto,
+            )?;
+            out.push(tile);
+        }
+    }
+    Ok(out)
+}

@@ -15,6 +15,17 @@ pub const MNAV_EXTENSION: &str = "mnav";
 pub const MNAV_VERSION: u16 = 2;
 const MAGIC: &[u8; 4] = b"MNAV";
 
+/// `.mnav` bytes of `tiles`, in the order given: what a streamed cell's nav payload holds.
+pub fn encode_tiles(tiles: &[&NavTile]) -> Vec<u8> {
+    write_mesh(tiles)
+}
+
+/// The tiles of `.mnav` bytes, in file order, without putting them in a mesh. Refuses bad
+/// magic, old or newer versions and inconsistent data.
+pub fn decode_tiles(bytes: &[u8]) -> Result<Vec<NavTile>, NavError> {
+    read_mesh(bytes)
+}
+
 pub(crate) fn write_mesh(tiles: &[&NavTile]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
@@ -204,7 +215,8 @@ pub(crate) fn read_mesh(bytes: &[u8]) -> Result<Vec<NavTile>, NavError> {
         return Err(NavError::BadVersion(version));
     }
     let count = r.count(1)?;
-    let mut tiles = Vec::with_capacity(count);
+    // The count is only known to fit in the bytes left: do not reserve by it.
+    let mut tiles = Vec::new();
     for _ in 0..count {
         tiles.push(read_tile(&mut r)?);
     }
