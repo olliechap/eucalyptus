@@ -239,6 +239,7 @@ impl Activation {
         WorldActivator {
             activation: self,
             world,
+            hold: None,
         }
     }
 
@@ -453,6 +454,17 @@ impl Activation {
 pub struct WorldActivator<'a> {
     activation: &'a mut Activation,
     world: &'a mut World,
+    /// Says which released cells must stay active this tick (the HLOD rule).
+    hold: Option<&'a dyn Fn(CellId) -> bool>,
+}
+
+impl<'a> WorldActivator<'a> {
+    /// The same activator, keeping a released cell active while `hold` says so: the cell's
+    /// stand-in is not on screen yet (module invariant 2).
+    pub fn holding(mut self, hold: &'a dyn Fn(CellId) -> bool) -> Self {
+        self.hold = Some(hold);
+        self
+    }
 }
 
 impl CellActivator for WorldActivator<'_> {
@@ -467,6 +479,10 @@ impl CellActivator for WorldActivator<'_> {
 
     fn deactivate(&mut self, cell: CellId, budget: &mut ActivationBudget) -> StepProgress {
         self.activation.deactivate(cell, budget, self.world)
+    }
+
+    fn may_deactivate(&self, cell: CellId) -> bool {
+        !self.hold.is_some_and(|hold| hold(cell))
     }
 
     fn activate_layer(

@@ -6,8 +6,9 @@ use euc_math::DAabb;
 
 use crate::{
     gather_sources, Activation, CellId, CellIo, CellPayloadKind, CellState, CellStreamer,
-    DataLayerId, DataLayerTable, LayerContext, LayerState, PartitionRole, PlanStats, PlannerConfig,
-    PlannerSource, StreamConfig, StreamingPlanner, WorldError, WorldManifest,
+    DataLayerId, DataLayerTable, HlodConfig, HlodRuntime, LayerContext, LayerState, PartitionRole,
+    PlanStats, PlannerConfig, PlannerSource, StreamConfig, StreamingPlanner, WorldError,
+    WorldManifest,
 };
 
 /// One world's streaming: which cells are wanted, where each is in its lifecycle, and what is
@@ -26,6 +27,8 @@ pub struct WorldPartition<B = Vec<u8>> {
     layers: DataLayerTable,
     /// The table revision the streamer was last given.
     layers_pushed: Option<u64>,
+    /// The HLOD proxies: loaded, selected and faded each tick (WPART-09).
+    hlod: HlodRuntime,
 }
 
 impl<B: AsRef<[u8]>> WorldPartition<B> {
@@ -48,7 +51,27 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
             sources: Vec::new(),
             layers,
             layers_pushed: None,
+            hlod: HlodRuntime::new(match role {
+                // A server draws nothing: no proxies, and nothing held for them.
+                PartitionRole::Server => HlodConfig {
+                    radius_m: [-1.0; 16],
+                    ..HlodConfig::default()
+                },
+                _ => HlodConfig::default(),
+            }),
         }
+    }
+
+    /// The same partition with these HLOD ranges and timings. Call it before the first
+    /// `update`.
+    pub fn with_hlod(mut self, config: HlodConfig) -> Self {
+        self.hlod = HlodRuntime::new(config);
+        self
+    }
+
+    /// The HLOD runtime: which proxies are resident and shown.
+    pub fn hlod(&self) -> &HlodRuntime {
+        &self.hlod
     }
 
     /// Replaces the layer records with a table that has names and conditions, after checking
@@ -160,7 +183,12 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
     ) -> PlanStats {
         self.push_layer_states();
         let stats = self.planner.plan(tick, sources, &mut self.streamer);
-        let mut activator = self.activation.with_world(world);
+        // After the plan, so a cell released this tick starts its proxy fading in and is
+        // held at once; before the state machine, which asks whether it may let the cell go.
+        self.hlod.update(tick, sources, &self.streamer, io);
+        let hlod = &self.hlod;
+        let hold = |cell: CellId| hlod.holds(cell);
+        let mut activator = self.activation.with_world(world).holding(&hold);
         self.streamer.update(tick, io, &mut activator);
         stats
     }
