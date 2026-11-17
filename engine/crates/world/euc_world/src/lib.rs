@@ -24,6 +24,10 @@
 //! state; [`CellStreamer::set_layer_state`] makes cells follow, and a cell that is already
 //! active gets or loses one layer's content as a diff, with its base content untouched.
 //!
+//! Level instances (WPART-11): a cooked level ([`LevelPayload`]) is placed many times by
+//! [`InstanceRecord`]s with a transform and overrides; activation spawns each instance's
+//! entities with guids derived from the instance's, so one cooked payload serves them all.
+//!
 //! Axes: the grid lies on the ground plane. A cell's `x` runs along world X and its `y` along
 //! world Z; world Y is up and only vertical slabs divide it.
 
@@ -34,6 +38,7 @@ mod bridge;
 mod entities;
 mod grid;
 mod hlod;
+mod instance;
 mod layers;
 pub mod manifest;
 mod origin;
@@ -57,6 +62,12 @@ pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use hlod::{
     hlod_origin, HlodDesc, HlodImpostor, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION,
     HLOD_MESH_KIND,
+};
+pub use instance::{
+    derive_instance_guid, expand_instances, instance_layout, ExpandedInstance, ExpandedOverride,
+    InstanceExpansion, InstanceList, InstanceOverrideRef, InstancePlacer, InstanceRecord,
+    InstanceTransform, LevelInstance, LevelPayload, INSTANCES_KIND, INSTANCE_FORMAT_VERSION,
+    INSTANCE_LIST_MAGIC, LEVEL_KIND, LEVEL_MAGIC, MAX_EXPANDED_INSTANCES, MAX_INSTANCE_DEPTH,
 };
 pub use layers::{
     DataLayer, DataLayerTable, LayerCondition, LayerContext, LayerStateMsg, LAYER_SEASONS,

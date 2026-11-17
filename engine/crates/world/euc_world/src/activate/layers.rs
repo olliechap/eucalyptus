@@ -28,8 +28,10 @@ use std::collections::BTreeMap;
 use euc_ecs::{EcsError, Entity, EntityGuid, Event, World};
 use euc_reflect::Value;
 
+use super::instances::{plan_run, step_runs};
 use super::{Activation, ActivationCounters, LiveCell};
 use crate::entities::{parse_entities, EntityPayload, ENTITIES_KIND};
+use crate::instance::{LevelPayload, INSTANCES_KIND, LEVEL_KIND};
 use crate::{
     payload_kind_hash, ActivationBudget, CellId, DataLayerId, LoadedPayload, StepProgress,
     WorldError,
@@ -379,10 +381,29 @@ impl Activation {
         }
         if !state.staged {
             state.staged = true;
-            for payload in payloads {
+            let instances_hash = payload_kind_hash(INSTANCES_KIND);
+            let level_hash = payload_kind_hash(LEVEL_KIND);
+            for (at, payload) in payloads.iter().enumerate() {
                 if payload.record.kind == entities_hash {
                     // Checked before anything is spawned.
                     parse_entities(cell, &payload.bytes)?;
+                    continue;
+                }
+                if payload.record.kind == level_hash {
+                    LevelPayload::parse(&payload.bytes).map_err(|reason| {
+                        WorldError::PayloadDecode {
+                            cell,
+                            kind: LEVEL_KIND,
+                            reason,
+                        }
+                    })?;
+                    continue;
+                }
+                if payload.record.kind == instances_hash {
+                    // The layer's own instance list, against the levels listed with it.
+                    let mut run = plan_run(cell, payloads, at)?;
+                    run.layer = Some(layer);
+                    live.instance_runs.push(run);
                     continue;
                 }
                 let Some(index) = self
@@ -449,6 +470,24 @@ impl Activation {
         if progress == StepProgress::Working {
             return Ok(progress);
         }
+        // Then the layer's level instances.
+        let mut runs = std::mem::take(&mut live.instance_runs);
+        let stepped = step_runs(
+            &mut runs,
+            Some(Some(layer)),
+            &self.placers,
+            &mut self.counters,
+            live,
+            cell,
+            payloads,
+            budget,
+            world,
+        );
+        live.instance_runs = runs;
+        if stepped? == StepProgress::Working {
+            return Ok(StepProgress::Working);
+        }
+        let state = live.layers.entry(layer).or_default();
         state.activated = true;
         let kinds = state.kinds.clone();
         for index in kinds {
@@ -570,6 +609,7 @@ impl Activation {
         let was_active = state.activated;
         let kinds = std::mem::take(&mut state.kinds);
         live.layers.remove(&layer);
+        live.instance_runs.retain(|run| run.layer != Some(layer));
         for index in kinds.into_iter().rev() {
             self.kinds[index].1.on_layer_unloaded(cell, layer, world);
         }

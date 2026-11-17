@@ -16,12 +16,16 @@ use std::collections::BTreeMap;
 
 use euc_ecs::{Entity, World};
 
+mod instances;
 mod layers;
 
 use layers::{place_entity, LiveLayer, Overridden, Placed};
 pub use layers::{CellLayerActivated, CellLayerDeactivated};
 
+use instances::{plan_run, step_runs, InstanceRun};
+
 use crate::entities::{parse_entities, ENTITIES_KIND};
+use crate::instance::{InstancePlacer, LevelPayload, INSTANCES_KIND, LEVEL_KIND};
 use crate::{
     payload_kind_hash, ActivationBudget, CellActivated, CellActivator, CellDeactivated, CellId,
     DataLayerId, LoadedPayload, PartitionRole, StepProgress, WorldError,
@@ -101,6 +105,10 @@ pub struct ActivationCounters {
     /// Components of an override left out because the overridden entity has no such
     /// component: an override changes components, it does not add them.
     pub override_components_skipped: u64,
+    /// Level instances spawned, nested ones included (WPART-11).
+    pub instances_spawned: u64,
+    /// Instance overrides patched into a component as its entity was spawned.
+    pub instance_overrides_applied: u64,
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +128,8 @@ struct LiveCell {
     layers: BTreeMap<DataLayerId, LiveLayer>,
     /// Entities of this cell whose components a layer overrides, by guid.
     overridden: BTreeMap<u64, Overridden>,
+    /// The cell's instance lists, expanded, with how far each has been spawned (WPART-11).
+    instance_runs: Vec<InstanceRun>,
 }
 
 /// The state of the activation pipeline: the payload kinds and what each cell has live.
@@ -131,6 +141,8 @@ pub struct Activation {
     counters: ActivationCounters,
     /// Priorities of the layers that have one other than 0.
     layer_priorities: BTreeMap<DataLayerId, i16>,
+    /// What places each component of a level instance, by component path.
+    placers: BTreeMap<String, Box<dyn InstancePlacer>>,
 }
 
 impl std::fmt::Debug for Activation {
@@ -163,13 +175,32 @@ impl Activation {
         kind: Box<dyn CellPayloadKind>,
     ) -> Result<(), WorldError> {
         let hash = payload_kind_hash(kind.name());
-        if hash == payload_kind_hash(ENTITIES_KIND) || self.kinds.iter().any(|(h, _)| *h == hash) {
+        let built_in = [ENTITIES_KIND, INSTANCES_KIND, LEVEL_KIND]
+            .into_iter()
+            .any(|name| hash == payload_kind_hash(name));
+        if built_in || self.kinds.iter().any(|(h, _)| *h == hash) {
             return Err(WorldError::Budget(format!(
                 "payload kind `{}` is already registered",
                 kind.name()
             )));
         }
         self.kinds.push((hash, kind));
+        Ok(())
+    }
+
+    /// Registers what places one component of a level instance's entities: `type_path` is the
+    /// component's registered path. Refused when the path already has a placer.
+    pub fn register_instance_placer(
+        &mut self,
+        type_path: &str,
+        placer: Box<dyn InstancePlacer>,
+    ) -> Result<(), WorldError> {
+        if self.placers.contains_key(type_path) {
+            return Err(WorldError::BadInstances(format!(
+                "component `{type_path}` already has an instance placer"
+            )));
+        }
+        self.placers.insert(type_path.to_string(), placer);
         Ok(())
     }
 
@@ -223,12 +254,30 @@ impl Activation {
         world: &mut World,
     ) -> Result<(), WorldError> {
         let entities_hash = payload_kind_hash(ENTITIES_KIND);
+        let instances_hash = payload_kind_hash(INSTANCES_KIND);
+        let level_hash = payload_kind_hash(LEVEL_KIND);
         let server = self.is_server();
-        for payload in payloads {
+        for (at, payload) in payloads.iter().enumerate() {
             if payload.record.kind == entities_hash {
                 // Checked before anything is spawned, so a damaged payload fails the cell
                 // with nothing to undo.
                 parse_entities(cell, &payload.bytes)?;
+                continue;
+            }
+            if payload.record.kind == level_hash {
+                // A cooked level: read by the instances that place it. Checked here too.
+                LevelPayload::parse(&payload.bytes).map_err(|reason| {
+                    WorldError::PayloadDecode {
+                        cell,
+                        kind: LEVEL_KIND,
+                        reason,
+                    }
+                })?;
+                continue;
+            }
+            if payload.record.kind == instances_hash {
+                let run = plan_run(cell, payloads, at)?;
+                self.cells.entry(cell).or_default().instance_runs.push(run);
                 continue;
             }
             let Some(index) = self
@@ -305,6 +354,23 @@ impl Activation {
                 }
             }
             live.next = (live.next.0 + 1, 0);
+        }
+        // Then the level instances, base content's and each layer's that came with the cell.
+        let mut runs = std::mem::take(&mut live.instance_runs);
+        let stepped = step_runs(
+            &mut runs,
+            None,
+            &self.placers,
+            &mut self.counters,
+            live,
+            cell,
+            payloads,
+            budget,
+            world,
+        );
+        live.instance_runs = runs;
+        if stepped? == StepProgress::Working {
+            return Ok(StepProgress::Working);
         }
         if !live.activated {
             live.activated = true;
