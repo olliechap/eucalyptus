@@ -23,6 +23,7 @@ mod front;
 mod grid;
 mod plugin;
 mod state;
+mod wetness;
 
 pub use celestial::{
     celestial, celestial_at_julian_day, CelestialSettings, CelestialState, SkyPosition,
@@ -48,6 +49,10 @@ pub use grid::{
 };
 pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
+};
+pub use wetness::{
+    SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WETNESS_CATCH_UP_LIMIT_S,
+    WETNESS_STEP_MAX_S, WETNESS_STEP_MIN_S,
 };
 
 /// The [`WindProfile`] format this build reads.

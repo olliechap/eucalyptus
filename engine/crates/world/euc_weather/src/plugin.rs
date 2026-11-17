@@ -8,6 +8,7 @@ use euc_kernel::{App, EnginePlugin, FramePhase};
 use crate::celestial::{celestial, CelestialSettings, CelestialState};
 use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
 use crate::grid::WeatherGrid;
+use crate::wetness::{SurfaceWetness, WetnessDrivers};
 use crate::EnvError;
 use crate::WindField;
 
@@ -52,6 +53,25 @@ fn update_grid(world: &mut World, clock: &WorldClock) {
             wind.follow(grid);
         }
         world.insert_resource(wind);
+    }
+    // Surface wetness integrates the grid's weather, dried by the sun and the wind.
+    if let Some(mut wetness) = world.remove_resource::<SurfaceWetness>() {
+        let fallback = WetnessDrivers::default();
+        let drivers = WetnessDrivers {
+            sun_elevation_deg: world
+                .resource::<CelestialState>()
+                .map_or(fallback.sun_elevation_deg, |sky| sky.sun.elevation_deg),
+            wind_speed_m_s: world
+                .resource::<WindField>()
+                .filter(|wind| wind.follows_weather())
+                .map_or(fallback.wind_speed_m_s, |wind| {
+                    wind.prevailing(clock.seconds()).1
+                }),
+        };
+        if let Some(grid) = world.resource::<WeatherGrid>() {
+            wetness.update(grid, drivers);
+        }
+        world.insert_resource(wetness);
     }
 }
 

@@ -44,6 +44,13 @@ and draws CDLOD patches, selected on the CPU and blended between levels in the v
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
 `terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
 
+Streaming (TERR-02, review): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
+(`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's
+`Terrain` or `FoliageInstances` while its cell is active; far heightfields (a 129² tile over a
+cell of a higher level, the same `MTRT` payload) that `sample` falls back to with
+`SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
+(`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
+
 Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
 `sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
 power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
@@ -55,8 +62,9 @@ drawing (TERR-04): the render features are in a client crate of their own, not b
 feature of `euc_terrain`; the quadtree is walked on the CPU; a vertex blends on through the
 levels by distance, not by its patch's level alone.
 
-**Still to do.** Everything else: cell payload kinds and HLOD heightfields (far terrain), colliders,
-layers as assets and drawn, the virtual texture, foliage and its render features, the exports,
+**Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
+feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
+the kinds and adds the render feature, layers as assets and drawn, the virtual texture, foliage and its render features, the exports,
 editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
@@ -502,7 +510,7 @@ Console baseline, 4K output with upscaling from 1440p internal unless stated.
 | Persistent foliage (trees) culling + draw, dense forest | ≤ 1.5 ms | 2.5 ms | via geometry passes, tagged `foliage` |
 | Shadow passes share (terrain + foliage) | ≤ 1.0 ms | 1.5 ms | VSM page timestamps |
 | CPU per frame (render feature extract + VT requests) | ≤ 0.2 ms | 0.4 ms | `euc.terrain.extract` span |
-| Tile activation (upload staging + collider), per cell | ≤ 0.15 ms worker | 0.3 ms | `euc.terrain.activate` span |
+| Tile activation (upload staging + collider), per cell | ≤ 0.15 ms worker | 0.3 ms | `bench_tile_activation`; `euc.terrain.activate` span |
 | `Terrain::sample` | ≤ 30 ns | 60 ns | `bench_sample` |
 | `sample_batch` 10k points | ≤ 0.15 ms | 0.3 ms | `bench_sample_batch` |
 | VT pages missing at 300 km/h (blurry terrain) | ≤ 1% of screen pixels for > 3 frames | 3% | `terrain.vt_miss_ratio` in `drive_300` |

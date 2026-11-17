@@ -1,5 +1,7 @@
 //! The `Terrain` resource: resident tiles and height sampling.
 
+use std::collections::BTreeMap;
+
 use euc_ecs::Resource;
 use euc_math::{mix64, WorldPos};
 use euc_world::{CellId, GridDesc};
@@ -20,6 +22,8 @@ pub struct Terrain {
     /// The value of `revision` when each slot's tile was put in.
     stamps: Vec<u64>,
     free: Vec<u32>,
+    /// Far (HLOD) heightfields, by their cell of level 1 or higher.
+    far: BTreeMap<CellId, HeightfieldTile>,
     revision: u64,
 }
 
@@ -36,6 +40,7 @@ impl Terrain {
             tiles: Vec::new(),
             stamps: Vec::new(),
             free: Vec::new(),
+            far: BTreeMap::new(),
             revision: 0,
         }
     }
@@ -50,6 +55,9 @@ impl Terrain {
         &mut self,
         tile: HeightfieldTile,
     ) -> Result<Option<HeightfieldTile>, TerrainError> {
+        if tile.cell().level() != 0 {
+            return Err(TerrainError::BadTile("cell is not a leaf cell"));
+        }
         if !self.grid.contains_cell(tile.cell()) {
             return Err(TerrainError::BadTile("cell is outside the grid"));
         }
@@ -95,6 +103,73 @@ impl Terrain {
         self.tiles[slot as usize].as_ref()
     }
 
+    /// Makes a far heightfield resident and returns the one it replaced, if any: a 129²
+    /// tile over a cell of level 1 or higher, at that cell's size over 128 between samples.
+    /// [`Terrain::sample`] reads it where no leaf tile is resident.
+    pub fn insert_far_tile(
+        &mut self,
+        tile: HeightfieldTile,
+    ) -> Result<Option<HeightfieldTile>, TerrainError> {
+        let cell = tile.cell();
+        if cell.level() == 0 || cell.level() > self.grid.top_level() {
+            return Err(TerrainError::BadTile("cell is not above the leaf level"));
+        }
+        if !self.grid.contains_cell(cell) {
+            return Err(TerrainError::BadTile("cell is outside the grid"));
+        }
+        let spacing =
+            (self.grid.cell_size_m(cell.level()) / f64::from(tile.quads_per_side())) as f32;
+        if tile.spacing_m() != spacing {
+            return Err(TerrainError::BadTile(
+                "sample spacing does not match the grid",
+            ));
+        }
+        self.revision += 1;
+        Ok(self.far.insert(cell, tile))
+    }
+
+    /// Takes a far heightfield out.
+    pub fn remove_far_tile(&mut self, cell: CellId) -> Option<HeightfieldTile> {
+        let tile = self.far.remove(&cell)?;
+        self.revision += 1;
+        Some(tile)
+    }
+
+    /// The resident far heightfield of a cell of level 1 or higher.
+    pub fn far_tile(&self, cell: CellId) -> Option<&HeightfieldTile> {
+        self.far.get(&cell)
+    }
+
+    /// The cells with a resident far heightfield, ascending.
+    pub fn far_cells(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.far.keys().copied()
+    }
+
+    /// The finest resident far heightfield over a position, sampled.
+    fn sample_far(&self, pos: WorldPos) -> TerrainSample {
+        if self.far.is_empty() {
+            return TerrainSample::MISSING;
+        }
+        let mut cell = CellId::from_world(pos, 0, &self.grid);
+        while let Some(parent) = cell.parent() {
+            if parent.level() > self.grid.top_level() {
+                break;
+            }
+            cell = parent;
+            let Some(tile) = self.far.get(&cell) else {
+                continue;
+            };
+            let size = self.grid.cell_size_m(cell.level());
+            let half = self.grid.world_half_extent_m;
+            let u = (pos.0.x + half) / size - f64::from(cell.x());
+            let v = (pos.0.z + half) / size - f64::from(cell.y());
+            let mut sample = sample_tile(tile, u, v);
+            sample.precision = SamplePrecision::Hlod(tile.spacing_m());
+            return sample;
+        }
+        TerrainSample::MISSING
+    }
+
     /// A counter that grows every time a tile is put in, replaced or taken out. A reader that
     /// mirrors the tiles (the render feature's GPU tile pool) checks it to see whether
     /// anything changed.
@@ -120,15 +195,16 @@ impl Terrain {
     }
 
     /// The ground under `pos` (its height is ignored). Never blocks; `precision` says what
-    /// was read, and is `Missing` where no tile is resident or `pos` is outside the world.
+    /// was read: the leaf tile, or where none is resident the finest far heightfield over
+    /// the position, or `Missing` where there is neither or `pos` is outside the world.
     pub fn sample(&self, pos: WorldPos) -> TerrainSample {
         match self.locate(pos) {
             Some((key, u, v)) => match self.table.get(key) {
                 Some(slot) => match &self.tiles[slot as usize] {
                     Some(tile) => sample_tile(tile, u, v),
-                    None => TerrainSample::MISSING,
+                    None => self.sample_far(pos),
                 },
-                None => TerrainSample::MISSING,
+                None => self.sample_far(pos),
             },
             None => TerrainSample::MISSING,
         }
@@ -155,7 +231,10 @@ impl Terrain {
                             tile
                         }
                     };
-                    tile.map_or(TerrainSample::MISSING, |tile| sample_tile(tile, u, v))
+                    match tile {
+                        Some(tile) => sample_tile(tile, u, v),
+                        None => self.sample_far(*pos),
+                    }
                 }
                 None => TerrainSample::MISSING,
             };
@@ -467,5 +546,62 @@ mod tests {
         let mut short = [TerrainSample::MISSING; 3];
         assert_eq!(terrain.sample_batch(&positions, &mut short), 3);
         assert_eq!(short[2], terrain.sample(positions[2]));
+    }
+
+    #[test]
+    fn sample_falls_back_to_the_finest_far_heightfield() {
+        let mut terrain = Terrain::new(grid());
+        // Level 1 cell (4, 4) and level 2 cell (2, 2) both start at the world origin.
+        let far = |level: u8, x: u32, y: u32, height: u16| {
+            let mut parts = tile_from(cell(0, 0), 129, |_, _| height).into_parts();
+            parts.cell = CellId::new(level, x, y, 0).unwrap();
+            parts.spacing_m = (1u32 << level) as f32;
+            HeightfieldTile::new(parts).unwrap()
+        };
+        terrain.insert_far_tile(far(2, 2, 2, 320)).unwrap();
+        let coarse = terrain.sample(at(300.0, 40.0));
+        assert_eq!(coarse.precision, SamplePrecision::Hlod(4.0));
+        assert_eq!(coarse.height_m, 10.0);
+        // A finer far heightfield over the same place wins, where it reaches.
+        terrain.insert_far_tile(far(1, 4, 4, 480)).unwrap();
+        let fine = terrain.sample(at(200.0, 40.0));
+        assert_eq!(fine.precision, SamplePrecision::Hlod(2.0));
+        assert_eq!(fine.height_m, 20.0);
+        assert_eq!(
+            terrain.sample(at(300.0, 40.0)).precision,
+            SamplePrecision::Hlod(4.0)
+        );
+        // A leaf tile wins over both; outside all of them there is nothing.
+        terrain
+            .insert_tile(tile_from(cell(8, 8), 129, |_, _| 0))
+            .unwrap();
+        assert_eq!(
+            terrain.sample(at(5.0, 5.0)).precision,
+            SamplePrecision::Tile
+        );
+        assert_eq!(terrain.sample(at(-5.0, 5.0)), TerrainSample::MISSING);
+        let mut out = [TerrainSample::MISSING; 3];
+        terrain.sample_batch(&[at(5.0, 5.0), at(200.0, 40.0), at(-5.0, 5.0)], &mut out);
+        assert_eq!(out[1], fine);
+        assert_eq!(out[2], TerrainSample::MISSING);
+        // Far heightfields are kept apart from leaf tiles and checked against the grid.
+        assert_eq!(terrain.far_cells().count(), 2);
+        assert_eq!(terrain.tile_count(), 1);
+        assert!(terrain
+            .insert_far_tile(tile_from(cell(0, 0), 129, |_, _| 0))
+            .is_err());
+        assert!(terrain.insert_tile(far(1, 4, 4, 0)).is_err());
+        let mut wrong_spacing = far(1, 4, 4, 0).into_parts();
+        wrong_spacing.spacing_m = 1.0;
+        assert!(terrain
+            .insert_far_tile(HeightfieldTile::new(wrong_spacing).unwrap())
+            .is_err());
+        assert!(terrain.insert_far_tile(far(3, 0, 0, 0)).is_err());
+        let before = terrain.revision();
+        assert!(terrain
+            .remove_far_tile(CellId::new(1, 4, 4, 0).unwrap())
+            .is_some());
+        assert!(terrain.far_tile(CellId::new(1, 4, 4, 0).unwrap()).is_none());
+        assert_eq!(terrain.revision(), before + 1);
     }
 }
