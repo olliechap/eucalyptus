@@ -205,6 +205,11 @@ fn the_built_in_nodes_register_once_with_documented_parameters() {
             "mask.noise@1",
             "mask.remap@1",
             "mask.slope@1",
+            "scatter.exclude@1",
+            "scatter.filter@1",
+            "scatter.merge@1",
+            "scatter.place@1",
+            "scatter.poisson@1",
             "terrain.blend@1",
             "terrain.constant@1",
             "terrain.from_mask@1",
@@ -269,6 +274,11 @@ fn every_built_in_node_passes_the_tiling_gate() {
             let (source_type, out) = match input.ty {
                 PinType::Heightfield => ("terrain.noise@1", "height"),
                 PinType::Mask => ("mask.noise@1", "mask"),
+                PinType::PointSet => {
+                    nodes.push(node(source, "scatter.poisson@1", &[("spacing_m", f(2.5))]));
+                    edges.push(edge((source, "points"), (1, &input.name)));
+                    continue;
+                }
                 other => panic!("{}: no source for a {other:?} input", desc.name),
             };
             nodes.push(node(
@@ -287,6 +297,13 @@ fn every_built_in_node_passes_the_tiling_gate() {
             ],
             "mask.distance" => &[("max_distance_m", f(5.0)), ("threshold", f(0.6))],
             "biome.weight" => &[("index", ParamValue::Int(5))],
+            "scatter.poisson" => &[
+                ("spacing_m", f(1.0)),
+                ("avoid_radius_m", f(1.0)),
+                ("exclude_level", f(0.9)),
+            ],
+            "scatter.exclude" => &[("radius_m", f(1.0))],
+            "scatter.filter" => &[("min", f(0.45)), ("by_chance", ParamValue::Bool(true))],
             "mask.slope" => &[("min_deg", f(30.0)), ("max_deg", f(80.0))],
             "mask.curvature" => &[("mode", t("signed")), ("scale_m", f(0.2))],
             "terrain.terrace" => &[("step_m", f(15.0))],
@@ -317,15 +334,25 @@ fn every_built_in_node_passes_the_tiling_gate() {
             )
             .unwrap_or_else(|failure| panic!("{} at {resolution_m} m: {failure}", desc.name));
             // And the output is not trivially constant, except for the constants.
-            let values = out.outputs[0].1.field().expect("a field").data().to_vec();
-            let varies = values.iter().any(|v| v.to_bits() != values[0].to_bits());
-            assert_eq!(
-                varies,
-                !desc.name.name().ends_with("constant"),
-                "{}",
-                desc.name
-            );
-            assert!(values.iter().all(|v| v.is_finite()), "{}", desc.name);
+            match &out.outputs[0].1 {
+                PinData::PointSet(set) => {
+                    assert!(!set.is_empty(), "{}: {} points", desc.name, set.len())
+                }
+                PinData::Placements(set) => {
+                    assert!(!set.is_empty(), "{}: {} placements", desc.name, set.len())
+                }
+                data => {
+                    let values = data.field().expect("a field").data().to_vec();
+                    let varies = values.iter().any(|v| v.to_bits() != values[0].to_bits());
+                    assert_eq!(
+                        varies,
+                        !desc.name.name().ends_with("constant"),
+                        "{}",
+                        desc.name
+                    );
+                    assert!(values.iter().all(|v| v.is_finite()), "{}", desc.name);
+                }
+            }
         }
     }
 }
