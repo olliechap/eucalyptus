@@ -444,7 +444,7 @@ pub struct PrewarmGate {
     pub drawn: u64,
     /// Frames with at least one fallback draw.
     pub fallback_frames: u32,
-    /// Draws by the default material or the particle fallback, and decals left out while
+    /// Draws by the default material or the particle or terrain fallback, and decals left out while
     /// their pipeline compiled, over every frame.
     pub fallback_draws: u64,
     /// Pipelines compiled since the gate started ([`MaterialCounters::pso_compiles`]).
@@ -467,6 +467,7 @@ impl PrewarmGate {
     pub fn frame(&mut self, counters: &MaterialCounters) {
         let fallback = u64::from(counters.fallback)
             + u64::from(counters.particle_fallback)
+            + u64::from(counters.terrain_fallback)
             + u64::from(counters.decals_pending);
         let compiles = counters.pso_compiles - self.compiles_at_start;
         self.drawn += u64::from(counters.drawn) + u64::from(counters.decals_drawn);
@@ -1111,5 +1112,28 @@ mod tests {
         let mut newer = blob;
         newer[4] = 9;
         assert!(decode_blob(&newer).is_err());
+    }
+
+    #[test]
+    fn the_prewarm_gate_counts_a_terrain_fallback() {
+        let mut gate = PrewarmGate::start(&MaterialCounters::default());
+        gate.frame(&MaterialCounters {
+            drawn: 3,
+            ..MaterialCounters::default()
+        });
+        assert!(gate.passed());
+        gate.frame(&MaterialCounters {
+            terrain_fallback: 1,
+            ..MaterialCounters::default()
+        });
+        assert!(!gate.passed());
+        assert_eq!(
+            (
+                gate.fallback_frames,
+                gate.fallback_draws,
+                gate.first_failure
+            ),
+            (1, 1, Some(1))
+        );
     }
 }

@@ -1,24 +1,29 @@
 //! The terrain render feature: a GPU pool of resident tiles and one instanced draw of CDLOD
-//! patches for each view.
+//! patches for each view. The G-buffer draw goes through `euc_materials`' terrain domain
+//! (MAT-10): the feature registers [`terrain_stage`] with the material runtime and draws
+//! with the pipeline and instance of the terrain material it was given, or of
+//! `standard.terrain`.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
+use euc_materials::{MaterialRuntime, SharedRuntime, TerrainStage, TerrainStageId};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{ready_pipeline, GBUFFER_MODEL_WGSL};
+use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
-    GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
+    gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, MaterialId, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind,
+    GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Format,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, RasterState, SampleKind,
-    ShaderStages, StoreOp, Texture, TextureAspect, TextureDesc, TextureRegion, TextureUsage,
-    ViewDimension,
+    AddressMode, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, CullMode, DepthState, Device,
+    Format, GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PrimitiveTopology,
+    RasterState, RhiError, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp,
+    Texture, TextureAspect, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
 };
 use euc_terrain::{
     HeightfieldTile, Terrain, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS, MAX_WORLD_LAYERS,
@@ -26,8 +31,9 @@ use euc_terrain::{
 };
 use euc_world::{CellId, GridDesc};
 
+use crate::maps::{mip_chain, TerrainLayerMaps, TerrainMapError, LAYER_MAPS};
 use crate::select::{select_patches, LodConfig, Patch, PatchSource};
-use crate::shader::{PATCH_VERTICES, TERRAIN_WGSL};
+use crate::shader::{terrain_wgsl, LAYER_ROWS, PATCH_VERTICES, TERRAIN_GEOMETRY_WGSL};
 
 /// The G-buffer pass's name: its GPU time is the terrain budget's `terrain.draw`.
 pub const TERRAIN_PASS: &str = "terrain.draw";
@@ -37,8 +43,17 @@ pub const TERRAIN_SHADOW_PASS: &str = "terrain.shadow_depth";
 const LOD_RANGES_M: &str = "terrain.lod_ranges_m";
 const MORPH_RATIO: &str = "terrain.morph_ratio";
 const TILE_POOL_SLOTS: &str = "terrain.tile_pool_slots";
+const LAYER_MAP_SIZE: &str = "terrain.layer_map_size";
 /// The settings the feature reads.
-pub const KEYS: &[&str] = &[LOD_RANGES_M, MORPH_RATIO, TILE_POOL_SLOTS];
+pub const KEYS: &[&str] = &[LOD_RANGES_M, MORPH_RATIO, TILE_POOL_SLOTS, LAYER_MAP_SIZE];
+
+/// The name the feature's stage has in the material runtime, and in pipeline labels
+/// (`materials.<material>.terrain.cdlod`).
+pub const TERRAIN_STAGE: &str = "cdlod";
+/// A terrain material's `s.uv` is the ground in metres, wrapped this often so it stays exact
+/// far from the world's origin. A material that scales it by a whole number over this tiles
+/// without a seam.
+pub const GROUND_WRAP_M: f64 = 1024.0;
 
 const TILE: u32 = TILE_RESOLUTION as u32;
 const TILE_QUADS: u32 = TILE - 1;
@@ -47,8 +62,82 @@ const MAX_WINDOW_CELLS: i64 = 128;
 /// Most patches drawn in one frame, over all views.
 const MAX_PATCHES: usize = 16_384;
 const NO_TILE: u32 = u32::MAX;
-const PARAMS_BYTES: u64 = 80;
-const LAYER_BYTES: u64 = MAX_WORLD_LAYERS as u64 * 32;
+const PARAMS_BYTES: u64 = 96;
+const LAYER_BYTES: u64 = (MAX_WORLD_LAYERS * LAYER_ROWS * 16) as u64;
+/// The formats of a layer's three maps, in the terrain domain's order: colour, normal,
+/// surface.
+const MAP_FORMATS: [Format; LAYER_MAPS] = [
+    Format::Rgba8UnormSrgb,
+    Format::Rgba8Unorm,
+    Format::Rgba8Unorm,
+];
+const MAP_LABELS: [&str; LAYER_MAPS] = [
+    "terrain.layer_base_color",
+    "terrain.layer_normal",
+    "terrain.layer_surface",
+];
+
+/// Group 1 of the terrain pipelines: the tiles.
+fn data_layout_desc() -> BindGroupLayoutDesc {
+    let stages = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
+    let array = |sample| BindingType::SampledTexture {
+        sample,
+        dimension: ViewDimension::D2Array,
+        multisampled: false,
+    };
+    let unfiltered = array(SampleKind::Float { filterable: false });
+    BindGroupLayoutDesc::new(
+        "terrain.data",
+        vec![
+            BindGroupLayoutEntry::new(0, stages, BindingType::UniformBuffer),
+            BindGroupLayoutEntry::new(1, ShaderStages::VERTEX, BindingType::STORAGE_READ),
+            BindGroupLayoutEntry::new(2, stages, BindingType::STORAGE_READ),
+            BindGroupLayoutEntry::new(3, stages, BindingType::STORAGE_READ),
+            BindGroupLayoutEntry::new(4, ShaderStages::VERTEX, array(SampleKind::Uint)),
+            BindGroupLayoutEntry::new(5, ShaderStages::FRAGMENT, unfiltered),
+            BindGroupLayoutEntry::new(6, ShaderStages::FRAGMENT, unfiltered),
+            BindGroupLayoutEntry::new(7, ShaderStages::FRAGMENT, unfiltered),
+            BindGroupLayoutEntry::new(8, ShaderStages::FRAGMENT, unfiltered),
+        ],
+    )
+}
+
+/// Group 2 of the G-buffer pipelines: the world's layer table, every layer's three maps as
+/// array textures, and their sampler.
+fn layers_layout_desc() -> BindGroupLayoutDesc {
+    let fragment = ShaderStages::FRAGMENT;
+    let maps = BindingType::SampledTexture {
+        sample: SampleKind::Float { filterable: true },
+        dimension: ViewDimension::D2Array,
+        multisampled: false,
+    };
+    BindGroupLayoutDesc::new(
+        "terrain.layers",
+        vec![
+            BindGroupLayoutEntry::new(0, fragment, BindingType::UniformBuffer),
+            BindGroupLayoutEntry::new(1, fragment, maps),
+            BindGroupLayoutEntry::new(2, fragment, maps),
+            BindGroupLayoutEntry::new(3, fragment, maps),
+            BindGroupLayoutEntry::new(4, fragment, BindingType::Sampler(SamplerKind::Filtering)),
+        ],
+    )
+}
+
+/// The stage the feature registers with the material runtime: CDLOD patches of the tile
+/// pool, shaded layer by layer by a Terrain-domain material. A cook that has no device
+/// gives it to `PsoCook::add_terrain_stage`, so the terrain pipelines are in the payload.
+pub fn terrain_stage() -> TerrainStage {
+    TerrainStage {
+        name: TERRAIN_STAGE.into(),
+        wgsl: terrain_wgsl(),
+        vertex_entry: "vs_terrain".into(),
+        fragment_entry: "fs_terrain".into(),
+        layout: data_layout_desc(),
+        layers_layout: layers_layout_desc(),
+        topology: PrimitiveTopology::TriangleList,
+        vertex_buffers: Vec::new(),
+    }
+}
 
 /// What the terrain pass shows in place of the ground's colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -70,6 +159,9 @@ pub struct TerrainRenderConfig {
     pub pool_slots: u32,
     pub lod: LodConfig,
     pub debug_view: TerrainDebugView,
+    /// Texels per side of the layers' maps on the GPU (`terrain.layer_map_size`): a power
+    /// of two. Fixed once a layer has maps.
+    pub layer_map_size: u32,
 }
 
 impl Default for TerrainRenderConfig {
@@ -78,6 +170,7 @@ impl Default for TerrainRenderConfig {
             pool_slots: 1024,
             lod: LodConfig::default(),
             debug_view: TerrainDebugView::Off,
+            layer_map_size: 512,
         }
     }
 }
@@ -107,10 +200,129 @@ struct Upload {
     weights: Vec<u8>,
 }
 
+/// Where a layer's maps are in the pool, and which of the three it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapSlot {
+    /// The array layer.
+    slice: u8,
+    /// Bit `n` for map `n` of the terrain domain's order.
+    has: u8,
+}
+
+/// One map's levels on their way to the pool.
+struct MapUpload {
+    slice: u8,
+    map: usize,
+    /// Largest first, each half the side of the one before.
+    levels: Vec<Vec<u8>>,
+}
+
+/// What the ground is drawn with: the terrain material and the layers' maps.
+struct SurfaceState {
+    /// The terrain material's instance, or `None` for `standard.terrain`.
+    material: Option<MaterialId>,
+    /// Texels per side of the map pool.
+    map_size: u32,
+    /// Layers with maps and their place in the pool.
+    map_slots: BTreeMap<TerrainLayerId, MapSlot>,
+    free_slices: Vec<u8>,
+    map_uploads: Vec<MapUpload>,
+}
+
+/// A handle on what a [`TerrainFeature`] draws the ground with, for the game and tools once
+/// the feature is the renderer's: the terrain material and each world layer's maps. Cloning
+/// it gives another handle on the same feature.
+#[derive(Clone)]
+pub struct TerrainSurface(Arc<Mutex<SurfaceState>>);
+
+impl TerrainSurface {
+    fn new(map_size: u32) -> TerrainSurface {
+        TerrainSurface(Arc::new(Mutex::new(SurfaceState {
+            material: None,
+            map_size,
+            map_slots: BTreeMap::new(),
+            free_slices: (0..MAX_WORLD_LAYERS as u8).rev().collect(),
+            map_uploads: Vec::new(),
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, SurfaceState> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The Terrain-domain material instance the ground is drawn with: the id
+    /// `MaterialRuntime::add_instance` gave for it. `None` (the default) draws with
+    /// `standard.terrain`: each layer's colour and roughness over its maps. While the
+    /// instance's pipeline compiles the ground is drawn with `standard.terrain`, and an id
+    /// that names no terrain material draws nothing.
+    pub fn set_material(&self, material: Option<MaterialId>) {
+        self.state().material = material;
+    }
+
+    pub fn material(&self) -> Option<MaterialId> {
+        self.state().material
+    }
+
+    /// Gives a world layer its maps, replacing any it had. They are uploaded at the next
+    /// frame. A layer keeps its maps when the world's table changes; a layer the table lacks
+    /// keeps them for when it returns.
+    pub fn set_layer_maps(
+        &self,
+        layer: TerrainLayerId,
+        maps: &TerrainLayerMaps<'_>,
+    ) -> Result<(), TerrainMapError> {
+        let mut state = self.state();
+        let pool = state.map_size;
+        maps.check(pool)?;
+        let slice = match state.map_slots.get(&layer) {
+            Some(slot) => slot.slice,
+            None => state.free_slices.pop().ok_or(TerrainMapError::PoolFull)?,
+        };
+        state.map_uploads.retain(|upload| upload.slice != slice);
+        let mut has = 0;
+        for (map, (_, texels)) in maps.each().into_iter().enumerate() {
+            let Some(texels) = texels else {
+                continue;
+            };
+            has |= 1 << map;
+            state.map_uploads.push(MapUpload {
+                slice,
+                map,
+                levels: mip_chain(texels, maps.size, pool, MAP_FORMATS[map].is_srgb()),
+            });
+        }
+        state.map_slots.insert(layer, MapSlot { slice, has });
+        Ok(())
+    }
+
+    /// Takes a layer's maps away: it is its colour and roughness again.
+    pub fn clear_layer_maps(&self, layer: TerrainLayerId) {
+        let mut state = self.state();
+        if let Some(slot) = state.map_slots.remove(&layer) {
+            state
+                .map_uploads
+                .retain(|upload| upload.slice != slot.slice);
+            state.free_slices.push(slot.slice);
+        }
+    }
+
+    /// Layers that have maps.
+    pub fn layers_with_maps(&self) -> usize {
+        self.state().map_slots.len()
+    }
+}
+
 struct Gpu {
-    gbuffer: PipelineHandle,
+    stage: TerrainStageId,
     depth: PipelineHandle,
     layout: BindGroupLayout,
+    layers_layout: BindGroupLayout,
+    /// The layers' maps: one texel a side until a layer has maps, then `layer_map_size`.
+    maps: [Texture; LAYER_MAPS],
+    map_size: u32,
+    sampler: Sampler,
     heights: Texture,
     normals: Texture,
     quads: Texture,
@@ -132,6 +344,8 @@ struct Window {
     cells: i32,
     /// The anchor corner relative to the scene origin, on the ground plane.
     anchor: [f32; 3],
+    /// The anchor corner in the world, on the ground plane (x, z).
+    corner: [f64; 2],
     /// The eye levels of detail are measured from, relative to the anchor.
     eye: [f32; 3],
     spacing_m: f32,
@@ -146,6 +360,10 @@ struct Window {
 /// [`TERRAIN_PASS`] or into the shadow depth at [`TERRAIN_SHADOW_PASS`]. Nothing is
 /// allocated per frame once the buffers have grown.
 pub struct TerrainFeature {
+    /// `None` only in this file's tests of the CPU side.
+    runtime: Option<SharedRuntime>,
+    surface: TerrainSurface,
+    fallback_draws: u64,
     config: TerrainRenderConfig,
     grid: GridDesc,
     pooled: BTreeMap<CellId, Pooled>,
@@ -167,8 +385,16 @@ pub struct TerrainFeature {
 }
 
 impl TerrainFeature {
-    pub fn new(config: TerrainRenderConfig) -> TerrainFeature {
+    /// A feature that draws the ground with `runtime`'s terrain materials.
+    pub fn new(runtime: SharedRuntime, config: TerrainRenderConfig) -> TerrainFeature {
+        Self::with_runtime(Some(runtime), config)
+    }
+
+    fn with_runtime(runtime: Option<SharedRuntime>, config: TerrainRenderConfig) -> Self {
         TerrainFeature {
+            runtime,
+            surface: TerrainSurface::new(config.layer_map_size),
+            fallback_draws: 0,
             config,
             grid: GridDesc::default(),
             pooled: BTreeMap::new(),
@@ -198,6 +424,45 @@ impl TerrainFeature {
 
     pub fn set_debug_view(&mut self, view: TerrainDebugView) {
         self.config.debug_view = view;
+    }
+
+    /// A handle on the terrain material and the layers' maps that outlives handing the
+    /// feature to a renderer.
+    pub fn surface(&self) -> TerrainSurface {
+        self.surface.clone()
+    }
+
+    /// [`TerrainSurface::set_material`].
+    pub fn set_material(&mut self, material: Option<MaterialId>) {
+        self.surface.set_material(material);
+    }
+
+    /// [`TerrainSurface::set_layer_maps`].
+    pub fn set_layer_maps(
+        &mut self,
+        layer: TerrainLayerId,
+        maps: &TerrainLayerMaps<'_>,
+    ) -> Result<(), TerrainMapError> {
+        self.surface.set_layer_maps(layer, maps)
+    }
+
+    /// [`TerrainSurface::clear_layer_maps`].
+    pub fn clear_layer_maps(&mut self, layer: TerrainLayerId) {
+        self.surface.clear_layer_maps(layer);
+    }
+
+    /// Layers that have maps.
+    pub fn layers_with_maps(&self) -> usize {
+        self.surface.layers_with_maps()
+    }
+
+    fn runtime(&self) -> Option<MutexGuard<'_, MaterialRuntime>> {
+        let runtime = self.runtime.as_ref()?;
+        Some(
+            runtime
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     /// Tiles in the pool.
@@ -306,6 +571,7 @@ impl TerrainFeature {
                 0.0,
                 (corner_z - origin.0.z) as f32,
             ],
+            corner: [corner_x, corner_z],
             eye: [
                 (eye.0.x - corner_x) as f32,
                 (eye.0.y - origin.0.y) as f32,
@@ -358,10 +624,23 @@ impl TerrainFeature {
         true
     }
 
-    /// The layer table as the shader reads it: two rows of four floats a layer.
+    /// The layer table as the shader reads it: three rows of four floats a layer. The
+    /// second row ends with where the window's anchor is in the layer's tiling, in repeats,
+    /// taken in the world's precision so the layer's maps stay put as the window moves; the
+    /// third starts with the layer's maps, as bits: which it has, then their array layer.
     fn layer_bytes(&self) -> [u8; LAYER_BYTES as usize] {
         let mut out = [0u8; LAYER_BYTES as usize];
-        for (layer, rows) in self.layers.iter().zip(out.as_chunks_mut::<32>().0) {
+        let surface = self.surface.state();
+        for (layer, rows) in self.layers.iter().zip(out.as_chunks_mut::<48>().0) {
+            let tiling = f64::from(layer.tiling_m);
+            let place = self
+                .window
+                .corner
+                .map(|c| (c / tiling).rem_euclid(1.0) as f32);
+            let maps = surface
+                .map_slots
+                .get(&layer.id)
+                .map_or(0, |slot| u32::from(slot.has) | u32::from(slot.slice) << 8);
             let values = [
                 layer.base_color[0],
                 layer.base_color[1],
@@ -369,8 +648,9 @@ impl TerrainFeature {
                 layer.roughness,
                 layer.height_blend_contrast,
                 layer.tiling_m,
-                0.0,
-                0.0,
+                place[0],
+                place[1],
+                f32::from_bits(maps),
             ];
             for (chunk, value) in rows.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 *chunk = value.to_le_bytes();
@@ -403,9 +683,15 @@ impl TerrainFeature {
             },
             0,
         ];
-        for (chunk, value) in out[64..].as_chunks_mut::<4>().0.iter_mut().zip(info) {
+        for (chunk, value) in out[64..80].as_chunks_mut::<4>().0.iter_mut().zip(info) {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
+        let ground = self
+            .window
+            .corner
+            .map(|c| c.rem_euclid(GROUND_WRAP_M) as f32);
+        out[80..84].copy_from_slice(&ground[0].to_le_bytes());
+        out[84..88].copy_from_slice(&ground[1].to_le_bytes());
         out
     }
 }
@@ -460,6 +746,25 @@ fn stage(tile: &HeightfieldTile, slot: u32) -> (Upload, u16, u16) {
         low,
         high,
     )
+}
+
+/// The three map arrays at `size` texels a side with every level, a layer for each world
+/// layer.
+fn map_pool(device: &Device, size: u32) -> Result<[Texture; LAYER_MAPS], RhiError> {
+    let make = |map: usize| {
+        device.create_texture(
+            &TextureDesc::d2(
+                MAP_LABELS[map],
+                size,
+                size,
+                MAP_FORMATS[map],
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            )
+            .with_mips(TextureDesc::full_mip_count(size, size))
+            .with_layers(MAX_WORLD_LAYERS as u16),
+        )
+    };
+    Ok([make(0)?, make(1)?, make(2)?])
 }
 
 /// The window's height bounds and one view's frustum, for patch selection.
@@ -524,74 +829,32 @@ impl RenderFeature for TerrainFeature {
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let device = ctx.device;
-        let stages = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
-        let array = |sample| BindingType::SampledTexture {
-            sample,
-            dimension: ViewDimension::D2Array,
-            multisampled: false,
-        };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "terrain.data",
-            vec![
-                BindGroupLayoutEntry::new(0, stages, BindingType::UniformBuffer),
-                BindGroupLayoutEntry::new(1, ShaderStages::VERTEX, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(2, stages, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(3, stages, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(4, ShaderStages::VERTEX, array(SampleKind::Uint)),
-                BindGroupLayoutEntry::new(
-                    5,
-                    ShaderStages::FRAGMENT,
-                    array(SampleKind::Float { filterable: false }),
-                ),
-                BindGroupLayoutEntry::new(
-                    6,
-                    ShaderStages::FRAGMENT,
-                    array(SampleKind::Float { filterable: false }),
-                ),
-                BindGroupLayoutEntry::new(
-                    7,
-                    ShaderStages::FRAGMENT,
-                    array(SampleKind::Float { filterable: false }),
-                ),
-                BindGroupLayoutEntry::new(
-                    8,
-                    ShaderStages::FRAGMENT,
-                    array(SampleKind::Float { filterable: false }),
-                ),
-                BindGroupLayoutEntry::new(9, ShaderStages::FRAGMENT, BindingType::UniformBuffer),
-            ],
-        ))?;
-        let source = format!("{VIEW_WGSL}{GBUFFER_MODEL_WGSL}{TERRAIN_WGSL}");
-        let make = |label: &str, gbuffer: bool| {
-            let mut desc =
-                GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_terrain"));
-            desc.layouts = vec![ctx.view_layout, layout];
-            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-            if gbuffer {
-                desc.fragment = Some(ctx.shaders.stage(&source, "fs_terrain"));
-                desc.color_targets = vec![
-                    ColorTarget::new(Format::Rgba8UnormSrgb),
-                    ColorTarget::new(Format::Rgba16Float),
-                    ColorTarget::new(Format::Rgba16Float),
-                    ColorTarget::new(Format::Rg16Float),
-                    ColorTarget::new(Format::R32Uint),
-                ];
-                desc.raster = RasterState {
-                    cull: CullMode::Back,
-                    ..RasterState::default()
-                };
-            } else {
-                // Shadows see the ground from any side.
-                desc.fragment = Some(ctx.shaders.stage(&source, "fs_terrain_depth"));
-                desc.raster = RasterState {
-                    cull: CullMode::None,
-                    ..RasterState::default()
-                };
+        let error = |what: String| RenderError::Rhi(RhiError::Device(format!("terrain: {what}")));
+        let stage = {
+            let Some(mut runtime) = self.runtime() else {
+                return Err(error("no material runtime".into()));
+            };
+            match runtime.terrain_stage(TERRAIN_STAGE) {
+                Some(stage) => stage,
+                None => runtime
+                    .add_terrain_stage(terrain_stage())
+                    .map_err(|err| error(err.to_string()))?,
             }
-            ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let gbuffer = make("terrain.gbuffer", true)?;
-        let depth = make("terrain.depth", false)?;
+        let layout = device.create_bind_group_layout(&data_layout_desc())?;
+        let layers_layout = device.create_bind_group_layout(&layers_layout_desc())?;
+        // Shadows see the ground from any side, and need nothing of the material.
+        let source = format!("{VIEW_WGSL}{TERRAIN_GEOMETRY_WGSL}");
+        let mut desc =
+            GraphicsPipelineDesc::new("terrain.depth", ctx.shaders.stage(&source, "vs_terrain"));
+        desc.layouts = vec![ctx.view_layout, layout];
+        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_terrain_depth"));
+        desc.raster = RasterState {
+            cull: CullMode::None,
+            ..RasterState::default()
+        };
+        let depth = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         // At least two layers, so the textures are arrays.
         let pool_slots = self.config.pool_slots.clamp(2, u32::from(u16::MAX));
@@ -616,9 +879,17 @@ impl RenderFeature for TerrainFeature {
             ))
         };
         self.gpu = Some(Gpu {
-            gbuffer,
+            stage,
             depth,
             layout,
+            layers_layout,
+            maps: map_pool(device, 1)?,
+            map_size: 1,
+            sampler: device.create_sampler(&SamplerDesc {
+                address: AddressMode::Repeat,
+                anisotropy: 8,
+                ..SamplerDesc::linear("terrain.layers")
+            })?,
             heights: pool("terrain.heights", TILE, Format::R16Uint)?,
             normals: pool("terrain.normals", TILE, Format::Rg8Unorm)?,
             quads: pool("terrain.quads", TILE_QUADS, Format::R8Unorm)?,
@@ -660,6 +931,43 @@ impl RenderFeature for TerrainFeature {
         let (heights, normals, quads) = (gpu.heights, gpu.normals, gpu.quads);
         let (weights, layers) = (gpu.weights, gpu.layers);
         let (params, table, slots, pool_slots) = (gpu.params, gpu.table, gpu.slots, gpu.pool_slots);
+        // The map pool is made at its real size when the first map arrives.
+        let (map_uploads, size) = {
+            let mut surface = self.surface.state();
+            (std::mem::take(&mut surface.map_uploads), surface.map_size)
+        };
+        if !map_uploads.is_empty() {
+            if let Some(gpu) = &mut self.gpu
+                && gpu.map_size != size
+            {
+                let maps = map_pool(ctx.device, size)?;
+                for old in std::mem::replace(&mut gpu.maps, maps) {
+                    ctx.device.destroy_texture(old);
+                }
+                gpu.map_size = size;
+            }
+            let maps = self.gpu.as_ref().map(|gpu| gpu.maps);
+            for upload in map_uploads {
+                let Some(maps) = maps else {
+                    break;
+                };
+                let mut side = size;
+                for (mip, level) in upload.levels.iter().enumerate() {
+                    ctx.device.write_texture(
+                        maps[upload.map],
+                        &TextureRegion {
+                            mip: mip as u32,
+                            origin: [0, 0, u32::from(upload.slice)],
+                            extent: [side, side, 1],
+                            aspect: TextureAspect::All,
+                        },
+                        level,
+                        Some(side * 4),
+                    )?;
+                    side = (side / 2).max(1);
+                }
+            }
+        }
         for upload in self.uploads.drain(..) {
             if upload.slot >= pool_slots {
                 continue;
@@ -762,8 +1070,34 @@ impl RenderFeature for TerrainFeature {
         self.patch_cursor += self.patches.len();
         self.patches_drawn += u64::from(count);
 
-        let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
+        // The material's pipeline and instance, valid for this frame.
+        let draw = if shadow {
+            None
+        } else {
+            let draw = self
+                .runtime()
+                .and_then(|mut runtime| runtime.terrain_draw(self.surface.material(), gpu.stage));
+            let Some(draw) = draw else {
+                // The id names no terrain material, or its pipeline compiles with the
+                // fallback off.
+                self.patch_cursor -= self.patches.len();
+                self.patches_drawn -= u64::from(count);
+                return;
+            };
+            self.fallback_draws += u64::from(draw.fallback);
+            Some(draw)
+        };
+        let pipeline = draw.map_or(gpu.depth, |draw| draw.pipeline);
+        let material_group = draw.map(|draw| draw.bind_group);
         let (layout, view_layout) = (gpu.layout, ctx.view_layout);
+        let layers_layout = gpu.layers_layout;
+        let layer_resources = vec![
+            BindingResource::buffer(gpu.layers),
+            BindingResource::Texture(gpu.maps[0]),
+            BindingResource::Texture(gpu.maps[1]),
+            BindingResource::Texture(gpu.maps[2]),
+            BindingResource::Sampler(gpu.sampler),
+        ];
         let resources = vec![
             BindingResource::buffer(gpu.params),
             BindingResource::buffer(gpu.patches),
@@ -774,7 +1108,6 @@ impl RenderFeature for TerrainFeature {
             BindingResource::Texture(gpu.quads),
             BindingResource::Texture(gpu.weights[0]),
             BindingResource::Texture(gpu.weights[1]),
-            BindingResource::buffer(gpu.layers),
         ];
         let name = if shadow {
             TERRAIN_SHADOW_PASS
@@ -820,6 +1153,17 @@ impl RenderFeature for TerrainFeature {
                         1,
                         &BindGroupDesc::sequential("terrain.data", layout, resources),
                     );
+                    if let Some(material_group) = material_group {
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "terrain.layers",
+                                layers_layout,
+                                layer_resources,
+                            ),
+                        );
+                        ctx.encoder.set_bind_group(3, material_group);
+                    }
                     ctx.encoder.draw(PATCH_VERTICES, count, 0, first);
                     ctx.end_render_pass();
                 })
@@ -860,6 +1204,19 @@ impl RenderFeature for TerrainFeature {
                 }
                 None => false,
             },
+            LAYER_MAP_SIZE => match value.as_f64() {
+                Some(size) => {
+                    // The map pool is sized when the first layer gets maps.
+                    let mut surface = self.surface.state();
+                    if surface.map_slots.is_empty() {
+                        let size = (size.clamp(64.0, 2048.0) as u32).next_power_of_two();
+                        self.config.layer_map_size = size;
+                        surface.map_size = size;
+                    }
+                    true
+                }
+                None => false,
+            },
             _ => false,
         }
     }
@@ -869,6 +1226,11 @@ impl RenderFeature for TerrainFeature {
             ("terrain.tiles_pooled", self.pooled.len() as u64),
             ("terrain.tiles_dropped", self.dropped),
             ("terrain.patches_drawn", self.patches_drawn),
+            (
+                "terrain.layers_with_maps",
+                self.surface.layers_with_maps() as u64,
+            ),
+            ("terrain.fallback_draws", self.fallback_draws),
         ]
     }
 }
@@ -917,11 +1279,16 @@ mod tests {
         .unwrap()
     }
 
+    /// A feature with no material runtime: the CPU side only.
     fn feature(pool_slots: u32) -> TerrainFeature {
-        TerrainFeature::new(TerrainRenderConfig {
-            pool_slots,
-            ..TerrainRenderConfig::default()
-        })
+        TerrainFeature::with_runtime(
+            None,
+            TerrainRenderConfig {
+                pool_slots,
+                layer_map_size: 4,
+                ..TerrainRenderConfig::default()
+            },
+        )
     }
 
     #[test]
@@ -1060,7 +1427,7 @@ mod tests {
         let mut f = feature(4);
         f.sync(&terrain);
         assert_eq!(f.layers.len(), 2);
-        // The table: two rows of four floats a layer.
+        // The table: three rows of four floats a layer.
         let table = f.layer_bytes();
         let float = |at: usize| f32::from_le_bytes(table[at * 4..at * 4 + 4].try_into().unwrap());
         assert_eq!(
@@ -1068,11 +1435,13 @@ mod tests {
             [0.8, 0.7, 0.5, 0.9]
         );
         assert_eq!(
-            [float(8), float(9), float(10), float(11)],
+            [float(12), float(13), float(14), float(15)],
             [0.4, 0.5, 0.6, 0.6]
         );
-        assert_eq!([float(12), float(13)], [0.25, 3.0]);
-        assert!(table[64..].iter().all(|b| *b == 0));
+        assert_eq!([float(16), float(17)], [0.25, 3.0]);
+        // No layer has maps.
+        assert_eq!([float(8).to_bits(), float(20).to_bits()], [0, 0]);
+        assert!(table[96..].iter().all(|b| *b == 0));
         // The slot's layer bytes: layer 1 is not in the table, layer 2 is its row 1, and
         // the six unused slots have none.
         assert!(f.place_window(WorldPos::ORIGIN, WorldPos::ORIGIN, 4));
@@ -1080,6 +1449,24 @@ mod tests {
         let cells = (f.window.cells * f.window.cells) as usize;
         let bytes = &f.bytes[cells * 4 + slot * 16 + 8..][..8];
         assert_eq!(bytes, &[255, 1, 255, 255, 255, 255, 255, 255]);
+        // Where the window's anchor is in each layer's tiling, in repeats, and on the
+        // wrapped ground. With two short levels the window's corner is at world
+        // (-128, -128): a whole number of the sand's 4 m repeats, and a third of a repeat
+        // into the rock's 3 m.
+        f.set_lod(LodConfig::new(&[50.0, 120.0], 0.3).unwrap());
+        let eye = WorldPos(DVec3::new(10.0, 0.0, 70.0));
+        assert!(f.place_window(eye, WorldPos::ORIGIN, 4));
+        assert_eq!(f.window.corner, [-128.0, -128.0]);
+        let table = f.layer_bytes();
+        let float = |at: usize| f32::from_le_bytes(table[at * 4..at * 4 + 4].try_into().unwrap());
+        assert_eq!([float(6), float(7)], [0.0, 0.0]);
+        // -128 / 3 is -42 and two thirds: a third of a repeat past the one before.
+        assert!((float(18) - 1.0 / 3.0).abs() < 1e-6 && (float(19) - 1.0 / 3.0).abs() < 1e-6);
+        let block = f.params_bytes();
+        assert_eq!(block[80..84], 896.0f32.to_le_bytes());
+        assert_eq!(block[84..88], 896.0f32.to_le_bytes());
+        f.set_lod(LodConfig::default());
+        assert!(f.place_window(WorldPos::ORIGIN, WorldPos::ORIGIN, 4));
         // A new table is picked up at the next sync, with no tile staged again.
         f.uploads.clear();
         terrain
@@ -1135,7 +1522,177 @@ mod tests {
         assert!(f.apply_setting(TILE_POOL_SLOTS, &SettingValue::Int(5)));
         assert_eq!(f.config().pool_slots, 256);
         assert!(!f.apply_setting("terrain.vt_cache_size", &SettingValue::Int(1)));
+        // The map pool's side is a power of two, until a layer has maps.
+        assert!(f.apply_setting(LAYER_MAP_SIZE, &SettingValue::Int(300)));
+        assert_eq!(f.config().layer_map_size, 512);
+        assert!(f.apply_setting(LAYER_MAP_SIZE, &SettingValue::Int(8)));
+        assert_eq!(f.config().layer_map_size, 64);
+        let texels = vec![255u8; 64 * 64 * 4];
+        let maps = TerrainLayerMaps {
+            size: 64,
+            base_color: Some(&texels),
+            ..TerrainLayerMaps::default()
+        };
+        f.set_layer_maps(TerrainLayerId(1), &maps).unwrap();
+        assert!(f.apply_setting(LAYER_MAP_SIZE, &SettingValue::Int(1024)));
+        assert_eq!(f.config().layer_map_size, 64);
         f.set_debug_view(TerrainDebugView::Lod);
         assert_eq!(f.params_bytes()[72..76], 1u32.to_le_bytes());
+    }
+
+    fn uploads(f: &TerrainFeature) -> usize {
+        f.surface.state().map_uploads.len()
+    }
+
+    fn all_uploads(f: &TerrainFeature, check: impl Fn(&MapUpload) -> bool) -> bool {
+        f.surface.state().map_uploads.iter().all(check)
+    }
+
+    #[test]
+    fn layer_maps_take_a_place_in_the_pool_and_reach_the_table() {
+        let mut terrain = Terrain::new(grid());
+        terrain.insert_tile(tile(8, 8, 129, |_, _| 0)).unwrap();
+        terrain
+            .set_layers(vec![
+                TerrainLayer::new(TerrainLayerId(7), "sand", [0.8, 0.7, 0.5]),
+                TerrainLayer::new(TerrainLayerId(2), "rock", [0.4, 0.5, 0.6]),
+            ])
+            .unwrap();
+        let mut f = feature(4);
+        f.sync(&terrain);
+        // The pool is 4 texels a side here; an 8 texel map is stored from its second level.
+        let colour = vec![200u8; 8 * 8 * 4];
+        let surface = vec![100u8; 4 * 4 * 4];
+        f.set_layer_maps(
+            TerrainLayerId(2),
+            &TerrainLayerMaps {
+                size: 8,
+                base_color: Some(&colour),
+                ..TerrainLayerMaps::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(f.layers_with_maps(), 1);
+        assert_eq!(uploads(&f), 1);
+        {
+            let surface = f.surface.state();
+            let upload = &surface.map_uploads[0];
+            assert_eq!((upload.slice, upload.map), (0, 0));
+            assert_eq!(
+                upload.levels.iter().map(Vec::len).collect::<Vec<_>>(),
+                [64, 16, 4]
+            );
+        }
+        // The rock's row says: a colour map, in array layer 0. The sand has none.
+        let bits = |f: &TerrainFeature, layer: usize| {
+            let table = f.layer_bytes();
+            u32::from_le_bytes(table[layer * 48 + 32..][..4].try_into().unwrap())
+        };
+        assert_eq!((bits(&f, 0), bits(&f, 1)), (0, 0b001));
+        // A second layer takes the next array layer; new maps for the first replace its
+        // uploads and keep its place.
+        f.set_layer_maps(
+            TerrainLayerId(7),
+            &TerrainLayerMaps {
+                size: 4,
+                normal: Some(&surface),
+                surface: Some(&surface),
+                ..TerrainLayerMaps::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((bits(&f, 0), bits(&f, 1)), (0b110 | 1 << 8, 0b001));
+        f.set_layer_maps(
+            TerrainLayerId(2),
+            &TerrainLayerMaps {
+                size: 4,
+                surface: Some(&surface),
+                ..TerrainLayerMaps::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(bits(&f, 1), 0b100);
+        assert_eq!(uploads(&f), 3);
+        assert!(all_uploads(&f, |u| u.slice != 0 || u.map == 2));
+        // Bad maps change nothing.
+        let before = uploads(&f);
+        assert!(matches!(
+            f.set_layer_maps(
+                TerrainLayerId(2),
+                &TerrainLayerMaps {
+                    size: 2,
+                    ..TerrainLayerMaps::default()
+                }
+            ),
+            Err(TerrainMapError::BadSize { size: 2, pool: 4 })
+        ));
+        assert_eq!((uploads(&f), bits(&f, 1)), (before, 0b100));
+        // A handle taken from the feature is the same surface.
+        let handle = f.surface();
+        handle.set_material(Some(MaterialId(7)));
+        assert_eq!(f.surface().material(), Some(MaterialId(7)));
+        assert_eq!(handle.layers_with_maps(), 2);
+        // Cleared maps give the place back; the pool holds sixteen layers and no more.
+        f.clear_layer_maps(TerrainLayerId(2));
+        assert_eq!((f.layers_with_maps(), bits(&f, 1)), (1, 0));
+        assert!(all_uploads(&f, |u| u.slice == 1));
+        let none = TerrainLayerMaps {
+            size: 4,
+            ..TerrainLayerMaps::default()
+        };
+        for id in 100..115 {
+            f.set_layer_maps(TerrainLayerId(id), &none).unwrap();
+        }
+        assert_eq!(
+            f.set_layer_maps(TerrainLayerId(200), &none),
+            Err(TerrainMapError::PoolFull)
+        );
+        // A layer that already has a place can still be given new maps.
+        assert_eq!(f.set_layer_maps(TerrainLayerId(7), &none), Ok(()));
+        assert_eq!(f.counters()[3], ("terrain.layers_with_maps", 16));
+    }
+
+    #[test]
+    fn the_stage_meets_the_terrain_domains_contract() {
+        let stage = terrain_stage();
+        assert_eq!(stage.name, TERRAIN_STAGE);
+        // Groups 1 and 2 only; the texel function the material's map node calls.
+        assert!(!stage.wgsl.contains("@group(0)") && !stage.wgsl.contains("@group(3)"));
+        assert!(stage
+            .wgsl
+            .contains("fn terrain_layer_texel(map: u32, layer: u32,"));
+        assert!(stage.wgsl.contains(&format!("fn {}(", stage.vertex_entry)));
+        assert!(stage
+            .wgsl
+            .contains(&format!("fn {}(", stage.fragment_entry)));
+        assert_eq!(stage.layout.entries.len(), 9);
+        assert_eq!(stage.layers_layout.entries.len(), 5);
+        // The table's size in the shader is the feature's.
+        assert!(stage.wgsl.contains(&format!(
+            "rows: array<vec4<f32>, {}>",
+            MAX_WORLD_LAYERS * LAYER_ROWS
+        )));
+        // A cook with no device takes the stage: the standard pipeline and one for each
+        // terrain material.
+        let mut cook = euc_materials::PsoCook::new(euc_materials::MaterialSettings::default());
+        cook.add_terrain_stage(stage.clone()).unwrap();
+        assert!(cook.add_terrain_stage(stage).is_err());
+        let mut material = euc_materials::standard_terrain_material();
+        material.name = "ground".into();
+        cook.add_material(material).unwrap();
+        let labels: Vec<String> = cook
+            .manifest()
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|record| record.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "materials.ground.terrain.cdlod",
+                "materials.fallback.terrain.cdlod"
+            ]
+        );
     }
 }

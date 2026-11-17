@@ -302,6 +302,8 @@ impl RenderFeature for MaterialFeature {
             ("decals.invalid", u64::from(c.decals_invalid)),
             ("particle.stages", u64::from(c.particle_stages)),
             ("particle.fallback", u64::from(c.particle_fallback)),
+            ("terrain.stages", u64::from(c.terrain_stages)),
+            ("terrain.fallback", u64::from(c.terrain_fallback)),
         ];
         if let Some(clock) = &self.clock {
             out.push(("gpu_us", clock.last_us));
