@@ -15,7 +15,7 @@ struct TerrainParams {
     // fraction of each level's band spent blending.
     eye: vec4<f32>,
     ranges: array<vec4<f32>, 2>,
-    // x: levels; y: window cells per side; z: debug view.
+    // x: levels; y: window cells per side; z: debug view (1 levels, 2 weights).
     info: vec4<u32>,
 };
 @group(1) @binding(0) var<uniform> u_terrain: TerrainParams;
@@ -23,11 +23,21 @@ struct TerrainParams {
 @group(1) @binding(1) var<storage, read> patches: array<vec4<i32>>;
 // Pool slot of each window cell, row by row, or NO_TILE.
 @group(1) @binding(2) var<storage, read> tile_table: array<u32>;
-// x: height of quantised 0 relative to the scene origin; y: metres per height step.
+// x: height of quantised 0 relative to the scene origin; y: metres per height step; z and
+// w: as bits, the world layer of each of the tile's eight layer slots, a byte each, 255
+// for none.
 @group(1) @binding(3) var<storage, read> slot_params: array<vec4<f32>>;
 @group(1) @binding(4) var tile_heights: texture_2d_array<u32>;
 @group(1) @binding(5) var tile_normals: texture_2d_array<f32>;
 @group(1) @binding(6) var tile_quads: texture_2d_array<f32>;
+// Layer weights: slots 0 to 3, then slots 4 to 7.
+@group(1) @binding(7) var tile_weights_a: texture_2d_array<f32>;
+@group(1) @binding(8) var tile_weights_b: texture_2d_array<f32>;
+// Two rows a world layer: (colour, roughness), then (blend contrast, tiling, -, -).
+struct LayerTable {
+    rows: array<vec4<f32>, 32>,
+};
+@group(1) @binding(9) var<uniform> u_layers: LayerTable;
 
 const NO_TILE: u32 = 0xffffffffu;
 const TILE_QUADS: i32 = 128;
@@ -203,6 +213,56 @@ fn tile_normal(texel: TileTexel) -> vec3<f32> {
     return normalize(mix(mix(n00, n10, f.x), mix(n01, n11, f.x), f.y));
 }
 
+// One weight plane around the fragment, blended like the normals.
+fn plane_weights(plane: texture_2d_array<f32>, texel: TileTexel) -> vec4<f32> {
+    let base = min(vec2<i32>(texel.local), vec2<i32>(TILE_QUADS - 1));
+    let f = texel.local - vec2<f32>(base);
+    let slot = i32(texel.slot);
+    let w00 = textureLoad(plane, base, slot, 0);
+    let w10 = textureLoad(plane, base + vec2<i32>(1, 0), slot, 0);
+    let w01 = textureLoad(plane, base + vec2<i32>(0, 1), slot, 0);
+    let w11 = textureLoad(plane, base + vec2<i32>(1, 1), slot, 0);
+    return mix(mix(w00, w10, f.x), mix(w01, w11, f.x), f.y);
+}
+
+const UNPAINTED: vec4<f32> = vec4<f32>(0.35, 0.35, 0.35, 0.9);
+const CONTRAST_POWER: f32 = 8.0;
+
+// Adds four layer slots' shares to `sum` (colour times share, roughness times share) and
+// returns the shares' total. `ids` holds the slots' world layers, a byte each.
+fn add_layers(weights: vec4<f32>, ids: u32, sum: ptr<function, vec4<f32>>) -> f32 {
+    var total = 0.0;
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let id = (ids >> (8u * k)) & 255u;
+        let weight = weights[k];
+        if (id == 255u || weight <= 0.0) {
+            continue;
+        }
+        let surface = u_layers.rows[id * 2u];
+        let share = pow(weight, 1.0 + CONTRAST_POWER * u_layers.rows[id * 2u + 1u].x);
+        *sum = *sum + surface * share;
+        total = total + share;
+    }
+    return total;
+}
+
+// The colour (rgb) and roughness (a) of the tile's layers at the fragment.
+fn blend_layers(texel: TileTexel) -> vec4<f32> {
+    let params = slot_params[texel.slot];
+    let ids_a = bitcast<u32>(params.z);
+    let ids_b = bitcast<u32>(params.w);
+    var sum = vec4<f32>(0.0);
+    var total = add_layers(plane_weights(tile_weights_a, texel), ids_a, &sum);
+    // Most tiles have four layers or fewer: the second plane is read only when used.
+    if (ids_b != 0xffffffffu) {
+        total = total + add_layers(plane_weights(tile_weights_b, texel), ids_b, &sum);
+    }
+    if (total <= 0.0) {
+        return UNPAINTED;
+    }
+    return sum / total;
+}
+
 fn terrain_oct_wrap(v: vec2<f32>) -> vec2<f32> {
     return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
 }
@@ -237,14 +297,17 @@ fn fs_terrain(in: TerrainVsOut) -> TerrainGBuffer {
         discard;
     }
     var out: TerrainGBuffer;
-    // Until layers are drawn the ground is a plain mid grey; alpha is the occlusion.
-    var colour = vec3<f32>(0.35, 0.35, 0.35);
+    let surface = blend_layers(texel);
+    var colour = surface.rgb;
     if (u_terrain.info.z == 1u) {
         colour = level_colour(in.level);
+    } else if (u_terrain.info.z == 2u) {
+        colour = plane_weights(tile_weights_a, texel).rgb;
     }
+    // Alpha is the occlusion.
     out.albedo = vec4<f32>(colour, 1.0);
     // Normal, roughness, metallic.
-    out.normal_material = vec4<f32>(terrain_oct_encode(tile_normal(texel)), 0.9, 0.0);
+    out.normal_material = vec4<f32>(terrain_oct_encode(tile_normal(texel)), surface.a, 0.0);
     // No emission; the standard shading model.
     out.emissive = vec4<f32>(0.0, 0.0, 0.0, gb_model_word(0u, 0u));
     let cur = in.cur_clip.xy / in.cur_clip.w;

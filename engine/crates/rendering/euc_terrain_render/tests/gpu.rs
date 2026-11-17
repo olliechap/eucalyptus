@@ -10,8 +10,10 @@ use euc_renderer::{
     RenderFeature, RenderGraph, Renderer, RendererDesc, TextureRead, View, ViewId, GBUFFER_ALBEDO,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
-use euc_terrain::{HeightfieldTile, Terrain, TerrainLayerId, TileParts};
-use euc_terrain_render::{LodConfig, TerrainDebugView, TerrainFeature, TerrainRenderConfig};
+use euc_terrain::{HeightfieldTile, Terrain, TerrainLayer, TerrainLayerId, TileParts};
+use euc_terrain_render::{
+    blend_layers, LodConfig, TerrainDebugView, TerrainFeature, TerrainRenderConfig,
+};
 use euc_world::{CellId, GridDesc};
 
 const SIZE: u32 = 128;
@@ -317,4 +319,176 @@ fn a_shadow_view_beside_the_main_view_renders() {
             time: 0.0,
         })
         .expect("frame with a shadow view");
+}
+
+// ---------- Layers ----------
+
+/// Weight of the red layer at world X: full up to 20 m, none from 60 m, a ramp between.
+fn red_weight(x: usize) -> u8 {
+    (255.0 * ((60.0 - x as f32) / 40.0).clamp(0.0, 1.0)).round() as u8
+}
+
+/// Flat ground over cell (8, 8), from the world origin to (128, 128), painted with three of
+/// its eight layer slots: red fading into blue along X for z under 100 (slots 0 and 1), and
+/// green from z = 100 on (slot 4, in the second weight plane).
+fn painted_terrain(blue_contrast: f32) -> Terrain {
+    let n = 129usize;
+    let mut weights = vec![[0u8; 4]; 2 * n * n];
+    for j in 0..n {
+        for i in 0..n {
+            if j < 100 {
+                let red = red_weight(i);
+                weights[j * n + i] = [red, 255 - red, 0, 0];
+            } else {
+                weights[n * n + j * n + i] = [255, 0, 0, 0];
+            }
+        }
+    }
+    let tile = HeightfieldTile::new(TileParts {
+        cell: CellId::new(0, 8, 8, 0).unwrap(),
+        resolution: 129,
+        spacing_m: 1.0,
+        height_scale_log2: -5,
+        height_offset_steps: 0,
+        heights: vec![0; n * n],
+        normals: vec![OctNormal16::encode(Vec3::Y); n * n],
+        weights,
+        // Slots 2, 3 and 5 to 7 name layers the world does not have.
+        layer_ids: (10..18).map(TerrainLayerId).collect(),
+        holes: vec![0; 128 * 128 / 8],
+        quad_material: vec![0; 128 * 128],
+    })
+    .unwrap();
+    let mut terrain = Terrain::new(grid());
+    terrain.insert_tile(tile).unwrap();
+    terrain.set_layers(layers(blue_contrast)).unwrap();
+    terrain
+}
+
+/// The world's table, in another order than the tile's slots.
+fn layers(blue_contrast: f32) -> Vec<TerrainLayer> {
+    vec![
+        TerrainLayer::new(TerrainLayerId(14), "green", [0.0, 0.8, 0.1]),
+        TerrainLayer {
+            height_blend_contrast: blue_contrast,
+            ..TerrainLayer::new(TerrainLayerId(11), "blue", [0.05, 0.1, 0.9])
+        },
+        TerrainLayer::new(TerrainLayerId(10), "red", [0.9, 0.1, 0.05]),
+    ]
+}
+
+fn srgb(linear: f32) -> f32 {
+    let c = linear.clamp(0.0, 1.0);
+    let encoded = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    encoded * 255.0
+}
+
+/// The albedo the feature should write at world `(x, z)` of the painted terrain: the CPU
+/// blend of the layers at that sample's weights, as 8-bit sRGB.
+fn expected_albedo(x: usize, z: usize, table: &[TerrainLayer]) -> [f32; 3] {
+    let layer = |id: u16| table.iter().find(|l| l.id == TerrainLayerId(id));
+    let mut weights = [0.0f32; 8];
+    if z < 100 {
+        let red = f32::from(red_weight(x)) / 255.0;
+        (weights[0], weights[1]) = (red, 1.0 - red);
+    } else {
+        weights[4] = 1.0;
+    }
+    let slots = [10, 11, 12, 13, 14, 15, 16, 17].map(layer);
+    blend_layers(weights, slots).0.map(srgb)
+}
+
+fn painted_view() -> View {
+    camera(at(40.0, 150.0, 60.0), at(40.0, 0.0, 80.0))
+}
+
+#[test]
+fn layers_blend_by_their_weights_into_the_albedo() {
+    let ground = painted_terrain(0.0);
+    let Some(mut rig) = Rig::new(&ground, short_ranges(), TerrainDebugView::Off) else {
+        return;
+    };
+    let view = painted_view();
+    let pixels = rig.render(&view);
+    let table = layers(0.0);
+    // Red, the ramp, blue, and green from the second weight plane. Samples on whole metres,
+    // so the weights there are the texels themselves.
+    for (x, z) in [
+        (10, 30),
+        (30, 40),
+        (40, 30),
+        (50, 60),
+        (70, 30),
+        (30, 110),
+        (90, 120),
+    ] {
+        let (px, py) = rig
+            .pixel_of(&view, at(x as f64, 0.0, z as f64))
+            .unwrap_or_else(|| panic!("({x}, {z}) is off screen"));
+        let got = pixels[(py * SIZE + px) as usize];
+        let want = expected_albedo(x, z, &table);
+        for channel in 0..3 {
+            // A pixel is about a metre across: allow the ramp's change over that.
+            assert!(
+                (f32::from(got[channel]) - want[channel]).abs() <= 12.0,
+                "({x}, {z}): {got:?} against {want:?}"
+            );
+        }
+    }
+    // The ends of the ramp are the layers' own colours to within rounding.
+    let (px, py) = rig.pixel_of(&view, at(10.0, 0.0, 30.0)).unwrap();
+    let red = pixels[(py * SIZE + px) as usize];
+    let want = expected_albedo(10, 30, &table);
+    assert!(
+        (0..3).all(|c| (f32::from(red[c]) - want[c]).abs() <= 2.0),
+        "{red:?}"
+    );
+}
+
+#[test]
+fn contrast_sharpens_a_layers_edge() {
+    let view = painted_view();
+    let mut blue_at_the_middle = Vec::new();
+    for contrast in [0.0, 1.0] {
+        let ground = painted_terrain(contrast);
+        let Some(mut rig) = Rig::new(&ground, short_ranges(), TerrainDebugView::Off) else {
+            return;
+        };
+        let pixels = rig.render(&view);
+        let (px, py) = rig.pixel_of(&view, at(40.0, 0.0, 30.0)).unwrap();
+        let got = pixels[(py * SIZE + px) as usize];
+        let want = expected_albedo(40, 30, &layers(contrast));
+        assert!(
+            (0..3).all(|c| (f32::from(got[c]) - want[c]).abs() <= 12.0),
+            "contrast {contrast}: {got:?} against {want:?}"
+        );
+        blue_at_the_middle.push(got[2]);
+    }
+    // Halfway along the ramp the soft blue layer shows; the sharp one has not come in yet.
+    assert!(
+        blue_at_the_middle[0] > 150 && blue_at_the_middle[1] < 100,
+        "{blue_at_the_middle:?}"
+    );
+}
+
+#[test]
+fn the_weights_view_shows_the_first_plane() {
+    let ground = painted_terrain(0.0);
+    let Some(mut rig) = Rig::new(&ground, short_ranges(), TerrainDebugView::Weights) else {
+        return;
+    };
+    let view = painted_view();
+    let pixels = rig.render(&view);
+    let mut at_point = |x: f64, z: f64| {
+        let (px, py) = rig.pixel_of(&view, at(x, 0.0, z)).unwrap();
+        pixels[(py * SIZE + px) as usize]
+    };
+    // Slot 0 is red, slot 1 green; the second plane's ground has no weight in the first.
+    assert_eq!(at_point(10.0, 30.0), [255, 0, 0, 255]);
+    assert_eq!(at_point(70.0, 30.0), [0, 255, 0, 255]);
+    assert_eq!(at_point(30.0, 110.0)[..3], [0, 0, 0]);
 }
