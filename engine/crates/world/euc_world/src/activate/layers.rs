@@ -29,6 +29,7 @@ use euc_ecs::{EcsError, Entity, EntityGuid, Event, World};
 use euc_reflect::Value;
 
 use super::instances::{plan_run, step_runs};
+use super::persist::PersistShared;
 use super::{Activation, ActivationCounters, LiveCell};
 use crate::entities::{parse_entities, EntityPayload, ENTITIES_KIND};
 use crate::instance::{LevelPayload, INSTANCES_KIND, LEVEL_KIND};
@@ -158,6 +159,7 @@ fn layer_key(priorities: &BTreeMap<DataLayerId, i16>, layer: DataLayerId) -> Sou
 #[allow(clippy::too_many_arguments)]
 pub(super) fn place_entity(
     counters: &mut ActivationCounters,
+    persist: &mut PersistShared,
     priorities: &BTreeMap<DataLayerId, i16>,
     live: &mut LiveCell,
     cell: CellId,
@@ -177,6 +179,10 @@ pub(super) fn place_entity(
     let component_error = |path: &str, err: &dyn std::fmt::Display| {
         format!("entity {guid:016x} component `{path}`: {err}")
     };
+    // WPART-13: an entity the cell's delta lists as removed is spawned from no source.
+    if live.persist.suppressed(persist, guid) {
+        return Ok(Placed::Skipped);
+    }
 
     if let Some(existing) = world.guid_entity(EntityGuid(guid)) {
         // Base content never overrides: a live guid is an entity carried out of its cell, or
@@ -225,11 +231,18 @@ pub(super) fn place_entity(
         if key > owner_key {
             // An override. What the owner gave each component this layer touches is kept, so
             // it can be put back.
+            // WPART-13: the player's changes are read back first and put on top again below,
+            // and what is kept is the authored value, not the player's.
+            live.persist.before_write(persist, world, guid);
             for (path, _) in &components {
                 if find(&record.sources[0].components, path).is_some() {
                     continue;
                 }
-                match world.get_value(existing, path) {
+                let before = match live.persist.authored(guid, path) {
+                    Some(authored) => Ok(Some(authored)),
+                    None => world.get_value(existing, path),
+                };
+                match before {
                     Ok(Some(before)) => record.sources[0].components.push((path.clone(), before)),
                     Ok(None) => counters.override_components_skipped += 1,
                     Err(err) => return Err(decode(component_error(path, &err))),
@@ -250,6 +263,9 @@ pub(super) fn place_entity(
                     .apply(path, world)
                     .map_err(|err| decode(component_error(path, &err)))?;
             }
+            let written = record.sources[at].components.iter();
+            live.persist
+                .rewritten(persist, world, guid, written.map(|(path, _)| path.as_str()));
             return Ok(Placed::Overrode);
         }
 
@@ -257,16 +273,22 @@ pub(super) fn place_entity(
         // is spawned again with this layer's components, and the old owner becomes an
         // override with the values it had for them. A component only the old owner had goes
         // with the old entity, as it would on a fresh load.
+        // WPART-13: the player's changes are read back before the entity is spawned again.
+        live.persist.before_write(persist, world, guid);
         let old = &mut record.sources[0];
         let mut kept = Vec::new();
         for (path, _) in &components {
             // The old owner's own value: what was kept when something overrode it, else what
-            // the world holds, which nothing has overridden.
+            // it was spawned with (WPART-13), else what the world holds, which nothing has
+            // overridden.
             let value = match find(&old.components, path) {
                 Some(value) => Some(value.clone()),
-                None => world
-                    .get_value(existing, path)
-                    .map_err(|err| decode(component_error(path, &err)))?,
+                None => match live.persist.authored(guid, path) {
+                    Some(authored) => Some(authored),
+                    None => world
+                        .get_value(existing, path)
+                        .map_err(|err| decode(component_error(path, &err)))?,
+                },
             };
             match value {
                 Some(value) => kept.push((path.clone(), value)),
@@ -309,6 +331,14 @@ pub(super) fn place_entity(
         record
             .apply_all(world)
             .map_err(|err| decode(format!("entity {guid:016x}: {err}")))?;
+        let written = record.sources[0].components.iter();
+        live.persist.spawned(
+            persist,
+            world,
+            entity,
+            guid,
+            written.map(|(path, _)| path.as_str()),
+        );
         return Ok(Placed::Spawned);
     }
 
@@ -329,6 +359,10 @@ pub(super) fn place_entity(
             .set_value(entity, path, &value)
             .map_err(|err| decode(component_error(path, &err)))?;
     }
+    let written = parsed
+        .components(index)
+        .map(|component| component.type_path);
+    live.persist.spawned(persist, world, entity, guid, written);
     Ok(Placed::Spawned)
 }
 
@@ -451,6 +485,7 @@ impl Activation {
                 }
                 let placed = place_entity(
                     &mut self.counters,
+                    &mut self.persist,
                     &self.layer_priorities,
                     live,
                     cell,
@@ -477,6 +512,7 @@ impl Activation {
             Some(Some(layer)),
             &self.placers,
             &mut self.counters,
+            &mut self.persist,
             live,
             cell,
             payloads,
@@ -544,10 +580,15 @@ impl Activation {
             let source = record.sources.remove(at);
             budget.entities_left -= 1;
             self.counters.overrides_restored += 1;
+            // WPART-13: the player's changes survive the values being put back.
+            live.persist.before_write(&mut self.persist, world, guid);
             for (path, _) in &source.components {
                 // Gameplay may have despawned the entity; that is not an error.
                 let _ = record.apply(path, world);
             }
+            let written = source.components.iter().map(|(path, _)| path.as_str());
+            live.persist
+                .rewritten(&mut self.persist, world, guid, written);
             if record.sources.len() == 1 {
                 live.overridden.remove(&guid);
             }
@@ -562,6 +603,8 @@ impl Activation {
             }
             state.entities.pop();
             let guid = world.get::<EntityGuid>(entity).map(|guid| guid.0);
+            // WPART-13: read back before it goes.
+            live.persist.retire(&mut self.persist, world, entity);
             if world.despawn(entity).is_ok() {
                 budget.entities_left -= 1;
                 self.counters.entities_despawned += 1;
@@ -598,6 +641,14 @@ impl Activation {
                 let _ = world.set_value(heir, path, value);
             }
             let _ = record.apply_all(world);
+            let written = record.sources[0].components.iter();
+            live.persist.spawned(
+                &mut self.persist,
+                world,
+                heir,
+                guid,
+                written.map(|(path, _)| path.as_str()),
+            );
             if record.sources.len() == 1 {
                 live.overridden.remove(&guid);
             }
