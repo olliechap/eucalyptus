@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 
 use euc_ecs::{EntityGuid, World};
 
+use super::persist::PersistShared;
 use super::{ActivationCounters, LiveCell};
 use crate::instance::{
     expand_instances, InstanceExpansion, InstanceList, InstancePlacer, LevelInstance, LevelPayload,
@@ -84,6 +85,7 @@ pub(super) fn step_runs(
     layer: Option<Option<DataLayerId>>,
     placers: &BTreeMap<String, Box<dyn InstancePlacer>>,
     counters: &mut ActivationCounters,
+    persist: &mut PersistShared,
     live: &mut LiveCell,
     cell: CellId,
     payloads: &[LoadedPayload],
@@ -114,7 +116,10 @@ pub(super) fn step_runs(
                     return Ok(StepProgress::Working);
                 }
                 run.root_done = true;
-                if world.guid_entity(instance.guid).is_some() {
+                // WPART-13: an instance whose own entity was destroyed is not spawned again;
+                // the entities of its level are looked up one by one below.
+                if live.persist.suppressed(persist, instance.guid.0) {
+                } else if world.guid_entity(instance.guid).is_some() {
                     counters.guids_already_live += 1;
                 } else {
                     budget.entities_left -= 1;
@@ -136,6 +141,13 @@ pub(super) fn step_runs(
                             },
                         )
                         .map_err(|err| decode(cell, err.to_string()))?;
+                    live.persist.spawned(
+                        persist,
+                        world,
+                        entity,
+                        instance.guid.0,
+                        std::iter::empty(),
+                    );
                 }
             }
             let entities = level.entities();
@@ -150,6 +162,9 @@ pub(super) fn step_runs(
                 };
                 // Never the level's own guid: every instance of the level shares that.
                 let guid = EntityGuid::derive(instance.guid, EntityGuid(local));
+                if live.persist.suppressed(persist, guid.0) {
+                    continue;
+                }
                 if world.guid_entity(guid).is_some() {
                     // Already live: carried out of its cell, or persistent. Keep the live one.
                     counters.guids_already_live += 1;
@@ -186,6 +201,9 @@ pub(super) fn step_runs(
                         .set_value(entity, path, &value)
                         .map_err(|err| fail(&err))?;
                 }
+                let written = entities.components(index).map(|c| c.type_path);
+                live.persist
+                    .spawned(persist, world, entity, guid.0, written);
             }
             run.next = (run.next.0 + 1, 0);
             run.root_done = false;

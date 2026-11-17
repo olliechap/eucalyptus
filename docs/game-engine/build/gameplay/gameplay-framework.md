@@ -2045,6 +2045,31 @@ After review (`reviews/game44-pr401-review.md`): `draw_smoke` writes the occlude
 `get_mut` instead of cloning the emitter. #401 left this WP's status at todo, and that is fixed
 here too.
 
+### GAME-45 Cell deltas in save files
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-13, GAME-43 | todo |
+
+**Scope.** The save side of world partition's persistence hooks (WPART-13 built the
+`euc_world` side and left `euc_gameplay` unchanged). A save fills `SaveGame.cells` with each
+cell's delta (`cell` is `CellId::to_bits()`, `data` is `euc_world::CellDelta::encode()`), taken
+with `WorldPartition::capture_deltas`, and a load hands them back with `load_deltas` after the
+world's cells are unloaded and before they stream in again. `global.tombstones` becomes the
+list of destroyed authored entities no cell has claimed: on load it feeds
+`CellDeltas::unplaced`, on save it is what `capture_deltas` returns as still unplaced plus
+the tombstones of content that is not in a cell, and a guid a cell's delta lists as removed
+leaves it. Decide here whether that needs a save schema bump and a migration (a schema 3 save
+already loads correctly through `unplaced`), and how the saves system, which runs inside the
+world, reaches the partition, which lives beside it, without `euc_gameplay` depending on
+`euc_world` where a 2D game must not link it (a participant-like hook the game registers is
+the likely shape). Tests: a save and load across unloaded and live cells, a schema 3 save
+with tombstones whose entities then stay gone cell by cell, and the migration fixture if the
+schema changes.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world"; world-partition "Done
+(persistence hooks, WPART-13)".
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.
