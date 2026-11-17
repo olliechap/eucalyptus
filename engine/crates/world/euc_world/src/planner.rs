@@ -333,6 +333,10 @@ fn ground_distance(pos: WorldPos, bounds: DAabb) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
+/// A region pinned with [`StreamingPlanner::pin`]: its cells stay wanted until it is unpinned.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RegionPin(pub u32);
+
 /// Decides each tick which cells a [`CellStreamer`] should hold.
 #[derive(Clone, Debug)]
 pub struct StreamingPlanner {
@@ -347,6 +351,10 @@ pub struct StreamingPlanner {
     queue: Vec<(Score, CellId)>,
     target: BTreeSet<CellId>,
     samples: Vec<LookaheadSample>,
+    /// Regions wanted whatever the sources do: a teleport's landing, a cutscene's set, an
+    /// editor's or a tool's forced load.
+    pins: BTreeMap<RegionPin, DAabb>,
+    next_pin: u32,
 }
 
 impl StreamingPlanner {
@@ -359,7 +367,31 @@ impl StreamingPlanner {
             near: BTreeMap::new(),
             queue: Vec::new(),
             target: BTreeSet::new(),
+            pins: BTreeMap::new(),
+            next_pin: 0,
         }
+    }
+
+    /// Pins `bounds`: from the next plan, every cell whose content can reach into it is wanted
+    /// at every level with a finite load radius, as if a source stood there, until
+    /// [`Self::unpin`]. Pinned cells count against the resident budget like any other, and
+    /// have no due tick. Poll `WorldPartition::is_region_ready` to know when they are in.
+    pub fn pin(&mut self, bounds: DAabb) -> RegionPin {
+        let pin = RegionPin(self.next_pin);
+        self.next_pin = self.next_pin.wrapping_add(1);
+        self.pins.insert(pin, bounds);
+        pin
+    }
+
+    /// Lets a pinned region go; its cells unload unless a source keeps them. False when
+    /// there is no such pin.
+    pub fn unpin(&mut self, pin: RegionPin) -> bool {
+        self.pins.remove(&pin).is_some()
+    }
+
+    /// The pinned regions, by pin.
+    pub fn pins(&self) -> impl ExactSizeIterator<Item = (RegionPin, DAabb)> + '_ {
+        self.pins.iter().map(|(pin, bounds)| (*pin, *bounds))
     }
 
     pub fn config(&self) -> &PlannerConfig {
@@ -464,6 +496,37 @@ impl StreamingPlanner {
             }
         }
         self.samples = samples;
+
+        // Pinned regions: the cells whose loose bounds reach into one, ranked with the
+        // always-loaded cells.
+        for bounds in self.pins.values() {
+            let manifest = streamer.manifest();
+            for level in 0..grid.levels {
+                let radius = self.config.load_radius_m[usize::from(level)];
+                if !radius.is_finite() || radius < 0.0 {
+                    continue;
+                }
+                let pad = grid.cell_size_m(level) * 0.5;
+                let mut query = *bounds;
+                query.min.0.x -= pad;
+                query.min.0.z -= pad;
+                query.max.0.x += pad;
+                query.max.0.z += pad;
+                for cell in grid.cell_range(level, query) {
+                    stats.examined += 1;
+                    if manifest.find(cell).is_none() {
+                        continue;
+                    }
+                    self.near
+                        .entry(cell)
+                        .and_modify(|(score, load)| {
+                            *score = (*score).min(standing);
+                            *load = true;
+                        })
+                        .or_insert((standing, true));
+                }
+            }
+        }
         stats.desired = self.near.values().filter(|(_, load)| *load).count() as u32;
 
         // This tick's target: the cells under a source, then the best of the rest up to the

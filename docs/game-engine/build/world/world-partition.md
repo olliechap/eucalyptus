@@ -32,7 +32,9 @@ baker (GEOM-05) is not built, so no such asset exists yet. The HLOD runtime (WPA
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
-runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). The
+runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). A region can
+be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
+generated world to stream, steer and read (WPART-21, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -2667,15 +2669,120 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-14 | todo |
+| P4 | M | WPART-14 | review |
 
-**Scope.** `world_*` tools behind a `tools` feature of `euc_world`, registered in
-`euc_engine_mcp` (the weather module's `EnvSurface` is the pattern): query cells and their
-states, the stats and budget monitors, the timeline and the pop-in report, force a region to
-load and wait on `is_region_ready`, move a streaming source in a headless run, and switch a
-data layer. Contract tests for every tool.
+**Goal.** An agent can put a streamed world in a headless session, steer it and read it:
+place and drive streaming sources, pin a region, switch a data layer, and read the cells, the
+stats, the timeline and the pop-ins. A drive across the world reports whether anything popped
+in, with no renderer.
 
-**Spec.** Task slicing step 14; What to build item 20.
+**Read first.** Module spec: "Agent surface", What to build item 20, the API sketch's
+`pin_region`. `euc_weather/src/agent_surface.rs` and its tests (the pattern for a surface over
+sessions), `euc_agent_surface` (`AgentSurface`, `ToolDesc`, `session`), `euc_world`'s
+`partition.rs`, `planner.rs`, `stats.rs`, `debug.rs`, `scripted.rs`, and `euc_world_cook`'s
+`ManifestBuilder` and `EntityPayloadBuilder`.
+
+**Change.** `euc_world`: `src/planner.rs` (`RegionPin`, `pin`, `unpin`, `pins`),
+`src/partition.rs` (`pin_region`, `unpin`), `tests/runtime.rs`. `euc_world_cook`:
+`src/agent_surface.rs` (new, feature `tools`), `Cargo.toml`, `tests/agent_surface.rs` (new).
+`euc_engine_mcp`: the registration, `tests/world.rs` (new). `euc_engine_mcp_client`:
+`catalogue.json`. `docs/agents.md`.
+
+**API.**
+
+```rust
+// euc_world
+pub struct RegionPin(pub u32);
+impl StreamingPlanner {
+    pub fn pin(&mut self, bounds: DAabb) -> RegionPin;
+    pub fn unpin(&mut self, pin: RegionPin) -> bool;
+    pub fn pins(&self) -> impl ExactSizeIterator<Item = (RegionPin, DAabb)> + '_;
+}
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn pin_region(&mut self, bounds: DAabb) -> RegionPin;
+    pub fn unpin(&mut self, pin: RegionPin) -> bool;
+}
+
+// euc_world_cook, feature `tools`
+pub struct WorldSurface { /* a host's sessions */ }
+impl WorldSurface { pub fn new(sessions: Arc<dyn SessionAccess>) -> Self; }
+pub struct SessionPartition { /* a session's partition, a resource of its world */ }
+pub fn install_partition(world: &mut World, partition: WorldPartition,
+                         io: Box<dyn CellIo + Send>, tick_hz: u32) -> bool;
+pub struct GeneratedProp { pub serial: i32 }
+pub const WORLD_INVARIANTS: [&str; 7];
+```
+
+Tools, all taking `session`:
+
+| Tool | Input | Output | Permission |
+|---|---|---|---|
+| `world_setup` | `cells_per_side?`, `entities_per_cell?`, `layer_entities_per_cell?`, `read_latency_ticks?`, `read_jitter_ticks?`, `seed?`, `role?`, `load_radius_m?`, `lookahead_s?`, `max_resident_cells?` | The generated world's bounds, cell and entity counts, and the settings in use | `world.write` |
+| `world_grid` | — | Grid, cell count, tick, local origin, layers with states, pins | `world.read` |
+| `world_cell_at` | `pos`, `level?` | `{cell, bounds, in_manifest, bytes, state}` | `world.read` |
+| `world_cells` | `bounds?`, `state?`, `level?`, `limit?` | `{cells: [{cell, state, wanted, held, has_content, proxy_opacity, bytes, bounds}], total, truncated}` | `world.read` |
+| `world_load_region` | `bounds` | `{pin, ready}` | `world.write` |
+| `world_unpin` | `pin` | `{ok}` | `world.write` |
+| `world_set_layer` | `layer`, `state` | `{layer, state}` | `world.write` |
+| `world_sources` | — | `[{name, entity, pos, velocity_m_s, priority, motion, driving, predicted_path}]` | `world.read` |
+| `world_drive_source` | `name`, `path`, `speed_mps?`, `motion?`, `priority?` | `{name, entity, created, pos, driving, path_m, ticks}` | `world.write` |
+| `world_remove_source` | `name` | `{ok}` | `world.write` |
+| `world_streaming_stats` | `pop_in_limit?` | Cells per state, bytes in flight, pop-ins and holes now, totals, budgets, the cells popping in | `world.read` |
+| `world_timeline` | `last?`, `since_tick?`, `cell?` | `{transitions: [{tick, cell, from, to}], total, truncated}` | `world.read` |
+| `world_run_until` | `pin?`, `max_ticks?` | `{ticks, reached, tick, during, now}` | `session.manage` |
+
+A cell is written `level/x/y/slab`.
+
+**Steps.**
+1. Pinned regions in the planner: every cell whose loose bounds reach into a pinned box is a
+   candidate each tick, ranked with the always-loaded cells, with no due tick.
+2. `SessionPartition` and the `world.stream` system: each tick the driven sources take a step
+   along their paths, then the partition updates.
+3. `world_setup`: a generated world through the cook's writers, on a `ScriptedIo` with the
+   latency asked for.
+4. The read tools over `debug_cells`, `stats`, `timeline`, `pop_ins`, `debug_lookahead`.
+5. The write tools, and `world_run_until`, which steps the session with the lock free.
+6. Register in `euc_engine_mcp`; regenerate the client's catalogue.
+
+**Tests.** `euc_world_cook/tests/agent_surface.rs`, on a host that is not the MCP server: no
+world until setup; a placed source loads its cells and the read tools agree; a drive pops in
+without look-ahead and not with it, and the same calls give the same run; a pinned region
+loads with no source and goes when unpinned; a data layer switches on live cells; a client
+moves its origin and a server does not; a host's own partition takes the same tools; bad
+arguments name their field; every tool meets the contract and its permission.
+`euc_engine_mcp/tests/world.rs`: `world_run_until` and `session_step` give the same world on
+the server's own sessions. `euc_world/tests/runtime.rs`: pins.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook --features euc_world_cook/tools`,
+`cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No tool blocks on IO: the tools that wait step the session's ticks. The write
+tools change only the session's world.
+
+**Built (review).** As above. Provisional on: WPART-14 (review). Choices made here:
+- **The surface is in `euc_world_cook`.** Generating a world needs the cook's writers, and
+  `euc_world` cannot depend on the crate that depends on it. A host with a cooked world of
+  its own calls `install_partition` and gets the same tools.
+- **A generated world, not a cooked one.** Nothing yet cooks a game's world to a directory a
+  session could open, so `world_setup` makes one: leaf cells only, no proxies, a scripted
+  disk. Opening a project's cooked world in a session comes with the cook's command line.
+- **Tools that change the world do not step it.** Stepping is `session.manage`, as in the
+  weather surface: `world_load_region` and `world_drive_source` return at once and
+  `world_run_until` waits. The spec's `wait_s` on `world.load_region` is that tool's `pin`.
+- **A pin is an id, not a guard.** The spec's `RegionPin` unpins on drop, which needs shared
+  state between the guard and the planner; an id with `unpin` is enough for the editor and
+  the tools. `pin_region` takes no `Fidelity` or reason: a pin loads content.
+- **Names are `world_*`**, the registry's rule, where the spec writes `world.*`;
+  `world.streaming_stats` and `world.timeline` take counts and ticks, not `window_s`.
+- Not built: `world.query_sphere` (the index has no ECS feed), `world.rebuild_hlod` (needs
+  the cook's command line), `world.cell_membership` (WPART-17), layers by name (a manifest
+  holds no names).
+
+Still open:
+- Person check: read the tool descriptions as an agent would, in `surface_describe`.
+- Person check: `catalogue.json` grew by thirteen tools; the typed client is generated from it.
 
 ### WPART-15 Interiors and portals
 

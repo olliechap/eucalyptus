@@ -1259,6 +1259,7 @@ dependencies = [
  "euc_verify_scenes",
  "euc_vfx",
  "euc_weather",
+ "euc_world_cook",
  "getrandom 0.4.3",
  "ron",
  "serde",
@@ -2248,12 +2249,15 @@ dependencies = [
 name = "euc_world_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_pipeline",
  "euc_ddc",
+ "euc_ecs",
  "euc_math",
  "euc_reflect",
  "euc_world",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

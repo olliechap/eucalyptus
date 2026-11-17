@@ -102,7 +102,7 @@ pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginS
 pub use partition::{WorldPartition, TIMELINE_CAPACITY};
 pub use planner::{
     gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
-    PlannerSource, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
+    PlannerSource, RegionPin, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
 };
 pub use plugin::{
     WorldPartitionPlugin, WORLD_PARTITION_PLUGIN, WORLD_STREAM_CALLBACK, WORLD_STREAM_ORDER,
