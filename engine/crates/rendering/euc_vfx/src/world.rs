@@ -24,6 +24,8 @@ pub const MAX_RECORDS: u32 = 4096;
 /// Fixed steps an effect outside every view keeps simulating before it sleeps (one second at
 /// 60 Hz), so an effect the camera turns away from and back to does not visibly pause.
 pub const OFFSCREEN_GRACE_STEPS: u32 = 60;
+/// The most [`VfxWorld::set_spawn_scale`] multiplies an effect's spawn counts by.
+pub const MAX_SPAWN_SCALE: f32 = 16.0;
 /// Fixed steps an effect keeps its LOD before significance may raise it again (half a second
 /// at 60 Hz), so an effect near the line does not flap. Lowering it over budget never waits.
 const LOD_DWELL_STEPS: u64 = 30;
@@ -305,6 +307,8 @@ pub(crate) struct Instance {
     pub(crate) values_dirty: bool,
     /// Its own user-block entry, when it set a value.
     pub(crate) user_entry: Option<u32>,
+    /// Multiplies its spawn counts (VFX-12): weather turns an effect up and down with it.
+    spawn_scale: f64,
 }
 
 impl Instance {
@@ -760,6 +764,7 @@ impl VfxWorld {
             values,
             values_dirty: !values.is_empty(),
             user_entry: None,
+            spawn_scale: 1.0,
             spawn,
             position,
             rotation,
@@ -848,6 +853,34 @@ impl VfxWorld {
     }
 
     /// Moves an effect. Particles already spawned stay in world space.
+    /// Multiplies a running effect's spawn counts from the next step: 0 spawns nothing, 1 is
+    /// the effect as authored. Kept between 0 and [`MAX_SPAWN_SCALE`]; a value that is not a
+    /// number is refused.
+    pub fn set_spawn_scale(&mut self, id: VfxInstanceId, scale: f32) -> Result<(), VfxError> {
+        if scale.is_nan() {
+            return Err(VfxError::BadSpawnScale);
+        }
+        let index = self.live_index(id).ok_or(VfxError::UnknownInstance(id))?;
+        if let Some(instance) = self.slots[index].live.as_mut() {
+            instance.spawn_scale = f64::from(scale.clamp(0.0, MAX_SPAWN_SCALE));
+        }
+        Ok(())
+    }
+
+    /// Whether `id` is an effect that has not ended.
+    pub fn is_running(&self, id: VfxInstanceId) -> bool {
+        self.live_index(id).is_some()
+    }
+
+    /// A running effect's spawn scale.
+    pub fn spawn_scale(&self, id: VfxInstanceId) -> Option<f32> {
+        let index = self.live_index(id)?;
+        self.slots[index]
+            .live
+            .as_ref()
+            .map(|i| i.spawn_scale as f32)
+    }
+
     pub fn set_transform(&mut self, id: VfxInstanceId, position: WorldPos, rotation: Quat) {
         if let Some(index) = self.live_index(id)
             && let Some(instance) = self.slots[index].live.as_mut()
@@ -1027,11 +1060,12 @@ impl VfxWorld {
                 * MAX_USER_PARAMS as u32;
             let start = *instance.start.get_or_insert(self.step);
             let step = (self.step - start).min(u32::MAX as u64) as u32;
-            let scale = if occluding {
+            let detail = if occluding {
                 1.0
             } else {
                 scale_tier * if instance.lod == 1 { 0.5 } else { 1.0 }
             };
+            let scale = detail * instance.spawn_scale;
             let mut done = true;
             for (k, run) in instance.runs.iter_mut().enumerate() {
                 let emitter = emitter_of(rows, system, run.row, k);

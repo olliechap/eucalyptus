@@ -99,6 +99,14 @@ fn every_builtin_module_compiles() {
             r#"(module: "CollideDepth", stage: Update, inputs: {"bounce": Value(Float(0.5))})"#,
             "collide(x, v, 0.5f, 0.0f, dt);",
         ),
+        (
+            r#"(module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(1.2))})"#,
+            "*v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-1.2f * dt));",
+        ),
+        (
+            r#"(module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((12.0, 8.0, 12.0)))})"#,
+            "*x = o + d - 2.0 * h * floor((d + h) / (2.0 * h));",
+        ),
         (r#"(module: "ColorOverLife", stage: Update)"#, ""),
         (r#"(module: "SizeOverLife", stage: Update)"#, ""),
         (r#"(module: "Sprite", stage: Render)"#, ""),
@@ -391,5 +399,60 @@ fn floats_are_written_exactly() {
         let text = lit(v);
         let back: f32 = text.trim_end_matches('f').parse().unwrap();
         assert_eq!(back.to_bits(), v.to_bits(), "{text}");
+    }
+}
+
+/// The weather modules (VFX-12): the wind's pull runs after the accelerations and before the
+/// damping, and the wrap after every other constraint, whatever order the nodes come in.
+#[test]
+fn wind_and_wrap_run_in_their_places() {
+    let kernel = compile(
+        r#"(module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((4.0, 2.0, 4.0)))}),
+           (module: "Drag", stage: Update, inputs: {"per_second": Value(Float(0.5))}),
+           (module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(9.0))}),
+           (module: "CollideDepth", stage: Update),
+           (module: "Gravity", stage: Update)"#,
+    )
+    .unwrap();
+    let at = |snippet: &str| {
+        kernel
+            .wgsl
+            .find(snippet)
+            .unwrap_or_else(|| panic!("{snippet}:\n{}", kernel.wgsl))
+    };
+    let gravity = at("*v = *v + vec3<f32>(0.0f, -9.81f, 0.0f) * dt;");
+    let wind = at("vfx_wind(*x)");
+    let drag = at("*v = *v * max(0.0, 1.0 - 0.5f * dt);");
+    let step = at("*x = *x + *v * dt;");
+    let collide = at("collide(x, v, ");
+    let wrap = at("let h = vec3<f32>(4.0f, 2.0f, 4.0f);");
+    assert!(gravity < wind && wind < drag && drag < step && step < collide && collide < wrap);
+    // The update takes the effect's origin, which the wrap is about.
+    assert!(kernel.wgsl.contains("dt: f32, ub: u32, o: vec3<f32>) {"));
+    assert!(kernel
+        .wgsl
+        .contains("vfx_update_e0(x, v, dt, ub, job.origin.xyz);"));
+    // A response bound to a user parameter stays live.
+    let graph = VfxGraph::from_ron(
+        r#"(version: 2, name: "gusty", category: Weather, bounds_m: 4.0,
+            user_params: [(name: "response", default: Float(2.0))],
+            emitters: [(name: "e", max_particles: 64, nodes: [
+                (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(8.0))}),
+                (module: "Lifetime", stage: Init),
+                (module: "Wind", stage: Update, inputs: {"response_per_s": User("response")}),
+            ])])"#,
+    )
+    .unwrap();
+    let kernel = compile_kernel(&graph, &ModuleRegistry::builtin()).unwrap();
+    assert_eq!(kernel.user_params, ["response"]);
+    assert!(kernel.wgsl.contains("exp(-vfx_user(ub, 0u).x * dt)"));
+
+    // Values the runtime could not use are refused.
+    for bad in [
+        r#"(module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(-1.0))})"#,
+        r#"(module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(5000.0))})"#,
+        r#"(module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((4.0, 0.0, 4.0)))})"#,
+    ] {
+        assert!(compile(bad).is_err(), "{bad}");
     }
 }

@@ -354,6 +354,16 @@ fn node_of(m: &EmitterModule) -> Node {
             Stage::Update,
             vec![("bounce", Float(*bounce)), ("friction", Float(*friction))],
         ),
+        EmitterModule::Wind { response_per_s } => node(
+            name,
+            Stage::Update,
+            vec![("response_per_s", Float(*response_per_s))],
+        ),
+        EmitterModule::WrapVolume { half_extents_m } => node(
+            name,
+            Stage::Update,
+            vec![("half_extents_m", v3(*half_extents_m))],
+        ),
         EmitterModule::ColorOverLife { keys } => node(
             name,
             Stage::Update,
@@ -801,6 +811,12 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
         "CollideDepth" => EmitterModule::CollideDepth {
             bounce: f("bounce"),
             friction: f("friction"),
+        },
+        "Wind" => EmitterModule::Wind {
+            response_per_s: f("response_per_s"),
+        },
+        "WrapVolume" => EmitterModule::WrapVolume {
+            half_extents_m: r.vec3("half_extents_m"),
         },
         "ColorOverLife" => {
             let ParamValue::ColorCurve(keys) = r.get("keys") else {

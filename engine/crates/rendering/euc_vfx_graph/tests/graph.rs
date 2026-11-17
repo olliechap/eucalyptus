@@ -197,8 +197,60 @@ fn compile_is_deterministic() {
 #[test]
 fn the_builtin_registry_covers_every_v1_module() {
     let registry = ModuleRegistry::builtin();
-    assert_eq!(registry.iter().count(), 19);
+    assert_eq!(registry.iter().count(), 21);
     for stage in Stage::ALL {
         assert!(registry.iter().any(|m| m.stage == stage), "{stage:?}");
     }
+}
+
+/// The weather modules (VFX-12) go through version 1, the graph and back unchanged, and a
+/// wrapped emitter's bounds are its box.
+#[test]
+fn wind_and_wrap_lower_both_ways() {
+    let registry = ModuleRegistry::builtin();
+    let v1 = VfxSystem::from_ron(
+        "(version: 1, name: \"drizzle\", category: Weather, bounds_m: 12.0, emitters: [(name: \
+         \"drops\", max_particles: 512, modules: [SpawnRate(per_second: 100.0), \
+         Lifetime(min_s: 2.0, max_s: 2.0), ShapeBox(half_extents_m: (8.0, 5.0, 8.0)), \
+         InitSize(min_m: 0.25, max_m: 0.5), \
+         Gravity(acceleration: (0.0, -9.81, 0.0)), Wind(response_per_s: 1.2), \
+         WrapVolume(half_extents_m: (8.0, 5.0, 8.0))])])",
+    )
+    .unwrap();
+    let graph = VfxGraph::from_v1(&v1);
+    let names: Vec<&str> = graph.emitters[0]
+        .nodes
+        .iter()
+        .map(|n| n.module.as_str())
+        .collect();
+    assert!(
+        names.contains(&"Wind") && names.contains(&"WrapVolume"),
+        "{names:?}"
+    );
+    let lowered = graph.lower(&registry).unwrap();
+    assert_eq!(lowered, v1);
+    let compiled = v1.compile().unwrap();
+    assert_eq!(lowered.compile().unwrap(), compiled);
+    assert_eq!(VfxGraph::from_ron(&graph.to_ron().unwrap()).unwrap(), graph);
+
+    // The block: the wind's flag and response, then the box and its flag.
+    let p = &compiled.emitters[0].params;
+    assert_eq!(p.len() * 4, EMITTER_PARAMS_BYTES);
+    assert_eq!(p[68..70], [1.0, 1.2]);
+    assert_eq!(p[72..76], [8.0, 5.0, 8.0, 1.0]);
+    // Unwrapped, a drop could fall 20 m in its two seconds; wrapped it stays in the box,
+    // plus half its largest sprite.
+    let (min, max) = compiled.emitters[0].local_bounds();
+    assert_eq!(max, [8.25, 5.25, 8.25]);
+    assert_eq!(min, [-8.25, -5.25, -8.25]);
+
+    // An emitter without them has neither flag set.
+    let plain = VfxSystem::example().unwrap().compile().unwrap();
+    assert_eq!(plain.emitters[0].params[68], 0.0);
+    assert_eq!(plain.emitters[0].params[75], 0.0);
+    // One of each an emitter.
+    let twice = "(version: 1, name: \"x\", category: Weather, bounds_m: 1.0, emitters: [(name: \
+         \"e\", max_particles: 8, modules: [SpawnRate(per_second: 1.0), \
+         Lifetime(min_s: 1.0, max_s: 1.0), Wind(response_per_s: 1.0), Wind(response_per_s: 2.0)])])";
+    assert!(VfxSystem::from_ron(twice).is_err());
 }
