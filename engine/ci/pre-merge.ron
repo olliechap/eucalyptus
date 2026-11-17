@@ -24,6 +24,9 @@
         // Telemetry's adapters from transport and netcode compile only with its net feature,
         // which no workspace crate turns on (TELE-04).
         (name: "clippy telemetry net", step: Cargo(["clippy", "-p", "euc_telemetry", "--features", "net", "--all-targets", "--", "-D", "warnings"])),
+        // net-soak's process tests start the eucalyptus-session beside net-soak; `ci --affected`
+        // may not test euc_engine_mcp, whose own tests are what build it (MCP-23).
+        (name: "build the session child", step: Cargo(["build", "-p", "euc_engine_mcp", "--bin", "eucalyptus-session"])),
         (name: "test", step: Cargo(["test"]), affected: true),
         // euc_memory's own tests turn on leak-sampling through their dev-dependency on the
         // crate, so the library is built once without it, as a shipping build has it; and
@@ -50,6 +53,8 @@
         (name: "miri", step: Xtask(["miri"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),
+        // No session host's normal build has the test-hooks tap (MCP-23 L7).
+        (name: "test-hooks check", step: Xtask(["check-test-hooks"])),
         // The checked-in protobuf code and field lock match the protos (ONLN-01).
         (name: "proto check", step: Xtask(["proto", "--check"])),
         (name: "settings check", step: Xtask(["check-settings"])),

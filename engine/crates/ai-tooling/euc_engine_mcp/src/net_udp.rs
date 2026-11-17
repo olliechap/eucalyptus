@@ -22,6 +22,11 @@
 //!   idle, so no child outlives its host. The stepping thread checks the memory limit every
 //!   second and exits with [`EXIT_MEMORY`] past it, and exits with [`EXIT_WALL`] once the
 //!   session's wall time is up.
+//! - **The soak** (`scene: "soak"`, MCP-23 PR 2b): each child also keeps its side's record of
+//!   the net soak ([`euc_verify_scenes::soak::records`]) on its stepping thread, and answers
+//!   `soak_begin`, `soak_end`, `soak_idle`, `soak_feet`, `soak_obs` and `soak_records`. The last
+//!   two write their records as `{"record": ...}` lines before the answer line, each bounded
+//!   (L6); the host reads them with `UdpSession::ask_records`.
 
 use std::io::{BufRead, Write};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
@@ -39,6 +44,7 @@ use crate::net_session::{
 };
 use crate::process::{encode_result, resident_mb, EXIT_MEMORY};
 use crate::sessions::state_hash;
+use euc_verify_scenes::soak::{self, records};
 use euc_verify_scenes::udp;
 
 /// The exit code of a UDP session child whose session's wall time ran out.
@@ -78,6 +84,8 @@ struct Start {
     setup: Setup,
     key: Key,
     wall_s: u64,
+    /// The soak scene: each side keeps its record (MCP-23 PR 2b).
+    soak: bool,
 }
 
 impl Start {
@@ -107,6 +115,7 @@ impl Start {
             setup,
             key: start.key(),
             wall_s: start.wall_s,
+            soak: start.scene == "soak",
         })
     }
 }
@@ -182,8 +191,17 @@ impl Watch {
     }
 }
 
+/// A side's record of the net soak, kept on the stepping thread.
+enum SoakTrack {
+    Server(Box<records::ServerTrack>),
+    Client(Box<records::ClientTrack>),
+}
+
 struct Inner {
     part: Part,
+    soak: Option<SoakTrack>,
+    /// A stand-still for the scripts, applied on the stepping thread at its next tick.
+    idle: Option<bool>,
     /// Ticks run since the child started stepping.
     tick: u64,
     late_ticks: u64,
@@ -208,6 +226,9 @@ impl Shared {
 
 impl Inner {
     fn step(&mut self) {
+        if let Some(idle) = self.idle.take() {
+            soak::set_idle(idle);
+        }
         match &mut self.part {
             Part::Server {
                 part,
@@ -216,8 +237,12 @@ impl Inner {
             } => {
                 let started = Instant::now();
                 part.app.step_frames(1, DT);
-                times.push(u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX));
+                let us = u32::try_from(started.elapsed().as_micros()).unwrap_or(u32::MAX);
+                times.push(us);
                 own_pawns(part, *clients);
+                if let Some(SoakTrack::Server(track)) = &mut self.soak {
+                    track.tick(part, server_tick(part), us);
+                }
                 keep_newest(&part.records.pawns);
                 keep_newest(&part.records.weapons);
                 keep_newest(&part.records.projectiles);
@@ -232,6 +257,9 @@ impl Inner {
                 let n = (*frames_per_tick).max(1);
                 for _ in 0..n {
                     client.app.step_frames(1, DT / f64::from(n));
+                }
+                if let Some(SoakTrack::Client(track)) = &mut self.soak {
+                    track.tick(client);
                 }
                 keep_newest(&client.record);
                 keep_newest(&client.weapons);
@@ -265,6 +293,88 @@ impl Inner {
             if watch.met(value) || ran >= watch.max_ticks {
                 watch.done = Some((watch.met(value), value, ran));
             }
+        }
+    }
+
+    /// `soak_begin`, `soak_end`, `soak_idle` and `soak_feet` (MCP-23 PR 2b).
+    fn soak_call(&mut self, tool: &str, args: &Value) -> Result<Value, ToolError> {
+        if tool == "soak_idle" {
+            self.idle = Some(args["idle"].as_bool().unwrap_or(true));
+            return Ok(json!({ "idle": self.idle }));
+        }
+        let Some(track) = &mut self.soak else {
+            return Err(ToolError::failed(
+                "this session is not a soak (scene `soak`)",
+            ));
+        };
+        match (tool, track, &self.part) {
+            ("soak_begin", SoakTrack::Server(track), Part::Server { part, .. }) => {
+                track.begin(part);
+                Ok(json!({ "server_tick": server_tick(part) }))
+            }
+            ("soak_begin", SoakTrack::Client(track), Part::Client { client, .. }) => {
+                let script_start = args["script_start"]
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid("/script_start", "a server tick"))?;
+                let snap_m = args["snap_m"].as_f64().unwrap_or(f64::INFINITY);
+                track.begin(client, script_start, snap_m);
+                Ok(json!({ "script_start": script_start }))
+            }
+            ("soak_end", SoakTrack::Server(track), Part::Server { part, .. }) => {
+                track.end(part);
+                Ok(json!({ "server_tick": server_tick(part) }))
+            }
+            ("soak_end", SoakTrack::Client(track), Part::Client { client, .. }) => {
+                track.end(client);
+                Ok(json!({}))
+            }
+            ("soak_feet", _, Part::Server { part, .. }) => {
+                Ok(json!({ "feet": records::pawn_feet(&mut world_of(&part.world)) }))
+            }
+            ("soak_feet", _, Part::Client { client, .. }) => {
+                Ok(json!({ "feet": records::pawn_feet(&mut world_of(&client.world)) }))
+            }
+            _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
+        }
+    }
+
+    /// `soak_obs` (the server's detector rows since the last drain) and `soak_records` (a
+    /// side's record; a client's takes the server's `verdicts` and `synthesized_at` for it):
+    /// the record lines and the answer.
+    fn soak_records(&mut self, tool: &str, args: &Value) -> Result<(Vec<Value>, Value), ToolError> {
+        let not_yet = || ToolError::failed("the soak has not ended on this side (soak_end)");
+        match (tool, &mut self.soak) {
+            ("soak_obs", Some(SoakTrack::Server(track))) => {
+                let rows = track.drain_obs();
+                Ok((records::obs_lines(&rows), json!({ "rows": rows.len() })))
+            }
+            ("soak_records", Some(SoakTrack::Server(track))) => {
+                let record = track.record().ok_or_else(not_yet)?;
+                Ok((
+                    records::to_lines(&record, &records::SERVER_LISTS),
+                    json!({ "record": "server" }),
+                ))
+            }
+            ("soak_records", Some(SoakTrack::Client(track))) => {
+                let verdicts: Vec<(u32, u64)> =
+                    euc_verify_scenes::Wire::from_json(&args["verdicts"])
+                        .ok_or_else(|| ToolError::invalid("/verdicts", "[[seq, tick], ...]"))?;
+                let synthesized_at: Vec<u64> =
+                    euc_verify_scenes::Wire::from_json(&args["synthesized_at"])
+                        .ok_or_else(|| ToolError::invalid("/synthesized_at", "[tick, ...]"))?;
+                if track.measuring() {
+                    return Err(not_yet());
+                }
+                let record = track.record(&verdicts, &synthesized_at);
+                Ok((
+                    records::to_lines(&record, &records::CLIENT_LISTS),
+                    json!({ "record": "client" }),
+                ))
+            }
+            (_, None) => Err(ToolError::failed(
+                "this session is not a soak (scene `soak`)",
+            )),
+            _ => Err(ToolError::failed(format!("`{tool}` is not for this side"))),
         }
     }
 
@@ -523,7 +633,7 @@ fn step_forever(
                     clients: start.clients,
                     times: TickTimes::default(),
                 },
-                json!({ "role": "server", "port": port }),
+                json!({ "role": "server", "port": port, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
         }),
         Role::Client {
@@ -554,7 +664,7 @@ fn step_forever(
                     settled: 0,
                     ready: false,
                 },
-                json!({ "role": "client", "client": index }),
+                json!({ "role": "client", "client": index, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
         }),
     };
@@ -565,9 +675,20 @@ fn step_forever(
             return;
         }
     };
+    let soak_track = start.soak.then(|| match &part {
+        Part::Server { clients, .. } => SoakTrack::Server(Box::new(records::ServerTrack::new(
+            *clients,
+            soak::take_anticheat(),
+        ))),
+        Part::Client { index, .. } => {
+            SoakTrack::Client(Box::new(records::ClientTrack::new(*index)))
+        }
+    });
     let shared = Arc::new(Shared {
         inner: Mutex::new(Inner {
             part,
+            soak: soak_track,
+            idle: None,
             tick: 0,
             late_ticks: 0,
             skipped_ticks: 0,
@@ -701,6 +822,9 @@ fn call(shared: &Shared, tool: &str, args: &Value) -> Result<Value, ToolError> {
             Ok(out)
         }
         "link_set" | "disconnect" | "reconnect" => shared.lock().client_call(tool, args),
+        "soak_begin" | "soak_end" | "soak_idle" | "soak_feet" => {
+            shared.lock().soak_call(tool, args)
+        }
         _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
     }
 }
@@ -749,6 +873,22 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
         }
         let request: Value = serde_json::from_str(&line).unwrap_or_default();
         let tool = request["tool"].as_str().unwrap_or_default();
+        if matches!(tool, "soak_obs" | "soak_records") {
+            // Record lines first, then the answer (L6).
+            let result = shared.lock().soak_records(tool, &request["args"]);
+            let result = match result {
+                Ok((lines, value)) => {
+                    for record in lines {
+                        writeln!(std::io::stdout(), "{}", json!({ "record": record }))
+                            .map_err(|err| err.to_string())?;
+                    }
+                    Ok(value)
+                }
+                Err(err) => Err(err),
+            };
+            answer(&result.map(Into::into))?;
+            continue;
+        }
         answer(&call(&shared, tool, &request["args"]).map(Into::into))?;
     }
     Ok(())

@@ -14,7 +14,8 @@
 //! - The limits are the specs' budget rows.
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, ENGINE_VALIDATORS, SCENE,
+    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, Spike, ENGINE_VALIDATORS,
+    SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -197,6 +198,51 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     fails_on(&first, "stability", |r| r.end_state.min_travel_m = 0.5);
     fails_on(&first, "stability", |r| r.end_state.min_turn_rad = 0.05);
     fails_on(&first, "stability", |r| r.end_state.pushed_players = 0);
+    // Prediction (NETC-28): every client compared inside its history, at least one state for
+    // every two ticks after the warm-up, and never snapped after it; a snap after it, a client
+    // stuck comparing nothing inside its history, one under the floor, one that never got past
+    // the warm-up, and a skip a whole ring after the history began each fail the row.
+    for c in &first.clients {
+        let p = &c.prediction;
+        assert!(p.in_history > 100, "client {}: {p:?}", c.client);
+        assert!(p.predicted_ticks > p.warmup_ticks && p.warmup_ticks == 120);
+        assert!(
+            p.late_predicted_ticks > 0 && 2 * p.late_in_history >= p.late_predicted_ticks,
+            "client {}: {p:?}",
+            c.client
+        );
+        assert_eq!(
+            (p.late_too_old, p.late_ahead),
+            (0, 0),
+            "client {}: {p:?}",
+            c.client
+        );
+    }
+    let message = fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_too_old = 1;
+        r.clients[3].prediction.first_bad_tick = Some(900);
+    });
+    assert!(
+        message.contains("client 3") && message.contains("tick 900"),
+        "{message}"
+    );
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_ahead = 1
+    });
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.in_history = 0
+    });
+    fails_on(&first, "prediction", |r| {
+        let p = &mut r.clients[3].prediction;
+        p.late_in_history = p.late_predicted_ticks / 2 - 1;
+    });
+    fails_on(&first, "prediction", |r| {
+        let p = &mut r.clients[3].prediction;
+        p.predicted_ticks = p.warmup_ticks;
+    });
+    fails_on(&first, "prediction", |r| {
+        r.clients[3].prediction.late_stale_skips = 1;
+    });
     // Detectors: one finding.
     let message = fails_on(&first, "detectors", |r| {
         r.detectors.push("stuck: client 4 at tick 300".into());
@@ -243,4 +289,60 @@ fn a_client_on_another_link_fails() {
         .collect();
     assert_eq!(link.len(), 1, "{}", report.summary());
     assert!(link[0].detail.contains("client 1 measured"));
+}
+
+/// NETC-28's scenario: client 0's link stalls at 400 ms for 2 ticks, 10 s in. The burst of
+/// states older than the window snaps, the states after it are skipped as from before the new
+/// history, and the client compares inside its history again. The whole run passes: the
+/// spiked client's snaps, skips, one resync and the shots it predicted before it compared
+/// inside its history again are excused only inside the window, and everything else is judged.
+/// Before NETC-28 the client snapped on every state after it.
+#[test]
+fn a_latency_spike_snaps_once_and_the_client_recovers() {
+    let mut config = SoakConfig::gate(4, 20, 1);
+    let spike = Spike::netc28();
+    config.spike = Some(spike);
+    let report = run(&config, &budgets());
+    assert!(report.passed, "{}", report.summary());
+    let c = &report.clients[0];
+    let p = &c.prediction;
+    assert!(p.excused_snaps > 0, "{p:?}");
+    assert!(p.excused_before_history > 0, "{p:?}");
+    assert!(p.excused_resyncs <= 1, "{p:?}");
+    assert_eq!(
+        (p.late_too_old, p.late_ahead, p.late_stale_skips),
+        (0, 0, 0),
+        "{p:?}"
+    );
+    // It recovered inside the window, and every excused shot lies between the spike and the
+    // recovery.
+    let (from, to) = (p.excused_from_tick.unwrap(), p.recovered_tick.unwrap());
+    assert!(to < from + spike.excused_ticks(60, p.ring_ticks), "{p:?}");
+    assert_eq!(
+        c.shots_unfired_excused as usize,
+        c.shots_unfired_excused_at.len()
+    );
+    for &[_, tick] in &c.shots_unfired_excused_at {
+        assert!((from..=to).contains(&tick), "{tick}: {p:?}");
+    }
+    // In the strict (nightly) form the excused shots are not judged either; one more is.
+    let strict = |extra: u64| {
+        let mut r = report.clone();
+        r.unfired_shots.strict_judged = true;
+        r.unfired_shots.unfired = r.unfired_shots.excused + extra;
+        r.unfired_shots.explained = extra;
+        judge(&mut r);
+        criteria(&r).contains(&"unfired_shots")
+    };
+    assert!(!strict(0) && strict(1));
+    for c in &report.clients[1..] {
+        let p = &c.prediction;
+        assert_eq!(
+            (p.excused_snaps, p.excused_resyncs),
+            (0, 0),
+            "client {}",
+            c.client
+        );
+        assert_eq!(c.shots_unfired_excused, 0, "client {}", c.client);
+    }
 }

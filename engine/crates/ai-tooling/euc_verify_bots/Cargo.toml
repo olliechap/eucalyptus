@@ -24,6 +24,8 @@ euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
+# The net soak's stop flag on SIGINT and SIGTERM (MCP-23, C16).
+euc_platform = { workspace = true }
 # The net soak (VER-05) runs gameplay-net's harness scene, harness:soak from euc_verify_scenes,
 # and reads anti-cheat's server cases (`tools` is its `accept_dev`).
 euc_anticheat = { workspace = true, features = ["tools"] }
@@ -44,6 +46,9 @@ thiserror = { workspace = true }
 euc_agent_surface = { workspace = true }
 euc_engine_mcp = { workspace = true }
 euc_verify_harness = { workspace = true }
+# The key and record-line tap for net-soak's key test (MCP-23 L7): dev-dependencies only, never in
+# net-soak's own build (xtask ci's feature-tree check).
+euc_verify_scenes = { workspace = true, features = ["test-hooks"] }
 
 [lints.rust]
 unsafe_code = "forbid"

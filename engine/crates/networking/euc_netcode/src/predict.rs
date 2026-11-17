@@ -250,6 +250,8 @@ pub(crate) trait Erased: Send + Sync {
         before: &ColumnSnapshot,
     ) -> Option<VisualError>;
     fn clear(&mut self);
+    /// Drops every pending value but those of the entities in `keep` (sorted entity bits).
+    fn keep_only(&mut self, keep: &[u64]);
     fn entities(&self, out: &mut Vec<Entity>);
     /// Whether `entity` has this component and it carries the entity's pose.
     fn carries_pose(&self, world: &World, entity: Entity) -> bool;
@@ -389,6 +391,15 @@ impl<T: PredictedComponent> Erased for Typed<T> {
 
     fn clear(&mut self) {
         self.pending.clear();
+    }
+
+    fn keep_only(&mut self, keep: &[u64]) {
+        if keep.is_empty() {
+            self.pending.clear();
+        } else {
+            self.pending
+                .retain(|bits, _| keep.binary_search(bits).is_ok());
+        }
     }
 
     fn carries_pose(&self, world: &World, entity: Entity) -> bool {

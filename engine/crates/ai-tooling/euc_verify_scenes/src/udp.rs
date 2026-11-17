@@ -22,7 +22,20 @@ use std::time::{Duration, Instant};
 use euc_transport::Key;
 use serde_json::{json, Value};
 
-use crate::process::{Child, Launcher};
+use crate::process::{Child, Launcher, RecordLimits};
+
+/// The longest record line a UDP child may write (L6).
+pub const MAX_RECORD_LINE_BYTES: usize = 256 * 1024;
+/// Record lines one UDP child may write in its life (L6): a 10-minute soak's server writes about
+/// 700 (its detector rows, 120 ticks a line, and its record), a client fewer than 50.
+pub const MAX_RECORD_LINES: usize = 16_384;
+
+fn record_limits() -> RecordLimits {
+    RecordLimits {
+        max_line_bytes: MAX_RECORD_LINE_BYTES,
+        lines_left: MAX_RECORD_LINES,
+    }
+}
 
 /// Bytes of the session key.
 const KEY_BYTES: usize = 32;
@@ -217,7 +230,14 @@ pub enum UdpError {
     /// The session was asked for something outside its bounds, so nothing was started (#446
     /// review F4): the field, and its bounds.
     OutOfBounds(&'static str),
+    /// A child was built from another tree than its host (L4): the child's identity, and the
+    /// host's.
+    Identity { child: String, host: String },
+    /// A call named a client the session does not have (#446 review, a note for 2b).
+    NoSuchClient(usize),
 }
+
+impl std::error::Error for UdpError {}
 
 impl std::fmt::Display for UdpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -228,6 +248,12 @@ impl std::fmt::Display for UdpError {
             Self::Answer(err) => write!(f, "{}", err["message"].as_str().unwrap_or_default()),
             Self::Ended(why) => write!(f, "its {why}"),
             Self::OutOfBounds(what) => write!(f, "the UDP session was not started: {what}"),
+            Self::Identity { child, host } => write!(
+                f,
+                "a child built from {child} answered a host built from {host}: build both from one \
+                 tree (xtask soak net builds eucalyptus-session first, then net-soak)"
+            ),
+            Self::NoSuchClient(i) => write!(f, "the session has no client {i}"),
         }
     }
 }
@@ -263,6 +289,20 @@ fn answer(line: Value) -> Result<Value, UdpError> {
     }
 }
 
+/// Refuses a child built from another tree than this host (L4): its first answer names its
+/// build.
+fn check_identity(opened: &Value) -> Result<(), UdpError> {
+    let child = opened["build"].as_str().unwrap_or("none");
+    if child == crate::BUILD_IDENTITY {
+        Ok(())
+    } else {
+        Err(UdpError::Identity {
+            child: child.to_string(),
+            host: crate::BUILD_IDENTITY.to_string(),
+        })
+    }
+}
+
 /// The children of a session being opened: every one is killed if the open does not finish,
 /// whether it returns an error or panics.
 #[derive(Default)]
@@ -281,6 +321,9 @@ impl Drop for Opening {
 pub struct UdpSession {
     server: Child,
     clients: Vec<Child>,
+    port: u16,
+    /// Record lines each child may still write: the server's, then each client's.
+    records: Vec<RecordLimits>,
     deadline: Instant,
     memory_mb: u64,
     call_wait: Duration,
@@ -346,7 +389,9 @@ impl UdpSession {
         let sent = server.send(&start(Role::Server).line());
         opening.0.push(server);
         sent.map_err(failed)?;
-        let port = answer(opening.0[0].receive(by, memory_mb).map_err(failed)?)?["port"]
+        let opened = answer(opening.0[0].receive(by, memory_mb).map_err(failed)?)?;
+        check_identity(&opened)?;
+        let port = opened["port"]
             .as_u64()
             .and_then(|p| u16::try_from(p).ok())
             .filter(|&p| p != 0)
@@ -368,7 +413,7 @@ impl UdpSession {
             sent.map_err(failed)?;
         }
         for child in &mut opening.0[1..] {
-            answer(child.receive(by, memory_mb).map_err(failed)?)?;
+            check_identity(&answer(child.receive(by, memory_mb).map_err(failed)?)?)?;
         }
 
         // Until every client is connected, synced, predicting its pawn and running its script.
@@ -393,9 +438,12 @@ impl UdpSession {
 
         let mut children = std::mem::take(&mut opening.0).into_iter();
         let server = children.next().expect("the server");
+        let clients: Vec<Child> = children.collect();
         Ok(Self {
+            records: vec![record_limits(); clients.len() + 1],
             server,
-            clients: children.collect(),
+            clients,
+            port,
             deadline,
             memory_mb,
             call_wait: config.call_wait,
@@ -446,12 +494,47 @@ impl UdpSession {
         let (deadline, memory_mb) = (self.call_deadline(), self.memory_mb);
         let child = match side {
             Side::Server => &mut self.server,
-            Side::Client(i) => &mut self.clients[i],
+            Side::Client(i) => self.clients.get_mut(i).ok_or(UdpError::NoSuchClient(i))?,
         };
         let line = child
             .call(tool, args, deadline, memory_mb)
             .map_err(|why| UdpError::Ended(format!("{} {why}", side.name())))?;
         answer(line)
+    }
+
+    /// One call on one side that answers with record lines first (L6): its answer's value
+    /// and the records, within that child's [`MAX_RECORD_LINE_BYTES`] and
+    /// [`MAX_RECORD_LINES`]. A child over either is stopped, and the session's side is gone.
+    pub fn ask_records(
+        &mut self,
+        side: Side,
+        tool: &str,
+        args: &Value,
+    ) -> Result<(Value, Vec<Value>), UdpError> {
+        let (deadline, memory_mb) = (self.call_deadline(), self.memory_mb);
+        let (child, limits) = match side {
+            Side::Server => (&mut self.server, &mut self.records[0]),
+            Side::Client(i) if i < self.clients.len() => {
+                (&mut self.clients[i], &mut self.records[i + 1])
+            }
+            Side::Client(i) => return Err(UdpError::NoSuchClient(i)),
+        };
+        let ended = |why: String| UdpError::Ended(format!("{} {why}", side.name()));
+        child
+            .send(&json!({ "tool": tool, "args": args }))
+            .map_err(ended)?;
+        let (line, records) = child
+            .receive_records(deadline, memory_mb, limits)
+            .map_err(ended)?;
+        #[cfg(feature = "test-hooks")]
+        test_hooks::record_lines(&records);
+        Ok((answer(line)?, records))
+    }
+
+    /// The server child's address, always on 127.0.0.1: for the net soak's flooder only
+    /// (C19), which sends to nothing else. No MCP tool exposes it (C17).
+    pub fn server_addr(&self) -> std::net::SocketAddr {
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port))
     }
 
     /// One call on every client at once: each answer's value, in client order.
@@ -484,6 +567,25 @@ pub mod test_hooks {
             .push(*key);
     }
 
+    static RECORD_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// The record lines a session read, as text (the key test greps them, L7).
+    pub(crate) fn record_lines(records: &[serde_json::Value]) {
+        let mut lines = RECORD_LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lines.extend(records.iter().map(serde_json::Value::to_string));
+    }
+
+    /// Every record line read in this process since the last call, oldest first.
+    pub fn take_record_lines() -> Vec<String> {
+        std::mem::take(
+            &mut *RECORD_LINES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
     /// Every key drawn in this process since the last call, oldest first.
     pub fn take_session_keys() -> Vec<Key> {
         std::mem::take(
@@ -512,6 +614,16 @@ mod tests {
             key: Key([7; KEY_BYTES]),
         }
         .line()
+    }
+
+    #[test]
+    fn a_child_of_another_build_is_refused() {
+        let ok = json!({ "role": "server", "port": 1, "build": crate::BUILD_IDENTITY });
+        assert_eq!(check_identity(&ok), Ok(()));
+        for other in [json!({ "build": "0123abcd" }), json!({ "role": "server" })] {
+            let err = check_identity(&other).expect_err("refused");
+            assert!(matches!(err, UdpError::Identity { .. }), "{err:?}");
+        }
     }
 
     #[test]

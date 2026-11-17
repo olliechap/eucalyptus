@@ -11,16 +11,20 @@
 //!   `{"error": ...}`. Any other line a child prints, such as a game's `println!`, goes to the
 //!   host's stderr.
 //! - **Limits and cleanup.** [`Child::receive`] stops a child past its deadline or its memory
-//!   limit. [`Child::kill`] kills and reaps; a child whose stdin closes exits by itself, so none
+//!   limit. The thread reading a child's stdout bounds what it holds unread itself (a line at
+//!   most [`MAX_LINE_BYTES`], at most [`MAX_UNREAD_LINES`] lines and [`MAX_UNREAD_BYTES`]
+//!   bytes): past either it stops reading, and the next call kills the child naming the bound. [`Child::kill`] kills and reaps; a child whose stdin closes exits by itself, so none
 //!   outlives a killed host.
 
 // Process control waits on wall time (deadlines, the open budget), never simulation time; the
 // scene in `soak` stays under the lint.
 #![allow(clippy::disallowed_methods)]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -48,9 +52,36 @@ pub struct Launcher {
 pub struct Child {
     process: std::process::Child,
     stdin: ChildStdin,
-    /// The child's stdout, a line at a time; disconnected when the child exits.
-    lines: Receiver<String>,
+    /// The child's stdout, a line at a time, until a line over [`MAX_LINE_BYTES`] or more
+    /// unread than [`MAX_UNREAD_LINES`] or [`MAX_UNREAD_BYTES`], after which nothing more is
+    /// read; disconnected when the child exits.
+    lines: Receiver<Line>,
+    /// What the reader has queued and nobody has read yet (#465 F1).
+    unread: Arc<Unread>,
 }
+
+/// One thing the reader thread passes on.
+enum Line {
+    Text(String),
+    /// A line over [`MAX_LINE_BYTES`]: the reader stopped.
+    Overlong,
+    /// More unread than [`MAX_UNREAD_LINES`] or [`MAX_UNREAD_BYTES`]: the reader stopped.
+    Overflow,
+}
+
+/// The lines and bytes the reader has queued and the host has not read.
+#[derive(Default)]
+struct Unread {
+    lines: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+/// The most lines a child may have written that the host has not read yet (#465 F1): past it the
+/// reader stops, and the next receive kills the child. Its bytes are bounded by
+/// [`MAX_UNREAD_BYTES`], each line by [`MAX_LINE_BYTES`].
+pub const MAX_UNREAD_LINES: usize = 1024;
+/// The most bytes of lines a child may have written that the host has not read yet (#465 F1).
+pub const MAX_UNREAD_BYTES: usize = 64 << 20;
 
 impl Child {
     /// Starts a child with `launcher`'s binary, loading the game plugin library `plugin` if
@@ -83,11 +114,40 @@ impl Child {
         let stdin = process.stdin.take().expect("stdin is piped");
         let stdout = process.stdout.take().expect("stdout is piped");
         let (send, lines) = mpsc::channel();
+        let unread = Arc::new(Unread::default());
+        let queued = Arc::clone(&unread);
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if send.send(line).is_err() {
-                    break;
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                let mut bytes = Vec::new();
+                let read = (&mut stdout)
+                    .take(MAX_LINE_BYTES as u64 + 1)
+                    .read_until(b'\n', &mut bytes);
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if bytes.last() != Some(&b'\n') && bytes.len() > MAX_LINE_BYTES => {
+                        // An overlong line: the child is told nothing more is read.
+                        let _ = send.send(Line::Overlong);
+                        break;
+                    }
+                    Ok(_) => {
+                        while bytes.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                            bytes.pop();
+                        }
+                        let line = String::from_utf8_lossy(&bytes).into_owned();
+                        // The queue is bounded here, in the reader, whatever the host is doing
+                        // (#465 F1): a child that writes faster than it is read is stopped.
+                        let lines = queued.lines.fetch_add(1, Ordering::AcqRel) + 1;
+                        let bytes =
+                            queued.bytes.fetch_add(line.len(), Ordering::AcqRel) + line.len();
+                        if lines > MAX_UNREAD_LINES || bytes > MAX_UNREAD_BYTES {
+                            let _ = send.send(Line::Overflow);
+                            break;
+                        }
+                        if send.send(Line::Text(line)).is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -95,6 +155,7 @@ impl Child {
             process,
             stdin,
             lines,
+            unread,
         })
     }
 
@@ -121,21 +182,93 @@ impl Child {
             .and_then(|()| self.stdin.flush())
             .is_err()
         {
-            return Err(self.ended());
+            return Err(self.past_a_bound().unwrap_or_else(|| self.ended()));
         }
         Ok(())
+    }
+
+    /// The bound the reader stopped at, if it did, with the child killed and reaped: once the
+    /// reader stops, the child dies of a closed pipe, and its error is the bound, not that
+    /// (#465 F1).
+    fn past_a_bound(&mut self) -> Option<String> {
+        while let Ok(line) = self.lines.try_recv() {
+            if let Some(why) = self.take(line) {
+                self.kill();
+                return Some(why);
+            }
+        }
+        None
+    }
+
+    /// Counts a line as read; the bound for a line that says the reader stopped.
+    fn take(&self, line: Line) -> Option<String> {
+        match line {
+            Line::Text(text) => {
+                self.unread.lines.fetch_sub(1, Ordering::AcqRel);
+                self.unread.bytes.fetch_sub(text.len(), Ordering::AcqRel);
+                None
+            }
+            Line::Overlong => Some(format!("it wrote a line over {MAX_LINE_BYTES} bytes")),
+            Line::Overflow => Some(format!(
+                "it wrote more than {MAX_UNREAD_LINES} lines or {} MiB that were not read",
+                MAX_UNREAD_BYTES >> 20
+            )),
+        }
     }
 
     /// Waits for the child's answer line to the line sent last, stopping the child past
     /// `deadline` or `memory_mb`.
     pub(crate) fn receive(&mut self, deadline: Instant, memory_mb: u64) -> Result<Value, String> {
+        self.receive_with(deadline, memory_mb, None)
+    }
+
+    /// As [`Child::receive`], and also collects the record lines (`{"record": ...}`) the child
+    /// writes before its answer, within `limits` (L6): a record line over its size, or more
+    /// record lines than the child has left, stops the child with an error.
+    pub(crate) fn receive_records(
+        &mut self,
+        deadline: Instant,
+        memory_mb: u64,
+        limits: &mut RecordLimits,
+    ) -> Result<(Value, Vec<Value>), String> {
+        let mut records = Vec::new();
+        let answer = self.receive_with(deadline, memory_mb, Some((limits, &mut records)))?;
+        Ok((answer, records))
+    }
+
+    fn receive_with(
+        &mut self,
+        deadline: Instant,
+        memory_mb: u64,
+        mut records: Option<(&mut RecordLimits, &mut Vec<Value>)>,
+    ) -> Result<Value, String> {
         loop {
             match self.lines.recv_timeout(Duration::from_millis(100)) {
-                // Anything else on stdout, such as a game's `println!`, is passed to stderr.
-                Ok(line) => match answer_line(&line) {
-                    Some(answer) => return Ok(answer),
-                    None => eprintln!("{line}"),
-                },
+                Ok(Line::Text(line)) => {
+                    self.unread.lines.fetch_sub(1, Ordering::AcqRel);
+                    self.unread.bytes.fetch_sub(line.len(), Ordering::AcqRel);
+                    if let Some(answer) = answer_line(&line) {
+                        return Ok(answer);
+                    }
+                    match (record_line(&line), records.as_mut()) {
+                        (Some(record), Some((limits, out))) => {
+                            if let Err(why) = limits.take(line.len()) {
+                                self.kill();
+                                return Err(why);
+                            }
+                            out.push(record);
+                        }
+                        // A record nobody asked for, or anything else on stdout, such as a
+                        // game's `println!`, goes to stderr; a record is never shown there.
+                        (Some(_), None) => eprintln!("(a record line nobody asked for)"),
+                        (None, _) => eprintln!("{line}"),
+                    }
+                }
+                Ok(stopped) => {
+                    let why = self.take(stopped).unwrap_or_default();
+                    self.kill();
+                    return Err(why);
+                }
                 Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -182,6 +315,38 @@ impl Drop for Child {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// The longest line a child may write: anything longer stops it (L6).
+pub const MAX_LINE_BYTES: usize = 4 << 20;
+
+/// How many record lines a child may still write, and how long each may be (L6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordLimits {
+    pub max_line_bytes: usize,
+    pub lines_left: usize,
+}
+
+impl RecordLimits {
+    fn take(&mut self, bytes: usize) -> Result<(), String> {
+        if bytes > self.max_line_bytes {
+            return Err(format!(
+                "it wrote a record line of {bytes} bytes, over {}",
+                self.max_line_bytes
+            ));
+        }
+        if self.lines_left == 0 {
+            return Err("it wrote more record lines than a child may".into());
+        }
+        self.lines_left -= 1;
+        Ok(())
+    }
+}
+
+/// A child's record line's record; `None` for a line that is not one.
+pub(crate) fn record_line(line: &str) -> Option<Value> {
+    let mut value = serde_json::from_str::<Value>(line).ok()?;
+    value.as_object_mut()?.remove("record")
 }
 
 /// A child's answer line, parsed; `None` for a line that is not one.
@@ -232,6 +397,23 @@ mod tests {
         assert!(answer_line(r#"{"error": {"code": "failed"}}"#).is_some());
         assert!(answer_line(r#"{"other": 1}"#).is_none());
         assert!(answer_line("hello from a game").is_none());
+        assert_eq!(
+            record_line(r#"{"record": {"a": 1}}"#),
+            Some(json!({ "a": 1 }))
+        );
+        assert!(record_line(r#"{"ok": 1}"#).is_none());
+    }
+
+    #[test]
+    fn record_lines_are_bounded_in_size_and_count() {
+        let mut limits = RecordLimits {
+            max_line_bytes: 10,
+            lines_left: 2,
+        };
+        assert!(limits.take(11).is_err());
+        assert!(limits.take(10).is_ok());
+        assert!(limits.take(1).is_ok());
+        assert!(limits.take(1).is_err());
     }
 
     #[cfg(target_os = "linux")]

@@ -1,0 +1,2032 @@
+//! The 16-client net soak over real UDP sockets (MCP-23 PR 2b, `gate.net_soak_udp`): a server and
+//! its bot clients as separate `eucalyptus-session` processes on 127.0.0.1, each client behind
+//! its own conditioner, for a run of wall time, judged on VER-05's budgets.
+//!
+//! - **What it proves and what it does not.** Real sockets on one host's loopback: the real IO
+//!   path, separate address spaces, the real key path, wall-clock pacing and per-process
+//!   behaviour. Not clock skew, not a real path (loss, latency and jitter are still the seeded
+//!   conditioner's), not what a real network adds. Nothing here is deterministic: the seed fixes
+//!   the bots' inputs and the links' random streams only.
+//! - **The run.** [`run`] opens a UDP session of the `soak` scene through
+//!   `euc_verify_scenes::udp`, gives every client one script start, measures `seconds` of wall
+//!   time while it drains the server's detector rows, ends every side's window, lets the players
+//!   stand still and compares each client's players with the server's (convergence), then
+//!   collects each side's record and pairs them.
+//! - **The verdict** ([`judge`]) is VER-05's with the UDP changes of the plan review: convergence
+//!   instead of desync (C9); the shot-to-verdict fence reported, not judged (C10); bandwidth
+//!   peaks in 60-tick windows with the wall-second peak reported (C11); the server's kernel drops
+//!   judged at 0 with no flooder and reported with one (C11); rows red in `gate.net_soak` for an
+//!   open WP carry `known_red` (C13). An overloaded host makes the run inconclusive (C8).
+//! - **The flooder** (C19) lives here only: it sends to its own session's server port on
+//!   127.0.0.1, at 1 to 100,000 datagrams a second, of at most 1,200 bytes, for the run only.
+
+// The soak runs on the wall clock: the run's length, the host probe, the polls and the flooder's
+// pace all read it. Nothing it judges is a simulated quantity read from it.
+#![allow(clippy::disallowed_methods)]
+
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use euc_math::{DVec3, WorldPos};
+use euc_verify_scenes::process::{resident_mb, Launcher};
+use euc_verify_scenes::soak::records::{self, ClientRecord, ObsRow, ServerRecord};
+use euc_verify_scenes::soak::{self, YARD_X, YARD_Z};
+use euc_verify_scenes::udp::{Side, UdpConfig, UdpError, UdpScene, UdpSession};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::net_soak::{SoakBudgets, END_STATE_M, ENGINE_VALIDATORS, SECOND_ROWS, SETTLE_TICKS};
+use crate::{
+    BotObservation, BotSettings, Detector, DetectorObservation, FallThroughDetector, HostRule,
+    ObjectiveView, OutOfBoundsDetector, SoftLockDetector, StuckDetector,
+};
+
+/// The scene's name in every report.
+pub const SCENE: &str = soak::SCENE;
+/// Ticks the stand-still may extend to, 30 at a time, while some copy is still out (C9).
+pub const MAX_SETTLE_TICKS: u64 = 300;
+/// Ticks the settle grows by each time.
+pub const SETTLE_STEP_TICKS: u64 = 30;
+/// Server ticks between the server's window opening and every script's start: the clients
+/// hear `soak_begin` before their scripts move.
+pub const START_LEAD_TICKS: u64 = 30;
+/// Wall time a session gets to open: every client connected, synced and predicting.
+pub const OPEN_BUDGET_S: u64 = 120;
+/// Margin on the driver's own deadline past the run, its open and its settle (C16).
+pub const DEADLINE_MARGIN_S: u64 = 300;
+/// The flooder's bounds (C19).
+pub const FLOOD_MAX_RATE: u32 = 100_000;
+pub const FLOOD_MAX_PAYLOAD: usize = 1200;
+/// Each child's memory limit.
+pub const CHILD_MEMORY_MB: u64 = 4096;
+/// The longest run over UDP: each child keeps its lists for an hour at most
+/// (`records::MAX_ROWS`), so a longer run would stop counting without a word (#465 F4f).
+pub const MAX_UDP_SECONDS: u64 = 3600;
+/// The WP each known-red row waits on (C13).
+pub const KNOWN_RED_UNFIRED: &str = "NETC-25";
+pub const KNOWN_RED_MOVEMENT_REVIEW: &str = "PHYS-25";
+
+/// A flood of junk datagrams at the session's own server (C19).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Flood {
+    pub rate_per_s: u32,
+    pub payload_bytes: usize,
+    /// Stop after this long, or with the run.
+    pub max_s: Option<u64>,
+    /// Stop after this many datagrams.
+    pub max_datagrams: Option<u64>,
+}
+
+impl Flood {
+    /// Refuses a flood outside C19's bounds.
+    pub fn check(&self) -> Result<(), String> {
+        if !(1..=FLOOD_MAX_RATE).contains(&self.rate_per_s) {
+            return Err(format!(
+                "the flood rate must be 1 to {FLOOD_MAX_RATE} datagrams a second"
+            ));
+        }
+        if !(1..=FLOOD_MAX_PAYLOAD).contains(&self.payload_bytes) {
+            return Err(format!(
+                "the flood payload must be 1 to {FLOOD_MAX_PAYLOAD} bytes"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// L4 and #465 F2: whether this binary may run a soak over UDP. `build` is its own
+/// `EUC_BUILD_IDENTITY`, `expected` the identity xtask built it with (`EUC_EXPECT_BUILD`),
+/// `scratch` whether `--scratch` marks the run as not evidence. A binary xtask did not just
+/// build, one from a tree with uncommitted changes and one with no named tree are refused
+/// unless `--scratch`; a binary other than the one xtask built is refused even then.
+pub fn check_build(build: &str, expected: Option<&str>, scratch: bool) -> Result<(), String> {
+    if let Some(expected) = expected
+        && expected != build
+    {
+        return Err(format!(
+            "REFUSED: this net-soak was built from {build}, but xtask built {expected}: a stale binary is not run (#465 F2)"
+        ));
+    }
+    if scratch {
+        return Ok(());
+    }
+    if build == "unset" {
+        return Err("net-soak was built from no named tree (EUC_BUILD_IDENTITY was not set): run it through `cargo run -p xtask -- soak net --transport udp` from a committed tree, or pass --scratch for a run that is not evidence".into());
+    }
+    if build.ends_with("-dirty") {
+        return Err(format!("net-soak was built from a tree with uncommitted changes ({build}): commit them, or pass --scratch for a run that is not evidence"));
+    }
+    if expected.is_none() {
+        return Err("net-soak over UDP is run by `cargo run -p xtask -- soak net --transport udp`, which says which build it made (EUC_EXPECT_BUILD); pass --scratch for a run that is not evidence".into());
+    }
+    Ok(())
+}
+
+/// What to run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UdpSoakConfig {
+    pub clients: usize,
+    /// Wall seconds measured.
+    pub seconds: u64,
+    pub seed: u64,
+    /// Each way, so the round trip is twice this.
+    pub latency_ms: f32,
+    pub jitter_ms: f32,
+    pub loss_pct: f32,
+    pub flood: Option<Flood>,
+}
+
+impl UdpSoakConfig {
+    /// The gate's shape: 100 ms round trip, 1% loss, no flooder.
+    pub fn gate(clients: usize, seconds: u64, seed: u64) -> Self {
+        Self {
+            clients,
+            seconds,
+            seed,
+            latency_ms: 50.0,
+            jitter_ms: 2.0,
+            loss_pct: 1.0,
+            flood: None,
+        }
+    }
+
+    pub fn rtt_ms(&self) -> f32 {
+        self.latency_ms * 2.0
+    }
+
+    /// The driver's own deadline (C16): the run, its open, its settle and a margin.
+    pub fn deadline(&self) -> Duration {
+        Duration::from_secs(self.seconds + OPEN_BUDGET_S + 60 + DEADLINE_MARGIN_S)
+    }
+}
+
+/// One client over the run, from both sides' records.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpClientRow {
+    pub client: usize,
+    /// Its own measured ticks (#465 F4b: at least 90% of the server's).
+    pub ticks: u64,
+    /// Its own ticks in the window on which it was not connected, synced and predicting.
+    pub unstable_ticks: u64,
+    pub resyncs: u64,
+    pub rtt_ms: f32,
+    pub down_packets: u64,
+    pub down_loss_pct: f64,
+    /// UDP payload a second over the server's measured ticks (judged).
+    pub down_avg_bytes_per_s: f64,
+    /// The most payload in one window of 60 server ticks (judged).
+    pub down_peak_window_bytes: u64,
+    /// The most payload in one wall second (reported).
+    pub down_peak_wall_second_bytes: u64,
+    pub down_wire_avg_bytes_per_s: f64,
+    pub relevant_entities: u32,
+    pub snapshot_bytes_per_s: u32,
+    pub up_avg_bytes_per_s: f64,
+    pub rollbacks: u64,
+    pub resimulated_ticks: u64,
+    pub corrections: u64,
+    pub visible_snaps: u64,
+    pub max_correction_m: f32,
+    pub max_drawn_snap_m: f32,
+    pub shots: u64,
+    pub verdicts_heard: u64,
+    /// Shots the server fired and sent a verdict for that the client never heard, fired at
+    /// least `VERDICT_GIVE_UP` ticks before the end (#465 F3; judged at 0).
+    pub verdicts_unheard: u64,
+    pub shots_unfired: u64,
+    pub shots_unfired_unexplained: u64,
+    pub verdict_max_ticks: u64,
+    pub interp_frames: u64,
+    pub interp_starved_frames: u64,
+    pub server_inputs_synthesized: u64,
+    pub server_inputs_late: u64,
+    /// Its own socket's kernel drops (reported, never conditioner loss; Q7).
+    pub os_dropped: Option<u64>,
+    /// How far its players stood from the server's at the end of the settle.
+    pub end_distance_m: f64,
+    pub travel_m: f64,
+    pub turn_rad: f32,
+    pub pushed: bool,
+    /// Ticks the child ran late, and skipped after a stall (reported).
+    pub late_ticks: u64,
+    pub skipped_ticks: u64,
+    /// Its prediction from its first predicted tick (NETC-28; judged as `prediction`).
+    #[serde(serialize_with = "wire_json")]
+    pub prediction: records::PredictionRow,
+}
+
+/// A record that crosses as JSON, serialized the same way.
+pub(crate) fn wire_json<S: serde::Serializer, T: euc_verify_scenes::Wire>(
+    value: &T,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    value.to_json().serialize(s)
+}
+
+/// One window of 60 server ticks: the most and the mean payload sent to a client.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpWindow {
+    pub window: u64,
+    pub down_max_bytes: u64,
+    pub down_mean_bytes: u64,
+}
+
+/// The end-state comparison after the stand-still (C9).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Convergence {
+    pub settle_ticks: u64,
+    pub max_distance_m: f64,
+    /// Clients whose players were still out of tolerance, with their distance.
+    pub mismatched: Vec<(usize, f64)>,
+    pub tolerance_m: f64,
+}
+
+/// Shot to verdict at the client, in its own ticks: reported on UDP (C10).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpVerdictTicks {
+    pub p50: u64,
+    pub p99: u64,
+    pub max: u64,
+    pub samples: usize,
+    pub fence_p99: u32,
+    pub fence_max: u32,
+    pub judged: bool,
+    pub note: &'static str,
+}
+
+/// Shots a client's prediction fired and the server never did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpUnfired {
+    pub shots: u64,
+    pub unfired: u64,
+    pub explained: u64,
+    pub unexplained: u64,
+    /// The nightly rule: any unfired shot fails (C10).
+    pub strict_judged: bool,
+}
+
+/// The server socket's kernel drops over the window (C11).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct KernelDrops {
+    pub backend: String,
+    pub io_threads: usize,
+    pub recv_buffer_granted: Option<usize>,
+    pub total: Option<u64>,
+    pub per_thread: Vec<Option<u64>>,
+    /// Judged at 0 with no flooder; reported with one.
+    pub judged: bool,
+    pub flooded: bool,
+    pub note: &'static str,
+    /// What the server's IO threads and endpoint refused or received over the window (#465 F6):
+    /// reported, never judged.
+    pub refused: UdpRefused,
+}
+
+/// [`records::IoRefused`], for the report.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpRefused {
+    pub io_dropped: u64,
+    pub io_source_drops: u64,
+    pub io_unconfirmed_drops: u64,
+    pub io_unconfirmed_cap_drops: u64,
+    pub datagrams_received: u64,
+    pub malformed_packets: u64,
+    pub foreign_datagrams: u64,
+}
+
+impl From<&records::IoRefused> for UdpRefused {
+    fn from(r: &records::IoRefused) -> Self {
+        Self {
+            io_dropped: r.io_dropped,
+            io_source_drops: r.io_source_drops,
+            io_unconfirmed_drops: r.io_unconfirmed_drops,
+            io_unconfirmed_cap_drops: r.io_unconfirmed_cap_drops,
+            datagrams_received: r.datagrams_received,
+            malformed_packets: r.malformed_packets,
+            foreign_datagrams: r.foreign_datagrams,
+        }
+    }
+}
+
+impl UdpRefused {
+    /// One line for the kernel-drop and flood lines.
+    pub fn line(&self) -> String {
+        format!(
+            "{} datagrams received, {} malformed, {} foreign; IO refused {} (inbox full), {} (source budget), {} (unconfirmed budget), {} (unconfirmed share)",
+            self.datagrams_received,
+            self.malformed_packets,
+            self.foreign_datagrams,
+            self.io_dropped,
+            self.io_source_drops,
+            self.io_unconfirmed_drops,
+            self.io_unconfirmed_cap_drops
+        )
+    }
+}
+
+/// The host probe (C8): a thread sleeping 1 ms in a loop, the host's steal time and the
+/// session's own CPU time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HostProbe {
+    pub samples: usize,
+    pub overshoot_p99_ms: f64,
+    pub overshoot_max_ms: f64,
+    pub steal_pct: Option<f64>,
+    /// The session's processes' share of the host's CPU over the run.
+    pub session_cpu_share: Option<f64>,
+    pub host_cpus: usize,
+    pub rule: Option<HostRule>,
+    /// Whether the host looked overloaded by the probe or steal.
+    pub overloaded: bool,
+}
+
+/// The flooder's run (C19).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FloodRow {
+    pub rate_per_s: u32,
+    pub payload_bytes: usize,
+    pub sent: u64,
+    pub seconds: f64,
+}
+
+/// A failed criterion. `known_red` names the open WP a row waits on (C13): it is still a
+/// failure, never waived.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UdpFailure {
+    pub criterion: &'static str,
+    pub detail: String,
+    pub known_red: Option<&'static str>,
+}
+
+/// Anti-cheat over the run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpAntiCheat {
+    pub validator_names: Vec<String>,
+    pub info: u64,
+    pub review: u64,
+    pub restrict: u64,
+    pub cases: u64,
+    /// Each finding at Review or above: tick, client, kind and detail (the first 64).
+    pub first: Vec<String>,
+    /// Every finding at Review or above, counted by kind (#465 F5).
+    pub serious_by_kind: Vec<(String, u64)>,
+}
+
+/// A run's report.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct UdpSoakReport {
+    pub scene: &'static str,
+    pub transport: &'static str,
+    pub deterministic: bool,
+    /// The tree both binaries were built from (L4), and whether this was a scratch run.
+    pub build: String,
+    pub scratch: bool,
+    pub config: Option<UdpSoakConfig>,
+    pub budgets: Option<SoakBudgets>,
+    pub not_started: Option<String>,
+    /// A child of another build answered (L4): refused, exit 2, never judged.
+    pub refused: Option<String>,
+    /// The signal that stopped the run, if one did: the exit code is 128 plus its number.
+    pub signal: Option<i32>,
+    /// Why the run stopped early: a signal, the deadline, or a side that ended.
+    pub stopped: Option<String>,
+    /// Set when the host, not the session, was overloaded (C8): the run is neither green nor
+    /// judged red, and exits 2.
+    pub inconclusive: Option<String>,
+    pub server_ticks: u64,
+    pub clients: Vec<UdpClientRow>,
+    /// The newest 60-tick windows: the most and the mean payload sent to a client.
+    pub windows: Vec<UdpWindow>,
+    pub anticheat: UdpAntiCheat,
+    pub detectors: Vec<String>,
+    pub obs_dropped_ticks: u64,
+    pub convergence: Convergence,
+    pub verdict_ticks: UdpVerdictTicks,
+    pub unfired_shots: UdpUnfired,
+    pub correction_p99_m: f32,
+    pub kernel_drops: KernelDrops,
+    pub host: HostProbe,
+    pub flood: Option<FloodRow>,
+    /// Peak resident memory summed over the children, sampled each second.
+    pub children_peak_rss_mb: u64,
+    /// The server's tick time and late ticks: wall time, never judged.
+    pub server_tick_p99_us: u32,
+    pub server_late_ticks: u64,
+    pub server_skipped_ticks: u64,
+    pub failures: Vec<UdpFailure>,
+    pub passed: bool,
+    pub wall_s: f64,
+}
+
+impl UdpSoakReport {
+    /// The process exit code: 0 green, 1 red, 2 inconclusive (C8).
+    pub fn exit_code(&self) -> u8 {
+        if let Some(n) = self.signal {
+            128u8.saturating_add(u8::try_from(n).unwrap_or(0))
+        } else if self.refused.is_some() || self.inconclusive.is_some() {
+            2
+        } else if self.passed {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// A screen of text. An inconclusive run's first line says so (C8).
+    pub fn summary(&self) -> String {
+        let mut out = String::new();
+        if let Some(why) = &self.refused {
+            out += &format!("REFUSED: {why}\n");
+        }
+        if let Some(why) = &self.inconclusive {
+            out += &format!("INCONCLUSIVE: host {why}\n");
+        }
+        let (clients, seconds, seed, rtt, loss) =
+            self.config.as_ref().map_or((0, 0, 0, 0.0, 0.0), |c| {
+                (c.clients, c.seconds, c.seed, c.rtt_ms(), c.loss_pct)
+            });
+        out += &format!(
+            "net soak over UDP {}: {clients} clients, {seconds} wall s, seed {seed}, {rtt} ms round trip, {loss}% loss ({}, real sockets on one host's loopback, not deterministic; build {}{})\n",
+            if self.passed { "PASSED" } else { "FAILED" },
+            self.scene,
+            self.build,
+            if self.scratch { ", scratch" } else { "" },
+        );
+        let c = &self.clients;
+        let max = |f: &dyn Fn(&UdpClientRow) -> f64| c.iter().map(f).fold(0.0f64, f64::max);
+        let sum = |f: &dyn Fn(&UdpClientRow) -> u64| c.iter().map(f).sum::<u64>();
+        out += &format!(
+            "  down per client (payload): worst average {:.0} B/s, worst 60-tick window {:.0} B, worst wall second {:.0} B (reported)\n",
+            max(&|r| r.down_avg_bytes_per_s),
+            max(&|r| r.down_peak_window_bytes as f64),
+            max(&|r| r.down_peak_wall_second_bytes as f64),
+        );
+        out += &format!(
+            "  corrections {}, visible snaps {}, largest {:.3} m, p99 {:.3} m\n",
+            sum(&|r| r.corrections),
+            sum(&|r| r.visible_snaps),
+            max(&|r| f64::from(r.max_correction_m)),
+            self.correction_p99_m,
+        );
+        let v = &self.verdict_ticks;
+        let snapped: Vec<String> = c
+            .iter()
+            .filter(|r| r.prediction.start_snaps > 0)
+            .map(|r| format!("{}: {}", r.client, r.prediction.start_snaps))
+            .collect();
+        out += &format!(
+            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the {}-tick warm-up {}; start-up snaps by client {:?} (reported)\n",
+            sum(&|r| r.prediction.compared),
+            sum(&|r| r.prediction.in_history),
+            sum(&|r| r.prediction.before_history),
+            sum(&|r| r.prediction.start_before_history),
+            c.iter().map(|r| r.prediction.warmup_ticks).max().unwrap_or(0),
+            sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
+            snapped,
+        );
+        out += &format!(
+            "  shots {}, verdicts heard {}, never heard {}, never fired by the server {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
+            self.unfired_shots.shots,
+            sum(&|r| r.verdicts_heard),
+            sum(&|r| r.verdicts_unheard),
+            self.unfired_shots.unfired,
+            self.unfired_shots.unexplained,
+            v.p50,
+            v.p99,
+            v.max,
+        );
+        out += &format!(
+            "  ticks: server {}, fewest of any client {}, fewest shots of any client {}\n",
+            self.server_ticks,
+            c.iter().map(|r| r.ticks).min().unwrap_or(0),
+            c.iter().map(|r| r.shots).min().unwrap_or(0),
+        );
+        out += &format!(
+            "  convergence: within {:.3} m after {} settle ticks (tolerance {:.2} m)\n",
+            self.convergence.max_distance_m, self.convergence.settle_ticks, END_STATE_M
+        );
+        let k = &self.kernel_drops;
+        out += &format!(
+            "  server kernel drops: {:?} over {} IO threads ({}){}; {} (reported)\n",
+            k.total,
+            k.io_threads,
+            if k.judged { "judged" } else { "reported" },
+            if k.flooded { ", with a flooder" } else { "" },
+            k.refused.line(),
+        );
+        let a = &self.anticheat;
+        out += &format!(
+            "  anti-cheat: {} validators, info {}, review {}, restrict {}, cases {}; Review and above by kind {:?}; detector rows dropped on {} ticks\n",
+            a.validator_names.len(),
+            a.info,
+            a.review,
+            a.restrict,
+            a.cases,
+            a.serious_by_kind,
+            self.obs_dropped_ticks,
+        );
+        let h = &self.host;
+        out += &format!(
+            "  host probe: overshoot p99 {:.2} ms, max {:.2} ms over {} samples; steal {:?}%; session CPU share {:?}; children peak RSS {} MB\n",
+            h.overshoot_p99_ms,
+            h.overshoot_max_ms,
+            h.samples,
+            h.steal_pct,
+            h.session_cpu_share,
+            self.children_peak_rss_mb,
+        );
+        out += &format!(
+            "  server tick p99 {} us, late ticks {}, skipped {} (reported); run took {:.1} s\n",
+            self.server_tick_p99_us, self.server_late_ticks, self.server_skipped_ticks, self.wall_s
+        );
+        if let Some(f) = &self.flood {
+            out += &format!(
+                "  FLOODED: {} datagrams of {} B at {}/s over {:.1} s; the server's endpoint: {}\n",
+                f.sent,
+                f.payload_bytes,
+                f.rate_per_s,
+                f.seconds,
+                k.refused.line()
+            );
+        }
+        if let Some(why) = &self.not_started {
+            out += &format!("  not started: {why}\n");
+        }
+        if let Some(why) = &self.stopped {
+            out += &format!("  stopped: {why}\n");
+        }
+        for f in &self.failures {
+            match f.known_red {
+                Some(wp) => {
+                    out += &format!("  FAIL {} (known red, {wp}): {}\n", f.criterion, f.detail)
+                }
+                None => out += &format!("  FAIL {}: {}\n", f.criterion, f.detail),
+            }
+        }
+        out
+    }
+}
+
+// ---------- the host probe (C8) ----------
+
+/// CPU time from `/proc`, in the kernel's clock ticks (USER_HZ).
+#[derive(Clone, Copy, Default)]
+struct HostCpu {
+    total: u64,
+    steal: u64,
+}
+
+fn host_cpu() -> Option<HostCpu> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = stat.lines().next()?.strip_prefix("cpu ")?;
+    let fields: Vec<u64> = line
+        .split_whitespace()
+        .filter_map(|f| f.parse().ok())
+        .collect();
+    // user nice system idle iowait irq softirq steal (guest time is inside user)
+    let total = fields.iter().take(8).sum();
+    Some(HostCpu {
+        total,
+        steal: fields.get(7).copied().unwrap_or(0),
+    })
+}
+
+/// A process's user and system CPU time, in clock ticks.
+fn process_cpu(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    // After the name: state is field 3, utime 14 and stime 15.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some(utime + stime)
+}
+
+struct Probe {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Vec<u32>>>,
+    cpu0: Option<HostCpu>,
+    session0: BTreeMap<u32, u64>,
+    session: BTreeMap<u32, u64>,
+}
+
+impl Probe {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("net_soak.probe".into())
+            .spawn(move || {
+                let mut overshoot_us = Vec::new();
+                while !flag.load(Ordering::Relaxed) {
+                    let at = Instant::now();
+                    std::thread::sleep(Duration::from_millis(1));
+                    let over = at.elapsed().saturating_sub(Duration::from_millis(1));
+                    if overshoot_us.len() < 4_000_000 {
+                        overshoot_us.push(u32::try_from(over.as_micros()).unwrap_or(u32::MAX));
+                    }
+                }
+                overshoot_us
+            })
+            .ok();
+        Self {
+            stop,
+            thread,
+            cpu0: host_cpu(),
+            session0: BTreeMap::new(),
+            session: BTreeMap::new(),
+        }
+    }
+
+    /// Samples the session's processes' CPU time: their first and latest readings are kept.
+    fn sample(&mut self, pids: &[u32]) {
+        for &pid in pids {
+            if let Some(cpu) = process_cpu(pid) {
+                self.session0.entry(pid).or_insert(cpu);
+                self.session.insert(pid, cpu);
+            }
+        }
+    }
+
+    fn finish(mut self, rule: HostRule) -> HostProbe {
+        self.sample(&[std::process::id()]);
+        self.stop.store(true, Ordering::Relaxed);
+        let mut samples = self
+            .thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
+        samples.sort_unstable();
+        let pick = |p: usize| {
+            if samples.is_empty() {
+                return 0.0;
+            }
+            let at = ((samples.len() * p).div_ceil(100)).clamp(1, samples.len()) - 1;
+            f64::from(samples[at]) / 1000.0
+        };
+        let cpu1 = host_cpu();
+        let (steal_pct, host_ticks) = match (self.cpu0, cpu1) {
+            (Some(a), Some(b)) if b.total > a.total => (
+                Some((b.steal - a.steal) as f64 * 100.0 / (b.total - a.total) as f64),
+                Some(b.total - a.total),
+            ),
+            _ => (None, None),
+        };
+        let used: u64 = self
+            .session
+            .iter()
+            .map(|(pid, now)| now.saturating_sub(self.session0.get(pid).copied().unwrap_or(*now)))
+            .sum();
+        let session_cpu_share = host_ticks.map(|t| used as f64 / t as f64);
+        let mut probe = HostProbe {
+            samples: samples.len(),
+            overshoot_p99_ms: pick(99),
+            overshoot_max_ms: samples.last().map_or(0.0, |&v| f64::from(v) / 1000.0),
+            steal_pct,
+            session_cpu_share,
+            host_cpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            rule: Some(rule),
+            overloaded: false,
+        };
+        probe.overloaded = probe.overshoot_p99_ms > rule.probe_p99_ms
+            || probe.overshoot_max_ms > rule.probe_max_ms
+            || steal_pct.is_some_and(|s| s > rule.steal_pct);
+        probe
+    }
+}
+
+/// C8's rule: inconclusive when the host looked overloaded and the session's own processes used
+/// less than the share of the host's CPU; a session that caused the load is judged.
+pub fn host_verdict(probe: &HostProbe) -> Option<String> {
+    let rule = probe.rule?;
+    if !probe.overloaded {
+        return None;
+    }
+    let share = probe.session_cpu_share?;
+    (share < rule.session_cpu_share).then(|| {
+        format!(
+            "overloaded: probe overshoot p99 {:.2} ms (limit {:.2}), max {:.2} ms (limit {:.2}), steal {:?}% (limit {:.1}), while the session used {:.0}% of the host's CPU (under {:.0}%)",
+            probe.overshoot_p99_ms,
+            rule.probe_p99_ms,
+            probe.overshoot_max_ms,
+            rule.probe_max_ms,
+            probe.steal_pct,
+            rule.steal_pct,
+            share * 100.0,
+            rule.session_cpu_share * 100.0
+        )
+    })
+}
+
+// ---------- the flooder (C19) ----------
+
+struct Flooder {
+    stop: Arc<AtomicBool>,
+    sent: Arc<AtomicU64>,
+    thread: Option<std::thread::JoinHandle<f64>>,
+    flood: Flood,
+}
+
+impl Flooder {
+    /// Starts sending to `server`, which must be on 127.0.0.1.
+    fn start(flood: Flood, server: SocketAddr) -> Result<Self, String> {
+        flood.check()?;
+        if server.ip() != std::net::IpAddr::V4(Ipv4Addr::LOCALHOST) {
+            return Err("the flooder sends to its own session's server on 127.0.0.1 only".into());
+        }
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| e.to_string())?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let sent = Arc::new(AtomicU64::new(0));
+        let (flag, count) = (Arc::clone(&stop), Arc::clone(&sent));
+        let thread = std::thread::Builder::new()
+            .name("net_soak.flood".into())
+            .spawn(move || {
+                let payload = vec![0xA5u8; flood.payload_bytes];
+                let began = Instant::now();
+                let period = Duration::from_secs(1) / flood.rate_per_s;
+                let mut n: u64 = 0;
+                while !flag.load(Ordering::Relaxed)
+                    && flood.max_datagrams.is_none_or(|max| n < max)
+                    && flood
+                        .max_s
+                        .is_none_or(|s| began.elapsed() < Duration::from_secs(s))
+                {
+                    if socket.send_to(&payload, server).is_ok() {
+                        n += 1;
+                        count.store(n, Ordering::Relaxed);
+                    }
+                    // Pace by the schedule, so a slow send does not lower the rate for long.
+                    let due =
+                        period * u32::try_from(n.min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+                    if let Some(wait) = due.checked_sub(began.elapsed()) {
+                        std::thread::sleep(wait);
+                    }
+                }
+                began.elapsed().as_secs_f64()
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            stop,
+            sent,
+            thread: Some(thread),
+            flood,
+        })
+    }
+
+    fn finish(mut self) -> FloodRow {
+        self.stop.store(true, Ordering::Relaxed);
+        let seconds = self
+            .thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or(0.0);
+        FloodRow {
+            rate_per_s: self.flood.rate_per_s,
+            payload_bytes: self.flood.payload_bytes,
+            sent: self.sent.load(Ordering::Relaxed),
+            seconds,
+        }
+    }
+}
+
+impl Drop for Flooder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+// ---------- detectors, on the server's rows ----------
+
+struct Detectors {
+    per_player: Vec<Vec<Box<dyn Detector>>>,
+    found: Vec<String>,
+}
+
+impl Detectors {
+    fn new(players: usize) -> Self {
+        let settings = BotSettings::default();
+        let hz = soak_hz();
+        Self {
+            per_player: (0..players)
+                .map(|_| {
+                    vec![
+                        Box::new(SoftLockDetector::new(&settings, hz)) as Box<dyn Detector>,
+                        Box::new(StuckDetector::new(&settings, hz)),
+                        Box::new(FallThroughDetector::new(&settings)),
+                        Box::new(OutOfBoundsDetector::new(&settings, hz)),
+                    ]
+                })
+                .collect(),
+            found: Vec::new(),
+        }
+    }
+
+    /// One server tick's row: `script_start` is the scripts' common start, `begin` the server's
+    /// first measured tick.
+    fn observe(&mut self, row: &ObsRow, script_start: u64, begin: u64) {
+        let feet: Vec<[f64; 3]> = row
+            .feet_mm
+            .iter()
+            .map(|p| p.map(|v| v as f64 / 1000.0))
+            .collect();
+        let frame = row.tick.saturating_sub(begin);
+        for (i, &p) in feet.iter().enumerate().take(self.per_player.len()) {
+            let buttons: &[&str] = row
+                .tick
+                .checked_sub(script_start)
+                .map_or(&[], |t| soak::script(i, t));
+            let on_ground = p[1] < 0.05;
+            let in_bounds = (YARD_X.0 - 1.0..=YARD_X.1 + 1.0).contains(&p[0])
+                && (YARD_Z.0 - 1.0..=YARD_Z.1 + 1.0).contains(&p[2]);
+            let reachable = feet.get(i ^ 1).map(|o| in_bounds && distance(p, *o) < 40.0);
+            let obs = DetectorObservation {
+                bot: BotObservation {
+                    player: i as u8,
+                    pose: WorldPos(DVec3::new(p[0], p[1], p[2])),
+                    velocity: euc_math::Vec3::ZERO,
+                    on_ground,
+                    nav_cell: None,
+                    visible: Vec::new(),
+                    objectives: vec![ObjectiveView {
+                        id: "soak.meet_partner".into(),
+                        done: false,
+                        target: None,
+                        reachable,
+                    }],
+                },
+                input_active: soak::moves(buttons),
+                idle_intended: !soak::moves(buttons),
+                falling: !on_ground,
+                ground_height: Some(0.0),
+                kill_z: -10.0,
+                in_bounds,
+                bodies: Vec::new(),
+                tick_ms: 0.0,
+                tick_budget_ms: 1000.0 / f64::from(soak_hz()),
+                tick_hz: soak_hz(),
+            };
+            for d in &mut self.per_player[i] {
+                if let Some(finding) = d.observe(&obs, frame)
+                    && self.found.len() < 16
+                {
+                    self.found.push(format!(
+                        "{}: {} (server tick {})",
+                        d.name(),
+                        finding.message,
+                        row.tick
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn soak_hz() -> u32 {
+    euc_gameplay_net::harness::HZ
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+fn percentile<T: Copy + Default + Ord>(sorted: &[T], p: usize) -> T {
+    if sorted.is_empty() {
+        return T::default();
+    }
+    sorted[((sorted.len() * p).div_ceil(100)).clamp(1, sorted.len()) - 1]
+}
+
+// ---------- the run ----------
+
+/// What stops a run early: the driver's own stop flag (a signal) and its deadline (C16).
+pub struct Stop<'a> {
+    /// A signal asked the driver to stop: its name and number.
+    pub requested: &'a dyn Fn() -> Option<(&'static str, i32)>,
+    pub deadline: Instant,
+}
+
+/// The wall-clock instant `after` from now: a [`Stop`]'s deadline.
+pub fn from_now(after: Duration) -> Instant {
+    Instant::now() + after
+}
+
+impl Stop<'_> {
+    fn why(&self) -> Option<String> {
+        if let Some((signal, _)) = (self.requested)() {
+            return Some(format!("{signal}: the session was closed"));
+        }
+        (Instant::now() >= self.deadline)
+            .then(|| "the driver's own deadline passed (C16): the session was closed".into())
+    }
+}
+
+fn feet_of(value: &Value) -> Vec<[f64; 3]> {
+    value["feet"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let p = p.as_array()?;
+                    Some([
+                        p.first()?.as_f64()?,
+                        p.get(1)?.as_f64()?,
+                        p.get(2)?.as_f64()?,
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_records<T: euc_verify_scenes::Wire>(
+    session: &mut UdpSession,
+    side: Side,
+    args: &Value,
+) -> Result<T, String> {
+    let (_, lines) = session
+        .ask_records(side, "soak_records", args)
+        .map_err(|e| e.to_string())?;
+    records::from_lines::<T>(&lines).ok_or_else(|| format!("{}'s record did not read", side.name()))
+}
+
+/// What the run collected before it is assembled.
+#[derive(Default)]
+struct Collected {
+    server: Option<ServerRecord>,
+    clients: Vec<Option<ClientRecord>>,
+    distances: Vec<f64>,
+    settle_ticks: u64,
+    status: Vec<Value>,
+}
+
+/// Runs the soak over UDP and judges it: `launcher` starts the children (`eucalyptus-session`
+/// built from the same tree as this binary, L4), `stop` ends the run early. The session is closed
+/// and every child killed and reaped on every return path.
+pub fn run(
+    config: &UdpSoakConfig,
+    budgets: &SoakBudgets,
+    rule: HostRule,
+    launcher: &Launcher,
+    stop: &Stop<'_>,
+) -> UdpSoakReport {
+    let wall = Instant::now();
+    let n = config.clients;
+    let mut report = UdpSoakReport {
+        scene: SCENE,
+        transport: "udp",
+        deterministic: false,
+        build: euc_verify_scenes::BUILD_IDENTITY.to_string(),
+        config: Some(config.clone()),
+        budgets: Some(budgets.clone()),
+        convergence: Convergence {
+            tolerance_m: END_STATE_M,
+            ..Convergence::default()
+        },
+        ..UdpSoakReport::default()
+    };
+    let udp_config = UdpConfig {
+        open_budget: Duration::from_secs(OPEN_BUDGET_S),
+        call_wait: Duration::from_secs(30),
+        memory_mb: CHILD_MEMORY_MB,
+        wall_s: config.deadline().as_secs(),
+    };
+    let scene = UdpScene {
+        scene: "soak".into(),
+        clients: n,
+        link: json!({
+            "latency_ms": config.latency_ms,
+            "jitter_ms": config.jitter_ms,
+            "loss_pct": config.loss_pct,
+        }),
+        seed: config.seed,
+    };
+    if config.seconds > MAX_UDP_SECONDS {
+        report.not_started = Some(format!(
+            "a run over UDP is at most {MAX_UDP_SECONDS} s: each child keeps its lists for an hour"
+        ));
+        judge(&mut report);
+        return report;
+    }
+    let mut probe = Probe::start();
+    let mut session = match UdpSession::open(launcher, &udp_config, &scene) {
+        Ok(session) => session,
+        Err(err) => {
+            if matches!(err, UdpError::Identity { .. }) {
+                report.refused = Some(err.to_string());
+            }
+            report.not_started = Some(err.to_string());
+            report.host = probe.finish(rule);
+            report.wall_s = wall.elapsed().as_secs_f64();
+            judge(&mut report);
+            return report;
+        }
+    };
+    let pids: Vec<u32> = std::iter::once(session.server_pid())
+        .chain(session.client_pids())
+        .chain(std::iter::once(std::process::id()))
+        .collect();
+    probe.sample(&pids);
+    let mut flooder = None;
+    if let Some(flood) = config.flood {
+        match Flooder::start(flood, session.server_addr()) {
+            Ok(f) => flooder = Some(f),
+            Err(err) => report.not_started = Some(format!("the flooder did not start: {err}")),
+        }
+    }
+    let mut collected = Collected::default();
+    if report.not_started.is_none() {
+        match measure(
+            config,
+            budgets,
+            &mut session,
+            &mut probe,
+            &pids,
+            stop,
+            &mut report,
+        ) {
+            Ok(c) => collected = c,
+            Err(why) => report.stopped = Some(why),
+        }
+    }
+    if let Some(f) = flooder.take() {
+        report.flood = Some(f.finish());
+    }
+    probe.sample(&pids);
+    drop(session);
+    report.host = probe.finish(rule);
+    assemble(&mut report, collected, n);
+    report.wall_s = wall.elapsed().as_secs_f64();
+    report.signal = (stop.requested)().map(|(_, n)| n);
+    report.inconclusive = host_verdict(&report.host);
+    judge(&mut report);
+    report
+}
+
+/// The measured run, the stand-still and the records.
+#[allow(clippy::too_many_lines)]
+fn measure(
+    config: &UdpSoakConfig,
+    budgets: &SoakBudgets,
+    session: &mut UdpSession,
+    probe: &mut Probe,
+    pids: &[u32],
+    stop: &Stop<'_>,
+    report: &mut UdpSoakReport,
+) -> Result<Collected, String> {
+    let n = config.clients;
+    let err = |e: UdpError| e.to_string();
+    let begun = session
+        .ask(Side::Server, "soak_begin", &json!({}))
+        .map_err(err)?;
+    let begin_tick = begun["server_tick"].as_u64().unwrap_or(0);
+    let script_start = begin_tick + START_LEAD_TICKS;
+    for (i, answer) in session
+        .ask_clients(
+            "soak_begin",
+            &json!({ "script_start": script_start, "snap_m": budgets.snap_m }),
+        )
+        .into_iter()
+        .enumerate()
+    {
+        answer.map_err(|e| format!("client {i} did not begin: {e}"))?;
+    }
+    let mut detectors = Detectors::new(n);
+    let measured_from = Instant::now();
+    let run_for = Duration::from_secs(config.seconds);
+    let mut rss_peak = 0u64;
+    let mut last_poll = Instant::now();
+    let mut stopped = None;
+    while measured_from.elapsed() < run_for {
+        if let Some(why) = stop.why() {
+            stopped = Some(why);
+            break;
+        }
+        if let Some(why) = session.ended() {
+            stopped = Some(format!("a side of the session ended: {why}"));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if last_poll.elapsed() >= Duration::from_secs(1) {
+            last_poll = Instant::now();
+            let (_, lines) = session
+                .ask_records(Side::Server, "soak_obs", &json!({}))
+                .map_err(err)?;
+            let rows = records::obs_from_lines(&lines)
+                .ok_or("the server's detector rows did not read (#465 F4d)")?;
+            for row in rows {
+                detectors.observe(&row, script_start, begin_tick);
+            }
+            let rss: u64 = pids[..pids.len() - 1]
+                .iter()
+                .filter_map(|&pid| resident_mb(pid))
+                .sum();
+            rss_peak = rss_peak.max(rss);
+            probe.sample(pids);
+        }
+    }
+    report.children_peak_rss_mb = rss_peak;
+    if let Some(why) = stopped {
+        return Err(why);
+    }
+    // The window ends on every side before anyone stands still.
+    session
+        .ask(Side::Server, "soak_end", &json!({}))
+        .map_err(err)?;
+    for answer in session.ask_clients("soak_end", &json!({})) {
+        answer.map_err(err)?;
+    }
+    let (_, lines) = session
+        .ask_records(Side::Server, "soak_obs", &json!({}))
+        .map_err(err)?;
+    let rows = records::obs_from_lines(&lines)
+        .ok_or("the server's detector rows did not read (#465 F4d)")?;
+    for row in rows {
+        detectors.observe(&row, script_start, begin_tick);
+    }
+    report.detectors = detectors.found;
+    session
+        .ask(Side::Server, "soak_idle", &json!({ "idle": true }))
+        .map_err(err)?;
+    for answer in session.ask_clients("soak_idle", &json!({ "idle": true })) {
+        answer.map_err(err)?;
+    }
+    // The stand-still: SETTLE_TICKS, then 30 more at a time while some copy is out (C9).
+    let mut collected = Collected {
+        clients: vec![None; n],
+        ..Collected::default()
+    };
+    let mut settle = SETTLE_TICKS;
+    session
+        .ask(
+            Side::Server,
+            "wait",
+            &json!({ "ticks": settle, "budget_s": 60 }),
+        )
+        .map_err(err)?;
+    loop {
+        if let Some(why) = stop.why() {
+            return Err(why);
+        }
+        let server = feet_of(
+            &session
+                .ask(Side::Server, "soak_feet", &json!({}))
+                .map_err(err)?,
+        );
+        collected.distances = session
+            .ask_clients("soak_feet", &json!({}))
+            .into_iter()
+            .map(|a| {
+                a.map_or(f64::INFINITY, |v| {
+                    records::end_distance(&server, &feet_of(&v))
+                })
+            })
+            .collect();
+        let out = collected.distances.iter().any(|&d| d > END_STATE_M);
+        if !out || settle >= MAX_SETTLE_TICKS {
+            break;
+        }
+        settle += SETTLE_STEP_TICKS;
+        session
+            .ask(
+                Side::Server,
+                "wait",
+                &json!({ "ticks": SETTLE_STEP_TICKS, "budget_s": 30 }),
+            )
+            .map_err(err)?;
+    }
+    collected.settle_ticks = settle;
+    // The records: the server's first, then each client's with the server's verdicts for it.
+    let server: ServerRecord = read_records(session, Side::Server, &json!({}))?;
+    for i in 0..n {
+        let row = server.clients.get(i).cloned().unwrap_or_default();
+        let args = json!({
+            "verdicts": euc_verify_scenes::Wire::to_json(&row.verdicts),
+            "synthesized_at": euc_verify_scenes::Wire::to_json(&row.synthesized_at),
+        });
+        collected.clients[i] = Some(read_records(session, Side::Client(i), &args)?);
+    }
+    collected.server = Some(server);
+    collected.status = std::iter::once(session.ask(Side::Server, "status", &json!({})))
+        .chain(session.ask_clients("status", &json!({})))
+        .map(|a| a.unwrap_or_default())
+        .collect();
+    Ok(collected)
+}
+
+/// Pairs the records into the report's rows.
+fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
+    report.convergence.settle_ticks = collected.settle_ticks;
+    let Some(server) = collected.server else {
+        return;
+    };
+    report.server_ticks = server.ticks;
+    let start = server.windows.len().saturating_sub(SECOND_ROWS);
+    report.windows = server.windows[start..]
+        .iter()
+        .map(|w| UdpWindow {
+            window: w.window,
+            down_max_bytes: w.down_max_bytes,
+            down_mean_bytes: w.down_mean_bytes,
+        })
+        .collect();
+    report.anticheat = UdpAntiCheat {
+        validator_names: server.anticheat.validators.clone(),
+        serious_by_kind: server.anticheat.serious_by_kind.clone(),
+        info: server.anticheat.info,
+        review: server.anticheat.review,
+        restrict: server.anticheat.restrict,
+        cases: server.anticheat.cases,
+        first: server.anticheat.first.clone(),
+    };
+    report.obs_dropped_ticks = server.obs_dropped_ticks;
+    report.server_tick_p99_us = server.tick_time.p99_us;
+    if let Some(status) = collected.status.first() {
+        report.server_late_ticks = status["late_ticks"].as_u64().unwrap_or(0);
+        report.server_skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
+    }
+    let flooded = report.flood.is_some();
+    // On Linux the gate host always counts kernel drops: a count that is missing there fails
+    // the row rather than turning it off (#465 F4e).
+    let counts_drops = cfg!(target_os = "linux");
+    report.kernel_drops = server.socket.as_ref().map_or_else(
+        || KernelDrops {
+            judged: !flooded && counts_drops,
+            flooded,
+            note: "the server's socket gave no socket info",
+            ..KernelDrops::default()
+        },
+        |s| KernelDrops {
+            backend: s.backend.clone(),
+            io_threads: s.io_threads,
+            recv_buffer_granted: s.recv_buffer_granted,
+            total: s.os_dropped,
+            per_thread: s.os_dropped_per_thread.clone(),
+            judged: !flooded && (s.os_dropped.is_some() || counts_drops),
+            flooded,
+            refused: (&s.refused).into(),
+            note: if flooded {
+                "a flooder ran: reported, not judged (C11)"
+            } else if s.os_dropped.is_none() && counts_drops {
+                "the server's socket gave no kernel drop count on Linux: judged as a failure"
+            } else if s.os_dropped.is_none() {
+                "this platform does not count kernel drops: not judged"
+            } else {
+                "judged at 0 with no flooder (C11); never counted as conditioner loss"
+            },
+        },
+    );
+    let seconds = server.ticks as f64 / f64::from(soak_hz());
+    let per_s = |bytes: u64| {
+        if seconds > 0.0 {
+            bytes as f64 / seconds
+        } else {
+            0.0
+        }
+    };
+    let mut took = Vec::new();
+    let mut corrected = Vec::new();
+    let mut unfired = UdpUnfired {
+        strict_judged: true,
+        ..UdpUnfired::default()
+    };
+    for i in 0..n {
+        let s = server.clients.get(i).cloned().unwrap_or_default();
+        let c = collected
+            .clients
+            .get(i)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        let own_seconds = c.ticks as f64 / f64::from(soak_hz());
+        let mut row = UdpClientRow {
+            client: i,
+            ticks: c.ticks,
+            unstable_ticks: c.unstable_ticks,
+            resyncs: c.resyncs,
+            rtt_ms: c.rtt_ms,
+            down_packets: s.down_packets,
+            down_loss_pct: if s.down_packets > 0 {
+                s.down_lost as f64 * 100.0 / s.down_packets as f64
+            } else {
+                0.0
+            },
+            down_avg_bytes_per_s: per_s(s.down_bytes),
+            down_peak_window_bytes: s.down_peak_window_bytes,
+            down_peak_wall_second_bytes: s.down_peak_wall_second_bytes,
+            down_wire_avg_bytes_per_s: per_s(s.down_wire_bytes),
+            relevant_entities: s.relevant_entities,
+            snapshot_bytes_per_s: s.snapshot_bytes_per_s,
+            up_avg_bytes_per_s: if own_seconds > 0.0 {
+                c.up_wire_bytes as f64 / own_seconds
+            } else {
+                0.0
+            },
+            rollbacks: c.rollbacks,
+            resimulated_ticks: c.resimulated_ticks,
+            corrections: c.corrections,
+            visible_snaps: c.visible_snaps,
+            max_correction_m: c.max_correction_m,
+            max_drawn_snap_m: c.max_drawn_snap_m,
+            interp_frames: c.interp_frames,
+            interp_starved_frames: c.interp_starved_frames,
+            server_inputs_synthesized: s.inputs_synthesized,
+            server_inputs_late: s.inputs_late,
+            os_dropped: c.os_dropped,
+            end_distance_m: collected.distances.get(i).copied().unwrap_or(f64::INFINITY),
+            travel_m: s.travel_m,
+            turn_rad: s.turn_rad,
+            pushed: s.pushed,
+            prediction: c.prediction.clone(),
+            ..UdpClientRow::default()
+        };
+        if let Some(status) = collected.status.get(i + 1) {
+            row.late_ticks = status["late_ticks"].as_u64().unwrap_or(0);
+            row.skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
+        }
+        tally_shots(&mut row, &c.shots, &mut took);
+        unfired.shots += row.shots;
+        unfired.unfired += row.shots_unfired;
+        unfired.unexplained += row.shots_unfired_unexplained;
+        corrected.extend(c.corrected_m.iter().map(|m| (m * 1000.0) as u32));
+        report.clients.push(row);
+    }
+    unfired.explained = unfired.unfired - unfired.unexplained;
+    report.unfired_shots = unfired;
+    took.sort_unstable();
+    report.verdict_ticks = UdpVerdictTicks {
+        p50: percentile(&took, 50),
+        p99: percentile(&took, 99),
+        max: took.last().copied().unwrap_or(0),
+        samples: took.len(),
+        fence_p99: report.budgets.as_ref().map_or(0, |b| b.verdict_p99_ticks),
+        fence_max: report.budgets.as_ref().map_or(0, |b| b.verdict_max_ticks),
+        judged: false,
+        note: "reported on UDP (C10): the interim fence is a deterministic regression fence",
+    };
+    corrected.sort_unstable();
+    report.correction_p99_m = percentile(&corrected, 99) as f32 / 1000.0;
+    report.convergence.mismatched = collected
+        .distances
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| **d > END_STATE_M)
+        .map(|(i, d)| (i, *d))
+        .collect();
+    report.convergence.max_distance_m = collected.distances.iter().copied().fold(0.0, f64::max);
+}
+
+/// Counts one client's paired shots into its row: a heard verdict's ticks go into `took`; a
+/// verdict never heard (#465 F3) and a shot the server never fired are counted apart.
+pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow], took: &mut Vec<u64>) {
+    for shot in shots {
+        row.shots += 1;
+        match shot.took {
+            Some(t) => {
+                row.verdicts_heard += 1;
+                row.verdict_max_ticks = row.verdict_max_ticks.max(t);
+                took.push(t);
+            }
+            None if shot.unheard => row.verdicts_unheard += 1,
+            None => {
+                row.shots_unfired += 1;
+                if !shot.explained {
+                    row.shots_unfired_unexplained += 1;
+                }
+            }
+        }
+    }
+}
+
+/// Fills `report.failures` and `report.passed` (C9 to C13). Every message names the seed.
+#[allow(clippy::too_many_lines)]
+pub fn judge(report: &mut UdpSoakReport) {
+    let config = report
+        .config
+        .clone()
+        .unwrap_or_else(|| UdpSoakConfig::gate(0, 0, 0));
+    let b = report.budgets.clone();
+    let seed = config.seed;
+    let mut failures = Vec::new();
+    let mut fail = |criterion: &'static str, detail: String, known_red: Option<&'static str>| {
+        failures.push(UdpFailure {
+            criterion,
+            detail: format!("{detail} (seed {seed})"),
+            known_red,
+        });
+    };
+    if let Some(why) = &report.not_started {
+        fail("stability", format!("the run never started: {why}"), None);
+    }
+    if let Some(why) = &report.stopped {
+        fail("stability", format!("the run stopped early: {why}"), None);
+    }
+    let rtt = f64::from(config.rtt_ms());
+    let loss = f64::from(config.loss_pct);
+    for r in &report.clients {
+        let c = r.client;
+        if r.unstable_ticks > 0 || r.resyncs > 0 {
+            fail(
+                "stability",
+                format!(
+                    "client {c} was not connected, synced and predicting its pawn on {} ticks, with {} resyncs",
+                    r.unstable_ticks, r.resyncs
+                ),
+                None,
+            );
+        }
+        if let Some(why) = r.prediction.fault(c) {
+            fail("prediction", why, None);
+        }
+        if f64::from(r.rtt_ms) < rtt - 5.0 || f64::from(r.rtt_ms) > rtt + 50.0 {
+            fail(
+                "link",
+                format!(
+                    "client {c} measured a {:.1} ms round trip on a {rtt} ms link",
+                    r.rtt_ms
+                ),
+                None,
+            );
+        }
+        let expected_lost = r.down_packets as f64 * loss / 100.0;
+        if expected_lost >= 10.0 && (r.down_loss_pct < loss / 4.0 || r.down_loss_pct > loss * 3.0) {
+            fail(
+                "link",
+                format!(
+                    "client {c} lost {:.2}% of its packets on a {loss}% link",
+                    r.down_loss_pct
+                ),
+                None,
+            );
+        }
+        if let Some(b) = &b {
+            if r.down_avg_bytes_per_s > b.down_avg_bytes_per_s {
+                fail(
+                    "bandwidth",
+                    format!(
+                        "client {c} averaged {:.0} B/s down, over {:.0}",
+                        r.down_avg_bytes_per_s, b.down_avg_bytes_per_s
+                    ),
+                    None,
+                );
+            }
+            if r.down_peak_window_bytes as f64 > b.down_peak_bytes_per_s {
+                fail(
+                    "bandwidth",
+                    format!(
+                        "client {c} was sent {} B in one 60-tick window, over {:.0}",
+                        r.down_peak_window_bytes, b.down_peak_bytes_per_s
+                    ),
+                    None,
+                );
+            }
+            if f64::from(r.max_correction_m) > b.snap_distance_m {
+                fail(
+                    "corrections",
+                    format!(
+                        "client {c} was corrected by {:.2} m, past the {:.2} m snap distance",
+                        r.max_correction_m, b.snap_distance_m
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+    let total = |f: &dyn Fn(&UdpClientRow) -> u64| report.clients.iter().map(f).sum::<u64>();
+    let (corrections, snaps) = (total(&|r| r.corrections), total(&|r| r.visible_snaps));
+    if let Some(b) = &b
+        && corrections > 0
+        && snaps as f64 > corrections as f64 * b.snap_share
+    {
+        fail(
+            "corrections",
+            format!(
+                "{snaps} of {corrections} corrections jumped more than {:.0} cm on screen, over {:.1}%",
+                b.snap_m * 100.0,
+                b.snap_share * 100.0
+            ),
+            None,
+        );
+    }
+    let started = report.not_started.is_none() && report.stopped.is_none();
+    if started {
+        // Floors, so a run that did not happen cannot pass (#465 F4a to F4c).
+        let floor = (config.seconds * u64::from(soak_hz())) * 9 / 10;
+        if report.server_ticks < floor {
+            fail(
+                "stability",
+                format!(
+                    "the server ran {} ticks in {} s, under the floor of {floor}",
+                    report.server_ticks, config.seconds
+                ),
+                None,
+            );
+        }
+        if report.clients.len() != config.clients {
+            fail(
+                "stability",
+                format!(
+                    "{} of {} clients have a row",
+                    report.clients.len(),
+                    config.clients
+                ),
+                None,
+            );
+        }
+        for r in &report.clients {
+            if r.ticks < report.server_ticks * 9 / 10 {
+                fail(
+                    "stability",
+                    format!(
+                        "client {} ran {} ticks of the server's {}, under 90%",
+                        r.client, r.ticks, report.server_ticks
+                    ),
+                    None,
+                );
+            }
+            if r.shots == 0 {
+                fail(
+                    "stability",
+                    format!("client {} never fired", r.client),
+                    None,
+                );
+            }
+        }
+    }
+    if started && !report.clients.is_empty() {
+        let u = &report.unfired_shots;
+        let heard = total(&|r| r.verdicts_heard);
+        let unheard = total(&|r| r.verdicts_unheard);
+        if u.shots == 0 {
+            fail("hit_verdicts", "nobody fired".into(), None);
+        } else if heard + unheard + u.unfired != u.shots {
+            fail(
+                "hit_verdicts",
+                format!(
+                    "the shot counts do not add up: {heard} heard, {unheard} unheard and {} unfired of {} shots",
+                    u.unfired, u.shots
+                ),
+                None,
+            );
+        }
+        if unheard > 0 {
+            fail(
+                "hit_verdicts",
+                format!("{unheard} shots the server fired had a verdict their client never heard"),
+                None,
+            );
+        }
+        if u.unexplained > 0 {
+            fail(
+                "unfired_shots",
+                format!(
+                    "{} shots were never fired by the server with no late input beside them",
+                    u.unexplained
+                ),
+                None,
+            );
+        }
+        if u.strict_judged && u.unfired > 0 {
+            fail(
+                "unfired_shots",
+                format!(
+                    "{} of {} shots were never fired by the server (the nightly rule)",
+                    u.unfired, u.shots
+                ),
+                Some(KNOWN_RED_UNFIRED),
+            );
+        }
+        let least = |f: &dyn Fn(&UdpClientRow) -> f64| {
+            report.clients.iter().map(f).fold(f64::INFINITY, f64::min)
+        };
+        let travel = least(&|r| r.travel_m);
+        let turn = least(&|r| f64::from(r.turn_rad));
+        let pushed = report.clients.iter().filter(|r| r.pushed).count();
+        if travel < 1.0 || turn < 0.1 || pushed == 0 {
+            fail(
+                "playing",
+                format!(
+                    "the players did not play: least travel {travel:.2} m, least turn {turn:.2} rad, {pushed} pushed another"
+                ),
+                None,
+            );
+        }
+        let missing: Vec<&str> = ENGINE_VALIDATORS
+            .iter()
+            .copied()
+            .filter(|name| !report.anticheat.validator_names.iter().any(|v| v == name))
+            .collect();
+        if !missing.is_empty() {
+            fail(
+                "anticheat",
+                format!("the server did not run the engine validators {missing:?}"),
+                None,
+            );
+        }
+        for (client, d) in &report.convergence.mismatched {
+            fail(
+                "convergence",
+                format!(
+                    "client {client}'s players were {d:.3} m from the server's after {} settle ticks",
+                    report.convergence.settle_ticks
+                ),
+                None,
+            );
+        }
+        let k = &report.kernel_drops;
+        match k.total {
+            Some(n) if k.judged && n > 0 => fail(
+                "kernel_drops",
+                format!(
+                    "the server's socket dropped {n} datagrams in the kernel ({:?} by IO thread) with no flooder",
+                    k.per_thread
+                ),
+                None,
+            ),
+            None if k.judged => fail(
+                "kernel_drops",
+                "the server's socket gave no kernel drop count where one is required (#465 F4e)"
+                    .into(),
+                None,
+            ),
+            _ => {}
+        }
+        if report.obs_dropped_ticks > 0 {
+            fail(
+                "detectors",
+                format!(
+                    "{} server ticks of detector rows were dropped before the host read them",
+                    report.obs_dropped_ticks
+                ),
+                None,
+            );
+        }
+    }
+    let a = &report.anticheat;
+    if a.review + a.restrict > 0 || a.cases > 0 {
+        // Movement Review findings alone wait on PHYS-25 (C13); anything else does not. Counted
+        // by kind over every finding, never inferred from the first 64 (#465 F5).
+        let counted: u64 = a.serious_by_kind.iter().map(|(_, n)| n).sum();
+        let movement_only = a.restrict == 0
+            && a.review > 0
+            && counted == a.review
+            && a.serious_by_kind.iter().all(|(kind, _)| kind == "Movement");
+        fail(
+            "anticheat",
+            format!(
+                "{} Review and {} Restrict findings about clients, {} cases: {:?}",
+                a.review, a.restrict, a.cases, a.first
+            ),
+            movement_only.then_some(KNOWN_RED_MOVEMENT_REVIEW),
+        );
+    }
+    for found in &report.detectors {
+        fail("detectors", found.clone(), None);
+    }
+    report.passed = failures.is_empty();
+    report.failures = failures;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn green() -> UdpSoakReport {
+        let config = UdpSoakConfig::gate(2, 60, 1);
+        UdpSoakReport {
+            scene: SCENE,
+            transport: "udp",
+            config: Some(config),
+            budgets: Some(SoakBudgets {
+                down_avg_bytes_per_s: 8000.0,
+                down_peak_bytes_per_s: 16000.0,
+                snap_m: 0.1,
+                snap_share: 0.01,
+                verdict_share: 0.99,
+                verdict_p99_ticks: 13,
+                verdict_max_ticks: 14,
+                verdict_extra_ticks: 1,
+                snap_distance_m: 2.0,
+            }),
+            clients: (0..2)
+                .map(|client| UdpClientRow {
+                    client,
+                    rtt_ms: 100.0,
+                    down_packets: 3600,
+                    down_loss_pct: 1.0,
+                    down_avg_bytes_per_s: 4000.0,
+                    down_peak_window_bytes: 6000,
+                    corrections: 100,
+                    ticks: 3600,
+                    shots: 50,
+                    verdicts_heard: 50,
+                    travel_m: 5.0,
+                    turn_rad: 1.0,
+                    pushed: true,
+                    prediction: records::PredictionRow {
+                        predicted_ticks: 3700,
+                        ring_ticks: 16,
+                        warmup_ticks: 120,
+                        compared: 3000,
+                        in_history: 3000,
+                        late_predicted_ticks: 3580,
+                        late_in_history: 2900,
+                        start_before_history: 8,
+                        before_history: 8,
+                        ..records::PredictionRow::default()
+                    },
+                    ..UdpClientRow::default()
+                })
+                .collect(),
+            anticheat: UdpAntiCheat {
+                validator_names: ENGINE_VALIDATORS.iter().map(|s| (*s).to_string()).collect(),
+                ..UdpAntiCheat::default()
+            },
+            unfired_shots: UdpUnfired {
+                shots: 100,
+                strict_judged: true,
+                ..UdpUnfired::default()
+            },
+            kernel_drops: KernelDrops {
+                total: Some(0),
+                judged: true,
+                ..KernelDrops::default()
+            },
+            server_ticks: 3600,
+            ..UdpSoakReport::default()
+        }
+    }
+
+    /// One client's shots as `measure` counts them: through `pair_shots`, then `tally_shots`.
+    fn tallied(fired: &[(u32, u64)], end: u64, heard: &[(u64, u64)]) -> UdpClientRow {
+        let fired = fired
+            .iter()
+            .map(|&(seq, at)| (seq, (at, at)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        // The server rules on each shot the tick after it fires; the client hears some.
+        let shots = records::pair_shots(
+            &fired,
+            end,
+            |seq| fired.get(&seq).map(|&(at, _)| at + 1),
+            |tick| heard.iter().find(|&&(t, _)| t == tick).map(|&(_, h)| h),
+            &[],
+        );
+        let mut row = UdpClientRow::default();
+        let mut took = Vec::new();
+        tally_shots(&mut row, &shots, &mut took);
+        row
+    }
+
+    /// #465 F3: a shot the server fired whose verdict the client never heard, given up on,
+    /// counts as unheard and fails `hit_verdicts`.
+    #[test]
+    fn a_verdict_the_client_never_heard_fails_hit_verdicts() {
+        let end = 1000;
+        let row = tallied(&[(1, 100), (2, 200)], end, &[(101, 105)]);
+        assert_eq!(
+            (row.shots, row.verdicts_heard, row.verdicts_unheard),
+            (2, 1, 1)
+        );
+        // Fired within VERDICT_GIVE_UP of the end: not yet given up on.
+        let late = tallied(&[(1, end - 10)], end, &[]);
+        assert_eq!((late.shots, late.verdicts_unheard), (0, 0));
+        let mut report = green();
+        report.clients[0].verdicts_heard = row.verdicts_heard + 48;
+        report.clients[0].verdicts_unheard = row.verdicts_unheard;
+        let failures = failed(&mut report);
+        assert_eq!(failures, ["hit_verdicts"], "{:?}", report.failures);
+        assert!(report.summary().contains("never heard 1"));
+    }
+
+    /// #465 F5: one FireRate finding past the 64 the report keeps is still counted, so the run
+    /// is not put down to PHYS-25.
+    #[test]
+    fn a_finding_of_another_kind_past_the_first_64_is_not_known_red() {
+        let mut report = green();
+        report.anticheat.review = 65;
+        report.anticheat.first = vec!["tick 5 client 1 Movement \"push\"".into(); 64];
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 64), ("FireRate".into(), 1)];
+        judge(&mut report);
+        assert_eq!(report.failures[0].criterion, "anticheat");
+        assert_eq!(report.failures[0].known_red, None);
+        report.anticheat.review = 64;
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 64)];
+        judge(&mut report);
+        assert_eq!(
+            report.failures[0].known_red,
+            Some(KNOWN_RED_MOVEMENT_REVIEW)
+        );
+    }
+
+    /// #465 F4f: a run over UDP longer than the children keep their lists is refused.
+    #[test]
+    fn a_udp_run_over_an_hour_is_refused() {
+        let config = UdpSoakConfig::gate(2, MAX_UDP_SECONDS + 1, 1);
+        let never = || None;
+        let stop = Stop {
+            requested: &never,
+            deadline: from_now(Duration::ZERO),
+        };
+        let launcher = crate::scenes::process::Launcher {
+            exe: "/nonexistent/eucalyptus-session".into(),
+            root: ".".into(),
+            workers: 1,
+        };
+        let report = run(
+            &config,
+            &green().budgets.unwrap(),
+            HostRule::default(),
+            &launcher,
+            &stop,
+        );
+        let why = report.not_started.clone().unwrap_or_default();
+        assert!(why.contains("at most 3600 s"), "{why}");
+        assert!(!report.passed);
+    }
+
+    /// #465 F2: a binary other than the one xtask built is refused even with --scratch; a
+    /// dirty or unnamed build, or one xtask did not name, only with --scratch.
+    #[test]
+    fn a_stale_or_unnamed_build_is_refused() {
+        let stale = check_build("aaaa", Some("bbbb"), true).unwrap_err();
+        assert!(
+            stale.starts_with("REFUSED") && stale.contains("bbbb"),
+            "{stale}"
+        );
+        assert!(check_build("aaaa", Some("bbbb"), false).is_err());
+        assert_eq!(check_build("aaaa", Some("aaaa"), false), Ok(()));
+        assert!(check_build("aaaa-dirty", Some("aaaa-dirty"), false).is_err());
+        assert_eq!(check_build("aaaa-dirty", Some("aaaa-dirty"), true), Ok(()));
+        assert!(check_build("unset", None, false).is_err());
+        assert!(check_build("aaaa", None, false).is_err());
+        assert_eq!(check_build("aaaa", None, true), Ok(()));
+    }
+
+    fn failed(report: &mut UdpSoakReport) -> Vec<&'static str> {
+        judge(report);
+        report.failures.iter().map(|f| f.criterion).collect()
+    }
+
+    /// C20: every judged row can fail, with no sockets.
+    #[test]
+    fn every_judged_udp_row_can_fail() {
+        assert_eq!(failed(&mut green()), Vec::<&str>::new());
+        type Fault = fn(&mut UdpSoakReport);
+        let cases: [(&str, Fault); 24] = [
+            ("stability", |r| r.clients[0].unstable_ticks = 1),
+            ("stability", |r| r.stopped = Some("SIGTERM".into())),
+            // #465 F4: the floors.
+            ("stability", |r| r.server_ticks = 100),
+            ("stability", |r| r.clients[1].ticks = 3000),
+            ("stability", |r| r.clients[0].shots = 0),
+            ("stability", |r| {
+                r.clients.pop();
+            }),
+            ("link", |r| r.clients[1].rtt_ms = 400.0),
+            ("link", |r| r.clients[0].down_loss_pct = 10.0),
+            ("bandwidth", |r| r.clients[0].down_avg_bytes_per_s = 9000.0),
+            ("bandwidth", |r| r.clients[0].down_peak_window_bytes = 20000),
+            ("corrections", |r| r.clients[0].max_correction_m = 3.0),
+            ("corrections", |r| r.clients[0].visible_snaps = 50),
+            ("hit_verdicts", |r| r.clients[0].verdicts_heard = 40),
+            ("playing", |r| r.clients[1].travel_m = 0.2),
+            ("convergence", |r| r.convergence.mismatched = vec![(1, 0.2)]),
+            ("kernel_drops", |r| r.kernel_drops.total = Some(3)),
+            ("kernel_drops", |r| r.kernel_drops.total = None),
+            ("detectors", |r| r.obs_dropped_ticks = 1),
+            // NETC-28: a client snapping after the warm-up, one stuck comparing nothing inside
+            // its history, one comparing under one state for two ticks after the warm-up, one
+            // that never got past the warm-up, and a skip a whole ring after the history began.
+            ("prediction", |r| r.clients[1].prediction.late_too_old = 1),
+            ("prediction", |r| r.clients[0].prediction.in_history = 0),
+            ("prediction", |r| {
+                r.clients[0].prediction.late_in_history = 1789
+            }),
+            ("prediction", |r| {
+                r.clients[1].prediction.predicted_ticks = 120
+            }),
+            ("prediction", |r| {
+                r.clients[0].prediction.late_stale_skips = 1
+            }),
+            ("detectors", |r| {
+                r.detectors = vec!["stuck: player 0".into()]
+            }),
+        ];
+        for (criterion, fault) in cases {
+            let mut report = green();
+            fault(&mut report);
+            assert!(
+                failed(&mut report).contains(&criterion),
+                "{criterion}: {:?}",
+                report.failures
+            );
+            assert!(!report.passed);
+        }
+        // The known-red rows are failures too, only named.
+        let mut report = green();
+        report.unfired_shots.unfired = 2;
+        report.unfired_shots.explained = 2;
+        report.clients[0].verdicts_heard = 48;
+        judge(&mut report);
+        assert!(!report.passed);
+        assert_eq!(report.failures[0].known_red, Some(KNOWN_RED_UNFIRED));
+        let mut report = green();
+        report.anticheat.review = 2;
+        report.anticheat.first = vec!["tick 5 client 1 Movement \"push\"".into(); 2];
+        report.anticheat.serious_by_kind = vec![("Movement".into(), 2)];
+        judge(&mut report);
+        assert_eq!(
+            report.failures[0].known_red,
+            Some(KNOWN_RED_MOVEMENT_REVIEW)
+        );
+        report.anticheat.review = 3;
+        report
+            .anticheat
+            .first
+            .push("tick 9 client 0 FireRate \"x\"".into());
+        report
+            .anticheat
+            .serious_by_kind
+            .push(("FireRate".into(), 1));
+        judge(&mut report);
+        assert_eq!(report.failures[0].known_red, None);
+    }
+
+    /// C11: with a flooder, the kernel-drop row is reported, not judged.
+    #[test]
+    fn a_flooded_run_reports_its_kernel_drops() {
+        let mut report = green();
+        report.kernel_drops = KernelDrops {
+            total: Some(500),
+            judged: false,
+            flooded: true,
+            ..KernelDrops::default()
+        };
+        assert_eq!(failed(&mut report), Vec::<&str>::new());
+        assert!(report.summary().contains("with a flooder"));
+    }
+
+    /// C8: an overloaded host the session did not load is inconclusive; one it loaded is judged.
+    #[test]
+    fn an_overloaded_host_is_inconclusive_only_when_the_session_did_not_load_it() {
+        let rule = HostRule::default();
+        let mut probe = HostProbe {
+            overshoot_p99_ms: 9.0,
+            overshoot_max_ms: 20.0,
+            steal_pct: Some(0.0),
+            session_cpu_share: Some(0.2),
+            rule: Some(rule),
+            overloaded: true,
+            ..HostProbe::default()
+        };
+        assert!(host_verdict(&probe).is_some());
+        probe.session_cpu_share = Some(0.9);
+        assert_eq!(host_verdict(&probe), None);
+        probe.overloaded = false;
+        probe.session_cpu_share = Some(0.2);
+        assert_eq!(host_verdict(&probe), None);
+        let mut report = green();
+        report.inconclusive = Some("overloaded".into());
+        judge(&mut report);
+        assert_eq!(report.exit_code(), 2);
+        assert!(report.summary().starts_with("INCONCLUSIVE: host"));
+    }
+
+    #[test]
+    fn a_flood_outside_its_bounds_is_refused() {
+        let ok = Flood {
+            rate_per_s: 1000,
+            payload_bytes: 100,
+            max_s: Some(1),
+            max_datagrams: None,
+        };
+        assert_eq!(ok.check(), Ok(()));
+        for bad in [
+            Flood {
+                rate_per_s: 0,
+                ..ok
+            },
+            Flood {
+                rate_per_s: 100_001,
+                ..ok
+            },
+            Flood {
+                payload_bytes: 0,
+                ..ok
+            },
+            Flood {
+                payload_bytes: 1201,
+                ..ok
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let elsewhere = SocketAddr::from(([10, 0, 0, 1], 9));
+        assert!(Flooder::start(ok, elsewhere).is_err());
+    }
+}

@@ -3409,6 +3409,10 @@ mod surface {
             p["totals"]["predicted_ticks"].as_u64().unwrap() > 200,
             "{p}"
         );
+        // NETC-28: a clean duel never snaps.
+        assert_eq!(p["totals"]["snaps"], 0, "{p}");
+        assert!(p["totals"]["before_history"].is_u64(), "{p}");
+        assert!(p["last_reconcile"]["before_history"].is_u64(), "{p}");
         let own = s.proxy(0, 0).unwrap();
         let pe = call(
             &mut r,

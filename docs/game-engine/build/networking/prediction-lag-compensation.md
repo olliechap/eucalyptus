@@ -2623,6 +2623,17 @@ are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measur
   (2 unfired shots, on client 9, which connects with no late bump and loses its first press 2 s
   in); the report gives `shots_unfired`, `server_inputs_synthesized` and `server_inputs_late`
   per client.
+- **One unfired shot nothing explains, to run down before the gate.** In NETC-28's sixth
+  two-minute 16-client seed-1 UDP run (#465 at d92d2f04, `ci-logs/netc28-udp-seed1-2min-6.log`)
+  client 2 had 1 shot the server never fired with no synthesised input frame beside it, its
+  prediction healthy (its `prediction` row green, nothing snapped or skipped after the
+  warm-up). The other nine NETC-28 runs had none, and three 10-minute gate runs at 99b09031 had
+  none. Say what lost it, or show it is a late frame the 5-tick window misses.
+- **The soak's unfired count is by verdict.** A shot counts as never fired when no
+  `HitResolved` reaches the soak within two seconds, and `judge_claims` sends no event for a
+  shot the server fired with no matching claim. So inside a spike's window "unfired" can mean
+  "no verdict": in NETC-28's spike run the server fired client 0's seqs 28 to 32 (its weapon
+  state says so) and sent no verdict for any of them (#465, `ci-logs/netc28-fix-evidence.md`).
 - **Delivering the verdict.** `HitResolved` (or a compact hit confirm) goes to the shooter in
   the first snapshot or reliable message after the tick that judged it. Today the soak can only
   time when the client hears the server tick that judged. A change to the wire follows the
@@ -2643,7 +2654,189 @@ are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measur
 the breakdown asserted. The soak's 10 minutes at seed 1 with no unfired shot. NETC-19's hit-registration scenarios still pass.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`;
-`cargo run -p xtask -- ci`.
+`cargo run -p xtask -- ci`; and the `unfired_shots` row of `gate.net_soak_udp` (the soak over
+real UDP, MCP-23), which carries `known_red: "NETC-25"` until then.
 
 **Review.** Filed by VER-05's ruling (`reviews/mcp10-ver05-plan-review.md`, section 8, delegated
 review, 2026-11-13).
+
+### NETC-28 A snap to a too-old server state never recovers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-03, MCP-23 | review |
+
+MCP-23 (its PR 2b, #465) is a dependency for the soak's `prediction` row only; the netcode
+change stands on NETC-03 alone.
+
+**Goal.** A client whose reconciler snaps to a server state older than the history ring, or
+whose history starts again at a resync or at its first predicted tick, compares server states
+with its history again within two lags, instead of snapping on every state for the rest of the
+session. The P3b to P4 gate depends on this WP: one latency spike over 250 ms ends
+reconciliation for the rest of a session, and the honest player it hits then draws a FireRate
+`Review` every window and an anti-cheat case.
+
+**What was seen.** MCP-23's 16-client UDP soak at seed 1: client 9 began predicting with its
+lead already built (about 8 ticks), so its first compared state was older than its first
+predicted tick. That state had no slot and snapped; the snap dropped the ring and kept only the
+newest tick; every later state, a lag (8 or 9 ticks) older than the newest, had no slot either
+and snapped again. Client 9 then had 0 rollbacks and `too_old` equal to `compared` for the
+session (7 of 11 two-minute seed-1 runs on 2026-11-16). A 400 ms spike in the loopback scene
+gives the same loop deterministically (`ci-logs/netc28-loopback-repro.log`). A resync drops
+the ring too, so a forward resync, the connect resync with the lead built and a reconnect loop
+the same way.
+
+**Scope (the A′ rule, `reviews/netc28-plan-review.md` N1 to N3).**
+- `PredictionClient` keeps `history_from`, the first tick of the current unbroken history: the
+  newest tick at a `too_old` or `ahead` snap, and the first tick predicted after a resync or at
+  the start.
+- Per entity: a state newer than the newest predicted tick snaps (`ahead`); one older than the
+  ring snaps (`too_old`); one inside the window but before `history_from` is skipped and
+  counted `before_history`, neither compared nor snapped; the rest compare with the slot as
+  before, and a missing slot at or after `history_from` is still `too_old`. The skip region is
+  inside the ring, so it empties `ring_ticks` after the mark.
+- A skip has no side effects: it comes before `compared`, before the `ServerStateTick` label
+  and before a predicted despawn's overrule, and writes nothing.
+- A skipped state's values are kept and compared, whole, with the first state inside the
+  history. Snapshot-stream states carry every component each time, but an event-stream
+  predicted component is sent only on a change.
+- `before_history` and `snaps` in `ReconcileReport`/`PredictionStats` and `netcode_prediction`;
+  one `warn` line a snap streak, at most one a second in predicted ticks. The capture record
+  layout does not change.
+- The soak's `prediction` row (UDP and loopback) and a loopback spike scenario apart from the
+  default. The row counts entity states: a server state holding two predicted entities counts
+  two. Its warm-up is 2 s at the client's `tick_hz`. After it the row fails a snap; more than
+  100 states compared and none inside the history; fewer in-history compares than half the
+  predicted ticks, or a client that never got past the warm-up; and a skip taken a whole ring
+  after the history last began (`newest - history_from >= ring_ticks`, less the ticks predicted
+  since the last observation), which a correct skip cannot be.
+- The spike scenario (client 0 at 400 ms for 2 ticks, 10 s in) is judged whole. Its client's
+  effects are excused only inside a window derived from the tick rate: the spike, a round trip
+  at its latency, the ring, and clock sync's resync (a debounce of 3 reports, then a cool-down
+  of 3 reports and a round trip). Inside it the client may snap, skip, resync once, and lose
+  shots predicted between the spike and its first compare inside the history after it (left
+  out of the strict, nightly `unfired_shots` rule too); the report lists those shots' ticks and
+  the recovery tick.
+- A kept value is compared, and a capture records the server states compared, so a capture
+  repeats a kept value on each tick it is compared again until the first state inside the
+  history releases it.
+
+**Tests.** `tests/prediction.rs`, each failing before the change:
+`prediction_that_starts_with_its_lead_built_skips_the_older_states`,
+`a_latency_spike_snaps_once_and_the_client_compares_again`,
+`a_resync_mid_session_skips_the_states_in_flight` (two resyncs, the second standing for a
+reconnect), `two_latency_spikes_each_recover`,
+`the_first_state_of_the_history_is_compared_and_the_one_before_is_skipped` (the boundary and
+a skip's lack of side effects), `a_value_in_a_skipped_state_is_not_lost`,
+`kept_values_are_released` and
+`a_despawn_overrule_from_before_the_history_waits_for_the_history`. The soak's row:
+`the_prediction_row_judges_skips_against_the_history_start_and_a_floor` and
+`the_prediction_row_records_the_recovery_from_an_excused_window` (`euc_verify_scenes`),
+`a_snap_after_the_spikes_window_fails` and the cases in `every_judged_udp_row_can_fail` and
+`sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same` (`euc_verify_bots`), and the
+whole spike scenario `a_latency_spike_snaps_once_and_the_client_recovers`. The two 4-tick-ring
+cases (`a_state_older_than_the_ring_snaps`, `reconcile_labels_each_server_state`) are
+unchanged.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`; six two-minute
+16-client seed-1 UDP runs with the `prediction` row green, no FireRate `Review` and
+`before_history` above 0 at start on at least one client.
+
+**Review.** Plan and conditions: `reviews/netc28-plan-review.md` (delegated review,
+2026-11-16). Every pin in its Class A list is unchanged.
+
+### NETC-29 The history window against the lead bound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-28 | todo |
+
+**Goal.** Nothing checks that the history ring covers the lag at which server states reach a
+client. Filed by NETC-28's review (`reviews/netc28-plan-review.md`, N11 (i)); not fixed there.
+
+**Numbers at filing (2026-11-16, `prediction-lag-compensation.settings.ron`).**
+`netcode.max_rewind_ms` is Int 50 to 250, default 250, so `ring_ticks = ms·hz/1000 + 1` is 16
+at 60 Hz and 33 at 128 Hz. `netcode.max_lead_ms` is Int 50 to 1000, default 300. A server state
+reaches the client about RTT plus the server's input-buffer target behind its newest predicted
+tick: 8 or 9 ticks at 100 ms and 60 Hz, 7 ticks inside the window. Above about 200 ms RTT the
+lag passes 15 ticks, so every state is older than the window and snaps (NETC-28 counts and names
+it in the soak's `prediction` row, and a client stays playable, but it never reconciles). The
+lead bound allows 300 ms, more than the 250 ms window.
+
+**Scope.** Either a check when the plugin is built (and on a settings change) that refuses or
+warns when `max_lead_ms` is above `max_rewind_ms`, or a window derived from the lead bound; and
+the module spec's statement of the round trip it supports. A setting that changes goes in
+`prediction-lag-compensation.settings.ron`.
+
+**Tests.** The check refuses or warns on the default pair as it stands, or the derived window
+covers a 250 ms round trip in the loopback scene with no `too_old`.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Whether to refuse, warn or derive is a person's decision; the WP's plan says what
+each costs.
+
+### NETC-30 Clock sync's connect start differs between clients
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-28 | todo |
+
+**Goal.** Explain, and make consistent, the lead a client has when its prediction starts at the
+connect `Resync`. Filed by NETC-28's review (`reviews/netc28-plan-review.md`, N11 (ii)); not
+fixed there. This must not land before NETC-28: without NETC-28, a client that starts with its
+lead built snaps on every state for the session, so a consistent start would stick every client.
+
+**What was seen.** MCP-23's 16-client UDP runs at seed 1 (2026-11-16): 15 clients began
+predicting with a lead near 0, so their first states were at or ahead of their newest tick
+(`ahead` snaps at start, then early late inputs); client 9 began at tick 64 with its lead
+already about 8 ticks, so its first compared state (tick 63) was older than its first predicted
+tick.
+
+**Scope.** Measure, per client at the connect `Resync`: `server_estimate`,
+`lead_target_ticks`, whether `srtt` was known and how many timing reports had been taken. Say
+why 15 of 16 start near 0 and why seed 1 picks client 9, then make the start consistent (the
+lead built before the first predicted tick is the correct start).
+
+**Tests.** A deterministic connect in which every client starts with its lead built, with
+NETC-28's `before_history` above 0 and no `too_old` or `ahead` after the start.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`; a 16-client UDP soak
+with the `prediction` row green and no start-up `ahead` snaps.
+
+**Review.** The measurements are recorded in the PR before any change.
+
+### NETC-31 A predicted component on the event stream
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-28 | todo |
+
+**Goal.** Nothing stops a game from putting a predicted component on the event stream, and
+reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. P4,
+because no engine or gameplay predicted component is on the event stream today
+(`euc_gameplay_net`'s are all on the snapshot stream); it moves up if a production one is.
+
+**What can go wrong.** A snapshot-stream state carries every predicted component of the
+entity at its tick. An event-stream component is sent only when it changes, so the newest
+value the client holds can be from an older tick than the entity's newest state. The reconciler
+compares an entity whole at one tick:
+- **Lost.** A change the client drops, or one in a state it skips and does not keep, is never
+  sent again. NETC-28 keeps a skipped state's values for this reason.
+- **Wrongly corrected.** An older value compared with the history at a newer tick mismatches
+  when the prediction changed it in between, and the rollback writes the old value back. A
+  value NETC-28 keeps is compared, whole, with the first state inside the history, so it can be
+  compared at a tick after its own.
+
+**Options (Open; a person chooses).**
+1. Refuse a predicted component on the event stream when the plugin registers it.
+2. Compare each component at its own tick: keep the tick each value was sent at and look up
+   that tick's slot for it.
+
+**Tests.** Whichever is chosen: the event-stream `Badge` of `tests/prediction.rs` is refused at
+registration, or a change to it in a skipped state and a prediction that changes it later are
+both compared at their own ticks with no wrong correction.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** The choice between the options is a person's decision.

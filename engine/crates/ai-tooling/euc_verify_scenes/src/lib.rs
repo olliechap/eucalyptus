@@ -11,6 +11,17 @@
 
 #![forbid(unsafe_code)]
 
+mod wire;
+
 pub mod process;
 pub mod soak;
 pub mod udp;
+
+pub use wire::Wire;
+
+/// This build's identity: what `xtask soak net --transport udp` set in `EUC_BUILD_IDENTITY`
+/// (HEAD, and `+dirty` for a dirty tree), or `unset` for any other build (L4).
+pub const BUILD_IDENTITY: &str = match option_env!("EUC_BUILD_IDENTITY") {
+    Some(identity) => identity,
+    None => "unset",
+};
