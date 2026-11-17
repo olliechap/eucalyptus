@@ -3,6 +3,19 @@
   "runner_class": "reference",
   "baselines": [
     {
+      "bench": "euc_terrain::bench_tile_activation",
+      "metric": "Tile activation (upload staging + collider), per cell",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/world/terrain-foliage.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_terrain::bench_sample",
       "metric": "`Terrain::sample`",
       "unit": "s",

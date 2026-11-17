@@ -73,11 +73,12 @@ pub use ir::{
     TextureUsage,
 };
 #[cfg(feature = "mesh")]
-pub use mesh::{acmr, build_meshlets, encode_cooked_mesh, optimize_mesh};
+pub use mesh::{acmr, build_meshlets, encode_cooked_mesh, optimize_mesh, simplify_mesh};
 pub use mesh::{
     decode_cooked_mesh, decode_cooked_mesh_with_meshlets, encode_cooked_mesh_with,
-    generate_normals, generate_tangents, MeshStats, Meshlet, Meshlets, MESHLET_CONE_WEIGHT,
-    MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES, MESH_PROCESSOR_VERSION,
+    generate_normals, generate_tangents, MeshStats, Meshlet, Meshlets, SimplifySettings,
+    SimplifyStats, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
+    MESH_PROCESSOR_VERSION,
 };
 #[cfg(feature = "mesh")]
 pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS};

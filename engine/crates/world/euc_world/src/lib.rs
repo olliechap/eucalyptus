@@ -16,6 +16,10 @@
 //! query interface over it: the cell at a point, the cells a box or a ray touches, and the
 //! entities in a sphere, a box or a [`WorldFrustum`] or nearest a point, always in entity order.
 //!
+//! HLOD (WPART-08): [`HlodDesc`] is the cooked descriptor of the proxy that stands in for a
+//! cell's descendants, and [`HLOD_MESH_KIND`] and [`HLOD_DESC_KIND`] are the proxy's two
+//! payloads in the manifest. The cook writes them; nothing here selects or draws one yet.
+//!
 //! Data layers (WPART-10): a [`DataLayerTable`] holds each layer's record, condition and
 //! state; [`CellStreamer::set_layer_state`] makes cells follow, and a cell that is already
 //! active gets or loses one layer's content as a diff, with its base content untouched.
@@ -29,6 +33,7 @@ mod activate;
 mod bridge;
 mod entities;
 mod grid;
+mod hlod;
 mod layers;
 pub mod manifest;
 mod partition;
@@ -48,6 +53,9 @@ pub use entities::{
     ENTITY_PAYLOAD_MAGIC, ENTITY_PAYLOAD_VERSION,
 };
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
+pub use hlod::{
+    hlod_origin, HlodDesc, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION, HLOD_MESH_KIND,
+};
 pub use layers::{
     DataLayer, DataLayerTable, LayerCondition, LayerContext, LayerStateMsg, LAYER_SEASONS,
     MAX_CONDITION_DEPTH,

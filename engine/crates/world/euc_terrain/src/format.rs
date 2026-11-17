@@ -7,7 +7,7 @@
 //! | 0 | magic `"MTRT"` |
 //! | 4 | version `u16` |
 //! | 6 | resolution `u16` (129 or 513) |
-//! | 8 | cell `u64` ([`CellId::to_bits`]) |
+//! | 8 | cell `u64` ([`CellId::to_bits`]): a leaf cell, or a higher level for a far heightfield |
 //! | 16 | sample spacing in metres `f32` |
 //! | 20 | height scale `i8`: the step is `2^scale` metres |
 //! | 21 | layer count `u8` (0 to 8) |
@@ -215,7 +215,7 @@ mod tests {
             (0, b'X'),  // magic
             (4, 2),     // version
             (6, 130),   // resolution
-            (15, 0x10), // cell level
+            (14, 0x40), // cell slab
             (19, 0xFF), // spacing becomes NaN
             (20, 5),    // scale
             (21, 9),    // layer count

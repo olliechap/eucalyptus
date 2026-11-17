@@ -7,7 +7,8 @@
 //! (TERR-07): a [`RoadCurve`] sampled from a `SplineRoad`, [`SourceSet::apply_roads`], which
 //! flattens and paints the source tiles under them, [`find_junctions`], [`extrude_roads`]
 //! for the road and junction meshes, and [`cook_road_data`] for each cell's lane records.
-//! HLOD heightfields, the foliage bake and the exports are later work packages, as are the
+//! Far heightfields (TERR-02): [`SourceSet::cook_far`]. The foliage bake and the exports are
+//! later work packages, as are the
 //! source files on disk and the asset-pipeline processors that wrap this.
 //!
 //! # Shared edges
@@ -32,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+mod far;
 mod junctions;
 mod road_mesh;
 mod roads;

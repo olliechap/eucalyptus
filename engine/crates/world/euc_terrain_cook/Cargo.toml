@@ -16,6 +16,12 @@ euc_world = { workspace = true }
 euc_terrain = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The payload tests stream cooked tiles through world partition's fake IO.
+euc_asset_db = { workspace = true }
+euc_ecs = { workspace = true }
+euc_world_cook = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
