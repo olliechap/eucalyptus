@@ -28,11 +28,13 @@ pub enum Fidelity {
 }
 
 /// A data layer of a world: content that adds to or replaces base cell content (WPART-10).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 pub struct DataLayerId(pub u32);
 
 /// What a data layer is for.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DataLayerKind {
     Base,
     TimeOfDay,
@@ -43,7 +45,7 @@ pub enum DataLayerKind {
 }
 
 /// Run-time state of a data layer.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum LayerState {
     Inactive,
     Loaded,
@@ -134,6 +136,9 @@ pub enum WorldError {
     /// A world manifest that is damaged, or written by another version.
     #[error("bad world manifest: {0}")]
     BadManifest(String),
+    /// Data layer records that cannot be used, or a layer switch that is not allowed.
+    #[error("bad data layers: {0}")]
+    BadLayers(String),
     #[error("cell {cell:?} payload '{kind}' failed to decode: {reason}")]
     PayloadDecode {
         cell: CellId,

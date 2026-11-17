@@ -1,0 +1,581 @@
+//! Data layers in the activation pipeline (WPART-10): what each layer has live on a cell, so
+//! one layer can be switched on or off there without touching the rest, and the override
+//! order between layers.
+//!
+//! What is live depends only on which layers are on, never on the order they were switched.
+//! For each guid, the **sources** are the base payload and the active layers of the cell that
+//! hold an entity with it, in override order: base content first, then layers by priority,
+//! then id. Then:
+//!
+//! - The entity exists while it has a source. The lowest source **owns** it: the entity has
+//!   exactly the components that source gives it.
+//! - Every higher source **overrides**: where it has a component the entity has, its value
+//!   wins over the sources below. A component the owner does not have is left out and
+//!   counted; an override changes an object, it does not grow it.
+//!
+//! So a night layer that holds a street lamp of the base content turns that lamp on, and
+//! switching the layer off puts back the value from before. A layer entity nothing below has
+//! is simply added and removed with its layer. When the owner of a shared entity leaves, the
+//! entity is spawned again from the next source; when a source arrives below the owner, the
+//! entity is spawned again from the newcomer. In both cases the guid stays and the `Entity`
+//! changes, so the result is what loading the cell with those layers gives.
+//!
+//! An entity that is live but not this cell's (carried in, or persistent) is left alone, as
+//! for base content.
+
+use std::collections::BTreeMap;
+
+use euc_ecs::{EcsError, Entity, EntityGuid, Event, World};
+use euc_reflect::Value;
+
+use super::{Activation, ActivationCounters, LiveCell};
+use crate::entities::{parse_entities, EntityPayload, ENTITIES_KIND};
+use crate::{
+    payload_kind_hash, ActivationBudget, CellId, DataLayerId, LoadedPayload, StepProgress,
+    WorldError,
+};
+
+/// A data layer finished coming up on a cell that was already active. Layers that come with
+/// a cell are covered by its [`crate::CellActivated`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CellLayerActivated {
+    pub cell: CellId,
+    pub layer: DataLayerId,
+}
+
+impl Event for CellLayerActivated {}
+
+/// A data layer was taken away from a cell that stays active.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CellLayerDeactivated {
+    pub cell: CellId,
+    pub layer: DataLayerId,
+}
+
+impl Event for CellLayerDeactivated {}
+
+/// What one data layer has live on one cell.
+#[derive(Debug, Default)]
+pub(super) struct LiveLayer {
+    /// Entities the layer spawned, in spawn order.
+    pub(super) entities: Vec<Entity>,
+    /// Guids of entities this layer shares with another source of the cell, as owner or as
+    /// override; a guid may be listed more than once.
+    shared: Vec<u64>,
+    /// Where the next entity comes from, as for the cell.
+    next: (usize, usize),
+    /// Registry indices of the kinds that were given a payload of this layer.
+    pub(super) kinds: Vec<usize>,
+    staged: bool,
+    pub(super) activated: bool,
+    deactivating: bool,
+}
+
+/// The override order: base content below every layer, then priority, then layer id.
+type SourceKey = (u8, i16, u32);
+
+const BASE_KEY: SourceKey = (0, 0, 0);
+
+/// One source of a shared entity: the base payload or a layer, with what it says the
+/// entity's components are.
+#[derive(Debug)]
+struct Source {
+    key: SourceKey,
+    /// `None` for base content.
+    layer: Option<DataLayerId>,
+    /// For the owner, the values it gave the components a higher source overrides, taken
+    /// from the world when the override arrived (or all of them, when the owner arrived
+    /// after). For an override, every component of its payload entity.
+    components: Vec<(String, Value)>,
+}
+
+/// An entity of a cell that more than one source holds.
+#[derive(Debug)]
+pub(super) struct Overridden {
+    entity: Entity,
+    /// Ascending by key: the first owns the entity, the rest override it.
+    sources: Vec<Source>,
+}
+
+fn find<'a>(components: &'a [(String, Value)], path: &str) -> Option<&'a Value> {
+    components
+        .iter()
+        .find(|(name, _)| name == path)
+        .map(|(_, value)| value)
+}
+
+impl Overridden {
+    /// Writes the value `path` should have now: the highest source's that has it. A path the
+    /// owner is not known to have is not written: either the entity lacks the component, or
+    /// no override touches it.
+    fn apply(&self, path: &str, world: &mut World) -> Result<(), EcsError> {
+        let Some(owner) = self.sources.first() else {
+            return Ok(());
+        };
+        if find(&owner.components, path).is_none() {
+            return Ok(());
+        }
+        match self
+            .sources
+            .iter()
+            .rev()
+            .find_map(|source| find(&source.components, path))
+        {
+            Some(value) => world.set_value(self.entity, path, value),
+            None => Ok(()),
+        }
+    }
+
+    /// Writes every component the owner is known to have.
+    fn apply_all(&self, world: &mut World) -> Result<(), EcsError> {
+        let Some(owner) = self.sources.first() else {
+            return Ok(());
+        };
+        for (path, _) in &owner.components {
+            self.apply(path, world)?;
+        }
+        Ok(())
+    }
+}
+
+/// What [`place_entity`] did with a payload entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Placed {
+    Spawned,
+    Overrode,
+    /// Already live and not this cell's to override: left alone.
+    Skipped,
+}
+
+fn layer_key(priorities: &BTreeMap<DataLayerId, i16>, layer: DataLayerId) -> SourceKey {
+    (1, priorities.get(&layer).copied().unwrap_or(0), layer.0)
+}
+
+/// Spawns entity `index` of `parsed` for `cell` (and `layer`, for a layer's payload), or
+/// applies it as an override when the cell already has an entity with its guid.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_entity(
+    counters: &mut ActivationCounters,
+    priorities: &BTreeMap<DataLayerId, i16>,
+    live: &mut LiveCell,
+    cell: CellId,
+    layer: Option<DataLayerId>,
+    parsed: &EntityPayload<'_>,
+    index: usize,
+    world: &mut World,
+) -> Result<Placed, WorldError> {
+    let Some(guid) = parsed.guid(index) else {
+        return Ok(Placed::Skipped);
+    };
+    let decode = |reason: String| WorldError::PayloadDecode {
+        cell,
+        kind: ENTITIES_KIND,
+        reason,
+    };
+    let component_error = |path: &str, err: &dyn std::fmt::Display| {
+        format!("entity {guid:016x} component `{path}`: {err}")
+    };
+
+    if let Some(existing) = world.guid_entity(EntityGuid(guid)) {
+        // Base content never overrides: a live guid is an entity carried out of its cell, or
+        // a persistent one. Keep the live one.
+        let Some(layer) = layer else {
+            counters.guids_already_live += 1;
+            return Ok(Placed::Skipped);
+        };
+        let key = layer_key(priorities, layer);
+        // Whose it is: this cell's base content, one of its layers, or not this cell's.
+        let owner: Option<Option<DataLayerId>> = if live.entities.contains(&existing) {
+            Some(None)
+        } else {
+            live.layers
+                .iter()
+                .find(|(other, state)| **other != layer && state.entities.contains(&existing))
+                .map(|(other, _)| Some(*other))
+        };
+        let Some(owner) = owner else {
+            counters.guids_already_live += 1;
+            return Ok(Placed::Skipped);
+        };
+        let owner_key = owner.map_or(BASE_KEY, |other| layer_key(priorities, other));
+        let mut components = Vec::new();
+        for component in parsed.components(index) {
+            let path = component.type_path;
+            let value = euc_reflect::from_binary(component.value)
+                .map_err(|err| decode(component_error(path, &err)))?;
+            // An unknown component path is an error here as it is when spawning.
+            world
+                .reflected_path(path)
+                .map_err(|err| decode(component_error(path, &err)))?;
+            components.push((path.to_string(), value));
+        }
+        let record = live.overridden.entry(guid).or_insert_with(|| Overridden {
+            entity: existing,
+            sources: vec![Source {
+                key: owner_key,
+                layer: owner,
+                components: Vec::new(),
+            }],
+        });
+        live.layers.entry(layer).or_default().shared.push(guid);
+        counters.overrides_applied += 1;
+
+        if key > owner_key {
+            // An override. What the owner gave each component this layer touches is kept, so
+            // it can be put back.
+            for (path, _) in &components {
+                if find(&record.sources[0].components, path).is_some() {
+                    continue;
+                }
+                match world.get_value(existing, path) {
+                    Ok(Some(before)) => record.sources[0].components.push((path.clone(), before)),
+                    Ok(None) => counters.override_components_skipped += 1,
+                    Err(err) => return Err(decode(component_error(path, &err))),
+                }
+            }
+            let at = record.sources.partition_point(|source| source.key < key);
+            record.sources.insert(
+                at,
+                Source {
+                    key,
+                    layer: Some(layer),
+                    components,
+                },
+            );
+            let record = &live.overridden[&guid];
+            for (path, _) in &record.sources[at].components {
+                record
+                    .apply(path, world)
+                    .map_err(|err| decode(component_error(path, &err)))?;
+            }
+            return Ok(Placed::Overrode);
+        }
+
+        // This layer is below the entity's owner, so it is the owner from now on: the entity
+        // is spawned again with this layer's components, and the old owner becomes an
+        // override with the values it had for them. A component only the old owner had goes
+        // with the old entity, as it would on a fresh load.
+        let old = &mut record.sources[0];
+        let mut kept = Vec::new();
+        for (path, _) in &components {
+            // The old owner's own value: what was kept when something overrode it, else what
+            // the world holds, which nothing has overridden.
+            let value = match find(&old.components, path) {
+                Some(value) => Some(value.clone()),
+                None => world
+                    .get_value(existing, path)
+                    .map_err(|err| decode(component_error(path, &err)))?,
+            };
+            match value {
+                Some(value) => kept.push((path.clone(), value)),
+                None => counters.override_components_skipped += 1,
+            }
+        }
+        old.components = kept;
+        if let Some(other) = owner
+            && let Some(state) = live.layers.get_mut(&other)
+        {
+            state.entities.retain(|entity| *entity != existing);
+            state.shared.push(guid);
+        }
+        if world.despawn(existing).is_ok() {
+            counters.entities_despawned += 1;
+        }
+        let entity = world.spawn();
+        counters.entities_spawned += 1;
+        live.layers.entry(layer).or_default().entities.push(entity);
+        world
+            .assign_guid(entity, EntityGuid(guid))
+            .map_err(|err| decode(err.to_string()))?;
+        for (path, value) in &components {
+            world
+                .set_value(entity, path, value)
+                .map_err(|err| decode(component_error(path, &err)))?;
+        }
+        let Some(record) = live.overridden.get_mut(&guid) else {
+            return Ok(Placed::Spawned);
+        };
+        record.entity = entity;
+        record.sources.insert(
+            0,
+            Source {
+                key,
+                layer: Some(layer),
+                components,
+            },
+        );
+        record
+            .apply_all(world)
+            .map_err(|err| decode(format!("entity {guid:016x}: {err}")))?;
+        return Ok(Placed::Spawned);
+    }
+
+    let entity = world.spawn();
+    match layer {
+        None => live.entities.push(entity),
+        Some(layer) => live.layers.entry(layer).or_default().entities.push(entity),
+    }
+    counters.entities_spawned += 1;
+    world
+        .assign_guid(entity, EntityGuid(guid))
+        .map_err(|err| decode(err.to_string()))?;
+    for component in parsed.components(index) {
+        let path = component.type_path;
+        let value = euc_reflect::from_binary(component.value)
+            .map_err(|err| decode(component_error(path, &err)))?;
+        world
+            .set_value(entity, path, &value)
+            .map_err(|err| decode(component_error(path, &err)))?;
+    }
+    Ok(Placed::Spawned)
+}
+
+impl Activation {
+    /// Sets a layer's place in the override order: where two layers override the same
+    /// component of an entity, the higher priority wins, then the higher id. A layer never
+    /// set has priority 0. [`crate::WorldPartition`] sets every layer's from the manifest.
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16) {
+        if priority == 0 {
+            self.layer_priorities.remove(&layer);
+        } else {
+            self.layer_priorities.insert(layer, priority);
+        }
+    }
+
+    /// The entities `layer` has spawned on `cell` and not yet despawned, in spawn order.
+    /// Entities the layer only overrides are the cell's, not the layer's.
+    pub fn layer_entities(&self, cell: CellId, layer: DataLayerId) -> &[Entity] {
+        self.cells
+            .get(&cell)
+            .and_then(|live| live.layers.get(&layer))
+            .map_or(&[], |state| &state.entities)
+    }
+
+    /// How many of `cell`'s entities have a component overridden by a layer right now.
+    pub fn overridden_entities(&self, cell: CellId) -> usize {
+        self.cells
+            .get(&cell)
+            .map_or(0, |live| live.overridden.len())
+    }
+
+    /// Makes `layer`'s payloads live on a cell that is already active.
+    pub(super) fn activate_layer(
+        &mut self,
+        cell: CellId,
+        layer: DataLayerId,
+        payloads: &[LoadedPayload],
+        budget: &mut ActivationBudget,
+        world: &mut World,
+    ) -> Result<StepProgress, WorldError> {
+        let server = self.is_server();
+        let entities_hash = payload_kind_hash(ENTITIES_KIND);
+        let Some(live) = self.cells.get_mut(&cell) else {
+            // Not a live cell: there is nothing to add a layer to.
+            return Ok(StepProgress::Done);
+        };
+        let state = live.layers.entry(layer).or_default();
+        if state.activated {
+            return Ok(StepProgress::Done);
+        }
+        if !state.staged {
+            state.staged = true;
+            for payload in payloads {
+                if payload.record.kind == entities_hash {
+                    // Checked before anything is spawned.
+                    parse_entities(cell, &payload.bytes)?;
+                    continue;
+                }
+                let Some(index) = self
+                    .kinds
+                    .iter()
+                    .position(|(hash, _)| *hash == payload.record.kind)
+                else {
+                    self.counters.unknown_kind_payloads += 1;
+                    continue;
+                };
+                let kind = &mut self.kinds[index].1;
+                if server && !kind.server_relevant() {
+                    self.counters.client_only_payloads += 1;
+                    continue;
+                }
+                if !live.loaded_kinds.contains(&index) {
+                    live.loaded_kinds.push(index);
+                }
+                let state = live.layers.entry(layer).or_default();
+                if !state.kinds.contains(&index) {
+                    state.kinds.push(index);
+                }
+                kind.on_loaded(cell, Some(layer), &payload.bytes, world)?;
+            }
+        }
+        let mut next = live.layers.get(&layer).map_or((0, 0), |state| state.next);
+        let mut progress = StepProgress::Done;
+        'payloads: while next.0 < payloads.len() {
+            let payload = &payloads[next.0];
+            if payload.record.kind != entities_hash {
+                next = (next.0 + 1, 0);
+                continue;
+            }
+            let parsed = parse_entities(cell, &payload.bytes)?;
+            while next.1 < parsed.len() {
+                if budget.entities_left == 0 {
+                    progress = StepProgress::Working;
+                    break 'payloads;
+                }
+                let index = next.1;
+                next.1 += 1;
+                // The position is kept even when this entity fails, as for a cell.
+                if let Some(state) = live.layers.get_mut(&layer) {
+                    state.next = next;
+                }
+                let placed = place_entity(
+                    &mut self.counters,
+                    &self.layer_priorities,
+                    live,
+                    cell,
+                    Some(layer),
+                    &parsed,
+                    index,
+                    world,
+                )?;
+                if placed != Placed::Skipped {
+                    budget.entities_left -= 1;
+                }
+            }
+            next = (next.0 + 1, 0);
+        }
+        let state = live.layers.entry(layer).or_default();
+        state.next = next;
+        if progress == StepProgress::Working {
+            return Ok(progress);
+        }
+        state.activated = true;
+        let kinds = state.kinds.clone();
+        for index in kinds {
+            self.kinds[index].1.on_layer_activate(cell, layer, world);
+        }
+        world.send_event(CellLayerActivated { cell, layer });
+        Ok(StepProgress::Done)
+    }
+
+    /// Takes away what `layer` has on a cell that stays active: its overrides are undone and
+    /// its entities despawned, within the budget.
+    pub(super) fn deactivate_layer(
+        &mut self,
+        cell: CellId,
+        layer: DataLayerId,
+        budget: &mut ActivationBudget,
+        world: &mut World,
+    ) -> StepProgress {
+        let key = layer_key(&self.layer_priorities, layer);
+        let Some(live) = self.cells.get_mut(&cell) else {
+            return StepProgress::Done;
+        };
+        let Some(state) = live.layers.get_mut(&layer) else {
+            return StepProgress::Done;
+        };
+        if !state.deactivating {
+            state.deactivating = true;
+            if state.activated {
+                let kinds = state.kinds.clone();
+                for index in kinds.into_iter().rev() {
+                    self.kinds[index].1.on_layer_deactivate(cell, layer, world);
+                }
+            }
+        }
+        let Some(state) = live.layers.get_mut(&layer) else {
+            return StepProgress::Done;
+        };
+        // Its overrides first, newest first: what the layer changed goes back to what the
+        // next source down says. Entities it owns are dealt with below.
+        while let Some(guid) = state.shared.last().copied() {
+            if budget.entities_left == 0 {
+                return StepProgress::Working;
+            }
+            state.shared.pop();
+            let Some(record) = live.overridden.get_mut(&guid) else {
+                continue;
+            };
+            let Some(at) = record.sources.iter().position(|source| source.key == key) else {
+                continue;
+            };
+            if at == 0 {
+                continue;
+            }
+            let source = record.sources.remove(at);
+            budget.entities_left -= 1;
+            self.counters.overrides_restored += 1;
+            for (path, _) in &source.components {
+                // Gameplay may have despawned the entity; that is not an error.
+                let _ = record.apply(path, world);
+            }
+            if record.sources.len() == 1 {
+                live.overridden.remove(&guid);
+            }
+        }
+        // Then its own entities, newest first.
+        while let Some(state) = live.layers.get_mut(&layer) {
+            let Some(entity) = state.entities.last().copied() else {
+                break;
+            };
+            if budget.entities_left == 0 {
+                return StepProgress::Working;
+            }
+            state.entities.pop();
+            let guid = world.get::<EntityGuid>(entity).map(|guid| guid.0);
+            if world.despawn(entity).is_ok() {
+                budget.entities_left -= 1;
+                self.counters.entities_despawned += 1;
+            }
+            // A layer above holds this entity too: it is that layer's now, spawned again
+            // with what that layer says, and overridden by the sources above it.
+            let Some(guid) = guid else {
+                continue;
+            };
+            let Some(record) = live.overridden.get_mut(&guid) else {
+                continue;
+            };
+            if record
+                .sources
+                .first()
+                .is_none_or(|source| source.key != key)
+            {
+                continue;
+            }
+            record.sources.remove(0);
+            let Some(next) = record.sources.first().and_then(|source| source.layer) else {
+                live.overridden.remove(&guid);
+                continue;
+            };
+            let heir = world.spawn();
+            self.counters.entities_spawned += 1;
+            budget.entities_left = budget.entities_left.saturating_sub(1);
+            record.entity = heir;
+            // These values were set on the old entity without error; a failure here would
+            // mean the type registry changed under a live cell, and the entity is then
+            // simply left without that component.
+            let _ = world.assign_guid(heir, EntityGuid(guid));
+            for (path, value) in &record.sources[0].components {
+                let _ = world.set_value(heir, path, value);
+            }
+            let _ = record.apply_all(world);
+            if record.sources.len() == 1 {
+                live.overridden.remove(&guid);
+            }
+            live.layers.entry(next).or_default().entities.push(heir);
+        }
+        let Some(state) = live.layers.get_mut(&layer) else {
+            return StepProgress::Done;
+        };
+        let was_active = state.activated;
+        let kinds = std::mem::take(&mut state.kinds);
+        live.layers.remove(&layer);
+        for index in kinds.into_iter().rev() {
+            self.kinds[index].1.on_layer_unloaded(cell, layer, world);
+        }
+        if was_active {
+            world.send_event(CellLayerDeactivated { cell, layer });
+        }
+        StepProgress::Done
+    }
+}

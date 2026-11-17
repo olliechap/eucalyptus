@@ -2236,6 +2236,7 @@ dependencies = [
  "euc_reflect",
  "euc_verify_harness",
  "euc_world_cook",
+ "serde",
  "thiserror 2.0.21",
 ]
 

@@ -14,7 +14,12 @@
 
 use std::collections::BTreeMap;
 
-use euc_ecs::{EcsError, Entity, EntityGuid, World};
+use euc_ecs::{Entity, World};
+
+mod layers;
+
+use layers::{place_entity, LiveLayer, Overridden, Placed};
+pub use layers::{CellLayerActivated, CellLayerDeactivated};
 
 use crate::entities::{parse_entities, ENTITIES_KIND};
 use crate::{
@@ -55,6 +60,25 @@ pub trait CellPayloadKind: Send + Sync + 'static {
     /// Drop everything staged for the cell. Called once for every cell `on_loaded` was called
     /// for, after `on_deactivate` if the cell got that far.
     fn on_unloaded(&mut self, cell: CellId, world: &mut World);
+
+    /// A data layer was switched on for a cell that is already active (WPART-10): `on_loaded`
+    /// has just been called with `layer`'s payloads and the layer's entities are spawned; make
+    /// that data live. The default calls [`Self::on_activate`], which suits a kind whose
+    /// `on_activate` makes live whatever is staged for the cell.
+    fn on_layer_activate(&mut self, cell: CellId, _layer: DataLayerId, world: &mut World) {
+        self.on_activate(cell, world);
+    }
+
+    /// A data layer is being switched off for a cell that stays active: take `layer`'s data
+    /// out of use, and only that. Called before the layer's entities are despawned. The
+    /// default does nothing, so the data stays in use until the cell goes; a kind whose data
+    /// must leave with its layer implements this and [`Self::on_layer_unloaded`].
+    fn on_layer_deactivate(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
+
+    /// Drop what `on_loaded` staged for `layer` on a cell that stays active. Called after
+    /// [`Self::on_layer_deactivate`]. When the whole cell goes instead, only `on_deactivate`
+    /// and `on_unloaded` are called, and they cover every layer of the cell.
+    fn on_layer_unloaded(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
 }
 
 /// Counters since the [`Activation`] was made.
@@ -69,6 +93,14 @@ pub struct ActivationCounters {
     pub unknown_kind_payloads: u64,
     /// Payloads skipped on a server because their kind is not server-relevant.
     pub client_only_payloads: u64,
+    /// Entities of a data layer applied over an entity the same cell already had, as an
+    /// override of its components (WPART-10).
+    pub overrides_applied: u64,
+    /// Overrides taken away again, with the overridden values put back.
+    pub overrides_restored: u64,
+    /// Components of an override left out because the overridden entity has no such
+    /// component: an override changes components, it does not add them.
+    pub override_components_skipped: u64,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +116,10 @@ struct LiveCell {
     staged: bool,
     activated: bool,
     deactivating: bool,
+    /// What each data layer spawned on this cell (WPART-10).
+    layers: BTreeMap<DataLayerId, LiveLayer>,
+    /// Entities of this cell whose components a layer overrides, by guid.
+    overridden: BTreeMap<u64, Overridden>,
 }
 
 /// The state of the activation pipeline: the payload kinds and what each cell has live.
@@ -93,6 +129,8 @@ pub struct Activation {
     kinds: Vec<(u64, Box<dyn CellPayloadKind>)>,
     cells: BTreeMap<CellId, LiveCell>,
     counters: ActivationCounters,
+    /// Priorities of the layers that have one other than 0.
+    layer_priorities: BTreeMap<DataLayerId, i16>,
 }
 
 impl std::fmt::Debug for Activation {
@@ -144,14 +182,25 @@ impl Activation {
         self.counters
     }
 
-    /// The entities `cell` has spawned and not yet despawned, in spawn order.
+    /// The entities `cell`'s base content has spawned and not yet despawned, in spawn order.
+    /// A data layer's are in [`Self::layer_entities`].
     pub fn entities(&self, cell: CellId) -> &[Entity] {
         self.cells.get(&cell).map_or(&[], |live| &live.entities)
     }
 
-    /// Entities spawned by cells and not yet despawned, over all cells.
+    /// Entities spawned by cells and not yet despawned, over all cells and layers.
     pub fn live_entities(&self) -> usize {
-        self.cells.values().map(|live| live.entities.len()).sum()
+        self.cells
+            .values()
+            .map(|live| {
+                live.entities.len()
+                    + live
+                        .layers
+                        .values()
+                        .map(|layer| layer.entities.len())
+                        .sum::<usize>()
+            })
+            .sum()
     }
 
     /// The [`CellActivator`] for this tick: the pipeline with the world it works on.
@@ -199,6 +248,12 @@ impl Activation {
             if !live.loaded_kinds.contains(&index) {
                 live.loaded_kinds.push(index);
             }
+            if let Some(layer) = payload.record.layer {
+                let kinds = &mut live.layers.entry(layer).or_default().kinds;
+                if !kinds.contains(&index) {
+                    kinds.push(index);
+                }
+            }
             kind.on_loaded(cell, payload.record.layer, &payload.bytes, world)?;
         }
         Ok(())
@@ -235,51 +290,28 @@ impl Activation {
                 }
                 let index = live.next.1;
                 live.next.1 += 1;
-                let Some(guid) = parsed.guid(index) else {
-                    continue;
-                };
-                if world.guid_entity(EntityGuid(guid)).is_some() {
-                    // Already live: carried out of its cell, or persistent. Keep the live one.
-                    self.counters.guids_already_live += 1;
-                    continue;
-                }
-                budget.entities_left -= 1;
-                let entity = world.spawn();
-                live.entities.push(entity);
-                self.counters.entities_spawned += 1;
-                let decode = |reason: String| WorldError::PayloadDecode {
+                let placed = place_entity(
+                    &mut self.counters,
+                    &self.layer_priorities,
+                    live,
                     cell,
-                    kind: ENTITIES_KIND,
-                    reason,
-                };
-                match world.assign_guid(entity, EntityGuid(guid)) {
-                    Ok(()) => {}
-                    Err(err @ EcsError::DuplicateGuid { .. }) => {
-                        return Err(decode(err.to_string()))
-                    }
-                    Err(err) => return Err(decode(err.to_string())),
-                }
-                for component in parsed.components(index) {
-                    let value = euc_reflect::from_binary(component.value).map_err(|err| {
-                        decode(format!(
-                            "entity {guid:016x} component `{}`: {err}",
-                            component.type_path
-                        ))
-                    })?;
-                    world
-                        .set_value(entity, component.type_path, &value)
-                        .map_err(|err| {
-                            decode(format!(
-                                "entity {guid:016x} component `{}`: {err}",
-                                component.type_path
-                            ))
-                        })?;
+                    payload.record.layer,
+                    &parsed,
+                    index,
+                    world,
+                )?;
+                if placed != Placed::Skipped {
+                    budget.entities_left -= 1;
                 }
             }
             live.next = (live.next.0 + 1, 0);
         }
         if !live.activated {
             live.activated = true;
+            // Layers that came with the cell are complete with it.
+            for layer in live.layers.values_mut() {
+                layer.activated = true;
+            }
             let loaded = live.loaded_kinds.clone();
             for index in loaded {
                 self.kinds[index].1.on_activate(cell, world);
@@ -300,6 +332,21 @@ impl Activation {
         };
         if !live.deactivating {
             live.deactivating = true;
+            // The whole cell goes, so its layers are not undone one by one: their entities
+            // join the cell's (and so go first), and nothing overridden is put back.
+            live.overridden.clear();
+            let layers = std::mem::take(&mut live.layers);
+            let mut order: Vec<(i16, DataLayerId)> = layers
+                .keys()
+                .map(|id| (self.layer_priorities.get(id).copied().unwrap_or(0), *id))
+                .collect();
+            order.sort_unstable();
+            let mut layers = layers;
+            for (_, id) in order {
+                if let Some(mut layer) = layers.remove(&id) {
+                    live.entities.append(&mut layer.entities);
+                }
+            }
             if live.activated {
                 let loaded = live.loaded_kinds.clone();
                 for index in loaded.into_iter().rev() {
@@ -354,5 +401,26 @@ impl CellActivator for WorldActivator<'_> {
 
     fn deactivate(&mut self, cell: CellId, budget: &mut ActivationBudget) -> StepProgress {
         self.activation.deactivate(cell, budget, self.world)
+    }
+
+    fn activate_layer(
+        &mut self,
+        cell: CellId,
+        layer: DataLayerId,
+        payloads: &[LoadedPayload],
+        budget: &mut ActivationBudget,
+    ) -> Result<StepProgress, WorldError> {
+        self.activation
+            .activate_layer(cell, layer, payloads, budget, self.world)
+    }
+
+    fn deactivate_layer(
+        &mut self,
+        cell: CellId,
+        layer: DataLayerId,
+        budget: &mut ActivationBudget,
+    ) -> StepProgress {
+        self.activation
+            .deactivate_layer(cell, layer, budget, self.world)
     }
 }
