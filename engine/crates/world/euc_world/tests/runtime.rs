@@ -384,6 +384,11 @@ fn the_budget_monitors_follow_the_two_budgets() {
     assert_eq!(cells.name, "world.max_resident_cells");
     assert_eq!((cells.limit, cells.value), (6.0, 4.0));
     assert_eq!(cells.status(), BudgetStatus::Within);
+    // Cells are the world's; payload bytes in flight are the IO layer's (MEM-06).
+    assert_eq!(
+        (cells.tag, bytes.tag),
+        (euc_memory::MemTag::World, euc_memory::MemTag::Streaming)
+    );
     // The four cells under the source go out at once, past a one-byte budget.
     assert_eq!(bytes.name, "world.stream_inflight_bytes");
     assert_eq!(bytes.status(), BudgetStatus::Over);

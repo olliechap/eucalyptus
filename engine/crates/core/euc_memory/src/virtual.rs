@@ -30,6 +30,8 @@ pub struct VirtualRange {
     page: usize,
     committed: Cell<usize>,
     used: Cell<usize>,
+    /// The least a commit that grows by itself grows by; [`COMMIT_STEP`] unless set.
+    step: usize,
     tag: Option<MemTag>,
 }
 
@@ -69,8 +71,17 @@ impl VirtualRange {
             page,
             committed: Cell::new(0),
             used: Cell::new(0),
+            step: COMMIT_STEP,
             tag,
         })
+    }
+
+    /// Sets the least a commit that grows by itself grows by, in place of 64 KiB: 0 commits
+    /// only the pages an allocation needs. Many small ranges (a cell arena each) pick a small
+    /// step so an almost empty range does not hold a whole step.
+    pub(crate) fn with_commit_step(mut self, bytes: usize) -> Self {
+        self.step = bytes;
+        self
     }
 
     /// The first byte of the range. Bytes below [`committed`](Self::committed) are readable and
@@ -122,7 +133,7 @@ impl VirtualRange {
             return Err(self.full(end));
         }
         if end > self.committed.get() {
-            let wanted = end.max(self.committed.get().saturating_add(COMMIT_STEP));
+            let wanted = end.max(self.committed.get().saturating_add(self.step));
             self.grow_to(end, wanted.min(self.reserved))?;
         }
         self.used.set(end);
@@ -238,7 +249,43 @@ thread_local! {
     static REFUSE_COMMITS: Cell<u32> = const { Cell::new(0) };
 }
 
-#[cfg(unix)]
+/// Under Miri, which has no `mmap` with `PROT_NONE`, a range is one zeroed heap block and a
+/// commit does nothing: the bytes past the commit are readable there, so Miri checks the
+/// pointer arithmetic above a range and not the faults (MEM-06).
+#[cfg(miri)]
+mod sys {
+    use std::alloc::Layout;
+    use std::ptr::NonNull;
+
+    const PAGE: usize = 4096;
+
+    pub fn page_size() -> usize {
+        PAGE
+    }
+
+    pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
+        let layout = Layout::from_size_align(bytes, PAGE).ok()?;
+        // SAFETY: the caller reserves a non-zero number of whole pages, so the size is not 0.
+        NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+    }
+
+    /// # Safety
+    ///
+    /// None here; the signature is the other backends'.
+    pub unsafe fn commit(_ptr: *mut u8, _bytes: usize) -> bool {
+        true
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` and `bytes` are exactly a block from [`reserve`], not used again.
+    pub unsafe fn release(ptr: *mut u8, bytes: usize) {
+        // SAFETY: `reserve` made this block with this size and alignment.
+        unsafe { std::alloc::dealloc(ptr, Layout::from_size_align_unchecked(bytes, PAGE)) };
+    }
+}
+
+#[cfg(all(unix, not(miri)))]
 mod sys {
     use std::ptr::NonNull;
 
@@ -295,7 +342,7 @@ mod sys {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(miri)))]
 mod sys {
     use std::ptr::NonNull;
 

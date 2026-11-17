@@ -22,8 +22,12 @@
   `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, review). Diagnostics' JSON
   adapters and its `mem_*` surface (`MemorySurface`, behind diagnostics' `tools` feature) serve
   it; `euc_engine_mcp` registers the surface.
-- **Missing:** naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
-  `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
+- `src/cells.rs`: `CellArena` and `CellArenas`, an arena per streamed world cell released in one
+  call, with a report by cell. `budget.rs`: a level per scope (`PressureScope`),
+  `MemorySystem::end_frame`, refusals that decay, `on_frame_pressure` (MEM-06, review).
+- **Missing:** budget profiles and the rest of the fixed tags (MEM-13), a caller of `end_frame`,
+  naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
+  `mem.simulate_pressure`. Settings: 13 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's. Under Ollie's delegation, a
@@ -349,7 +353,7 @@ target's build is not checked here, because mimalloc's C build needs a cross com
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MEM-03, MEM-04, MEM-09 | doing |
+| P4 | L | MEM-03, MEM-04, MEM-09 | review |
 
 **Goal.** A streamer keeps each world cell's data in an arena of its own and gives it all back
 in one call when the cell unloads, and can list what every cell holds. Pressure has a scope: a
@@ -483,6 +487,66 @@ tag's reservation returns to where it was), `cells_do_not_share_memory`,
 or atomic on the arena's allocation path until it commits (module rule 2). Frame subscribers
 are called with no memory lock held. `pressure()`, `on_pressure` and every MEM-09 test are
 unchanged. The architect approves (protected area).
+
+**Built (review).** As scoped. Provisional on: MEM-03, MEM-04 and MEM-09 (all `review`).
+
+- *Why the split.* Budget profiles need the fixed tag list, a profile format, a reader above
+  this crate and values a person approves; none of it is needed to give a cell an arena or to
+  scope pressure. MEM-13 holds it, with the settings reads and the frame owner's call.
+- *Scopes keep the old readings.* `pressure()` and `on_pressure` are the worst level of any
+  scope, so every MEM-09 test passes unchanged and diagnostics' `mem_pressure` means what it
+  did. What changed underneath: each budgeted tag has its own hysteresis, so a tag sitting in
+  its soft margin no longer holds the level up after another tag fell (the old single level
+  did that). `init` keeps the first budget of a tag listed twice, which is the budget
+  `try_reserve` already enforced.
+- *The latch.* A refusal still clears when its tag next reserves or releases (MEM-09's rule),
+  and now also after `REFUSAL_HOLD_FRAMES` (60) frame evaluations, the frame count the module
+  spec gives for a level to clear. The hold is at least one frame, so a frame subscriber always
+  hears a refusal. With no caller of `end_frame` the behaviour is exactly MEM-09's.
+- *Frame delivery is a second way to subscribe, not a replacement.* `on_frame_pressure` takes a
+  scope and is called from `end_frame` on the thread that ends the frame: no callback inside a
+  `Drop`, no coalescing races, one call per scope per frame. `on_pressure` is left as it was
+  for tools that want the change at once. Review N2 asked for this to be considered before
+  io-streaming subscribes; io-streaming should use `on_frame_pressure`. The file
+  `reviews/m1-batch-pr350-review.md` is not in this repository, so N2 was read from MEM-09's
+  `Built` paragraph and this WP's outline.
+- *No process-wide list of cells.* A `CellArenas` belongs to the subsystem that fills it, and
+  `report` reads it without a lock or an atomic, which keeps module rule 2 on the allocation
+  path. A view that wants memory by tag per cell asks each owner and merges the rows by cell
+  id. A process-wide ledger would have put an atomic or a lock on every allocation, or gone
+  stale.
+- *Reserve, do not pool.* Each arena is its own mapping, unmapped on release. That is two
+  system calls per cell load and unload and at most two mappings per cell; reusing ranges
+  across cells needs decommit, which `VirtualRange` does not have yet (MEM-07).
+- *The commit step is the caller's.* 64 KiB a cell is 256 MiB across 4,096 nearly empty cells,
+  so a set picks its step, down to a page.
+- *Miri.* `VirtualRange`'s `sys` is a zeroed heap block under `cfg(miri)`, so the nine cell
+  tests and their `unsafe` run under Miri. The older virtual tests stay native only: they
+  reserve up to 1 TiB or need the fault.
+- `budget.rs`'s tests moved to `src/budget_tests.rs` to keep both files under 800 lines.
+- Outside `euc_memory`: `StreamingStats::budget_monitors` tags resident cells `World` and bytes
+  in flight `Streaming`, and a tag's JSON row has its `level`.
+
+Checks: `cargo test -p euc_memory -p euc_world -p euc_diagnostics`, `xtask miri` on the pinned
+nightly (installed for this run) and `xtask ci --allow-missing deny`.
+
+Still open:
+- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+  reviewer: every `unsafe` line in `src/cells.rs`, the `cfg(miri)` `sys` in `src/virtual.rs`
+  and the lock order in `end_frame` (`FRAME`, then the state lock, released before any
+  callback; `DELIVERY` and the subscriber lock are never held with either).
+- Person check: `cargo test -p euc_memory` on a Windows machine. The cell arena runs on
+  `VirtualAlloc` there, which has only been type-checked (MEM-03's open check).
+- Person check: `cargo deny check` was not run here; no dependency changed.
+- Nothing calls `MemorySystem::end_frame` yet, so in the engine a refusal still clears only by
+  MEM-09's rule. MEM-13 decides who owns the process frame (several kernels can run in one
+  process, and a server steps ticks, not frames).
+- No engine crate keeps data in a cell arena yet: WPART-22.
+- The three settings are not live (MEM-13).
+- Diagnostics has no gauge for `World` or `Streaming` (`TAG_GAUGES` lists eight tags), and no
+  tool lists cells; the rows are the owner's to publish (the `world_*` surface, WPART-22).
+- An arena's mapping is not reused across cells, and a cell cannot give back pages while it
+  stays loaded (MEM-07).
 
 ### MEM-13 Budget profiles per subsystem
 
