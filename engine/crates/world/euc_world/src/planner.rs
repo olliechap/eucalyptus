@@ -18,7 +18,8 @@
 //! expected to be over the next few seconds ([`lookahead_samples`]), wants the cells within
 //! the load radius of each sample, and gives each the tick the source gets there as its due
 //! tick, which the IO service turns into a deadline. Requests are ranked by that time first.
-//! There is no HLOD yet: a cell is wanted in full or not at all (WPART-09).
+//! A cell is wanted in full or not at all; what stands in for the rest is the HLOD runtime's
+//! business ([`crate::HlodRuntime`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 

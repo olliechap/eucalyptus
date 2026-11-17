@@ -34,7 +34,7 @@ impl Component for Label {}
 
 const ENTITIES: u64 = payload_kind_hash(ENTITIES_KIND);
 const TERRAIN: u64 = payload_kind_hash("terrain");
-const HLOD: u64 = payload_kind_hash("hlod");
+const DECALS: u64 = payload_kind_hash("decals");
 
 fn prop_path() -> &'static str {
     Prop::type_info().path
@@ -551,7 +551,7 @@ fn kinds_world(a: CellId) -> Vec<(CellId, u64, Option<DataLayerId>, Vec<u8>)> {
     vec![
         (a, ENTITIES, None, props(a, 3)),
         (a, TERRAIN, None, vec![7; 40]),
-        (a, HLOD, None, vec![9; 10]),
+        (a, DECALS, None, vec![9; 10]),
         (a, payload_kind_hash("nobody"), None, vec![1]),
     ]
 }
@@ -566,11 +566,11 @@ fn payload_kinds_get_their_callbacks_in_order_around_the_entities() {
         .register_payload_kind(recorder("terrain", true, &calls))
         .unwrap();
     rig.activation
-        .register_payload_kind(recorder("hlod", false, &calls))
+        .register_payload_kind(recorder("decals", false, &calls))
         .unwrap();
     assert_eq!(
         rig.activation.payload_kinds().collect::<Vec<_>>(),
-        ["terrain", "hlod"]
+        ["terrain", "decals"]
     );
     rig.streamer.set_wanted(a, true, None);
     rig.run(5);
@@ -580,7 +580,7 @@ fn payload_kinds_get_their_callbacks_in_order_around_the_entities() {
     // Loaded before any entity exists (in the manifest's payload order: by kind hash),
     // activated after all three, deactivated before they go, unloaded after, in reverse.
     let mut loaded = [
-        (HLOD, "hlod loaded(10 B, None) L0:10,10 alive=0"),
+        (DECALS, "decals loaded(10 B, None) L0:10,10 alive=0"),
         (TERRAIN, "terrain loaded(40 B, None) L0:10,10 alive=0"),
     ];
     loaded.sort();
@@ -588,10 +588,10 @@ fn payload_kinds_get_their_callbacks_in_order_around_the_entities() {
         loaded[0].1,
         loaded[1].1,
         "terrain activate L0:10,10 alive=3",
-        "hlod activate L0:10,10 alive=3",
-        "hlod deactivate L0:10,10 alive=3",
+        "decals activate L0:10,10 alive=3",
+        "decals deactivate L0:10,10 alive=3",
         "terrain deactivate L0:10,10 alive=3",
-        "hlod unloaded L0:10,10 alive=0",
+        "decals unloaded L0:10,10 alive=0",
         "terrain unloaded L0:10,10 alive=0",
     ];
     assert_eq!(log, expected);
@@ -615,7 +615,7 @@ fn a_server_skips_kinds_that_are_not_server_relevant() {
         .register_payload_kind(recorder("terrain", true, &calls))
         .unwrap();
     rig.activation
-        .register_payload_kind(recorder("hlod", false, &calls))
+        .register_payload_kind(recorder("decals", false, &calls))
         .unwrap();
     rig.streamer.set_wanted(a, true, None);
     rig.run(5);

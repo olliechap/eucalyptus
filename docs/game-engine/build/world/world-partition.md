@@ -1534,13 +1534,132 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-08, WPART-06 | todo |
+| P4 | L | WPART-08, WPART-06 | review |
 
-**Scope.** `HlodSet` selection by screen size with hysteresis, 8-frame dithered cross-fade, and the
-rule that HLOD is resident before full content unloads. Gate: `fly_500` with zero holes; golden
-screenshots.
+**Goal.** The proxies the cook built are loaded near the sources, exactly one stands in for
+each region whose content is not live, they fade in and out, and a cell the planner has
+released stays active until its proxy is fully on screen. A fast aircraft over a slow disk
+sees no hole.
 
-**Spec.** Task slicing step 10; What to build item 11; invariant 2.
+**Read first.** Module spec: What to build item 11, "HLOD", "Cell state machine" (the last
+bullet), invariant 2, WORLD-D4, the budget row for `fly_500`. `euc_world/src/hlod.rs`
+(`HlodDesc`, the two payload kinds, `hlod_origin`), `stream.rs` (`CellActivator::may_deactivate`,
+the payload loop in `Unloaded`), `activate.rs` (`WorldActivator`), `partition.rs`, `planner.rs`
+(`PlannerSource`).
+
+**Change.** `euc_world`: `src/hlod_runtime.rs` (new), `src/stream.rs` (a cell's own load skips
+proxy payloads), `src/activate.rs` (`WorldActivator::holding`), `src/partition.rs`,
+`tests/hlod.rs`.
+
+**API.**
+
+```rust
+pub fn is_hlod_kind(kind: u64) -> bool;
+pub fn has_content<B: AsRef<[u8]>>(manifest: &WorldManifest<B>, record: &CellRecord) -> bool;
+
+pub struct HlodConfig {
+    pub radius_m: [f32; 16],   // per proxy level; INFINITY = every proxy; negative = off
+    pub min_screen_ratio: f32, // 1/64
+    pub hysteresis: f32,       // 0.1
+    pub fade_ticks: u32,       // 8
+    pub retry_ticks: u32,      // 30
+}
+pub struct HlodDraw { pub cell: CellId, pub opacity: f32 }
+pub struct HlodCounters { pub requests: u64, pub loaded: u64, pub dropped: u64,
+    pub failures: u64, pub held_cell_ticks: u64 }
+
+pub struct HlodRuntime { /* proxies, shown list, held set */ }
+impl HlodRuntime {
+    pub fn new(config: HlodConfig) -> Self;
+    pub fn config(&self) -> &HlodConfig;
+    pub fn counters(&self) -> HlodCounters;
+    pub fn update<B: AsRef<[u8]>>(&mut self, tick: u64, sources: &[PlannerSource],
+        streamer: &CellStreamer<B>, io: &mut dyn CellIo);
+    pub fn is_resident(&self, cell: CellId) -> bool;
+    pub fn desc(&self, cell: CellId) -> Option<&HlodDesc>;
+    pub fn mesh_bytes(&self, cell: CellId) -> Option<&[u8]>;
+    pub fn resident_count(&self) -> usize;
+    pub fn shown(&self) -> &[HlodDraw];          // ascending by cell
+    pub fn opacity(&self, cell: CellId) -> f32;
+    pub fn holds(&self, cell: CellId) -> bool;
+    pub fn held(&self) -> impl ExactSizeIterator<Item = CellId> + '_;
+    pub fn is_represented<B: AsRef<[u8]>>(&self, cell: CellId, streamer: &CellStreamer<B>) -> bool;
+}
+
+impl<'a> WorldActivator<'a> { pub fn holding(self, hold: &'a dyn Fn(CellId) -> bool) -> Self; }
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn with_hlod(self, config: HlodConfig) -> Self;
+    pub fn hlod(&self) -> &HlodRuntime;
+}
+```
+
+**Steps.**
+1. A cell's own load skips `hlod` and `hlod_desc` payloads. They are the runtime's, read
+   through the same `CellIo`.
+2. Residency: every proxy cell within its level's radius of a source (256 m cells to 3 km,
+   512 m to 6 km, 1 km to 12 km, 2 km and larger always). A failed read is retried; a
+   descriptor that does not decode, or names another cell, is given up on. A proxy out of
+   range is dropped once it has faded out.
+3. Selection, coarsest level first. A proxy is shown unless: a shown proxy above already
+   covers it; everything below it is live (every content cell active and still wanted); it is
+   too small on screen (cell size over distance below `min_screen_ratio`, with hysteresis); or
+   its children can take over (each child cell's own content live, and each child's subtree
+   live or with a resident proxy). One region is never under two shown proxies.
+4. Fade: a shown proxy's opacity rises by `1 / fade_ticks` a tick, a hidden one's falls;
+   `shown()` lists every proxy above 0.
+5. The hold: a released, still-active content cell stays active while the proxy that will
+   stand in for it is in range and usable but not fully in: fading, or still loading.
+   Releasing the cell is what starts the fade, so the wait is one fade. A proxy that is out
+   of range, broken, or resident but too small to show holds nothing.
+6. `WorldPartition::update` runs plan, then the HLOD update, then the state machine with the
+   hold. A server's partition has every proxy level off.
+
+**Tests.** `tests/hlod.rs`: `proxy_payloads_are_never_part_of_a_cells_own_load`,
+`a_standing_source_sees_live_cells_near_and_one_proxy_per_region_far`,
+`a_proxy_fades_in_over_eight_ticks_and_the_cell_waits_for_it`,
+`a_cell_is_held_while_its_proxy_is_still_loading`,
+`a_proxy_out_of_range_or_broken_holds_nothing`, `a_failed_proxy_read_is_tried_again`,
+`a_proxy_too_small_on_screen_is_not_shown_with_hysteresis`,
+`levels_with_an_infinite_radius_keep_every_proxy_and_a_server_none`,
+`fly_500_over_a_slow_disk_has_no_hole` (the gate: 500 km/h for 35 s with full content taking 4
+to 6 s a read; every content cell within 1.5 km is active or under a fully faded-in proxy on
+every tick), `without_proxies_the_same_flight_is_full_of_holes`,
+`the_same_run_gives_the_same_proxies`, `a_world_without_proxies_asks_for_nothing`.
+
+**Settings.** None change. `HlodConfig::default()` carries `world.hlod_hysteresis`' default;
+the radii, the size ratio and the fade length have no setting yet.
+
+**Done when.** `cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No content cell leaves `Active` while `holds` says it must stay. No two shown
+proxies are one above the other. The gate fails with the proxies off.
+
+**Built (review).** As above. Provisional on: WPART-08 (review), WPART-06 (review). Choices
+made here:
+- **Proxies follow cell states, not screen size.** The spec's selection by projected screen
+  size would put a second set of thresholds beside the planner's radii, and the two could
+  disagree into a hole or a double draw. Here a proxy shows exactly when what is below it is
+  not live, and gives way to its children when they can cover the region; screen size only
+  hides a proxy too small to matter.
+- **This is the CPU side.** It decides, loads and holds; it draws nothing. `shown()` is what
+  a render feature draws (the proxy mesh through geometry, the descriptor's impostors once
+  GEOM-05 bakes them), in a client crate like `euc_terrain_render`: follow-up work, with the
+  spec's golden screenshots.
+- **The fade counts ticks, not frames**, so the hold is deterministic; a render feature can
+  interpolate the opacity between ticks.
+- **No `HlodSet` component.** The spec's per-group component would put the selection in the
+  ECS; the runtime owns it beside the planner, and nothing else needs to query it yet.
+- **Whether everything below a proxy is live is checked by walking its descendants**, stopping
+  at the first cell that is not. That is cheap where it matters (a far proxy fails at once, a
+  near one has few descendants) but is work per proxy per tick; counting from the state
+  machine's transitions is the next step if the `euc.world.plan` span says so (WPART-14).
+- The proxy's emissive night mask and a "cell group" coarser than one cell are not built.
+
+Still open:
+- Person check: a look at proxies fading in a viewport once a render feature draws them, and
+  the golden screenshots (module spec, Testing).
+- The `fly_500` bot on the P4 world, with the `world.hole` metric (WPART-14 and VER-06); the
+  gate here is a test on a generated city with a scripted disk.
 
 ### WPART-10 Data layers
 
