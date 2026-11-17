@@ -1578,6 +1578,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_nav_world"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_ecs",
+ "euc_math",
+ "euc_nav",
+ "euc_nav_build",
+ "euc_world",
+ "euc_world_cook",
+]
+
+[[package]]
 name = "euc_netcode"
 version = "0.1.0"
 dependencies = [

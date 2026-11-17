@@ -1,0 +1,33 @@
+[package]
+name = "euc_nav_world"
+description = "Navigation's world adapter: nav tiles as a world partition payload kind, streamed and stitched with their cells."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_ecs = { workspace = true }
+euc_math = { workspace = true }
+euc_nav = { workspace = true }
+euc_world = { workspace = true }
+
+[dev-dependencies]
+# The streaming tests cook cells with the bake and stream them through world partition's fake
+# IO. The crate itself never bakes.
+euc_asset_db = { workspace = true }
+euc_nav_build = { workspace = true, default-features = false }
+euc_world_cook = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

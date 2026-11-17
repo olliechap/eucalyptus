@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [game-ai/navigation.md](../../modules/game-ai/navigation.md) |
-| Crates | `euc_nav` (runtime), `euc_nav_build` (generator) |
+| Crates | `euc_nav` (runtime), `euc_nav_build` (generator), `euc_nav_world` (world partition adapter) |
 | Level now | v1 in Rust (no Recast wrapper), further along than the module spec's status says |
 | Next level | determinism fix (M0), status, geometry sources and settings (M1), links and dynamic obstacles for the slice's bots (P3a), lane graphs (P4), v2 (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -38,6 +38,10 @@
   repair; tests in `euc_nav_build/tests/dynamic.rs`.
 - Bounded path cost (NAV-12, review): `PathCostQuery` with node and cost limits, an exact
   expansion count and reused buffers, for behaviour's position queries.
+- Streamed tiles (NAV-07, review): `euc_nav_world` has the `"nav"` cell payload kind, which puts
+  a cell's cooked tiles into the world's `StreamedNavMesh` as the cell activates, stitched to
+  the neighbouring cells' tiles, with data layers overriding tiles by priority;
+  `NavMesh::swap_tiles` and `bake_block` serve it. Tests in `euc_nav_world/tests/streaming.rs`.
 - **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
   renderer path for the debug draws. Settings: 19 keys, 10 live (`flowfield_min_agents` and the
   debug draws are not).
@@ -151,7 +155,7 @@ lane golden; P4 traffic with zero lane departures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NAV-02, WPART-06 | doing |
+| P4 | M | NAV-02, WPART-06 | review |
 
 **Goal.** Nav tiles stream with the world. A cell's tiles are cooked as one `"nav"` payload,
 world partition loads it with the cell, and the tiles go into the world's navmesh when the cell
@@ -248,7 +252,7 @@ impl NavTileKind {
     pub fn new(layout: NavCellLayout) -> NavTileKind;
     /// Where two data layers carry the same tile, the greater priority wins, then the
     /// greater id; any layer wins over base tiles. Unset layers have priority 0.
-    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i32);
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
     pub fn staged_cells(&self) -> usize;
 }
 impl CellPayloadKind for NavTileKind { /* … */ }
@@ -304,6 +308,60 @@ pub fn register_payload_kind(activation: &mut Activation, layout: NavCellLayout)
 reads a file or blocks, and a failed `on_loaded` leaves nothing staged or in the mesh.
 `NavCellData::decode` cannot panic or allocate far past the bytes given. No hash-ordered
 container decides the order tiles enter the mesh.
+
+**Built (review).** As above. Provisional on: NAV-02 (review), WPART-06 (review); it also
+uses `HeightGrid` (TERR-11, review) in its tests and the data-layer callbacks of WPART-10
+(review). Choices the module spec leaves open or that differ from its text, made here and for a
+person to confirm:
+- **A third crate, `euc_nav_world`.** The spec names two crates and says `euc_nav` implements
+  `CellPayloadKind`. `euc_nav` cannot depend on `euc_world`: the 2D starter's gate is a
+  dependency tree free of the world crates, and it uses `euc_nav`'s grid paths. A cargo feature
+  would have hidden the edge from the layer check and unified on in workspace builds. The
+  adapter crate follows `euc_audio_world`; lane chunks and hierarchy summaries can join it.
+- **Tile keys stay `(x, z, layer)`, counted from the world's corner.** The spec sketches
+  `NavTileKey { cell, x, y, layer }`. A global grid position says the same thing
+  (`NavCellLayout::cell_of`), keeps `NavMesh`'s neighbour lookup and stitching unchanged, and
+  keeps `euc_nav` free of `CellId`. A leaf cell must be a whole number of tiles (1 to 64), and
+  the world at most 2^31 tiles a side.
+- **Each cell is baked from its own corner** (`bake_block`), not from one world origin: bake
+  input is `f32` metres. Both sides of a cell edge bake the same ground because each cell
+  gathers a border beyond itself (`NavCellLayout::bake_bounds`); the cook must give a
+  cell's bake its neighbours' geometry within that border.
+- **The payload is one per cell for all agent layers**: `MNVC`, version 1, the cell's bits,
+  then `.mnav` version 2 tile bytes. The spec packs tiles in the cell's `.mpak` region; that
+  is world partition's and IO's business, and this is what the payload inside it holds.
+- **Data layers override per tile.** A layer's payload carries only the tiles it changes;
+  they replace the same keys while the layer is on, by layer priority then id, and base
+  tiles return when it goes off. The kind is told priorities with `set_layer_priority`, as
+  `Activation` is. A layer cannot take a tile away without carrying a tile for its key.
+- **`StreamedNavMesh` is the world's navmesh resource.** Nothing else had made `NavMesh` a
+  resource (sessions keep theirs beside the world), so this crate owns it for streamed
+  worlds. `mesh_mut` is for the tile cache: a tile it rebuilt at a cell's key leaves with
+  the cell.
+- **Every change is one `swap_tiles`**, so links re-resolve and components recompute once a
+  cell, not once a tile. That refresh still walks the whole loaded mesh; see below.
+- **`decode_tiles` no longer reserves by the file's tile count**, which was only bounded by
+  the bytes left.
+- No settings: the layout takes `nav.tile_size_m` from the caller.
+
+Still open:
+- Person check: the third crate and the key scheme above against the module spec (its
+  Crate(s) row is updated; its API sketch still shows `NavTileKey { cell, … }`).
+- Person check: the `MNVC` version 1 layout.
+- **Cost of a cell arriving grows with the loaded mesh**: `NavMesh::refresh` re-resolves
+  every link and recomputes components over every loaded polygon. One refresh a cell is
+  fine for the tests' worlds; the budget row (tile stream-in ≤ 0.3 ms) needs an incremental
+  refresh and a bench on a P4-sized mesh. NAV-08 (hierarchy) reworks components; no span is
+  emitted and no baseline row was added here.
+- **No nav cook processor**: nothing in the asset pipeline bakes a world's cells yet. The
+  streaming test's `cook` is the recipe (gather, `bake_block`, `NavCellData::encode`).
+- **No plugin registers the kind**; like terrain's kinds it waits for world partition's
+  runtime wiring. Paths in flight are not told a cell left beyond `NavMesh::version` and
+  stale handles; crowds repair corridors as after any tile swap (NAV-05).
+- Slabs above 0, level-2 summaries of unloaded cells and nav's own load radius (the spec's
+  `radius_scale`, which `CellPayloadKind` does not have) are not built.
+- The board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### NAV-08 Hierarchical pathfinding
 

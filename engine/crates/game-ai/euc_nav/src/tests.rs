@@ -953,3 +953,135 @@ fn path_cost_stops_at_each_limit() {
     assert_eq!(bounded.cost, Err(PathCostStop::NodeLimit));
     assert_eq!(bounded.expanded, 16);
 }
+
+#[test]
+fn swap_tiles_is_one_step() {
+    let key = |x: i32, z: i32| NavTileKey {
+        x,
+        z,
+        layer: NavLayer(0),
+    };
+    let ext = Vec3::new(1.0, 2.0, 1.0);
+    let filter = QueryFilter::default();
+    // One at a time.
+    let mut single = NavMesh::new();
+    for (x, z) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        single.add_tile(plain(x, z)).unwrap();
+    }
+    assert_eq!(single.version(), 4);
+    // All at once: the same mesh, and the version moved once.
+    let mut batch = NavMesh::new();
+    let removed = batch
+        .swap_tiles(
+            &[],
+            vec![plain(0, 0), plain(1, 0), plain(0, 1), plain(1, 1)],
+        )
+        .unwrap();
+    assert!(removed.is_empty());
+    assert_eq!(batch.version(), 1);
+    assert_eq!(batch.to_bytes(), single.to_bytes());
+    assert_eq!(batch.component_count(NavLayer(0)), 1);
+    let far = batch
+        .find_path(
+            NavLayer(0),
+            wp(1.0, 0.0, 1.0),
+            wp(15.0, 0.0, 15.0),
+            ext,
+            &filter,
+        )
+        .unwrap();
+    let same = single
+        .find_path(
+            NavLayer(0),
+            wp(1.0, 0.0, 1.0),
+            wp(15.0, 0.0, 15.0),
+            ext,
+            &filter,
+        )
+        .unwrap();
+    assert_eq!(far.waypoints(), same.waypoints());
+    assert_eq!(far.length_m(), same.length_m());
+
+    // A bad batch changes nothing: an unknown key, a key named twice, a tile whose key
+    // stays loaded, two tiles with one key.
+    let before = (batch.version(), batch.to_bytes());
+    assert_eq!(
+        batch.swap_tiles(&[key(5, 5)], vec![plain(2, 0)]).err(),
+        Some(NavError::UnknownTile(key(5, 5)))
+    );
+    assert_eq!(
+        batch.swap_tiles(&[key(0, 0), key(0, 0)], Vec::new()).err(),
+        Some(NavError::UnknownTile(key(0, 0)))
+    );
+    assert_eq!(
+        batch.swap_tiles(&[key(0, 0)], vec![plain(1, 1)]).err(),
+        Some(NavError::DuplicateTile(key(1, 1)))
+    );
+    assert_eq!(
+        batch.swap_tiles(&[], vec![plain(2, 0), plain(2, 0)]).err(),
+        Some(NavError::DuplicateTile(key(2, 0)))
+    );
+    assert_eq!((batch.version(), batch.to_bytes()), before);
+
+    // Out with the west column and in with a new east one, in one step: handles into the
+    // tiles that left go stale, and the rest is one piece again.
+    let (west, _) = batch
+        .nearest_poly(NavLayer(0), wp(1.0, 0.0, 1.0), ext, &filter)
+        .unwrap();
+    let (mid, _) = batch
+        .nearest_poly(NavLayer(0), wp(9.0, 0.0, 1.0), ext, &filter)
+        .unwrap();
+    let removed = batch
+        .swap_tiles(&[key(0, 1), key(0, 0)], vec![plain(2, 0), plain(2, 1)])
+        .unwrap();
+    assert_eq!(
+        removed.iter().map(|t| t.key()).collect::<Vec<_>>(),
+        vec![key(0, 1), key(0, 0)]
+    );
+    assert_eq!(batch.version(), before.0 + 1);
+    assert!(!batch.is_valid(west));
+    assert!(batch.is_valid(mid));
+    assert_eq!(batch.tiles().count(), 4);
+    assert_eq!(batch.component_count(NavLayer(0)), 1);
+    assert!(batch
+        .find_path(
+            NavLayer(0),
+            wp(9.0, 0.0, 1.0),
+            wp(23.0, 0.0, 15.0),
+            ext,
+            &filter
+        )
+        .is_ok());
+    // A key can be removed and added back in the same step.
+    batch.swap_tiles(&[key(1, 0)], vec![plain(1, 0)]).unwrap();
+    assert!(!batch.is_valid(mid));
+    assert_eq!(batch.component_count(NavLayer(0)), 1);
+}
+
+#[test]
+fn tile_bytes_round_trip() {
+    let tiles = [plain(0, 0), plain(3, -2)];
+    let refs: Vec<&NavTile> = tiles.iter().map(|t| &**t).collect();
+    let bytes = encode_tiles(&refs);
+    let back = decode_tiles(&bytes).unwrap();
+    assert_eq!(back.len(), 2);
+    for (a, b) in back.iter().zip(&tiles) {
+        assert_eq!(a.key(), b.key());
+        assert_eq!(a.content_hash(), b.content_hash());
+    }
+    // The bytes are a mesh's bytes.
+    let mut mesh = NavMesh::new();
+    for tile in &tiles {
+        mesh.add_tile(tile.clone()).unwrap();
+    }
+    assert_eq!(mesh.to_bytes(), bytes);
+    assert_eq!(encode_tiles(&[]).len(), 10);
+    assert!(decode_tiles(&encode_tiles(&[])).unwrap().is_empty());
+    // A count far larger than the bytes is refused, not reserved.
+    let mut huge = encode_tiles(&[]);
+    huge[6..10].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode_tiles(&huge).err(), Some(NavError::Truncated));
+    for cut in 0..bytes.len() {
+        assert!(decode_tiles(&bytes[..cut]).is_err(), "cut at {cut}");
+    }
+}

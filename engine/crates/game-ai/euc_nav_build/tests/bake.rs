@@ -692,3 +692,89 @@ fn medium_level_performance() {
     );
     let _ = Arc::new(());
 }
+
+#[test]
+fn bake_block_is_bake_level_with_a_key_base() {
+    // A 32 m floor with a wall and a raised slab: four 16 m tiles.
+    let mut geometry = NavGeometry::default();
+    geometry.add_floor(0.0, 0.0, 32.0, 32.0, 0.0);
+    geometry.add_box(v(10.0, 0.0, 4.0), v(11.0, 3.0, 20.0));
+    geometry.add_box(v(20.0, 0.0, 20.0), v(26.0, 0.3, 26.0));
+    let input = input(geometry);
+    let profile = AgentProfile::default();
+    let level = bake_level(&input, WorldPos::ORIGIN, &profile, &config()).unwrap();
+    assert_eq!(level.tiles.len(), 4);
+    let bytes = |tiles: &[NavTile]| encode_tiles(&tiles.iter().collect::<Vec<_>>());
+
+    // The same block from the same corner is the same tiles.
+    let block = bake_block(
+        &input,
+        WorldPos::ORIGIN,
+        (0, 0),
+        (2, 2),
+        &profile,
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(bytes(&block), bytes(&level.tiles));
+
+    // A key base moves the keys and nothing else.
+    let moved = bake_block(
+        &input,
+        WorldPos::ORIGIN,
+        (100, -7),
+        (2, 2),
+        &profile,
+        &config(),
+    )
+    .unwrap();
+    for (a, b) in moved.iter().zip(&level.tiles) {
+        assert_eq!((a.key().x, a.key().z), (b.key().x + 100, b.key().z - 7));
+        assert_eq!(a.origin(), b.origin());
+        assert_eq!(a.polys(), b.polys());
+        assert_eq!(a.verts(), b.verts());
+    }
+
+    // A block smaller than the input bakes only its own tiles, with the rest as border.
+    let one = bake_block(
+        &input,
+        WorldPos::ORIGIN,
+        (0, 0),
+        (1, 1),
+        &profile,
+        &config(),
+    )
+    .unwrap();
+    let alone = bake_tile(&input, WorldPos::ORIGIN, 0, 0, &profile, &config())
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes(&one), bytes(&[alone]));
+
+    // Nothing to bake is not an error for a block: an empty cell has no tiles.
+    let empty = NavInput::default();
+    assert!(bake_block(
+        &empty,
+        WorldPos::ORIGIN,
+        (0, 0),
+        (2, 2),
+        &profile,
+        &config()
+    )
+    .unwrap()
+    .is_empty());
+    // Nor is geometry that lies wholly beside the block.
+    let mut far = NavGeometry::default();
+    far.add_floor(100.0, 0.0, 132.0, 32.0, 0.0);
+    let far = self::input(far);
+    let beside = bake_block(&far, WorldPos::ORIGIN, (0, 0), (2, 2), &profile, &config()).unwrap();
+    assert!(beside.is_empty());
+    assert!(bake_block(
+        &input,
+        WorldPos::ORIGIN,
+        (0, 0),
+        (5000, 1),
+        &profile,
+        &config()
+    )
+    .is_err());
+}

@@ -101,6 +101,10 @@
         "euc_vehicles": 3,
         "euc_nav": 3,
         "euc_nav_build": 3,
+        // Navigation's world adapter: nav tiles as a world partition payload kind, streamed
+        // and stitched with their cells (navigation spec, Crate(s); NAV-07). Neither euc_nav
+        // nor euc_world depends on it.
+        "euc_nav_world": 3,
         "euc_behavior": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
@@ -294,6 +298,11 @@
         // The bake builds euc_nav's tiles, and the tile cache swaps them into its NavMesh (navigation
         // spec, Crate(s)).
         ("euc_nav_build", "euc_nav"),
+        // The "nav" payload kind puts euc_nav's tiles into its NavMesh as euc_world's cells
+        // activate (navigation spec, Integration points; world partition spec, Payload
+        // registry). euc_nav stays free of the world crates, which 2D games do not link.
+        ("euc_nav_world", "euc_nav"),
+        ("euc_nav_world", "euc_world"),
         // Brains query the navmesh: cover cooks from boundary edges, position queries snap
         // candidates and test path cost, and brains request paths (behaviour spec, Integration
         // points). Navigation never depends on behaviour; AI data reaches it as QueryFilter/area-cost
