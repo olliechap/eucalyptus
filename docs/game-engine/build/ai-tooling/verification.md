@@ -409,8 +409,14 @@ them WPART-09, WPART-14 and WPART-21 (review). Choices made here:
 Still open:
 - Person check: add a nightly gate for the ignored full-length test to `verify/gates/engine.ron`.
 - Person check: run the full-length cases on reference hardware and read the planner's time
-  per tick; in a debug build here a tick of this world costs several milliseconds.
-- FULLRUN
+  per tick (see the measurement below).
+- The full-length cases passed the target once here in a release build: `drive_300` 36,000
+  ticks with 0 pop-ins and 0 holes (5,441 cells activated, 234 of 5,441 conservative deadlines
+  missed); `fly_500` 16,922 ticks (the route ends before five minutes) with 0 holes; 20
+  teleports, the longest wait 15 ticks. They took 149 s for 54,442 ticks on this 4-core
+  container, about 2.7 ms a tick for the partition's update alone, which is a large share of
+  a 16.7 ms tick: where it goes (the planner's passes over levels 1 to 3, the proxy walk
+  WPART-09 notes) is worth a profile before the P4 world.
 
 ### VER-07 Fuzz and mutation workers
 
