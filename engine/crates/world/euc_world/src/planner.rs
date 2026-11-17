@@ -266,12 +266,12 @@ pub struct PlannerConfig {
 }
 
 impl Default for PlannerConfig {
-    /// The module spec's table: 384 m, 768 m, 1.5 km and 3 km for L0 to L3, and L4 and above
+    /// The defaults of `world.load_radius_l0_m` to `l3_m`: 384 m, 768 m, 1.5 km and 3 km, and L4 and above
     /// always loaded; a quarter of the radius as keep margin; 6,000 cells; 512 MiB in flight;
     /// 4 s of look-ahead, 8 s in the air, at 60 ticks a second.
     fn default() -> Self {
         let mut load_radius_m = [f32::INFINITY; 16];
-        load_radius_m[..4].copy_from_slice(&[384.0, 768.0, 1_536.0, 3_072.0]);
+        load_radius_m[..4].copy_from_slice(&[384.0, 768.0, 1_500.0, 3_000.0]);
         Self {
             load_radius_m,
             keep_margin: 0.25,
@@ -364,6 +364,12 @@ impl StreamingPlanner {
 
     pub fn config(&self) -> &PlannerConfig {
         &self.config
+    }
+
+    /// The tick the planner said `cell` is needed by; `None` for a cell it does not want or
+    /// wants without a time (kept by the margin, or always loaded).
+    pub fn due_tick(&self, cell: CellId) -> Option<u64> {
+        self.wanted.get(&cell).copied().flatten()
     }
 
     /// The cells the planner currently asks for, ascending.
@@ -842,7 +848,7 @@ mod tests {
     #[test]
     fn default_config_matches_the_spec_table() {
         let config = PlannerConfig::default();
-        assert_eq!(config.load_radius_m[..4], [384.0, 768.0, 1_536.0, 3_072.0]);
+        assert_eq!(config.load_radius_m[..4], [384.0, 768.0, 1_500.0, 3_000.0]);
         assert!(config.load_radius_m[4..]
             .iter()
             .all(|r| *r == f32::INFINITY));

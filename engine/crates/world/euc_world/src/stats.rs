@@ -1,0 +1,239 @@
+//! Streaming statistics, the transition timeline and budget monitors (WPART-14).
+//!
+//! [`StreamingStats`] is what the partition knows about itself each tick: how many cells are
+//! in each state, how many bytes are in flight, and the counts the phase gates are written
+//! against: **pop-ins** (content cells in range of a source and not active), **holes** (pop-ins
+//! with no proxy on screen either) and **deadlines** (cells that became active by the tick
+//! the planner said they were needed). [`StreamingStats::publish`] writes them to the engine's
+//! metrics under `world.*`.
+
+use euc_diagnostics::{BudgetMonitor, MetricDesc, Metrics};
+use euc_memory::MemTag;
+
+use crate::{CellState, PlannerConfig};
+
+/// The partition's numbers at the end of a tick. The first group is the state now; the rest
+/// count since the partition was made.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct StreamingStats {
+    /// The tick these are for.
+    pub tick: u64,
+    /// Cells in each state, indexed as [`state_index`] gives. `Unloaded` counts only cells
+    /// that are wanted and waiting.
+    pub cells: [u32; 7],
+    /// Cells the planner wants.
+    pub wanted: u32,
+    /// Cells that hold bytes or live content.
+    pub resident: u32,
+    /// Stored bytes of reads asked for and not yet back.
+    pub in_flight_bytes: u64,
+    /// Released cells kept active for their proxy this tick.
+    pub held: u32,
+    pub proxies_resident: u32,
+    pub proxies_shown: u32,
+    /// Entities cells have spawned and not despawned.
+    pub live_entities: u32,
+    /// Content cells in range of a source and not active, this tick.
+    pub pop_ins_now: u32,
+    /// Of those, the ones with no proxy on screen either, this tick.
+    pub holes_now: u32,
+
+    /// Cell-ticks of pop-in: `pop_ins_now` summed over every tick.
+    pub pop_in_cell_ticks: u64,
+    /// Times a content cell came into range of a source while not active.
+    pub pop_in_events: u64,
+    /// Cell-ticks of holes: `holes_now` summed over every tick.
+    pub hole_cell_ticks: u64,
+    /// Cells that became active by their due tick.
+    pub deadlines_met: u64,
+    /// Cells that became active after their due tick.
+    pub deadlines_missed: u64,
+    pub requests: u64,
+    pub read_failures: u64,
+    pub timeouts: u64,
+    pub cells_failed: u64,
+    pub cells_activated: u64,
+    pub cells_deactivated: u64,
+    pub entities_spawned: u64,
+    pub entities_despawned: u64,
+    pub origin_shifts: u64,
+}
+
+/// Where `state` is in [`StreamingStats::cells`].
+pub fn state_index(state: CellState) -> usize {
+    match state {
+        CellState::Unloaded => 0,
+        CellState::Requested => 1,
+        CellState::Loaded => 2,
+        CellState::Activating => 3,
+        CellState::Active => 4,
+        CellState::Deactivating => 5,
+        CellState::Unloading => 6,
+    }
+}
+
+/// Every [`CellState`], in [`state_index`] order.
+pub const CELL_STATES: [CellState; 7] = [
+    CellState::Unloaded,
+    CellState::Requested,
+    CellState::Loaded,
+    CellState::Activating,
+    CellState::Active,
+    CellState::Deactivating,
+    CellState::Unloading,
+];
+
+/// The metrics [`StreamingStats::publish`] writes. Register them once with the engine's
+/// registry.
+pub const WORLD_METRICS: [MetricDesc; 12] = [
+    MetricDesc::gauge("euc.world.cells_active", "count", "Cells that are active."),
+    MetricDesc::gauge(
+        "euc.world.cells_resident",
+        "count",
+        "Cells that hold bytes or live content.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.inflight_bytes",
+        "bytes",
+        "Stored bytes of cell reads asked for and not yet back.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.cells_held",
+        "count",
+        "Released cells kept active until their proxy is on screen.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.proxies_shown",
+        "count",
+        "HLOD proxies being drawn.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.deadline_hit_ratio",
+        "permille",
+        "Share of cells that became active by the tick they were needed.",
+    ),
+    MetricDesc::counter(
+        "euc.world.pop_in",
+        "count",
+        "Times a content cell came into range of a source while not active.",
+    ),
+    MetricDesc::counter(
+        "euc.world.pop_in_cell_ticks",
+        "count",
+        "Cell-ticks a content cell in range of a source was not active.",
+    ),
+    MetricDesc::counter(
+        "euc.world.hole",
+        "count",
+        "Cell-ticks a content cell in range had neither content nor a proxy on screen.",
+    ),
+    MetricDesc::counter(
+        "euc.world.deadline_miss",
+        "count",
+        "Cells that became active after the tick they were needed.",
+    ),
+    MetricDesc::counter(
+        "euc.world.cells_failed",
+        "count",
+        "Cells that failed to load.",
+    ),
+    MetricDesc::counter(
+        "euc.world.origin_shifts",
+        "count",
+        "Times the local origin moved.",
+    ),
+];
+
+impl StreamingStats {
+    /// Cells in `state`.
+    pub fn cells_in(&self, state: CellState) -> u32 {
+        self.cells[state_index(state)]
+    }
+
+    /// The share of cells with a due tick that became active by it; 1 when none has yet.
+    pub fn deadline_hit_ratio(&self) -> f64 {
+        let total = self.deadlines_met + self.deadlines_missed;
+        if total == 0 {
+            1.0
+        } else {
+            self.deadlines_met as f64 / total as f64
+        }
+    }
+
+    /// Writes the stats to `metrics` under the names in [`WORLD_METRICS`]. Counters advance by
+    /// the difference from `previous`, the stats last published (the default the first time).
+    pub fn publish(&self, previous: &StreamingStats, metrics: &Metrics) {
+        let gauge =
+            |name, value: u64| metrics.set_gauge(name, i64::try_from(value).unwrap_or(i64::MAX));
+        gauge(
+            "euc.world.cells_active",
+            u64::from(self.cells_in(CellState::Active)),
+        );
+        gauge("euc.world.cells_resident", u64::from(self.resident));
+        gauge("euc.world.inflight_bytes", self.in_flight_bytes);
+        gauge("euc.world.cells_held", u64::from(self.held));
+        gauge("euc.world.proxies_shown", u64::from(self.proxies_shown));
+        gauge(
+            "euc.world.deadline_hit_ratio",
+            (self.deadline_hit_ratio() * 1_000.0).round() as u64,
+        );
+        let count = |name, now: u64, before: u64| {
+            let by = now.saturating_sub(before);
+            if by > 0 {
+                metrics.inc(name, by);
+            }
+        };
+        count(
+            "euc.world.pop_in",
+            self.pop_in_events,
+            previous.pop_in_events,
+        );
+        count(
+            "euc.world.pop_in_cell_ticks",
+            self.pop_in_cell_ticks,
+            previous.pop_in_cell_ticks,
+        );
+        count(
+            "euc.world.hole",
+            self.hole_cell_ticks,
+            previous.hole_cell_ticks,
+        );
+        count(
+            "euc.world.deadline_miss",
+            self.deadlines_missed,
+            previous.deadlines_missed,
+        );
+        count(
+            "euc.world.cells_failed",
+            self.cells_failed,
+            previous.cells_failed,
+        );
+        count(
+            "euc.world.origin_shifts",
+            self.origin_shifts,
+            previous.origin_shifts,
+        );
+    }
+
+    /// The partition's two budgets as monitors: resident cells against
+    /// `world.max_resident_cells` and bytes in flight against `world.stream_inflight_mb`.
+    /// In-flight bytes can pass their budget by what the cells under a source need; a
+    /// monitor over it for more than a moment is the signal.
+    pub fn budget_monitors(&self, planner: &PlannerConfig) -> [BudgetMonitor; 2] {
+        [
+            BudgetMonitor {
+                name: "world.max_resident_cells",
+                limit: f64::from(planner.max_resident_cells),
+                value: f64::from(self.wanted),
+                // World partition has no memory tag of its own until MEM-06.
+                tag: MemTag::Untagged,
+            },
+            BudgetMonitor {
+                name: "world.stream_inflight_bytes",
+                limit: planner.stream_inflight_bytes as f64,
+                value: self.in_flight_bytes as f64,
+                tag: MemTag::Untagged,
+            },
+        ]
+    }
+}

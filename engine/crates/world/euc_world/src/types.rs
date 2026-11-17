@@ -133,6 +133,9 @@ pub enum WorldError {
     /// A [`crate::GridDesc`] that no world can use.
     #[error("bad cell grid: {0}")]
     BadGrid(String),
+    /// A `world.*` setting whose value the partition cannot use.
+    #[error("setting {key} has the unusable value {value}")]
+    BadSetting { key: &'static str, value: String },
     /// A world manifest that is damaged, or written by another version.
     #[error("bad world manifest: {0}")]
     BadManifest(String),

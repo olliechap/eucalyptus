@@ -2230,9 +2230,12 @@ name = "euc_world"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_io",
+ "euc_kernel",
  "euc_math",
+ "euc_memory",
  "euc_reflect",
  "euc_verify_harness",
  "euc_world_cook",

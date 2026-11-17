@@ -777,7 +777,7 @@ fn a_source_in_the_world_streams_entities_in_and_out() {
     run(&mut partition, &mut world, 20);
     assert_eq!(world.alive_count(), 0);
     // Every cell that went in came out: the log ends with each cell back at Unloaded.
-    let log: Vec<_> = partition.streamer_mut().drain_transitions().collect();
+    let log: Vec<_> = partition.timeline().collect();
     let mut last = std::collections::BTreeMap::new();
     for transition in &log {
         last.insert(transition.cell, transition.to);
