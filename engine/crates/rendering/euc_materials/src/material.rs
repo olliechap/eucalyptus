@@ -29,6 +29,9 @@ pub const STANDARD_PARTICLE: &str = "standard.particle";
 /// flipbook frames, optionally along a motion-vector atlas (`motion_vectors`, VFX-07).
 pub const STANDARD_PARTICLE_FLIPBOOK: &str = "standard.particle_flipbook";
 
+/// The standard terrain material: each layer's table colour and roughness over its maps.
+pub const STANDARD_TERRAIN: &str = "standard.terrain";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -699,6 +702,60 @@ pub fn standard_particle_material() -> Material {
     let emissive = param(&mut graph, EMISSIVE_FACTOR);
     graph.connect_output(emissive, "out", "emissive");
     Material::new(STANDARD_PARTICLE, graph)
+}
+
+/// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is
+/// `base_color_factor * layer colour * base colour map`, the normal is the layer's normal map
+/// scaled by `normal_scale`, and the surface map gives occlusion (red), roughness (green,
+/// times the layer's roughness), metallic (blue) and the blend height (alpha). A layer with no
+/// maps is its table colour and roughness, flat, at the middle height.
+pub fn standard_terrain_material() -> Material {
+    use crate::graph::TerrainMap;
+    let mut graph = MaterialGraph::new(MaterialDomain::Terrain);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::float(NORMAL_SCALE, 1.0),
+    ];
+    let g = &mut graph;
+    let layer = g.add(NodeOp::TerrainLayer);
+    let base_map = g.add(NodeOp::TerrainLayerTexture {
+        map: TerrainMap::BaseColor,
+    });
+    let factor = g.add(NodeOp::Parameter {
+        name: BASE_COLOR_FACTOR.into(),
+    });
+    let layered = g.add(NodeOp::Multiply);
+    g.connect(layer, "color", layered, "a");
+    g.connect(base_map, "rgb", layered, "b");
+    let factor_rgb = g.add(NodeOp::Swizzle { mask: "rgb".into() });
+    g.connect(factor, "out", factor_rgb, "x");
+    let base = g.add(NodeOp::Multiply);
+    g.connect(layered, "out", base, "a");
+    g.connect(factor_rgb, "out", base, "b");
+    g.connect_output(base, "out", "base_color");
+
+    let normal_map = g.add(NodeOp::TerrainLayerTexture {
+        map: TerrainMap::Normal,
+    });
+    let strength = g.add(NodeOp::Parameter {
+        name: NORMAL_SCALE.into(),
+    });
+    let normal = g.add(NodeOp::NormalMapUnpack { two_channel: false });
+    g.connect(normal_map, "rgb", normal, "texel");
+    g.connect(strength, "out", normal, "strength");
+    g.connect_output(normal, "out", "normal");
+
+    let surface = g.add(NodeOp::TerrainLayerTexture {
+        map: TerrainMap::Surface,
+    });
+    let roughness = g.add(NodeOp::Multiply);
+    g.connect(layer, "roughness", roughness, "a");
+    g.connect(surface, "g", roughness, "b");
+    g.connect_output(roughness, "out", "roughness");
+    g.connect_output(surface, "r", "occlusion");
+    g.connect_output(surface, "b", "metallic");
+    g.connect_output(surface, "a", "height");
+    Material::new(STANDARD_TERRAIN, graph)
 }
 
 /// `standard.particle_flipbook`'s motion atlas parameter: a linear texture whose rg in [0, 1]

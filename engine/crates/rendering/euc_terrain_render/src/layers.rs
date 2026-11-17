@@ -1,44 +1,41 @@
-//! How a tile's weighted layers become one surface (TERR-05). [`blend_layers`] is the CPU
-//! twin of the fragment shader's `blend_layers`; keep the two the same.
+//! How a tile's weighted layers become one surface (TERR-05). The blend is the terrain
+//! material domain's (`euc_materials::terrain::twin`, the CPU twin of its shader);
+//! [`blend_layers`] is that blend for layers without maps under `standard.terrain`.
 
+use euc_materials::terrain::twin;
 use euc_terrain::TerrainLayer;
 
 /// What the ground is where no layer has any weight: the plain grey of unpainted terrain.
-pub const UNPAINTED_COLOUR: [f32; 3] = [0.35, 0.35, 0.35];
-pub const UNPAINTED_ROUGHNESS: f32 = 0.9;
+pub const UNPAINTED_COLOUR: [f32; 3] = twin::UNPAINTED_COLOR;
+pub const UNPAINTED_ROUGHNESS: f32 = twin::UNPAINTED_ROUGHNESS;
 /// How much a layer's blend contrast steepens its weight: the exponent is one plus this
 /// times the contrast.
-pub const CONTRAST_POWER: f32 = 8.0;
+pub const CONTRAST_POWER: f32 = twin::CONTRAST_POWER;
 
 /// The colour (linear RGB) and roughness of a point where the tile's eight layer slots have
 /// `weights` (each 0 to 1) and `layers` (a slot with no layer, or with a layer the world's
-/// table lacks, is `None`).
+/// table lacks, is `None`), for layers without maps drawn with `standard.terrain`.
 ///
 /// Each layer counts with its weight raised to `1 + 8 × contrast`: a layer with no contrast
 /// blends by its weight alone, and one with contrast holds back until its weight is high.
-/// The surface is the average of the layers by those shares.
+/// The surface is the average of the layers by those shares. A layer with a height map also
+/// counts by its height (`twin::share`); a layer without one stands at the middle height,
+/// which leaves the share to the weight.
 pub fn blend_layers(weights: [f32; 8], layers: [Option<&TerrainLayer>; 8]) -> ([f32; 3], f32) {
-    let mut colour = [0.0f32; 3];
-    let mut roughness = 0.0;
-    let mut total = 0.0;
-    for (weight, layer) in weights.into_iter().zip(layers) {
-        let Some(layer) = layer else {
-            continue;
-        };
-        if weight <= 0.0 {
-            continue;
-        }
-        let share = weight.powf(1.0 + CONTRAST_POWER * layer.height_blend_contrast);
-        for (sum, channel) in colour.iter_mut().zip(layer.base_color) {
-            *sum += channel * share;
-        }
-        roughness += layer.roughness * share;
-        total += share;
-    }
-    if total <= 0.0 {
-        return (UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS);
-    }
-    (colour.map(|c| c / total), roughness / total)
+    let surface = twin::blend(
+        weights
+            .into_iter()
+            .zip(layers)
+            .filter_map(|(weight, layer)| {
+                let layer = layer?;
+                let flat = twin::Surface::flat(layer.base_color, layer.roughness);
+                Some((
+                    flat,
+                    twin::share(weight, layer.height_blend_contrast, flat.height),
+                ))
+            }),
+    );
+    (surface.base_color, surface.roughness)
 }
 
 #[cfg(test)]

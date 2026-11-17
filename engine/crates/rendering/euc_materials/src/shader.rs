@@ -36,6 +36,7 @@ use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
 use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
 use crate::pso::{PipelineSpec, PsoRecord};
+use crate::terrain::{terrain_module, TerrainStage};
 
 /// The surface helpers every material module shares: the surface and output structs, normal
 /// unpacking and perturbation, the view direction and the debug bin colour.
@@ -80,6 +81,8 @@ struct MaterialOutput {
     alpha_cutoff: f32,
     // Material ambient occlusion, 1 for none. Lighting multiplies it with screen-space AO.
     occlusion: f32,
+    // Terrain domain: how high the layer stands at the point, 0 to 1.
+    height: f32,
 };
 
 fn mat_unpack_normal(texel: vec3<f32>, strength: f32) -> vec3<f32> {
@@ -714,6 +717,175 @@ fn fs_material_particle(in: ParticleVarying) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The terrain domain's template (MAT-10). A Terrain material shades one layer of the ground at
+/// one point (`evaluate_material(s, layer)`); the caller's [`crate::TerrainStage`] owns the
+/// vertex and fragment entries, calls `mat_terrain_layer` for each layer with weight at the
+/// point, adds each to a blend by its `mat_terrain_share`, and writes the result with
+/// `mat_terrain_gbuffer`. The stage defines `terrain_layer_texel`, which reads a layer's maps.
+/// [`crate::terrain::twin`] is this text on the CPU; keep the two the same.
+pub const TERRAIN_TEMPLATE_WGSL: &str = r#"
+// The maps `terrain_layer_texel(map, layer, uv, uv_dx, uv_dy)` reads; the stage defines it.
+const TERRAIN_MAP_BASE_COLOR: u32 = 0u;
+const TERRAIN_MAP_NORMAL: u32 = 1u;
+const TERRAIN_MAP_SURFACE: u32 = 2u;
+
+// How much a layer's blend contrast steepens its weight, and how much its height counts.
+const TERRAIN_CONTRAST_POWER: f32 = 8.0;
+const TERRAIN_HEIGHT_POWER: f32 = 16.0;
+// The ground where no layer has any weight.
+const TERRAIN_UNPAINTED_COLOR: vec3<f32> = vec3<f32>(0.35, 0.35, 0.35);
+const TERRAIN_UNPAINTED_ROUGHNESS: f32 = 0.9;
+
+// The layer `evaluate_material` shades.
+struct MatTerrainLayer {
+    // Its place in the world's layer table.
+    index: u32,
+    // Its painted weight at the point, 0 to 1.
+    weight: f32,
+    // The table's colour (linear) and roughness.
+    color: vec3<f32>,
+    roughness: f32,
+    // The ground over the layer's tiling: one unit is one repeat of its maps.
+    uv: vec2<f32>,
+    // One-pixel differences of `uv` along x and y.
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+};
+
+// One layer's surface, or a blend of them. The normal is in tangent space: +x east (world
+// +X), +y towards world -Z, +z the ground's normal.
+struct MatTerrainSurface {
+    base_color: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+    metallic: f32,
+    occlusion: f32,
+    height: f32,
+};
+
+// The material's answer for one layer, each output kept in its range.
+fn mat_terrain_layer(s: SurfaceContext, layer: MatTerrainLayer) -> MatTerrainSurface {
+    let m = evaluate_material(s, layer);
+    var out: MatTerrainSurface;
+    out.base_color = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    out.normal = m.normal;
+    out.roughness = clamp(m.roughness, 0.0, 1.0);
+    out.metallic = clamp(m.metallic, 0.0, 1.0);
+    out.occlusion = clamp(m.occlusion, 0.0, 1.0);
+    out.height = clamp(m.height, 0.0, 1.0);
+    return out;
+}
+
+// A layer's share of a blend. Without contrast it is the weight. With contrast the weight is
+// raised to a power, so the layer holds back until its weight is high, and its height counts:
+// where it stands above 0.5 it wins over its neighbours, and below it gives way.
+fn mat_terrain_share(weight: f32, contrast: f32, height: f32) -> f32 {
+    if (weight <= 0.0) {
+        return 0.0;
+    }
+    return pow(weight, 1.0 + TERRAIN_CONTRAST_POWER * contrast)
+        * exp2(TERRAIN_HEIGHT_POWER * contrast * (height - 0.5));
+}
+
+// A sum of layers by their shares; `total` is the shares' sum.
+struct MatTerrainBlend {
+    sum: MatTerrainSurface,
+    total: f32,
+};
+
+fn mat_terrain_add(blend: ptr<function, MatTerrainBlend>, layer: MatTerrainSurface, share: f32) {
+    (*blend).sum.base_color += layer.base_color * share;
+    (*blend).sum.normal += layer.normal * share;
+    (*blend).sum.roughness += layer.roughness * share;
+    (*blend).sum.metallic += layer.metallic * share;
+    (*blend).sum.occlusion += layer.occlusion * share;
+    (*blend).sum.height += layer.height * share;
+    (*blend).total += share;
+}
+
+// The blend's surface: the layers' average by share, or unpainted ground when nothing has a
+// share.
+fn mat_terrain_finish(blend: MatTerrainBlend) -> MatTerrainSurface {
+    var out: MatTerrainSurface;
+    if (blend.total <= 0.0) {
+        out.base_color = TERRAIN_UNPAINTED_COLOR;
+        out.normal = vec3<f32>(0.0, 0.0, 1.0);
+        out.roughness = TERRAIN_UNPAINTED_ROUGHNESS;
+        out.metallic = 0.0;
+        out.occlusion = 1.0;
+        out.height = 0.5;
+        return out;
+    }
+    let inv = 1.0 / blend.total;
+    out.base_color = blend.sum.base_color * inv;
+    out.normal = blend.sum.normal * inv;
+    out.roughness = blend.sum.roughness * inv;
+    out.metallic = blend.sum.metallic * inv;
+    out.occlusion = blend.sum.occlusion * inv;
+    out.height = blend.sum.height * inv;
+    return out;
+}
+
+// A tangent-space normal on ground whose unit normal is `n`, in world space. The tangent is
+// world +X laid on the ground and the bitangent `cross(n, tangent)`, which points to world -Z
+// on flat ground: a layer's maps lie with u east and v south (+Z), glTF's convention.
+fn mat_terrain_normal(n: vec3<f32>, tangent_normal: vec3<f32>) -> vec3<f32> {
+    let along = vec3<f32>(1.0, 0.0, 0.0) - n * n.x;
+    let len2 = dot(along, along);
+    if (len2 < 1e-12) {
+        return n;
+    }
+    let t = along * inverseSqrt(len2);
+    let b = cross(n, t);
+    let v = t * tangent_normal.x + b * tangent_normal.y + n * tangent_normal.z;
+    let v2 = dot(v, v);
+    if (v2 < 1e-12) {
+        return n;
+    }
+    return v * inverseSqrt(v2);
+}
+
+fn mat_terrain_oct_wrap(v: vec2<f32>) -> vec2<f32> {
+    return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+// The G-buffer's normal encoding (euc_renderer's `oct_encode`).
+fn mat_terrain_oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    return select(mat_terrain_oct_wrap(p), p, n.z >= 0.0);
+}
+
+struct MatTerrainOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal_material: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) ids: u32,
+};
+
+// The renderer's thin G-buffer layout (see euc_renderer::deferred) for a blended surface
+// whose world normal is `n`. Terrain has no emission, the standard shading model, and no
+// instance of the GPU scene: its id is 0.
+fn mat_terrain_gbuffer(surface: MatTerrainSurface, n: vec3<f32>, cur_clip: vec4<f32>, prev_clip: vec4<f32>) -> MatTerrainOut {
+    var base = surface.base_color;
+    var occlusion = surface.occlusion;
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+        occlusion = 1.0;
+    }
+    var out: MatTerrainOut;
+    out.albedo = vec4<f32>(base, occlusion);
+    out.normal_material = vec4<f32>(mat_terrain_oct_encode(n), surface.roughness, surface.metallic);
+    out.emissive = vec4<f32>(0.0, 0.0, 0.0, gb_model_word(0u, 0u));
+    let cur = cur_clip.xy / cur_clip.w;
+    let prev = prev_clip.xy / prev_clip.w;
+    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
+    out.ids = 0u;
+    return out;
+}
+"#;
+
 /// The renderer's G-buffer formats, in colour-target order.
 pub const GBUFFER_FORMATS: [Format; 5] = [
     Format::Rgba8UnormSrgb,
@@ -1010,6 +1182,48 @@ pub fn decal_pipeline(
 /// depth attachment, and one premultiplied `Rgba16Float` target (`scene.hdr`). A `Lit`
 /// material on a stage with a `lit_entry` draws with that entry and the lit group 2
 /// ([`ParticleInputs::of`]); otherwise the stage's `entry` and the depth-only group 2.
+/// One Terrain module's pipeline for a stage, labelled `materials.<label>.terrain.<stage>`: the
+/// stage's entries over the G-buffer's targets and its reverse-Z depth, back faces culled.
+/// Groups: the view, the stage's data, the stage's layer inputs, the material instance.
+pub fn terrain_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &TerrainStage,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let (_, hash) = terrain_module(compiled, stage);
+    let shader = |entry: &str| ShaderStageRef {
+        bytecode: hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.terrain.{}", stage.name),
+        PipelineSpec::Graphics {
+            vertex: shader(&stage.vertex_entry),
+            fragment: Some(shader(&stage.fragment_entry)),
+            vertex_buffers: stage.vertex_buffers.clone(),
+            raster: RasterState {
+                topology: stage.topology,
+                cull: CullMode::Back,
+                ..RasterState::default()
+            },
+            depth: Some(DepthState::reverse_z(Format::Depth32Float, true)),
+            color_targets: GBUFFER_FORMATS
+                .iter()
+                .map(|f| ColorTarget::new(*f))
+                .collect(),
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                stage.layout.clone(),
+                stage.layers_layout.clone(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
 pub fn particle_pipeline(
     label: &str,
     compiled: &CompiledGraph,

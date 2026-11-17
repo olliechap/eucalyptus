@@ -16,7 +16,9 @@
 //! `textureSampleGrad`, its gradients carried through the graph by the chain rule from the
 //! surface's analytic one-pixel differences; a uv that changes through a node whose derivative
 //! is not derived (a dependent read, custom code) samples with zero gradients and a warning.
-//! Everything else, `evaluate_material` included, is the same text in both.
+//! Everything else, `evaluate_material` included, is the same text in both. Terrain modules
+//! (MAT-10) sample the same way: a terrain stage calls `evaluate_material` once per blended
+//! layer, inside a loop, where implicit derivatives are not allowed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -35,7 +37,7 @@ use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
     MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL,
+    PARTICLE_VARYING_WGSL, TERRAIN_TEMPLATE_WGSL,
 };
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
@@ -296,6 +298,14 @@ impl Deriv {
     }
 }
 
+/// The one-pixel differences of a terrain layer's `uv`, which its stage supplies.
+fn layer_uv_deriv() -> Deriv {
+    Deriv::Known {
+        dx: Val::code("layer.uv_dx", ValueType::Vec2),
+        dy: Val::code("layer.uv_dy", ValueType::Vec2),
+    }
+}
+
 fn surface_deriv(name: &str) -> Option<Deriv> {
     let (field, ty) = match name {
         "uv" => ("uv", ValueType::Vec2),
@@ -534,6 +544,7 @@ impl<'a> Emitter<'a> {
                     Val::code(format!("s.{name}"), ty)
                 }
                 PinDefault::DefaultSampler => Val::code("mat_sampler", ValueType::Sampler),
+                PinDefault::LayerUv => Val::code("layer.uv", ValueType::Vec2),
             },
         };
         match kind {
@@ -684,23 +695,48 @@ impl<'a> Emitter<'a> {
                     ),
                 ])
             }
-            NodeOp::TextureSample => {
-                let args = self.inputs(node)?;
-                let [Some(texture), Some(sampler), Some(uv)] = [&args[0], &args[1], &args[2]]
-                else {
-                    return Err(());
-                };
-                let rhs = match self.options.variant {
-                    ShaderVariant::Raster => format!(
-                        "textureSample({}, {}, {})",
-                        texture.wgsl(),
-                        sampler.wgsl(),
-                        uv.wgsl()
+            NodeOp::TerrainLayer => {
+                self.terrain_only(id, "material.terrain_layer")?;
+                Ok(vec![
+                    ("color".into(), Val::code("layer.color", ValueType::Vec3)),
+                    (
+                        "roughness".into(),
+                        Val::code("layer.roughness", ValueType::Float),
                     ),
-                    ShaderVariant::Resolve => {
+                    ("uv".into(), Val::code("layer.uv", ValueType::Vec2)),
+                    ("weight".into(), Val::code("layer.weight", ValueType::Float)),
+                ])
+            }
+            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } => {
+                let rhs = if let NodeOp::TerrainLayerTexture { map } = op {
+                    self.terrain_only(id, "material.terrain_layer_texture")?;
+                    let args = self.inputs(node)?;
+                    let Some(uv) = &args[0] else {
+                        return Err(());
+                    };
+                    let (gx, gy) = self.sample_gradients(node);
+                    format!(
+                        "terrain_layer_texel({}u, layer.index, {}, {gx}, {gy})",
+                        map.index(),
+                        uv.wgsl()
+                    )
+                } else {
+                    let args = self.inputs(node)?;
+                    let [Some(texture), Some(sampler), Some(uv)] = [&args[0], &args[1], &args[2]]
+                    else {
+                        return Err(());
+                    };
+                    if self.explicit_gradients() {
                         let (gx, gy) = self.sample_gradients(node);
                         format!(
                             "textureSampleGrad({}, {}, {}, {gx}, {gy})",
+                            texture.wgsl(),
+                            sampler.wgsl(),
+                            uv.wgsl()
+                        )
+                    } else {
+                        format!(
+                            "textureSample({}, {}, {})",
                             texture.wgsl(),
                             sampler.wgsl(),
                             uv.wgsl()
@@ -902,13 +938,38 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    // ---------- Derivatives (resolve variant) ----------
+    /// Reports a terrain node outside the Terrain domain.
+    fn terrain_only(&mut self, id: NodeId, kind: &str) -> Result<(), ()> {
+        if self.graph.domain == MaterialDomain::Terrain {
+            return Ok(());
+        }
+        self.error(id, None, format!("{kind} is only in the terrain domain"));
+        Err(())
+    }
 
-    /// The gradients a resolve sample of `node` passes to `textureSampleGrad`: its uv's
+    // ---------- Derivatives (resolve variant and terrain domain) ----------
+
+    /// Samples take explicit gradients: the resolve variant has no screen derivatives, and a
+    /// terrain module is evaluated inside its stage's loop over layers.
+    fn explicit_gradients(&self) -> bool {
+        self.options.variant == ShaderVariant::Resolve
+            || self.graph.domain == MaterialDomain::Terrain
+    }
+
+    /// The gradients an explicit sample of `node` passes to `textureSampleGrad`: its uv's
     /// derivative, or zero with a warning when the uv changes through a node whose derivative
     /// is not derived.
     fn sample_gradients(&mut self, node: &'a MaterialNode) -> (String, String) {
-        let pin = node.op.inputs()[2];
+        let pins = node.op.inputs();
+        let Some(pin) = pins.iter().find(|pin| pin.name == "uv").copied() else {
+            let zero = splat(ValueType::Vec2, "0.0");
+            return (zero.clone(), zero);
+        };
+        let (what, who) = if self.graph.domain == MaterialDomain::Terrain {
+            ("terrain layer", "the terrain stage")
+        } else {
+            ("visibility-buffer resolve", "the resolve")
+        };
         let zero = splat(ValueType::Vec2, "0.0");
         match self.pin_deriv(node, &pin) {
             Deriv::Known { dx, dy } => (dx.wgsl(), dy.wgsl()),
@@ -921,7 +982,7 @@ impl<'a> Emitter<'a> {
                         node.id,
                         Some(pin.name),
                         format!(
-                            "visibility-buffer resolve: this sample's uv changes through node {} ({op}), whose screen derivative is not derived; the resolve samples it with zero gradients (the finest mip)",
+                            "{what}: this sample's uv changes through node {} ({op}), whose screen derivative is not derived; {who} samples it with zero gradients (the finest mip)",
                             blocking.0
                         ),
                     )
@@ -937,6 +998,7 @@ impl<'a> Emitter<'a> {
             Some((from, from_pin)) => self.deriv(from, from_pin),
             None => match pin.default {
                 PinDefault::Surface(name) => surface_deriv(name).unwrap_or(Deriv::Unknown(node.id)),
+                PinDefault::LayerUv => layer_uv_deriv(),
                 _ => Deriv::Zero,
             },
         };
@@ -1007,7 +1069,14 @@ impl<'a> Emitter<'a> {
             NodeOp::TexCoord => Ok(surface_deriv("uv").ok_or(())?),
             NodeOp::TexCoord1 => Ok(surface_deriv("uv1").ok_or(())?),
             NodeOp::WorldPosition => Ok(surface_deriv("world_position").ok_or(())?),
-            NodeOp::TextureSample
+            // The layer's colour and roughness are the same over the whole layer.
+            NodeOp::TerrainLayer => Ok(match pin {
+                "uv" => layer_uv_deriv(),
+                "weight" => Deriv::Unknown(id),
+                _ => Deriv::Zero,
+            }),
+            NodeOp::TerrainLayerTexture { .. }
+            | NodeOp::TextureSample
             | NodeOp::Custom { .. }
             | NodeOp::NormalMapUnpack { .. }
             | NodeOp::Fresnel
@@ -1444,9 +1513,16 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
         MaterialDomain::Particle => {
             return matches!(pin, "base_color" | "emissive" | "opacity");
         }
+        MaterialDomain::Terrain => {
+            return matches!(
+                pin,
+                "base_color" | "normal" | "roughness" | "metallic" | "occlusion" | "height"
+            );
+        }
         _ => {}
     }
     match pin {
+        "height" => false,
         "opacity" => domain == MaterialDomain::Translucent,
         "opacity_mask" | "alpha_cutoff" => domain == MaterialDomain::Masked,
         "occlusion" => domain != MaterialDomain::Translucent,
@@ -1463,7 +1539,7 @@ fn check_structure(
 ) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built yet (surface, masked, translucent, decal and particle are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal, particle and terrain are)",
             graph.domain.name()
         )));
     }
@@ -1697,8 +1773,8 @@ pub fn compile(
         LineOrigin::Generated,
     );
     module.push_text(VIEW_WGSL, LineOrigin::Generated);
-    // Group 1 of a particle module belongs to the caller's stage.
-    if graph.domain != MaterialDomain::Particle {
+    // Group 1 of a particle or terrain module belongs to the caller's stage.
+    if !graph.domain.is_staged() {
         module.push_text(SCENE_WGSL, LineOrigin::Generated);
     }
     if variant == ShaderVariant::Resolve {
@@ -1715,6 +1791,10 @@ pub fn compile(
             module.push_text(FORWARD_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_VARYING_WGSL, LineOrigin::Generated);
             module.push_text(PARTICLE_TEMPLATE_WGSL, LineOrigin::Generated);
+        }
+        MaterialDomain::Terrain => {
+            module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
+            module.push_text(TERRAIN_TEMPLATE_WGSL, LineOrigin::Generated);
         }
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
@@ -1779,7 +1859,11 @@ pub fn compile(
     }
     module.push_line("", LineOrigin::Generated);
     module.push_line(
-        "fn evaluate_material(s: SurfaceContext) -> MaterialOutput {",
+        if graph.domain == MaterialDomain::Terrain {
+            "fn evaluate_material(s: SurfaceContext, layer: MatTerrainLayer) -> MaterialOutput {"
+        } else {
+            "fn evaluate_material(s: SurfaceContext) -> MaterialOutput {"
+        },
         LineOrigin::Generated,
     );
     for (line, node) in &lines {
@@ -1874,8 +1958,8 @@ fn fragment_entry(
         );
     }
     match domain {
-        // Their templates hold the entries.
-        MaterialDomain::Decal | MaterialDomain::Particle => String::new(),
+        // Their templates hold the entries; a terrain stage holds both of its own.
+        MaterialDomain::Decal | MaterialDomain::Particle | MaterialDomain::Terrain => String::new(),
         MaterialDomain::Translucent => {
             let normal = if uses_normal {
                 "mat_perturb_normal(s, px.tangent, px.front, m.normal)"
@@ -2611,6 +2695,214 @@ mod tests {
                 Err(crate::MaterialError::DomainNotBuilt(_))
             ));
             assert!(graph.compile(&options(ShaderVariant::Raster)).is_ok());
+        }
+    }
+
+    // ---------- Terrain domain (MAT-10) ----------
+
+    fn terrain_texture(map: crate::TerrainMap) -> MaterialGraph {
+        to_output(
+            MaterialDomain::Terrain,
+            NodeOp::TerrainLayerTexture { map },
+            "rgb",
+            "base_color",
+        )
+    }
+
+    #[test]
+    fn the_standard_terrain_material_compiles_to_a_layer_function() {
+        let material = crate::standard_terrain_material();
+        let compiled = material
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::Terrain);
+        let function = material_fn(&compiled.wgsl);
+        assert!(function.starts_with(
+            "fn evaluate_material(s: SurfaceContext, layer: MatTerrainLayer) -> MaterialOutput {"
+        ));
+        // Its three maps, each at the layer's uv with the layer's gradients.
+        for map in 0..3 {
+            assert!(
+                function.contains(&format!(
+                    "terrain_layer_texel({map}u, layer.index, layer.uv, layer.uv_dx, layer.uv_dy)"
+                )),
+                "{function}"
+            );
+        }
+        assert_eq!(compiled.cost.texture_samples, 3);
+        assert!(function.contains("layer.color") && function.contains("layer.roughness"));
+        assert!(function.contains("out.height = "));
+        // The module has the template, no scene group and no entry of its own.
+        let wgsl = &compiled.wgsl;
+        assert!(wgsl.contains("fn mat_terrain_gbuffer(") && wgsl.contains("fn gb_model_word("));
+        assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
+        assert!(!wgsl.contains("@fragment") && !wgsl.contains("@vertex"));
+        assert!(wgsl.contains("@group(3) @binding(0) var<uniform> u_mat: MaterialParams;"));
+    }
+
+    #[test]
+    fn terrain_modules_take_no_implicit_derivative() {
+        // A plain texture parameter read at the surface's uv, scaled: explicit gradients by
+        // the chain rule, as in the resolve variant.
+        let mut graph = MaterialGraph::new(MaterialDomain::Terrain);
+        graph.parameters = vec![crate::ParameterDecl::texture(
+            "macro_map",
+            crate::TextureRef::Builtin(crate::BuiltinTexture::White),
+        )];
+        let texture = graph.add(NodeOp::Parameter {
+            name: "macro_map".into(),
+        });
+        let uv = graph.add(NodeOp::TexCoord);
+        let scale = graph.add(NodeOp::Constant { value: vec![0.25] });
+        let scaled = graph.add(NodeOp::Multiply);
+        graph.connect(uv, "out", scaled, "a");
+        graph.connect(scale, "out", scaled, "b");
+        let sample = graph.add(NodeOp::TextureSample);
+        graph.connect(texture, "out", sample, "texture");
+        graph.connect(scaled, "out", sample, "uv");
+        graph.connect_output(sample, "rgb", "base_color");
+        // And a layer map at twice the layer's uv.
+        let layer = graph.add(NodeOp::TerrainLayer);
+        let two = graph.add(NodeOp::Constant { value: vec![2.0] });
+        let doubled = graph.add(NodeOp::Multiply);
+        graph.connect(layer, "uv", doubled, "a");
+        graph.connect(two, "out", doubled, "b");
+        let map = graph.add(NodeOp::TerrainLayerTexture {
+            map: crate::TerrainMap::Surface,
+        });
+        graph.connect(doubled, "out", map, "uv");
+        graph.connect_output(map, "a", "height");
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        let function = material_fn(&compiled.wgsl);
+        assert!(function.contains("textureSampleGrad(mat_tex_0, mat_sampler,"));
+        assert!(function.contains("s.uv_dx") && function.contains("layer.uv_dx"));
+        for implicit in ["textureSample(", "dpdx", "dpdy", "fwidth"] {
+            assert!(!compiled.wgsl.contains(implicit), "{implicit}");
+        }
+    }
+
+    #[test]
+    fn terrain_nodes_are_refused_outside_the_terrain_domain() {
+        for domain in [
+            MaterialDomain::Surface,
+            MaterialDomain::Decal,
+            MaterialDomain::Particle,
+        ] {
+            for (op, out, kind) in [
+                (NodeOp::TerrainLayer, "color", "material.terrain_layer"),
+                (
+                    NodeOp::TerrainLayerTexture {
+                        map: crate::TerrainMap::Normal,
+                    },
+                    "rgb",
+                    "material.terrain_layer_texture",
+                ),
+            ] {
+                let graph = to_output(domain, op, out, "base_color");
+                let errors = compile(&graph, &options(ShaderVariant::Raster)).unwrap_err();
+                assert!(
+                    errors
+                        .iter()
+                        .any(|d| d.is_error() && d.node.is_some() && d.message.contains(kind)),
+                    "{domain:?}: {errors:?}"
+                );
+            }
+        }
+        assert!(compile(
+            &terrain_texture(crate::TerrainMap::BaseColor),
+            &options(ShaderVariant::Raster)
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn terrain_reads_height_and_other_domains_warn_on_it() {
+        let height = |domain| {
+            to_output(
+                domain,
+                NodeOp::Constant { value: vec![0.75] },
+                "out",
+                "height",
+            )
+        };
+        let terrain = compile(
+            &height(MaterialDomain::Terrain),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(terrain.warnings.is_empty());
+        assert!(material_fn(&terrain.wgsl).contains("out.height = 0.75"));
+        let surface = compile(
+            &height(MaterialDomain::Surface),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(surface
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("does not use height")));
+        assert!(material_fn(&surface.wgsl).contains("out.height = 0.5"));
+        // Terrain has no emission and no opacity.
+        for pin in ["emissive", "opacity", "opacity_mask"] {
+            let graph = to_output(
+                MaterialDomain::Terrain,
+                NodeOp::Constant { value: vec![1.0] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message.contains(&format!("does not use {pin}"))),
+                "{pin}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_terrain_sample_through_an_underived_node_warns_and_takes_the_finest_mip() {
+        // The uv comes out of another map's texels: a dependent read.
+        let mut graph = MaterialGraph::new(MaterialDomain::Terrain);
+        let first = graph.add(NodeOp::TerrainLayerTexture {
+            map: crate::TerrainMap::Normal,
+        });
+        let second = graph.add(NodeOp::TerrainLayerTexture {
+            map: crate::TerrainMap::BaseColor,
+        });
+        graph.connect(first, "rgb", second, "uv");
+        graph.connect_output(second, "rgb", "base_color");
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        assert!(compiled.warnings.iter().any(
+            |w| w.message.starts_with("terrain layer:") && w.message.contains("zero gradients")
+        ));
+        assert!(material_fn(&compiled.wgsl).contains("vec2<f32>(0.0), vec2<f32>(0.0))"));
+    }
+
+    #[test]
+    fn terrain_has_no_resolve_and_the_catalogue_lists_its_nodes() {
+        let graph = crate::standard_terrain_material().graph;
+        assert!(matches!(
+            graph.compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+        let kinds: Vec<_> = crate::catalogue().iter().map(|d| d.kind).collect();
+        assert!(kinds.contains(&"material.terrain_layer"));
+        assert!(kinds.contains(&"material.terrain_layer_texture"));
+        let text = graph.to_ron().unwrap();
+        assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
+        assert!(MaterialDomain::Terrain.is_built() && MaterialDomain::Terrain.is_drawn());
+        assert!(MaterialDomain::Terrain.is_staged() && !MaterialDomain::Terrain.is_deferred());
+        for domain in [
+            MaterialDomain::Volume,
+            MaterialDomain::PostProcess,
+            MaterialDomain::Ui,
+        ] {
+            assert!(!domain.is_built());
         }
     }
 }

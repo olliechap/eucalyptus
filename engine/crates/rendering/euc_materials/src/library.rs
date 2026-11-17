@@ -14,7 +14,8 @@ use crate::graph::MaterialGraph;
 use crate::graph::{MaterialDomain, ShadingModelId};
 use crate::material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_particle_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_particle_material, standard_terrain_material, Material, MaterialInstance,
+    MAX_INSTANCE_DEPTH,
 };
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;
@@ -141,6 +142,10 @@ pub struct PermutationReport {
     /// registered (none in a `MaterialLibrary`, so 0 there).
     pub particle: u32,
     pub particle_budget: u32,
+    /// Terrain-domain permutations: each terrain material's combinations times the stages
+    /// registered (none in a `MaterialLibrary`, so 0 there).
+    pub terrain: u32,
+    pub terrain_budget: u32,
     /// Pipelines in the manifest, or `None` when it cannot be built (see `error`).
     pub pipelines: Option<u32>,
     /// Why the manifest cannot be built: a budget is exceeded or a graph does not compile.
@@ -166,8 +171,8 @@ impl MaterialLibrary {
         }
     }
 
-    /// A library with the standard opaque, masked, translucent, decal, particle and flipbook
-    /// particle materials.
+    /// A library with the standard opaque, masked, translucent, decal, particle, flipbook
+    /// particle and terrain materials.
     pub fn standard(settings: MaterialSettings) -> Self {
         let mut library = Self::new(settings);
         let materials = [
@@ -181,6 +186,7 @@ impl MaterialLibrary {
             standard_decal_material(),
             standard_particle_material(),
             standard_particle_flipbook_material(),
+            standard_terrain_material(),
         ]);
         for material in materials {
             library.materials.insert(material.name.clone(), material);
@@ -391,8 +397,9 @@ impl MaterialLibrary {
             let count = permutation_count(&material.graph);
             match material.graph.domain {
                 MaterialDomain::Decal => decal += count,
-                // A library registers no particle stage, so particle modules cook nothing.
-                MaterialDomain::Particle => {}
+                // A library registers no particle or terrain stage, so their modules cook
+                // nothing.
+                MaterialDomain::Particle | MaterialDomain::Terrain => {}
                 // Translucent permutations count against the Surface budget, as in the cook.
                 domain if domain.is_deferred() || domain == MaterialDomain::Translucent => {
                     surface += count
@@ -441,6 +448,8 @@ impl MaterialLibrary {
             decal_budget: self.settings.decal_permutation_budget,
             particle: 0,
             particle_budget: self.settings.particle_permutation_budget,
+            terrain: 0,
+            terrain_budget: self.settings.terrain_permutation_budget,
             pipelines,
             error,
         }
@@ -448,18 +457,19 @@ impl MaterialLibrary {
 }
 
 /// A module's permutations against `mat.max_permutations`: its static-switch combinations,
-/// times the two vertex paths for the surface domains. Decal and particle modules have one
-/// vertex path each.
+/// times the two vertex paths for the surface domains. Decal, particle and terrain modules
+/// have one vertex path each.
 pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
     let paths = match graph.domain {
-        MaterialDomain::Decal | MaterialDomain::Particle => 1,
+        MaterialDomain::Decal | MaterialDomain::Particle | MaterialDomain::Terrain => 1,
         _ => VertexPath::BOTH.len() as u32,
     };
     switch_permutations(graph).len() as u32 * paths
 }
 
 /// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>[.mirrored]`,
-/// `materials.<material>.decal` or `materials.<material>.particle.<stage>`) names one of
+/// `materials.<material>.decal`, `materials.<material>.particle.<stage>` or
+/// `materials.<material>.terrain.<stage>`) names one of
 /// `material`'s pipelines.
 fn is_pipeline_of(label: &str, material: &str) -> bool {
     let Some(rest) = label
@@ -478,6 +488,7 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
             "static" | "skinned"
         ] | ["decal"]
             | ["particle", _]
+            | ["terrain", _]
     )
 }
 
@@ -626,7 +637,12 @@ mod tests {
         assert_eq!(report.error, None);
         assert_eq!((report.decal, report.decal_budget), (1, 512));
         assert_eq!((report.particle, report.particle_budget), (0, 1024));
-        for name in [crate::STANDARD_DECAL, crate::STANDARD_PARTICLE] {
+        assert_eq!((report.terrain, report.terrain_budget), (0, 64));
+        for name in [
+            crate::STANDARD_DECAL,
+            crate::STANDARD_PARTICLE,
+            crate::STANDARD_TERRAIN,
+        ] {
             let row = report
                 .materials
                 .iter()
