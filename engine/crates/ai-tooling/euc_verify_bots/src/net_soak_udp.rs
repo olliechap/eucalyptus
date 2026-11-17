@@ -478,12 +478,12 @@ impl UdpSoakReport {
             .map(|r| format!("{}: {}", r.client, r.prediction.start_snaps))
             .collect();
         out += &format!(
-            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the {} s warm-up {}; start-up snaps by client {:?} (reported)\n",
+            "  prediction (from connect): compared {}, inside the history {}, skipped from before the history {} ({} at start), snaps after the {}-tick warm-up {}; start-up snaps by client {:?} (reported)\n",
             sum(&|r| r.prediction.compared),
             sum(&|r| r.prediction.in_history),
             sum(&|r| r.prediction.before_history),
             sum(&|r| r.prediction.start_before_history),
-            records::PREDICTION_WARMUP_TICKS / 60,
+            c.iter().map(|r| r.prediction.warmup_ticks).max().unwrap_or(0),
             sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
             snapped,
         );
@@ -1731,8 +1731,11 @@ mod tests {
                     prediction: records::PredictionRow {
                         predicted_ticks: 3700,
                         ring_ticks: 16,
+                        warmup_ticks: 120,
                         compared: 3000,
                         in_history: 3000,
+                        late_predicted_ticks: 3580,
+                        late_in_history: 2900,
                         start_before_history: 8,
                         before_history: 8,
                         ..records::PredictionRow::default()
@@ -1874,7 +1877,7 @@ mod tests {
     fn every_judged_udp_row_can_fail() {
         assert_eq!(failed(&mut green()), Vec::<&str>::new());
         type Fault = fn(&mut UdpSoakReport);
-        let cases: [(&str, Fault); 22] = [
+        let cases: [(&str, Fault); 24] = [
             ("stability", |r| r.clients[0].unstable_ticks = 1),
             ("stability", |r| r.stopped = Some("SIGTERM".into())),
             // #465 F4: the floors.
@@ -1897,11 +1900,18 @@ mod tests {
             ("kernel_drops", |r| r.kernel_drops.total = None),
             ("detectors", |r| r.obs_dropped_ticks = 1),
             // NETC-28: a client snapping after the warm-up, one stuck comparing nothing inside
-            // its history, and skips past what its resyncs account for.
+            // its history, one comparing under one state for two ticks after the warm-up, one
+            // that never got past the warm-up, and a skip a whole ring after the history began.
             ("prediction", |r| r.clients[1].prediction.late_too_old = 1),
             ("prediction", |r| r.clients[0].prediction.in_history = 0),
             ("prediction", |r| {
-                r.clients[0].prediction.late_before_history = 1
+                r.clients[0].prediction.late_in_history = 1789
+            }),
+            ("prediction", |r| {
+                r.clients[1].prediction.predicted_ticks = 120
+            }),
+            ("prediction", |r| {
+                r.clients[0].prediction.late_stale_skips = 1
             }),
             ("detectors", |r| {
                 r.detectors = vec!["stuck: player 0".into()]

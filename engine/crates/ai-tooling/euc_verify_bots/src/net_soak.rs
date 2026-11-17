@@ -105,9 +105,11 @@ pub struct SoakConfig {
 }
 
 /// One client's link stalls: every packet either way is `latency_ms` late for `ticks` ticks
-/// from tick `at` of the measured time, then the configured link returns. Snaps and skips from
-/// the spike's start until two seconds after its end are reported, not judged, by the
-/// `prediction` row; everything after is judged as usual.
+/// from tick `at` of the measured time, then the configured link returns. Its effects on that
+/// client inside the excused window ([`Spike::excused_ticks`]) are reported, and allowed only
+/// within bounds: snaps and skips, at most one resync, and unfired shots predicted between the
+/// spike and the client's first compare inside its history after it. Everything else is
+/// judged as usual.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Spike {
     pub client: usize,
@@ -115,6 +117,11 @@ pub struct Spike {
     pub latency_ms: f32,
     pub ticks: u64,
 }
+
+/// Clock sync's resync debounce, and the reports of its cool-down after one (euc_netcode
+/// `clock.rs`; a report comes with every server tick).
+const CLOCK_RESYNC_DEBOUNCE: u64 = 3;
+const CLOCK_RESYNC_COOLDOWN: u64 = 3;
 
 impl Spike {
     /// NETC-28's loopback scenario: client 0's link at 400 ms for 2 ticks, 10 s in.
@@ -127,9 +134,18 @@ impl Spike {
         }
     }
 
-    /// Whether measured tick `frame` is in the spike or the two seconds after it.
-    fn excuses(&self, frame: u64) -> bool {
-        frame >= self.at && frame < self.at + self.ticks + 2 * u64::from(HZ)
+    /// The excused window in ticks at `tick_hz`, for a history ring of `ring_ticks`: the
+    /// spike, the round trip at its latency (the last stalled state and the input acks behind
+    /// it), a ring of states that snap or are skipped, and clock sync's resync (its debounce,
+    /// then a cool-down of its reports and a round trip at the spike's latency).
+    pub fn excused_ticks(&self, tick_hz: u32, ring_ticks: u64) -> u64 {
+        let rtt = (f64::from(self.latency_ms) * 2.0 * f64::from(tick_hz) / 1000.0).ceil() as u64;
+        self.ticks + rtt + ring_ticks + CLOCK_RESYNC_DEBOUNCE + CLOCK_RESYNC_COOLDOWN + rtt
+    }
+
+    /// Whether measured tick `frame` is in the excused window.
+    pub fn excuses(&self, frame: u64, tick_hz: u32, ring_ticks: u64) -> bool {
+        frame >= self.at && frame < self.at + self.excused_ticks(tick_hz, ring_ticks)
     }
 }
 
@@ -293,6 +309,10 @@ pub struct ClientRow {
     /// Of those, the ones with no synthesised server input frame within
     /// [`UNFIRED_EXPLAINED_TICKS`] of the shot's tick.
     pub shots_unfired_unexplained: u64,
+    /// Unfired shots with no late input beside them that a spike excuses, as (measured tick
+    /// fired, predicted tick), and the count (reported; not in `shots_unfired_unexplained`).
+    pub shots_unfired_excused: u64,
+    pub shots_unfired_excused_at: Vec<[u64; 2]>,
     /// Ticks from a shot to its verdict reaching the client, at most.
     pub verdict_max_ticks: u64,
     pub interp_frames: u64,
@@ -366,6 +386,9 @@ pub struct UnfiredShots {
     /// was in a frame that arrived late.
     pub explained: u64,
     pub unexplained: u64,
+    /// Of the rest, the spiked client's shots predicted between the spike and its first
+    /// compare inside its history after it (reported; see [`Spike`]).
+    pub excused: u64,
     /// Whether "every shot the client fired was fired by the server" was judged: in the
     /// nightly form, and pre-merge once NETC-25 lands.
     pub strict_judged: bool,
@@ -495,12 +518,25 @@ impl SoakReport {
             sum(&|r| r.prediction.start_before_history),
             sum(&|r| r.prediction.late_too_old + r.prediction.late_ahead),
             sum(&|r| r.prediction.excused_snaps),
-            self.config
-                .spike
-                .map_or(String::new(), |s| format!(
-                    "; spike on client {} at tick {}: {} ms for {} ticks",
-                    s.client, s.at, s.latency_ms, s.ticks
-                )),
+            self.config.spike.map_or(String::new(), |s| {
+                let r = self.clients.get(s.client);
+                let p = r.map(|r| &r.prediction);
+                format!(
+                    "; spike on client {} at tick {}: {} ms for {} ticks, excused for {} ticks from predicted tick {:?}, recovered at predicted tick {:?}, with {} resyncs and unfired shots excused at (tick fired, predicted tick) {:?}",
+                    s.client,
+                    s.at,
+                    s.latency_ms,
+                    s.ticks,
+                    p.map_or(0, |p| s.excused_ticks(
+                        (p.warmup_ticks / soak::records::PREDICTION_WARMUP_SECONDS) as u32,
+                        p.ring_ticks
+                    )),
+                    p.and_then(|p| p.excused_from_tick),
+                    p.and_then(|p| p.recovered_tick),
+                    p.map_or(0, |p| p.excused_resyncs),
+                    r.map(|r| &r.shots_unfired_excused_at[..]).unwrap_or_default(),
+                )
+            }),
         );
         out += &format!(
             "  up per client: worst average {:.0} B/s (reported)\n",
@@ -627,6 +663,8 @@ struct Track {
     /// The newest server ticks that ran this client on a synthesised input frame.
     synthesized_at: VecDeque<u64>,
     synthesized_seen: u64,
+    /// Unfired shots with no synthesised frame beside them: (frame fired, predicted tick).
+    unexplained: Vec<[u64; 2]>,
     /// Verdicts waiting for the client to hear the server's tick: (server tick, fired frame).
     judged: Vec<(u64, u64)>,
     seen_verdicts: BTreeSet<u32>,
@@ -839,14 +877,14 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let observe =
         |scene: &Scene, watches: &mut [soak::records::PredictionWatch], frame: Option<u64>| {
             for (i, w) in watches.iter_mut().enumerate() {
-                let excused = config
-                    .spike
-                    .zip(frame)
-                    .is_some_and(|(s, f)| s.client == i && s.excuses(f));
-                if let Some((stats, newest, ring)) = scene.clients[i].netcode.inspect(|p, _, _| {
-                    (p.stats().clone(), p.newest_tick(), p.config().ring_ticks())
-                }) {
-                    w.observe(&stats, newest, ring, excused);
+                if let Some(sample) = scene.clients[i]
+                    .netcode
+                    .inspect(|p, _, _| soak::records::PredictionSample::of(p))
+                {
+                    let excused = config.spike.zip(frame).is_some_and(|(s, f)| {
+                        s.client == i && s.excuses(f, sample.tick_hz, sample.ring_ticks as u64)
+                    });
+                    w.observe(&sample, excused);
                 }
             }
         };
@@ -1060,6 +1098,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     });
                 }
                 let synthesized_at = &t.synthesized_at;
+                let unexplained = &mut t.unexplained;
                 t.fired.retain(|_, (fired, shot_tick)| {
                     let waiting = frame.saturating_sub(*fired) < VERDICT_GIVE_UP;
                     if !waiting {
@@ -1069,6 +1108,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                             .any(|at| at.abs_diff(*shot_tick) <= UNFIRED_EXPLAINED_TICKS)
                         {
                             row.shots_unfired_unexplained += 1;
+                            unexplained.push([*fired, *shot_tick]);
                         }
                     }
                     waiting
@@ -1171,8 +1211,22 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         observe(&scene, &mut watches, Some(frame));
     }
     report.ticks = ticks;
-    for (row, w) in rows.iter_mut().zip(&watches) {
+    for (i, (row, w)) in rows.iter_mut().zip(&watches).enumerate() {
         row.prediction = w.row().clone();
+        // A spike excuses its client's unfired shots predicted from the spike until the first
+        // compare inside the history after it, and no others.
+        let p = &row.prediction;
+        let window = config
+            .spike
+            .filter(|s| s.client == i)
+            .and(p.excused_from_tick.zip(p.recovered_tick));
+        for &[fired, tick] in &tracks[i].unexplained {
+            if window.is_some_and(|(from, to)| (from..=to).contains(&tick)) {
+                row.shots_unfired_unexplained -= 1;
+                row.shots_unfired_excused += 1;
+                row.shots_unfired_excused_at.push([fired, tick]);
+            }
+        }
     }
 
     // The totals, before anyone stands still.
@@ -1296,11 +1350,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         let sum = |f: &dyn Fn(&ClientRow) -> u64| report.clients.iter().map(f).sum::<u64>();
         let unfired = sum(&|r| r.shots_unfired);
         let unexplained = sum(&|r| r.shots_unfired_unexplained);
+        let excused = sum(&|r| r.shots_unfired_excused);
         report.unfired_shots = UnfiredShots {
             shots: sum(&|r| r.shots),
             unfired,
-            explained: unfired - unexplained,
+            explained: unfired - unexplained - excused,
             unexplained,
+            excused,
             strict_judged: config.strict_unfired,
             explained_judged: true,
             note: "a press in an input frame that arrives late is lost: the server runs that tick on a synthesised frame (NETC-25)",
@@ -1377,7 +1433,13 @@ pub fn judge(report: &mut SoakReport) {
     let loss = f64::from(report.config.loss_pct);
     for r in &report.clients {
         let c = r.client;
-        if r.unstable_ticks > 0 || r.resyncs > 0 {
+        // A spike may resync its client once, inside its excused window.
+        let excused_resyncs = if report.config.spike.is_some_and(|s| s.client == c) {
+            r.prediction.excused_resyncs.min(1)
+        } else {
+            0
+        };
+        if r.unstable_ticks > 0 || r.resyncs > excused_resyncs {
             fail(
                 "stability",
                 format!(
@@ -1550,4 +1612,50 @@ pub fn judge(report: &mut SoakReport) {
 /// The project root from this crate's manifest directory, for the specs' budget rows.
 pub fn project_root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soak::records::{PredictionSample, PredictionWatch};
+
+    /// NETC-28 P3 and P7: the spike's excused window comes from the tick rate and the ring, and
+    /// a snap inside it is reported while one a tick after it fails the `prediction` row.
+    #[test]
+    fn a_snap_after_the_spikes_window_fails() {
+        let s = Spike::netc28();
+        let window = s.excused_ticks(60, 16);
+        // The spike, a round trip at 400 ms each way, the ring, and clock sync's resync.
+        assert_eq!(window, 2 + 48 + 16 + 3 + 3 + 48);
+        assert_eq!(s.excused_ticks(30, 8), 2 + 24 + 8 + 3 + 3 + 24);
+        assert!(!s.excuses(s.at - 1, 60, 16));
+        assert!(s.excuses(s.at, 60, 16) && s.excuses(s.at + window - 1, 60, 16));
+        assert!(!s.excuses(s.at + window, 60, 16));
+        for snap_at in [s.at + 5, s.at + window - 1, s.at + window] {
+            let mut w = PredictionWatch::default();
+            let mut stats = euc_netcode::PredictionStats::default();
+            for frame in 0..s.at + window + 60 {
+                stats.predicted_ticks = frame + 1;
+                stats.compared += 1;
+                if frame == snap_at {
+                    stats.compared += 1;
+                    stats.too_old += 1;
+                }
+                let sample = PredictionSample {
+                    stats: stats.clone(),
+                    newest: Some(stats.predicted_ticks),
+                    history_from: Some(1),
+                    ring_ticks: 16,
+                    tick_hz: 60,
+                };
+                w.observe(&sample, s.excuses(frame, 60, 16));
+            }
+            let fault = w.row().fault(s.client);
+            assert_eq!(
+                fault.is_some(),
+                snap_at >= s.at + window,
+                "{snap_at}: {fault:?}"
+            );
+        }
+    }
 }
