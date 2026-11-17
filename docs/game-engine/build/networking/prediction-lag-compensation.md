@@ -2629,6 +2629,11 @@ are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measur
   prediction healthy (its `prediction` row green, nothing snapped or skipped after the
   warm-up). The other nine NETC-28 runs had none, and three 10-minute gate runs at 99b09031 had
   none. Say what lost it, or show it is a late frame the 5-tick window misses.
+- **The soak's unfired count is by verdict.** A shot counts as never fired when no
+  `HitResolved` reaches the soak within two seconds, and `judge_claims` sends no event for a
+  shot the server fired with no matching claim. So inside a spike's window "unfired" can mean
+  "no verdict": in NETC-28's spike run the server fired client 0's seqs 28 to 32 (its weapon
+  state says so) and sent no verdict for any of them (#465, `ci-logs/netc28-fix-evidence.md`).
 - **Delivering the verdict.** `HitResolved` (or a compact hit confirm) goes to the shooter in
   the first snapshot or reliable message after the tick that judged it. Today the soak can only
   time when the client hears the server tick that judged. A change to the wire follows the
