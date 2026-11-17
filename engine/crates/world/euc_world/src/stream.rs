@@ -439,6 +439,10 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                 };
                 entry.reads.clear();
                 for payload in self.manifest.payloads(&record) {
+                    // A proxy's payloads are the HLOD runtime's to read, not the cell's.
+                    if crate::hlod_runtime::is_hlod_kind(payload.kind) {
+                        continue;
+                    }
                     // Base content always; a layer's while the layer is loaded or active.
                     if payload
                         .layer

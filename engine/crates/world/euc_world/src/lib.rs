@@ -18,7 +18,9 @@
 //!
 //! HLOD (WPART-08): [`HlodDesc`] is the cooked descriptor of the proxy that stands in for a
 //! cell's descendants, and [`HLOD_MESH_KIND`] and [`HLOD_DESC_KIND`] are the proxy's two
-//! payloads in the manifest. The cook writes them; nothing here selects or draws one yet.
+//! payloads in the manifest. The cook writes them. [`HlodRuntime`] (WPART-09) keeps the proxies
+//! near the sources resident, shows one per region whose content is not live, fades them, and
+//! holds a released cell until its proxy is on screen. Nothing here draws one.
 //!
 //! Data layers (WPART-10): a [`DataLayerTable`] holds each layer's record, condition and
 //! state; [`CellStreamer::set_layer_state`] makes cells follow, and a cell that is already
@@ -43,6 +45,7 @@ mod bridge;
 mod entities;
 mod grid;
 mod hlod;
+mod hlod_runtime;
 mod instance;
 mod layers;
 pub mod manifest;
@@ -72,6 +75,9 @@ pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use hlod::{
     hlod_origin, HlodDesc, HlodImpostor, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION,
     HLOD_MESH_KIND,
+};
+pub use hlod_runtime::{
+    has_content, is_hlod_kind, HlodConfig, HlodCounters, HlodDraw, HlodRuntime,
 };
 pub use instance::{
     derive_instance_guid, expand_instances, instance_layout, ExpandedInstance, ExpandedOverride,
