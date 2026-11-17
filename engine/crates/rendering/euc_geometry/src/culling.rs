@@ -35,6 +35,9 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
+use crate::instancing::{
+    batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling,
+};
 use crate::meshlet::{MeshletPath, MeshletReader, Meshlets};
 use crate::visbuffer::{
     initial_draws, VisRaster, VisReader, VisTargets, ID_RASTER_WGSL, VIS_DRAWS, VIS_DRAW_WORDS,
@@ -73,11 +76,13 @@ pub const TWO_PASS_OCCLUSION: &str = "geo.two_pass_occlusion";
 /// then one `slot | lod << 28` word each.
 const LATE_CANDIDATES: &str = "geometry.late.candidates";
 /// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's nine, and its own
-/// eight. Adapters with fewer (D3D12 resource binding tiers 1 and 2 report 16) cull without it,
+/// nine. Adapters with fewer (D3D12 resource binding tiers 1 and 2 report 16) cull without it,
 /// and the renderer's own id raster draws the visibility buffer there.
-pub const VIS_CULL_STORAGE_BUFFERS: u32 = 17;
+pub const VIS_CULL_STORAGE_BUFFERS: u32 = 18;
 /// `u32` counters in a view's stats buffer ([`CullStats`]).
-const STATS_WORDS: u64 = 12;
+const STATS_WORDS: u64 = 16;
+/// The batcher's table, per view ([`crate::instancing`]).
+const BATCH_TABLE: &str = "geometry.batch.table";
 
 const CULL_WGSL: &str = r#"
 struct CullParams {
@@ -106,6 +111,9 @@ struct DrawArgs {
 @group(2) @binding(5) var hzb: texture_2d<f32>;
 // The occlusion-culled instances for the second pass: a count at 0, entries from 4.
 @group(2) @binding(6) var<storage, read_write> candidates: array<atomic<u32>>;
+// Per slot, with `FLAG_CULL_DATA` (`crate::InstanceCullData`): the LOD bias, the least and the
+// greatest draw distance (0 for none).
+@group(2) @binding(7) var<storage, read> cull_data: array<vec4<f32>>;
 
 const FLAG_HZB: u32 = 1u;
 const FLAG_SHADOW: u32 = 2u;
@@ -117,6 +125,8 @@ const FLAG_TWO_PASS: u32 = 8u;
 const FLAG_VIS: u32 = 16u;
 // `meshlet_slots` names instances whose records the meshlet cull writes.
 const FLAG_MESHLET_SLOTS: u32 = 32u;
+// `cull_data` holds per-instance cull data.
+const FLAG_CULL_DATA: u32 = 64u;
 // The renderer's draw bins (`euc_renderer::bin_of`): skinned adds 1, mirrored
 // (`INSTANCE_MIRRORED`) adds 2, a two-sided material (`MATERIAL_TWO_SIDED`) adds 4.
 const DRAW_BINS: u32 = 8u;
@@ -198,10 +208,10 @@ fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>) -> bool {
 /// ([`VIS_CULL_STORAGE_BUFFERS`]); it follows the id raster filter.
 const CULL_VIS_WGSL: &str = r#"
 // The visibility buffer's records and draws (`crate::visbuffer`), written with `FLAG_VIS`.
-@group(2) @binding(7) var<storage, read_write> vis_clusters: array<vec4<u32>>;
-@group(2) @binding(8) var<storage, read_write> vis_draws: array<atomic<u32>>;
+@group(2) @binding(8) var<storage, read_write> vis_clusters: array<vec4<u32>>;
+@group(2) @binding(9) var<storage, read_write> vis_draws: array<atomic<u32>>;
 // One bit per slot: the instance's records come from the meshlet cull (`FLAG_MESHLET_SLOTS`).
-@group(2) @binding(9) var<storage, read> meshlet_slots: array<u32>;
+@group(2) @binding(10) var<storage, read> meshlet_slots: array<u32>;
 
 // With `FLAG_VIS`: the records of a kept instance at `lod`, runs of 128 triangles of its range
 // as `euc_renderer::vis::clusters_of` cuts them, appended to its group. Late records also count
@@ -247,7 +257,7 @@ fn vis_late_begin() {
 
 "#;
 
-/// The cull without the visibility buffer: no bindings past 6, no records.
+/// The cull without the visibility buffer: no bindings past 7, no records.
 const CULL_NO_VIS_WGSL: &str = r#"
 fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {}
 
@@ -278,6 +288,20 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
     }
+    var threshold = params.threshold_px;
+    if ((params.flags & FLAG_CULL_DATA) != 0u) {
+        let data = cull_data[slot];
+        // Main perspective views only: a shadow or orthographic view's camera is not the
+        // player's.
+        if ((params.flags & FLAG_SHADOW) == 0u && u_view.camera_pos.w > 0.0) {
+            let distance = length(c - u_view.camera_pos.xyz);
+            if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
+                atomicAdd(&stats[11], 1u);
+                return;
+            }
+        }
+        threshold = threshold * exp2(data.x);
+    }
     let lod_count = clamp(geometries[info.x].header.x, 1u, 4u);
     var px_per_m = u_view.jitter.z;
     if (u_view.camera_pos.w > 0.0) {
@@ -286,7 +310,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The coarsest LOD whose geometric error projects to at most the threshold.
     var lod = 0u;
     for (var i = 1u; i < lod_count; i = i + 1u) {
-        if (geometries[info.x].errors[i] * px_per_m <= params.threshold_px) {
+        if (geometries[info.x].errors[i] * px_per_m <= threshold) {
             lod = i;
         }
     }
@@ -414,6 +438,12 @@ pub struct CullStats {
     pub clusters: u32,
     /// Of [`Self::clusters`], those the late pass wrote.
     pub late_clusters: u32,
+    /// Instances outside their draw distance range ([`crate::InstanceCullData`]): counted in
+    /// [`Self::tested`] and in no other count.
+    pub distance_culled: u32,
+    /// Indirect draws in the renderer's eight bins after batching, both passes: one per bin,
+    /// geometry and LOD with any instance kept (0 with batching off).
+    pub draws: u32,
 }
 
 /// A shared handle to read culling results after a frame.
@@ -436,6 +466,8 @@ impl CullStatsReader {
             late: w[8],
             clusters: w[9] + w[10],
             late_clusters: w[10],
+            distance_culled: w[11],
+            draws: w[12],
         })
     }
 }
@@ -533,6 +565,10 @@ struct CullGpu {
     dummy_candidates: Buffer,
     /// Bound in place of the meshlet slot bits without meshlets.
     dummy_slots: Buffer,
+    /// Bound in place of the per-slot cull data without an [`InstanceCulling`] table.
+    dummy_cull_data: Buffer,
+    /// Regroups the draw lists into instanced draws ([`crate::instancing`]).
+    batcher: Batcher,
 }
 
 /// One build of a view's HZB from the G-buffer depth: a copy into mip 0, then min-reductions.
@@ -649,6 +685,12 @@ pub struct CullingFeature {
     no_vis_cull: bool,
     /// At most this many instance records per group ([`Self::with_record_cap`]).
     record_cap: Option<u32>,
+    /// Per-instance cull data ([`Self::with_instance_culling`]).
+    instance_cull: Option<CullDataBuffer>,
+    /// Regroup the draw lists into instanced draws (on unless [`Self::without_batching`]).
+    batching: bool,
+    /// Per view: the batcher's parameters.
+    batch_params: HashMap<ViewId, Buffer>,
 }
 
 impl Default for CullingFeature {
@@ -670,6 +712,9 @@ impl Default for CullingFeature {
             vis_scans: 0,
             no_vis_cull: false,
             record_cap: None,
+            instance_cull: None,
+            batching: true,
+            batch_params: HashMap::new(),
         }
     }
 }
@@ -700,6 +745,20 @@ impl CullingFeature {
     /// meshlets'), so a frame that needs more drops the rest. For tests and tools.
     pub fn with_record_cap(mut self, records: u32) -> Self {
         self.record_cap = Some(records);
+        self
+    }
+
+    /// Gives instances their own LOD bias and draw distance range from `table`
+    /// ([`crate::instancing`]).
+    pub fn with_instance_culling(mut self, table: InstanceCulling) -> Self {
+        self.instance_cull = Some(CullDataBuffer::new(table));
+        self
+    }
+
+    /// Leaves each kept instance its own draw instead of one instanced draw per bin, geometry
+    /// and LOD. For tests and tools that compare the two.
+    pub fn without_batching(mut self) -> Self {
+        self.batching = false;
         self
     }
 
@@ -750,6 +809,21 @@ impl CullingFeature {
         crate::debug::GeometryDebugFeature::new(self.debug.clone())
     }
 
+    fn batch_params_buffer(&mut self, device: &Device, view: ViewId) -> Option<Buffer> {
+        if let Some(buffer) = self.batch_params.get(&view) {
+            return Some(*buffer);
+        }
+        let buffer = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.batch.params",
+                16,
+                BufferUsage::UNIFORM,
+            ))
+            .ok()?;
+        self.batch_params.insert(view, buffer);
+        Some(buffer)
+    }
+
     fn view_buffers(&mut self, device: &Device, view: ViewId) -> Option<(Buffer, Buffer)> {
         if let Some(params) = self.views.get(&view) {
             let stats = *self.stats.0.lock().ok()?.get(&view)?;
@@ -775,7 +849,7 @@ impl CullingFeature {
     }
 }
 
-fn layout(
+pub(crate) fn layout(
     device: &Device,
     label: &str,
     entries: Vec<BindingType>,
@@ -841,6 +915,7 @@ impl RenderFeature for CullingFeature {
             BindingType::STORAGE_RW,
             BindingType::TEXTURE_2D_UNFILTERED,
             BindingType::STORAGE_RW,
+            BindingType::STORAGE_READ,
         ];
         let cull_layout = layout(device, "geometry.cull", cull_entries.clone())?;
         let hzb_layout_copy = layout(
@@ -933,6 +1008,10 @@ impl RenderFeature for CullingFeature {
             ))?,
             dummy_candidates: storage("geometry.late.none", 16)?,
             dummy_slots: storage("geometry.meshlet.slots.none", 16)?,
+            dummy_cull_data: storage("geometry.instance_cull.none", 16)?,
+            batcher: Batcher::register(ctx, |label, source, entry, layouts| {
+                compute(ctx, label, source, entry, layouts)
+            })?,
         };
         self.gpu = Some(gpu);
         if caps.indirect_first_instance {
@@ -951,6 +1030,15 @@ impl RenderFeature for CullingFeature {
         if self.gpu.is_none() {
             return;
         }
+        let batch_params = if self.batching {
+            self.batch_params_buffer(ctx.device, view.id)
+        } else {
+            None
+        };
+        let cull_data = self
+            .instance_cull
+            .as_mut()
+            .and_then(|c| c.sync(ctx.device, ctx.scene));
         let capacity = ctx.scene.capacity();
         let instance_count = ctx.scene.len();
         let shadow = view.kind == ViewKind::Shadow;
@@ -970,6 +1058,15 @@ impl RenderFeature for CullingFeature {
             },
         );
         graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        let batch_keys = batch_keys(ctx.scene);
+        if batch_params.is_some() {
+            graph.create_buffer(
+                BATCH_TABLE,
+                GraphBufferDesc {
+                    size: table_size(bin_count, batch_keys),
+                },
+            );
+        }
         let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
         if two_pass {
             let late = DRAW_BINS as u64 * capacity as u64;
@@ -1069,6 +1166,7 @@ impl RenderFeature for CullingFeature {
         let (cull, cull_layout, dummy) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
         let dummy_candidates = gpu.dummy_candidates;
         let (vis_cull, dummy_slots) = (gpu.vis, gpu.dummy_slots);
+        let (batcher, dummy_cull_data) = (gpu.batcher, gpu.dummy_cull_data);
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let threshold = self.threshold_px;
         let (width, height) = (view.width, view.height);
@@ -1085,6 +1183,11 @@ impl RenderFeature for CullingFeature {
                 let mut write = |name: &str| pass.buffer(name).map(|b| pass.write_buffer(b, usage));
                 let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
                 let candidates = write(LATE_CANDIDATES);
+                let table = if replay.is_none() {
+                    write(BATCH_TABLE)
+                } else {
+                    None
+                };
                 let vis = if instance_vis {
                     (write(VIS_CLUSTERS), write(VIS_DRAWS))
                 } else {
@@ -1137,7 +1240,8 @@ impl RenderFeature for CullingFeature {
                             32
                         } else {
                             0
-                        };
+                        }
+                        | if cull_data.is_some() { 64 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
                     for word in [instance_count, capacity, flags, mips as u32] {
                         bytes.extend(word.to_le_bytes());
@@ -1165,6 +1269,7 @@ impl RenderFeature for CullingFeature {
                         BindingResource::buffer(stats_buffer),
                         BindingResource::Texture(hzb_texture.unwrap_or(dummy)),
                         BindingResource::buffer(candidates.unwrap_or(dummy_candidates)),
+                        BindingResource::buffer(cull_data.unwrap_or(dummy_cull_data)),
                     ];
                     let (pipeline, layout) = match (vis, vis_cull) {
                         (Some((clusters, draws)), Some(v)) => {
@@ -1177,17 +1282,15 @@ impl RenderFeature for CullingFeature {
                         }
                         _ => (cull, cull_layout),
                     };
+                    let view_group = BindGroupDesc::sequential(
+                        "geometry.view",
+                        view_layout,
+                        vec![BindingResource::buffer(view_buffer)],
+                    );
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.cull"));
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
-                        0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_buffer)],
-                        ),
-                    );
+                    ctx.encoder.bind_transient(0, &view_group);
                     ctx.encoder.set_bind_group(1, scene_group);
                     ctx.encoder.bind_transient(
                         2,
@@ -1196,6 +1299,24 @@ impl RenderFeature for CullingFeature {
                     ctx.encoder
                         .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
                     ctx.encoder.end_compute_pass();
+                    if let (Some(params), Some(table)) =
+                        (batch_params, table.and_then(|b| ctx.buffer(b)))
+                    {
+                        let run = BatchRun {
+                            params,
+                            args,
+                            counts,
+                            visible,
+                            table,
+                            stats: stats_buffer,
+                            capacity,
+                            bins: bin_count,
+                            keys: batch_keys,
+                            entries: instance_count,
+                            count_draws: true,
+                        };
+                        batcher.record(ctx.encoder, &view_group, scene_group, run);
+                    }
                     if let Some((frozen, frozen_vis)) = capture {
                         for ((from, to), size) in lists.iter().zip(frozen).zip(sizes) {
                             ctx.encoder.copy_buffer(*from, 0, to, 0, size);
@@ -1263,6 +1384,7 @@ impl RenderFeature for CullingFeature {
                             .map(|b| pass.write_buffer(b, BufferWrite::Storage))
                     };
                     let candidates = write(LATE_CANDIDATES);
+                    let table = write(BATCH_TABLE);
                     let outputs = (
                         write(LATE_DRAW_ARGS),
                         write(LATE_DRAW_COUNTS),
@@ -1309,6 +1431,7 @@ impl RenderFeature for CullingFeature {
                             BindingResource::buffer(stats_buffer),
                             BindingResource::Texture(hzb),
                             BindingResource::buffer(candidates),
+                            BindingResource::buffer(cull_data.unwrap_or(dummy_cull_data)),
                         ];
                         let (pipeline, layout, late_begin) = match (vis, vis_cull) {
                             (Some((clusters, draws)), Some(v)) => {
@@ -1353,6 +1476,24 @@ impl RenderFeature for CullingFeature {
                         ctx.encoder
                             .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
                         ctx.encoder.end_compute_pass();
+                        if let (Some(params), Some(table)) =
+                            (batch_params, table.and_then(|b| ctx.buffer(b)))
+                        {
+                            let run = BatchRun {
+                                params,
+                                args,
+                                counts,
+                                visible,
+                                table,
+                                stats: stats_buffer,
+                                capacity,
+                                bins: DRAW_BINS,
+                                keys: batch_keys,
+                                entries: instance_count,
+                                count_draws: true,
+                            };
+                            batcher.record(ctx.encoder, &view_group, scene_group, run);
+                        }
                     })
                 },
             );
@@ -1416,6 +1557,10 @@ impl RenderFeature for CullingFeature {
                 "meshlet.item_scans",
                 self.meshlets.as_ref().map_or(0, MeshletPath::item_scans),
             ),
+            (
+                "instance_cull.writes",
+                self.instance_cull.as_ref().map_or(0, |c| c.writes),
+            ),
         ]
     }
 
@@ -1450,10 +1595,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_visbuffer_variant_binds_past_fourteen_storage_buffers() {
+    fn only_the_visbuffer_variant_binds_past_fifteen_storage_buffers() {
         let storage = |source: &str| source.matches("var<storage").count() as u32;
         // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage.
-        assert_eq!(storage(&cull_source(false)), 14);
+        assert_eq!(storage(&cull_source(false)), 15);
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
     }
 }

@@ -2,7 +2,8 @@
 //! draws the renderer rasterises, as the [`CullingFeature`] render feature; and compute skinning
 //! of skinned instances into one shared buffer with bounds that follow the pose ([`Skinning`]);
 //! and per-meshlet culling into the visibility buffer ([`meshlet`]); and, under the renderer's
-//! `visbuffer` pipeline, every culled instance's records and ids ([`visbuffer`]). Meshes, instances and
+//! `visbuffer` pipeline, every culled instance's records and ids ([`visbuffer`]); and instanced
+//! draws, per-instance cull data and instance batches ([`instancing`]). Meshes, instances and
 //! the joint palettes of skinned meshes live in the renderer's GPU scene
 //! ([`euc_renderer::GpuScene`]).
 //!
@@ -12,6 +13,7 @@
 
 pub mod culling;
 pub mod debug;
+pub mod instancing;
 pub mod meshlet;
 pub mod skinning;
 mod timing;
@@ -22,6 +24,9 @@ pub use culling::{
     FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION, VIS_CULL_STORAGE_BUFFERS,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
+pub use instancing::{
+    batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,
+};
 pub use meshlet::{
     build_meshlets, meshlet_test, order_by_meshlets, MeshletBounds, MeshletFrame, MeshletReader,
     MeshletStats, MeshletVerdict, MeshletView, Meshlets,

@@ -1,7 +1,8 @@
 //! The crowd skinning benchmark (GEOM-04): about 64 LOD0 characters skinned in one dispatch,
 //! the `bench_crowd_skinning` row of the module's budgets; and the CPU cost of the culling
 //! feature per frame over 10,000 instances under the `visbuffer` pipeline (GEOM-13), the
-//! `bench_geometry_cpu` row. `bench_*` tests are ignored; the perf
+//! `bench_geometry_cpu` row; and the instance cull with its batching over a million-tree forest
+//! (GEOM-15), the `bench_forest` row. `bench_*` tests are ignored; the perf
 //! gate runs them with `--ignored bench_` and judges what they record against
 //! `verify/baselines/`. On a software rasteriser or an adapter without timestamps they record
 //! nothing, so a CPU's timings never pass or fail a GPU budget.
@@ -284,4 +285,134 @@ fn bench_geometry_cpu() {
     }
     let samples = geometry_cpu(&device, euc_verify_harness::bench::sample_count());
     euc_verify_harness::bench::record("euc_geometry::bench_geometry_cpu", "ms", &samples);
+}
+
+/// Trees in the forest benchmark, as the budget row names.
+const FOREST: usize = 1_000_000;
+
+/// A seeded forest of `trees` trees of three species of three LODs each, in a square ahead of
+/// a camera on the ground, spawned as one batch per species. Returns the renderer, the view and
+/// the culling stats.
+fn forest(device: &Device, trees: usize) -> (Renderer, View, euc_geometry::CullStatsReader) {
+    let desc = RendererDesc {
+        settings: RendererSettings {
+            pipeline: PipelineKind::VisBuffer,
+            ..RendererSettings::default()
+        },
+        ..RendererDesc::default()
+    };
+    let mut r = Renderer::new(device, desc).expect("renderer");
+    let culling = CullingFeature::new();
+    let stats = culling.stats();
+    r.add_feature(Box::new(culling)).unwrap();
+    let side = (trees as f64).sqrt().ceil() as usize;
+    let mut by_species = vec![Vec::new(); 3];
+    let mut state = 0x2545_f491_u32;
+    for i in 0..trees {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let (x, z) = ((i % side) as f64, (i / side) as f64);
+        let jitter = (state >> 8) as f64 / (1u32 << 24) as f64;
+        by_species[state as usize % 3].push(euc_geometry::BatchTransform::at(at(
+            (x - side as f64 / 2.0) * 2.0 + jitter,
+            -1.7,
+            -2.0 - z * 2.0 - jitter,
+        )));
+    }
+    for (k, transforms) in by_species.iter().enumerate() {
+        let scene = r.scene_mut();
+        let lods: Vec<_> = (0..3)
+            .map(|lod| {
+                let mesh = MeshData::cube(0.3 + 0.1 * k as f32 - 0.02 * lod as f32);
+                scene.meshes_mut().upload(device, &mesh).unwrap()
+            })
+            .collect();
+        let geometry = scene
+            .meshes_mut()
+            .add_geometry(&[(lods[0], 0.0), (lods[1], 0.02), (lods[2], 0.1)])
+            .unwrap();
+        euc_geometry::InstanceBatch::spawn(
+            scene,
+            geometry,
+            euc_renderer::MaterialId::DEFAULT,
+            euc_renderer::FLAG_CAST_SHADOW,
+            transforms,
+            None,
+        )
+        .unwrap();
+    }
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 640, 360);
+    (r, view, stats)
+}
+
+/// GPU milliseconds of the instance cull and its batching (both passes) per frame.
+fn forest_cull(device: &Device, trees: usize, frames: usize) -> Vec<f64> {
+    let (mut r, view, _) = forest(device, trees);
+    r.set_pass_timing(true);
+    let mut samples = Vec::new();
+    for f in 0..WARMUP_FRAMES as usize + frames {
+        r.render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: f as f32 / 60.0,
+        })
+        .expect("frame");
+        if f >= WARMUP_FRAMES as usize
+            && let Some((_, passes)) = r.wait_pass_timings()
+        {
+            let ms: f64 = passes
+                .iter()
+                .filter(|(name, _)| {
+                    name.ends_with("/geometry.cull") || name.ends_with("/geometry.cull_late")
+                })
+                .map(|(_, ms)| ms)
+                .sum();
+            samples.push(ms);
+        }
+    }
+    samples
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_forest() {
+    let Ok(device) = Device::headless() else {
+        println!("euc_geometry::bench_forest: not measured: no GPU adapter");
+        return;
+    };
+    if let Some(why) = unmeasurable(&device) {
+        println!("euc_geometry::bench_forest: not measured: {why}");
+        return;
+    }
+    if !device.caps().timestamps_in_encoders {
+        println!("euc_geometry::bench_forest: not measured: no timestamps inside encoders");
+        return;
+    }
+    let samples = forest_cull(&device, FOREST, euc_verify_harness::bench::sample_count());
+    euc_verify_harness::bench::record("euc_geometry::bench_forest", "ms", &samples);
+}
+
+#[test]
+fn the_forest_batches_headless() {
+    // Any adapter culls and batches a forest; 40,000 trees keep it quick on a software one.
+    let Ok(device) = Device::headless() else {
+        return;
+    };
+    if !device.caps().gpu_driven() {
+        return;
+    }
+    let (mut r, view, stats) = forest(&device, 40_000);
+    for f in 0..3 {
+        r.render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: f as f32 / 60.0,
+        })
+        .expect("frame");
+    }
+    let s = stats.read(&device, view.id).expect("stats");
+    // Three species of three LODs, one-sided and static: at most nine draws a pass.
+    assert!(s.visible > 1000, "{s:?}");
+    assert!(s.draws > 0 && s.draws <= 18, "{s:?}");
+    println!("forest of 40,000 trees: {s:?}");
+    assert_eq!(device.take_validation_errors(), Vec::new());
 }
