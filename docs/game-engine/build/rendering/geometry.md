@@ -905,7 +905,9 @@ Still open:
   batcher clears the ones past its draws).
 - Per-cell instance ranges (GEOM-09): the cull still runs a thread per instance in the scene.
 - A bulk spawn in `GpuScene`, if spawning a million instances one call at a time is too slow
-  for streaming cells.
+  for streaming cells. REND-10's `GpuScene::spawn_static` (compact static instances in a cell)
+  merged while this was in review: a batch could spawn into a static cell through it; slots and
+  every scene call work on such instances, so the cull data and batching hold for them.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### GEOM-16 Impostor rendering
