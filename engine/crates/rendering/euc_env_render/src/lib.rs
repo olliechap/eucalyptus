@@ -1,21 +1,41 @@
-//! Analytic sky colour, height fog, and wind read from time-weather's [`WindField`].
+//! The sky, height fog, and wind read from time-weather's [`WindField`].
 //! [`EnvironmentFeature`] draws the analytic sky and ray-integrated height fog on the GPU; the
-//! functions in [`sky`] are its CPU references. Clouds, water, and hero shots are not authored
-//! here.
+//! functions in [`sky`] are its CPU references. With
+//! [`EnvironmentHandle::set_atmosphere`] it draws the physically based atmosphere instead: the
+//! Hillaire sky from LUTs, aerial perspective, the sun and moon discs and the stars, with
+//! [`atmosphere`] and [`stars`] as the CPU references. Clouds, water, and hero shots are not
+//! authored here.
 
 #![forbid(unsafe_code)]
 
+pub mod atmosphere;
+mod atmosphere_gpu;
 mod feature;
 pub mod settings;
 pub mod sky;
+pub mod stars;
 mod wind;
 
-pub use feature::{EnvironmentFeature, EnvironmentHandle, SKY_FOG_PASS};
+pub use atmosphere::{
+    aerial_perspective, aerial_slice_km, atmosphere_radiance, ground_light, moon_illuminance_lux,
+    refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel, sky_view_uv,
+    transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight, AtmosphereLuts,
+    AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
+    AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
+};
+pub use atmosphere_gpu::LUT_FORMAT;
+pub use feature::{
+    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, ATMOSPHERE_PASS, SKY_FOG_PASS,
+    STARS_PASS,
+};
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
     sky_radiance_scaled, sky_scale, AnalyticSky, FogSettings, SkyBrightness, SkyScale, Sun,
     DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
+};
+pub use stars::{
+    star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
 pub use wind::WindTexture;
 
