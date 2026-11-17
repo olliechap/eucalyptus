@@ -20,6 +20,9 @@
 //!
 //! [`hitreg`]: hit-registration scenarios, scripted shots and swings at moving targets played
 //! through gameplay's weapons, with outcomes a test states by hand (VER-04).
+//!
+//! [`streaming`]: streaming gates, a source driven, flown and teleported through a generated
+//! streamed world, with limits on pop-in, holes, activation spikes and growth (VER-06).
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +36,7 @@ mod run;
 mod scripted;
 mod session;
 mod settings;
+pub mod streaming;
 
 pub use detect::{
     DetectorObservation, ExplosionDetector, FallThroughDetector, HitchDetector,
