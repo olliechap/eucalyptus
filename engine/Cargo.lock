@@ -2119,6 +2119,7 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_anticheat",
+ "euc_asset_db",
  "euc_ecs",
  "euc_engine_mcp",
  "euc_gameplay",
@@ -2135,6 +2136,8 @@ dependencies = [
  "euc_verify",
  "euc_verify_harness",
  "euc_verify_scenes",
+ "euc_world",
+ "euc_world_cook",
  "ron",
  "serde",
  "serde_json",

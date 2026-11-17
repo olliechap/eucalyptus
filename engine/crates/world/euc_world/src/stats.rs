@@ -225,14 +225,14 @@ impl StreamingStats {
                 name: "world.max_resident_cells",
                 limit: f64::from(planner.max_resident_cells),
                 value: f64::from(self.wanted),
-                // World partition has no memory tag of its own until MEM-06.
-                tag: MemTag::Untagged,
+                tag: MemTag::World,
             },
             BudgetMonitor {
                 name: "world.stream_inflight_bytes",
                 limit: planner.stream_inflight_bytes as f64,
                 value: self.in_flight_bytes as f64,
-                tag: MemTag::Untagged,
+                // Payload bytes belong to the IO layer's streaming budget, not to the world's.
+                tag: MemTag::Streaming,
             },
         ]
     }

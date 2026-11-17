@@ -4,11 +4,14 @@
 //! A binary installs [`EucAllocator`] as its `#[global_allocator]`; every allocation it makes is
 //! then charged to the thread's current tag ([`with_tag`]). [`VirtualRange`] reserves address space and
 //! commits it as it grows, under [`FrameArena::virtual_backed`]. Callers allocate through [`Arena`], [`Pool`] and
-//! [`AlignedBlock`] and record reservations on [`MemorySystem`]. [`LeakTracker`] samples live
+//! [`AlignedBlock`] and record reservations on [`MemorySystem`]. A streamer keeps each world
+//! cell's data in a [`CellArena`] and gives it back in one call when the cell unloads
+//! ([`CellArenas`]). [`LeakTracker`] samples live
 //! allocations by call site and diffs them between marks when the `leak-sampling` feature is on.
 
 mod arena;
 mod budget;
+mod cells;
 mod global;
 #[cfg_attr(not(feature = "leak-sampling"), path = "leak_stub.rs")]
 mod leak;
@@ -17,9 +20,10 @@ mod r#virtual;
 
 pub use arena::{AlignedBlock, Arena, FrameArena};
 pub use budget::{
-    BudgetReport, MemoryBudget, MemorySystem, PressureConfig, PressureLevel, SubscriptionId,
-    TagReport, PRESSURE_HYSTERESIS_PCT,
+    BudgetReport, MemoryBudget, MemoryPressure, MemorySystem, PressureConfig, PressureLevel,
+    PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,
 };
+pub use cells::{CellArena, CellArenaConfig, CellArenas, CellMemory};
 pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
     EucAllocator, TagStats, LARGE_ALLOCATION,
@@ -42,6 +46,10 @@ impl MemTag {
     pub const Diagnostics: Self = Self(5);
     pub const Editor: Self = Self(6);
     pub const Tools: Self = Self(7);
+    /// World partition's manifest, spatial index and per-cell staging.
+    pub const World: Self = Self(8);
+    /// Streamed payload bytes: in flight, and resident under the IO residency budget.
+    pub const Streaming: Self = Self(9);
 
     pub fn name(self) -> &'static str {
         match self.0 {
@@ -53,6 +61,8 @@ impl MemTag {
             5 => "Diagnostics",
             6 => "Editor",
             7 => "Tools",
+            8 => "World",
+            9 => "Streaming",
             _ => "Dynamic",
         }
     }

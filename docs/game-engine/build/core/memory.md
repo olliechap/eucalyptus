@@ -5,7 +5,7 @@
 | Module spec | [core/memory.md](../../modules/core/memory.md) |
 | Crates | `euc_memory` (L0, protected area: owner `architect`) |
 | Level now | v1 partial |
-| Next level | v1 complete (M1), per-subsystem budgets and per-cell arenas (P4) |
+| Next level | v1 complete (M1), per-cell arenas and scoped pressure, then per-subsystem budget profiles (P4) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -22,8 +22,12 @@
   `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, review). Diagnostics' JSON
   adapters and its `mem_*` surface (`MemorySurface`, behind diagnostics' `tools` feature) serve
   it; `euc_engine_mcp` registers the surface.
-- **Missing:** naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
-  `mem.simulate_pressure`. Settings: 10 keys, none live (`mem.leak_sample_rate` is read through
+- `src/cells.rs`: `CellArena` and `CellArenas`, an arena per streamed world cell released in one
+  call, with a report by cell. `budget.rs`: a level per scope (`PressureScope`),
+  `MemorySystem::end_frame`, refusals that decay, `on_frame_pressure` (MEM-06, review).
+- **Missing:** budget profiles and the rest of the fixed tags (MEM-13), a caller of `end_frame`,
+  naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
+  `mem.simulate_pressure`. Settings: 13 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).
 - `euc_memory` is a protected area (`agents/protected-areas.ron`): changes need the `architect` role's
   approval, so every WP here needs a person's review as well as Claude's. Under Ollie's delegation, a
@@ -345,19 +349,224 @@ a guard's `Drop`; an insert with the rate at 0, read under the lock, is dropped;
 comment names three frames. On 32-bit ARM outside Apple `capture` is the empty walk. That
 target's build is not checked here, because mimalloc's C build needs a cross compiler.
 
-### MEM-06 Per-subsystem budgets and per-cell arenas
+### MEM-06 Per-cell arenas and scoped pressure
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MEM-03, MEM-04, MEM-09 | todo |
+| P4 | L | MEM-03, MEM-04, MEM-09 | review |
 
-**Scope.** The refusal latch MEM-09 added (Hard until the tag next reserves or releases) decays at
-frame-driven pressure evaluation, and becomes per tag with `PressureScope`; consider delivering
-callbacks at a frame boundary before io-streaming subscribes (reviews/m1-batch-pr350-review.md, N2).
-Budget profiles per subsystem loaded from settings; arenas per streamed world cell that
-are released in one call when the cell unloads; reports by cell for the streaming visualiser.
+**Goal.** A streamer keeps each world cell's data in an arena of its own and gives it all back
+in one call when the cell unloads, and can list what every cell holds. Pressure has a scope: a
+tag over its budget, or refused a reservation, is at pressure by itself, the level is evaluated
+once a frame, a refusal stops reading as Hard after a number of frames, and a subscriber can
+hear one scope at the frame boundary instead of from inside whichever call changed the level.
 
-**Spec.** [Evolution path](../../modules/core/memory.md#evolution-path) v2; world partition's cell lifecycle.
+This WP was "Per-subsystem budgets and per-cell arenas". It is two reviewable pieces, so the
+budget profiles moved to MEM-13: they need the full list of fixed tags, a profile format, a
+reader above this crate (memory depends on nothing, so it cannot parse settings) and budget
+values a person approves. This WP is the part streaming needs first.
+
+**Read first.** Module spec [Budgets and pressure](../../modules/core/memory.md#budgets-and-pressure),
+the Public API sketch (`MemoryPressure`, `PressureScope`), Integration points (world partition)
+and the [Evolution path](../../modules/core/memory.md#evolution-path) v1 trigger. MEM-09's and
+MEM-11's `Built` paragraphs. `src/budget.rs` (all of it), `src/virtual.rs` (`VirtualRange`,
+`grow_to`), `src/arena.rs` (`FrameArena::alloc`). World partition's spec, "Threading and
+memory", and `euc_world/src/stream.rs` for the cell states.
+
+**Change.** `euc_memory`: `src/cells.rs` (new), `src/budget.rs`, `src/virtual.rs` (a commit
+step a caller picks, and a heap-backed `sys` under `cfg(miri)` so the cell arena's tests run
+under Miri), `src/lib.rs` (`MemTag::World`, `MemTag::Streaming`, exports). `euc_world`:
+`src/stats.rs` only (the two budget monitors take their tags). `euc_diagnostics`:
+`src/adapters.rs` only (a tag's JSON row gains its level). `memory.settings.ron`: three keys,
+none live.
+
+**API.**
+
+```rust
+// ---------- scoped pressure (budget.rs) ----------
+pub enum PressureScope { Global, Tag(MemTag) }
+pub struct MemoryPressure { pub level: PressureLevel, pub scope: PressureScope, pub over_by_bytes: u64 }
+pub const REFUSAL_HOLD_FRAMES: u32 = 60;
+
+impl MemorySystem {
+    /// Frame-driven evaluation: ages refusals, settles the level, tells frame subscribers.
+    pub fn end_frame() -> PressureLevel;
+    pub fn frame() -> u64;
+    pub fn set_refusal_hold_frames(frames: u32);
+    pub fn scope_pressure(scope: PressureScope) -> MemoryPressure;
+    pub fn on_frame_pressure(scope: PressureScope, f: Box<dyn Fn(MemoryPressure) + Send + Sync>)
+        -> SubscriptionId;
+}
+pub struct TagReport { /* ... */ pub level: PressureLevel }
+
+// ---------- cell arenas (cells.rs) ----------
+pub struct CellArenaConfig { pub tag: MemTag, pub reserve_bytes: usize, pub commit_step_bytes: usize }
+pub struct CellMemory { pub cell: u64, pub tag: MemTag, pub used_bytes: u64, pub committed_bytes: u64, pub reserved_bytes: u64 }
+
+pub struct CellArena { /* one VirtualRange, charged to the tag */ }
+impl CellArena {
+    pub fn new(cell: u64, config: &CellArenaConfig) -> Result<Self, MemoryError>;
+    pub fn cell(&self) -> u64;
+    pub fn tag(&self) -> MemTag;
+    pub fn alloc<T>(&self, value: T) -> Result<&mut T, MemoryError>;
+    pub fn alloc_slice_copy<T: Copy>(&self, values: &[T]) -> Result<&mut [T], MemoryError>;
+    pub fn alloc_layout(&self, layout: Layout) -> Result<NonNull<u8>, MemoryError>;
+    pub fn memory(&self) -> CellMemory;
+}
+
+pub struct CellArenas { /* arenas by cell id, ascending */ }
+impl CellArenas {
+    pub fn new(config: CellArenaConfig) -> Self;
+    pub fn config(&self) -> &CellArenaConfig;
+    pub fn open(&mut self, cell: u64) -> Result<&CellArena, MemoryError>;
+    pub fn get(&self, cell: u64) -> Option<&CellArena>;
+    pub fn adopt(&mut self, arena: CellArena) -> Result<(), CellArena>;
+    pub fn take(&mut self, cell: u64) -> Option<CellArena>;
+    pub fn release(&mut self, cell: u64) -> Option<CellMemory>;
+    pub fn release_all(&mut self) -> u64;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn committed_bytes(&self) -> u64;
+    pub fn report(&self, out: &mut Vec<CellMemory>);
+}
+
+impl MemTag { pub const World: MemTag; pub const Streaming: MemTag; }
+```
+
+**Steps.**
+
+1. *Levels per scope.* `MemoryState` keeps a level for the platform limit (`Global`) and one
+   per budgeted tag, each with its own hysteresis. `MemorySystem::pressure()` and `on_pressure`
+   keep their meaning, the worst level of any scope, so nothing that reads them changes. A
+   refusal is recorded against its tag with the frame it happened in and the bytes it fell
+   short by.
+2. *Frame evaluation.* `end_frame` drops refusals that have been heard for the hold
+   (`REFUSAL_HOLD_FRAMES`, or `set_refusal_hold_frames`; at least one frame), counts the frame,
+   settles, and then, with no memory lock held, calls each frame subscriber whose scope changed
+   level since the frame before. A refusal still clears when its tag next reserves or releases,
+   as in MEM-09; the hold is what ends one for a tag that then does nothing. Frame subscribers
+   run on the thread that ends the frame, never inside a `Drop`, which is what review N2 asked
+   to be considered before io-streaming subscribes. A subscriber that calls `end_frame` gets
+   the level back and nothing else happens.
+3. *`over_by_bytes`.* What the scope would shed to be under its soft threshold (its hard one
+   when it has no soft), and at least what a held refusal fell short by; 0 at `Ok`.
+4. *Cell arena.* A `CellArena` is one tagged `VirtualRange`: address space reserved once,
+   pages committed as the cell fills and charged to the tag, nothing committed until the first
+   allocation. Dropping it unmaps the range and returns the charge. It is keyed by a plain
+   `u64`, because memory sits below world partition and cannot name `CellId`. Values are never
+   dropped, as in `Arena`.
+5. *The set.* `CellArenas` owns the arenas of one subsystem under one tag. `release` is the one
+   call at unload. `take` and `adopt` let a background job fill a cell's arena off the main
+   thread and hand it back. `report` lists every cell ascending by id, into a vector the caller
+   keeps, so a per-tick visualiser does not allocate.
+6. *Tags.* `MemTag::World` (8) and `MemTag::Streaming` (9), the two tags the spec gives world
+   partition and its payload bytes; the rest of the fixed list comes with MEM-13's profiles.
+   `StreamingStats::budget_monitors` uses them.
+
+**Tests.** In `budget.rs`: `a_refusal_decays_after_the_hold` (Hard for the hold's frames, then
+Ok with no reserve or release), `a_refusal_is_scoped_to_its_tag` (another tag and `Global` stay
+Ok while `pressure()` reads Hard), `frame_subscribers_hear_their_scope_at_the_frame_boundary`
+(nothing before `end_frame`, one event per change, the other scope's subscriber silent),
+`a_frame_subscriber_may_end_the_frame_and_reserve` (re-entry does not deadlock),
+`each_tag_has_its_own_hysteresis`, `over_by_bytes_names_what_to_shed`,
+`the_report_gives_each_tag_its_level`. In `cells.rs`: `a_cell_is_released_in_one_call` (the
+tag's reservation returns to where it was), `cells_do_not_share_memory`,
+`an_arena_stops_at_its_reserve`, `a_cell_over_the_tags_budget_is_refused_and_heard`,
+`the_report_lists_cells_by_id`, `a_job_can_fill_an_arena_and_hand_it_back` (another thread),
+`adopting_a_second_arena_for_a_cell_is_refused`, `the_commit_step_is_the_callers`,
+`slices_are_copied_and_aligned`. The cell tests run under Miri.
+
+**Settings.** `mem.pressure_refusal_hold_frames` (60), `mem.cell_arena_reserve_mb` (64) and
+`mem.cell_arena_commit_kb` (64), none live: nothing reads memory's settings yet (MEM-13).
+
+**Done when.** `cargo test -p euc_memory -p euc_world -p euc_diagnostics`;
+`cargo run -p xtask -- miri`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Claude reads every `unsafe` line in `cells.rs` and the `cfg(miri)` `sys`. No lock
+or atomic on the arena's allocation path until it commits (module rule 2). Frame subscribers
+are called with no memory lock held. `pressure()`, `on_pressure` and every MEM-09 test are
+unchanged. The architect approves (protected area).
+
+**Built (review).** As scoped. Provisional on: MEM-03, MEM-04 and MEM-09 (all `review`).
+
+- *Why the split.* Budget profiles need the fixed tag list, a profile format, a reader above
+  this crate and values a person approves; none of it is needed to give a cell an arena or to
+  scope pressure. MEM-13 holds it, with the settings reads and the frame owner's call.
+- *Scopes keep the old readings.* `pressure()` and `on_pressure` are the worst level of any
+  scope, so every MEM-09 test passes unchanged and diagnostics' `mem_pressure` means what it
+  did. What changed underneath: each budgeted tag has its own hysteresis, so a tag sitting in
+  its soft margin no longer holds the level up after another tag fell (the old single level
+  did that). `init` keeps the first budget of a tag listed twice, which is the budget
+  `try_reserve` already enforced.
+- *The latch.* A refusal still clears when its tag next reserves or releases (MEM-09's rule),
+  and now also after `REFUSAL_HOLD_FRAMES` (60) frame evaluations, the frame count the module
+  spec gives for a level to clear. The hold is at least one frame, so a frame subscriber always
+  hears a refusal. With no caller of `end_frame` the behaviour is exactly MEM-09's.
+- *Frame delivery is a second way to subscribe, not a replacement.* `on_frame_pressure` takes a
+  scope and is called from `end_frame` on the thread that ends the frame: no callback inside a
+  `Drop`, no coalescing races, one call per scope per frame. `on_pressure` is left as it was
+  for tools that want the change at once. Review N2 asked for this to be considered before
+  io-streaming subscribes; io-streaming should use `on_frame_pressure`. The file
+  `reviews/m1-batch-pr350-review.md` is not in this repository, so N2 was read from MEM-09's
+  `Built` paragraph and this WP's outline.
+- *No process-wide list of cells.* A `CellArenas` belongs to the subsystem that fills it, and
+  `report` reads it without a lock or an atomic, which keeps module rule 2 on the allocation
+  path. A view that wants memory by tag per cell asks each owner and merges the rows by cell
+  id. A process-wide ledger would have put an atomic or a lock on every allocation, or gone
+  stale.
+- *Reserve, do not pool.* Each arena is its own mapping, unmapped on release. That is two
+  system calls per cell load and unload and at most two mappings per cell; reusing ranges
+  across cells needs decommit, which `VirtualRange` does not have yet (MEM-07).
+- *The commit step is the caller's.* 64 KiB a cell is 256 MiB across 4,096 nearly empty cells,
+  so a set picks its step, down to a page.
+- *Miri.* `VirtualRange`'s `sys` is a zeroed heap block under `cfg(miri)`, so the nine cell
+  tests and their `unsafe` run under Miri. The older virtual tests stay native only: they
+  reserve up to 1 TiB or need the fault.
+- `budget.rs`'s tests moved to `src/budget_tests.rs` to keep both files under 800 lines.
+- Outside `euc_memory`: `StreamingStats::budget_monitors` tags resident cells `World` and bytes
+  in flight `Streaming`, and a tag's JSON row has its `level`.
+
+Checks: `cargo test -p euc_memory -p euc_world -p euc_diagnostics`, `xtask miri` on the pinned
+nightly (installed for this run) and `xtask ci --allow-missing deny`.
+
+Still open:
+- Person check: protected-area review of `euc_memory` by the `architect` role or a delegated
+  reviewer: every `unsafe` line in `src/cells.rs`, the `cfg(miri)` `sys` in `src/virtual.rs`
+  and the lock order in `end_frame` (`FRAME`, then the state lock, released before any
+  callback; `DELIVERY` and the subscriber lock are never held with either).
+- Person check: `cargo test -p euc_memory` on a Windows machine. The cell arena runs on
+  `VirtualAlloc` there, which has only been type-checked (MEM-03's open check).
+- Person check: `cargo deny check` was not run here; no dependency changed.
+- Nothing calls `MemorySystem::end_frame` yet, so in the engine a refusal still clears only by
+  MEM-09's rule. MEM-13 decides who owns the process frame (several kernels can run in one
+  process, and a server steps ticks, not frames).
+- No engine crate keeps data in a cell arena yet: WPART-22.
+- The three settings are not live (MEM-13).
+- Diagnostics has no gauge for `World` or `Streaming` (`TAG_GAUGES` lists eight tags), and no
+  tool lists cells; the rows are the owner's to publish (the `world_*` surface, WPART-22).
+- An arena's mapping is not reused across cells, and a cell cannot give back pages while it
+  stays loaded (MEM-07).
+
+### MEM-13 Budget profiles per subsystem
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MEM-06 | todo |
+
+**Scope.** Split from MEM-06. The spec's fixed tag list and `MemTag::register` for dynamic
+tags with names and parents; `BudgetProfile` (platform limit, headroom, soft and hard bytes per
+tag) and `MemoryConfig`, applied in one call at boot; the profile files per hardware tier and a
+reader above this crate (diagnostics' adapter or the settings crate, since memory depends on
+nothing) that also reads `mem.platform_limit_gb`, the three `mem.pressure_*_pct` keys and
+MEM-06's three keys, which then become live; hierarchical budgets (`Renderer` over
+`Renderer.Textures`); a fuzz target for the profile parser. The engine's frame owner calls
+`MemorySystem::end_frame` once per process frame: decide who that is when several kernels run
+in one process (multi-client Play) and for a server that only steps ticks. Diagnostics gets
+gauges for the new tags. A person approves the budget values.
+
+**Spec.** Module spec What to build 9, Data formats and schemas (budget profiles), the
+definition of done's profile line; `reviews/mem01-04-protected-review.md`'s open docs questions.
 
 ### MEM-07 v2 in-house allocators
 
