@@ -28,7 +28,9 @@
   rose each six game hours, scaled per region by the weather, cross-faded between epochs; pure.
 - `SurfaceWetness` (WTHR-07, review): per-region wetness, puddles, snow depth and mud that build
   up under the grid's weather and dry under sun, wind and warmth; a pure `WetnessModel::step`.
-- **Missing:** the wetness clipmap and shelter, replication, the agent surface. Settings: 15 keys, 7 live (there
+- `EnvSurface` (WTHR-08, review): eleven `env_*` tools over a host's sessions behind the `tools`
+  feature, registered by `euc_engine_mcp`.
+- **Missing:** the wetness clipmap and shelter, replication (WTHR-06). Settings: 15 keys, 7 live (there
   are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
@@ -832,12 +834,107 @@ impl SurfaceWetness {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-07 | todo |
+| P4 | S | WTHR-07 | review |
 
-**Scope.** `env.*` tools including `env.fast_forward`. Gate: fast-forward matches a live run's
-`game_seconds`.
+**Goal.** An agent can give a headless session time and weather, read and change them, and run the
+session forward to a game time, through `env_*` tools registered with the engine's MCP server.
 
-**Spec.** Task slicing step 8.
+**Read first.** Module spec: "Agent surface". Build README rule 12. Code:
+`euc_agent_surface::session` (`SessionAccess`, `SessionMut`), `euc_physics/src/agent_surface.rs`
+as the model of a session surface, `euc_engine_mcp/src/lib.rs` (`engine_registry`),
+`euc_engine_mcp/tests/contract.rs`.
+
+**Change.** `euc_weather`: a `tools` feature over optional `euc_agent_surface` and `serde_json`;
+new `src/agent_surface.rs`; new `tests/agent_surface.rs` (needs `tools`). `euc_engine_mcp`:
+depends on `euc_weather` with `tools`, re-exports and registers `EnvSurface`, new `tests/env.rs`.
+`euc_engine_mcp_client/catalogue.json` regenerated. `docs/agents.md` gains the `env` rows.
+
+**API.**
+
+```rust
+#[cfg(feature = "tools")]
+pub struct EnvSurface { /* Arc<dyn SessionAccess> */ }
+impl EnvSurface { pub fn new(sessions: Arc<dyn SessionAccess>) -> Self; }
+impl AgentSurface for EnvSurface {}          // namespace "env"
+pub const ENV_INVARIANTS: [&str; 7];
+```
+
+| Tool | Input | Permission |
+|---|---|---|
+| `env_setup` | `session`, `width?`, `height?`, `cell_m?`, `seed?`, `latitude_deg?`, `longitude_deg?`, `game_seconds?`, `time_scale?`, `paused?` | `world.write` |
+| `env_time_get` | `session` | `world.read` |
+| `env_time_set` | `session`, `game_seconds?`, `time_scale?`, `paused?` | `world.write` |
+| `env_weather_at` | `session`, `pos` | `world.read` |
+| `env_weather_set` | `session`, `region`, `state` | `world.write` |
+| `env_front_spawn` | `session`, `kind`, `centre`, `velocity_m_s?`, `radius_m?`, `lifetime_s?`, `profile?` | `world.write` |
+| `env_override_push` | `session`, `state`, `rank?`, `region?`, `hold?` | `world.write` |
+| `env_override_pop` | `session`, `override_id` | `world.write` |
+| `env_wind_sample` | `session`, `pos`, `altitude_m?`, `t_game_s?` | `world.read` |
+| `env_wetness_sample` | `session`, `pos`, `coarse?` | `world.read` |
+| `env_fast_forward` | `session`, `game_seconds`, `max_ticks?` | `session.manage` |
+
+**Steps.**
+1. `env_setup` puts a clock, a place under the sky, a `WeatherGrid` under the temperate climate,
+   a `WindField` and a `SurfaceWetness` in the session's world, and adds a `weather.tick` system
+   to its schedule that calls `tick_weather` with the nominal tick. A session's world is owned
+   by the host, so the system, not `WeatherPlugin`, is what steps it. The other tools return a
+   not-found error naming `env_setup` until it has run.
+2. Every `env_*` call refreshes the tick length from the session's tick rate. Writes bring the sky,
+   grid, wind and wetness to the clock at once (`tick_weather` with no time).
+3. `env_fast_forward` steps the session's own ticks (`SessionMut::step_ticks`) in batches until the
+   clock reaches the target or `max_ticks` (at most 10,000 a call) is spent, and reports the
+   ticks and whether it got there. It refuses a paused or frozen clock.
+4. A state argument is a kind and an intensity (the kind's usual look) with any other field given
+   in its place.
+
+**Tests.** `euc_weather/tests/agent_surface.rs`, over a host that is not the MCP server:
+- `a_session_has_no_weather_until_setup`.
+- `the_clock_reads_and_sets_and_ticks_with_the_session`.
+- `fast_forward_matches_a_live_run` (gate): one session fast-forwards six game hours, another is
+  stepped the same number of ticks by its host; `game_seconds` is equal to the bit, and so are
+  the weather, wetness and wind read back. Also: the 10,000-tick cap, `max_ticks`, already
+  there, a frozen clock.
+- `weather_fronts_and_overrides_are_set_through_the_tools`.
+- `reads_need_world_read_writes_world_write_and_fast_forward_session_manage`.
+`euc_engine_mcp/tests/env.rs`: `fast_forward_matches_session_step_on_a_real_session`, the same gate
+on the server's own sessions against `session_step`. `tests/contract.rs` and the client's
+catalogue test cover the new tools.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_weather --features tools`, `cargo test -p euc_engine_mcp --test env
+--test contract`, `cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_weather` without `tools` links no `euc_agent_surface` (`xtask ci` checks it); the
+surface holds no state of its own outside the session's world.
+
+**Built (review).** As the text. Provisional on: WTHR-01 to WTHR-05, WTHR-07 (review).
+- **Names.** The spec writes `env.time_get`; tools here are `env_time_get` and so on, the
+  repository's underscore rule (EMCP-D9).
+- **`env_setup` is new**, and explicit: a session has no weather until asked, so a read tool
+  never changes a world, and sessions that do not want weather pay nothing. Its grid is centred
+  on the origin under `ClimateProfile::temperate()`; loading a game's climate asset into a
+  session waits for assets by id.
+- **Not built from the spec's table:** `env.preset` (needs `WeatherPreset` assets by `AssetId`;
+  `env_override_push` and `env_override_pop` do the same job with an inline state) and
+  `env.snapshot` (WTHR-06). `env_front_spawn` returns a front id, not an entity (fronts live in
+  the grid, WTHR-04).
+- **One permission a tool.** `ToolDesc` carries one permission, so `env_fast_forward` needs
+  `session.manage` (it steps the session) and not also `world.write`. Audit is the registry's.
+  The competitive-lock rejection is WTHR-10's.
+- **Fast-forward is ordinary stepping**, so everything else in the session's world runs too. That
+  is the point of the gate (the same state as a live run) and the reason for the 10,000-tick
+  cap; a caller raises `time_scale` with `env_time_set` to cover more game time per tick.
+- **A changed tick rate reaches the weather at the next `env_*` call**, not at once: the
+  session's rate lives in the host, below which this crate cannot look. The tests cover the
+  refresh.
+- **`ENV_INVARIANTS`** holds the spec's seven invariants as text; `AgentSurface` has no
+  invariants hook yet, so nothing serves them.
+- **Mutations run, with the tests that fail:** fast-forward setting the clock instead of stepping
+  (`fast_forward_matches_a_live_run`); fast-forward under `world.write` (`reads_need_…`); the
+  system not ticking (four of the five tests).
+- **Still open.** Sessions opened as child processes route `env_*` like other session tools; not
+  exercised here.
 
 ### WTHR-09 Clipmap, shelter, seasons and data layers
 

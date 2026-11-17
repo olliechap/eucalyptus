@@ -10,11 +10,12 @@
 //! magic `MTRD`) (TERR-07); the cell payload kinds `"terrain"`, `"terrain_hlod"` and
 //! `"foliage"` ([`register_payload_kinds`]), far heightfields that sampling falls back to,
 //! and persistent foliage instances as data ([`FoliageCellData`]; magic `MTFL`;
-//! [`FoliageInstances`]) (TERR-02). The plain-data types the rest of the module is written
+//! [`FoliageInstances`]) (TERR-02); a world's layer table ([`TerrainLayer`],
+//! [`Terrain::set_layers`]) (TERR-05). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
 //! Colliders, layers as assets, the foliage bake and editing are later work packages, and
-//! the types that need them (`TerrainLayer`, `FoliageType`, `ScatterRule`, `TerrainEditor`,
+//! the types that need them (`FoliageType`, `ScatterRule`, `TerrainEditor`,
 //! `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
@@ -29,6 +30,7 @@
 
 mod foliage;
 mod format;
+mod layer;
 mod payload;
 mod road;
 mod terrain;
@@ -40,6 +42,7 @@ pub use foliage::{
     FOLIAGE_VERSION,
 };
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
+pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use payload::{
     register_payload_kinds, FoliageKind, TerrainTileKind, FOLIAGE_KIND, TERRAIN_HLOD_KIND,
     TERRAIN_KIND,
