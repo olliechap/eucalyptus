@@ -151,11 +151,159 @@ lane golden; P4 traffic with zero lane departures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NAV-02, WPART-06 | todo |
+| P4 | M | NAV-02, WPART-06 | doing |
 
-**Scope.** Nav tiles as a world partition payload kind, stitched as cells stream.
+**Goal.** Nav tiles stream with the world. A cell's tiles are cooked as one `"nav"` payload,
+world partition loads it with the cell, and the tiles go into the world's navmesh when the cell
+activates and leave when it goes, stitched to the tiles of every neighbouring cell that is
+there. A path crosses a cell edge as it crosses any tile edge. A data layer can carry its own
+tiles for a cell, which stand in for the base tiles while the layer is on.
 
-**Spec.** World partition payload kinds; Task slicing step 7.
+**Read first.** Module spec: "Tiles and coordinates", item 4 (`NavMesh` runtime container) and
+item 19 (streaming integration) of "What to build", "Data formats" (`.mnav`), the
+world-partition row of Integration points. World partition's module spec: "Payload registry"
+and the activation pipeline. `CellPayloadKind` and `Activation` in `euc_world/src/activate.rs`;
+terrain's kinds in `euc_terrain/src/payload.rs` (the model) and their test rig in
+`euc_terrain_cook/tests/payloads.rs`; the layer rig in `euc_world/tests/layers.rs`;
+`NavMesh::add_tile`, `stitch` and `refresh` in `euc_nav/src/mesh.rs`; `bake_level` and
+`tile_place` in `euc_nav_build/src/lib.rs`; `HeightGrid` (TERR-11).
+
+**Change.**
+- New crate `euc_nav_world` (`engine/crates/game-ai/euc_nav_world`, layer 3, shared, peers
+  `euc_nav` and `euc_world`): `src/layout.rs` (cells to tile keys), `src/payload.rs` (the
+  `MNVC` cell payload), `src/kind.rs` (the `"nav"` kind and the `StreamedNavMesh` resource),
+  `tests/streaming.rs`. Rows in `engine/Cargo.toml` and `engine/layers.ron`.
+- `euc_nav`: `NavMesh::swap_tiles` (a batch of removals and additions with one refresh);
+  `encode_tiles` and `decode_tiles` (the `.mnav` tile list without a mesh).
+- `euc_nav_build`: `bake_block`, which bakes a rectangle of tiles measured from the block's own
+  corner and keys them from a base.
+- Module spec: Crate(s), Implementation status. `progress.md`.
+
+**API.**
+
+```rust
+// euc_nav
+impl NavMesh {
+    /// Removes the tiles at `remove` and adds `add` in one step, with one refresh. Nothing
+    /// changes if a key in `remove` is not loaded, or a tile in `add` has a key that is
+    /// loaded and not in `remove`, or two tiles in `add` share a key.
+    pub fn swap_tiles(&mut self, remove: &[NavTileKey], add: Vec<Arc<NavTile>>)
+        -> Result<Vec<Arc<NavTile>>, NavError>;
+}
+/// `.mnav` bytes of `tiles`, in the order given.
+pub fn encode_tiles(tiles: &[&NavTile]) -> Vec<u8>;
+pub fn decode_tiles(bytes: &[u8]) -> Result<Vec<NavTile>, NavError>;
+
+// euc_nav_build
+/// Bakes the `tiles.0` by `tiles.1` tiles of a block whose minimum corner is `origin`; the
+/// input is in metres from that corner. The tile at `(i, j)` of the block has the key
+/// `(key_base.0 + i, key_base.1 + j)`. Tiles with nothing walkable are left out.
+pub fn bake_block(input: &NavInput, origin: WorldPos, key_base: (i32, i32), tiles: (u32, u32),
+    profile: &AgentProfile, config: &NavBuildConfig) -> Result<Vec<NavTile>, NavError>;
+
+// euc_nav_world
+pub const NAV_KIND: &str = "nav";
+pub const NAV_CELL_MAGIC: [u8; 4] = *b"MNVC";
+pub const NAV_CELL_VERSION: u16 = 1;
+
+/// How a world's leaf cells divide into nav tiles.
+pub struct NavCellLayout { /* grid, tiles per cell */ }
+impl NavCellLayout {
+    /// The leaf size must be a whole number of tiles, from 1 to 64.
+    pub fn new(grid: GridDesc, tile_size_m: f32) -> Result<NavCellLayout, NavError>;
+    pub fn grid(&self) -> &GridDesc;
+    pub fn tile_size_m(&self) -> f32;
+    pub fn tiles_per_cell(&self) -> u32;
+    /// The cell's minimum corner at height 0: the origin its tiles are baked from.
+    pub fn cell_origin(&self, cell: CellId) -> WorldPos;
+    /// The key of the cell's first tile; the rest follow along X and Z.
+    pub fn key_base(&self, cell: CellId) -> (i32, i32);
+    pub fn cell_of(&self, key: NavTileKey) -> Option<CellId>;
+    /// What to gather for a cell's bake, in metres from `cell_origin`: the cell and
+    /// `border_m` beyond it on the ground plane, every height.
+    pub fn bake_bounds(&self, border_m: f32) -> Aabb;
+}
+
+/// One cell's cooked nav tiles, every layer of agents together.
+pub struct NavCellData { pub cell: CellId, pub tiles: Vec<NavTile> }
+impl NavCellData {
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<NavCellData, NavError>;
+    /// Every tile is a tile of `cell` on `layout`: its key, size and origin fit, no key twice.
+    pub fn check(&self, layout: &NavCellLayout) -> Result<(), NavError>;
+}
+
+/// The world's navmesh while it streams, and which tiles each active cell put in it.
+pub struct StreamedNavMesh { /* … */ }
+impl Resource for StreamedNavMesh {}
+impl StreamedNavMesh {
+    pub fn mesh(&self) -> &NavMesh;
+    pub fn mesh_mut(&mut self) -> &mut NavMesh;
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_;
+    pub fn cell_tiles(&self, cell: CellId) -> Vec<NavTileKey>;
+}
+
+pub struct NavTileKind { /* … */ }
+impl NavTileKind {
+    pub fn new(layout: NavCellLayout) -> NavTileKind;
+    /// Where two data layers carry the same tile, the greater priority wins, then the
+    /// greater id; any layer wins over base tiles. Unset layers have priority 0.
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i32);
+    pub fn staged_cells(&self) -> usize;
+}
+impl CellPayloadKind for NavTileKind { /* … */ }
+pub fn register_payload_kind(activation: &mut Activation, layout: NavCellLayout)
+    -> Result<(), WorldError>;
+```
+
+**Steps.**
+1. `swap_tiles` in `euc_nav`: check everything first, then remove, add, stitch each added tile
+   to the loaded tiles beside it, and refresh once. `add_tile` and `remove_tile` become the
+   one-tile cases. A streamed cell is 16 tiles or more, and `refresh` walks the whole mesh.
+2. `bake_block`. **A cell is baked from its own corner**, not from the world's: bake input is
+   `f32` metres, and a world can be 131 km wide. Keys are global all the same (`key_base` is
+   the cell's coordinates times the tiles per cell), so `NavMesh` stitches tiles of different
+   cells exactly as it stitches tiles of one bake; their origins are exact in `f64`.
+3. The decision this WP makes: **a crate of its own.** `euc_nav` must stay free of the world
+   crates, because 2D games use its grid paths and link no 3D world (P3c's gate). The kind
+   needs `euc_world` and `euc_ecs`, so it lives in `euc_nav_world`, as audio's world adapter
+   lives in `euc_audio_world`. The crate does not depend on the bake: a world's cook calls
+   `NavInput::gather` with `bake_bounds`, `bake_block` with `cell_origin` and `key_base`, and
+   `NavCellData::encode`.
+4. The payload is `MNVC`, a version, the cell's bits and then `.mnav` tile bytes: one tile
+   format, read by one reader. `on_loaded` decodes and checks it against the layout, so a
+   tile that would land in another cell's keys fails its own cell.
+5. The kind keeps, per cell, the tile sets it has loaded (base and one per data layer) and
+   which are active. The tiles a cell should have in the mesh are, per key, the tile of the
+   active set that wins. Every callback works out that map, compares it with what the cell
+   has in the mesh and swaps the difference in one `swap_tiles`. A layer therefore replaces
+   only the tiles it carries, and switching it off puts the base tiles back.
+6. Leaf cells of slab 0 only. Servers load the kind.
+
+**Tests.**
+- `euc_nav` `tests.rs`: `swap_tiles_is_one_step` (the result equals adding and removing one at
+  a time; the version moves once; a bad batch changes nothing), `tile_bytes_round_trip`.
+- `euc_nav_build` `tests/bake.rs`: `bake_block_is_bake_level_with_a_key_base`.
+- `euc_nav_world` unit tests: `cells_map_to_tile_keys_and_back`, `layouts_need_whole_tiles`,
+  `the_payload_round_trips`, `cut_and_damaged_payloads_are_refused_without_panicking`,
+  `tiles_outside_their_cell_are_refused`.
+- `euc_nav_world` `tests/streaming.rs`, on world partition's scripted IO:
+  `tiles_arrive_with_their_cell_and_leave_with_it`, `a_path_crosses_a_cell_edge` (a path from
+  one cell into the next is found once both are active, costs within 2% of the straight
+  line, is unreachable while only one is active, and again after the far cell goes; handles
+  into the departed cell stop resolving), `a_layer_swaps_in_its_tiles_and_gives_the_base_back`,
+  `the_higher_priority_layer_wins`, `a_bad_payload_fails_its_cell_and_leaves_nothing`,
+  `a_server_loads_nav`, `cooking_a_cell_twice_gives_the_same_bytes`.
+
+**Settings.** None. The layout takes `nav.tile_size_m` (live since NAV-03) from the caller.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build -p euc_nav_world`;
+`cargo run -p xtask -- check-deps`; `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_nav` gained no dependency. `euc_world` names no nav type. The kind never
+reads a file or blocks, and a failed `on_loaded` leaves nothing staged or in the mesh.
+`NavCellData::decode` cannot panic or allocate far past the bytes given. No hash-ordered
+container decides the order tiles enter the mesh.
 
 ### NAV-08 Hierarchical pathfinding
 
