@@ -40,4 +40,4 @@ From `engine/`, with Rust 1.99 (`engine/rust-toolchain.toml`):
 cargo run -p xtask -- ci
 ```
 
-It runs format, clippy, every test, the determinism double run, and the layer, server, settings, build plan and budgets checks, then cargo-deny 0.20 or newer, which must be installed (`--allow-missing deny` skips it and the last line says so). GitHub Actions is off for this repository, so this is the check before anything merges. `CONTRIBUTING.md` lists the system packages Linux needs, and the cmake every platform needs for libopus.
+It runs format, clippy, every test, the determinism double run, and the layer, server, settings, build plan and budgets checks, then cargo-deny 0.20 or newer, which must be installed (`--allow-missing deny` skips it and the last line says so). GitHub Actions is off for this repository, so this is the check before anything merges. `CONTRIBUTING.md` lists the system packages Linux needs, and the cmake every platform needs for libopus, and how to run the gate in a cloud container. `docs/agents.md` ("Several agents at once") says how parallel agents split and merge work.

@@ -404,6 +404,28 @@ Rules that keep tools easy for models:
 - Write errors as next steps: name the field, and list the valid choices.
 - Return pictures as PNG with `ToolOutput::with_image`.
 
+## Several agents at once
+
+The P4 work so far ran as one coordinating session and several agents, each on its own branch.
+What worked, and what cost time:
+
+- **One work package, one pull request.** Each agent expands its outline WP first, builds it,
+  sets it to `review`, passes `xtask ci` from a clean target, merges `main`, reruns its crates'
+  tests and `check-plan`, `check-settings`, `check-deps`, then squash-merges. Conflicts are nearly
+  always in `progress.md` and docs: keep both sides. For `Cargo.lock`, follow CONTRIBUTING.
+- **Split a WP that is two things** (MEM-06 and MEM-13, GEOM-05 and GEOM-15, VFX-12 and VFX-20):
+  keep the id for the first piece and add an outline with the next free id.
+- **Push as you go.** Work committed only inside an agent's container is lost when the agent
+  stops on a usage limit; a successor can start only from what is on the remote.
+- **Give each agent its own crates.** Rendering ran as four agents (materials, geometry, renderer
+  core, environment and VFX) with few conflicts; shared files took minimal edits.
+- **Say what could not run.** Without a GPU, render tests run on lavapipe: list each new golden and
+  a real-GPU run as a person check. cargo-deny and Miri are often missing in containers: say so.
+- **The board may be unreachable.** When the `eucalyptus` MCP server does not connect, the build
+  spec's status and `**Built (review).**` paragraph are the record; say in the pull request that
+  the board was not updated.
+- **Never name a model** in commit messages or pull request bodies.
+
 ## Not built yet
 
 - **Game sessions.** Sessions load the sandbox components, not a game's plugin.

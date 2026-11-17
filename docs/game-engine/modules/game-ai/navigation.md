@@ -301,6 +301,10 @@ Target total resident nav memory for the flagship client: ≤ 320 MB.
 Signatures only. Canonical names owned here: `NavMesh`, `NavTile`, `PathQuery`, `PathResult`,
 `Crowd`, `LaneGraph`, `NavLink`.
 
+As built, `NavTileKey` is `(x, z, layer)` counted from the world's corner, not `{cell, x, y,
+layer}`: a cell owns a range of global keys (`euc_nav_world::NavCellLayout`, NAV-07). The sketch
+below is unchanged until a person decides between the two.
+
 ```rust
 // ---------- Handles ----------
 /// 64-bit polygon handle: tile slot, tile generation, poly index, layer.
