@@ -363,7 +363,7 @@ pub struct TerrainFeature {
     /// `None` only in this file's tests of the CPU side.
     runtime: Option<SharedRuntime>,
     surface: TerrainSurface,
-    fallback_frames: u64,
+    fallback_draws: u64,
     config: TerrainRenderConfig,
     grid: GridDesc,
     pooled: BTreeMap<CellId, Pooled>,
@@ -394,7 +394,7 @@ impl TerrainFeature {
         TerrainFeature {
             runtime,
             surface: TerrainSurface::new(config.layer_map_size),
-            fallback_frames: 0,
+            fallback_draws: 0,
             config,
             grid: GridDesc::default(),
             pooled: BTreeMap::new(),
@@ -1084,7 +1084,7 @@ impl RenderFeature for TerrainFeature {
                 self.patches_drawn -= u64::from(count);
                 return;
             };
-            self.fallback_frames += u64::from(draw.fallback);
+            self.fallback_draws += u64::from(draw.fallback);
             Some(draw)
         };
         let pipeline = draw.map_or(gpu.depth, |draw| draw.pipeline);
@@ -1230,7 +1230,7 @@ impl RenderFeature for TerrainFeature {
                 "terrain.layers_with_maps",
                 self.surface.layers_with_maps() as u64,
             ),
-            ("terrain.fallback_frames", self.fallback_frames),
+            ("terrain.fallback_draws", self.fallback_draws),
         ]
     }
 }
