@@ -1305,7 +1305,7 @@ the PR.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-29 | todo |
+| P3b | S | PHYS-29 | review |
 
 **Goal.** A caller that uses a contact's normal as the gradient of its gap, and its gap as a
 bound, gets both with a per-query proof of their error. The default query finds the closest
