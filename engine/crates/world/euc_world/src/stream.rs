@@ -21,11 +21,16 @@
 //! backoff that doubles each time, and after [`StreamConfig::max_retries`] retries the cell
 //! stays `Unloaded` with a [`CellStreamer::failure`] until it is unwanted and wanted again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use euc_asset_db::AssetId;
 
-use crate::{CellId, CellState, DataLayerId, PayloadRecord, WorldError, WorldManifest};
+use crate::{CellId, CellState, DataLayerId, LayerState, PayloadRecord, WorldError, WorldManifest};
+
+mod layers;
+
+use layers::LayerSlot;
+pub use layers::{LayerChange, LayerCounters};
 
 /// Names one read handed to a [`CellIo`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -110,6 +115,33 @@ pub trait CellActivator {
     fn may_deactivate(&self, _cell: CellId) -> bool {
         true
     }
+
+    /// Called every tick while a data layer is being switched on for `cell`, which is already
+    /// active: make these payloads, all of `layer`, live beside what the cell has (WPART-10).
+    /// The cell's other content is not touched. An error fails the layer on this cell: what
+    /// was done is taken away with [`Self::deactivate_layer`], and it is not tried again until
+    /// the layer is switched off and on.
+    fn activate_layer(
+        &mut self,
+        _cell: CellId,
+        _layer: DataLayerId,
+        _payloads: &[LoadedPayload],
+        _budget: &mut ActivationBudget,
+    ) -> Result<StepProgress, WorldError> {
+        Ok(StepProgress::Done)
+    }
+
+    /// Called every tick while a data layer is being switched off for `cell`, which stays
+    /// active: take away what `layer` brought, and only that, whether it came with the cell or
+    /// through [`Self::activate_layer`], and whether or not that finished.
+    fn deactivate_layer(
+        &mut self,
+        _cell: CellId,
+        _layer: DataLayerId,
+        _budget: &mut ActivationBudget,
+    ) -> StepProgress {
+        StepProgress::Done
+    }
 }
 
 /// Limits of the state machine, in ticks.
@@ -184,6 +216,13 @@ struct Entry {
     attempts: u8,
     retry_at: u64,
     failure: Option<String>,
+    /// What each data layer has on this cell beyond base content (WPART-10). Filled when the
+    /// cell starts activating; changed only while it is `Active`.
+    layers: BTreeMap<DataLayerId, LayerSlot>,
+    /// The streamer's layer epoch this cell's layers were last brought in line with.
+    layers_epoch: u64,
+    /// A layer of this cell is reading, activating, deactivating or waiting to retry.
+    layers_busy: bool,
 }
 
 impl Entry {
@@ -198,12 +237,16 @@ impl Entry {
             attempts: 0,
             retry_at: 0,
             failure: None,
+            layers: BTreeMap::new(),
+            layers_epoch: 0,
+            layers_busy: false,
         }
     }
 
     fn in_flight_bytes(&self) -> u64 {
         self.reads
             .iter()
+            .chain(self.layers.values().flat_map(|slot| slot.reads.iter()))
             .filter(|r| r.ticket.is_some())
             .map(|r| u64::from(r.record.stored_bytes))
             .sum()
@@ -217,7 +260,12 @@ pub struct CellStreamer<B = Vec<u8>> {
     config: StreamConfig,
     /// Every cell that is wanted or not yet back to `Unloaded`.
     cells: BTreeMap<CellId, Entry>,
-    active_layers: BTreeSet<DataLayerId>,
+    /// The state of every layer that is not `Inactive`.
+    layer_states: BTreeMap<DataLayerId, LayerState>,
+    /// Bumped whenever a layer's state changes, so a cell knows its layers are stale.
+    layer_epoch: u64,
+    layer_changes: Vec<LayerChange>,
+    layer_counters: LayerCounters,
     transitions: Vec<CellTransition>,
     counters: StreamCounters,
     /// Scratch: the order cells are visited in this tick.
@@ -230,7 +278,10 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             manifest,
             config,
             cells: BTreeMap::new(),
-            active_layers: BTreeSet::new(),
+            layer_states: BTreeMap::new(),
+            layer_epoch: 1,
+            layer_changes: Vec::new(),
+            layer_counters: LayerCounters::default(),
             transitions: Vec::new(),
             counters: StreamCounters::default(),
             order: Vec::new(),
@@ -272,15 +323,17 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
         self.cells.get(&cell).is_some_and(|e| e.wanted)
     }
 
-    /// Payloads of a data layer are read only while the layer is on here. Base content always
-    /// is. A change applies to cells requested afterwards; switching layers on cells already
-    /// loaded is WPART-10.
+    /// Switches a data layer on (`Active`) or off (`Inactive`): [`Self::set_layer_state`]
+    /// with two states.
     pub fn set_layer_loaded(&mut self, layer: DataLayerId, loaded: bool) {
-        if loaded {
-            self.active_layers.insert(layer);
-        } else {
-            self.active_layers.remove(&layer);
-        }
+        self.set_layer_state(
+            layer,
+            if loaded {
+                LayerState::Active
+            } else {
+                LayerState::Inactive
+            },
+        );
     }
 
     /// The state of `cell`; `Unloaded` for a cell that was never wanted or is not in the
@@ -386,9 +439,10 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                 };
                 entry.reads.clear();
                 for payload in self.manifest.payloads(&record) {
+                    // Base content always; a layer's while the layer is loaded or active.
                     if payload
                         .layer
-                        .is_some_and(|layer| !self.active_layers.contains(&layer))
+                        .is_some_and(|layer| !self.layer_states.contains_key(&layer))
                     {
                         continue;
                     }
@@ -485,6 +539,7 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             }
             CellState::Loaded => {
                 if entry.wanted {
+                    self.split_layers(cell);
                     self.go(cell, tick, CellState::Activating);
                 } else {
                     entry.loaded = Vec::new();
@@ -501,6 +556,8 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
                     Ok(StepProgress::Done) => {
                         // The activator has what it needs; the staged bytes go.
                         entry.loaded = Vec::new();
+                        // Its layers are looked at once it is active.
+                        entry.layers_epoch = 0;
                         self.counters.activated += 1;
                         self.go(cell, tick, CellState::Active);
                     }
@@ -513,7 +570,12 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             }
             CellState::Active => {
                 if !entry.wanted && activator.may_deactivate(cell) {
+                    // The whole cell goes: its layers go with it, and their reads are given up.
+                    let cancelled = layers::cancel_layer_reads(entry, io);
+                    self.layer_counters.cancelled += cancelled;
                     self.go(cell, tick, CellState::Deactivating);
+                } else if entry.layers_busy || entry.layers_epoch != self.layer_epoch {
+                    self.sync_layers(cell, tick, io, activator, budget);
                 }
             }
             CellState::Deactivating => {
@@ -525,6 +587,8 @@ impl<B: AsRef<[u8]>> CellStreamer<B> {
             CellState::Unloading => {
                 entry.loaded = Vec::new();
                 entry.reads.clear();
+                entry.layers.clear();
+                entry.layers_busy = false;
                 self.go(cell, tick, CellState::Unloaded);
             }
         }

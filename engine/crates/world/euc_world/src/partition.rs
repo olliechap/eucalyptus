@@ -6,8 +6,8 @@ use euc_math::DAabb;
 
 use crate::{
     gather_sources, Activation, CellId, CellIo, CellPayloadKind, CellState, CellStreamer,
-    PartitionRole, PlanStats, PlannerConfig, PlannerSource, StreamConfig, StreamingPlanner,
-    WorldError, WorldManifest,
+    DataLayerId, DataLayerTable, LayerContext, LayerState, PartitionRole, PlanStats, PlannerConfig,
+    PlannerSource, StreamConfig, StreamingPlanner, WorldError, WorldManifest,
 };
 
 /// One world's streaming: which cells are wanted, where each is in its lifecycle, and what is
@@ -22,6 +22,10 @@ pub struct WorldPartition<B = Vec<u8>> {
     streamer: CellStreamer<B>,
     activation: Activation,
     sources: Vec<PlannerSource>,
+    /// The world's data layers and their states (WPART-10).
+    layers: DataLayerTable,
+    /// The table revision the streamer was last given.
+    layers_pushed: Option<u64>,
 }
 
 impl<B: AsRef<[u8]>> WorldPartition<B> {
@@ -32,12 +36,90 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         planner: PlannerConfig,
         stream: StreamConfig,
     ) -> Self {
+        let layers = DataLayerTable::from_manifest(role, &manifest);
+        let mut activation = Activation::new(role);
+        for (layer, priority) in layers.priorities() {
+            activation.set_layer_priority(layer, priority);
+        }
         Self {
             planner: StreamingPlanner::new(planner),
             streamer: CellStreamer::new(manifest, stream),
-            activation: Activation::new(role),
+            activation,
             sources: Vec::new(),
+            layers,
+            layers_pushed: None,
         }
+    }
+
+    /// Replaces the layer records with a table that has names and conditions, after checking
+    /// it against the manifest ([`DataLayerTable::check_against`]). Layers keep the states the
+    /// new table holds, which is `Inactive` for one just read.
+    pub fn set_layer_table(&mut self, table: DataLayerTable) -> Result<(), WorldError> {
+        table.check_against(self.streamer.manifest())?;
+        self.layers = table;
+        self.layers_pushed = None;
+        Ok(())
+    }
+
+    /// The world's data layers and their states.
+    pub fn layers(&self) -> &DataLayerTable {
+        &self.layers
+    }
+
+    /// The layer table, to apply a server's messages or drain its own.
+    pub fn layers_mut(&mut self) -> &mut DataLayerTable {
+        &mut self.layers
+    }
+
+    /// Sets a data layer's state by hand ([`DataLayerTable::set_state`]). Cells follow from
+    /// the next `update`: new cells load with it, active cells get the layer as a diff.
+    pub fn set_layer_state(
+        &mut self,
+        layer: DataLayerId,
+        state: LayerState,
+        tick: u64,
+    ) -> Result<(), WorldError> {
+        self.layers.set_state(layer, state, tick)
+    }
+
+    /// The state a data layer is set to. What one cell has of it is
+    /// [`CellStreamer::cell_layer_state`].
+    pub fn layer_state(&self, layer: DataLayerId) -> LayerState {
+        self.layers.state(layer)
+    }
+
+    /// Evaluates the layers' conditions ([`DataLayerTable::evaluate`]). Call it before
+    /// `update` whenever the context may have changed; it costs one pass over the layers.
+    pub fn evaluate_layers(&mut self, tick: u64, context: &LayerContext) -> usize {
+        self.layers.evaluate(tick, context)
+    }
+
+    /// Whether every active cell has every layer in the state it is set to
+    /// ([`CellStreamer::layers_settled`]) and the streamer has the table's latest states.
+    pub fn layers_settled(&self) -> bool {
+        self.layers_pushed == Some(self.layers.revision()) && self.streamer.layers_settled()
+    }
+
+    /// Hands the table's states to the streamer when they changed.
+    fn push_layer_states(&mut self) {
+        let revision = self.layers.revision();
+        if self.layers_pushed == Some(revision) {
+            return;
+        }
+        // Layers the table no longer has go off.
+        let stale: Vec<DataLayerId> = self
+            .streamer
+            .layer_states()
+            .map(|(id, _)| id)
+            .filter(|id| self.layers.get(*id).is_none())
+            .collect();
+        for id in stale {
+            self.streamer.set_layer_state(id, LayerState::Inactive);
+        }
+        for (layer, state) in self.layers.iter() {
+            self.streamer.set_layer_state(layer.id, state);
+        }
+        self.layers_pushed = Some(revision);
     }
 
     /// Registers another module's payload kind. Do it before the first `update`.
@@ -66,6 +148,7 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         world: &mut World,
         io: &mut dyn CellIo,
     ) -> PlanStats {
+        self.push_layer_states();
         let stats = self.planner.plan(tick, sources, &mut self.streamer);
         let mut activator = self.activation.with_world(world);
         self.streamer.update(tick, io, &mut activator);
@@ -80,7 +163,9 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         &self.streamer
     }
 
-    /// The state machine, to drain its transitions or switch a layer.
+    /// The state machine, to drain its transitions. Switch layers through
+    /// [`Self::set_layer_state`]: the table's states are handed to the streamer whenever they
+    /// change, which replaces a state set on the streamer directly.
     pub fn streamer_mut(&mut self) -> &mut CellStreamer<B> {
         &mut self.streamer
     }

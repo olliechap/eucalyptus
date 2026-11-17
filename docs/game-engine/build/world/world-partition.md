@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers (WPART-10, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,7 +16,8 @@ the cook's `assign_objects`, with the plain-data types of the API sketch. So is 
 (WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
 drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
-three together. The spatial index is built too
+three together. Data layers (WPART-10, review) have three states, conditions and an override
+order, and switch on active cells as a diff. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
 (WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
@@ -885,13 +886,174 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04, MATH-06 | todo |
+| P4 | M | WPART-04, MATH-06 | review |
 
-**Scope.** `OriginPolicy` and `OriginShift` at a tick boundary; renderer, audio and VFX consumers
-rebase in the same tick; physics keeps its own region origins. Gate: the origin shift integration
-test (no visible jump, no impulse).
+**Goal.** `OriginPolicy` owns the local origin every `f32` consumer on a client works in: it
+keeps the origin within `world.rebase_distance_m` of the primary streaming source, on a 1 km
+grid, and when it moves the origin it publishes one `OriginShift` at the tick boundary. Servers
+never rebase. The renderer can take its scene origin from the policy.
 
-**Spec.** Task slicing step 9; What to build item 12; invariants 4 and 5.
+**Read first.** Module spec: What to build item 12, "Origin rebasing and coordinates",
+`world.rebase_distance_m` in the settings table, the origin shift rows of Performance budgets
+and Testing, invariants 4 and 5, WORLD-D5, and the trap about `f32` positions in persistence.
+Math spec: "Coordinate spaces and precision"; MATH-06's Built paragraph (what an `f32` frame
+holds at 2 km). `euc_world/src/types.rs` (`OriginShift`, `PartitionRole`), `src/planner.rs`
+(`PlannerSource`, `gather_sources`, the priority order). `euc_renderer/src/renderer.rs`
+(`REBASE_DISTANCE_M` and the rebase in `render`), `src/scene.rs` (`GpuScene::rebase`);
+`euc_vfx/src/feature.rs` (`sim_origin`); `euc_audio_world/src/lib.rs` (positions are `WorldPos`).
+
+**Change.**
+- `crates/world/euc_world/src/origin.rs` (new): the policy, its config, the `LocalOrigin`
+  resource, `update_origin`, and `OriginShift::delta_m` and `rebase_local`.
+- `crates/world/euc_world/tests/origin.rs` (new): the long-path tests.
+- `crates/world/euc_world/src/lib.rs`: the `mod` line and re-exports only.
+- `crates/rendering/euc_renderer/src/renderer.rs`: `Renderer::set_origin` and
+  `external_origin`; `tests/external_origin.rs` (new).
+
+**API.**
+
+```rust
+// euc_world
+pub struct OriginConfig { pub rebase_distance_m: f64, pub snap_m: f64, pub role: PartitionRole }
+impl Default for OriginConfig; // 2,000 m, 1,000 m, Client
+impl OriginConfig {
+    pub fn for_rebase_distance(rebase_distance_m: f64, role: PartitionRole) -> OriginConfig;
+    pub fn validate(&self) -> Result<(), WorldError>;
+}
+pub struct LocalOrigin(pub WorldPos); // Resource
+impl LocalOrigin {
+    pub fn to_local(&self, pos: WorldPos) -> Vec3;
+    pub fn to_world(&self, local: Vec3) -> WorldPos;
+}
+pub struct OriginStats { pub shifts: u64, pub last_shift_tick: Option<u64> }
+pub struct OriginPolicy { /* config, origin, stats */ }
+impl OriginPolicy {
+    pub fn new(config: OriginConfig) -> Result<OriginPolicy, WorldError>;
+    pub fn config(&self) -> &OriginConfig;
+    pub fn local_origin(&self) -> WorldPos;
+    pub fn stats(&self) -> OriginStats;
+    pub fn snap(&self, pos: WorldPos) -> WorldPos;
+    pub fn primary_source<'a>(&self, sources: &'a [PlannerSource]) -> Option<&'a PlannerSource>;
+    pub fn update(&mut self, tick: u64, sources: &[PlannerSource]) -> Option<OriginShift>;
+}
+impl OriginShift {
+    pub fn delta_m(&self) -> DVec3;
+    pub fn rebase_local(&self, local: Vec3) -> Vec3;
+}
+pub fn update_origin(world: &mut World, policy: &mut OriginPolicy, tick: u64,
+    scratch: &mut Vec<PlannerSource>) -> Option<OriginShift>;
+
+// euc_renderer
+impl Renderer {
+    pub fn set_origin(&mut self, origin: Option<WorldPos>);
+    pub fn external_origin(&self) -> Option<WorldPos>;
+}
+```
+
+**Steps.**
+1. `update` runs once a tick at the tick boundary. It picks the primary source, and when that
+   is farther than the rebase distance from the origin it moves the origin to the grid point
+   nearest the source and returns the shift with the tick. One shift a tick at most; a teleport
+   is one shift, not a walk.
+2. The distance and the grid are 3D. The spec says "the nearest 1 km grid point under the
+   source"; on the ground that is the same thing (a source below 500 m keeps the origin's
+   height at 0), and an aircraft at 10 km gets an origin near it, which it needs: an `f32`
+   height of 10,000 m has 1 mm steps.
+3. The primary source is the one of highest priority in the planner's order; among equals, the
+   one nearest the current origin, so two split-screen players far apart do not pull the
+   origin back and forth. Non-finite positions are passed over. The choice does not depend on
+   the order of the sources.
+4. An origin is a whole number of metres on every axis, so origins and their differences are
+   exact in `f32` and `f64`, and an origin has one bit pattern (no −0.0). `validate` requires
+   the rebase distance to be at least the snap: after a shift the source is within 0.87 of a
+   snap of the new origin, so it must travel before the next shift, and a source pacing across
+   the boundary shifts the origin once.
+5. A server's policy never moves: `update` returns `None` and the origin stays at the world
+   origin. An editor rebases as a client does.
+6. `update_origin` is the ECS form: it gathers the world's `StreamingSource`s, updates the
+   policy, keeps the `LocalOrigin` resource equal to it and sends the `OriginShift` event. ECS
+   events sent in one tick are read in the next, which is the spec's "published in `PostTick`,
+   applied before the next `Extract`".
+7. Consumers. Positions in this engine are stored as `WorldPos` and converted each frame, so
+   a consumer rebases by using the new origin, not by patching stored `f32`s;
+   `OriginShift::rebase_local` is there for one that does keep `f32` positions (it sums in
+   `f64` and rounds once). The renderer already rebases its GPU scene by itself, to the main
+   camera at 2,048 m; `Renderer::set_origin` hands that origin to the policy's owner instead,
+   and the scene is rebased at the start of the next `render`. VFX reads the scene's origin
+   each frame and already moves its simulated particles by the difference (`sim_origin`), so
+   it follows the renderer in the same frame. The audio engine and `euc_audio_world` hold
+   `WorldPos` and work relative to the listener: they have no local frame to rebase. Physics
+   is not touched.
+
+**Tests.** `euc_world/src/origin.rs`: `default_config_matches_the_settings`,
+`a_config_that_could_not_hold_the_origin_steady_is_refused`,
+`the_origin_stays_while_the_source_is_within_the_rebase_distance`,
+`a_shift_snaps_to_the_grid_point_nearest_the_source`,
+`a_shift_happens_once_and_the_origin_then_holds`, `servers_never_rebase`,
+`the_primary_source_is_the_highest_priority_then_the_nearest`,
+`two_players_far_apart_do_not_pull_the_origin_back_and_forth`,
+`rebasing_a_local_position_matches_converting_it_afresh` and
+`update_origin_sends_the_event_and_keeps_the_resource`. `euc_world/tests/origin.rs`:
+`the_origin_stays_within_reach_over_ten_thousand_tick_paths` (invariant 4: 24 seeded paths on
+foot, by car, by aircraft and by debug camera, some with teleports, under four configs),
+`the_same_path_gives_the_same_shifts`, `shifts_are_far_apart_without_teleports`,
+`a_source_pacing_across_the_boundary_shifts_once` and
+`a_shift_moves_nothing_a_viewer_could_see`. `euc_renderer/tests/external_origin.rs` (GPU; they
+return early with no adapter): `an_origin_shift_does_not_change_the_picture` and
+`a_set_origin_is_kept_until_it_is_handed_back`.
+
+**Settings.** None change. `OriginConfig::default()` carries the default of
+`world.rebase_distance_m`, and `OriginConfig::for_rebase_distance` takes a resolved value; the
+key is not live until the plugin reads it from a game's resolved values (WPART-14).
+
+**Done when.** `cargo test -p euc_world -p euc_renderer` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No clock and no hash container in `origin.rs`. `update` cannot panic on any `f64`.
+The origin is the same for any order of sources. The renderer's own rebase rule is unchanged
+when no origin is set. `euc_world` gains no dependency and the renderer gains no edge to it.
+
+**Built (review).** As above. Provisional on: WPART-04 (review), MATH-06 (review). What the
+tests measured: across the shifts of a 30,000-tick flight, the vector from the viewer to a
+thing within 100 m changes by at most 0.144 mm, all of it the rounding of the frame being
+left; on lavapipe, a picture of four cubes 7.5 km out drawn before and after a 1.4 km shift of
+the scene origin differs in 0 pixels. Choices made here:
+- **3D distance and a 3D grid** (step 2), for games that fly.
+- **The nearest of several equal sources** (step 3). One origin cannot serve two players
+  4 km apart; a game with such a split screen gives each view its own renderer origin, which
+  this does not forbid.
+- **The grid shrinks with a small rebase distance** (`for_rebase_distance`: half the
+  distance, in whole metres, below 1 km), so every value in the setting's 500 m to 10 km range
+  gives a steady config. The spec fixes the grid at 1 km; that holds from 1 km up.
+- **`WorldError::BadGrid` carries a bad origin config**: `types.rs` is shared with sessions
+  building other parts of this crate, and a new variant there was not worth the collision.
+- **The policy is a plain struct updated once a tick**, like the planner. `WorldPartition`
+  (WPART-06) does not hold one yet, so the sketch's `WorldPartition::local_origin` is
+  `OriginPolicy::local_origin` and the `LocalOrigin` resource for now.
+- **The renderer takes an origin, not an event**: `euc_renderer` has no crate edge to
+  `euc_world` (the spec lists the peer edge; `layers.ron` does not have it yet), and a
+  `WorldPos` setter needs none.
+
+The gate (renderer, audio and VFX rebasing in the same tick with no visible jump, physics
+unaffected) is met in parts, and what is left is named:
+- Renderer and VFX: built and tested as above, driven by hand in the test.
+- Audio: nothing to rebase (step 7).
+- **Follow-up, WPART-14 (the plugin):** a client system that calls `update_origin` in
+  `PostTick` and passes each `OriginShift::new_origin` to `Renderer::set_origin`, with the
+  `euc.world.origin_shift` span and its 0.2 ms budget monitor, and `world.rebase_distance_m`
+  read from the game's resolved settings and made live. Nothing calls `update_origin` outside
+  tests until then, so a game still gets the renderer's own rebase.
+- **Follow-up, WPART-14:** `WorldPartition::local_origin` once the struct holds the policy.
+- **Follow-up, with the plugin:** the spec's physics test (100 stacked boxes and a car at
+  80 m/s, trajectories with and without forced shifts, error ≤ 0.1 mm, no impulse). Physics
+  never reads the origin, so it holds by construction; the test belongs in a crate above
+  both, `euc_verify_scenes`, when a scene has a partition.
+- **Follow-up, REND:** `REBASE_DISTANCE_M` stays the renderer's fallback for games without a
+  partition; geometry, lighting and environment features read `ctx.scene.origin()` each frame
+  and were not audited one by one for state kept across an origin change (the VFX feature was).
+
+Still open:
+- Person check: watch a shift on a real GPU in the P4 game once the plugin exists (the
+  lavapipe test compares still pictures, not motion).
 
 ### WPART-08 HLOD proxies: data model and merged meshes
 
@@ -1259,12 +1421,227 @@ screenshots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06 | todo |
+| P4 | M | WPART-06 | review |
 
-**Scope.** `DataLayer` assets with runtime states, priority order and conditions; switches stream as
-diffs. Gate: a night layer toggles without a full reload.
+**Goal.** A data layer has a record (`DataLayer`: name, kind, priority, replicated, condition) and
+one of three run-time states (inactive, loaded, active), set by hand, by a condition or, for a
+replicated layer, by the server. Changing a layer's state on cells that are already active is a
+diff: only that layer's payloads are read and activated, or deactivated and dropped; the cell
+stays `Active` and its base content is neither despawned nor read again. Layers that hold the same
+object override it in priority order, and what is live depends only on which layers are on.
 
-**Spec.** Task slicing step 11; What to build item 9.
+**Read first.** Module spec: What to build item 9, the `DataLayer` block of the API sketch,
+"Network messages" under Data formats, WORLD-D8, invariants 3 and 7. `euc_world/src/stream.rs`
+(the request-time layer filter of WPART-03), `src/activate.rs` and `src/entities.rs` (WPART-06),
+`src/manifest.rs` (`ManifestLayer`, a cell's `layers_mask`), `src/partition.rs`.
+
+**Change.** `euc_world`: new `src/layers.rs` (records, conditions, the table), `src/stream/layers.rs`
+(the per-cell layer slots of the state machine), `src/activate/layers.rs` (what each layer has
+live, and overrides), `tests/layers.rs`; edits to `src/stream.rs` (layer states in place of the
+loaded set, two defaulted `CellActivator` methods, the slot hooks), `src/activate.rs` (three
+defaulted `CellPayloadKind` methods, per-layer bookkeeping), `src/partition.rs` (the table and its
+hand-over to the streamer), `src/types.rs` (`WorldError::BadLayers`, serde on three types),
+`src/lib.rs` (a `mod` line and re-exports); new dependency `serde`. No manifest or payload format
+change, and no cook change.
+
+**API.**
+
+```rust
+// ---------- layers.rs ----------
+pub const LAYER_SEASONS: usize = 4;  pub const MAX_CONDITION_DEPTH: usize = 8;
+pub enum LayerCondition { Manual, Always, HourRange { from: f32, to: f32 },
+    Seasons { in_season: [bool; LAYER_SEASONS] }, Flag(String), Not(Box<LayerCondition>),
+    All(Vec<LayerCondition>), Any(Vec<LayerCondition>) }
+impl LayerCondition { pub fn holds(&self, context: &LayerContext) -> bool; }
+pub struct LayerContext { pub hour: f32, pub season: u8, pub flags: BTreeSet<String> }
+pub struct DataLayer { pub id: DataLayerId, pub name: String, pub kind: DataLayerKind,
+    pub priority: i16, pub replicated: bool, pub condition: LayerCondition }
+impl DataLayer { pub fn from_manifest(layer: ManifestLayer) -> Self;
+    pub fn manifest_layer(&self) -> ManifestLayer; }
+pub struct LayerStateMsg { pub layer: DataLayerId, pub state: LayerState, pub tick: u64 }
+pub struct DataLayerTable;
+impl DataLayerTable {
+    pub fn new(role: PartitionRole, layers: Vec<DataLayer>) -> Result<Self, WorldError>;
+    pub fn from_manifest<B: AsRef<[u8]>>(role: PartitionRole, manifest: &WorldManifest<B>) -> Self;
+    pub fn from_ron(role: PartitionRole, text: &str) -> Result<Self, WorldError>;
+    pub fn to_ron(&self) -> Result<String, WorldError>;
+    pub fn check_against<B: AsRef<[u8]>>(&self, manifest: &WorldManifest<B>) -> Result<(), WorldError>;
+    pub fn role(&self) -> PartitionRole;  pub fn len(&self) -> usize;  pub fn is_empty(&self) -> bool;
+    pub fn get(&self, id: DataLayerId) -> Option<&DataLayer>;
+    pub fn by_name(&self, name: &str) -> Option<&DataLayer>;
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&DataLayer, LayerState)> + '_;
+    pub fn state(&self, id: DataLayerId) -> LayerState;
+    pub fn is_overridden(&self, id: DataLayerId) -> bool;
+    pub fn revision(&self) -> u64;
+    pub fn override_order(&self) -> Vec<DataLayerId>;   // lowest first: priority, then id
+    pub fn winner(&self, a: DataLayerId, b: DataLayerId) -> Option<DataLayerId>;
+    pub fn priorities(&self) -> BTreeMap<DataLayerId, i16>;
+    pub fn set_state(&mut self, id: DataLayerId, state: LayerState, tick: u64) -> Result<(), WorldError>;
+    pub fn clear_override(&mut self, id: DataLayerId);
+    pub fn evaluate(&mut self, tick: u64, context: &LayerContext) -> usize;
+    pub fn drain_messages(&mut self) -> std::vec::Drain<'_, LayerStateMsg>;  // server
+    pub fn replicated_states(&self, tick: u64) -> Vec<LayerStateMsg>;        // server, for a joiner
+    pub fn apply_message(&mut self, message: LayerStateMsg) -> bool;         // client
+}
+
+// ---------- stream.rs, stream/layers.rs ----------
+pub trait CellActivator { /* as before, plus, both defaulted to Done: */
+    fn activate_layer(&mut self, cell: CellId, layer: DataLayerId, payloads: &[LoadedPayload],
+        budget: &mut ActivationBudget) -> Result<StepProgress, WorldError>;
+    fn deactivate_layer(&mut self, cell: CellId, layer: DataLayerId,
+        budget: &mut ActivationBudget) -> StepProgress;
+}
+pub struct LayerChange { pub tick: u64, pub cell: CellId, pub layer: DataLayerId, pub state: LayerState }
+pub struct LayerCounters { /* requests, reads_done, cancelled, read_failures, failed, activated,
+    deactivated */ }
+impl<B: AsRef<[u8]>> CellStreamer<B> {
+    pub fn set_layer_state(&mut self, layer: DataLayerId, state: LayerState);
+    pub fn set_layer_loaded(&mut self, layer: DataLayerId, loaded: bool); // Active or Inactive
+    pub fn layer_state(&self, layer: DataLayerId) -> LayerState;
+    pub fn layer_states(&self) -> impl Iterator<Item = (DataLayerId, LayerState)> + '_;
+    pub fn cell_layer_state(&self, cell: CellId, layer: DataLayerId) -> LayerState;
+    pub fn layer_failure(&self, cell: CellId, layer: DataLayerId) -> Option<&str>;
+    pub fn layers_settled(&self) -> bool;
+    pub fn layer_counters(&self) -> LayerCounters;
+    pub fn drain_layer_changes(&mut self) -> std::vec::Drain<'_, LayerChange>;
+}
+
+// ---------- activate.rs, activate/layers.rs ----------
+pub trait CellPayloadKind { /* as before, plus: */
+    fn on_layer_activate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World); // default: on_activate
+    fn on_layer_deactivate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World); // default: nothing
+    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, world: &mut World);   // default: nothing
+}
+pub struct CellLayerActivated { pub cell: CellId, pub layer: DataLayerId }    // Event
+pub struct CellLayerDeactivated { pub cell: CellId, pub layer: DataLayerId }  // Event
+pub struct ActivationCounters { /* as before, plus overrides_applied, overrides_restored,
+    override_components_skipped */ }
+impl Activation {
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
+    pub fn layer_entities(&self, cell: CellId, layer: DataLayerId) -> &[Entity];
+    pub fn overridden_entities(&self, cell: CellId) -> usize;
+}
+
+// ---------- partition.rs, types.rs ----------
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn set_layer_table(&mut self, table: DataLayerTable) -> Result<(), WorldError>;
+    pub fn layers(&self) -> &DataLayerTable;
+    pub fn layers_mut(&mut self) -> &mut DataLayerTable;
+    pub fn set_layer_state(&mut self, layer: DataLayerId, state: LayerState, tick: u64) -> Result<(), WorldError>;
+    pub fn layer_state(&self, layer: DataLayerId) -> LayerState;
+    pub fn evaluate_layers(&mut self, tick: u64, context: &LayerContext) -> usize;
+    pub fn layers_settled(&self) -> bool;
+}
+pub enum WorldError { /* as before, plus */ BadLayers(String) }
+```
+
+**Steps.**
+1. **States.** The streamer keeps a state per layer. A cell requested afterwards reads the
+   payloads of every layer that is `Loaded` or `Active` with its base content. When it starts
+   activating, what was read is sorted: base content, then each active layer by priority then
+   id, goes to the activator in one call, as before; a `Loaded` layer's bytes are kept staged;
+   a layer switched off since the request is dropped.
+2. **The diff.** An `Active` cell whose layers are stale (a layer epoch says so, so an idle cell
+   costs one comparison a tick) walks the layers in its `layers_mask`. Per cell and layer a slot
+   goes `Reading → Staged → Activating → Active` and back through `Deactivating`; `Staged` is
+   the `Loaded` state. Reads are cancelled when the layer goes off or the cell goes, time out and
+   retry with the cell machine's backoff, and a layer out of retries or refused by the activator
+   is failed on that cell until it is switched off and on. An active layer keeps no bytes, so
+   `Active → Loaded` reads that layer again. The cell makes no transition for any of it.
+3. **Activation.** `Activation` records what each layer spawned on a cell. `activate_layer` stages
+   the layer's payloads with their kinds (`on_loaded`, then `on_layer_activate`), spawns its
+   entities within the budget and sends `CellLayerActivated`; `deactivate_layer` is the reverse.
+   A whole cell going takes its layers with it through the cell callbacks alone.
+4. **Overrides.** For each guid, the sources are the base payload and the active layers of the
+   cell that hold it, in override order. The lowest source owns the entity, which has exactly
+   that source's components; each higher source's values win on the components the entity has.
+   A component the owner lacks is not added (the ECS cannot remove a component by path, so it
+   could not be undone) and is counted. When the owner leaves or a source arrives below it, the
+   entity is spawned again from the new owner, so the result is what a fresh load gives. An
+   entity that is live but not the cell's is left alone, as in WPART-06.
+5. **Records and conditions.** `DataLayerTable` holds the records and states. `evaluate` sets
+   every conditioned layer from a caller-filled `LayerContext` (hour, season, flags);
+   `set_state` on a conditioned layer is an override until `clear_override`. A replicated layer
+   is the server's: on a client its condition is not evaluated and `set_state` is refused; the
+   server queues a `LayerStateMsg` per change and a client applies them, ignoring one older than
+   the last. `WorldPartition` builds the table from the manifest, takes a richer one from RON
+   after `check_against`, and hands its states to the streamer whenever they change.
+
+**Tests.** `tests/layers.rs`. The table: `conditions_hold_by_hour_season_and_flag`,
+`a_table_refuses_records_it_cannot_run`, `a_table_round_trips_and_is_checked_against_the_manifest`,
+`conditions_switch_layers_and_an_override_holds_until_cleared`,
+`a_replicated_layer_is_the_servers_to_decide`, `the_override_order_is_priority_then_id`. On live
+cells: `a_night_layer_toggles_without_the_base_being_despawned_or_read_again` (the gate: three
+toggles, the same base entities alive with their values, the base asset read once, no cell
+transition, only the layer's entities ever despawned),
+`a_cell_requested_with_the_layer_on_comes_up_with_it_in_one_load`,
+`a_loaded_layer_is_staged_and_goes_live_without_another_read`,
+`a_layer_the_cell_has_nothing_in_costs_nothing`,
+`an_override_changes_an_entity_of_the_cell_and_is_put_back`,
+`the_highest_active_layer_wins_whatever_the_order_of_switches`,
+`an_override_does_not_add_a_component_the_entity_lacks`,
+`a_layer_does_not_override_an_entity_that_is_not_the_cells`,
+`a_layer_switch_is_sliced_by_the_activation_budget`,
+`switching_off_while_the_layer_is_coming_cancels_or_undoes_it`,
+`a_failed_layer_read_is_retried_then_fails_until_switched_off_and_on`,
+`a_layer_payload_that_does_not_decode_fails_the_layer_not_the_cell`,
+`a_cell_that_goes_takes_its_layers_with_it`,
+`a_payload_kind_is_told_when_a_layer_comes_and_goes_on_a_live_cell`,
+`random_layer_switches_end_where_a_fresh_load_does` (property: 60 seeded runs of cells coming and
+going and three layers moving between all three states on slow, jittery, failing IO with a small
+slice; what is live at the end equals a fresh load of the same cells and states, no guid is ever
+live twice, and no wanted cell leaves `Active`), `the_same_seed_gives_the_same_layer_changes`,
+`the_partition_switches_layers_by_condition_around_a_source`.
+
+**Settings.** None: the module has no layer setting, and no key becomes live.
+
+**Done when.** `cargo test -p euc_world`, `cargo run -p xtask -- check-server` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The gate fails if a layer switch sends the cell through `Deactivating`. `euc_world`
+still names no component type: overrides go through `get_value` and `set_value` by path. No
+`HashMap` and no clock in the new files. A cell with no stale layer does no layer work.
+
+**Built (review).** As above. Provisional on: WPART-06 (review). Differences from the module
+spec's sketch and choices made here:
+- **A layer's records come from two places.** The manifest already lists id, kind, priority and
+  replicated; it has no room for a name or a condition, and its format is not changed here. The
+  rest is a RON list of `DataLayer` records (`DataLayerTable::from_ron`), checked against the
+  manifest. `DataLayer` is not a `Reflect` asset yet: nothing in this module is, and the
+  condition tree needs `Box`, which reflection does not have.
+- **Conditions read plain data.** `euc_world` has no clock and may not depend on time-weather or
+  gameplay (both depend on it), so the caller fills a `LayerContext`. Seasons are four indices
+  the caller maps its calendar onto.
+- **Loaded means staged bytes, nothing live**, per cell. An active layer keeps no bytes, so
+  going back to `Loaded` costs one read of that layer; keeping every active layer's bytes would
+  double its memory for a rare switch.
+- **Overrides are order-independent by construction** (step 4), which costs a respawn of a
+  shared entity when its owner changes: its guid stays and its `Entity` id changes. The
+  alternative, first-come ownership, made the world depend on the order of switches.
+- **An override changes components and does not add them.** Lifting that needs
+  `World::remove_value` by path in `euc_ecs`. A layer cannot hide a base object either; put the
+  object in a layer that is on when it should show.
+- **Payload kinds get three new callbacks with defaults**, so the kinds other modules already
+  have keep compiling: by default a layer that arrives on a live cell is made live with
+  `on_activate`, and its data stays until the cell goes. A kind whose data must leave with its
+  layer implements all three.
+- **`CellActivated` is not sent for a layer switch**; `CellLayerActivated` and
+  `CellLayerDeactivated` are, and `LayerChange` is the streamer's log of the same.
+- **The table decides, the streamer follows.** `WorldPartition` hands the table's states over
+  each time they change, so a state set on its streamer directly is replaced; standalone
+  streamers still use `set_layer_state`.
+- `LayerStateMsg` is plain data: replication carries it (the spec's server event), and
+  `replicated_states` gives a joining client the current states. Nothing in `euc_replication`
+  sends it yet.
+- Not built: `StreamingSource::layers` (extra layers one source needs) is still not read by
+  the planner; it needs per-cell wanted layers and is left to a later package. A layer switch
+  has no IO priority of its own: its reads carry the cell's due tick.
+
+Still open:
+- Person check: the three-state semantics and the override rule above are design the module
+  spec leaves open ("layer override resolution"); read them before games author layers on them.
+- The `ECS` request: `World::remove_value` by component path, so an override can add a
+  component and take it away again.
 
 ### WPART-11 Level instances
 
