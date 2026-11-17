@@ -1,0 +1,26 @@
+[package]
+name = "euc_geometry_build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_geometry_format = { workspace = true }
+# Meshlet building, cluster partitioning and locked-boundary simplification (MIT).
+meshopt = { workspace = true }
+thiserror = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# A cook step is a pure function of its inputs: no wall clock, unseeded RNG or default-hasher
+# containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

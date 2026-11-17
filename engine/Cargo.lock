@@ -1394,6 +1394,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_geometry_build"
+version = "0.1.0"
+dependencies = [
+ "euc_geometry_format",
+ "meshopt",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_geometry_format"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_input"
 version = "0.1.0"
 dependencies = [
@@ -2226,6 +2242,7 @@ version = "0.1.0"
 dependencies = [
  "euc_asset_db",
  "euc_asset_pipeline",
+ "euc_ddc",
  "euc_math",
  "euc_reflect",
  "euc_world",
