@@ -1258,6 +1258,7 @@ dependencies = [
  "euc_verify_harness",
  "euc_verify_scenes",
  "euc_vfx",
+ "euc_weather",
  "getrandom 0.4.3",
  "ron",
  "serde",
@@ -2214,11 +2215,13 @@ dependencies = [
 name = "euc_weather"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_ecs",
  "euc_kernel",
  "euc_math",
  "euc_reflect",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
