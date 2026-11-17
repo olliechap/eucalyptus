@@ -23,6 +23,7 @@ pub mod scene;
 pub mod settings;
 pub mod shaders;
 pub mod shading_model;
+pub mod static_instance;
 #[cfg(feature = "test-scene")]
 pub mod test_scene;
 pub mod texture;
@@ -82,13 +83,17 @@ pub use render_world::RenderWorld;
 pub use renderer::{FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};
 pub use scene::{
     GpuScene, InstanceDesc, InstanceId, InstanceOverrides, MaskedShadowDraw, MaterialId,
-    MaterialParams, SceneStats, TranslucentDraw, FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_MIRRORED,
-    FLAG_NO_DECALS, MATERIAL_FLAG_FEATURE_DRAWN, MATERIAL_FLAG_NO_DECALS,
-    MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED, MATERIAL_FLAG_TRANSLUCENT,
-    MATERIAL_FLAG_TWO_SIDED,
+    MaterialParams, SceneRebase, SceneStats, StaticCellId, TranslucentDraw, FLAG_CAST_SHADOW,
+    FLAG_HIDDEN, FLAG_MIRRORED, FLAG_NO_DECALS, MATERIAL_FLAG_FEATURE_DRAWN,
+    MATERIAL_FLAG_NO_DECALS, MATERIAL_FLAG_NO_DECAL_NORMALS, MATERIAL_FLAG_RESOLVED,
+    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED,
 };
 pub use settings::RendererSettings;
 pub use shading_model::{ShadingModelDesc, ShadingModelResource, ShadingModelTable};
+pub use static_instance::{
+    NotCompact, StaticInstance, MAX_STATIC_CELLS, STATIC_CELL_STRIDE, STATIC_FLAG_MASK,
+    STATIC_INSTANCE_BYTES,
+};
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{translucent_layout_desc, TranslucencyFeature};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
