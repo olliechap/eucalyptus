@@ -20,9 +20,11 @@
 
 use std::collections::BTreeMap;
 
+pub mod fallback;
 pub mod impostor;
 
-pub use euc_geometry_format::{Cluster, ClusterMesh, Cut, FormatError, Sphere};
+pub use euc_geometry_format::{Cluster, ClusterMesh, Cut, FallbackMesh, FormatError, Sphere};
+pub use fallback::{build_fallback, FallbackStats};
 
 /// The version of the builder's output. Bump it whenever the same input gives other bytes, so
 /// caches keyed on it miss.
@@ -368,10 +370,41 @@ fn check(mesh: &SourceMesh, settings: &ClusterBuildSettings) -> Result<(), Geome
     Ok(())
 }
 
-/// Builds the cluster hierarchy of `mesh`.
+/// What one group of a level came to: its simplified clusters and the simplification's error,
+/// or `None` when it would not simplify. Opaque: a [`GroupMap`] only passes it back.
+pub struct GroupOutput(Result<Option<(Vec<Built>, f32)>, GeometryBuildError>);
+
+/// Runs the groups of one level, which do not depend on each other, possibly on many threads.
+/// `map` must return `f(0)` to `f(count - 1)` in that order, so the output does not depend on
+/// how the work was spread.
+pub trait GroupMap {
+    fn map(&self, count: usize, f: &(dyn Fn(usize) -> GroupOutput + Sync)) -> Vec<GroupOutput>;
+}
+
+/// Runs every group on the calling thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Serial;
+
+impl GroupMap for Serial {
+    fn map(&self, count: usize, f: &(dyn Fn(usize) -> GroupOutput + Sync)) -> Vec<GroupOutput> {
+        (0..count).map(f).collect()
+    }
+}
+
+/// Builds the cluster hierarchy of `mesh` on the calling thread.
 pub fn build_cluster_mesh(
     mesh: &SourceMesh,
     settings: &ClusterBuildSettings,
+) -> Result<(ClusterMesh, BuildStats), GeometryBuildError> {
+    build_cluster_mesh_with(mesh, settings, &Serial)
+}
+
+/// Builds the cluster hierarchy of `mesh`, simplifying the groups of each level through `map`.
+/// The bytes are the same for any `map` that keeps the order.
+pub fn build_cluster_mesh_with(
+    mesh: &SourceMesh,
+    settings: &ClusterBuildSettings,
+    map: &dyn GroupMap,
 ) -> Result<(ClusterMesh, BuildStats), GeometryBuildError> {
     check(mesh, settings)?;
     let position_bytes: Vec<u8> = mesh
@@ -462,6 +495,7 @@ pub fn build_cluster_mesh(
             &mut permanent,
             &mut out,
             &mut stats,
+            map,
         )?;
     }
 
@@ -530,6 +564,7 @@ fn build_section(
     permanent: &mut [bool],
     out: &mut ClusterMesh,
     stats: &mut BuildStats,
+    map: &dyn GroupMap,
 ) -> Result<(), GeometryBuildError> {
     let settings = work.settings;
     let mut pending: Vec<Pending> = Vec::new();
@@ -571,16 +606,34 @@ fn build_section(
 
         let mut next: Vec<Pending> = Vec::new();
         let mut simplified_any = false;
-        for group in &groups {
-            let merged: Vec<u32> = group
+        let merged_of = |group: &[usize]| -> Vec<u32> {
+            group
                 .iter()
                 .flat_map(|c| pending[*c].indices.iter().copied())
-                .collect();
-            let target = ((merged.len() / 3) as f32 * settings.simplify_ratio) as usize * 3;
-            let (simplified, error) = work.simplify(&merged, &vertex_locks, target.max(3))?;
-            let stuck = simplified.is_empty()
-                || simplified.len() as f32 > merged.len() as f32 * settings.stuck_ratio;
-            if stuck {
+                .collect()
+        };
+        // The groups of a level are simplified and split apart, then put in order.
+        let results = map.map(groups.len(), &|g| {
+            GroupOutput((|| {
+                let merged = merged_of(&groups[g]);
+                let target = ((merged.len() / 3) as f32 * settings.simplify_ratio) as usize * 3;
+                let (simplified, error) = work.simplify(&merged, &vertex_locks, target.max(3))?;
+                let stuck = simplified.is_empty()
+                    || simplified.len() as f32 > merged.len() as f32 * settings.stuck_ratio;
+                if stuck {
+                    return Ok(None);
+                }
+                Ok(Some((work.clusterize(&simplified)?, error)))
+            })())
+        });
+        if results.len() != groups.len() {
+            return Err(GeometryBuildError::Input(
+                "the group map returned the wrong number of groups".into(),
+            ));
+        }
+        for (group, result) in groups.iter().zip(results) {
+            let Some((built_clusters, error)) = result.0? else {
+                let merged = merged_of(group);
                 // These clusters stay in every cut from here up, so what they touch must
                 // never move again.
                 stats.stuck_groups += 1;
@@ -588,7 +641,7 @@ fn build_section(
                     permanent[work.remap[*i as usize] as usize] = true;
                 }
                 continue;
-            }
+            };
             simplified_any = true;
             let spheres: Vec<Sphere> = group.iter().map(|c| pending[*c].lod_bounds).collect();
             let group_bounds = sphere_of_spheres(&spheres);
@@ -602,7 +655,7 @@ fn build_section(
                 child.parent_error = group_error;
                 child.parent_bounds = group_bounds;
             }
-            for built in work.clusterize(&simplified)? {
+            for built in built_clusters {
                 let place = emit(out, &built, section, level, group_error, group_bounds);
                 next.push(Pending {
                     indices: built.indices,
