@@ -1,6 +1,6 @@
-//! The `r.env.*` settings the analytic sky and height fog honour, from
-//! `environment.settings.ron`. Keys for clouds, volumetric fog grids, water and the atmosphere
-//! LUTs wait for those features.
+//! The `r.env.*` settings the sky, the atmosphere and height fog honour, from
+//! `environment.settings.ron`. Keys for clouds, volumetric fog grids and water wait for those
+//! features.
 
 use euc_reflect::settings::SettingValue;
 
@@ -8,12 +8,25 @@ use euc_reflect::settings::SettingValue;
 pub const FOG_FAR_M: &str = "r.env.fog_far_m";
 /// `r.env.competitive_max_extinction`: the most fog extinction per metre in competitive modes.
 pub const COMPETITIVE_MAX_EXTINCTION: &str = "r.env.competitive_max_extinction";
-/// `r.env.debug_view`: `fog_media` and `fog_inscatter` are drawn; the others need features
-/// that are not built and draw nothing.
+/// `r.env.debug_view`: `fog_media`, `fog_inscatter` and, with the atmosphere on,
+/// `atmosphere_luts` are drawn; the others need features that are not built and draw nothing.
 pub const DEBUG_VIEW: &str = "r.env.debug_view";
+/// `r.env.sky_view_steps`: raymarch steps per texel of the atmosphere's sky-view table.
+pub const SKY_VIEW_STEPS: &str = "r.env.sky_view_steps";
+/// `r.env.aerial_perspective`: whether the atmosphere scatters light over distant geometry.
+pub const AERIAL_PERSPECTIVE: &str = "r.env.aerial_perspective";
+/// `r.env.aerial_far_km`: how far the aerial-perspective volume reaches, in kilometres.
+pub const AERIAL_FAR_KM: &str = "r.env.aerial_far_km";
 
 /// Every key [`EnvSettings::apply`] reads.
-pub const KEYS: &[&str] = &[FOG_FAR_M, COMPETITIVE_MAX_EXTINCTION, DEBUG_VIEW];
+pub const KEYS: &[&str] = &[
+    FOG_FAR_M,
+    COMPETITIVE_MAX_EXTINCTION,
+    DEBUG_VIEW,
+    SKY_VIEW_STEPS,
+    AERIAL_PERSPECTIVE,
+    AERIAL_FAR_KM,
+];
 
 /// What the environment pass shows in place of the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -24,6 +37,9 @@ pub enum EnvDebugView {
     FogMedia,
     /// The fog's colour where it is thick.
     FogInscatter,
+    /// The atmosphere's tables: the sky view over the transmittance and the multi-scattering.
+    /// Nothing without [`crate::EnvironmentHandle::set_atmosphere`].
+    AtmosphereLuts,
 }
 
 impl EnvDebugView {
@@ -33,6 +49,7 @@ impl EnvDebugView {
             EnvDebugView::Off => 0.0,
             EnvDebugView::FogMedia => 1.0,
             EnvDebugView::FogInscatter => 2.0,
+            EnvDebugView::AtmosphereLuts => 3.0,
         }
     }
 }
@@ -43,6 +60,9 @@ pub struct EnvSettings {
     pub fog_far_m: f32,
     pub competitive_max_extinction: f32,
     pub debug_view: EnvDebugView,
+    pub sky_view_steps: u32,
+    pub aerial_perspective: bool,
+    pub aerial_far_km: f32,
 }
 
 impl Default for EnvSettings {
@@ -51,6 +71,9 @@ impl Default for EnvSettings {
             fog_far_m: 2_000.0,
             competitive_max_extinction: 0.01,
             debug_view: EnvDebugView::Off,
+            sky_view_steps: 32,
+            aerial_perspective: true,
+            aerial_far_km: 64.0,
         }
     }
 }
@@ -79,14 +102,36 @@ impl EnvSettings {
                     Some("off") => EnvDebugView::Off,
                     Some("fog_media") => EnvDebugView::FogMedia,
                     Some("fog_inscatter") => EnvDebugView::FogInscatter,
-                    // Atmosphere LUTs, cloud density, ocean, flow and wetness views need
-                    // features this crate does not have yet.
+                    Some("atmosphere_luts") => EnvDebugView::AtmosphereLuts,
+                    // Cloud density, ocean, flow and wetness views need features this crate
+                    // does not have yet.
                     Some(_) => EnvDebugView::Off,
                     None => return false,
                 };
                 self.debug_view = view;
                 true
             }
+            SKY_VIEW_STEPS => match value.as_f64() {
+                Some(steps) => {
+                    self.sky_view_steps = steps.clamp(8.0, 64.0) as u32;
+                    true
+                }
+                None => false,
+            },
+            AERIAL_PERSPECTIVE => match value.as_bool() {
+                Some(on) => {
+                    self.aerial_perspective = on;
+                    true
+                }
+                None => false,
+            },
+            AERIAL_FAR_KM => match value.as_f64() {
+                Some(km) => {
+                    self.aerial_far_km = km.clamp(8.0, 256.0) as f32;
+                    true
+                }
+                None => false,
+            },
             _ => false,
         }
     }
@@ -113,6 +158,19 @@ mod tests {
             EnvDebugView::Off,
             "unbuilt views draw nothing"
         );
+        assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("atmosphere_luts".into())));
+        assert_eq!(s.debug_view, EnvDebugView::AtmosphereLuts);
+        assert!(s.apply(SKY_VIEW_STEPS, &SettingValue::Int(200)));
+        assert_eq!(s.sky_view_steps, 64);
+        assert!(s.apply(SKY_VIEW_STEPS, &SettingValue::Int(16)));
+        assert_eq!(s.sky_view_steps, 16);
+        assert!(s.apply(AERIAL_PERSPECTIVE, &SettingValue::Bool(false)));
+        assert!(!s.aerial_perspective);
+        assert!(!s.apply(AERIAL_PERSPECTIVE, &SettingValue::Int(1)));
+        assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Float(1.0)));
+        assert_eq!(s.aerial_far_km, 8.0);
+        assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Int(128)));
+        assert_eq!(s.aerial_far_km, 128.0);
         assert!(!s.apply(FOG_FAR_M, &SettingValue::Text("far".into())));
         assert!(!s.apply("r.env.cloud_steps", &SettingValue::Int(32)));
         assert_eq!(s.fog_far_m, 500.0);

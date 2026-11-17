@@ -12,6 +12,13 @@
 //! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
 //! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
 //! `r.env.debug_view`, and uploads the wind volume given to [`EnvironmentHandle::set_wind`].
+//!
+//! With [`EnvironmentHandle::set_atmosphere`] the sky is the physically based atmosphere
+//! (ENV-03) instead: `env.atmosphere` bakes the view's sky-view table and aerial-perspective
+//! volume, `env.sky_fog` reads them (the sky, the sun and moon discs, the lit ground, aerial
+//! perspective and then height fog over geometry) and `env.stars` adds the star field. The sun
+//! and the moon then come from [`EnvironmentHandle::set_sky_inputs`], not from lighting, and
+//! the feature leaves lighting's sky light alone (sky light capture is ENV-04).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,40 +29,58 @@ use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
-    SCENE_HDR,
+    RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind,
+    GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, Device,
+    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, Device,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture,
-    TimestampPool,
+    TextureState, TimestampPool,
 };
 
+use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
+use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
+use crate::atmosphere_gpu::{
+    view_textures, AtmosphereGpu, FrameValues, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+};
 use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
 };
+use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
 use crate::WindVolume;
 
 /// The sky and fog pass, as it appears in the graph and in timings.
 pub const SKY_FOG_PASS: &str = "env.sky_fog";
+/// The pass that bakes a view's sky-view table and aerial-perspective volume.
+pub const ATMOSPHERE_PASS: &str = "env.atmosphere";
+/// The star field's pass.
+pub const STARS_PASS: &str = "env.stars";
+/// The view's sky-view table and aerial-perspective volume in the graph.
+const SKY_VIEW_LUT: &str = "env.sky_view";
+const AERIAL_VOLUME: &str = "env.aerial";
+/// The seed of the star field drawn until a game sets its own catalogue.
+const DEFAULT_STAR_SEED: u64 = 0x5354_4152;
+/// A light moving this far (0.1 degrees, as a cosine) bakes the sky-view table again.
+const REBAKE_COS: f32 = 0.999_998_5;
+
+/// The atmosphere's textures for one view: what other features read (clouds, fog, the sky
+/// light capture). All are [`crate::atmosphere_gpu::LUT_FORMAT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtmosphereOutputs {
+    /// Transmittance to the top of the atmosphere, [`crate::TRANSMITTANCE_LUT_SIZE`].
+    pub transmittance_lut: Texture,
+    /// Multiply scattered luminance per lux, [`crate::MULTI_SCATTER_LUT_SIZE`].
+    pub multi_scatter_lut: Texture,
+    /// Sky luminance in nits about the view's eye, and the mean transmittance in alpha.
+    pub sky_view_lut: Texture,
+    /// In-scattered nits and mean transmittance over the view's frustum, a 3D texture.
+    pub aerial_perspective: Texture,
+}
 
 const ENV_WGSL: &str = r#"
-struct EnvParams {
-    // Glow, ground albedo, unused, unused.
-    sky: vec4<f32>,
-    // Density, fog height, inscatter, sky distance.
-    fog: vec4<f32>,
-    // Sky on, fog on, sun disc on, disc limit in nits.
-    flags: vec4<f32>,
-    // The shape's scale to nits above the horizon (rgb), and below it.
-    upper: vec4<f32>,
-    lower: vec4<f32>,
-    // Fog far distance in metres, debug view (0 off, 1 fog media, 2 fog in-scatter), unused.
-    extra: vec4<f32>,
-};
 struct SunUniform {
     // Direction to the sun, angular radius.
     dir: vec4<f32>,
@@ -114,21 +139,6 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
         out = out + min(sun.color.w / (3.14159265 * r * r), params.flags.w) * sun.color.rgb;
     }
     return out;
-}
-
-fn log_profile(u: f32) -> f32 {
-    return sign(u) * log(1.0 + abs(u));
-}
-
-fn fog_depth(eye_y: f32, dir_y: f32, distance: f32) -> f32 {
-    let density = max(params.fog.x, 0.0);
-    let u0 = eye_y - params.fog.y;
-    let rise = dir_y * distance;
-    if (abs(rise) < 1e-3) {
-        let mid = u0 + rise * 0.5;
-        return density / (1.0 + abs(mid)) * distance;
-    }
-    return density * (log_profile(u0 + rise) - log_profile(u0)) / dir_y;
 }
 
 fn inscatter(d: vec3<f32>) -> vec3<f32> {
@@ -198,6 +208,30 @@ struct Shared {
     stamps: u32,
     spans: Vec<(String, u32)>,
     draws: u64,
+    atmosphere: Option<AtmosphereSky>,
+    sky_inputs: SkyInputs,
+    /// A star catalogue to upload in the next prepare.
+    stars_pending: Option<StarCatalogue>,
+    stars_set: bool,
+    outputs: HashMap<ViewId, AtmosphereOutputs>,
+    lut_bakes: u64,
+    sky_view_bakes: u64,
+    star_draws: u64,
+}
+
+impl Shared {
+    /// Two timestamp slots for a span named `name`, when there is room.
+    fn span(&mut self, name: &str) -> Option<(TimestampPool, u32)> {
+        match self.pool {
+            Some(pool) if self.stamps + 2 <= STAMPS => {
+                let slot = self.stamps;
+                self.stamps += 2;
+                self.spans.push((name.to_string(), slot));
+                Some((pool, slot))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Shared access to an [`EnvironmentFeature`] after it was added to a renderer.
@@ -273,6 +307,51 @@ impl EnvironmentHandle {
         self.lock().draws
     }
 
+    /// Draws the physically based atmosphere instead of the analytic sky; `None` goes back.
+    /// The sun and the moon then come from [`Self::set_sky_inputs`], whatever lighting's sun
+    /// is: give lighting's directional light [`crate::ground_light`] of the same inputs, so
+    /// lit surfaces match the sky. [`AnalyticSky`] and [`Self::set_sun`] are not used.
+    pub fn set_atmosphere(&self, sky: Option<AtmosphereSky>) {
+        self.lock().atmosphere = sky;
+    }
+
+    pub fn atmosphere(&self) -> Option<AtmosphereSky> {
+        self.lock().atmosphere
+    }
+
+    /// The frame's sun, moon, stars and weather for the atmosphere: from
+    /// [`SkyInputs::from_weather`], or a game's own.
+    pub fn set_sky_inputs(&self, inputs: SkyInputs) {
+        self.lock().sky_inputs = inputs;
+    }
+
+    pub fn sky_inputs(&self) -> SkyInputs {
+        self.lock().sky_inputs
+    }
+
+    /// The stars the atmosphere draws at night. Until a game sets one, a procedural field of
+    /// the naked-eye sky's size is drawn; an empty catalogue draws none.
+    pub fn set_star_catalogue(&self, stars: StarCatalogue) {
+        let mut s = self.lock();
+        s.stars_pending = Some(stars);
+        s.stars_set = true;
+    }
+
+    /// The atmosphere's textures for `view`, once a frame of it was built.
+    pub fn atmosphere_outputs(&self, view: ViewId) -> Option<AtmosphereOutputs> {
+        self.lock().outputs.get(&view).copied()
+    }
+
+    /// Times the transmittance and multi-scattering tables were baked.
+    pub fn lut_bakes(&self) -> u64 {
+        self.lock().lut_bakes
+    }
+
+    /// Times a view's sky-view table was baked.
+    pub fn sky_view_bakes(&self) -> u64 {
+        self.lock().sky_view_bakes
+    }
+
     /// GPU milliseconds of the last frame's sky and fog pass per view. Empty without encoder
     /// timestamps.
     pub fn pass_timings(&self, device: &Device) -> Vec<(String, f64)> {
@@ -304,7 +383,58 @@ struct Gpu {
     sun: Buffer,
 }
 
-/// Analytic sky and height fog on the GPU. Keep its [`EnvironmentHandle`] to change them.
+/// What a view's sky-view table was baked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SkyViewBake {
+    generation: u64,
+    to_sun: euc_math::Vec3,
+    to_moon: euc_math::Vec3,
+    /// The lights' illuminance, to see the moon's phase or the sun's brightness change.
+    lux: [f32; 2],
+    r_km: f32,
+    /// The eye's altitude in kilometres: the radius less the ground's, kept apart because
+    /// an `f32` radius holds it only to half a metre.
+    r_km_altitude: f32,
+    steps: u32,
+}
+
+impl SkyViewBake {
+    /// Whether a table baked for `self` still serves `now`.
+    fn serves(&self, now: &SkyViewBake, bottom_km: f32) -> bool {
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.005 * a.abs().max(b.abs());
+        // A metre near the ground, half a percent of the altitude higher up.
+        let _ = bottom_km;
+        let altitude = self.r_km_altitude.max(0.0);
+        self.generation == now.generation
+            && self.steps == now.steps
+            && self.to_sun.dot(now.to_sun) >= REBAKE_COS
+            && self.to_moon.dot(now.to_moon) >= REBAKE_COS
+            && close(self.lux[0], now.lux[0])
+            && close(self.lux[1], now.lux[1])
+            && (self.r_km_altitude - now.r_km_altitude).abs() <= (0.005 * altitude).max(0.001)
+    }
+}
+
+struct ViewLuts {
+    sky_view: Texture,
+    aerial: Texture,
+    baked: Option<SkyViewBake>,
+}
+
+/// The atmosphere as prepared for this frame.
+#[derive(Clone, Copy)]
+struct FrameAtmosphere {
+    sky: AtmosphereSky,
+    inputs: SkyInputs,
+    values: FrameValues,
+    sky_on: bool,
+    stars_on: bool,
+    /// A debug view replaces the frame, so nothing is added to it.
+    debug: bool,
+}
+
+/// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
+/// with [`EnvironmentHandle::set_atmosphere`]. Keep its [`EnvironmentHandle`] to change them.
 pub struct EnvironmentFeature {
     gpu: Option<Gpu>,
     shared: EnvironmentHandle,
@@ -313,6 +443,9 @@ pub struct EnvironmentFeature {
     views: HashMap<ViewId, Buffer>,
     active: bool,
     wind: Option<WindTexture>,
+    atmosphere: Option<AtmosphereGpu>,
+    frame_atmosphere: Option<FrameAtmosphere>,
+    view_luts: HashMap<ViewId, ViewLuts>,
 }
 
 impl Default for EnvironmentFeature {
@@ -321,8 +454,8 @@ impl Default for EnvironmentFeature {
     }
 }
 
-/// Timestamp slots: two per view.
-const STAMPS: u32 = 16;
+/// Timestamp slots: two per span, and two spans a view.
+const STAMPS: u32 = 32;
 
 fn sun_from_lighting(s: SunState) -> Sun {
     Sun {
@@ -345,6 +478,9 @@ impl EnvironmentFeature {
             views: HashMap::new(),
             active: false,
             wind: None,
+            atmosphere: None,
+            frame_atmosphere: None,
+            view_luts: HashMap::new(),
         }
     }
 
@@ -365,12 +501,336 @@ impl EnvironmentFeature {
         let b = device
             .create_buffer(&BufferDesc::new(
                 format!("env.view{}", view.0),
-                16,
+                VIEW_UNIFORM_BYTES,
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))
             .ok()?;
         self.views.insert(view, b);
         Some(b)
+    }
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+impl EnvironmentFeature {
+    /// The atmosphere's passes for one view: the bake of its two tables, the sky and aerial
+    /// perspective composite, and the stars.
+    fn build_atmosphere(
+        &mut self,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+        view_buffer: Buffer,
+        frame: FrameAtmosphere,
+    ) {
+        let (Some(gpu), Some(env)) = (&self.atmosphere, &self.gpu) else {
+            return;
+        };
+        let Some(params) = gpu.baked() else { return };
+        let luts = match self.view_luts.entry(view.id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let Ok((sky_view, aerial)) = view_textures(ctx.device, view.id.0) else {
+                    return;
+                };
+                entry.insert(ViewLuts {
+                    sky_view,
+                    aerial,
+                    baked: None,
+                })
+            }
+        };
+        let lights = frame.sky.lights(&frame.inputs);
+        let now = SkyViewBake {
+            generation: gpu.generation,
+            to_sun: lights[0].to_light,
+            to_moon: lights[1].to_light,
+            lux: [luma(lights[0].illuminance), luma(lights[1].illuminance)],
+            r_km: eye_radius_km(&params, frame.sky.altitude_km(view.position.0.y)),
+            r_km_altitude: eye_altitude_km(&params, frame.sky.altitude_km(view.position.0.y)),
+            steps: frame.values.sky_view_steps,
+        };
+        let rebake = !luts
+            .baked
+            .is_some_and(|baked| baked.serves(&now, params.bottom_km()));
+        if rebake {
+            luts.baked = Some(now);
+        }
+        // The table is read with what it was baked for.
+        let baked = luts.baked.unwrap_or(now);
+        let axes = SkyViewFrame::toward(baked.to_sun);
+        let eye_y = view.position.0.y as f32;
+        let view_bytes: Vec<u8> = [
+            eye_y,
+            baked.r_km,
+            baked.r_km_altitude,
+            0.0,
+            axes.x.x,
+            axes.x.y,
+            axes.x.z,
+            0.0,
+            axes.z.x,
+            axes.z.y,
+            axes.z.z,
+            0.0,
+        ]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+        let (sky_view, aerial) = (luts.sky_view, luts.aerial);
+        {
+            let mut s = self.shared.lock();
+            s.sky_view_bakes += u64::from(rebake);
+            s.outputs.insert(
+                view.id,
+                AtmosphereOutputs {
+                    transmittance_lut: gpu.transmittance,
+                    multi_scatter_lut: gpu.multi_scatter,
+                    sky_view_lut: sky_view,
+                    aerial_perspective: aerial,
+                },
+            );
+        }
+        let aerial_on = frame.values.aerial;
+        let state = |written: bool| {
+            if written {
+                TextureState::Undefined
+            } else {
+                TextureState::ShaderRead
+            }
+        };
+        graph.import_texture(SKY_VIEW_LUT, sky_view, state(rebake));
+        graph.import_texture(AERIAL_VOLUME, aerial, state(aerial_on));
+        let view_layout = ctx.view_layout;
+        let (uniform, sampler) = (gpu.uniform, gpu.sampler);
+        let (transmittance, multi) = (gpu.transmittance, gpu.multi_scatter);
+
+        if rebake || aerial_on {
+            let (sky_pipeline, sky_layout) = (gpu.sky_view_pipeline, gpu.sky_view_layout);
+            let (aerial_pipeline, aerial_layout) = (gpu.aerial_pipeline, gpu.aerial_layout);
+            let shared = self.shared.clone();
+            let bytes = view_bytes.clone();
+            let name = format!("view{}/{ATMOSPHERE_PASS}", view.id.0);
+            graph.add_pass(
+                ATMOSPHERE_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    let mut write = |on: bool, name: &str| {
+                        pass.texture(name)
+                            .filter(|_| on)
+                            .map(|t| pass.write_texture(t, TextureWrite::Storage))
+                    };
+                    let sky_out = write(rebake, SKY_VIEW_LUT);
+                    let aerial_out = write(aerial_on, AERIAL_VOLUME);
+                    Box::new(move |ctx| {
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        let slot = shared.lock().span(&name);
+                        if let Some((pool, slot)) = slot {
+                            ctx.encoder.write_timestamp(pool.at(slot));
+                        }
+                        if let Some(target) = sky_out.and_then(|t| ctx.texture(t)) {
+                            ctx.encoder
+                                .begin_compute_pass(&ComputePassDesc::new("env.sky_view"));
+                            ctx.encoder.set_pipeline(sky_pipeline);
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    "env.sky_view",
+                                    sky_layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(view_buffer),
+                                        BindingResource::Texture(transmittance),
+                                        BindingResource::Texture(multi),
+                                        BindingResource::Sampler(sampler),
+                                        BindingResource::Texture(target),
+                                    ],
+                                ),
+                            );
+                            let [w, h] = SKY_VIEW_LUT_SIZE;
+                            ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                            ctx.encoder.end_compute_pass();
+                        }
+                        if let (Some(target), Some(view_uniforms)) =
+                            (aerial_out.and_then(|t| ctx.texture(t)), ctx.view_uniforms())
+                        {
+                            ctx.encoder
+                                .begin_compute_pass(&ComputePassDesc::new("env.aerial"));
+                            ctx.encoder.set_pipeline(aerial_pipeline);
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    "env.view",
+                                    view_layout,
+                                    vec![BindingResource::buffer(view_uniforms)],
+                                ),
+                            );
+                            ctx.encoder.bind_transient(
+                                1,
+                                &BindGroupDesc::sequential(
+                                    "env.aerial",
+                                    aerial_layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(view_buffer),
+                                        BindingResource::Texture(transmittance),
+                                        BindingResource::Texture(multi),
+                                        BindingResource::Sampler(sampler),
+                                        BindingResource::Texture(target),
+                                    ],
+                                ),
+                            );
+                            let [w, h, _] = AERIAL_VOLUME_SIZE;
+                            ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                            ctx.encoder.end_compute_pass();
+                        }
+                        if let Some((pool, slot)) = slot {
+                            ctx.encoder.write_timestamp(pool.at(slot + 1));
+                            ctx.encoder.resolve_timestamps(pool, slot, 2);
+                        }
+                    })
+                },
+            );
+        }
+
+        let (pipeline, layout) = (gpu.composite_pipeline, gpu.composite_layout);
+        let env_params = env.params;
+        let shared = self.shared.clone();
+        let bytes = view_bytes;
+        let name = format!("view{}/{SKY_FOG_PASS}", view.id.0);
+        graph.add_pass(
+            SKY_FOG_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let mut read = |name: &str| {
+                    pass.texture(name)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                };
+                let depth = read(GBUFFER_DEPTH);
+                let sky_lut = read(SKY_VIEW_LUT);
+                let aerial_lut = read(AERIAL_VOLUME);
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(sky_lut), Some(aerial_lut), Some(view_uniforms)) = (
+                        depth.and_then(|t| ctx.texture(t)),
+                        sky_lut.and_then(|t| ctx.texture(t)),
+                        aerial_lut.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                    let slot = {
+                        let mut s = shared.lock();
+                        s.draws += 1;
+                        s.span(&name)
+                    };
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "env.sky_atmosphere",
+                                layout,
+                                vec![
+                                    BindingResource::Texture(depth),
+                                    BindingResource::buffer(env_params),
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Texture(sky_lut),
+                                    BindingResource::Texture(aerial_lut),
+                                    BindingResource::Sampler(sampler),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+
+        let Some((stars, count)) = gpu.stars else {
+            return;
+        };
+        if !frame.stars_on || !frame.sky_on || frame.debug {
+            return;
+        }
+        let (pipeline, layout) = (gpu.stars_pipeline, gpu.stars_layout);
+        let shared = self.shared.clone();
+        graph.add_pass(
+            STARS_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(view_uniforms)) =
+                        (depth.and_then(|t| ctx.texture(t)), ctx.view_uniforms())
+                    else {
+                        return;
+                    };
+                    shared.lock().star_draws += 1;
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                "env.stars",
+                                layout,
+                                vec![
+                                    BindingResource::Texture(depth),
+                                    BindingResource::buffer(env_params),
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::buffer(stars),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw(6, count, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                })
+            },
+        );
     }
 }
 
@@ -403,7 +863,8 @@ impl RenderFeature for EnvironmentFeature {
         let layout = ctx
             .device
             .create_bind_group_layout(&BindGroupLayoutDesc::new("env.sky_fog", entries))?;
-        let source = format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_WGSL}");
+        let source =
+            format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_WGSL}{ENV_FOG_WGSL}");
         let mut desc =
             GraphicsPipelineDesc::new("env.sky_fog", ctx.shaders.stage(&source, "vs_fullscreen"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_env"));
@@ -455,6 +916,56 @@ impl RenderFeature for EnvironmentFeature {
                 s.wind_pending.take(),
             )
         };
+        let (atmosphere, inputs, stars_pending, stars_set) = {
+            let mut s = self.shared.lock();
+            (
+                s.atmosphere,
+                s.sky_inputs,
+                s.stars_pending.take(),
+                s.stars_set,
+            )
+        };
+        self.frame_atmosphere = None;
+        if let Some(atmosphere) = atmosphere {
+            if self.atmosphere.is_none() {
+                self.atmosphere = Some(AtmosphereGpu::new(ctx)?);
+            }
+            if let Some(gpu) = self.atmosphere.as_mut() {
+                let values = FrameValues {
+                    sky_view_steps: settings.sky_view_steps,
+                    aerial_far_km: settings.aerial_far_km,
+                    aerial: settings.aerial_perspective,
+                };
+                let baked = gpu.update(ctx.device, &atmosphere, &inputs, &values)?;
+                let first = !stars_set && gpu.stars.is_none();
+                let stars = stars_pending.or_else(|| {
+                    first.then(|| {
+                        StarCatalogue::procedural(DEFAULT_STAR_SEED, StarCatalogue::NAKED_EYE_COUNT)
+                    })
+                });
+                if let Some(stars) = stars {
+                    gpu.set_stars(ctx.device, &stars)?;
+                }
+                let stars_on = gpu.stars.is_some()
+                    && atmosphere.star_brightness > 0.0
+                    && inputs.cloud_cover < 1.0;
+                let mut s = self.shared.lock();
+                s.lut_bakes += u64::from(baked);
+                // The catalogue was only taken, not lost, if it could not be uploaded yet.
+                s.stars_set = true;
+                self.frame_atmosphere = Some(FrameAtmosphere {
+                    sky: atmosphere,
+                    inputs,
+                    values,
+                    sky_on,
+                    stars_on,
+                    debug: false,
+                });
+            }
+        } else if let Some(stars) = stars_pending {
+            // Kept for when the atmosphere is turned on.
+            self.shared.lock().stars_pending = Some(stars);
+        }
         if let Some(volume) = wind {
             let reuse = self.wind.as_ref().filter(|t| t.size() == volume.size());
             match reuse {
@@ -468,9 +979,19 @@ impl RenderFeature for EnvironmentFeature {
             fog.height_fog.density = fog.height_fog.density.min(cap);
         }
         let sun = lit_sun.unwrap_or(own_sun);
+        let in_atmosphere = self.frame_atmosphere.is_some();
+        // The table view needs the atmosphere's tables.
+        let debug_view = match settings.debug_view {
+            EnvDebugView::AtmosphereLuts if !in_atmosphere => EnvDebugView::Off,
+            view => view,
+        };
         self.active = sky_on
             || (fog.enabled && fog.height_fog.density > 0.0)
-            || settings.debug_view != EnvDebugView::Off;
+            || debug_view != EnvDebugView::Off
+            || (in_atmosphere && settings.aerial_perspective);
+        if let Some(frame) = self.frame_atmosphere.as_mut() {
+            frame.debug = debug_view != EnvDebugView::Off;
+        }
         // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {
@@ -501,7 +1022,11 @@ impl RenderFeature for EnvironmentFeature {
             fog.sky_distance_m.max(0.0),
             if sky_on { 1.0 } else { 0.0 },
             if fog.enabled { 1.0 } else { 0.0 },
-            if sky.sun_disc { 1.0 } else { 0.0 },
+            if atmosphere.map_or(sky.sun_disc, |a| a.sun_disc) {
+                1.0
+            } else {
+                0.0
+            },
             SUN_DISC_MAX_NITS,
             scale.upper[0],
             scale.upper[1],
@@ -512,7 +1037,7 @@ impl RenderFeature for EnvironmentFeature {
             scale.lower[2],
             0.0,
             settings.fog_far_m,
-            settings.debug_view.code(),
+            debug_view.code(),
             0.0,
             0.0,
         ];
@@ -521,6 +1046,7 @@ impl RenderFeature for EnvironmentFeature {
         ctx.device.write_buffer(gpu.sun, 0, &own_sun.to_bytes())?;
         if let Some(lighting) = &self.lighting
             && sky_on
+            && !in_atmosphere
             && !follows_lighting
             && self.fed != Some((sky, sun))
         {
@@ -546,6 +1072,10 @@ impl RenderFeature for EnvironmentFeature {
         let Some(view_buffer) = self.view_buffer(ctx.device, view.id) else {
             return;
         };
+        if let Some(frame) = self.frame_atmosphere {
+            self.build_atmosphere(view, graph, ctx, view_buffer, frame);
+            return;
+        }
         let Some(gpu) = &self.gpu else { return };
         let (pipeline, layout, params, own_sun) = (gpu.pipeline, gpu.layout, gpu.params, gpu.sun);
         let view_layout = ctx.view_layout;
@@ -638,6 +1168,12 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
-        vec![("env.sky_fog_draws", self.shared.draws())]
+        let s = self.shared.lock();
+        vec![
+            ("env.sky_fog_draws", s.draws),
+            ("env.lut_bakes", s.lut_bakes),
+            ("env.sky_view_bakes", s.sky_view_bakes),
+            ("env.star_draws", s.star_draws),
+        ]
     }
 }

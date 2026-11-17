@@ -17,6 +17,11 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 euc_weather = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# PNG goldens and FLIP for the sky goldens (ENV-03).
+euc_verify = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

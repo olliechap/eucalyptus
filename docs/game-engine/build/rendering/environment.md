@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/environment.md](../../modules/rendering/environment.md) |
 | Crates | `euc_env_render` (L3); `euc_env_water` and `euc_env_render_cook` are specified, not built |
-| Level now | P2 stub: analytic sky, height fog, wind volume |
+| Level now | P2 stub: analytic sky, height fog, wind volume; the v1 atmosphere in review (ENV-03) |
 | Next level | settings (M1), v1 sky, clouds, fog and water queries (P4), v2 water and rain (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -15,9 +15,13 @@
   `composite`; `WindVolume` on the CPU from `euc_weather` and on the GPU as `WindTexture`; the
   feature reads `r.env.fog_far_m`, `r.env.competitive_max_extinction` and the fog views of
   `r.env.debug_view` (ENV-01).
-- **Missing:** Hillaire sky LUTs, aerial perspective, moon and stars, sky capture, volumetric clouds
-  and fog, water and `WaterQuery`, weather surface effects, `env_wind()` in shaders, the rest
-  of the `r.env.*` surface. Settings: 14 keys, 2 live.
+- The Hillaire atmosphere, opt-in with `EnvironmentHandle::set_atmosphere`: the transmittance,
+  multi-scattering and sky-view LUTs and the aerial-perspective volume from compute passes
+  (`env.atmosphere`), the sky, discs and aerial perspective in `env.sky_fog`, stars in `env.stars`,
+  fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
+- **Missing:** sky capture, light pollution, volumetric clouds and fog, water and `WaterQuery`,
+  weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  Settings: 17 keys, 5 live.
 
 ## Work packages
 
@@ -51,12 +55,179 @@ then a CPU FFT cascade. First, because vehicles' boats depend on it. Gate: deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WTHR-02 | todo |
+| P4 | L | WTHR-02 | review |
 
-**Scope.** Hillaire sky with transmittance and multi-scattering LUTs, aerial perspective, moon and
-stars from time and weather. Gate: sky goldens.
+**Goal.** A game can draw a physically based sky from the time of day and the weather: the
+Hillaire 2020 atmosphere with its transmittance, multi-scattering and sky-view LUTs, an
+aerial-perspective volume over geometry, the sun and moon discs and a star field. Every GPU pass
+has a CPU reference, and the sky at twelve sun elevations is held by goldens.
 
-**Spec.** Task slicing step 2.
+**Read first.** Module spec: "Atmosphere and sky", What to build items 1, 2 and 15, "Testing and
+acceptance criteria" (the unit and golden rows), the invariants. Hillaire, "A Scalable and
+Production Ready Sky and Atmosphere Rendering Technique" (EGSR 2020), sections 4 and 5.
+`euc_env_render/src/feature.rs` and `sky.rs` (the pass this WP extends), `euc_weather`'s
+`celestial.rs` (`CelestialState`, the direction convention) and `state.rs` (`WeatherState`),
+`euc_post/src/feature.rs` (`post.lut_bake`, the pattern for a compute pass that writes a LUT).
+
+**Change.** `euc_env_render`: `src/atmosphere.rs` (the model on the CPU), `src/stars.rs`,
+`src/atmosphere_gpu.rs` (shaders, LUT textures, bakes), all new; `src/feature.rs` (the atmosphere
+sky model on the `env.sky_fog` pass, the `env.atmosphere` and `env.stars` passes), `src/settings.rs`,
+`src/lib.rs`; `tests/atmosphere.rs` and `tests/goldens/sky_*.png` (new); `Cargo.toml`
+(`euc_verify` as a dev-dependency, for PNG and FLIP). `environment.settings.ron`: three keys.
+
+**API.**
+
+```rust
+// atmosphere.rs
+pub struct AtmosphereParams {                 // Earth by default; per kilometre
+    pub rayleigh_scattering: [f32; 3], pub rayleigh_scale_height_km: f32,
+    pub mie_scattering: f32, pub mie_absorption: f32, pub mie_anisotropy: f32,
+    pub mie_scale_height_km: f32,
+    pub ozone_absorption: [f32; 3],
+    pub planet_radius_km: f32, pub atmosphere_height_km: f32,
+    pub ground_albedo: [f32; 3],
+}
+pub const TRANSMITTANCE_LUT_SIZE: [u32; 2] = [256, 64];
+pub const MULTI_SCATTER_LUT_SIZE: [u32; 2] = [32, 32];
+pub const SKY_VIEW_LUT_SIZE: [u32; 2] = [192, 108];
+pub const AERIAL_VOLUME_SIZE: [u32; 3] = [32, 32, 32];
+pub fn transmittance_uv(p: &AtmosphereParams, r_km: f32, mu: f32) -> [f32; 2];
+pub fn transmittance_r_mu(p: &AtmosphereParams, uv: [f32; 2]) -> (f32, f32);
+pub fn sky_view_uv(p: &AtmosphereParams, r_km: f32, frame: &SkyViewFrame, dir: Vec3) -> [f32; 2];
+pub fn sky_view_dir(p: &AtmosphereParams, r_km: f32, frame: &SkyViewFrame, uv: [f32; 2]) -> Vec3;
+pub fn transmittance_to_top(p: &AtmosphereParams, r_km: f32, mu: f32) -> [f32; 3];
+pub struct AtmosphereLuts { /* transmittance and multi-scattering tables */ }
+impl AtmosphereLuts {
+    pub fn build(p: &AtmosphereParams) -> Self;
+    pub fn transmittance(&self, r_km: f32, mu: f32) -> [f32; 3];
+    pub fn multi_scatter(&self, r_km: f32, mu_light: f32) -> [f32; 3];
+}
+pub struct AtmosphereLight { pub to_light: Vec3, pub illuminance: [f32; 3] }
+pub fn sky_luminance(luts: &AtmosphereLuts, lights: &[AtmosphereLight], altitude_km: f32,
+    dir: Vec3, steps: u32) -> [f32; 3];
+pub fn aerial_perspective(luts: &AtmosphereLuts, lights: &[AtmosphereLight], altitude_km: f32,
+    dir: Vec3, distance_km: f32, steps: u32) -> ([f32; 3], f32);
+pub struct AtmosphereSky { pub params: AtmosphereParams, pub sun_illuminance_lux: f32, /* discs, sea level */ }
+pub struct SkyInputs { pub to_sun: Vec3, pub to_moon: Vec3, pub moon_phase: f32, /* pole, sidereal angle, haze, cloud and snow cover */ }
+impl SkyInputs {
+    pub fn from_weather(celestial: &CelestialState, weather: &WeatherState, snow_cover: f32) -> Self;
+}
+pub struct GroundLight { pub to_light: Vec3, pub color: [f32; 3], pub illuminance_lux: f32, pub body: SkyBody }
+pub fn ground_light(sky: &AtmosphereSky, inputs: &SkyInputs, altitude_m: f32) -> GroundLight;
+pub fn moon_illuminance_lux(moon_phase: f32) -> f32;
+pub fn refracted_elevation_deg(elevation_deg: f32) -> f32;
+
+// stars.rs
+pub struct Star { pub ra_rad: f32, pub dec_rad: f32, pub magnitude: f32, pub bv: f32 }
+pub struct StarCatalogue { /* stars */ }
+impl StarCatalogue {
+    pub fn procedural(seed: u64, count: u32) -> Self;
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, StarError>;
+    pub fn to_bytes(&self) -> Vec<u8>;
+}
+pub fn star_basis(celestial_pole: Vec3, sidereal_angle_rad: f32) -> [Vec3; 3];
+pub fn star_direction(basis: &[Vec3; 3], ra_rad: f32, dec_rad: f32) -> Vec3;
+pub fn star_illuminance_lux(magnitude: f32) -> f32;
+
+// feature.rs
+impl EnvironmentHandle {
+    pub fn set_atmosphere(&self, sky: Option<AtmosphereSky>);   // None: the analytic sky
+    pub fn set_sky_inputs(&self, inputs: SkyInputs);
+    pub fn set_star_catalogue(&self, stars: StarCatalogue);
+    pub fn atmosphere_outputs(&self, view: ViewId) -> Option<AtmosphereOutputs>;
+}
+pub struct AtmosphereOutputs { pub transmittance_lut: Texture, pub multi_scatter_lut: Texture,
+    pub sky_view_lut: Texture, pub aerial_perspective: Texture }
+pub const ATMOSPHERE_PASS: &str = "env.atmosphere";
+pub const STARS_PASS: &str = "env.stars";
+```
+
+**Steps.**
+1. The model on the CPU, in `f64` inside: medium densities, the two phase functions, ray and
+   sphere, the Bruneton transmittance mapping and Hillaire's sky-view mapping (non-linear about
+   the horizon; azimuth about the sun, both ways, denser near it), 40-step transmittance, the
+   multi-scattering integral (64 directions, 20 steps), the sky raymarch over up to two lights
+   and the aerial-perspective march. These are the references.
+2. The same model in WGSL, shared by four compute shaders that write `Rgba16Float` storage
+   textures. Transmittance and multi-scattering are baked in `prepare` when the parameters
+   change by more than 0.5%; the sky-view LUT per view when a light moved 0.1 degrees, the
+   parameters were baked or the eye's altitude changed; the aerial-perspective volume per view
+   every frame. Slices are spaced on the square of the distance.
+3. `env.sky_fog` in the atmosphere model: sky pixels read the sky-view LUT, add the sun disc (limb
+   darkened, through the transmittance LUT, its hue kept under the half-float limit), the moon disc
+   lit from the sun's side, and the lit ground below the horizon; geometry gets aerial perspective,
+   then the height fog, in one premultiplied blend. The fog's colour is the LUT's horizon.
+4. `env.stars`: one instanced quad per star from a storage buffer, turned by the pole and the
+   sidereal angle, dimmed by the transmittance LUT, the cloud cover and the fog, on sky pixels only.
+5. `SkyInputs::from_weather`: directions with refraction, haze from humidity, fog and dust, and
+   `ground_light` so a game can set lighting's directional light from the same sky.
+6. Settings and the `atmosphere_luts` debug view.
+
+**Tests.** `atmosphere.rs` unit tests: mapping round trips (1e-4); the vertical optical depth
+against its closed form; transmittance against `exp(-tau / sin(elevation))` at high sun; both
+phase functions integrate to one; energy is conserved in a non-absorbing atmosphere over a black
+ground (direct plus diffuse down plus diffuse up equals what came in, within 5%); the sun's
+colour reddens as it sets; the moon's illuminance against the magnitude formula; refraction.
+`stars.rs`: the pole star sits on the pole, a star on the meridian at the sidereal angle, the
+catalogue's bytes round trip, the procedural catalogue's counts on a fixed seed.
+`tests/atmosphere.rs` (GPU): each LUT against the CPU model at sample texels; sky pixels against
+`sky_luminance`; aerial perspective over a far box against `aerial_perspective`; the sun disc's
+colour at noon and at sunset; stars land where `star_direction` says and vanish by day under
+exposure; the LUTs are not rebaked when nothing changed; `sky_goldens`: twelve sun elevations
+against the CPU reference image (FLIP mean at most 0.05, luminance within 5%) and, on a software
+driver, against `tests/goldens/sky_*.png`.
+
+**Settings.** `r.env.sky_view_steps` (Int 8 to 64, default 32, tiers 16/24/32/48, live),
+`r.env.aerial_perspective` (Toggle, default on, live), `r.env.aerial_far_km` (Float 8 to 256,
+default 64, live).
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No exposure is baked into any sky value (invariant 4). `euc_weather` gains nothing.
+The analytic sky's tests pass unchanged. Every GPU pass has its CPU reference (module rule 3).
+
+**Built (review).** As above. Provisional on: WTHR-02 (review). Choices made here, for a person
+to confirm:
+- **Opt-in, not the default.** `set_atmosphere(None)` is the default and keeps the analytic sky,
+  so games on the engine today look the same. Making the atmosphere the default is a later call.
+- **The atmosphere owns its lights.** In this model the sun and moon come from `SkyInputs`, not
+  from lighting's `lighting.sun`: the sky needs the sun's illuminance outside the atmosphere
+  (128,000 lux by default) and its direction after sunset, which lighting's ground-level light
+  does not carry. `ground_light` gives the game the matching light for lighting.
+- **Azimuth both ways about the sun** in the sky-view table, at half Hillaire's resolution on each
+  side, because the moon lights the same table and breaks his symmetry.
+- **Transmittance by exact layer integrals.** A midpoint sample missed the 1.2 km aerosol layer
+  by 3% at 40 steps; each step now integrates the exponential layers exactly along a straight
+  climb. Same cost, and the vertical optical depth matches its closed form within 1%.
+- **Aerial slices on the square of the distance** to `r.env.aerial_far_km` (64 km), so the first
+  slice is 16 m deep and the last 4 km. The spec gives the volume's size and not its reach.
+- **A procedural star field** with the naked-eye counts by magnitude, since no game data may sit
+  in this repository and no catalogue is licensed in. `StarCatalogue::from_bytes` reads a real one.
+- **The moon** is a sphere lit by the sun's direction (Lambert), with Allen's magnitude against
+  the phase angle for its light on the sky; the spec says "Hapke-lite", which this is not.
+- **Weather to haze:** `1 + 2 × (humidity above 60%) + 30 × fog_density` on the Mie density, and
+  stars dimmed by `1 − cloud_cover`. Both are placeholders until fog (ENV-05) and clouds (ENV-06).
+- **The golden reference** is the CPU model raymarched per pixel at 64 steps, not the spec's
+  spectral path tracer, which does not exist. The spec's thresholds (FLIP mean 0.05, luminance
+  5%) hold at all twelve elevations, with the luminance measured against a floor of 0.2 mnit:
+  at −18° the sky is 0.05 mnit and the 32-step table is 5.5% under the reference.
+- **Goldens are PNGs in the crate** (`tests/goldens`, `EUC_ENV_BLESS=1`, software driver only), as
+  `euc_ui` keeps its own; the project's `GoldenStore` has no approved entries or task board here.
+- The eye's altitude rides beside its radius in the view uniform, and `1 − exp(−x)` uses its
+  series for small `x`: in single precision the radius holds the altitude to half a metre.
+
+Still open:
+- Views from space, anti-aliased or sub-pixel discs, airglow, shadowed aerial perspective, light
+  pollution (`r.env.light_pollution` waits for lighting's per-cell scalar), a star catalogue
+  cook, sky light capture (ENV-04), and `env_aerial_perspective()` for translucent materials.
+- No GPU timing budget was measured: lavapipe only.
+- Person check: approve the thirteen new goldens in
+  `engine/crates/rendering/euc_env_render/tests/goldens/` (`sky_sun_m18` to `sky_sun_p90`,
+  `sky_night_stars`); they were recorded on lavapipe and hold for that GPU class only.
+- Person check: run `cargo test -p euc_env_render` on real GPU hardware (the goldens are skipped
+  there; the CPU comparisons run) and look at the sky across a day in a game.
+- Person check: confirm the opt-in default and the weather-to-haze mapping above.
 
 ### ENV-04 Sky light capture
 
