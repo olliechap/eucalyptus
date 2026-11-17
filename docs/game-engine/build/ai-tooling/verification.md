@@ -313,12 +313,104 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-05, VER-11 | todo |
+| P4 | M | WPART-05, VER-11 | review |
 
-**Scope.** Fly-through and drive-through scenarios that fail on streaming hitches, missing cells and
-memory growth.
+**Goal.** Scenarios drive, fly and teleport a streaming source through a streamed world and fail
+when content pops in, a hole shows, an activation spikes, a teleport waits too long, or anything
+grows from lap to lap. They need no renderer and give the same numbers on every machine.
 
-**Spec.** Module spec Gate model; world-partition budgets.
+**Read first.** World partition's module spec: "Budgets" (the `drive_300`, `fly_500` and
+`teleport_random` rows), "Testing", the Soak row. `euc_world`: `partition.rs`, `stats.rs`
+(`StreamingStats`: what a pop-in and a hole are), `planner.rs` (`pin`), `scripted.rs`.
+`euc_verify_bots/src/hitreg.rs` and its test, the pattern for scenarios as data in this crate.
+
+**Change.** `euc_verify_bots`: `src/streaming.rs` (new), `src/lib.rs`, `Cargo.toml` (`euc_world`,
+`euc_world_cook`, `euc_asset_db`), `tests/streaming.rs` (new).
+
+**API.**
+
+```rust
+pub struct StreamWorld { half_cells, entities_per_cell, hlod_top_level,
+                         read_latency_ticks, read_jitter_ticks, seed }
+pub enum StreamRoute {
+    Path { points: Vec<[f64; 3]>, speed_mps: f64, air: bool, laps: u32 },
+    Teleports { count: u32, seed: u64, dwell_ticks: u32 },
+}
+pub struct StreamCase { name, world, route, warm_up_ticks, settle_ticks, max_ticks, lookahead_s }
+pub struct StreamReport { /* pop-ins, holes, deadlines, per-tick peaks, laps, teleport waits, leaks, timeline_hash */ }
+pub struct StreamLimits { max_pop_ins_per_10_min, max_hole_cell_ticks, max_spawned_in_tick,
+                          max_teleport_wait_ticks, max_lap_growth }
+impl StreamLimits { pub fn target(activate_slice: u32) -> Self; pub fn hard(activate_slice: u32) -> Self; }
+pub fn generate(world: &StreamWorld) -> Result<(WorldManifest, ScriptedIo), String>;
+pub fn run_case(case: &StreamCase) -> Result<StreamReport, String>;
+impl StreamReport { pub fn check(&self, limits: &StreamLimits) -> Vec<String>; }
+pub fn drive_300() -> StreamCase;       // 10 min at 300 km/h, hairpins
+pub fn fly_500() -> StreamCase;         // 5 min at 500 km/h, 300 m up
+pub fn teleport_random() -> StreamCase; // 20 seeded teleports
+pub fn circuit() -> StreamCase;         // 4 laps of a 3.2 km square
+pub fn cases() -> BTreeMap<&'static str, StreamCase>;
+```
+
+**Steps.**
+1. `generate`: a square city of leaf cells with real entity payloads, HLOD proxies on the levels
+   above, on a `ScriptedIo` with latency and seeded jitter.
+2. `run_case`: a `WorldPartition` with the engine's default settings for a client, one
+   `StreamingSource`, one `update` per tick. A path moves the source at a constant speed with
+   its velocity set; a teleport pins the destination out to the load radius, waits for
+   `is_region_ready`, then moves.
+3. Count from the partition's `StreamingStats` after the warm-up and the settle ticks; record
+   per-tick peaks, per-lap residency, teleport waits; then remove the source and check that
+   everything unloads.
+4. `StreamLimits` from world partition's Target and Hard limit columns; `check` names every
+   limit broken.
+
+**Tests.** `tests/streaming.rs`: `drive_300` for 90 s and `fly_500` for 60 s meet the target
+(no pop-in, no hole); eight teleports are ready within 1.5 s and arrive with no pop-in; four
+laps end with the same entities and cells, and nothing is left after the source goes; the
+gates fail with look-ahead off on a slow disk, with no proxies, and with a disk slower than
+the fade; a case runs the same twice and another seed runs differently; cases round-trip
+through RON; a case that cannot be built says why. The full lengths are one ignored test:
+`cargo test -p euc_verify_bots --release --test streaming -- --ignored`.
+
+**Settings.** None. The cases run on the engine's defaults for `world.*`.
+
+**Done when.** `cargo test -p euc_verify_bots` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The limits are the spec's numbers, not numbers taken from a run. Each failing
+case in the test fails for the reason it names.
+
+**Built (review).** As above. Provisional on: WPART-05 (review), VER-11 (review), and through
+them WPART-09, WPART-14 and WPART-21 (review). Choices made here:
+- **A generated world.** The P4 game's world does not exist in this repository, so the cases
+  run on an 8 km city of 4,096 leaf cells with proxies on three levels and a disk that answers
+  in 100 to 200 ms. The routes and limits are data; the P4 world takes the same cases.
+- **Hitches are counted, not timed.** A streaming hitch is work in one tick: the gate is that
+  no tick spawns more than `world.activate_slice_entities`. Milliseconds depend on the machine
+  and belong to a run on reference hardware.
+- **Memory growth is measured as residency.** Entities alive and cells resident at the end of
+  each lap must match the first lap's within 1%, and nothing may be left when the source is
+  removed. Bytes by tag per cell wait for MEM-06.
+- **A path's first seconds are not counted** (`settle_ticks`, 5 s on the ground, 10 s in the
+  air). The source goes from standing to full speed in one tick, which brings cells into
+  reach faster than any look-ahead can load them: one pop-in per run. A vehicle that
+  accelerates does not do this; a case that wants the jump counted sets `settle_ticks` to 0.
+- **A teleport pins out to the leaf load radius.** Pinning less leaves the cells the source
+  asks for on arrival to pop in (measured: hundreds of pop-ins with a 128 m pin). A game's
+  teleport should pin the same region; world partition's spec says only "through
+  `is_region_ready`".
+- **Here, not in `euc_verify_scenes`**, which is the net soak's scene and changing under P3b;
+  `euc_verify_bots` already holds the offline scenarios.
+- The default tests are cut to 60 to 90 s of game time, about three minutes of wall time in a
+  debug build; the spec's lengths are the ignored test.
+- Not built: the cases as gates in `verify/gates/engine.ron` (a protected file), the cases as
+  files under `verify/scenarios/`, `interior_hop` (WPART-15), the 2-hour mixed soak, and a bot
+  that plays through `InputFrame`s on a real game (the P4 game).
+
+Still open:
+- Person check: add a nightly gate for the ignored full-length test to `verify/gates/engine.ron`.
+- Person check: run the full-length cases on reference hardware and read the planner's time
+  per tick; in a debug build here a tick of this world costs several milliseconds.
+- FULLRUN
 
 ### VER-07 Fuzz and mutation workers
 
