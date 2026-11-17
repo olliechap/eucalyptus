@@ -110,6 +110,9 @@ from another machine through a tunnel you set up.
 | | `mem_leak_sampling`, `mem_leak_mark`: set the leak sample rate (0 is off) and record a named marker | `session.manage` |
 | `physics` | `physics_stats`, `physics_raycast`, `physics_snapshot`: a session's body counts against the active limit, one ray's nearest hit, and every body's state with a hash | `world.read` |
 | | `physics_spawn_test_body`: a box or sphere body; the first one adds physics to the session | `world.write` |
+| `env` | `env_time_get`, `env_weather_at`, `env_wind_sample`, `env_wetness_sample`: a session's game time with the sun and moon, the weather at a point, the wind at a point and height, and how wet the ground is | `world.read` |
+| | `env_setup` gives a session weather (clock, sky, a grid of weather regions, wind, wetness); `env_time_set`, `env_weather_set`, `env_front_spawn`, `env_override_push`, `env_override_pop` change it | `world.write` |
+| | `env_fast_forward`: steps the session until its clock reaches a game time, at most 10,000 ticks a call | `session.manage` |
 | `nav` | `nav_find_path`, `nav_dump_tiles`, `nav_validate`: a path through a session's navmesh under the `nav.*` budgets, each tile with a content hash, and a check of polygons, neighbours and links. `nav_bake` (`world.write`) bakes the navmesh from the session's physics colliders | `world.read` |
 | `ai` | `ai_list_brains`, `ai_inspect`, `ai_squad_info`, `ai_stats`: a session's brains with state and awareness, one brain's state, blackboard, perception, actions, role and token, a squad's roles and attack tokens, and AI counts | `world.read` |
 | | `ai_trace` (a record per think over up to 3,600 ticks), `ai_set_blackboard`, `ai_emit_stimulus`, and `ai_spawn_brain`, `ai_spawn_target`, `ai_make_squad` to put brains in a session; the first spawn adds behaviour | `world.write` |

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review), hydrology and biomes (PROC-07, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,8 +16,8 @@ parameters (`Params`, `ParamValue`), the context (`GenContext` with its random s
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
 halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
-a public function (`euc_procgen::gate`). `euc_procgen_nodes_offline` holds thermal and hydraulic
-erosion, the CPU reference. The graph editor UI is a graph-tools concern
+a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`.
+`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, and hydrology. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
 library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
@@ -676,12 +676,107 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-06 | todo |
+| P4 | M | PROC-06 | review |
 
-**Scope.** Flow accumulation, rivers and lakes, biome classification from height, slope, moisture and
-temperature.
+**Goal.** Graphs can find where water goes (lakes, catchments, rivers) over a whole domain and
+classify the land into biomes from temperature, moisture, slope and water.
 
-**Spec.** Task slicing step 5c.
+**Read first.** Module spec: Terrain stages (hydrology, biomes), What to build item 6, Evaluation
+model (global mode). Barnes, Lehman and Mulla 2014, "Priority-flood: an optimal depression-filling
+and watershed-labeling algorithm". Code: `euc_procgen` `evaluator.rs` (how a `Global` node runs),
+`nodes/masks.rs`; `euc_procgen_nodes_offline` `erosion.rs`.
+
+**Change.** `euc_procgen_nodes_offline`: new `src/hydrology.rs` and `tests/hydrology.rs`.
+`euc_procgen`: new `src/nodes/climate.rs` and `tests/climate.rs`; `nodes::register` adds four nodes.
+
+**API.**
+
+```rust
+// euc_procgen_nodes_offline::hydrology
+pub struct Hydrology;                                   // terrain.hydrology@1
+pub const MAX_RIVER_HALF_WIDTH_SAMPLES: u32 = 64;
+
+// euc_procgen::nodes::climate
+pub struct Temperature; pub struct Moisture; pub struct Classify; pub struct Weight;
+pub struct BiomeRow { pub name: String, pub temperature: (f32, f32), pub moisture: (f32, f32) }
+pub type BiomeBounds = (&'static str, (f32, f32), (f32, f32));
+pub const DEFAULT_BIOMES: [BiomeBounds; 10];
+pub fn biome_table(value: &[ParamValue]) -> Result<Vec<BiomeRow>, ProcError>;
+```
+
+| Type | Scope | Inputs | Outputs | Parameters |
+|---|---|---|---|---|
+| `terrain.hydrology@1` | Global, offline | `height`, optional `rain` mask | `height` (rivers cut), `surface` (water level over lakes), `rivers`, `lakes`, `flow` masks | `river_area_m2`, `width_m`, `max_width_m`, `depth_m`, `max_depth_m`, `lake_min_depth_m`, `flow_full_area_m2` |
+| `climate.temperature@1` | Tiled | `height` | `mask` | `base_c`, `lapse_c_per_km`, `sea_level_m`, `north_c_per_km`, `min_c`, `max_c` |
+| `climate.moisture@1` | Tiled | optional `water`, `rain` masks, `height` | `mask` | `base`, `water_weight`, `rain_weight`, `altitude_drying_per_km`, `sea_level_m` |
+| `biome.classify@1` | Tiled | `temperature`, `moisture`, optional `slope`, `water` | `biome` (an index per sample) | `biomes` (rows of `[name, t_min, t_max, m_min, m_max]`), `rock_slope`, `water_level`, `fallback` |
+| `biome.weight@1` | Tiled | `biome` | `mask` | `index` |
+
+**Steps.**
+1. Priority flood from the region's edge inward, lowest water level first, ties by cell index: each
+   cell drains to the neighbour it was reached from and its level is its height or that
+   neighbour's level, whichever is higher. That fills every hollow to its spill point and gives
+   every cell a way out.
+2. Catchment area in `f64`: cells in reverse flood order each add their area (times the rain mask)
+   to their receiver.
+3. Rivers: cells whose catchment is at least `river_area_m2`. Each stamps a parabolic
+   cross-section whose width and depth grow with the square root of the catchment; overlapping
+   stamps keep the larger value. Lake beds are not cut.
+4. Temperature and moisture as weights; classification by the first table row that covers a
+   sample, with rock and water indices after the table.
+
+**Tests.** In `euc_procgen_nodes_offline`: unit test
+`the_flood_fills_a_hollow_to_its_spill_point_and_drains_every_cell`; in `tests/hydrology.rs`:
+`hydrology_is_a_global_offline_node`, `a_pit_fills_to_its_rim_as_a_lake`,
+`a_valley_gathers_a_river_that_grows_downstream_and_cuts_its_bed`,
+`rain_weights_the_catchment_and_no_rain_makes_no_river`,
+`the_resolution_changes_the_grid_not_the_metres`,
+`nodes_downstream_of_hydrology_pass_the_tiling_gate`, `hydrology_output_is_pinned`. In
+`euc_procgen` `tests/climate.rs`: `temperature_falls_with_height_and_changes_with_latitude`,
+`moisture_adds_water_and_rain_and_dries_with_height`, `the_default_table_is_whittakers_diagram`,
+`rock_and_water_follow_the_table_and_water_wins`, `a_custom_table_replaces_the_default`,
+`a_bad_table_is_refused_with_the_row`, `weight_selects_one_biome`; the four new nodes also run
+through `every_built_in_node_passes_the_tiling_gate`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen -p euc_procgen_nodes_offline` in debug and release;
+`cargo run -p xtask -- ci`.
+
+**Review.** The flood's order is total (level, then cell index); catchments are summed in a fixed
+order; the biome table names no game's content; the global node's dependence on the region is
+stated where a graph author will read it.
+
+**Built (review).** Provisional on: PROC-06 (review). Five nodes, as above. Choices:
+
+- **Hydrology is one global, offline node.** Flow accumulation needs the whole catchment, so the node
+  runs once over the requested region grown by its readers' margin, and tiled nodes read windows of
+  its result. Its output depends on that region: the region's edge is where water leaves, and a
+  catchment the edge cuts is smaller than the real one. A world bake asks for the whole world at
+  once; a regional bake should ask for a region bounded by watersheds or accept the difference at
+  its edge. A coarse global pass refined per tile (`GlobalThenTiled`) is the way past one piece
+  holding the whole domain (limit: 2^28 samples), and is not built.
+- **Lakes, flow and rivers in one node** because they share the flood; splitting them would run it
+  three times. Flow directions come from the flood itself (each cell drains to the cell it was
+  reached from), which routes water across flats and out of lakes without a second algorithm.
+- **Rivers are masks and a cut bed, not splines.** The spec emits rivers as `SplineRoad`s of kind
+  river; terrain has no spline type yet (TERR-07), and `PinType::SplineSet` has no data yet
+  (PROC-09). The `rivers` mask and the flow field are what a later node traces splines from.
+- **Climate values are masks.** There are two field pin types, height and mask, so temperature and
+  moisture travel as weights over a range the node names (−10 to 30 °C by default). The biome table
+  is then in weights, the same shape as Whittaker's diagram.
+- **A biome map is a mask of indices**, turned into ordinary 0-or-1 masks by `biome.weight@1`. Hard
+  edges are deliberate at this level: blending bands belong to the node that reads the weights
+  (terrain layers, scatter density), and the spec's hand-off of layer weights and `ScatterRule`s to
+  terrain waits for terrain's layers and foliage (TERR-05, TERR-08).
+- **The default table** is Whittaker's diagram in ten biomes (generic geography, not a game's
+  content); a graph can give its own rows. Rock (steep) and water follow the table as two more
+  indices, water first.
+- Not built: moisture from prevailing wind (rain shadow), which is a directional, non-local pass,
+  and temperature from anything but altitude and latitude.
+
+Still open:
+- Person check: approve the two pinned hydrology hashes in `tests/hydrology.rs`.
 
 ### PROC-08 Scatter nodes
 

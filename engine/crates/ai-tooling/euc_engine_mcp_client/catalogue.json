@@ -1773,6 +1773,709 @@
       ]
     },
     {
+      "name": "env",
+      "summary": "A session's time and weather: the world clock and sky, weather by region, fronts, overrides, wind and surface wetness, and fast-forward to a game time.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "game_seconds": 64800,
+                "session": "s1"
+              },
+              "title": "To 18:00 on the first day"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "game_seconds": {
+                "description": "The game time to run to.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "max_ticks": {
+                "description": "Stop after this many ticks. Default and most: 10,000.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "game_seconds"
+            ],
+            "type": "object"
+          },
+          "name": "env_fast_forward",
+          "permission": "session.manage",
+          "summary": "Steps the session's fixed ticks until its clock reaches game_seconds, and returns the ticks run and the time reached. Everything in the session's world steps with it, exactly as session_step would: the same number of ticks gives the same state either way. One call runs at most 10,000 ticks; when reached is false, call again. A higher time scale (env_time_set) covers more game time per tick.",
+          "title": "Run to a game time",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "centre": [
+                  -12000,
+                  0,
+                  0
+                ],
+                "kind": "StormCell",
+                "radius_m": 6000,
+                "session": "s1",
+                "velocity_m_s": [
+                  15,
+                  0,
+                  0
+                ]
+              },
+              "title": "A storm cell crossing from the west"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "centre": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "Warm",
+                  "Cold",
+                  "StormCell",
+                  "FogBank",
+                  "Sandstorm"
+                ]
+              },
+              "lifetime_s": {
+                "description": "Game seconds it lives. Default 0: until it leaves the grid.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "profile": {
+                "additionalProperties": false,
+                "description": "A weather state. `kind` and `intensity` give the kind's usual look; any other field given replaces that look's value.",
+                "properties": {
+                  "cloud_cover": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "fog_density": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "humidity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "intensity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "Clear",
+                      "Cloudy",
+                      "Overcast",
+                      "Rain",
+                      "Storm",
+                      "Fog",
+                      "Snow",
+                      "Sandstorm"
+                    ]
+                  },
+                  "lightning_per_min": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "precip_mm_per_h": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "temperature_c": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              "radius_m": {
+                "description": "Default 6000.",
+                "maximum": 15000,
+                "minimum": 2000,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "velocity_m_s": {
+                "description": "Metres a game second, [x, y, z]; y is not used. Default: the prevailing wind times 1.5.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              }
+            },
+            "required": [
+              "session",
+              "kind",
+              "centre"
+            ],
+            "type": "object"
+          },
+          "name": "env_front_spawn",
+          "permission": "world.write",
+          "summary": "Adds a moving disc of weather. Regions under it blend toward its weather, fully at the centre and not at all at the rim; it builds over ten game minutes, moves at its velocity in game time, and is dropped when it leaves the grid or its lifetime ends. With no velocity it rides the prevailing wind. A grid holds at most 32.",
+          "title": "Spawn a weather front",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "override_id": 0,
+                "session": "s1"
+              },
+              "title": "Pop override 0"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "override_id": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "override_id"
+            ],
+            "type": "object"
+          },
+          "name": "env_override_pop",
+          "permission": "world.write",
+          "summary": "Takes an override off the stack by id, wherever it is in the stack. The regions it covered show the next override down, or the simulation.",
+          "title": "Pop a weather override",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "rank": 20,
+                "session": "s1",
+                "state": {
+                  "intensity": 1.0,
+                  "kind": "Fog"
+                }
+              },
+              "title": "Fog everywhere, as a mission"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "hold": {
+                "description": "Stop the chain underneath. Default false.",
+                "type": "boolean"
+              },
+              "rank": {
+                "description": "Default 30, cinematic.",
+                "maximum": 32767,
+                "minimum": -32768,
+                "type": "integer"
+              },
+              "region": {
+                "description": "Default: the whole world.",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "state": {
+                "additionalProperties": false,
+                "description": "A weather state. `kind` and `intensity` give the kind's usual look; any other field given replaces that look's value.",
+                "properties": {
+                  "cloud_cover": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "fog_density": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "humidity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "intensity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "Clear",
+                      "Cloudy",
+                      "Overcast",
+                      "Rain",
+                      "Storm",
+                      "Fog",
+                      "Snow",
+                      "Sandstorm"
+                    ]
+                  },
+                  "lightning_per_min": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "precip_mm_per_h": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "temperature_c": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "state"
+            ],
+            "type": "object"
+          },
+          "name": "env_override_push",
+          "permission": "world.write",
+          "summary": "Pushes authored weather over the simulation's, for one region or the whole world. Among overrides covering a region the highest rank shows (sim 0, match 10, mission 20, cinematic 30), the later push of equals. With hold, the region's chain does not run underneath. Returns the id env_override_pop takes.",
+          "title": "Push a weather override",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "game_seconds": 8596800,
+                "seed": 7,
+                "session": "s1"
+              },
+              "title": "An 8 by 8 grid at noon on day 100"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cell_m": {
+                "description": "A region's edge in metres. Default 2048.",
+                "maximum": 8192,
+                "minimum": 512,
+                "type": "integer"
+              },
+              "game_seconds": {
+                "description": "Game seconds since midnight of day 1 of year 0. A day is 86,400.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "height": {
+                "description": "Regions along z. Default 8.",
+                "maximum": 1024,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "latitude_deg": {
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "longitude_deg": {
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "seed": {
+                "description": "Seed for the weather. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "time_scale": {
+                "description": "Game seconds per second of ticks. 0 freezes the clock.",
+                "maximum": 1440,
+                "minimum": 0,
+                "type": "number"
+              },
+              "width": {
+                "description": "Regions along x. Default 8.",
+                "maximum": 1024,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "env_setup",
+          "permission": "world.write",
+          "summary": "Puts time and weather in a session's world: the clock, the sun and moon, a grid of weather regions centred on the origin under the engine's temperate climate, a wind field that follows it and surface wetness, and a system that moves them on every tick the session steps. Call it once per session before the other env_* tools. Returns the starting time.",
+          "title": "Give a session weather",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The time in s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "env_time_get",
+          "permission": "world.read",
+          "summary": "Returns the session's game time: game_seconds, the hour, day of year, year and season derived from it, the time scale, whether it is paused, and where the sun and moon are.",
+          "title": "Read the clock",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "game_seconds": 23400,
+                "paused": true,
+                "session": "s1"
+              },
+              "title": "Freeze the clock at 06:30"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "game_seconds": {
+                "description": "Game seconds since midnight of day 1 of year 0. A day is 86,400.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "time_scale": {
+                "description": "Game seconds per second of ticks. 0 freezes the clock.",
+                "maximum": 1440,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "env_time_set",
+          "permission": "world.write",
+          "summary": "Sets any of the game time, the time scale and pause on the session's clock, and brings the sky, weather, wind and wetness to the new time. A jump of more than a week of game time, or a jump back, starts the weather afresh at the new time rather than replaying it; use env_fast_forward to run time forward tick by tick.",
+          "title": "Set the clock",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "pos": [
+                  0,
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "The weather at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "pos": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "env_weather_at",
+          "permission": "world.read",
+          "summary": "Returns the weather state at a position: the blend of the four nearest regions after fronts and overrides, with the region the point is in and how many fronts and overrides are live.",
+          "title": "Read the weather at a point",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "region": 27,
+                "session": "s1",
+                "state": {
+                  "intensity": 0.9,
+                  "kind": "Storm"
+                }
+              },
+              "title": "A storm in region 27"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "region": {
+                "description": "z * width + x. env_weather_at gives the region of a position.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "state": {
+                "additionalProperties": false,
+                "description": "A weather state. `kind` and `intensity` give the kind's usual look; any other field given replaces that look's value.",
+                "properties": {
+                  "cloud_cover": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "fog_density": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "humidity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "intensity": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "kind": {
+                    "enum": [
+                      "Clear",
+                      "Cloudy",
+                      "Overcast",
+                      "Rain",
+                      "Storm",
+                      "Fog",
+                      "Snow",
+                      "Sandstorm"
+                    ]
+                  },
+                  "lightning_per_min": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "precip_mm_per_h": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "temperature_c": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "region",
+              "state"
+            ],
+            "type": "object"
+          },
+          "name": "env_weather_set",
+          "permission": "world.write",
+          "summary": "Sets one region's weather now. The region holds it for a fresh dwell, then its chain carries on from it; temperature and humidity keep following the climate. To fix weather regardless of the simulation, use env_override_push.",
+          "title": "Set a region's weather",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "pos": [
+                  0,
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "The ground at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "coarse": {
+                "description": "Read the per-region values only. They are all there is until the wetness clipmap is built.",
+                "type": "boolean"
+              },
+              "pos": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "env_wetness_sample",
+          "permission": "world.read",
+          "summary": "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky, from the per-region values blended between region centres.",
+          "title": "Sample the ground's wetness",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "altitude_m": 10,
+                "pos": [
+                  0,
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "The wind 10 m up at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "altitude_m": {
+                "description": "Metres above the ground. Default 0.",
+                "type": "number"
+              },
+              "pos": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "t_game_s": {
+                "description": "Default: the clock's game_seconds.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "env_wind_sample",
+          "permission": "world.read",
+          "summary": "Returns the wind velocity at a position and height above the ground at a game time (now by default), with its gust and turbulence parts and the prevailing wind before the local weather scales it. The same inputs always give the same wind.",
+          "title": "Sample the wind",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "gameplay",
       "summary": "Check the project's movement params and scenario assets, and run a movement scenario headless on the standard traversal course.",
       "tools": [
