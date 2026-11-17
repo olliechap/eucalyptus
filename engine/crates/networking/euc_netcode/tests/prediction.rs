@@ -2790,6 +2790,7 @@ fn a_latency_spike_snaps_once_and_the_client_compares_again() {
     let snaps = (st.too_old - before.too_old) + (st.ahead - before.ahead);
     // The burst's states older than the window snap: a handful, not one a tick.
     assert!((1..=4).contains(&snaps), "{snaps}: {st:?}");
+    assert_eq!(st.snaps - before.snaps, snaps, "{st:?}");
     assert!(st.before_history > before.before_history, "{st:?}");
     let last_snap = recovers(&seen).unwrap_or_else(|| panic!("{seen:?}"));
     assert!(last_snap as u64 <= 2 * 400 / 16 + 2 * LAG, "{last_snap}");
@@ -2899,4 +2900,86 @@ fn a_value_in_a_skipped_state_is_not_lost() {
         s.clients[0].predict.predicted_at::<Badge>(own, newest),
         Some(Badge { n: 7 })
     );
+}
+
+/// NETC-28: kept values are let go once the first state inside the history has compared them,
+/// and when the entity leaves prediction while they wait.
+#[test]
+fn kept_values_are_released() {
+    let start = |s: &mut Scene| {
+        s.clients[0].hold_until = 0;
+        for _ in 0..LAG {
+            s.step();
+            if s.clients[0].predict.kept_entities() > 0 {
+                return;
+            }
+        }
+        panic!("nothing was skipped: {:?}", s.clients[0].predict.stats());
+    };
+    // Released after the first compare inside the history.
+    let mut s = Scene::held(clean, PredictionConfig::default(), curves(), [u64::MAX, 0]);
+    start(&mut s);
+    let seen = watch(&mut s, 3 * LAG);
+    assert!(seen.iter().any(|v| v.report.compared > 0), "{seen:?}");
+    assert_eq!(s.clients[0].predict.kept_entities(), 0);
+    // Released when the entity leaves prediction before any state inside the history.
+    let mut s = Scene::held(clean, PredictionConfig::default(), curves(), [u64::MAX, 0]);
+    start(&mut s);
+    let own = s.proxy(0, s.pawns[0]).unwrap();
+    let c = &mut s.clients[0];
+    c.world.remove::<Predicted>(own).unwrap();
+    let _ = c.predict.reconcile(&mut c.world, &c.history);
+    assert_eq!(c.predict.kept_entities(), 0);
+}
+
+/// NETC-28 N2: a server state that would overrule a predicted despawn but is from before the
+/// history is skipped like any other: the overrule waits for a state inside the history, and
+/// labels it.
+#[test]
+fn a_despawn_overrule_from_before_the_history_waits_for_the_history() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.shots(true, false);
+    // A shot is fired every FIRE_EVERY ticks and its predicted despawn is SHOT_LIFE ticks later:
+    // step to the first one.
+    let mut despawning: Vec<Entity> = Vec::new();
+    for _ in 0..3 * FIRE_EVERY {
+        s.step();
+        despawning = s.clients[0]
+            .world
+            .query::<(Entity, &PredictedDespawn)>()
+            .iter(&s.clients[0].world)
+            .map(|(e, _)| e)
+            .collect();
+        if !despawning.is_empty() {
+            break;
+        }
+    }
+    assert!(!despawning.is_empty(), "no predicted despawn to overrule");
+    // A resync now: the server states in flight for the shot, at or after its despawn tick,
+    // are from before the new history.
+    s.clients[0].resync_next = true;
+    let before = s.clients[0].predict.stats().despawns_overruled;
+    let mut overruled = false;
+    for _ in 0..4 * LAG {
+        s.step();
+        let c = &s.clients[0];
+        if c.predict.stats().despawns_overruled > before && !overruled {
+            overruled = true;
+            let from = c.predict.history_from().unwrap();
+            // The overrule labels the state it came from; the rollback may predict the
+            // despawn again, so the entity need not be `Predicted` now.
+            for &e in &despawning {
+                if !c.world.is_alive(e) {
+                    continue;
+                }
+                let label = c.world.get::<ServerStateTick>(e).copied();
+                assert!(
+                    label.is_some_and(|l| l.tick >= from),
+                    "overruled by a state from before the history at {from}: {label:?}"
+                );
+            }
+        }
+    }
+    assert!(overruled, "{:?}", s.clients[0].predict.stats());
+    assert!(s.clients[0].predict.stats().before_history > 0);
 }
