@@ -288,6 +288,10 @@
         ("euc_terrain_render", "euc_terrain"),
         ("euc_terrain_render", "euc_world"),
         ("euc_terrain_render", "euc_renderer"),
+        // The ground is shaded by a Terrain-domain material: the terrain feature registers its
+        // stage with the material runtime and draws with its pipelines (terrain spec, Depends
+        // on; materials spec, Used by; MAT-10). Materials never depends on a terrain crate.
+        ("euc_terrain_render", "euc_materials"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),

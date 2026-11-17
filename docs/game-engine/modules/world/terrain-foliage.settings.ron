@@ -59,6 +59,23 @@
             spec: "Heightfield and LOD",
         ),
         (
+            // MAT-10: the terrain material domain's layer maps. Three arrays (colour, normal,
+            // surface) of 16 layers each, uncompressed, made when the first layer has a map.
+            key: "terrain.layer_map_size",
+            name: "Layer map size",
+            help: "Texels per side of the terrain layers' maps on the GPU, rounded up to a power of two. A layer's maps must be at least this size; larger ones are stored at this size.",
+            section: "Terrain",
+            kind: Int(min: 64, max: 2048),
+            default: 512,
+            unit: "texels",
+            scope: Game,
+            cost: [Vram],
+            restart: true,
+            phase: 4,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             // The spec lists "steep" among the nav area flags without a threshold. 60% (about
             // 31 degrees) is the chosen default: steeper than any road, shallower than the
             // default agent's 45 degree limit, so it marks ground a walker can climb but a

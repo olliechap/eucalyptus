@@ -51,8 +51,8 @@ use crate::decal::{Decals, DECAL_RECORD_BYTES};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
-    standard_particle_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
-    MAX_INSTANCE_DEPTH,
+    standard_particle_material, standard_terrain_material, DecalReceiver, Material,
+    MaterialInstance, ParticleLighting, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -66,9 +66,10 @@ use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
     decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, resolve_pipeline,
-    MaterialPass, SceneLayouts, VertexPath,
+    terrain_pipeline, MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
+use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
 use crate::MaterialError;
 
 /// The runtime as render features and tools share it.
@@ -126,6 +127,9 @@ pub struct MaterialCounters {
     pub particle_stages: u32,
     /// [`ParticleDraw`]s handed out with `fallback: true` since the last `begin_frame`.
     pub particle_fallback: u32,
+    pub terrain_stages: u32,
+    /// [`TerrainDraw`]s handed out with `fallback: true` since the last `begin_frame`.
+    pub terrain_fallback: u32,
 }
 
 /// Consecutive entries of this frame's decal draw order with the same ready instance: one
@@ -250,7 +254,7 @@ struct StagePipe {
 }
 
 /// One compiled permutation of a material and its pipelines: by two-sidedness for surface
-/// domains, the decal pipeline, or one pipeline per particle stage.
+/// domains, the decal pipeline, or one pipeline per particle or terrain stage.
 struct Module {
     serial: u64,
     compiled: Arc<CompiledGraph>,
@@ -267,6 +271,8 @@ struct Module {
     decal: Option<PipelineHandle>,
     /// Particle domain: one pipeline per registered stage.
     particle: BTreeMap<ParticleStageId, StagePipe>,
+    /// Terrain domain: one pipeline per registered stage.
+    terrain: BTreeMap<TerrainStageId, StagePipe>,
 }
 
 impl Module {
@@ -279,6 +285,7 @@ impl Module {
             .copied()
             .chain(self.decal)
             .chain(self.particle.values().map(|p| p.pipeline))
+            .chain(self.terrain.values().map(|p| p.pipeline))
     }
 
     /// Locates a pipeline error in the module it came from: a particle stage's completed
@@ -288,6 +295,7 @@ impl Module {
         let source = self
             .particle
             .values()
+            .chain(self.terrain.values())
             .find(|p| cache.status(p.pipeline) == PipelineStatus::Failed)
             .map_or(&self.compiled.source_map, |p| &p.compiled.source_map);
         let mut diagnostic = source.locate(message);
@@ -367,6 +375,30 @@ struct ParticleFallback {
     layout: BindGroupLayout,
     values: ParameterBlock,
     groups: BTreeMap<u32, (Block, BindGroup)>,
+}
+
+/// A registered terrain stage and the `standard.terrain` pipeline compiled for it.
+struct TerrainStageEntry {
+    stage: TerrainStage,
+    standard: StagePipe,
+}
+
+/// The `standard.terrain` module every stage's standard pipeline shares, and its group 3 with
+/// default parameters, made when first asked for.
+struct TerrainStandard {
+    compiled: Arc<CompiledGraph>,
+    layout: BindGroupLayout,
+    values: ParameterBlock,
+    group: Option<(Block, BindGroup)>,
+}
+
+/// The `standard.terrain` record for `stage`: `materials.fallback.terrain.<stage>`.
+pub(crate) fn terrain_standard_record(
+    standard: &CompiledGraph,
+    stage: &TerrainStage,
+    layouts: &SceneLayouts,
+) -> PsoRecord {
+    terrain_pipeline("fallback", standard, stage, layouts)
 }
 
 /// The decal table's GPU side.
@@ -491,8 +523,11 @@ pub struct MaterialRuntime {
     stages: Vec<StageEntry>,
     particle_fallback: Option<ParticleFallback>,
     particle_fallbacks: u32,
-    /// Particle bind groups to free at the next frame boundary: a caller may hold this frame's
-    /// [`ParticleDraw`].
+    terrain_stages: Vec<TerrainStageEntry>,
+    terrain_standard: Option<TerrainStandard>,
+    terrain_fallbacks: u32,
+    /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
+    /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
     /// The shading models graphs may name besides the standard one (CHAR-02).
     shading_models: ShadingModelRegistry,
@@ -541,6 +576,9 @@ impl MaterialRuntime {
             stages: Vec::new(),
             particle_fallback: None,
             particle_fallbacks: 0,
+            terrain_stages: Vec::new(),
+            terrain_standard: None,
+            terrain_fallbacks: 0,
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
         };
@@ -834,6 +872,7 @@ impl MaterialRuntime {
             resolve: None,
             decal: None,
             particle: BTreeMap::new(),
+            terrain: BTreeMap::new(),
         };
         let blocking = !self.settings.uber_fallback;
         match module.compiled.domain {
@@ -845,6 +884,12 @@ impl MaterialRuntime {
             MaterialDomain::Particle => {
                 for index in 0..self.stages.len() {
                     self.add_stage_pipe(material, &mut module, ParticleStageId(index as u32))?;
+                }
+                return Ok(module);
+            }
+            MaterialDomain::Terrain => {
+                for index in 0..self.terrain_stages.len() {
+                    self.add_terrain_pipe(material, &mut module, TerrainStageId(index as u32))?;
                 }
                 return Ok(module);
             }
@@ -927,6 +972,28 @@ impl MaterialRuntime {
         let blocking = !self.settings.uber_fallback;
         let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
         module.particle.insert(id, StagePipe { compiled, pipeline });
+        Ok(())
+    }
+
+    /// Completes a terrain module for one stage and requests its pipeline.
+    fn add_terrain_pipe(
+        &mut self,
+        material: &str,
+        module: &mut Module,
+        id: TerrainStageId,
+    ) -> Result<(), MaterialError> {
+        if module.terrain.contains_key(&id) {
+            return Ok(());
+        }
+        let Some(entry) = self.terrain_stages.get(id.0 as usize) else {
+            return Ok(());
+        };
+        let compiled = Arc::new(terrain::stage_compiled(&module.compiled, &entry.stage));
+        self.store.add(&compiled);
+        let record = terrain_pipeline(material, &module.compiled, &entry.stage, &self.layouts);
+        let blocking = !self.settings.uber_fallback;
+        let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+        module.terrain.insert(id, StagePipe { compiled, pipeline });
         Ok(())
     }
 
@@ -1200,7 +1267,7 @@ impl MaterialRuntime {
         let particle = self
             .materials
             .get(&entry.material)
-            .is_some_and(|m| m.material.graph.domain == MaterialDomain::Particle);
+            .is_some_and(|m| m.material.graph.domain.is_staged());
         if let Some(id) = entry.id {
             scene
                 .remove_material(id)
@@ -1369,15 +1436,22 @@ impl MaterialRuntime {
         let entry = self.instances.get(instance)?;
         let material = self.materials.get(&entry.material)?;
         let domain = material.material.graph.domain;
-        if !domain.is_drawn() || (domain == MaterialDomain::Particle && self.stages.is_empty()) {
+        if !domain.is_drawn()
+            || (domain == MaterialDomain::Particle && self.stages.is_empty())
+            || (domain == MaterialDomain::Terrain && self.terrain_stages.is_empty())
+        {
             return Some(InstanceStatus::NoPass);
         }
         if entry.bound.is_some() {
-            if domain == MaterialDomain::Particle
+            if domain.is_staged()
                 && let Some(module) = self.instance_module(entry)
             {
-                let pipes: Vec<PipelineHandle> =
-                    module.particle.values().map(|p| p.pipeline).collect();
+                let pipes: Vec<PipelineHandle> = module
+                    .particle
+                    .values()
+                    .chain(module.terrain.values())
+                    .map(|p| p.pipeline)
+                    .collect();
                 return Some(match self.pipes_state(&pipes) {
                     Ok(true) => InstanceStatus::Ready,
                     Ok(false) => InstanceStatus::Pending,
@@ -1584,6 +1658,7 @@ impl MaterialRuntime {
             self.device.destroy_bind_group(bind_group);
         }
         self.particle_fallbacks = 0;
+        self.terrain_fallbacks = 0;
         if self.settings.hot_reload {
             self.poll_files();
         }
@@ -1956,6 +2031,200 @@ impl MaterialRuntime {
         Ok(group)
     }
 
+    // ---------- Terrain ----------
+
+    /// Registers a stage and compiles the `standard.terrain` pipeline for it, blocking. Starts
+    /// compiling every Terrain-domain module's pipeline for the stage. A standard pipeline that
+    /// does not compile is an error with its diagnostics, and the stage is not registered.
+    pub fn add_terrain_stage(
+        &mut self,
+        stage: TerrainStage,
+    ) -> Result<TerrainStageId, MaterialError> {
+        stage.check()?;
+        if self.terrain_stage(&stage.name).is_some() {
+            return Err(MaterialError::Format(format!(
+                "terrain stage {} is registered already",
+                stage.name
+            )));
+        }
+        if self.terrain_standard.is_none() {
+            let material = standard_terrain_material();
+            let compiled = material
+                .graph
+                .compile(&self.compile_options(&BTreeMap::new()))?;
+            self.store.add(&compiled);
+            let layout = self
+                .device
+                .create_bind_group_layout(&material_layout_desc(&compiled.layout))?;
+            self.terrain_standard = Some(TerrainStandard {
+                compiled: Arc::new(compiled),
+                layout,
+                values: ParameterBlock::defaults(&material.graph.parameters),
+                group: None,
+            });
+        }
+        let Some(base) = self.terrain_standard.as_ref().map(|f| f.compiled.clone()) else {
+            return Err(MaterialError::Unknown(crate::STANDARD_TERRAIN.into()));
+        };
+        let compiled = Arc::new(terrain::stage_compiled(&base, &stage));
+        self.store.add(&compiled);
+        let record = terrain_standard_record(&base, &stage, &self.layouts);
+        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+        let cache = self.device.pipeline_cache();
+        if cache.status(pipeline) == PipelineStatus::Failed {
+            let message = cache
+                .error(pipeline)
+                .unwrap_or_else(|| "pipeline failed".into());
+            let mut diagnostic = compiled.source_map.locate(&message);
+            if diagnostic.line.is_none() {
+                diagnostic.message = message;
+            }
+            return Err(MaterialError::from_diagnostics(vec![diagnostic]));
+        }
+        let id = TerrainStageId(self.terrain_stages.len() as u32);
+        self.terrain_stages.push(TerrainStageEntry {
+            stage,
+            standard: StagePipe { compiled, pipeline },
+        });
+        // Every terrain module gets the stage's pipeline.
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.material.graph.domain == MaterialDomain::Terrain)
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                    .and_then(|s| {
+                        if pending {
+                            s.pending.take()
+                        } else {
+                            s.active.take()
+                        }
+                    })
+                else {
+                    continue;
+                };
+                let result = self.add_terrain_pipe(&material, &mut module, id);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+                result?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn terrain_stage(&self, name: &str) -> Option<TerrainStageId> {
+        self.terrain_stages
+            .iter()
+            .position(|s| s.stage.name == name)
+            .map(|i| TerrainStageId(i as u32))
+    }
+
+    /// The pipeline and group 3 to draw terrain with `stage` this frame, valid until the next
+    /// `begin_frame`. Call it every frame. `material` is a Terrain-domain instance's
+    /// `MaterialId`, or `None` for `standard.terrain` with its default parameters. While the
+    /// instance's own pipeline compiles, or when it failed, the draw is `standard.terrain`
+    /// with `fallback: true` (`mat.uber_fallback`), or `None`. `None` too for an id that names
+    /// no Terrain-domain instance.
+    pub fn terrain_draw(
+        &mut self,
+        material: Option<MaterialId>,
+        stage: TerrainStageId,
+    ) -> Option<TerrainDraw> {
+        let standard = self.terrain_stages.get(stage.0 as usize)?.standard.pipeline;
+        let Some(material) = material else {
+            return Some(TerrainDraw {
+                pipeline: standard,
+                bind_group: self.terrain_standard_group().ok()?,
+                fallback: false,
+            });
+        };
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::Terrain {
+            return None;
+        }
+        if let Some(bound) = &entry.bound
+            && let Some(module) = self.instance_module(entry)
+            && module.serial == bound.serial
+            && let Some(pipe) = module.terrain.get(&stage)
+            && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
+        {
+            return Some(TerrainDraw {
+                pipeline: pipe.pipeline,
+                bind_group: bound.bind_group,
+                fallback: false,
+            });
+        }
+        if !self.settings.uber_fallback {
+            return None;
+        }
+        let bind_group = self.terrain_standard_group().ok()?;
+        self.terrain_fallbacks += 1;
+        Some(TerrainDraw {
+            pipeline: standard,
+            bind_group,
+            fallback: true,
+        })
+    }
+
+    /// `standard.terrain`'s group 3 with default parameters, made the first time it is asked
+    /// for.
+    fn terrain_standard_group(&mut self) -> Result<BindGroup, MaterialError> {
+        let Some(standard) = &self.terrain_standard else {
+            return Err(MaterialError::Unknown(crate::STANDARD_TERRAIN.into()));
+        };
+        if let Some((_, group)) = standard.group {
+            return Ok(group);
+        }
+        let (compiled, layout, values) = (
+            standard.compiled.clone(),
+            standard.layout,
+            standard.values.clone(),
+        );
+        let debug = if self.settings.debug_bins {
+            DEBUG_BINS_FLAG
+        } else {
+            0
+        };
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let size = bytes.len() as u64;
+        let block = self
+            .blocks
+            .alloc(size)
+            .ok_or(MaterialError::ParameterBufferFull(
+                self.settings.param_buffer_bytes(),
+            ))?;
+        self.device
+            .write_buffer(self.param_buffer, block.offset, &bytes)?;
+        let group = self.make_group(
+            "materials.fallback.terrain",
+            layout,
+            block,
+            size,
+            &compiled,
+            &values,
+        )?;
+        if let Some(standard) = &mut self.terrain_standard {
+            standard.group = Some((block, group));
+        }
+        Ok(group)
+    }
+
     /// Waits until no pipeline of the materials is compiling, then settles them as the frame
     /// boundary would. For tools and tests; the frame never waits.
     pub fn wait_idle(&mut self, timeout: Duration) {
@@ -1977,6 +2246,9 @@ impl MaterialRuntime {
             if let Some(lit) = stage.lit_fallback {
                 cache.wait(lit, timeout);
             }
+        }
+        for stage in &self.terrain_stages {
+            cache.wait(stage.standard.pipeline, timeout);
         }
         self.settle_pending();
         self.settle_resolve();
@@ -2234,7 +2506,7 @@ impl MaterialRuntime {
             .and_then(|m| {
                 let pipes = match m.compiled.domain {
                     MaterialDomain::Decal => Some(m.decal.map(|p| [p; DRAW_BINS as usize])),
-                    MaterialDomain::Particle => Some(None),
+                    MaterialDomain::Particle | MaterialDomain::Terrain => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
                 let back = m.back.filter(|_| entry.two_sided);
@@ -2627,6 +2899,11 @@ impl MaterialRuntime {
         });
         let stages: Vec<ParticleVertexStage> =
             self.stages.iter().map(|s| s.stage.clone()).collect();
+        let terrain_stages: Vec<TerrainStage> = self
+            .terrain_stages
+            .iter()
+            .map(|s| s.stage.clone())
+            .collect();
         manifest_for(
             &self.settings,
             &self.includes,
@@ -2634,6 +2911,7 @@ impl MaterialRuntime {
             &self.layouts,
             self.resolve,
             &stages,
+            &terrain_stages,
             materials,
             &mut self.store,
         )
@@ -2673,6 +2951,8 @@ impl MaterialRuntime {
             decals_invalid: self.decal_counts[2],
             particle_stages: self.stages.len() as u32,
             particle_fallback: self.particle_fallbacks,
+            terrain_stages: self.terrain_stages.len() as u32,
+            terrain_fallback: self.terrain_fallbacks,
         }
     }
 
@@ -2701,6 +2981,7 @@ pub struct PsoCook {
     materials: BTreeMap<String, (Material, BTreeSet<bool>)>,
     resolve: bool,
     stages: Vec<ParticleVertexStage>,
+    terrain_stages: Vec<TerrainStage>,
     /// The shading models the runtime registers, which graphs may name.
     shading_models: BTreeSet<ShadingModelId>,
 }
@@ -2759,6 +3040,20 @@ impl PsoCook {
         Ok(())
     }
 
+    /// A terrain stage the runtime registers: its terrain records and its `standard.terrain`
+    /// pipeline are cooked.
+    pub fn add_terrain_stage(&mut self, stage: TerrainStage) -> Result<(), MaterialError> {
+        stage.check()?;
+        if self.terrain_stages.iter().any(|s| s.name == stage.name) {
+            return Err(MaterialError::Format(format!(
+                "terrain stage {} is registered already",
+                stage.name
+            )));
+        }
+        self.terrain_stages.push(stage);
+        Ok(())
+    }
+
     /// A cull state an instance of `material` uses: its `two_sided`.
     pub fn add_cull(&mut self, material: &str, two_sided: bool) -> Result<(), MaterialError> {
         let (_, culls) = self
@@ -2806,6 +3101,7 @@ impl PsoCook {
             &self.layouts,
             self.resolve,
             &self.stages,
+            &self.terrain_stages,
             materials,
             &mut store,
         )?;
@@ -2936,11 +3232,12 @@ fn manifest_for<'a>(
     layouts: &SceneLayouts,
     resolve: bool,
     stages: &[ParticleVertexStage],
+    terrain_stages: &[TerrainStage],
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
     let mut manifest = PsoManifest::default();
-    let (mut surface, mut decal, mut particle) = (0u32, 0u32, 0u32);
+    let (mut surface, mut decal, mut particle, mut terrain) = (0u32, 0u32, 0u32, 0u32);
     for (material, culls) in materials {
         let domain = material.graph.domain;
         if !domain.is_drawn() {
@@ -2958,6 +3255,7 @@ fn manifest_for<'a>(
         match domain {
             MaterialDomain::Decal => decal += count,
             MaterialDomain::Particle => particle += count * stages.len() as u32,
+            MaterialDomain::Terrain => terrain += count * terrain_stages.len() as u32,
             _ => surface += count,
         }
         for switches in permutations {
@@ -2989,6 +3287,14 @@ fn manifest_for<'a>(
                             material.particle.lighting,
                             layouts,
                         ));
+                    }
+                    continue;
+                }
+                MaterialDomain::Terrain => {
+                    for stage in terrain_stages {
+                        let (text, hash) = terrain_module(&compiled, stage);
+                        store.add_text(hash, &text);
+                        manifest.add(terrain_pipeline(&material.name, &compiled, stage, layouts));
                     }
                     continue;
                 }
@@ -3039,7 +3345,26 @@ fn manifest_for<'a>(
             }
         }
     }
+    if !terrain_stages.is_empty() {
+        let standard = standard_terrain_material().graph.compile(&compile_options(
+            settings,
+            includes,
+            shading_models,
+            &BTreeMap::new(),
+        ))?;
+        store.add(&standard);
+        for stage in terrain_stages {
+            let (text, hash) = terrain_module(&standard, stage);
+            store.add_text(hash, &text);
+            manifest.add(terrain_standard_record(&standard, stage, layouts));
+        }
+    }
     for (module, count, budget) in [
+        (
+            "the Terrain domain",
+            terrain,
+            settings.terrain_permutation_budget,
+        ),
         (
             "the Surface domain",
             surface,
@@ -3200,6 +3525,87 @@ mod tests {
             .unwrap();
         // 2^4 switch combinations on two vertex paths each.
         assert_eq!(budget_error(&cook), ("the Surface domain".into(), 96, 64));
+    }
+
+    fn terrain_stage(name: &str) -> TerrainStage {
+        TerrainStage {
+            name: name.into(),
+            wgsl: "fn terrain_layer_texel(map: u32, layer: u32, uv: vec2<f32>, uv_dx: vec2<f32>, uv_dy: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }".into(),
+            vertex_entry: "vs_unit".into(),
+            fragment_entry: "fs_unit".into(),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit.data", Vec::new()),
+            layers_layout: euc_rhi::BindGroupLayoutDesc::new("unit.layers", Vec::new()),
+            topology: euc_rhi::PrimitiveTopology::TriangleList,
+            vertex_buffers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn terrain_permutations_count_once_a_stage_against_their_budget() {
+        let cook = |stages: &[&str], materials: usize| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                terrain_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            for i in 0..materials {
+                cook.add_material(switched(&format!("t{i}"), MaterialDomain::Terrain, 2))
+                    .unwrap();
+            }
+            for stage in stages {
+                cook.add_terrain_stage(terrain_stage(stage)).unwrap();
+            }
+            cook
+        };
+        // Two materials of four permutations on one stage fit; on two stages they do not.
+        // The second switch hides the first when it is on, so the four permutations are
+        // three modules, each one record.
+        let fits = cook(&["a"], 2).manifest().unwrap();
+        let labels: Vec<&str> = fits.records.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.len(), 7, "{labels:?}");
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|l| **l == "materials.t0.terrain.a")
+                .count(),
+            3
+        );
+        assert_eq!(labels[6], "materials.fallback.terrain.a");
+        assert_eq!(
+            budget_error(&cook(&["a", "b"], 2)),
+            ("the Terrain domain".into(), 16, 8)
+        );
+        assert_eq!(
+            budget_error(&cook(&["a"], 3)),
+            ("the Terrain domain".into(), 12, 8)
+        );
+        // With no stage there is no terrain pipeline to count or cook.
+        assert!(cook(&[], 3).manifest().unwrap().records.is_empty());
+        // The pipeline: the stage's entries over the G-buffer with depth, groups 0 to 3.
+        match &fits.records[0].spec {
+            crate::PipelineSpec::Graphics {
+                vertex,
+                fragment,
+                depth,
+                color_targets,
+                layouts,
+                raster,
+                ..
+            } => {
+                assert_eq!(vertex.entry, "vs_unit");
+                assert_eq!(fragment.as_ref().unwrap().entry, "fs_unit");
+                assert!(depth.is_some());
+                assert_eq!(color_targets.len(), 5);
+                assert_eq!(layouts.len(), 4);
+                assert_eq!(layouts[1].label, "unit.data");
+                assert_eq!(layouts[2].label, "unit.layers");
+                assert_eq!(raster.cull, euc_rhi::CullMode::Back);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A stage is checked, and registered once.
+        let mut twice = cook(&["a"], 0);
+        assert!(twice.add_terrain_stage(terrain_stage("a")).is_err());
+        assert!(twice.add_terrain_stage(terrain_stage("Bad Name")).is_err());
     }
 
     #[test]

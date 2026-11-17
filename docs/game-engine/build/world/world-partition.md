@@ -28,7 +28,7 @@ one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and li
 manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
-baker (GEOM-05) is not built, so no such asset exists yet. The HLOD runtime (WPART-09, review) keeps the proxies near the
+baker (GEOM-05, review) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, review) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
