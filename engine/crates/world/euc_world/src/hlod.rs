@@ -2,28 +2,37 @@
 //! not all active. The cook (`euc_world_cook`) writes one for every cell at level 1 and above
 //! that has content below it; the runtime reads it to draw the proxy.
 //!
-//! A proxy is two payloads of its cell in the world manifest:
+//! A proxy is up to two payloads of its cell in the world manifest:
 //!
 //! - [`HLOD_MESH_KIND`] (`"hlod"`): the proxy mesh, a regular cooked mesh (`MSH2`, with
 //!   meshlets) that geometry draws like any other. Its positions are metres from the cell's
-//!   [`hlod_origin`]. Submesh `k` is drawn with material `k` of the descriptor.
+//!   [`hlod_origin`]. Submesh `k` is drawn with material `k` of the descriptor. A proxy made of
+//!   impostors alone has no mesh.
 //! - [`HLOD_DESC_KIND`] (`"hlod_desc"`): this descriptor.
 //!
-//! Layout, version 1, little-endian, 72 bytes and then 16 bytes per material:
+//! From the impostor level up (level 2 by default), an object that has an impostor asset is
+//! not merged into the mesh: the descriptor lists where to draw its impostor. The impostor
+//! assets are baked by geometry and are only named here.
+//!
+//! Layout, version 2, little-endian: 72 bytes, then 16 bytes per material, then 56 bytes per
+//! impostor:
 //!
 //! ```text
 //!  0  magic "MHLD"
 //!  4  version u16
 //!  6  material count u16
 //!  8  cell u64 (CellId bits; level 1 or above)
-//! 16  mesh asset id, 16 bytes
+//! 16  mesh asset id, 16 bytes; zero when the proxy has no mesh
 //! 32  source count u32: the placed objects the proxy stands for
 //! 36  triangle count u32
 //! 40  error f32: how far the proxy's surface may be from the content's, in metres
 //! 44  bounds min, 3 x f32, from the cell's HLOD origin
 //! 56  bounds max, 3 x f32
-//! 68  reserved u32, zero
+//! 68  impostor count u32
 //! 72  material asset ids, 16 bytes each, strictly ascending; the zero id is the default material
+//!     impostors, 56 bytes each: asset id (16), position 3 x f32 from the cell's HLOD origin,
+//!     rotation 4 x f32 (x, y, z, w), scale 3 x f32; ascending by asset id, then by the
+//!     numbers in that order
 //! ```
 //!
 //! A descriptor has one valid encoding, and [`HlodDesc::decode`] refuses anything else without
@@ -40,9 +49,10 @@ pub const HLOD_MESH_KIND: u64 = payload_kind_hash("hlod");
 /// Payload kind of a cell's HLOD descriptor.
 pub const HLOD_DESC_KIND: u64 = payload_kind_hash("hlod_desc");
 pub const HLOD_DESC_MAGIC: [u8; 4] = *b"MHLD";
-pub const HLOD_DESC_VERSION: u16 = 1;
+pub const HLOD_DESC_VERSION: u16 = 2;
 
 const HEADER_LEN: usize = 72;
+const IMPOSTOR_LEN: usize = 56;
 
 /// Where a cell's HLOD proxy positions are measured from: the centre of the cell on the ground
 /// plane, at height 0.
@@ -55,12 +65,44 @@ pub fn hlod_origin(cell: CellId, grid: &GridDesc) -> WorldPos {
     ))
 }
 
+/// One object drawn as an impostor in a cell's HLOD proxy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HlodImpostor {
+    /// The object's impostor asset, baked by geometry.
+    pub asset: AssetId,
+    /// The object's position, in metres from the cell's [`hlod_origin`].
+    pub position: [f32; 3],
+    /// The object's rotation, a unit quaternion as x, y, z, w.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+
+impl HlodImpostor {
+    fn numbers(&self) -> [f32; 10] {
+        let (p, r, s) = (self.position, self.rotation, self.scale);
+        [p[0], p[1], p[2], r[0], r[1], r[2], r[3], s[0], s[1], s[2]]
+    }
+
+    /// The order impostors are stored in: by asset, then by position, rotation and scale.
+    pub fn order(&self, other: &HlodImpostor) -> std::cmp::Ordering {
+        self.asset.cmp(&other.asset).then_with(|| {
+            self.numbers()
+                .iter()
+                .zip(other.numbers())
+                .map(|(a, b)| a.total_cmp(&b))
+                .find(|o| o.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    }
+}
+
 /// A cell's HLOD descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HlodDesc {
     /// The cell whose descendants the proxy stands for. Level 1 or above.
     pub cell: CellId,
-    /// The proxy mesh: the cell's [`HLOD_MESH_KIND`] payload.
+    /// The proxy mesh: the cell's [`HLOD_MESH_KIND`] payload. [`AssetId::NONE`] when the proxy
+    /// is impostors alone; it then has no triangle and no material.
     pub mesh: AssetId,
     /// The placed objects the proxy stands for.
     pub source_count: u32,
@@ -74,6 +116,8 @@ pub struct HlodDesc {
     /// The material of each submesh of the proxy mesh, strictly ascending. The zero id is the
     /// default material.
     pub materials: Vec<AssetId>,
+    /// The objects drawn as impostors, in [`HlodImpostor::order`].
+    pub impostors: Vec<HlodImpostor>,
 }
 
 impl HlodDesc {
@@ -82,7 +126,12 @@ impl HlodDesc {
             return Err("a level 0 cell has nothing below it to stand for".into());
         }
         if self.mesh == AssetId::NONE {
-            return Err("no proxy mesh".into());
+            if self.impostors.is_empty() {
+                return Err("neither a proxy mesh nor an impostor".into());
+            }
+            if self.triangle_count != 0 || !self.materials.is_empty() {
+                return Err("triangles or materials without a proxy mesh".into());
+            }
         }
         if !self.error_m.is_finite() || self.error_m < 0.0 {
             return Err("the error is not a finite distance".into());
@@ -101,6 +150,20 @@ impl HlodDesc {
         if !self.materials.windows(2).all(|w| w[0] < w[1]) {
             return Err("the materials are not strictly ascending".into());
         }
+        for impostor in &self.impostors {
+            if impostor.asset == AssetId::NONE {
+                return Err("an impostor with no asset".into());
+            }
+            if !impostor.numbers().iter().all(|v| v.is_finite()) {
+                return Err("an impostor's transform is not finite".into());
+            }
+        }
+        if !self.impostors.windows(2).all(|w| w[0].order(&w[1]).is_le()) {
+            return Err("the impostors are not in order".into());
+        }
+        if u32::try_from(self.impostors.len()).is_err() {
+            return Err("more than 2^32 impostors".into());
+        }
         Ok(())
     }
 
@@ -115,7 +178,9 @@ impl HlodDesc {
     /// The descriptor's bytes. An `Err` names what no descriptor may hold.
     pub fn encode(&self) -> Result<Vec<u8>, WorldError> {
         self.check().map_err(|reason| self.bad(reason))?;
-        let mut out = Vec::with_capacity(HEADER_LEN + 16 * self.materials.len());
+        let mut out = Vec::with_capacity(
+            HEADER_LEN + 16 * self.materials.len() + IMPOSTOR_LEN * self.impostors.len(),
+        );
         out.extend(HLOD_DESC_MAGIC);
         out.extend(HLOD_DESC_VERSION.to_le_bytes());
         out.extend((self.materials.len() as u16).to_le_bytes());
@@ -127,9 +192,15 @@ impl HlodDesc {
         for v in self.bounds_min.iter().chain(&self.bounds_max) {
             out.extend(v.to_le_bytes());
         }
-        out.extend(0u32.to_le_bytes());
+        out.extend((self.impostors.len() as u32).to_le_bytes());
         for material in &self.materials {
             out.extend(material.to_bytes());
+        }
+        for impostor in &self.impostors {
+            out.extend(impostor.asset.to_bytes());
+            for v in impostor.numbers() {
+                out.extend(v.to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -162,17 +233,35 @@ impl HlodDesc {
         let mut cell = [0u8; 8];
         cell.copy_from_slice(&header[8..16]);
         let cell = u64::from_le_bytes(cell);
-        if bytes.len() != HEADER_LEN + 16 * material_count {
-            return Err(fail(cell, "its length does not match its material count"));
-        }
-        if u32_at(68) != 0 {
-            return Err(fail(cell, "a reserved field is not zero"));
+        let impostor_count = u32_at(68) as usize;
+        let impostors_at = HEADER_LEN + 16 * material_count;
+        // In u64, so no count can overflow.
+        let expected = impostors_at as u64 + IMPOSTOR_LEN as u64 * impostor_count as u64;
+        if bytes.len() as u64 != expected {
+            return Err(fail(cell, "its length does not match its counts"));
         }
         let id_at = |from: usize| -> AssetId {
             let mut out = [0u8; 16];
             out.copy_from_slice(&bytes[from..from + 16]);
             AssetId::from_bytes(out)
         };
+        let body_f32 = |from: usize| -> f32 {
+            let mut out = [0u8; 4];
+            out.copy_from_slice(&bytes[from..from + 4]);
+            f32::from_le_bytes(out)
+        };
+        let impostors = (0..impostor_count)
+            .map(|i| {
+                let at = impostors_at + IMPOSTOR_LEN * i;
+                let n = |k: usize| body_f32(at + 16 + 4 * k);
+                HlodImpostor {
+                    asset: id_at(at),
+                    position: [n(0), n(1), n(2)],
+                    rotation: [n(3), n(4), n(5), n(6)],
+                    scale: [n(7), n(8), n(9)],
+                }
+            })
+            .collect();
         let desc = HlodDesc {
             cell: CellId::from_bits(cell),
             mesh: id_at(16),
@@ -184,6 +273,7 @@ impl HlodDesc {
             materials: (0..material_count)
                 .map(|i| id_at(HEADER_LEN + 16 * i))
                 .collect(),
+            impostors,
         };
         desc.check().map_err(|reason| desc.bad(reason))?;
         Ok(desc)
@@ -205,6 +295,26 @@ mod tests {
             bounds_min: [-200.0, -3.0, -256.0],
             bounds_max: [256.0, 80.5, 190.0],
             materials: vec![AssetId::NONE, AssetId(4), AssetId(9)],
+            impostors: vec![impostor(3, 10.0), impostor(3, 20.0), impostor(8, -5.0)],
+        }
+    }
+
+    fn impostor(asset: u128, x: f32) -> HlodImpostor {
+        HlodImpostor {
+            asset: AssetId(asset),
+            position: [x, 2.0, -40.0],
+            rotation: [0.0, 0.6, 0.0, 0.8],
+            scale: [1.0, 2.0, 1.0],
+        }
+    }
+
+    /// A proxy of impostors alone.
+    fn meshless() -> HlodDesc {
+        HlodDesc {
+            mesh: AssetId::NONE,
+            triangle_count: 0,
+            materials: Vec::new(),
+            ..sample()
         }
     }
 
@@ -212,14 +322,21 @@ mod tests {
     fn a_descriptor_reads_back_what_was_written() {
         let desc = sample();
         let bytes = desc.encode().unwrap();
-        assert_eq!(bytes.len(), 72 + 3 * 16);
+        assert_eq!(bytes.len(), 72 + 3 * 16 + 3 * 56);
         assert_eq!(&bytes[..4], b"MHLD");
         assert_eq!(HlodDesc::decode(&bytes).unwrap(), desc);
         let none = HlodDesc {
             materials: Vec::new(),
+            impostors: Vec::new(),
             ..desc
         };
-        assert_eq!(HlodDesc::decode(&none.encode().unwrap()).unwrap(), none);
+        let bytes = none.encode().unwrap();
+        assert_eq!(bytes.len(), 72);
+        assert_eq!(HlodDesc::decode(&bytes).unwrap(), none);
+        // A proxy of impostors alone has no mesh, and two objects may share a place.
+        let mut only = meshless();
+        only.impostors.insert(1, only.impostors[0]);
+        assert_eq!(HlodDesc::decode(&only.encode().unwrap()).unwrap(), only);
     }
 
     #[test]
@@ -231,6 +348,30 @@ mod tests {
             },
             HlodDesc {
                 mesh: AssetId::NONE,
+                ..sample()
+            },
+            HlodDesc {
+                impostors: Vec::new(),
+                ..meshless()
+            },
+            HlodDesc {
+                triangle_count: 3,
+                ..meshless()
+            },
+            HlodDesc {
+                impostors: vec![impostor(0, 1.0)],
+                ..sample()
+            },
+            HlodDesc {
+                impostors: vec![impostor(3, f32::NAN)],
+                ..sample()
+            },
+            HlodDesc {
+                impostors: vec![impostor(8, 1.0), impostor(3, 1.0)],
+                ..sample()
+            },
+            HlodDesc {
+                impostors: vec![impostor(3, 2.0), impostor(3, 1.0)],
                 ..sample()
             },
             HlodDesc {
@@ -274,14 +415,18 @@ mod tests {
         };
         for bytes in [
             patch(0, b"MHLX"),
-            patch(4, &2u16.to_le_bytes()),
+            patch(4, &1u16.to_le_bytes()),
             patch(6, &2u16.to_le_bytes()),
             patch(8, &CellId::new(0, 1, 1, 0).unwrap().to_bits().to_le_bytes()),
             patch(16, &[0u8; 16]),
             patch(40, &f32::NAN.to_le_bytes()),
             patch(44, &1.0e9f32.to_le_bytes()),
             patch(68, &1u32.to_le_bytes()),
+            patch(68, &u32::MAX.to_le_bytes()),
             patch(72 + 16, &[0u8; 16]),
+            // The second impostor moved before the first; an impostor with no asset.
+            patch(72 + 48 + 56 + 16, &1.0f32.to_le_bytes()),
+            patch(72 + 48, &[0u8; 16]),
         ] {
             assert!(HlodDesc::decode(&bytes).is_err());
         }
@@ -298,7 +443,7 @@ mod tests {
         assert!(HlodDesc::decode(&longer).is_err());
         let mut rng = Rng::stream(0x48_4C_4F_44, StreamId(1));
         for case in 0..20_000 {
-            let len = rng.range_u32(0..200) as usize;
+            let len = rng.range_u32(0..320) as usize;
             let mut bytes: Vec<u8> = (0..len).map(|_| rng.next_u32() as u8).collect();
             // Half the cases keep a valid start, so the checks behind the magic run; a quarter
             // are good bytes with one byte changed.
