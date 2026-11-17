@@ -1,6 +1,6 @@
 //! Terrain layers: the materials a world's ground is painted with (TERR-05).
 
-use crate::{TerrainError, TerrainLayerId};
+use crate::{TerrainError, TerrainLayerId, TerrainNavArea};
 
 /// Most layers a world can have.
 pub const MAX_WORLD_LAYERS: usize = 16;
@@ -8,9 +8,9 @@ pub const MAX_WORLD_LAYERS: usize = 16;
 /// One ground material of a world (grass, rock, asphalt). Tiles blend up to eight of a
 /// world's layers by their weight maps.
 ///
-/// The surface is a colour and a roughness for now; the material asset with its textures,
-/// and the physics material that carries the surface type, come with the terrain material
-/// domain and the collider export.
+/// The surface is a colour and a roughness for now; the material asset with its textures
+/// comes with the terrain material domain, and the physics material (friction and
+/// restitution around `surface`) with the collider export.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TerrainLayer {
     pub id: TerrainLayerId,
@@ -26,6 +26,11 @@ pub struct TerrainLayer {
     pub height_blend_contrast: f32,
     pub accepts_wetness: bool,
     pub accepts_snow: bool,
+    /// The layer's surface type for audio, VFX and tyres: the value of physics'
+    /// `SurfaceType`, which is the project's to define. 0 is the default surface.
+    pub surface: u16,
+    /// What the layer is to navigation (TERR-11).
+    pub nav_area: TerrainNavArea,
 }
 
 impl TerrainLayer {
@@ -40,6 +45,8 @@ impl TerrainLayer {
             height_blend_contrast: 0.0,
             accepts_wetness: true,
             accepts_snow: true,
+            surface: 0,
+            nav_area: TerrainNavArea::Ground,
         }
     }
 
