@@ -444,6 +444,12 @@ impl PredictionClient {
         self.history_from
     }
 
+    /// Entities whose skipped server values are kept for the first state inside the history
+    /// (NETC-28).
+    pub fn kept_entities(&self) -> usize {
+        self.carried.len()
+    }
+
     /// One frame of interpolation (NETC-05): the world's [`InterpolationClock`] steps its delay
     /// by the frame's real time `frame_dt_s` and works out render time, then each interpolated
     /// component samples its remote entities' buffers there into their `VisualOffset`. An
