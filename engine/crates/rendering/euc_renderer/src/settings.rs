@@ -7,6 +7,7 @@ use crate::renderer::PipelineKind;
 
 pub const PIPELINE: &str = "r.pipeline";
 pub const MAX_INSTANCES: &str = "r.max_instances";
+pub const COMPACT_STATIC: &str = "r.scene.compact_static";
 pub const TRANSIENT_HEAP_MB: &str = "r.graph.transient_heap_mb";
 pub const ALIAS_TRANSIENTS: &str = "r.graph.alias_transients";
 pub const VALIDATE_GRAPH: &str = "r.graph.validate";
@@ -22,6 +23,8 @@ pub struct RendererSettings {
     pub pipeline: PipelineKind,
     /// `r.max_instances`: the GPU scene refuses spawns past this.
     pub max_instances: u32,
+    /// `r.scene.compact_static`: static instances that fit are kept in the 32-byte layout.
+    pub compact_static: bool,
     /// `r.graph.transient_heap_mb`: a frame whose transients need more fails to compile.
     pub transient_heap_mb: u32,
     /// `r.graph.alias_transients`.
@@ -42,6 +45,7 @@ impl Default for RendererSettings {
         Self {
             pipeline: PipelineKind::Deferred,
             max_instances: 16_000_000,
+            compact_static: true,
             transient_heap_mb: 1200,
             alias_transients: true,
             validate_graph: false,
@@ -61,6 +65,9 @@ impl RendererSettings {
         }
         if let Some(n) = lookup(MAX_INSTANCES).and_then(|v| v.as_f64()) {
             s.max_instances = n.clamp(1.0, u32::MAX as f64) as u32;
+        }
+        if let Some(on) = lookup(COMPACT_STATIC).and_then(|v| v.as_bool()) {
+            s.compact_static = on;
         }
         if let Some(mb) = lookup(TRANSIENT_HEAP_MB).and_then(|v| v.as_f64()) {
             s.transient_heap_mb = mb.clamp(1.0, u32::MAX as f64) as u32;
@@ -99,6 +106,7 @@ mod tests {
         let lookup = |key: &str| match key {
             "r.pipeline" => Some(SettingValue::Text("forward2d".into())),
             "r.max_instances" => Some(SettingValue::Int(5000)),
+            "r.scene.compact_static" => Some(SettingValue::Bool(false)),
             "r.graph.transient_heap_mb" => Some(SettingValue::Int(64)),
             "r.debug_view" => Some(SettingValue::Text("normals".into())),
             "r.graph.alias_transients" => Some(SettingValue::Text("bad".into())),
@@ -108,6 +116,8 @@ mod tests {
         let s = RendererSettings::from_lookup(&lookup);
         assert_eq!(s.pipeline, PipelineKind::Forward2d);
         assert_eq!(s.max_instances, 5000);
+        assert!(!s.compact_static);
+        assert!(RendererSettings::default().compact_static);
         assert_eq!(s.transient_heap_mb, 64);
         assert_eq!(s.debug_view, DebugView::Normals);
         assert!(s.alias_transients);

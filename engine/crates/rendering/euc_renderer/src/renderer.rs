@@ -209,6 +209,9 @@ impl Renderer {
             last_report: FrameReport::default(),
             jobs: None,
         };
+        renderer
+            .scene
+            .set_compact_static(desc.settings.compact_static);
         for feature in desc.settings.pipeline.features() {
             renderer.add_feature(feature)?;
         }
@@ -463,13 +466,14 @@ impl Renderer {
 
     /// Applies settings by key: the renderer's own runtime ones (`r.debug_view`,
     /// `r.graph.alias_transients`, `r.graph.validate`, `r.graph.parallel_record`,
-    /// `r.graph.transient_heap_mb`) and any a
+    /// `r.graph.transient_heap_mb`, `r.scene.compact_static`) and any a
     /// feature declares. Returns the keys something used.
     pub fn apply_settings(&mut self, lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Vec<String> {
         let mut used = Vec::new();
         let read = RendererSettings::from_lookup(lookup);
         for key in [
             settings::DEBUG_VIEW,
+            settings::COMPACT_STATIC,
             settings::ALIAS_TRANSIENTS,
             settings::VALIDATE_GRAPH,
             settings::PARALLEL_RECORD,
@@ -482,6 +486,8 @@ impl Renderer {
         }
         self.settings.debug_view = read.debug_view;
         self.settings.alias_transients = read.alias_transients;
+        self.settings.compact_static = read.compact_static;
+        self.scene.set_compact_static(read.compact_static);
         self.settings.validate_graph = read.validate_graph;
         self.settings.parallel_record = read.parallel_record;
         self.settings.transient_heap_mb = read.transient_heap_mb;

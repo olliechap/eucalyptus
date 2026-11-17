@@ -39,9 +39,14 @@
   geometry's culling does, with culled instances and meshlets (GEOM-13, review).
 - Two-sided default materials (REND-16, review): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
-- **Missing:** `forward3d`, a translucency queue across features, async compute, compact static instances, virtual texturing,
+- Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the
+  32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,
+  a per-cell offset table, `origin_revision` and `last_rebase`. A move of the origin rewrites
+  one entry per cell and expands on the GPU.
+- **Missing:** `forward3d`, a translucency queue across features, async compute, shaders
+  reading compact instances in place, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
-  client handing the renderer the kernel's job pool. Settings: 12 keys, 5 live.
+  client handing the renderer the kernel's job pool and world partition's origin. Settings: 13 keys, 6 live.
 
 ## Work packages
 
@@ -257,12 +262,201 @@ barriers. Gate: GPU time at least 8% lower on the benchmark.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MATH-06 | todo |
+| P4 | M | MATH-06 | review |
 
-**Scope.** A compact layout for static instances and renderer-side handling of world partition's
-`OriginShift`. Gate: precision tests.
+**Goal.** A streaming world's static instances (most of what is resident) cost 32 bytes each
+to keep and to upload, where the full layout costs 160, and a move of the scene origin costs
+one small table entry per streaming cell, not a re-upload of every instance. On the frame the
+origin moves nothing jumps and nothing ghosts: the picture is the one a renderer that had the
+new origin all along draws.
 
-**Spec.** Task slicing step 11.
+**Read first.** Module spec: GPU scene, Data formats and schemas (the compact layout), What to
+build items 8 and 9, RENDER-D5, the Precision row of Testing. `src/scene.rs` (slots, deltas,
+`rebase`), `src/renderer.rs` (`set_origin`, the previous camera), `src/shaders.rs`
+(`SCENE_WGSL`: the columns every feature crate's shaders read), `tests/external_origin.rs`.
+`euc_math/src/world_quant.rs` (`CellFrame`, `QuantizedWorldPos`), `quant.rs`
+(`QuantizedQuat`). World partition: `euc_world/src/origin.rs`, `OriginShift` in `types.rs`,
+the invariant "`OriginShift` is applied by every consumer in the same tick it is published".
+`engine/layers.ron`: `euc_renderer` and `euc_world` are both layer 3 with no peer edge, so the
+renderer takes the origin as a `WorldPos` and never names `OriginShift`.
+
+**Change.** `euc_renderer`: `src/static_instance.rs` (new), `src/scene.rs`, `src/renderer.rs`,
+`src/settings.rs`, `src/lib.rs`, `tests/static_instances.rs` (new). `renderer.settings.ron`:
+`r.scene.compact_static`. No other crate changes: the columns shaders read keep their layout.
+
+**API.**
+
+```rust
+pub const STATIC_INSTANCE_BYTES: u64 = 32;
+pub const STATIC_CELL_STRIDE: u64 = 32;
+pub const MAX_STATIC_CELLS: u32 = (1 << 20) - 1;
+pub const STATIC_FLAG_MASK: u32 = (1 << 12) - 1;
+
+pub struct StaticInstance(pub [u32; 8]);
+pub enum NotCompact { Scale, OutsideCell, Flags }
+impl StaticInstance {
+    pub fn encode(desc: &InstanceDesc, frame: &CellFrame, cell: u32) -> Result<Self, NotCompact>;
+    pub fn desc(self, frame: &CellFrame) -> InstanceDesc;
+    pub fn position(self, frame: &CellFrame) -> WorldPos;
+    pub fn quantized_position(self) -> QuantizedWorldPos;
+    pub fn rotation(self) -> Quat;
+    pub fn scale(self) -> f32;
+    pub fn geometry(self) -> GeometryId;
+    pub fn material(self) -> MaterialId;
+    pub fn cell(self) -> u32;
+    pub fn flags(self) -> u32;
+    pub fn max_position_error_m(frame: &CellFrame) -> DVec3;
+    pub const MAX_ROTATION_ERROR_DEGREES: f32;
+}
+pub const STATIC_EXPAND_WGSL: &str;
+
+pub struct StaticCellId { /* index, generation */ }
+pub struct SceneRebase { pub from: WorldPos, pub to: WorldPos, pub revision: u64 }
+impl SceneRebase { pub fn delta(&self) -> Vec3; }
+
+impl GpuScene {
+    pub fn add_static_cell(&mut self, frame: CellFrame) -> Result<StaticCellId, RenderError>;
+    pub fn remove_static_cell(&mut self, cell: StaticCellId) -> u32;
+    pub fn static_cell_frame(&self, cell: StaticCellId) -> Option<CellFrame>;
+    pub fn static_cell_len(&self, cell: StaticCellId) -> Option<u32>;
+    pub fn static_cell_count(&self) -> u32;
+    pub fn spawn_static(&mut self, cell: StaticCellId, desc: InstanceDesc)
+        -> Result<InstanceId, RenderError>;
+    pub fn is_compact(&self, id: InstanceId) -> Option<bool>;
+    pub fn static_instance(&self, id: InstanceId) -> Option<StaticInstance>;
+    pub fn compact_len(&self) -> u32;
+    pub fn set_compact_static(&mut self, on: bool);
+    pub fn origin_revision(&self) -> u64;
+    pub fn last_rebase(&self) -> Option<SceneRebase>;
+}
+// SceneStats gains compact_instances, static_cells and expanded_slots.
+// RendererSettings gains compact_static (`r.scene.compact_static`).
+```
+
+**Steps.**
+1. `StaticInstance`: eight words. The position is `QuantizedWorldPos` at `QuantBits::U24` in
+   the cell's `CellFrame` (24 bits across the cell on X and Z, 30 bits over the frame's
+   vertical range), the rotation a 47-bit `QuantizedQuat`, then one `f32` scale, geometry,
+   material, a 20-bit cell index and 12 flag bits. `encode` refuses what does not fit.
+2. `GpuScene` keeps a slot as either a compact record or the index of a full instance, and a
+   table of static cells (frame and members). `spawn_static` stores compact when the record
+   fits and `r.scene.compact_static` is on, full otherwise; either way the id, the slot and
+   every `GpuScene` call behave as before. A change a record cannot hold (`set_transform`,
+   `teleport`, `set_skin`, overrides other than the default, a skinned geometry, flags past 12
+   bits) moves the instance to the full layout in its slot. `remove_static_cell` despawns the
+   cell's instances, as when its streaming cell unloads.
+3. Upload: a changed compact slot sends its 32-byte record and its slot number; a slot a full
+   instance took over from a compact one gets the empty record. The GPU keeps the cell table
+   (per cell: the frame's origin from the scene origin, and the two step sizes).
+   `STATIC_EXPAND_WGSL` (one compute dispatch, straight after the uploads) writes the
+   transform, previous transform, bounds, info and default overrides of each listed slot, so
+   every shader keeps reading the columns it reads today. Without compute, or with fewer than
+   nine storage buffers a stage, the CPU expands the same records into the same columns.
+4. `rebase`: the cell table is written again and the expansion runs over every slot; full
+   instances are re-uploaded from their `f64` poses as before. Previous transforms move with
+   the current ones. `origin_revision` and `last_rebase` tell a feature that keeps
+   origin-relative state across frames that the origin moved.
+5. `Renderer`: `set_origin` and the renderer's own 2,048 m rule both go through `rebase`; the
+   previous camera is kept in `f64` and its matrix is built against the new origin, so motion
+   vectors see no motion from the move.
+
+**Tests.** `src/static_instance.rs`: a record is 32 bytes and round-trips every field, 100 km
+out, within half a step and the quaternion's bound; what does not fit is refused; the empty
+record; a cell entry. `tests/static_instances.rs` (lavapipe; they return early with no
+adapter): 2,000 compact instances 100 km from the world origin read back from the GPU against
+their `f64` positions and against the full layout; bytes uploaded per instance; an origin
+move uploads one entry per cell plus the full instances, changes no instance's world
+position by more than an `f32` step, and moving back restores the same bits; changes a
+record cannot hold; sixty random steps of spawns, despawns, moves, cell removals, buffer
+growth and origin moves with every column checked against the CPU after each upload, on the
+GPU expansion, the CPU expansion and with the setting off; the frame of an origin move and
+the frame after it are byte-equal to the frames of a renderer that never moved; the compact
+and full layouts draw the same picture.
+
+**Settings.** `r.scene.compact_static` (new, live, default on): off stores every static
+instance in the full layout, for comparing the two.
+
+**Done when.** `cargo test -p euc_renderer` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No shader outside `euc_renderer` changes and `SCENE_WGSL` is untouched. A move of
+the origin does no CPU work per static instance on the GPU path. The expansion never writes a
+slot that holds a full instance.
+
+**Built (review).** As above. Provisional on: MATH-06 (review), WPART-07 and WPART-14
+(review). Measured on lavapipe: 100 km from the world origin, within 700 m of the scene
+origin, the worst distance between a compact instance on the GPU and its `f64` position is
+28 µm (43 µm against the full layout), where an `f32` world position steps by 7.8 mm; a
+1.1 km origin move changes no instance's world position by more than 34 µm, uploads 192
+bytes of cell table for 3,000 static instances, and the frames after it are byte-equal to a
+renderer's that never moved. Choices made here:
+- **One WP, not two.** The outline suggested the layout and the shift handling might be two
+  pieces. They are one mechanism: the cell table that makes a record small is what makes a
+  shift cheap, and neither is testable without the other.
+- **Expanded into the existing columns, not read in place.** Twenty-seven shader sites in six
+  crates index `transforms`, `bounds` and `instance_info` directly, and three other sessions
+  are changing those crates now. A compute pass that fills the same columns changes none of
+  them. The cost is that the GPU holds 32 + 160 bytes for a static instance until shaders
+  read through accessors (see Still open); the CPU copy, the upload and the rebase are at
+  their final cost today.
+- **24/24/30 position bits, not 16.** The module spec said 16 bits a horizontal axis (2 mm in
+  a 128 m cell). `QuantBits::U24` fits the same 32 bytes and gives 4 µm across a 128 m cell
+  and 31 µm across a 1 km one, so static props placed against each other do not show
+  millimetre gaps and the cell size is not tied to the precision.
+- **An exact `f32` scale and 12 flag bits**, where the spec said `f16` and 16. A half-float
+  scale moves the far corner of a 10 m mesh by 2.4 mm; the instance flags use 4 bits today,
+  and flags past 12 put the instance in the full layout.
+- **A 20-bit cell index**: about a million static cells, against `world.max_resident_cells`
+  of 6,000.
+- **What does not fit is stored full, not refused.** Non-uniform, zero or negative scale, a
+  position outside the cell's frame, and a skinned geometry spawn in the full layout through
+  the same call and stay members of the cell. A level designer's stretched rock works; it
+  just costs more.
+- **Full instances are re-uploaded on a move, not shifted on the GPU.** Subtracting a delta
+  from `f32` translations rounds and the error adds up over shifts. Their `f64` poses are on
+  the CPU, and there are few of them.
+- **The scene's state is a function of the origin.** Moving the origin away and back gives
+  the same bits (tested), so no error builds up over a long session.
+- **The renderer keeps its own 2,048 m rule when nobody sets the origin.** The module spec
+  says the renderer never rebases on its own; that holds once `set_origin` has an owner. A
+  game without world partition, the studio's previews and tests have none, and without the
+  rule they would lose precision far from the world origin.
+- **The cell is the renderer's own handle (`StaticCellId` over a `CellFrame`)**, since the
+  layer map gives the renderer no edge to `euc_world`. A game's client maps a streaming
+  cell to it when the cell activates.
+- **Vertical precision follows the frame.** A step number is centred on the frame's
+  reference height before it becomes a float, so heights near it keep every bit; 2 km above
+  or below it the `f32` sum is good to 0.12 mm. `CellFrame::with_vertical_half_range` and a
+  reference height near the cell's content keep it far below that.
+- **CPU reads decode in `f64`.** `transform`, `bounds` and `slot_bounds` of a compact
+  instance come from its record and frame on the CPU and agree with the GPU within an `f32`
+  step. CPU culls that walk every slot (lighting's shadow casters, translucency) pay a
+  decode per static instance; GPU culling reads the columns.
+- CPU memory for a compact instance is 40 bytes for its slot, 8 for its id and 8 in its
+  cell's member list, against about 200 for a full one.
+
+Still open:
+- **Nothing in the engine feeds `set_origin` or `spawn_static` yet.** `euc_client` does not
+  link `euc_world`. The game client, or a later client WP, passes
+  `WorldPartition::local_origin()` to `Renderer::set_origin` before `render` in the tick the
+  `OriginShift` is published, and spawns a cell's static meshes with `spawn_static` when it
+  activates. Terrain, foliage and geometry's instanced draws (other sessions) do not use
+  compact instances.
+- **GPU memory.** Shaders reading a static instance's record in place (accessor functions in
+  `SCENE_WGSL` and every site moved to them) would drop the 160 expanded bytes. That is a
+  change across all feature crates and wants its own WP once the P4 work in them lands.
+- **Features with origin-relative history.** Every feature crate rebuilds its origin-relative
+  data from `f64` each frame today (checked by reading; VFX keeps its own origin), and
+  screen-space history is reprojected through the previous camera. A feature that later keeps
+  world-space history must watch `origin_revision`. No test here draws lighting, post or VFX
+  across a shift.
+- `bench_rebase` (16M instances in 1.5 ms of GPU time) is not built: it needs real hardware.
+- The module spec's precision row (a 1 mm checker, FLIP, 600 frames of camera motion) is not
+  built as written; the tests here measure positions and compare frames byte for byte.
+- Person check: a run on real GPU hardware (the tests ran on lavapipe only), including a
+  backend where the expansion's nine storage buffers a stage are not available, and a look
+  at a streaming world across an origin shift with TAA, shadows and GI on.
+- Person check: the choices above that depart from the module spec's Data formats text (bit
+  widths, the scale, the renderer's own rule), which this WP updated to match.
 
 ### REND-11 Topology cache
 
