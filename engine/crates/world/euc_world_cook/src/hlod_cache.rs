@@ -4,12 +4,14 @@
 //!
 //! A proxy's step has these inputs, and so this key:
 //!
-//! - `recipe`: the grid, the world's id, the cell, the settings, and every object placed in the
-//!   cell's children with its transform, its materials and the **content hash** of its cooked
-//!   mesh. The mesh bytes are not an input: the step reads them through [`HlodMeshes`] and
+//! - `recipe`: the grid, the world's id, the cell, the settings, whether objects with an
+//!   impostor are placed or merged, and every object placed in the cell's children with its
+//!   transform, its materials, its impostor asset and the **content hash** of its cooked mesh. The mesh bytes are not an input: the step reads them through [`HlodMeshes`] and
 //!   refuses bytes that do not hash to what the recipe names, so the output is still a function
 //!   of the key, and a cache hit reads no mesh at all.
-//! - `child.<cell>`: each child's packed proxy, as the cache holds it.
+//! - `child.<cell>`: each child's packed proxy, as the cache holds it. Below the impostor level
+//!   a cell with impostor objects under it has two steps, with the two values of the recipe's
+//!   flag: the proxy that is shown and the proxy its parent is built from.
 //!
 //! An edit to one object changes the recipe of the proxy above its cell. That proxy is cooked
 //! again, its bytes change, and so does the `child` input of the proxy above it, up to the top
@@ -33,7 +35,7 @@ use crate::hlod::{
 /// The name of the proxy step in cache keys and cook reports.
 pub const HLOD_STEP_NAME: &str = "euc.world.hlod_proxy";
 /// The proxy step's version. Bump it on any change to a proxy's bytes for the same inputs.
-pub const HLOD_STEP_VERSION: u32 = 1;
+pub const HLOD_STEP_VERSION: u32 = 2;
 
 /// Cooks a world's HLOD proxies through the derived-data cache.
 #[derive(Clone, Copy)]
@@ -57,7 +59,8 @@ pub struct HlodCook {
     pub build: HlodBuild,
     /// The cells whose proxy step was cooked this time, in manifest order.
     pub rebuilt: Vec<CellId>,
-    /// Proxy steps answered from the cache.
+    /// Proxy steps answered from the cache. A cell below the impostor level with impostor
+    /// objects under it has two steps.
     pub cached: u32,
     /// Proxy steps the double-cook sample cooked a second time and found the same.
     pub verified: u32,
@@ -78,30 +81,39 @@ impl HlodCooker<'_> {
         let step = ProxyStep {
             meshes: self.meshes,
         };
-        let done = walk_levels(self.grid, &by_parent, self.workers, &|cell, input| {
-            let recipe = encode_recipe(self, cell, &input.sources);
-            let children = packed_children(input);
-            let output = self
-                .runner
-                .run(&step, &step_inputs(&recipe, &children))
-                .map_err(|e| step_error(cell, e))?;
-            let proxy = unpack(self.world, cell, &output.bytes)
-                .map_err(|reason| HlodError::Cache(format!("the proxy of {cell}: {reason}")))?;
-            let ran = Ran {
-                cache_hit: output.cache_hit,
-                verified: output.verified == Some(true),
-            };
-            Ok((proxy, ran))
-        })?;
+        let level = self.settings.impostor_level;
+        let done = walk_levels(
+            self.grid,
+            &by_parent,
+            level,
+            self.workers,
+            &|cell, input| {
+                let recipe = encode_recipe(self, cell, input);
+                let children = packed_children(input);
+                let output = self
+                    .runner
+                    .run(&step, &step_inputs(&recipe, &children))
+                    .map_err(|e| step_error(cell, e))?;
+                let proxy = unpack(self.world, cell, &output.bytes)
+                    .map_err(|reason| HlodError::Cache(format!("the proxy of {cell}: {reason}")))?;
+                let ran = Ran {
+                    cache_hit: output.cache_hit,
+                    verified: output.verified == Some(true),
+                };
+                Ok((proxy, ran))
+            },
+        )?;
         let mut cook = HlodCook::default();
-        for (cell, proxy, ran) in done {
-            if ran.cache_hit {
-                cook.cached += 1;
-            } else {
-                cook.rebuilt.push(cell);
+        for walked in done {
+            // A cell with two steps is rebuilt if either was cooked.
+            if walked.ran.iter().any(|ran| !ran.cache_hit) {
+                cook.rebuilt.push(walked.cell);
             }
-            cook.verified += u32::from(ran.verified);
-            cook.build.proxies.extend(proxy);
+            for ran in &walked.ran {
+                cook.cached += u32::from(ran.cache_hit);
+                cook.verified += u32::from(ran.verified);
+            }
+            cook.build.proxies.extend(walked.shown);
         }
         Ok(cook)
     }
@@ -115,26 +127,33 @@ impl HlodCooker<'_> {
         let step = ProxyStep {
             meshes: self.meshes,
         };
-        let done = walk_levels(self.grid, &by_parent, self.workers, &|cell, input| {
-            let recipe = encode_recipe(self, cell, &input.sources);
-            let children = packed_children(input);
-            let inputs = step_inputs(&recipe, &children);
-            let twice = self
-                .runner
-                .double_cook(&step, &inputs)
-                .map_err(|e| step_error(cell, e))?;
-            let output = self
-                .runner
-                .run(&step, &inputs)
-                .map_err(|e| step_error(cell, e))?;
-            let proxy = unpack(self.world, cell, &output.bytes)
-                .map_err(|reason| HlodError::Cache(format!("the proxy of {cell}: {reason}")))?;
-            Ok((proxy, twice.same()))
-        })?;
+        let level = self.settings.impostor_level;
+        let done = walk_levels(
+            self.grid,
+            &by_parent,
+            level,
+            self.workers,
+            &|cell, input| {
+                let recipe = encode_recipe(self, cell, input);
+                let children = packed_children(input);
+                let inputs = step_inputs(&recipe, &children);
+                let twice = self
+                    .runner
+                    .double_cook(&step, &inputs)
+                    .map_err(|e| step_error(cell, e))?;
+                let output = self
+                    .runner
+                    .run(&step, &inputs)
+                    .map_err(|e| step_error(cell, e))?;
+                let proxy = unpack(self.world, cell, &output.bytes)
+                    .map_err(|reason| HlodError::Cache(format!("the proxy of {cell}: {reason}")))?;
+                Ok((proxy, twice.same()))
+            },
+        )?;
         Ok(done
             .into_iter()
-            .filter(|(_, _, same)| !same)
-            .map(|(cell, _, _)| cell)
+            .filter(|walked| walked.ran.iter().any(|same| !same))
+            .map(|walked| walked.cell)
             .collect())
     }
 }
@@ -208,6 +227,7 @@ impl CookStep for ProxyStep<'_> {
         let input = ProxyInput {
             sources: recipe.sources.iter().collect(),
             children: children.iter().collect(),
+            impostors: recipe.impostors,
         };
         let proxy = build_proxy(
             &recipe.grid,
@@ -224,9 +244,9 @@ impl CookStep for ProxyStep<'_> {
 
 // --- The packed proxy: what the cache holds for one cell ---
 
-const PACK_HEADER: usize = 24;
+const PACK_HEADER: usize = 28;
 
-/// A proxy as one run of bytes: its five counters, its descriptor's length, its descriptor and
+/// A proxy as one run of bytes: its six counters, its descriptor's length, its descriptor and
 /// its mesh. A cell with no proxy packs to nothing.
 fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
     let Some(proxy) = proxy else {
@@ -240,6 +260,7 @@ fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
         stats.child_proxies,
         stats.triangles_in,
         stats.triangles_out,
+        stats.impostors,
         proxy.desc_bytes.len() as u32,
     ] {
         out.extend(value.to_le_bytes());
@@ -254,15 +275,20 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
         return Ok(None);
     }
     let mut cursor = Cursor { bytes, at: 0 };
-    let mut counters = [0u32; 6];
+    let mut counters = [0u32; 7];
     for counter in &mut counters {
         *counter = cursor.u32()?;
     }
-    let desc_bytes = cursor.take(counters[5] as usize)?.to_vec();
+    let desc_bytes = cursor.take(counters[6] as usize)?.to_vec();
     let mesh = bytes[cursor.at..].to_vec();
     let desc = HlodDesc::decode(&desc_bytes).map_err(|e| e.to_string())?;
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
-    if desc.cell != cell || desc.mesh != mesh_id {
+    let own_mesh = if mesh.is_empty() {
+        AssetId::NONE
+    } else {
+        mesh_id
+    };
+    if desc.cell != cell || desc.mesh != own_mesh {
         return Err("it is another cell's proxy".into());
     }
     Ok(Some(HlodProxy {
@@ -278,6 +304,7 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
             child_proxies: counters[2],
             triangles_in: counters[3],
             triangles_out: counters[4],
+            impostors: counters[5],
         },
     }))
 }
@@ -289,13 +316,19 @@ struct Recipe {
     world: AssetId,
     cell: CellId,
     settings: HlodSettings,
+    /// Whether objects with an impostor are placed, not merged.
+    impostors: bool,
     sources: Vec<HlodSource>,
 }
 
 /// The recipe's bytes. Every field is fixed-size or length-prefixed, and sources are in guid
 /// order, so one set of inputs has one recipe.
-fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, sources: &[&HlodSource]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(96 + sources.len() * 160);
+///
+/// The impostor level is not in it, only whether this proxy places impostors: moving the level
+/// keeps every proxy it does not change.
+fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, input: &ProxyInput<'_>) -> Vec<u8> {
+    let sources = &input.sources;
+    let mut out = Vec::with_capacity(96 + sources.len() * 176);
     let grid = cooker.grid;
     out.extend(grid.leaf_size_m.to_le_bytes());
     out.push(grid.levels);
@@ -306,6 +339,7 @@ fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, sources: &[&HlodSource])
     out.extend(cooker.settings.max_triangles.to_le_bytes());
     out.extend(cooker.settings.max_error.to_le_bytes());
     out.extend(cooker.settings.min_size_ratio.to_le_bytes());
+    out.push(u8::from(input.impostors));
     out.extend((sources.len() as u32).to_le_bytes());
     for source in sources {
         out.extend(source.guid.to_le_bytes());
@@ -324,6 +358,8 @@ fn encode_recipe(cooker: &HlodCooker<'_>, cell: CellId, sources: &[&HlodSource])
         for material in &source.materials {
             out.extend(material.to_bytes());
         }
+        // The zero id is no asset, so it can stand for none.
+        out.extend(source.impostor.unwrap_or(AssetId::NONE).to_bytes());
     }
     out
 }
@@ -342,7 +378,10 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
         max_triangles: c.u32()?,
         max_error: c.f32()?,
         min_size_ratio: c.f32()?,
+        // Not read by a single proxy's build: the flag below is.
+        ..HlodSettings::default()
     };
+    let impostors = c.take(1)?[0] != 0;
     let count = c.u32()?;
     let mut sources = Vec::new();
     for _ in 0..count {
@@ -362,6 +401,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
         let materials = (0..c.u32()?)
             .map(|_| c.asset())
             .collect::<Result<Vec<_>, _>>()?;
+        let impostor = Some(c.asset()?).filter(|asset| *asset != AssetId::NONE);
         sources.push(HlodSource {
             guid,
             cell: source_cell,
@@ -371,6 +411,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
             rotation,
             scale,
             materials,
+            impostor,
         });
     }
     if c.at != bytes.len() {
@@ -381,6 +422,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
         world,
         cell,
         settings,
+        impostors,
         sources,
     })
 }

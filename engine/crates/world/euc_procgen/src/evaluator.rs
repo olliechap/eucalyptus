@@ -664,6 +664,37 @@ fn gather(
                 _ => PinData::Mask(stitched),
             })
         }
+        PinType::PointSet | PinType::Placements => {
+            let parts: Vec<PinData> = plan
+                .pieces
+                .iter()
+                .zip(&plan.results)
+                .filter(|(piece, _)| !piece.rect.intersect(rect).is_empty())
+                .map(|(_, result)| value(result))
+                .collect();
+            if let [only] = parts.as_slice()
+                && only.rect() == Some(rect)
+            {
+                return Ok(only.clone());
+            }
+            let resolution_m = graph.resolution_m();
+            let failed = |err: ProcError| internal(&format!("could not be stitched: {err}"));
+            if desc.ty == PinType::PointSet {
+                let sets = parts.iter().filter_map(|part| match part {
+                    PinData::PointSet(set) => Some(&**set),
+                    _ => None,
+                });
+                let set = crate::PointSet::gather(rect, resolution_m, sets).map_err(failed)?;
+                Ok(PinData::PointSet(Arc::new(set)))
+            } else {
+                let sets = parts.iter().filter_map(|part| match part {
+                    PinData::Placements(set) => Some(&**set),
+                    _ => None,
+                });
+                let set = crate::PlacementSet::gather(rect, resolution_m, sets).map_err(failed)?;
+                Ok(PinData::Placements(Arc::new(set)))
+            }
+        }
         // A value with no place: every piece computed the same one.
         _ => plan
             .results

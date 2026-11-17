@@ -15,11 +15,17 @@
 //! | `climate.moisture@1` | optional `water`, `rain`, `height` | mask | Moisture from nearby water, rain and altitude |
 //! | `biome.classify@1` | `temperature`, `moisture`, optional `slope`, `water` | `biome` | A biome index per sample from a Whittaker-style table |
 //! | `biome.weight@1` | `biome` | mask | 1 where the biome map holds one index |
+//! | `scatter.poisson@1` | optional `density`, `exclude` masks, `avoid` points | `points` | Points no closer than a spacing, thinned by masks |
+//! | `scatter.filter@1` | `points`, `mask` | `points` | Keeps the points a mask allows |
+//! | `scatter.exclude@1` | `points`, `other` | `points` | Drops points near another set's |
+//! | `scatter.merge@1` | `a`, `b` | `points` | Two sets as one |
+//! | `scatter.place@1` | `points`, optional `height` | `placements` | Points as named things on the ground |
 
 pub mod climate;
 mod fieldops;
 mod masks;
 mod noise;
+pub mod scatter;
 
 use std::sync::Arc;
 
@@ -48,6 +54,11 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(climate::Moisture),
         Box::new(climate::Classify),
         Box::new(climate::Weight),
+        Box::new(scatter::Poisson),
+        Box::new(scatter::Filter),
+        Box::new(scatter::Exclude),
+        Box::new(scatter::Merge),
+        Box::new(scatter::Place),
     ];
     for node in nodes {
         registry.register(node)?;

@@ -544,4 +544,5 @@ fn default_settings_match_the_settings_file() {
     assert_eq!(settings.max_triangles, 20_000);
     assert_eq!(settings.max_error, 0.005);
     assert_eq!(settings.min_size_ratio, 0.0078125);
+    assert_eq!(settings.impostor_level, 2);
 }

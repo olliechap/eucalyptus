@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Field, GenContext, GridRect, NodeTypeName, ParamValue, Params, ProcError};
+use crate::{
+    Field, GenContext, GridRect, NodeTypeName, ParamValue, Params, PlacementSet, PointSet,
+    ProcError,
+};
 
 /// The type of a pin. An edge joins two pins of the same type.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
@@ -34,6 +37,10 @@ pub enum PinData {
     Heightfield(Arc<Field>),
     /// Weights, by convention 0 to 1.
     Mask(Arc<Field>),
+    /// Scattered points.
+    PointSet(Arc<PointSet>),
+    /// Things to place in the world.
+    Placements(Arc<PlacementSet>),
 }
 
 impl PinData {
@@ -43,6 +50,8 @@ impl PinData {
             PinData::Seed(_) => PinType::Seed,
             PinData::Heightfield(_) => PinType::Heightfield,
             PinData::Mask(_) => PinType::Mask,
+            PinData::PointSet(_) => PinType::PointSet,
+            PinData::Placements(_) => PinType::Placements,
         }
     }
 
@@ -56,14 +65,25 @@ impl PinData {
 
     /// The samples a spatial value covers; `None` for a value with no place.
     pub fn rect(&self) -> Option<GridRect> {
-        self.field().map(|field| field.rect())
+        match self {
+            PinData::Heightfield(field) | PinData::Mask(field) => Some(field.rect()),
+            PinData::PointSet(set) => Some(set.rect()),
+            PinData::Placements(set) => Some(set.rect()),
+            PinData::Scalar(_) | PinData::Seed(_) => None,
+        }
     }
 
     /// The memory the value's data takes, for cache accounting.
     pub fn byte_size(&self) -> u64 {
-        match self.field() {
-            Some(field) => field.data().len() as u64 * 4,
-            None => 8,
+        match self {
+            PinData::Heightfield(field) | PinData::Mask(field) => field.data().len() as u64 * 4,
+            PinData::PointSet(set) => set.len() as u64 * 40,
+            PinData::Placements(set) => set
+                .items()
+                .iter()
+                .map(|item| 64 + item.template.len() as u64)
+                .sum(),
+            PinData::Scalar(_) | PinData::Seed(_) => 8,
         }
     }
 }
@@ -220,6 +240,14 @@ impl<'a> NodeInputs<'a> {
         match self.require(pin)? {
             PinData::Mask(field) => Ok(field),
             other => Err(wrong_type(pin, PinType::Mask, other)),
+        }
+    }
+
+    /// A point set input. It covers the region asked for grown by the node's halo.
+    pub fn points(&self, pin: &str) -> Result<&'a PointSet, ProcError> {
+        match self.require(pin)? {
+            PinData::PointSet(set) => Ok(set),
+            other => Err(wrong_type(pin, PinType::PointSet, other)),
         }
     }
 }
