@@ -24,6 +24,8 @@ pub mod ddc {
     pub use euc_ddc::*;
 }
 #[cfg(feature = "mesh")]
+pub mod cluster_cook;
+#[cfg(feature = "mesh")]
 mod fbx_import;
 #[cfg(feature = "mesh")]
 mod gltf_import;

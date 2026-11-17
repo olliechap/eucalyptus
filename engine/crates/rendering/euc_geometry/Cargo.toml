@@ -21,6 +21,9 @@ euc_rhi = { workspace = true }
 euc_renderer = { workspace = true, features = ["test-scene"] }
 # The crowd skinning benchmark records its samples for the perf gate (GEOM-04).
 euc_verify_harness = { workspace = true }
+# The cluster mesh's rendered quality gate (GEOM-14): the builder and FLIP.
+euc_geometry_build = { workspace = true }
+euc_verify = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

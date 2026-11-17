@@ -17,9 +17,11 @@
 //! its boundary locked, any such cut has no cracks.
 
 mod codec;
+pub mod fallback;
 pub mod impostor;
 
 pub use codec::{decode, encode, FORMAT_VERSION, MAGIC};
+pub use fallback::FallbackMesh;
 
 /// A malformed or oversized cluster mesh.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

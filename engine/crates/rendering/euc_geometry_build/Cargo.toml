@@ -16,6 +16,10 @@ euc_geometry_format = { workspace = true }
 meshopt = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# The cook throughput benchmark records its samples for the perf gate (GEOM-14).
+euc_verify_harness = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 
