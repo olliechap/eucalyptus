@@ -35,6 +35,11 @@ euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 euc_reflect = { workspace = true }
 euc_verify = { workspace = true }
+# The streaming gates (VER-06) stream a generated world through world partition; the cook
+# crate writes its manifest and cell payloads.
+euc_asset_db = { workspace = true }
+euc_world = { workspace = true }
+euc_world_cook = { workspace = true }
 # harness:soak, the net soak's scene, shared with eucalyptus-session (MCP-23); re-exported.
 euc_verify_scenes = { workspace = true }
 ron = { workspace = true }
