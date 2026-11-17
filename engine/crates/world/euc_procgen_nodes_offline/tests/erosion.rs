@@ -209,10 +209,14 @@ fn the_erosion_nodes_register_as_offline_only() {
     let names: Vec<String> = registry.schemas().map(|d| d.name.to_string()).collect();
     assert_eq!(
         names,
-        ["terrain.erode_hydraulic@1", "terrain.erode_thermal@1"]
+        [
+            "terrain.erode_hydraulic@1",
+            "terrain.erode_thermal@1",
+            "terrain.hydrology@1"
+        ]
     );
     for desc in registry.schemas() {
-        assert_eq!(desc.category, "erosion");
+        assert!(desc.category == "erosion" || desc.category == "hydrology");
         assert!(!registry.get(&desc.name).expect("node").runtime_allowed());
         for param in &desc.params {
             assert!(
