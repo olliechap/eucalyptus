@@ -886,13 +886,174 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04, MATH-06 | todo |
+| P4 | M | WPART-04, MATH-06 | review |
 
-**Scope.** `OriginPolicy` and `OriginShift` at a tick boundary; renderer, audio and VFX consumers
-rebase in the same tick; physics keeps its own region origins. Gate: the origin shift integration
-test (no visible jump, no impulse).
+**Goal.** `OriginPolicy` owns the local origin every `f32` consumer on a client works in: it
+keeps the origin within `world.rebase_distance_m` of the primary streaming source, on a 1 km
+grid, and when it moves the origin it publishes one `OriginShift` at the tick boundary. Servers
+never rebase. The renderer can take its scene origin from the policy.
 
-**Spec.** Task slicing step 9; What to build item 12; invariants 4 and 5.
+**Read first.** Module spec: What to build item 12, "Origin rebasing and coordinates",
+`world.rebase_distance_m` in the settings table, the origin shift rows of Performance budgets
+and Testing, invariants 4 and 5, WORLD-D5, and the trap about `f32` positions in persistence.
+Math spec: "Coordinate spaces and precision"; MATH-06's Built paragraph (what an `f32` frame
+holds at 2 km). `euc_world/src/types.rs` (`OriginShift`, `PartitionRole`), `src/planner.rs`
+(`PlannerSource`, `gather_sources`, the priority order). `euc_renderer/src/renderer.rs`
+(`REBASE_DISTANCE_M` and the rebase in `render`), `src/scene.rs` (`GpuScene::rebase`);
+`euc_vfx/src/feature.rs` (`sim_origin`); `euc_audio_world/src/lib.rs` (positions are `WorldPos`).
+
+**Change.**
+- `crates/world/euc_world/src/origin.rs` (new): the policy, its config, the `LocalOrigin`
+  resource, `update_origin`, and `OriginShift::delta_m` and `rebase_local`.
+- `crates/world/euc_world/tests/origin.rs` (new): the long-path tests.
+- `crates/world/euc_world/src/lib.rs`: the `mod` line and re-exports only.
+- `crates/rendering/euc_renderer/src/renderer.rs`: `Renderer::set_origin` and
+  `external_origin`; `tests/external_origin.rs` (new).
+
+**API.**
+
+```rust
+// euc_world
+pub struct OriginConfig { pub rebase_distance_m: f64, pub snap_m: f64, pub role: PartitionRole }
+impl Default for OriginConfig; // 2,000 m, 1,000 m, Client
+impl OriginConfig {
+    pub fn for_rebase_distance(rebase_distance_m: f64, role: PartitionRole) -> OriginConfig;
+    pub fn validate(&self) -> Result<(), WorldError>;
+}
+pub struct LocalOrigin(pub WorldPos); // Resource
+impl LocalOrigin {
+    pub fn to_local(&self, pos: WorldPos) -> Vec3;
+    pub fn to_world(&self, local: Vec3) -> WorldPos;
+}
+pub struct OriginStats { pub shifts: u64, pub last_shift_tick: Option<u64> }
+pub struct OriginPolicy { /* config, origin, stats */ }
+impl OriginPolicy {
+    pub fn new(config: OriginConfig) -> Result<OriginPolicy, WorldError>;
+    pub fn config(&self) -> &OriginConfig;
+    pub fn local_origin(&self) -> WorldPos;
+    pub fn stats(&self) -> OriginStats;
+    pub fn snap(&self, pos: WorldPos) -> WorldPos;
+    pub fn primary_source<'a>(&self, sources: &'a [PlannerSource]) -> Option<&'a PlannerSource>;
+    pub fn update(&mut self, tick: u64, sources: &[PlannerSource]) -> Option<OriginShift>;
+}
+impl OriginShift {
+    pub fn delta_m(&self) -> DVec3;
+    pub fn rebase_local(&self, local: Vec3) -> Vec3;
+}
+pub fn update_origin(world: &mut World, policy: &mut OriginPolicy, tick: u64,
+    scratch: &mut Vec<PlannerSource>) -> Option<OriginShift>;
+
+// euc_renderer
+impl Renderer {
+    pub fn set_origin(&mut self, origin: Option<WorldPos>);
+    pub fn external_origin(&self) -> Option<WorldPos>;
+}
+```
+
+**Steps.**
+1. `update` runs once a tick at the tick boundary. It picks the primary source, and when that
+   is farther than the rebase distance from the origin it moves the origin to the grid point
+   nearest the source and returns the shift with the tick. One shift a tick at most; a teleport
+   is one shift, not a walk.
+2. The distance and the grid are 3D. The spec says "the nearest 1 km grid point under the
+   source"; on the ground that is the same thing (a source below 500 m keeps the origin's
+   height at 0), and an aircraft at 10 km gets an origin near it, which it needs: an `f32`
+   height of 10,000 m has 1 mm steps.
+3. The primary source is the one of highest priority in the planner's order; among equals, the
+   one nearest the current origin, so two split-screen players far apart do not pull the
+   origin back and forth. Non-finite positions are passed over. The choice does not depend on
+   the order of the sources.
+4. An origin is a whole number of metres on every axis, so origins and their differences are
+   exact in `f32` and `f64`, and an origin has one bit pattern (no −0.0). `validate` requires
+   the rebase distance to be at least the snap: after a shift the source is within 0.87 of a
+   snap of the new origin, so it must travel before the next shift, and a source pacing across
+   the boundary shifts the origin once.
+5. A server's policy never moves: `update` returns `None` and the origin stays at the world
+   origin. An editor rebases as a client does.
+6. `update_origin` is the ECS form: it gathers the world's `StreamingSource`s, updates the
+   policy, keeps the `LocalOrigin` resource equal to it and sends the `OriginShift` event. ECS
+   events sent in one tick are read in the next, which is the spec's "published in `PostTick`,
+   applied before the next `Extract`".
+7. Consumers. Positions in this engine are stored as `WorldPos` and converted each frame, so
+   a consumer rebases by using the new origin, not by patching stored `f32`s;
+   `OriginShift::rebase_local` is there for one that does keep `f32` positions (it sums in
+   `f64` and rounds once). The renderer already rebases its GPU scene by itself, to the main
+   camera at 2,048 m; `Renderer::set_origin` hands that origin to the policy's owner instead,
+   and the scene is rebased at the start of the next `render`. VFX reads the scene's origin
+   each frame and already moves its simulated particles by the difference (`sim_origin`), so
+   it follows the renderer in the same frame. The audio engine and `euc_audio_world` hold
+   `WorldPos` and work relative to the listener: they have no local frame to rebase. Physics
+   is not touched.
+
+**Tests.** `euc_world/src/origin.rs`: `default_config_matches_the_settings`,
+`a_config_that_could_not_hold_the_origin_steady_is_refused`,
+`the_origin_stays_while_the_source_is_within_the_rebase_distance`,
+`a_shift_snaps_to_the_grid_point_nearest_the_source`,
+`a_shift_happens_once_and_the_origin_then_holds`, `servers_never_rebase`,
+`the_primary_source_is_the_highest_priority_then_the_nearest`,
+`two_players_far_apart_do_not_pull_the_origin_back_and_forth`,
+`rebasing_a_local_position_matches_converting_it_afresh` and
+`update_origin_sends_the_event_and_keeps_the_resource`. `euc_world/tests/origin.rs`:
+`the_origin_stays_within_reach_over_ten_thousand_tick_paths` (invariant 4: 24 seeded paths on
+foot, by car, by aircraft and by debug camera, some with teleports, under four configs),
+`the_same_path_gives_the_same_shifts`, `shifts_are_far_apart_without_teleports`,
+`a_source_pacing_across_the_boundary_shifts_once` and
+`a_shift_moves_nothing_a_viewer_could_see`. `euc_renderer/tests/external_origin.rs` (GPU; they
+return early with no adapter): `an_origin_shift_does_not_change_the_picture` and
+`a_set_origin_is_kept_until_it_is_handed_back`.
+
+**Settings.** None change. `OriginConfig::default()` carries the default of
+`world.rebase_distance_m`, and `OriginConfig::for_rebase_distance` takes a resolved value; the
+key is not live until the plugin reads it from a game's resolved values (WPART-14).
+
+**Done when.** `cargo test -p euc_world -p euc_renderer` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No clock and no hash container in `origin.rs`. `update` cannot panic on any `f64`.
+The origin is the same for any order of sources. The renderer's own rebase rule is unchanged
+when no origin is set. `euc_world` gains no dependency and the renderer gains no edge to it.
+
+**Built (review).** As above. Provisional on: WPART-04 (review), MATH-06 (review). What the
+tests measured: across the shifts of a 30,000-tick flight, the vector from the viewer to a
+thing within 100 m changes by at most 0.144 mm, all of it the rounding of the frame being
+left; on lavapipe, a picture of four cubes 7.5 km out drawn before and after a 1.4 km shift of
+the scene origin differs in 0 pixels. Choices made here:
+- **3D distance and a 3D grid** (step 2), for games that fly.
+- **The nearest of several equal sources** (step 3). One origin cannot serve two players
+  4 km apart; a game with such a split screen gives each view its own renderer origin, which
+  this does not forbid.
+- **The grid shrinks with a small rebase distance** (`for_rebase_distance`: half the
+  distance, in whole metres, below 1 km), so every value in the setting's 500 m to 10 km range
+  gives a steady config. The spec fixes the grid at 1 km; that holds from 1 km up.
+- **`WorldError::BadGrid` carries a bad origin config**: `types.rs` is shared with sessions
+  building other parts of this crate, and a new variant there was not worth the collision.
+- **The policy is a plain struct updated once a tick**, like the planner. `WorldPartition`
+  (WPART-06) does not hold one yet, so the sketch's `WorldPartition::local_origin` is
+  `OriginPolicy::local_origin` and the `LocalOrigin` resource for now.
+- **The renderer takes an origin, not an event**: `euc_renderer` has no crate edge to
+  `euc_world` (the spec lists the peer edge; `layers.ron` does not have it yet), and a
+  `WorldPos` setter needs none.
+
+The gate (renderer, audio and VFX rebasing in the same tick with no visible jump, physics
+unaffected) is met in parts, and what is left is named:
+- Renderer and VFX: built and tested as above, driven by hand in the test.
+- Audio: nothing to rebase (step 7).
+- **Follow-up, WPART-14 (the plugin):** a client system that calls `update_origin` in
+  `PostTick` and passes each `OriginShift::new_origin` to `Renderer::set_origin`, with the
+  `euc.world.origin_shift` span and its 0.2 ms budget monitor, and `world.rebase_distance_m`
+  read from the game's resolved settings and made live. Nothing calls `update_origin` outside
+  tests until then, so a game still gets the renderer's own rebase.
+- **Follow-up, WPART-14:** `WorldPartition::local_origin` once the struct holds the policy.
+- **Follow-up, with the plugin:** the spec's physics test (100 stacked boxes and a car at
+  80 m/s, trajectories with and without forced shifts, error ≤ 0.1 mm, no impulse). Physics
+  never reads the origin, so it holds by construction; the test belongs in a crate above
+  both, `euc_verify_scenes`, when a scene has a partition.
+- **Follow-up, REND:** `REBASE_DISTANCE_M` stays the renderer's fallback for games without a
+  partition; geometry, lighting and environment features read `ctx.scene.origin()` each frame
+  and were not audited one by one for state kept across an origin change (the VFX feature was).
+
+Still open:
+- Person check: watch a shift on a real GPU in the P4 game once the plugin exists (the
+  lavapipe test compares still pictures, not motion).
 
 ### WPART-08 HLOD proxies: data model and merged meshes
 

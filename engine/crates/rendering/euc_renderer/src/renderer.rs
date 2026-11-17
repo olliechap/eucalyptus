@@ -138,6 +138,8 @@ pub struct Renderer {
     device: Device,
     shaders: ShaderLibrary,
     scene: GpuScene,
+    /// The scene origin when something else owns it ([`Renderer::set_origin`]).
+    external_origin: Option<WorldPos>,
     render_world: RenderWorld,
     features: Vec<FeatureSlot>,
     pool: ResourcePool,
@@ -188,6 +190,7 @@ impl Renderer {
             device: device.clone(),
             shaders: ShaderLibrary::new(),
             scene: GpuScene::new(device, desc.settings.max_instances)?,
+            external_origin: None,
             render_world: RenderWorld::new(),
             features: Vec::new(),
             pool: ResourcePool::new(),
@@ -226,6 +229,26 @@ impl Renderer {
 
     pub fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Hands the scene origin to the caller, or takes it back with `None`.
+    ///
+    /// By default the renderer keeps the origin near the main camera by itself
+    /// (`REBASE_DISTANCE_M`). A game with a streaming world has one local origin for
+    /// everything that works in `f32`, owned by world partition's origin policy: it passes
+    /// each `OriginShift`'s new origin here, and the scene is rebased to it at the start of the
+    /// next [`Renderer::render`], so the frame extracted after a shift is drawn in the new
+    /// frame. While an origin is set the renderer never moves it. A non-finite origin is
+    /// ignored.
+    pub fn set_origin(&mut self, origin: Option<WorldPos>) {
+        self.external_origin =
+            origin.filter(|o| o.0.x.is_finite() && o.0.y.is_finite() && o.0.z.is_finite());
+    }
+
+    /// The origin set by [`Renderer::set_origin`], if any. The origin in use is
+    /// [`GpuScene::origin`].
+    pub fn external_origin(&self) -> Option<WorldPos> {
+        self.external_origin
     }
 
     pub fn scene(&self) -> &GpuScene {
@@ -504,8 +527,13 @@ impl Renderer {
                     .update_scene(&mut self.scene, &self.render_world);
             }
         }
-        // Keep GPU positions near the main camera.
-        if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main)
+        // Keep GPU positions near the main camera: at the origin its owner chose, else by
+        // the renderer's own rule.
+        if let Some(origin) = self.external_origin {
+            if origin != self.scene.origin() {
+                self.scene.rebase(origin);
+            }
+        } else if let Some(main) = input.views.iter().find(|v| v.kind == ViewKind::Main)
             && main.position.distance(self.scene.origin()) > REBASE_DISTANCE_M
         {
             self.scene.rebase(main.position);
