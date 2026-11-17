@@ -1,0 +1,409 @@
+//! Persistent foliage as data: the instances of one cell, their payload, and the resource
+//! that holds the instances of active cells (TERR-02). What scatters them is the cook
+//! (TERR-08); what draws them is geometry's instancing.
+
+use std::collections::BTreeMap;
+
+use euc_ecs::Resource;
+use euc_math::{QuantizedQuat, Quat, QuatBits, Vec3};
+use euc_world::CellId;
+
+use crate::{FoliageInstanceId, TerrainError};
+
+/// One tree, bush or rock: 20 bytes in the payload.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FoliageInstance {
+    /// Index of the instance's `FoliageType` in the world's table.
+    pub type_index: u16,
+    /// Position as an offset from the cell's centre on the ground plane, at height 0, in
+    /// metres ([`crate::RoadCellData::origin`] is the same point).
+    pub offset: [f32; 3],
+    /// Rotation, as a 32-bit smallest-three quaternion ([`FoliageInstance::rotation`]).
+    pub rotation_bits: u32,
+    /// Uniform scale, log-encoded ([`FoliageInstance::scale`]).
+    pub scale_code: u8,
+    /// Free for the type's use.
+    pub flags: u8,
+}
+
+impl FoliageInstance {
+    /// An instance of `type_index` at `offset` with `rotation` and `scale`, quantised.
+    pub fn new(type_index: u16, offset: [f32; 3], rotation: Quat, scale: f32) -> FoliageInstance {
+        FoliageInstance {
+            type_index,
+            offset,
+            rotation_bits: QuantizedQuat::encode(rotation, QuatBits::W32).bits as u32,
+            scale_code: encode_scale(scale),
+            flags: 0,
+        }
+    }
+
+    pub fn rotation(&self) -> Quat {
+        QuantizedQuat {
+            bits: u64::from(self.rotation_bits),
+            width: QuatBits::W32,
+        }
+        .decode()
+    }
+
+    /// The scale: `2^((code - 128) / 32)`, from 1/16 to just under 16 in steps of 2.2%.
+    pub fn scale(&self) -> f32 {
+        SCALE_TABLE[usize::from(self.scale_code)]
+    }
+
+    /// The offset as a vector.
+    pub fn position(&self) -> Vec3 {
+        Vec3::new(self.offset[0], self.offset[1], self.offset[2])
+    }
+}
+
+/// The scale code nearest `scale`, which is clamped to the codes' range. NaN encodes as 1.
+pub fn encode_scale(scale: f32) -> u8 {
+    if scale.is_nan() {
+        return 128;
+    }
+    // The codes are in ascending order of scale: the first code at or above, or the one below
+    // it if that is nearer in ratio.
+    let above = SCALE_TABLE.partition_point(|s| *s < scale).min(255);
+    if above == 0 {
+        return 0;
+    }
+    let (low, high) = (SCALE_TABLE[above - 1], SCALE_TABLE[above]);
+    if scale * scale < low * high {
+        (above - 1) as u8
+    } else {
+        above as u8
+    }
+}
+
+/// `2^((code - 128) / 32)` for every code, built from exact square roots so every machine
+/// gets the same table.
+static SCALE_TABLE: [f32; 256] = scale_table();
+
+const fn scale_table() -> [f32; 256] {
+    // 2^(k / 32) for k in 0..32, to f32 precision.
+    const ROOTS: [f32; 32] = [
+        1.0,
+        1.021_897_1,
+        1.044_273_8,
+        1.067_140_4,
+        1.090_507_7,
+        1.114_386_8,
+        1.138_788_6,
+        1.163_724_9,
+        1.189_207_1,
+        1.215_247_4,
+        1.241_857_8,
+        1.269_051,
+        1.296_839_6,
+        1.325_236_7,
+        1.354_255_6,
+        1.383_91,
+        std::f32::consts::SQRT_2,
+        1.445_180_7,
+        1.476_826_1,
+        1.509_164_3,
+        1.542_210_8,
+        1.575_980_8,
+        1.610_490_3,
+        1.645_755_4,
+        1.681_792_9,
+        1.718_619_3,
+        1.756_252_2,
+        1.794_709_1,
+        1.834_008_1,
+        1.874_167_6,
+        1.915_206_6,
+        1.957_144_1,
+    ];
+    let mut table = [0.0; 256];
+    let mut code = 0;
+    while code < 256 {
+        // Whole powers of two from 1/16 (code 0) to 8 (code 224), times the root.
+        let octave = code / 32;
+        let power = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0][octave];
+        table[code] = power * ROOTS[code % 32];
+        code += 1;
+    }
+    table
+}
+
+/// The persistent foliage of one leaf cell. An instance's index in `instances` is its
+/// stable id in the cell ([`FoliageInstanceId`]).
+#[derive(Clone, PartialEq, Debug)]
+pub struct FoliageCellData {
+    pub cell: CellId,
+    /// Sorted by type, so each type's instances are one run.
+    pub instances: Vec<FoliageInstance>,
+}
+
+/// The first four bytes of a cooked foliage payload.
+pub const FOLIAGE_MAGIC: [u8; 4] = *b"MTFL";
+/// The foliage payload version this build writes and reads.
+pub const FOLIAGE_VERSION: u16 = 1;
+
+const HEADER_LEN: usize = 20;
+const INSTANCE_LEN: usize = 20;
+
+impl FoliageCellData {
+    /// The payload, little-endian: magic `"MTFL"`, version `u16`, reserved `u16` (zero),
+    /// cell `u64`, instance count `u32`, then each instance as `type u16`, `offset
+    /// [f32; 3]`, `rotation u32`, `scale u8`, `flags u8`.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_LEN + self.instances.len() * INSTANCE_LEN);
+        out.extend_from_slice(&FOLIAGE_MAGIC);
+        out.extend_from_slice(&FOLIAGE_VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&self.cell.to_bits().to_le_bytes());
+        out.extend_from_slice(&(self.instances.len() as u32).to_le_bytes());
+        for instance in &self.instances {
+            out.extend_from_slice(&instance.type_index.to_le_bytes());
+            for v in instance.offset {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&instance.rotation_bits.to_le_bytes());
+            out.extend_from_slice(&[instance.scale_code, instance.flags]);
+        }
+        out
+    }
+
+    /// Reads a payload. Any bytes that are not exactly one valid payload are an error; it
+    /// never panics. Instances must be finite and in ascending type order.
+    pub fn decode(bytes: &[u8]) -> Result<FoliageCellData, TerrainError> {
+        let bad = TerrainError::PayloadDecode;
+        let header: &[u8; HEADER_LEN] = bytes
+            .get(..HEADER_LEN)
+            .and_then(|h| h.try_into().ok())
+            .ok_or(bad("shorter than the header"))?;
+        if header[..4] != FOLIAGE_MAGIC {
+            return Err(bad("not foliage instances"));
+        }
+        if u16::from_le_bytes([header[4], header[5]]) != FOLIAGE_VERSION {
+            return Err(bad("unknown version"));
+        }
+        if header[6] != 0 || header[7] != 0 {
+            return Err(bad("reserved bytes are not zero"));
+        }
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&header[8..16]);
+        let cell = CellId::from_bits(u64::from_le_bytes(word));
+        if cell.level() != 0 || cell.slab() != 0 {
+            return Err(bad("cell is not a level-0, slab-0 cell"));
+        }
+        let count = u32::from_le_bytes([header[16], header[17], header[18], header[19]]) as usize;
+        let (records, rest) = bytes[HEADER_LEN..].as_chunks::<INSTANCE_LEN>();
+        if !rest.is_empty() || records.len() != count {
+            return Err(bad("wrong length for the instance count"));
+        }
+        let mut instances = Vec::with_capacity(count);
+        let mut last_type = 0;
+        for record in records {
+            let type_index = u16::from_le_bytes([record[0], record[1]]);
+            if type_index < last_type {
+                return Err(bad("instances are not sorted by type"));
+            }
+            last_type = type_index;
+            let float = |at: usize| {
+                f32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
+            };
+            let offset = [float(2), float(6), float(10)];
+            if offset.iter().any(|v| !v.is_finite()) {
+                return Err(bad("an offset is not finite"));
+            }
+            instances.push(FoliageInstance {
+                type_index,
+                offset,
+                rotation_bits: u32::from_le_bytes([record[14], record[15], record[16], record[17]]),
+                scale_code: record[18],
+                flags: record[19],
+            });
+        }
+        Ok(FoliageCellData { cell, instances })
+    }
+}
+
+/// World-level resource: the persistent foliage of the active cells.
+#[derive(Clone, Debug, Default)]
+pub struct FoliageInstances {
+    cells: BTreeMap<CellId, FoliageCellData>,
+    total: usize,
+}
+
+impl Resource for FoliageInstances {}
+
+impl FoliageInstances {
+    /// Makes a cell's instances resident and returns the list they replaced, if any.
+    pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData> {
+        self.total += data.instances.len();
+        let replaced = self.cells.insert(data.cell, data);
+        if let Some(old) = &replaced {
+            self.total -= old.instances.len();
+        }
+        replaced
+    }
+
+    /// Takes a cell's instances out.
+    pub fn remove(&mut self, cell: CellId) -> Option<FoliageCellData> {
+        let removed = self.cells.remove(&cell)?;
+        self.total -= removed.instances.len();
+        Some(removed)
+    }
+
+    /// A resident cell's instances, in id order. Empty for a cell that is not resident.
+    pub fn cell(&self, cell: CellId) -> &[FoliageInstance] {
+        self.cells.get(&cell).map_or(&[], |data| &data.instances)
+    }
+
+    pub fn instance(&self, id: FoliageInstanceId) -> Option<&FoliageInstance> {
+        self.cell(id.cell).get(id.index as usize)
+    }
+
+    /// The cells with resident instances, ascending.
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_ {
+        self.cells.keys().copied()
+    }
+
+    /// Instances over all resident cells.
+    pub fn len(&self) -> usize {
+        self.total
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell() -> CellId {
+        CellId::new(0, 70, 71, 0).unwrap()
+    }
+
+    fn data() -> FoliageCellData {
+        FoliageCellData {
+            cell: cell(),
+            instances: vec![
+                FoliageInstance::new(0, [1.0, 20.5, -3.0], Quat::IDENTITY, 1.0),
+                FoliageInstance::new(
+                    0,
+                    [60.0, 22.0, 60.0],
+                    Quat::from_axis_angle(Vec3::Y, 1.2),
+                    0.7,
+                ),
+                FoliageInstance {
+                    flags: 3,
+                    ..FoliageInstance::new(5, [-64.0, 0.0, 12.25], Quat::IDENTITY, 2.5)
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn scales_are_log_encoded_to_within_two_percent() {
+        assert_eq!(encode_scale(1.0), 128);
+        assert_eq!(SCALE_TABLE[128], 1.0);
+        assert_eq!(SCALE_TABLE[0], 0.0625);
+        assert_eq!(SCALE_TABLE[160], 2.0);
+        assert!((SCALE_TABLE[144] - 2f32.sqrt()).abs() < 1e-6);
+        assert!(SCALE_TABLE.windows(2).all(|pair| pair[0] < pair[1]));
+        for scale in [0.0625f32, 0.1, 0.33, 0.7, 1.0, 1.01, 2.5, 7.9, 15.0] {
+            let back = SCALE_TABLE[usize::from(encode_scale(scale))];
+            assert!(
+                (back / scale - 1.0).abs() < 0.012,
+                "{scale} came back as {back}"
+            );
+        }
+        // Out of range and zero clamp to an end; NaN is a scale of 1.
+        assert_eq!(encode_scale(0.0), 0);
+        assert_eq!(encode_scale(-3.0), 0);
+        assert_eq!(encode_scale(1e9), 255);
+        assert_eq!(encode_scale(f32::NAN), 128);
+    }
+
+    #[test]
+    fn an_instance_keeps_its_rotation_and_scale_through_quantising() {
+        let rotation = Quat::from_axis_angle(Vec3::new(0.2, 0.9, 0.1), 2.0);
+        let instance = FoliageInstance::new(3, [1.0, 2.0, 3.0], rotation, 1.37);
+        let back = instance.rotation();
+        let dot =
+            back.x * rotation.x + back.y * rotation.y + back.z * rotation.z + back.w * rotation.w;
+        assert!(dot.abs() > 0.999_99, "{back:?}");
+        assert!((instance.scale() / 1.37 - 1.0).abs() < 0.012);
+        assert_eq!(instance.position(), Vec3::new(1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    fn foliage_round_trips_through_its_payload() {
+        let data = data();
+        let bytes = data.encode();
+        assert_eq!(bytes.len(), 20 + 3 * 20);
+        assert_eq!(&bytes[..4], b"MTFL");
+        assert_eq!(FoliageCellData::decode(&bytes), Ok(data));
+        let empty = FoliageCellData {
+            cell: cell(),
+            instances: vec![],
+        };
+        assert_eq!(FoliageCellData::decode(&empty.encode()), Ok(empty));
+    }
+
+    #[test]
+    fn decode_refuses_damaged_foliage() {
+        let good = data().encode();
+        let damaged = |at: usize, value: u8| {
+            let mut b = good.clone();
+            b[at] = value;
+            FoliageCellData::decode(&b)
+        };
+        for (at, value) in [
+            (0, b'X'),  // magic
+            (4, 2),     // version
+            (7, 1),     // reserved
+            (15, 0x10), // cell level
+            (16, 4),    // one instance too many
+            (16, 2),    // one too few
+            (25, 0xFF), // an offset becomes NaN
+            (20, 9),    // the first type is above the next: unsorted
+        ] {
+            assert!(
+                matches!(damaged(at, value), Err(TerrainError::PayloadDecode(_))),
+                "byte {at}"
+            );
+        }
+        for cut in [0, 5, 19, 21, good.len() - 1] {
+            assert!(FoliageCellData::decode(&good[..cut]).is_err(), "cut {cut}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert!(FoliageCellData::decode(&longer).is_err());
+    }
+
+    #[test]
+    fn the_resource_holds_cells_and_finds_instances_by_id() {
+        let mut instances = FoliageInstances::default();
+        assert!(instances.is_empty());
+        assert_eq!(instances.insert(data()), None);
+        assert_eq!(instances.len(), 3);
+        let id = FoliageInstanceId {
+            cell: cell(),
+            index: 2,
+        };
+        assert_eq!(instances.instance(id).unwrap().type_index, 5);
+        assert_eq!(
+            instances.instance(FoliageInstanceId { index: 3, ..id }),
+            None
+        );
+        let other = CellId::new(0, 1, 1, 0).unwrap();
+        assert!(instances.cell(other).is_empty());
+        // Replacing a cell's list keeps the count right.
+        let mut fewer = data();
+        fewer.instances.truncate(1);
+        assert_eq!(instances.insert(fewer).unwrap().instances.len(), 3);
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances.cells().collect::<Vec<_>>(), vec![cell()]);
+        assert_eq!(instances.remove(cell()).unwrap().instances.len(), 1);
+        assert_eq!(instances.remove(cell()), None);
+        assert!(instances.is_empty());
+    }
+}

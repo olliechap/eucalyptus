@@ -13,6 +13,7 @@
 
 mod entities;
 mod hlod;
+mod hlod_cache;
 mod manifest;
 
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
@@ -20,6 +21,7 @@ pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
     HlodSettings, HlodSource,
 };
+pub use hlod_cache::{HlodCook, HlodCooker, HLOD_STEP_NAME, HLOD_STEP_VERSION};
 pub use manifest::{ManifestBuilder, ManifestError};
 
 use euc_math::DAabb;

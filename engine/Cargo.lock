@@ -1395,6 +1395,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_geometry_build"
+version = "0.1.0"
+dependencies = [
+ "euc_geometry_format",
+ "meshopt",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_geometry_format"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_input"
 version = "0.1.0"
 dependencies = [
@@ -1498,6 +1514,9 @@ dependencies = [
 [[package]]
 name = "euc_math"
 version = "0.1.0"
+dependencies = [
+ "euc_verify_harness",
+]
 
 [[package]]
 name = "euc_memory"
@@ -1920,9 +1939,12 @@ dependencies = [
 name = "euc_terrain_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
+ "euc_ecs",
  "euc_math",
  "euc_terrain",
  "euc_world",
+ "euc_world_cook",
  "thiserror 2.0.21",
 ]
 
@@ -2223,6 +2245,7 @@ version = "0.1.0"
 dependencies = [
  "euc_asset_db",
  "euc_asset_pipeline",
+ "euc_ddc",
  "euc_math",
  "euc_reflect",
  "euc_world",
