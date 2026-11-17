@@ -500,7 +500,7 @@ Console baseline, 1440p internal (4K output), flagship city block benchmark (2M 
 | Visible coarser-than-target LOD after streaming at 300 km/h | ≤ 0.5% of frames | 2% | drive soak |
 | Disocclusion pop (object visible one frame late) | 0 | 0 | two-pass occlusion test scene |
 | GPU skinning, LOD0/LOD1 only (about 64); the rest skin from animation textures | ≤ 0.6 ms GPU | 1 ms | `bench_crowd_skinning` |
-| Cook throughput | ≥ 1M source tris/s per 16-core node | 0.5M | cook farm metrics; `euc_geometry_build`'s `bench_cluster_cook` (a million-triangle rock, groups on 16 cores) |
+| Cook throughput | ≥ 1M source tris/s per 16-core node | 0.5M | cook farm metrics |
 | Cooked size | ≤ 10 bytes per source triangle | 14 | cook reports |
 
 Engine context: of the 16 ms GPU frame (README §2.3) the geometry stage targets ≤ 4 ms including

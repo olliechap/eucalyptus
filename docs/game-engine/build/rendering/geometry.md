@@ -863,7 +863,8 @@ triangle a section keeps.
 - **Throughput.** A million-triangle rock builds at 0.54 M source triangles a second on four
   cores in release (about 1.85 s), against the budget's 1 M a second on a 16-core node (hard
   limit 0.5 M). `bench_cluster_cook` records only on 16 cores or more; the budget-sync cannot
-  read the row's target ("per 16-core node"), so no baseline enforces it.
+  read the row's target ("per 16-core node"), so the row stays "cook farm metrics" and no
+  baseline enforces it.
 - The worker count changes no byte (1, 2, 3 and 8 workers; 2, 3 and 7 threads in the builder's
   own test); the double cook agrees.
 
