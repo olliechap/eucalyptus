@@ -5,7 +5,7 @@
 | Module spec | [rendering/materials-shaders.md](../../modules/rendering/materials-shaders.md) |
 | Crates | `euc_materials` (L3); `euc_shader_compiler` is specified, not built |
 | Level now | v1 with the P3 PSO manifest and prewarm |
-| Next level | v1 gaps (M1), visibility-buffer resolve and domains for the 3D slice (P3a), Slang and terrain domain (P4), layered BSDF (P5) |
+| Next level | v1 gaps (M1), visibility-buffer resolve and domains for the 3D slice (P3a), terrain domain (P4, MAT-10, review), Slang (P4), layered BSDF (P5) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -18,7 +18,7 @@
   materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
-  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 9 of 10 settings live.
+  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 10 of 11 settings live.
 - Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
 - Visibility-buffer resolve (MAT-03, review): a resolve variant of every Surface material from the
@@ -28,10 +28,16 @@
   resolve into each material's selected G-buffer channels, with a normal merge; particle
   materials drawn by their caller over registered vertex stages, with a fallback while compiling;
   two permutation budgets.
+- Terrain domain (MAT-10, review): a Terrain material shades one layer of the ground at one
+  point; the terrain render feature's stage, registered with the runtime as VFX registers a
+  particle stage, blends a point's layers by weight, contrast and the material's `height` and
+  writes the G-buffer. `standard.terrain`, the nodes `material.terrain_layer` and
+  `material.terrain_layer_texture`, `terrain_draw` with `standard.terrain` while a pipeline
+  compiles, and `mat.terrain_permutation_budget`.
 - **Missing:** Slang and the compiler service, bindless parameters, masked materials in the
-  visibility buffer, terrain, volume, post and UI
-  domains, layered BSDFs, masked surfaces in `renderer.shadow_depth`, the session
-  commands of the agent surface.
+  visibility buffer, volume, post and UI
+  domains (MAT-16 to MAT-18), layered BSDFs, masked surfaces in `renderer.shadow_depth`, the
+  session commands of the agent surface.
 
 ## Work packages
 
@@ -220,15 +226,262 @@ DXIL and MetalLib targets. Check Slang's licence before adding it.
 
 **Spec.** Task slicing steps 3 and 5.
 
-### MAT-10 Terrain, volume, post and UI domains
+### MAT-10 Terrain domain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MAT-07 | todo |
+| P4 | L | MAT-07 | review |
 
-**Scope.** The remaining domains, one at a time, terrain first for TERR-05.
+**Goal.** The ground is drawn by a material. A Terrain-domain graph says how one layer of a
+world's terrain looks at one point; the terrain render feature blends the layers that have weight
+there and writes the G-buffer. A world layer can have a colour map, a normal map and a surface
+map, so TERR-05's painted layers show textures.
 
-**Spec.** Task slicing step 8.
+This WP was "Terrain, volume, post and UI domains". It keeps the terrain domain, which TERR-05
+waits on. The other three are MAT-16 (volume), MAT-17 (post-process) and MAT-18 (UI): each has a
+different caller and pass, and is reviewed on its own.
+
+**Read first.** Module spec: What to build items 15, 18 and 19, "Permutations", the PSO
+section, Standard materials, and the Done paragraphs for the decal and particle domains (the
+particle domain is the pattern: a caller's stage, one pipeline per module and stage, a fallback
+while compiling). Terrain's module spec: What to build item 4, the API sketch (Layers),
+TERRAIN-D3. `euc_materials/src/particle.rs`, `compile.rs` (the resolve variant's explicit
+gradients), `shader.rs`, and the particle parts of `runtime.rs`. `euc_terrain_render/src/
+feature.rs`, `shader.rs` and `layers.rs` as TERR-05 left them.
+
+**Change.**
+- `euc_materials`: `src/terrain.rs` (new: `TerrainStage`, `TerrainStageId`, `TerrainDraw`,
+  `terrain_module`, the CPU twin); `graph.rs` (`Terrain` built and drawn, `is_staged`,
+  `TerrainMap`, the two nodes, the `height` output); `compile.rs` (the terrain function, explicit
+  gradients); `shader.rs` (`TERRAIN_TEMPLATE_WGSL`, `terrain_pipeline`, `height` in
+  `MaterialOutput`); `material.rs` (`standard_terrain_material`); `runtime.rs` (stages, draws,
+  the manifest and `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`, `feature.rs` (budget,
+  report, gate and counters).
+- `euc_terrain_render`: depends on `euc_materials`; `src/maps.rs` (new: a layer's maps and their
+  levels); `shader.rs` split into the tiles and the surface, the surface written against the
+  domain's contract; `feature.rs` (the stage, the layer maps, `TerrainSurface`, the material);
+  `layers.rs` (the blend is the domain's twin); `tests/gpu.rs`.
+- `engine/layers.ron`: the peer edge `("euc_terrain_render", "euc_materials")`.
+- `materials-shaders.settings.ron`: `mat.terrain_permutation_budget`. `terrain-foliage.settings.ron`:
+  `terrain.layer_map_size`.
+
+**API.**
+
+```rust
+// euc_materials
+pub enum TerrainMap { BaseColor, Normal, Surface }
+// NodeOp gains TerrainLayer (outputs color, roughness, uv, weight) and
+// TerrainLayerTexture { map: TerrainMap } (input uv, outputs rgba, rgb, r, g, b, a).
+// The output node gains `height`. MaterialDomain gains is_staged().
+pub const STANDARD_TERRAIN: &str = "standard.terrain";
+pub fn standard_terrain_material() -> Material;
+pub const TERRAIN_TEMPLATE_WGSL: &str;
+
+pub struct TerrainStage {
+    pub name: String,
+    pub wgsl: String,
+    pub vertex_entry: String,
+    pub fragment_entry: String,
+    pub layout: BindGroupLayoutDesc,         // group 1
+    pub layers_layout: BindGroupLayoutDesc,  // group 2
+    pub topology: PrimitiveTopology,
+    pub vertex_buffers: Vec<VertexBufferLayout>,
+}
+pub struct TerrainStageId(pub u32);
+pub struct TerrainDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup, pub fallback: bool }
+pub fn terrain_module(compiled: &CompiledGraph, stage: &TerrainStage) -> (String, ContentHash);
+pub fn terrain_pipeline(label: &str, compiled: &CompiledGraph, stage: &TerrainStage,
+    scene: &SceneLayouts) -> PsoRecord;
+pub mod terrain::twin { Surface, share, blend, world_normal, the constants }
+
+impl MaterialRuntime {
+    pub fn add_terrain_stage(&mut self, stage: TerrainStage) -> Result<TerrainStageId, MaterialError>;
+    pub fn terrain_stage(&self, name: &str) -> Option<TerrainStageId>;
+    pub fn terrain_draw(&mut self, material: Option<MaterialId>, stage: TerrainStageId)
+        -> Option<TerrainDraw>;
+}
+impl PsoCook { pub fn add_terrain_stage(&mut self, stage: TerrainStage) -> Result<(), MaterialError>; }
+// MaterialCounters gains terrain_stages, terrain_fallback; MaterialSettings and
+// PermutationReport gain the terrain budget.
+
+// euc_terrain_render
+pub const TERRAIN_STAGE: &str = "cdlod";
+pub const GROUND_WRAP_M: f64 = 1024.0;
+pub fn terrain_stage() -> TerrainStage;
+pub struct TerrainLayerMaps<'a> { pub size: u32, pub base_color: Option<&'a [u8]>,
+    pub normal: Option<&'a [u8]>, pub surface: Option<&'a [u8]> }
+pub enum TerrainMapError { BadSize { size: u32, pool: u32 }, BadLength { map: &'static str, bytes: usize }, PoolFull }
+pub struct TerrainSurface;  // Clone: a handle on a feature's material and layer maps
+impl TerrainSurface {
+    pub fn set_material(&self, material: Option<MaterialId>);
+    pub fn material(&self) -> Option<MaterialId>;
+    pub fn set_layer_maps(&self, layer: TerrainLayerId, maps: &TerrainLayerMaps<'_>) -> Result<(), TerrainMapError>;
+    pub fn clear_layer_maps(&self, layer: TerrainLayerId);
+    pub fn layers_with_maps(&self) -> usize;
+}
+impl TerrainFeature {
+    pub fn new(runtime: SharedRuntime, config: TerrainRenderConfig) -> TerrainFeature;  // was new(config)
+    pub fn surface(&self) -> TerrainSurface;
+    // and the same four calls as TerrainSurface
+}
+// TerrainRenderConfig gains layer_map_size.
+```
+
+**Steps.**
+1. **What a Terrain graph is.** It shades one layer at one point: `evaluate_material(s, layer)`.
+   The `material.terrain_layer` node gives the layer's table colour, roughness, tiled uv and
+   painted weight; `material.terrain_layer_texture` reads one of its three maps. The outputs
+   read are base colour, normal (tangent space), roughness, metallic, occlusion and `height`.
+   One material shades every layer of a terrain; layers differ by their table row and maps.
+2. **Explicit gradients.** A stage calls the material inside a loop over layers, where a
+   shader may not take screen derivatives. Terrain modules sample as the resolve variant does:
+   `textureSampleGrad` with gradients carried through the graph by the chain rule from the
+   one-pixel differences the stage supplies.
+3. **The template and its twin.** `mat_terrain_layer` (the material's answer, clamped),
+   `mat_terrain_share`, `mat_terrain_add`, `mat_terrain_finish`, `mat_terrain_normal` and
+   `mat_terrain_gbuffer`. A layer's share is `weight^(1 + 8 × contrast) × 2^(16 × contrast ×
+   (height − 0.5))`: without contrast it is the weight, and at the middle height it is TERR-05's
+   blend, so plain layers draw as they did.
+4. **The stage.** As for particles: a caller registers WGSL that owns groups 1 and 2 and both
+   entries and defines `terrain_layer_texel`; every Terrain module gets one pipeline for each
+   stage; `standard.terrain` is compiled for the stage when it is registered, blocking, and
+   draws while a material's own pipeline compiles (`mat.uber_fallback`) and when no material is
+   named. The manifest and `PsoCook` hold the same records.
+5. **The terrain feature.** Its shader becomes the stage. Each world layer's maps live in three
+   array textures (colour sRGB, normal, surface), one array layer a world layer, with every
+   level made on the CPU; a layer without a map reads the map's neutral value without a
+   sample. The layer table gains a row. The depth-only pipeline stays the feature's own.
+6. **Budget and counters.** `mat.terrain_permutation_budget` (permutations times stages), the
+   report, the prewarm gate and the feature's counters.
+
+**Tests.** `euc_materials`, in `compile.rs`:
+`the_standard_terrain_material_compiles_to_a_layer_function`,
+`terrain_modules_take_no_implicit_derivative`,
+`terrain_nodes_are_refused_outside_the_terrain_domain`,
+`terrain_reads_height_and_other_domains_warn_on_it`,
+`a_terrain_sample_through_an_underived_node_warns_and_takes_the_finest_mip`,
+`terrain_has_no_resolve_and_the_catalogue_lists_its_nodes`. In `terrain.rs`:
+`a_stage_is_checked_before_anything_compiles`, `the_twin_constants_match_the_template`,
+`a_share_is_the_weight_until_contrast_brings_in_power_and_height`,
+`a_blend_is_the_average_by_share_and_height_picks_the_winner`,
+`the_tangent_frame_lies_east_and_north_on_the_ground`. In `runtime.rs`:
+`terrain_permutations_count_once_a_stage_against_their_budget`. In `pso.rs`:
+`the_prewarm_gate_counts_a_terrain_fallback`. `euc_terrain_render`, in `maps.rs`:
+`maps_are_checked_for_size_and_length`,
+`the_levels_go_down_to_one_texel_and_average_what_is_above`, `colour_is_averaged_as_light`.
+In `feature.rs`: `layer_maps_take_a_place_in_the_pool_and_reach_the_table`,
+`the_stage_meets_the_terrain_domains_contract`, and the layer table and settings tests cover
+the new row and key. In `tests/gpu.rs` (on an adapter):
+`a_layers_colour_map_shows_on_the_ground_where_its_tiling_puts_it`,
+`a_height_map_decides_a_blend_between_layers_with_contrast` (albedo, occlusion, roughness and
+metallic against the twin), `a_normal_map_tilts_the_grounds_normal_east_and_north`,
+`a_terrain_material_of_ones_own_draws_the_ground_and_the_cook_has_its_pipeline` and
+`the_ground_is_standard_terrain_while_its_material_compiles`. TERR-05's seven GPU tests pass
+unchanged through `standard.terrain`.
+
+**Settings.** `mat.terrain_permutation_budget` (Int 4 to 64, default 64, Project, live).
+`terrain.layer_map_size` (Int 64 to 2048, default 512, Game, restart, live).
+
+**Done when.** `cargo test -p euc_materials -p euc_terrain_render` and `cargo run -p xtask --
+ci` pass, with the GPU tests run on an adapter.
+
+**Review.** The WGSL template and `terrain::twin` are the same sums. A Terrain module holds no
+implicit derivative. The cook's manifest equals the runtime's with a stage registered. Plain
+layers draw exactly as TERR-05 drew them. `MaterialOutput` gained a field, so every material
+module's text and hash changed: a PSO payload cooked before this WP is cooked again.
+
+**Built (review).** As above. Provisional on: MAT-07 (review), TERR-05 (review), TERR-04
+(review). Choices the module specs leave open or that differ from their text, made here and for
+a person to confirm:
+- **One terrain material shades every layer.** Terrain's spec gives each `TerrainLayer` a
+  material reference; materials' spec calls the standard terrain material "terrain layer
+  blend". Here a Terrain graph is one layer's surface, and a terrain is drawn with one such
+  material: layers differ by their row of the table and their maps. A material for each layer
+  needs every layer's code and textures in one module, which wants bindless textures (MAT-08)
+  and module linking (MAT-09). The graph's contract (one layer in, one surface out) is the one
+  that design needs too, so a later WP can give layers their own graphs without changing what
+  a Terrain graph is.
+- **The stage owns the blend loop; the material owns the sums.** The terrain feature knows
+  tiles, weights and the layer table, so its fragment walks the layer slots. The share, the
+  accumulation, the tangent frame and the G-buffer write are the template's, with one CPU twin.
+- **Height counts only with contrast.** A layer's `height` output scales its share by `2^(16 ×
+  contrast × (height − 0.5))`. With no contrast a layer blends by weight alone, and at height
+  0.5 the blend is TERR-05's weight power, which stays.
+- **Maps are three fixed kinds in array textures the terrain feature owns**, not parameters of
+  the material: colour (sRGB), normal, and a surface map with occlusion, roughness, metallic
+  and height in its four channels. One array layer a world layer, all at
+  `terrain.layer_map_size`, uncompressed RGBA8. At the default 512 the three arrays are 64 MB
+  once any layer has a map; until then they are one texel. A layer's maps are given as texels
+  through `TerrainSurface`; a `TerrainLayer` still has no asset reference.
+- **`TerrainFeature::new` takes the material runtime.** The feature has no pipeline of its own
+  for the G-buffer any more; with no material named it draws `standard.terrain`.
+- **A terrain material's `s.uv` is the ground in metres, wrapped every 1,024 m**, so it stays
+  exact far from the origin; its differences are exact across the wrap. A layer's uv is placed
+  from the window's anchor in the world's precision, so maps do not swim as the window moves.
+- **`MaterialOutput` gained `height`** for every domain (other domains warn when it is
+  connected). Every module's hash changed.
+- **Terrain materials are not checked against the surface cost limits**
+  (`mat.cost_samples_max`, `mat.cost_alu_max`): a terrain pixel runs the material up to eight
+  times, and its budget wants its own numbers.
+- **The `mat_*` tools are unchanged.** `MaterialLibrary::permutation_report` has the terrain
+  count and budget; `mat_permutation_report`'s schema does not carry them yet.
+
+Still open:
+- Person check: run `cargo test -p euc_terrain_render --test gpu` on real GPU hardware; here it
+  ran on lavapipe only. The tests compare numbers, and no golden image was added.
+- Person check: golden views of textured terrain under lighting (`goldens` is a protected
+  area), with TERR-04's and TERR-05's.
+- Person check: approve the `layers.ron` peer edge `("euc_terrain_render", "euc_materials")`
+  (protected path).
+- Person check: confirm one terrain material for all layers as v1, and the share formula
+  (`TERRAIN_CONTRAST_POWER` 8, `TERRAIN_HEIGHT_POWER` 16), by eye on real content.
+- Person check: measure `terrain.draw` on the reference GPU with eight textured layers in view
+  against its budget; a software adapter cannot.
+- Compressed layer maps (BC7, BC5), maps from texture assets, and a layer's maps by asset
+  reference on `TerrainLayer`; a material for each layer; wetness and snow in the terrain
+  domain (ENV-09); the virtual texture (TERR-06) composing these materials into pages; triplanar
+  projection on steep ground; a terrain entry in `mat_permutation_report`.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
+
+### MAT-16 Volume domain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MAT-07 | todo |
+
+**Scope.** Volume materials: density, albedo and emission functions that environment rendering's
+fog and clouds evaluate at a point in space. A caller's stage, as for the particle and terrain
+domains (MAT-07, MAT-10), with a standard volume material and its own permutation budget. Split
+from MAT-10.
+
+**Spec.** Task slicing step 8; What to build item 15; the [environment](../../modules/rendering/environment.md)
+row of Integration points.
+
+### MAT-17 Post-process domain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MAT-07 | todo |
+
+**Scope.** Post-process materials: a full-screen fragment over the scene colour and depth that
+[post-upscaling](../../modules/rendering/post-upscaling.md)'s stack draws at a named point, with
+a standard pass-through material and its own permutation budget. Split from MAT-10.
+
+**Spec.** Task slicing step 8; What to build item 15; the post-upscaling row of Integration
+points.
+
+### MAT-18 UI domain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MAT-07 | todo |
+
+**Scope.** UI materials: a fragment over the UI's quads (uv, vertex colour, clip rectangle) that
+[ui-runtime](../../modules/gameplay/ui-runtime.md) draws at the `Ui` insertion point, unlit and
+blended, with a standard UI material and its own permutation budget. Split from MAT-10.
+
+**Spec.** Task slicing step 8; What to build item 15; the ui-runtime row of Integration points.
 
 ### MAT-11 Layered BSDF and character shading models
 

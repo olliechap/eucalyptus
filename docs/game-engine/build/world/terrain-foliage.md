@@ -18,7 +18,10 @@ on source tiles, junctions, road and junction meshes per cell, and the `MTRD` ro
 runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_render`'s
 `TerrainFeature` mirrors resident tiles into a GPU tile pool and draws CDLOD patches into the
 G-buffer and shadow depth. Layers are drawn (TERR-05, review): a world's `TerrainLayer`
-table and each tile's weight maps blend per pixel into colour and roughness. Terrain streams (TERR-02,
+table and each tile's weight maps blend per pixel into colour and roughness. The blend is drawn
+by a material (MAT-10, review, in materials' build spec): `TerrainFeature` takes the material
+runtime, its shader is the terrain domain's stage, layers can have colour, normal and surface
+maps, and the ground is drawn with a Terrain-domain material or `standard.terrain`. Terrain streams (TERR-02,
 review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, far heightfields
 and foliage instances into the world with their cells. The nav and surface exports are built
 (TERR-11, review): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
@@ -27,8 +30,8 @@ and foliage instances into the world with their cells. The nav and surface expor
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 11 keys, 4 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
-`terrain.tile_pool_slots`, `terrain.nav_steep_grade_pct`). Each WP makes the keys it reads live.
+Settings: 12 keys, 5 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+`terrain.tile_pool_slots`, `terrain.layer_map_size`, `terrain.nav_steep_grade_pct`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -1098,7 +1101,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-02, GEOM-05 | todo |
+| P4 | L | TERR-02, GEOM-05, GEOM-15 | todo |
 
 **Scope.** Cook-time scatter, instance payloads, geometry instancing and geometry-baked impostors.
 Gate: `forest_dense` performance.

@@ -20,6 +20,8 @@
 
 use std::collections::BTreeMap;
 
+pub mod impostor;
+
 pub use euc_geometry_format::{Cluster, ClusterMesh, Cut, FormatError, Sphere};
 
 /// The version of the builder's output. Bump it whenever the same input gives other bytes, so

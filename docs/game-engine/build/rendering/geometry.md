@@ -33,9 +33,13 @@
   (`euc_geometry_format`, `MCLM` v1) of clusters at every level of detail, built by grouping,
   locked-boundary simplification and error propagation; any cut by the selection rule is
   watertight. Nothing draws or streams one yet.
+- The impostor baker (GEOM-05, review): `euc_geometry_build::impostor` draws a mesh from a grid
+  of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
+  albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
+  cached cook step. Nothing draws an impostor yet (GEOM-16).
 - **Missing:** two-pass occlusion for meshlets, the cluster cook step (GEOM-14), mesh shading, software
-  raster, streamed pages, impostors, the other `geo.debug_view` values, the
-  agent surface. Settings: 15 keys, 2 live, 2 more read.
+  raster, streamed pages, instancing at volume (GEOM-15), impostor rendering (GEOM-16), the
+  other `geo.debug_view` values, the agent surface. Settings: 15 keys, 5 live, 2 more read.
 
 ## Work packages
 
@@ -108,16 +112,283 @@ rendering's own skinning pass (`char.skin`) moves onto this path.
 
 **Review.** One skinning implementation remains, not two.
 
-### GEOM-05 Instancing and the impostor baker
+### GEOM-05 The impostor baker
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | GEOM-02, APIPE-09 | todo |
+| P4 | L | GEOM-02, APIPE-09 | review |
 
-**Scope.** Instanced draws for foliage and props at volume; the impostor baker as an asset-pipeline
-processor (octahedral atlases), the only one in the engine.
+**Goal.** A cooked mesh and its materials become a cooked impostor: an octahedral atlas of the
+object seen from a grid of directions, with the albedo, normal, depth, roughness and metallic
+a renderer needs to light one quad as if it were the object. The bake is a cached cook step, runs
+on a CPU with no GPU, and gives the same bytes on every machine. It is the only impostor baker in
+the engine: world partition's HLOD (`HlodImpostor`, WPART-20) and foliage name its assets by id.
 
-**Spec.** Task slicing step 10.
+**Split.** The outline was "Instancing and the impostor baker", size L and two things. This WP is
+the baker and the cooked format. Instancing at volume is GEOM-15 (new, below), and drawing an
+impostor at run time is GEOM-16 (new, below): neither needs the other to be reviewed.
+
+**Read first.**
+- Module spec: [Imposters](../../modules/rendering/geometry.md#imposters), GEO-D7, the
+  `geo.build.imposter_*` settings.
+- `euc_world/src/hlod.rs` (`HlodImpostor`) and `euc_world_cook/src/hlod_cache.rs` (WPART-19: a
+  cook step keyed on a recipe that names its meshes by content hash).
+- `euc_ddc/src/step.rs` (`CookStep`, `CookCtx::par_map`, `StepRunner`), `Cooker::step_runner`.
+- `euc_asset_pipeline`: `collider_cook.rs` (a step over an L0 cook crate), `mesh.rs`
+  (`decode_cooked_mesh`), `texture.rs` (`bc7_encode_block`, `bc4_encode_block`), `cook.rs`
+  (`encode_material`).
+- `euc_geometry_format` and `euc_geometry_build` (GEOM-06) for the split between a format crate
+  and a build crate.
+
+**Change.**
+- `euc_geometry_format`: new module `impostor` (`Impostor`, `MIMP` version 1, the octahedral
+  mapping and the rule that picks the three frames around a direction).
+- `euc_geometry_build`: new module `impostor` (the CPU rasteriser and the baker).
+- `euc_asset_pipeline`: new module `impostor_cook` behind the `mesh` feature (the cook step,
+  block compression of the atlases, the settings), and a dependency on the two geometry L0
+  crates. No change to `engine/layers.ron`: the pipeline is L1 and both crates are L0.
+- Docs: the module spec's Implementation status, `geometry.settings.ron` (two keys live),
+  `progress.md`, the asset pipeline spec's Implementation status (one paragraph).
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **A CPU rasteriser, not the renderer.** A cook farm and these containers have no GPU, and a
+  GPU's output differs by vendor, so a baked atlas would be keyed by GPU class. The baker draws
+  with its own scanline rasteriser in plain `f32` and `f64` arithmetic: no `libm` call (the
+  sRGB curve uses a fixed-count Newton root), so the step is `Determinism::Strict`.
+- **The format is geometry's, in `euc_geometry_format`.** The runtime reads an impostor without
+  linking the baker, as it reads a `ClusterMesh`. The crate keeps depending on no `euc_*` crate,
+  so the atlas planes are stored in `MIMP` itself (a format tag and the levels' bytes), not as
+  `MTEX` files.
+- **The step lives in the asset pipeline**, as the collider step does over `euc_physics_cook`:
+  it needs the cooked mesh and texture readers and the block encoders, which are the
+  pipeline's. Other modules call it through `ImpostorCooker`; none bakes its own.
+- **Three planes: a G-buffer, not a lit picture.** Albedo with coverage in alpha (sRGB); the
+  normal in the frame's own space, x and y, z rebuilt (it always faces the camera); and a
+  surface plane with depth, roughness and metallic. An impostor is then lit by the same deferred
+  path as a mesh, under any sun. Block cooks store them as BC7 sRGB, BC5 and BC7.
+- **Hemisphere or sphere.** `ImpostorLayout::Hemisphere` (the default) spends every frame on
+  directions from the horizon up, for things that stand on the ground; `Sphere` covers every
+  direction, for things seen from below.
+- **Frames are a multiple of 16 pixels.** The atlas is `frames` × `frame_px`, with `frame_px`
+  the largest multiple of 16 that fits `geo.build.imposter_atlas_px`: 2,048 and 12 give frames of
+  160 and an atlas of 1,920. A 4x4 block then never spans two frames in the first three levels,
+  and each level is filtered a frame at a time, so frames never bleed into each other.
+- **Empty texels carry their neighbours' values** (dilated a frame at a time, and past the
+  dilation the frame's mean), so filtering and block compression at a silhouette do not pull in
+  black.
+- **Raster coordinates are snapped to 1/256 of a sample.** Every edge function is then exact
+  in `f64`, so a sample on an edge two triangles share goes to exactly one of them: no cracks
+  and no double hits, on any machine.
+- **Alpha.** A masked material is cut at its cutoff; a blended one is cut at one half. The
+  baker draws with a depth buffer and has no order for blending.
+- **The recipe names its inputs by content hash**, as WPART-19 does: a cache hit reads no mesh
+  and no texture, and bytes that do not hash to what the recipe names are refused.
+- **Spelling.** The module spec and the settings keys say "imposter"; the code and world
+  partition say "impostor". The code follows world partition; the two keys keep their names.
+
+**API.**
+```rust
+// euc_geometry_format::impostor
+pub const IMPOSTOR_MAGIC: &[u8; 4] = b"MIMP";
+pub const IMPOSTOR_VERSION: u16 = 1;
+pub enum ImpostorLayout { Sphere, Hemisphere }
+pub enum PlaneFormat { Rgba8, Bc7, Bc5 }
+pub struct ImpostorPlane { pub format: PlaneFormat, pub levels: Vec<Vec<u8>> }
+pub struct Impostor { pub layout: ImpostorLayout, pub frames: u16, pub frame_px: u16,
+    pub bounds: Sphere, pub albedo: ImpostorPlane, pub normal: ImpostorPlane,
+    pub surface: ImpostorPlane }
+pub struct FrameWeight { pub x: u16, pub y: u16, pub weight: f32 }
+pub fn grid_direction(layout: ImpostorLayout, grid: [f32; 2]) -> [f32; 3];
+pub fn frame_direction(layout: ImpostorLayout, frames: u16, x: u16, y: u16) -> [f32; 3];
+pub fn direction_to_grid(layout: ImpostorLayout, direction: [f32; 3]) -> [f32; 2];
+pub fn frame_basis(direction: [f32; 3]) -> [[f32; 3]; 3];
+pub fn frames_around(layout: ImpostorLayout, frames: u16, direction: [f32; 3]) -> [FrameWeight; 3];
+pub fn frame_px_for(atlas_px: u32, frames: u16) -> u16;
+pub fn level_count_for(frame_px: u16) -> u8;
+impl Impostor {
+    pub fn atlas_px(&self, level: usize) -> u32;
+    pub fn level_count(&self) -> usize;
+    pub fn frame_rect(&self, x: u16, y: u16, level: usize) -> ([u32; 2], u32);
+    pub fn validate(&self) -> Result<(), ImpostorFormatError>;
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<Impostor, ImpostorFormatError>;
+}
+
+// euc_geometry_build::impostor
+pub const IMPOSTOR_BAKER_VERSION: u32 = 1;
+pub struct BakeMesh<'a> { pub positions: &'a [[f32; 3]], pub normals: &'a [[f32; 3]],
+    pub tangents: &'a [[f32; 4]], pub uv0: &'a [[f32; 2]], pub indices: &'a [u32],
+    pub sections: &'a [BakeSection] }
+pub struct BakeSection { pub first_index: u32, pub index_count: u32, pub material: u32 }
+pub struct BakeTexture { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub srgb: bool }
+pub enum BakeAlpha { Opaque, Mask(f32), Blend }
+pub struct BakeMaterial<'a> { pub base_color: [f32; 4], pub metallic: f32, pub roughness: f32,
+    pub normal_scale: f32, pub alpha: BakeAlpha, pub double_sided: bool,
+    pub base_color_texture: Option<&'a BakeTexture>,
+    pub metallic_roughness_texture: Option<&'a BakeTexture>,
+    pub normal_texture: Option<&'a BakeTexture> }
+pub struct ImpostorSettings { pub layout: ImpostorLayout, pub frames: u16, pub atlas_px: u32,
+    pub supersample: u8, pub dilate_px: u8 }
+pub struct ImpostorStats { pub frames: u32, pub frame_px: u16, pub atlas_px: u32, pub levels: u8,
+    pub triangles: u32, pub coverage: f32, pub empty_frames: u32 }
+pub struct BakedFrame { .. } // px, alpha, albedo, normal, depth, roughness, metallic, coverage
+pub struct ImpostorBake<'a> { .. }
+impl<'a> ImpostorBake<'a> {
+    pub fn new(mesh: &BakeMesh<'a>, materials: &[BakeMaterial<'a>], settings: &ImpostorSettings)
+        -> Result<Self, ImpostorBakeError>;
+    pub fn frame_count(&self) -> u32;
+    pub fn frame_px(&self) -> u16;
+    pub fn bounds(&self) -> Sphere;
+    pub fn render_frame(&self, index: u32) -> BakedFrame;
+    pub fn render_view(&self, direction: [f32; 3], px: u16) -> BakedFrame;
+    pub fn assemble(&self, frames: Vec<BakedFrame>) -> Result<(Impostor, ImpostorStats), ImpostorBakeError>;
+}
+pub fn bake_impostor(mesh: &BakeMesh<'_>, materials: &[BakeMaterial<'_>], settings: &ImpostorSettings)
+    -> Result<(Impostor, ImpostorStats), ImpostorBakeError>;
+
+// euc_asset_pipeline::impostor_cook (feature `mesh`)
+pub const IMPOSTOR_STEP_NAME: &str = "euc.geometry.impostor";
+pub const IMPOSTOR_STEP_VERSION: u32 = 1;
+pub fn impostor_asset_id(mesh: AssetId) -> AssetId;
+pub trait ImpostorAssets: Sync {
+    fn cooked_mesh(&self, mesh: AssetId) -> Result<Vec<u8>, String>;
+    fn cooked_texture(&self, texture: AssetId) -> Result<Vec<u8>, String>;
+}
+pub struct ImpostorTexture { pub asset: AssetId, pub hash: ContentHash }
+pub struct ImpostorMaterial { /* factors, alpha_mode, double_sided, three optional ImpostorTexture */ }
+impl ImpostorMaterial { pub fn from_ir(material: &MaterialIr, textures: &[ImpostorTexture]) -> Self; }
+pub struct ImpostorSource { pub mesh: AssetId, pub mesh_hash: ContentHash,
+    pub materials: Vec<ImpostorMaterial> }
+pub struct ImpostorCookSettings { pub bake: ImpostorSettings, pub compression: Compression }
+impl ImpostorCookSettings {
+    pub fn from_values(values: &Values) -> Self;
+    pub fn load(project_root: &Path) -> Result<Self, AssetError>; // config/geometry.ron
+}
+pub struct ImpostorCooker<'a> { pub runner: &'a StepRunner, pub assets: &'a dyn ImpostorAssets,
+    pub settings: ImpostorCookSettings }
+pub struct CookedImpostor { pub asset: AssetId, pub bytes: Vec<u8>, pub stats: ImpostorStats,
+    pub cache_hit: bool, pub verified: Option<bool>, pub warnings: Vec<String> }
+impl ImpostorCooker<'_> {
+    pub fn cook(&self, source: &ImpostorSource) -> Result<CookedImpostor, ImpostorCookError>;
+    pub fn double_cook(&self, source: &ImpostorSource) -> Result<bool, ImpostorCookError>;
+}
+```
+
+**Steps.**
+1. The format: the octahedral maps for both layouts and their inverses, the frame basis, the
+   three frames around a direction with their weights, `Impostor` with `validate`, and the
+   `MIMP` codec, whose reader checks every length against the file before it allocates.
+2. The rasteriser: an orthographic view of the bounding sphere along a frame's direction,
+   edge functions with a top-left rule at `supersample`² samples a texel, a depth buffer,
+   back-face culling unless the material is two-sided, per-sample albedo, normal (with the
+   normal map when the mesh has tangents), roughness and metallic, textures sampled bilinearly
+   at a level picked a triangle from its texel density.
+3. The resolve: each texel averages its covered samples; alpha is the share covered. Empty
+   texels within `dilate_px` of the silhouette take their covered neighbours' values, ring by
+   ring, and the rest the mean of the frame's covered texels. Lower levels are a
+   coverage-weighted box filter of a frame, filled the same way.
+4. `ImpostorBake`: checks the mesh, the materials and the settings; `render_frame` is pure and
+   `Sync`, so the step runs the frames through `CookCtx::par_map`; `assemble` writes the frames
+   into the three atlases in frame order.
+5. The step: the recipe (settings, the mesh's id and hash, each material with its textures' ids
+   and hashes), the reads through `ImpostorAssets` checked against the recipe, the bake, block
+   compression when the settings ask, and the packed output (stats and `MIMP`).
+   `ImpostorCookSettings::from_values` reads `geo.build.imposter_views` and
+   `geo.build.imposter_atlas_px`.
+
+**Tests.**
+- `euc_geometry_format` (`impostor` unit tests): `a_frame_direction_maps_back_to_its_frame`,
+  `the_three_weights_sum_to_one_and_rebuild_the_direction`,
+  `a_hemisphere_never_looks_from_below`, `the_frame_basis_is_orthonormal_everywhere`,
+  `frame_sizes_are_whole_blocks_at_every_level`,
+  `an_impostor_round_trips_and_the_bytes_are_stable`, `hostile_bytes_are_errors_never_panics`,
+  `validate_names_what_is_wrong`.
+- `euc_geometry_build` (`tests/impostor.rs`, on meshes generated in the test):
+  `a_sphere_fills_the_disc_of_every_frame` (coverage against π/4),
+  `depth_and_normals_are_the_spheres` (against the analytic sphere),
+  `each_frame_sees_the_side_it_faces` (a cube with six colours),
+  `a_masked_texture_cuts_holes`, `back_faces_are_culled_unless_two_sided`,
+  `a_normal_map_tilts_the_normal`, `empty_texels_carry_their_neighbours_colour`,
+  `lower_levels_keep_frames_apart`, `blended_frames_approach_a_direct_view` (the three frames
+  around a direction, blended by their weights, against `render_view` from that direction),
+  `the_bake_is_the_same_bytes_in_any_frame_order` (frames drawn last to first on three
+  threads, and a pinned hash of the bytes), `bad_meshes_and_settings_are_refused`; unit tests
+  `the_srgb_curve_matches_the_standard_and_round_trips` and
+  `a_texture_filters_down_to_one_texel_and_wraps`.
+- `euc_asset_pipeline` (`tests/impostor_cook.rs`): `an_impostor_cooks_once_and_then_hits`,
+  `the_double_cook_agrees_for_any_worker_count`, `an_edit_to_any_input_changes_the_key`,
+  `bytes_that_do_not_match_the_recipe_are_refused`,
+  `a_sheet_seen_from_behind_warns_on_every_cook`, `block_cooks_stay_close_to_plain_ones`,
+  `settings_come_from_the_project`, `the_asset_id_is_the_meshs_sub_asset`.
+
+**Settings.** `geo.build.imposter_views` and `geo.build.imposter_atlas_px` become live.
+`geo.imposters` (the run-time toggle) stays without `live`: GEOM-16 reads it.
+
+**Done when.**
+- `cargo test -p euc_geometry_format -p euc_geometry_build`
+- `cargo test -p euc_asset_pipeline --test impostor_cook`
+- `cargo tree -p euc_geometry_format -e normal --prefix none | grep -c '^euc_'` prints 1
+- `cargo run -p xtask -- check-deps`, `check-server` and `check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- No `libm` call, clock, RNG or hash-map iteration in the format, the baker or the step; the
+  step is `Strict`.
+- `render_frame` reads only the bake; frames are assembled in index order whatever the worker
+  count.
+- `Impostor::decode` allocates nothing before the length checks and ends in `validate`.
+- The step refuses a mesh or texture whose bytes do not hash to the recipe's.
+- The pipeline's new dependencies are L0 and behind `mesh`; a 2D build links neither.
+
+**Follow-ups (named, not in this WP).**
+- GEOM-16 draws impostors (one quad an instance, three frames blended with depth parallax).
+- The `eucalyptus-cook` binary does not bake impostors by itself: which meshes get one is a
+  choice of the content (a foliage type, an HLOD source), so foliage (TERR-13) and the world
+  cook call `ImpostorCooker` with the meshes they place.
+- Emissive, occlusion and vertex colours are not baked; a second UV set is not sampled.
+
+**Built (review).** As above. With the default settings (12 views a side, an atlas of at most
+2,048) an impostor is 144 frames of 160 texels in three atlases of 1,920 with four levels:
+58.8 MB as RGBA8 and a quarter of that block-compressed. A lumpy closed mesh of 160,000 triangles
+bakes in 2.0 s on one thread in a release build in this container; the step draws frames on the
+cook's workers. A sphere fills each frame's disc to within 1% of π/4 of the frame, its normals
+are within 0.03 and its depth within 0.01 of the analytic sphere, and a cube head on is one
+face's colour, material and depth exactly. The three frames around a direction, blended by
+their weights with no parallax, differ from a direct view of a 1 by 2 by 0.5 box by a mean
+alpha error under 0.06 with 8 views a side and under 0.03 with 16. Block-compressed against
+plain, on flat-coloured faces in frames of 64: albedo 42 dB where the object shows, alpha 55 dB,
+surface 51 dB at the first level, and the normal's x and y within 11 of 255.
+
+Differences from the text and limits:
+- Everything under "Decisions made here" and "Split". The spec says 12 by 12 views in an atlas
+  of 2,048; that is 170.67 texels a frame, so frames are 160 and the atlas 1,920.
+- **The block encoder is the texture cook's** (`bc7_encode_block`, BC7 mode 6: one line of
+  colours a block). A block that holds a hard edge between two colours and a silhouette as
+  well is where it does worst (20 dB on a checker of saturated colours in frames of 32). A
+  better BC7 encoder is the asset pipeline's to build and helps every texture.
+- **No parallax in the blend test.** `frames_around` gives the frames and weights; the depth
+  plane is there for the runtime's parallax (GEOM-16), and nothing here reprojects with it.
+- A frame holds `f32` texels until it is written, 40 bytes each: about 150 MB for the default
+  atlas and 2.7 GB for the largest (8,192). The step does not ask the cook's memory gate.
+- Skinned meshes bake in their bind pose (a warning); vertex colours, emissive, occlusion and a
+  second UV set are not baked; a blended material is cut at one half.
+- The pinned hash in `the_bake_is_the_same_bytes_in_any_frame_order` was made on x86-64 Linux.
+  The claim that other targets give the same bytes rests on the arithmetic used, and has not
+  been run on one.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+Provisional on: GEOM-02, APIPE-09 (both at `review`).
+
+Still open:
+- Person check: look at a baked atlas of a real tree and a real building (the three planes at
+  each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh
+  here is a generated sphere, box or sheet.
+- Person check: run `the_bake_is_the_same_bytes_in_any_frame_order` on an ARM machine and on
+  Windows; the pinned hash must hold there.
+- Person check: the asset pipeline now depends on `euc_geometry_build` and
+  `euc_geometry_format` under its `mesh` feature (both L0; no `layers.ron` change).
+- Whether foliage types and HLOD sources bake with the hemisphere or the sphere layout is
+  theirs to choose when they call the step (TERR-13, world partition).
 
 ### GEOM-06 Cluster DAG builder
 
@@ -475,3 +746,29 @@ for, a cut drawn at three distances against the full-resolution mesh (FLIP mean 
 Gate: the double-cook passes; the FLIP bound; the throughput budget measured.
 
 **Spec.** Task slicing step 5 (the quality gate) and What to build item 7.
+
+### GEOM-15 Instancing at volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-13 | todo |
+
+**Scope.** Instanced draws for foliage and props at volume, split from GEOM-05: instance
+batches (one mesh, many transforms) that reach the GPU scene and the instance cull without a
+CPU step an instance, per-instance cull data with a distance range and LOD bias, and the
+1M-instance forest benchmark as a budget. Per-cell instance ranges are GEOM-09's.
+
+**Spec.** Instancing at 50M placed objects; What to build items 10 and 11; task slicing step 10.
+
+### GEOM-16 Impostor rendering
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-05, GEOM-13 | todo |
+
+**Scope.** Drawing cooked impostors (`MIMP`, GEOM-05): past its impostor distance an instance
+is one quad, the three frames around the view direction blended with depth parallax, written
+to the G-buffer so it is lit like a mesh; `geo.imposters` live; a CPU twin of the frame lookup
+against `frames_around`; world partition's `HlodImpostor` placements and foliage drawn through it.
+
+**Spec.** Imposters; GEO-D7; task slicing step 10.

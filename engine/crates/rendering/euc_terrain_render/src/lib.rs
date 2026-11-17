@@ -6,22 +6,29 @@
 //! detail (CDLOD): patches chosen on the CPU ([`select_patches`]), blended between levels in
 //! the vertex shader ([`morphed_vertex`] is its CPU twin), into the G-buffer and the shadow
 //! depth. Layers (TERR-05): each tile's eight weighted layers are blended per pixel into the
-//! G-buffer's colour and roughness ([`blend_layers`] is the shader's CPU twin). Far
-//! heightfields are not drawn yet.
+//! G-buffer ([`blend_layers`] is the shader's CPU twin for plain layers). The surface of a
+//! layer comes from a Terrain-domain material of `euc_materials` (MAT-10): the feature's
+//! shader is the stage that domain draws with ([`terrain_stage`]), a world layer can have
+//! maps ([`TerrainFeature::set_layer_maps`]), and the ground is drawn with the material
+//! instance the feature is given, or with `standard.terrain`. Far heightfields are not drawn
+//! yet.
 
 #![forbid(unsafe_code)]
 
 mod feature;
 mod layers;
+mod maps;
 mod select;
 mod shader;
 
 pub use feature::{
-    TerrainDebugView, TerrainFeature, TerrainRenderConfig, KEYS, TERRAIN_PASS, TERRAIN_SHADOW_PASS,
+    terrain_stage, TerrainDebugView, TerrainFeature, TerrainRenderConfig, TerrainSurface,
+    GROUND_WRAP_M, KEYS, TERRAIN_PASS, TERRAIN_SHADOW_PASS, TERRAIN_STAGE,
 };
 pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
+pub use maps::{TerrainLayerMaps, TerrainMapError};
 pub use select::{
     morphed_vertex, select_patches, LodConfig, Patch, PatchSource, LEAF_NODE_SAMPLES,
     MAX_LOD_LEVELS, PATCH_QUADS,
 };
-pub use shader::{PATCH_VERTICES, TERRAIN_WGSL};
+pub use shader::{terrain_wgsl, PATCH_VERTICES, TERRAIN_GEOMETRY_WGSL, TERRAIN_SURFACE_WGSL};

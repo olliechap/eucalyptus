@@ -31,6 +31,8 @@ pub enum MaterialDomain {
     /// A box projected onto the G-buffer after the surfaces: it writes the channels its
     /// material selects (MAT-07).
     Decal,
+    /// One layer of the ground at one point: the caller's terrain stage blends a point's layers
+    /// by weight and `height` and writes the G-buffer (MAT-10).
     Terrain,
     Volume,
     PostProcess,
@@ -43,7 +45,7 @@ pub enum MaterialDomain {
 }
 
 impl MaterialDomain {
-    /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle.
+    /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain.
     pub fn is_built(self) -> bool {
         matches!(
             self,
@@ -52,6 +54,7 @@ impl MaterialDomain {
                 | MaterialDomain::Translucent
                 | MaterialDomain::Decal
                 | MaterialDomain::Particle
+                | MaterialDomain::Terrain
         )
     }
 
@@ -60,7 +63,8 @@ impl MaterialDomain {
         matches!(self, MaterialDomain::Surface | MaterialDomain::Masked)
     }
 
-    /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle.
+    /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle,
+    /// Terrain.
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
@@ -69,7 +73,14 @@ impl MaterialDomain {
                 | MaterialDomain::Translucent
                 | MaterialDomain::Decal
                 | MaterialDomain::Particle
+                | MaterialDomain::Terrain
         )
+    }
+
+    /// Drawn by a caller over a stage it registers, not by `MaterialFeature`: Particle and
+    /// Terrain.
+    pub fn is_staged(self) -> bool {
+        matches!(self, MaterialDomain::Particle | MaterialDomain::Terrain)
     }
 
     pub fn name(self) -> String {
@@ -141,6 +152,30 @@ impl ValueType {
     }
 }
 
+/// One of a terrain layer's maps, which the terrain stage holds for every layer of a world.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TerrainMap {
+    /// Colour, sRGB; white for a layer without one.
+    #[default]
+    BaseColor,
+    /// A tangent-space normal map (x in red, y in green, z in blue); flat without one.
+    Normal,
+    /// Occlusion in red, roughness in green, metallic in blue, blend height in alpha;
+    /// (1, 1, 0, 0.5) without one.
+    Surface,
+}
+
+impl TerrainMap {
+    /// The map's number in `terrain_layer_texel` (`TERRAIN_MAP_*` in the template).
+    pub fn index(self) -> u32 {
+        match self {
+            TerrainMap::BaseColor => 0,
+            TerrainMap::Normal => 1,
+            TerrainMap::Surface => 2,
+        }
+    }
+}
+
 /// The node library. Each variant is one node kind; see [`NodeOp::kind`] and [`catalogue`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NodeOp {
@@ -174,6 +209,16 @@ pub enum NodeOp {
     /// `frame_blend` ([0, 1], the flipbook blend between `uv` and `uv1`) and `frame_size` (one
     /// flipbook frame's size in atlas UV, (1, 1) without a flipbook).
     ParticleData,
+    /// Terrain domain only, the layer being shaded: outputs `color` (the layer table's linear
+    /// colour), `roughness`, `uv` (the ground over the layer's tiling: one unit is one repeat)
+    /// and `weight` (the layer's painted weight at the point, 0 to 1).
+    TerrainLayer,
+    /// Terrain domain only: reads one of the layer's maps. Input `uv` (optional, the layer's
+    /// `uv`); outputs `rgba`, `rgb`, `r`, `g`, `b`, `a`. A layer without the map reads the
+    /// map's neutral value ([`TerrainMap`]).
+    TerrainLayerTexture {
+        map: TerrainMap,
+    },
     /// Inputs `texture`, `sampler` (optional), `uv` (optional, UV0); outputs `rgba`, `rgb`,
     /// `r`, `g`, `b`, `a`.
     TextureSample,
@@ -226,7 +271,8 @@ pub enum NodeOp {
         output: ValueType,
     },
     /// The surface: `base_color`, `normal` (tangent space), `roughness`, `metallic`,
-    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`, `occlusion`.
+    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`, `occlusion`, and `height` (the
+    /// Terrain domain's blend height, 0 to 1).
     Output,
 }
 
@@ -248,6 +294,8 @@ pub enum PinDefault {
     Surface(&'static str),
     /// The material's default sampler.
     DefaultSampler,
+    /// The terrain layer's `uv` (Terrain domain).
+    LayerUv,
 }
 
 /// One input pin.
@@ -273,7 +321,7 @@ const fn exact(t: ValueType) -> PinKind {
 }
 
 /// Output pins of the [`NodeOp::Output`] node with their types and defaults.
-pub const SURFACE_OUTPUTS: [InputPin; 9] = [
+pub const SURFACE_OUTPUTS: [InputPin; 10] = [
     pin(
         "base_color",
         exact(ValueType::Vec3),
@@ -319,6 +367,9 @@ pub const SURFACE_OUTPUTS: [InputPin; 9] = [
         exact(ValueType::Float),
         PinDefault::Value(&[1.0]),
     ),
+    // Terrain domain: how high the layer stands at the point, which decides who wins a blend
+    // between layers with blend contrast. 0.5 leaves the blend to the weights.
+    pin("height", exact(ValueType::Float), PinDefault::Value(&[0.5])),
 ];
 
 impl NodeOp {
@@ -336,6 +387,8 @@ impl NodeOp {
             NodeOp::Time => "material.time",
             NodeOp::VertexColor => "material.vertex_color",
             NodeOp::ParticleData => "material.particle_data",
+            NodeOp::TerrainLayer => "material.terrain_layer",
+            NodeOp::TerrainLayerTexture { .. } => "material.terrain_layer_texture",
             NodeOp::TextureSample => "material.texture_sample",
             NodeOp::Add => "material.add",
             NodeOp::Subtract => "material.subtract",
@@ -390,6 +443,12 @@ impl NodeOp {
             NodeOp::ParticleData => {
                 "A particle's age, random value, flipbook frame blend and frame size."
             }
+            NodeOp::TerrainLayer => {
+                "The terrain layer being shaded: its colour, roughness, tiled UV and weight."
+            }
+            NodeOp::TerrainLayerTexture { .. } => {
+                "Reads one of the terrain layer's maps, by default at the layer's UV."
+            }
             NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
             NodeOp::Add => "a + b, per component.",
             NodeOp::Subtract => "a - b, per component.",
@@ -439,10 +498,12 @@ impl NodeOp {
             | NodeOp::ViewDirection
             | NodeOp::Time
             | NodeOp::VertexColor
-            | NodeOp::ParticleData => "Surface",
-            NodeOp::TextureSample | NodeOp::TilingOffset | NodeOp::NormalMapUnpack { .. } => {
-                "Textures"
-            }
+            | NodeOp::ParticleData
+            | NodeOp::TerrainLayer => "Surface",
+            NodeOp::TextureSample
+            | NodeOp::TerrainLayerTexture { .. }
+            | NodeOp::TilingOffset
+            | NodeOp::NormalMapUnpack { .. } => "Textures",
             NodeOp::Fresnel => "Shading",
             NodeOp::StaticSwitch { .. } | NodeOp::Custom { .. } => "Utility",
             NodeOp::Output => "Output",
@@ -464,7 +525,11 @@ impl NodeOp {
             | NodeOp::ViewDirection
             | NodeOp::Time
             | NodeOp::VertexColor
-            | NodeOp::ParticleData => Vec::new(),
+            | NodeOp::ParticleData
+            | NodeOp::TerrainLayer => Vec::new(),
+            NodeOp::TerrainLayerTexture { .. } => {
+                vec![pin("uv", exact(ValueType::Vec2), PinDefault::LayerUv)]
+            }
             NodeOp::TextureSample => vec![
                 pin("texture", exact(ValueType::Texture2D), REQ),
                 pin(
@@ -534,7 +599,10 @@ impl NodeOp {
     pub fn output_names(&self) -> &'static [&'static str] {
         match self {
             NodeOp::Output => &[],
-            NodeOp::TextureSample => &["rgba", "rgb", "r", "g", "b", "a"],
+            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } => {
+                &["rgba", "rgb", "r", "g", "b", "a"]
+            }
+            NodeOp::TerrainLayer => &["color", "roughness", "uv", "weight"],
             NodeOp::VertexColor => &["rgba", "rgb", "a"],
             NodeOp::ParticleData => &["age", "random", "frame_blend", "frame_size"],
             _ => &["out"],
@@ -714,6 +782,10 @@ pub fn catalogue() -> Vec<NodeDesc> {
         NodeOp::Time,
         NodeOp::VertexColor,
         NodeOp::ParticleData,
+        NodeOp::TerrainLayer,
+        NodeOp::TerrainLayerTexture {
+            map: TerrainMap::BaseColor,
+        },
         NodeOp::TextureSample,
         NodeOp::Add,
         NodeOp::Subtract,
