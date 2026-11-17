@@ -1541,12 +1541,13 @@ pub fn judge(report: &mut SoakReport) {
                     u.unexplained
                 ),
             );
-        } else if u.strict_judged && u.unfired > 0 {
+        } else if u.strict_judged && u.unfired > u.excused {
+            // A spike's excused shots are not judged in the strict form either.
             fail(
                 "unfired_shots",
                 format!(
                     "{} of {shots} shots were never fired by the server: each press was in an input frame that arrived late (NETC-25)",
-                    u.unfired
+                    u.unfired - u.excused
                 ),
             );
         }

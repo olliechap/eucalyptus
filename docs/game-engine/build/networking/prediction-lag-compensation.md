@@ -2709,8 +2709,9 @@ the same way.
   effects are excused only inside a window derived from the tick rate: the spike, a round trip
   at its latency, the ring, and clock sync's resync (a debounce of 3 reports, then a cool-down
   of 3 reports and a round trip). Inside it the client may snap, skip, resync once, and lose
-  shots predicted between the spike and its first compare inside the history after it; the
-  report lists those shots' ticks and the recovery tick.
+  shots predicted between the spike and its first compare inside the history after it (left
+  out of the strict, nightly `unfired_shots` rule too); the report lists those shots' ticks and
+  the recovery tick.
 - A kept value is compared, and a capture records the server states compared, so a capture
   repeats a kept value on each tick it is compared again until the first state inside the
   history releases it.

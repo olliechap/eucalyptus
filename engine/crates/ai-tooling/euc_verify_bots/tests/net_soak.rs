@@ -325,6 +325,16 @@ fn a_latency_spike_snaps_once_and_the_client_recovers() {
     for &[_, tick] in &c.shots_unfired_excused_at {
         assert!((from..=to).contains(&tick), "{tick}: {p:?}");
     }
+    // In the strict (nightly) form the excused shots are not judged either; one more is.
+    let strict = |extra: u64| {
+        let mut r = report.clone();
+        r.unfired_shots.strict_judged = true;
+        r.unfired_shots.unfired = r.unfired_shots.excused + extra;
+        r.unfired_shots.explained = extra;
+        judge(&mut r);
+        criteria(&r).contains(&"unfired_shots")
+    };
+    assert!(!strict(0) && strict(1));
     for c in &report.clients[1..] {
         let p = &c.prediction;
         assert_eq!(
