@@ -6,9 +6,18 @@
 //! soon as a threshold is passed and fall only once usage drops a margin below it, so a value
 //! hovering at a threshold does not flip the level every frame. A tag is at Hard once its
 //! reservations reach its hard budget, or once a reservation is refused, until it next reserves
-//! or releases (MEM-09). Subscribers added with [`MemorySystem::on_pressure`] hear each change,
-//! in order, after every memory lock is released; a subscriber that panics is skipped.
+//! or releases (MEM-09), or until [`MemorySystem::end_frame`] has run for the hold's frames
+//! (MEM-06). Subscribers added with [`MemorySystem::on_pressure`] hear each change, in order,
+//! after every memory lock is released; a subscriber that panics is skipped.
+//!
+//! Pressure has a scope ([`PressureScope`]): the platform limit is `Global`, and each budgeted
+//! tag is a scope of its own, with its own level and hysteresis, so a tag over its budget or
+//! refused a reservation does not put any other scope at pressure. [`MemorySystem::pressure`]
+//! and `on_pressure` report the worst level of any scope. [`MemorySystem::on_frame_pressure`]
+//! subscribes to one scope and is called from [`MemorySystem::end_frame`], on the thread that
+//! ends the frame, so such a subscriber never runs inside a `Drop` (MEM-06).
 
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -32,6 +41,8 @@ pub struct TagReport {
     /// At or over the hard budget, or refused a reservation since it last reserved or
     /// released: the rule that puts the tag at [`PressureLevel::Hard`].
     pub over_hard: bool,
+    /// The level of the tag's own scope ([`PressureScope::Tag`]); `Ok` without a budget.
+    pub level: PressureLevel,
     /// Live bytes [`EucAllocator`](crate::EucAllocator) has counted for the tag, as of the
     /// last flush. Shown beside the budget; it does not feed pressure yet.
     pub allocated_bytes: i64,
@@ -82,26 +93,90 @@ impl Default for PressureConfig {
 /// falls back past it.
 pub const PRESSURE_HYSTERESIS_PCT: u64 = 5;
 
-/// A subscription from [`MemorySystem::on_pressure`].
+/// How many [`MemorySystem::end_frame`] calls a refused reservation reads as Hard for, when its
+/// tag neither reserves nor releases meanwhile. The default of
+/// `mem.pressure_refusal_hold_frames`; see [`MemorySystem::set_refusal_hold_frames`].
+pub const REFUSAL_HOLD_FRAMES: u32 = 60;
+
+/// What a pressure level is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PressureScope {
+    /// Every reservation in the process against the platform limit.
+    Global,
+    /// One tag against its own budget, or refused a reservation.
+    Tag(MemTag),
+}
+
+/// The level of one scope, as [`MemorySystem::on_frame_pressure`] subscribers hear it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryPressure {
+    pub level: PressureLevel,
+    pub scope: PressureScope,
+    /// What the scope would shed to be under its soft threshold (its hard one when it has no
+    /// soft), and at least what a refusal still held fell short by. 0 at `Ok`, and 0 while a
+    /// level is only held by its hysteresis margin.
+    pub over_by_bytes: u64,
+}
+
+/// A subscription from [`MemorySystem::on_pressure`] or [`MemorySystem::on_frame_pressure`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(u64);
 
 type Callback = Arc<dyn Fn(PressureLevel) + Send + Sync>;
+type FrameCallback = Arc<dyn Fn(MemoryPressure) + Send + Sync>;
+
+/// A reservation that was refused and is still read as Hard.
+#[derive(Clone, Copy)]
+struct Refusal {
+    /// [`MemoryState::frame`] when it was refused.
+    frame: u64,
+    /// How far past the hard budget the request would have gone.
+    short_by: u64,
+}
 
 struct MemoryState {
+    /// At most one budget per tag: [`MemorySystem::init`] keeps the first.
     budgets: Vec<MemoryBudget>,
     reserved: Vec<u64>,
-    /// Tags refused a reservation since they last reserved or released.
-    refused: Vec<bool>,
+    /// Tags refused a reservation since they last reserved or released, and not yet decayed.
+    refused: Vec<Option<Refusal>>,
     pressure: PressureConfig,
+    /// The worst level of any scope: what `pressure` and `on_pressure` report.
     level: PressureLevel,
+    /// The level of [`PressureScope::Global`].
+    global_level: PressureLevel,
+    /// The level of each tag's scope; `Ok` for a tag with no budget.
+    tag_levels: Vec<PressureLevel>,
     /// Bumped on every level change, so deliveries can tell the newest.
     seq: u64,
+    /// How many times [`MemorySystem::end_frame`] has run.
+    frame: u64,
+    /// How many frames a refusal is held for; at least 1.
+    hold_frames: u32,
 }
 
 struct Subscribers {
     next: u64,
     list: Vec<(SubscriptionId, Callback)>,
+    frame_list: Vec<(SubscriptionId, PressureScope, FrameCallback)>,
+}
+
+/// The level of every scope as frame subscribers last heard it. Held for the whole of
+/// [`MemorySystem::end_frame`], callbacks included, so frames are delivered one at a time; it
+/// is never taken anywhere else.
+struct FrameLevels {
+    global: PressureLevel,
+    tags: [PressureLevel; 256],
+}
+
+static FRAME: Mutex<FrameLevels> = Mutex::new(FrameLevels {
+    global: PressureLevel::Ok,
+    tags: [PressureLevel::Ok; 256],
+});
+
+thread_local! {
+    /// This thread is inside [`MemorySystem::end_frame`], so a callback's own call returns.
+    static IN_FRAME: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Level changes waiting to reach subscribers. Never held with the state lock, and never while
@@ -127,56 +202,113 @@ static MEMORY: OnceLock<Mutex<MemoryState>> = OnceLock::new();
 static SUBSCRIBERS: Mutex<Subscribers> = Mutex::new(Subscribers {
     next: 1,
     list: Vec::new(),
+    frame_list: Vec::new(),
 });
 
+/// One threshold's say in a scope's level: `up` once usage is past it, `down` while usage is
+/// still inside its margin.
+fn step(
+    used: u64,
+    threshold: u64,
+    level: PressureLevel,
+    up: &mut PressureLevel,
+    down: &mut PressureLevel,
+) {
+    if threshold == 0 {
+        return;
+    }
+    if used > threshold {
+        *up = (*up).max(level);
+    }
+    let floor = threshold - threshold / 100 * PRESSURE_HYSTERESIS_PCT;
+    if used > floor {
+        *down = (*down).max(level);
+    }
+}
+
 impl MemoryState {
-    /// The level for the current usage, given the level it is at now.
-    fn evaluate(&self) -> PressureLevel {
-        let mut up = PressureLevel::Ok;
-        let mut down = PressureLevel::Ok;
-        let mut step = |used: u64, threshold: u64, level: PressureLevel| {
-            if threshold == 0 {
-                return;
+    /// Settles the level of every scope for the current usage, each from the level it is at
+    /// now, and returns the worst.
+    fn evaluate(&mut self) -> PressureLevel {
+        let mut worst = PressureLevel::Ok;
+        for at in 0..self.budgets.len() {
+            let (tag, soft, hard) = {
+                let b = &self.budgets[at];
+                (b.tag, b.soft_bytes, b.hard_bytes)
+            };
+            let id = usize::from(tag.0);
+            let used = self.reserved[id];
+            let (mut up, mut down) = (PressureLevel::Ok, PressureLevel::Ok);
+            step(used, soft, PressureLevel::Soft, &mut up, &mut down);
+            step(used, hard, PressureLevel::Hard, &mut up, &mut down);
+            // Reservations never pass the hard budget, so reaching it, or being refused, is Hard.
+            if self.over_hard(tag, hard) {
+                up = up.max(PressureLevel::Hard);
+                down = down.max(PressureLevel::Hard);
             }
-            if used > threshold {
-                up = up.max(level);
-            }
-            let floor = threshold - threshold / 100 * PRESSURE_HYSTERESIS_PCT;
-            if used > floor {
-                down = down.max(level);
-            }
-        };
-        for b in &self.budgets {
-            let used = self.reserved[usize::from(b.tag.0)];
-            step(used, b.soft_bytes, PressureLevel::Soft);
-            step(used, b.hard_bytes, PressureLevel::Hard);
+            // Rise to `up` at once; fall only as far as `down` allows.
+            let level = self.tag_levels[id].max(up).min(down);
+            self.tag_levels[id] = level;
+            worst = worst.max(level);
         }
-        // Reservations never pass the hard budget, so reaching it, or being refused, is Hard.
-        let at_hard = self.budgets.iter().any(|b| self.over_hard(b));
+        let (mut up, mut down) = (PressureLevel::Ok, PressureLevel::Ok);
         let limit = self.pressure.platform_limit_bytes;
         if limit > 0 {
             let total: u64 = self.reserved.iter().sum();
             let at = |pct: u8| limit / 100 * u64::from(pct);
-            step(total, at(self.pressure.soft_pct), PressureLevel::Soft);
-            step(total, at(self.pressure.hard_pct), PressureLevel::Hard);
-            step(
-                total,
-                at(self.pressure.critical_pct),
-                PressureLevel::Critical,
-            );
+            for (pct, level) in [
+                (self.pressure.soft_pct, PressureLevel::Soft),
+                (self.pressure.hard_pct, PressureLevel::Hard),
+                (self.pressure.critical_pct, PressureLevel::Critical),
+            ] {
+                step(total, at(pct), level, &mut up, &mut down);
+            }
         }
-        if at_hard {
-            up = up.max(PressureLevel::Hard);
-            down = down.max(PressureLevel::Hard);
-        }
-        // Rise to `up` at once; fall only as far as `down` allows.
-        self.level.max(up).min(down)
+        self.global_level = self.global_level.max(up).min(down);
+        worst.max(self.global_level)
     }
 
-    /// At or over its hard budget, or refused since it last reserved or released.
-    fn over_hard(&self, budget: &MemoryBudget) -> bool {
-        let id = usize::from(budget.tag.0);
-        (budget.hard_bytes > 0 && self.reserved[id] >= budget.hard_bytes) || self.refused[id]
+    /// At or over its hard budget, or refused since it last reserved or released and not yet
+    /// decayed.
+    fn over_hard(&self, tag: MemTag, hard_bytes: u64) -> bool {
+        let id = usize::from(tag.0);
+        (hard_bytes > 0 && self.reserved[id] >= hard_bytes) || self.refused[id].is_some()
+    }
+
+    /// One scope as it stands. Levels are settled by every call that changes usage.
+    fn scope(&self, scope: PressureScope) -> MemoryPressure {
+        let (level, over) = match scope {
+            PressureScope::Global => {
+                let limit = self.pressure.platform_limit_bytes;
+                let soft = limit / 100 * u64::from(self.pressure.soft_pct);
+                let total: u64 = self.reserved.iter().sum();
+                (self.global_level, total.saturating_sub(soft))
+            }
+            PressureScope::Tag(tag) => {
+                let id = usize::from(tag.0);
+                let threshold = self
+                    .budgets
+                    .iter()
+                    .find(|b| b.tag == tag)
+                    .map_or(u64::MAX, |b| {
+                        if b.soft_bytes > 0 {
+                            b.soft_bytes
+                        } else {
+                            b.hard_bytes
+                        }
+                    });
+                let short_by = self.refused[id].map_or(0, |r| r.short_by);
+                (
+                    self.tag_levels[id],
+                    self.reserved[id].saturating_sub(threshold).max(short_by),
+                )
+            }
+        };
+        MemoryPressure {
+            level,
+            scope,
+            over_by_bytes: if level == PressureLevel::Ok { 0 } else { over },
+        }
     }
 }
 
@@ -191,10 +323,14 @@ impl MemorySystem {
                 Mutex::new(MemoryState {
                     budgets: Vec::new(),
                     reserved: vec![0; 256],
-                    refused: vec![false; 256],
+                    refused: vec![None; 256],
                     pressure: PressureConfig::default(),
                     level: PressureLevel::Ok,
+                    global_level: PressureLevel::Ok,
+                    tag_levels: vec![PressureLevel::Ok; 256],
                     seq: 0,
+                    frame: 0,
+                    hold_frames: REFUSAL_HOLD_FRAMES,
                 })
             })
             .lock()
@@ -263,11 +399,20 @@ impl MemorySystem {
     }
 
     /// Replace the budgets. Live reservations are kept, so a new hard budget counts what is
-    /// already reserved; refusals are forgotten with the old budgets.
-    pub fn init(budgets: Vec<MemoryBudget>) {
+    /// already reserved; refusals are forgotten with the old budgets. A tag listed twice keeps
+    /// its first budget.
+    pub fn init(mut budgets: Vec<MemoryBudget>) {
+        let mut listed = [false; 256];
+        budgets.retain(|b| !std::mem::replace(&mut listed[usize::from(b.tag.0)], true));
         let mut state = Self::state();
         state.budgets = budgets;
-        state.refused.fill(false);
+        state.refused.fill(None);
+        // A tag that lost its budget has no scope of its own any more.
+        for (level, listed) in state.tag_levels.iter_mut().zip(listed) {
+            if !listed {
+                *level = PressureLevel::Ok;
+            }
+        }
         Self::settle(state);
     }
 
@@ -279,9 +424,10 @@ impl MemorySystem {
     }
 
     /// Reserves `bytes` for `tag`, or refuses past its hard budget. A refusal reads as Hard
-    /// for the tag until it next reserves or releases, and subscribers hear it, unless `bytes`
-    /// alone is more than the whole budget: no shedding could make that fit, so it is the
-    /// caller's error, not pressure.
+    /// for the tag until it next reserves or releases, or until [`end_frame`](Self::end_frame)
+    /// has run for the hold's frames, and subscribers hear it, unless `bytes` alone is more
+    /// than the whole budget: no shedding could make that fit, so it is the caller's error, not
+    /// pressure.
     pub fn try_reserve(tag: MemTag, bytes: u64) -> Result<(), MemoryError> {
         Self::reserve_inner(tag, bytes, true)
     }
@@ -302,11 +448,13 @@ impl MemorySystem {
         let used = state.reserved[usize::from(tag.0)];
         let wanted = used.saturating_add(bytes);
         if wanted > hard {
-            // The refusal is a hard breach: the tag reads Hard until it next reserves or
-            // releases, and subscribers hear it. MEM-06's frame-driven evaluation will let it
-            // decay, and `PressureScope` will keep it to the tag.
+            // The refusal is a hard breach of the tag's own scope: the tag reads Hard until it
+            // next reserves or releases, or the hold runs out, and subscribers hear it.
             if latch && bytes <= hard {
-                state.refused[usize::from(tag.0)] = true;
+                state.refused[usize::from(tag.0)] = Some(Refusal {
+                    frame: state.frame,
+                    short_by: wanted - hard,
+                });
                 Self::settle(state);
             }
             return Err(MemoryError::OutOfMemory {
@@ -316,7 +464,7 @@ impl MemorySystem {
             });
         }
         state.reserved[usize::from(tag.0)] = wanted;
-        state.refused[usize::from(tag.0)] = false;
+        state.refused[usize::from(tag.0)] = None;
         Self::settle(state);
         Ok(())
     }
@@ -325,7 +473,7 @@ impl MemorySystem {
         let mut state = Self::state();
         let used = &mut state.reserved[usize::from(tag.0)];
         *used = used.saturating_sub(bytes);
-        state.refused[usize::from(tag.0)] = false;
+        state.refused[usize::from(tag.0)] = None;
         Self::settle(state);
     }
 
@@ -352,7 +500,8 @@ impl MemorySystem {
                 reserved_bytes,
                 soft_bytes,
                 hard_bytes,
-                over_hard: budget.is_some_and(|b| state.over_hard(b)),
+                over_hard: budget.is_some_and(|b| state.over_hard(tag, b.hard_bytes)),
+                level: state.tag_levels[usize::from(id)],
                 allocated_bytes,
             });
         }
@@ -364,9 +513,119 @@ impl MemorySystem {
         }
     }
 
-    /// The pressure level now.
+    /// The pressure level now: the worst of any scope.
     pub fn pressure() -> PressureLevel {
         Self::settle(Self::state())
+    }
+
+    /// One scope's level now: the platform limit's, or one tag's.
+    pub fn scope_pressure(scope: PressureScope) -> MemoryPressure {
+        Self::state().scope(scope)
+    }
+
+    /// How many times [`end_frame`](Self::end_frame) has run.
+    pub fn frame() -> u64 {
+        Self::state().frame
+    }
+
+    /// How many [`end_frame`](Self::end_frame) calls a refusal reads as Hard for when its tag
+    /// neither reserves nor releases; at least 1, so a frame subscriber always hears it.
+    /// [`REFUSAL_HOLD_FRAMES`] until set.
+    pub fn set_refusal_hold_frames(frames: u32) {
+        Self::state().hold_frames = frames.max(1);
+    }
+
+    /// The frame-driven evaluation: whoever owns the process's frame calls it once a frame.
+    ///
+    /// It drops each refusal that has been read as Hard for the hold's frames, counts the
+    /// frame, settles every scope, and then calls each [`on_frame_pressure`](Self::on_frame_pressure)
+    /// subscriber whose scope changed level since the last frame, on this thread and with no
+    /// memory lock held. `on_pressure` subscribers hear a change it makes as they hear any
+    /// other. Returns the worst level of any scope.
+    ///
+    /// Frames are delivered one at a time: a second thread's call waits for the first. A
+    /// subscriber that calls it gets the level back and no frame is counted.
+    pub fn end_frame() -> PressureLevel {
+        if IN_FRAME.get() {
+            return Self::pressure();
+        }
+        /// Clears the flag on the way out, also when a callback panics past `catch_unwind`.
+        struct InFrame;
+        impl Drop for InFrame {
+            fn drop(&mut self) {
+                IN_FRAME.set(false);
+            }
+        }
+        let mut heard = FRAME.lock().unwrap_or_else(PoisonError::into_inner);
+        IN_FRAME.set(true);
+        let _in_frame = InFrame;
+
+        let mut state = Self::state();
+        let (frame, hold) = (state.frame, u64::from(state.hold_frames));
+        for refusal in &mut state.refused {
+            if refusal.is_some_and(|r| frame - r.frame >= hold) {
+                *refusal = None;
+            }
+        }
+        state.frame += 1;
+        let level = state.evaluate();
+        let change = (level != state.level).then(|| {
+            state.level = level;
+            state.seq += 1;
+            state.seq
+        });
+        let mut events = Vec::new();
+        if state.global_level != heard.global {
+            heard.global = state.global_level;
+            events.push(state.scope(PressureScope::Global));
+        }
+        for id in 0..=u8::MAX {
+            let level = state.tag_levels[usize::from(id)];
+            if level != heard.tags[usize::from(id)] {
+                heard.tags[usize::from(id)] = level;
+                events.push(state.scope(PressureScope::Tag(MemTag(id))));
+            }
+        }
+        drop(state);
+        if let Some(seq) = change {
+            Self::deliver(seq, level);
+        }
+        if !events.is_empty() {
+            let callbacks: Vec<(PressureScope, FrameCallback)> = SUBSCRIBERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .frame_list
+                .iter()
+                .map(|(_, scope, f)| (*scope, Arc::clone(f)))
+                .collect();
+            for event in events {
+                for (_, f) in callbacks.iter().filter(|(scope, _)| *scope == event.scope) {
+                    let _ = catch_unwind(AssertUnwindSafe(|| f(event)));
+                }
+            }
+        }
+        level
+    }
+
+    /// Calls `f` from [`end_frame`](Self::end_frame) when `scope`'s level is not the one it had
+    /// at the frame before: at most once a frame, on the thread that ends the frame, with no
+    /// memory lock held, so `f` may reserve, release and read reports, and never runs inside a
+    /// `Drop`. A level that rose and fell back within one frame is not heard; a refusal is,
+    /// since it is held for at least a frame.
+    ///
+    /// `f` hears changes only, so read [`scope_pressure`](Self::scope_pressure) for the level
+    /// at the time of subscribing. A panic in `f` is caught, and the other subscribers still
+    /// hear the change. [`unsubscribe`](Self::unsubscribe) removes it; like `on_pressure`, it
+    /// can run once more after that returns, when another thread is ending a frame.
+    pub fn on_frame_pressure(
+        scope: PressureScope,
+        f: Box<dyn Fn(MemoryPressure) + Send + Sync>,
+    ) -> SubscriptionId {
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = SubscriptionId(subscribers.next);
+        subscribers.next += 1;
+        subscribers.frame_list.push((id, scope, Arc::from(f)));
+        id
     }
 
     /// Calls `f` as the level changes. Changes made close together can be coalesced: `f` hears
@@ -388,11 +647,9 @@ impl MemorySystem {
     }
 
     pub fn unsubscribe(id: SubscriptionId) {
-        SUBSCRIBERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .list
-            .retain(|(sub, _)| *sub != id);
+        let mut subscribers = SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner);
+        subscribers.list.retain(|(sub, _)| *sub != id);
+        subscribers.frame_list.retain(|(sub, _, _)| *sub != id);
     }
 }
 
@@ -407,295 +664,5 @@ pub(crate) fn test_budgets() -> MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use test_budgets as budgets;
-
-    #[test]
-    fn budgets_report_soft_and_hard_pressure() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Editor,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
-        MemorySystem::try_reserve(MemTag::Editor, 12).unwrap();
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Soft);
-        assert!(MemorySystem::try_reserve(MemTag::Editor, 20).is_err());
-        let report = MemorySystem::report();
-        assert_eq!(report.tags[0].reserved_bytes, 12);
-        assert!(report.tags[0].over_hard, "a refusal is a hard breach");
-        assert_eq!(report.level, PressureLevel::Hard);
-        MemorySystem::release(MemTag::Editor, 12);
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
-        assert!(!MemorySystem::report().tags[0].over_hard);
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn reaching_the_hard_budget_is_hard() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Editor,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        MemorySystem::try_reserve(MemTag::Editor, 20).unwrap();
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Hard);
-        let report = MemorySystem::report();
-        assert!(report.tags[0].over_hard, "report and level use one rule");
-        MemorySystem::release(MemTag::Editor, 20);
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn a_refusal_reaches_subscribers() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Editor,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&heard);
-        let id = MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
-        MemorySystem::try_reserve(MemTag::Editor, 5).unwrap();
-        assert!(MemorySystem::try_reserve(MemTag::Editor, 16).is_err());
-        MemorySystem::release(MemTag::Editor, 5);
-        MemorySystem::unsubscribe(id);
-        assert_eq!(
-            *heard.lock().unwrap(),
-            vec![PressureLevel::Hard, PressureLevel::Ok],
-            "the refusal is heard without another reservation"
-        );
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn init_keeps_live_reservations() {
-        let _budgets = budgets();
-        MemorySystem::init(Vec::new());
-        let tag = MemTag(222);
-        MemorySystem::try_reserve(tag, 30).unwrap();
-        MemorySystem::init(vec![MemoryBudget {
-            tag,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        let report = MemorySystem::report();
-        let row = report.tags.iter().find(|t| t.tag == tag).unwrap();
-        assert_eq!(
-            row.reserved_bytes, 30,
-            "the new budget counts what is reserved"
-        );
-        assert!(row.over_hard);
-        assert_eq!(report.level, PressureLevel::Hard);
-        assert!(MemorySystem::try_reserve(tag, 1).is_err());
-        MemorySystem::release(tag, 30);
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn a_coalesced_change_still_drops_an_older_one_in_flight() {
-        let _budgets = budgets();
-        MemorySystem::init(Vec::new());
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&heard);
-        let id = MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
-        // Two changes made (a: to Soft, b: back to Ok) whose deliveries arrive newest first,
-        // as when the thread that made `a` is descheduled before it reaches `deliver`.
-        let (a, b) = {
-            let mut state = MemorySystem::state();
-            state.seq += 2;
-            (state.seq - 1, state.seq)
-        };
-        MemorySystem::deliver(b, PressureLevel::Ok);
-        MemorySystem::deliver(a, PressureLevel::Soft);
-        MemorySystem::unsubscribe(id);
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
-        assert_eq!(
-            *heard.lock().unwrap(),
-            Vec::<PressureLevel>::new(),
-            "the stale Soft is not heard after the newer Ok"
-        );
-    }
-
-    #[test]
-    fn a_request_past_the_whole_budget_is_not_pressure() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Editor,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        assert!(MemorySystem::try_reserve(MemTag::Editor, 21).is_err());
-        let report = MemorySystem::report();
-        assert!(!report.tags[0].over_hard);
-        assert_eq!(report.level, PressureLevel::Ok);
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn a_quiet_refusal_changes_nothing() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Editor,
-            soft_bytes: 0,
-            hard_bytes: 20,
-        }]);
-        MemorySystem::try_reserve(MemTag::Editor, 5).unwrap();
-        assert!(MemorySystem::try_reserve_quiet(MemTag::Editor, 16).is_err());
-        assert_eq!(MemorySystem::report().level, PressureLevel::Ok);
-        MemorySystem::try_reserve_quiet(MemTag::Editor, 10).unwrap();
-        assert_eq!(MemorySystem::reserved_bytes(MemTag::Editor), 15);
-        MemorySystem::release(MemTag::Editor, 15);
-        MemorySystem::init(Vec::new());
-    }
-
-    #[test]
-    fn a_panicking_subscriber_is_skipped() {
-        let _budgets = budgets();
-        MemorySystem::init(Vec::new());
-        let tag = MemTag(223);
-        let bad = MemorySystem::on_pressure(Box::new(|_| panic!("subscriber failed")));
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&heard);
-        let good =
-            MemorySystem::on_pressure(Box::new(move |level| sink.lock().unwrap().push(level)));
-        MemorySystem::configure_pressure(PressureConfig {
-            platform_limit_bytes: 10_000,
-            ..PressureConfig::default()
-        });
-        MemorySystem::try_reserve(tag, 8_600).unwrap();
-        // The panic stayed in the callback: release, called from drops, still works.
-        MemorySystem::release(tag, 8_600);
-        MemorySystem::unsubscribe(bad);
-        MemorySystem::unsubscribe(good);
-        MemorySystem::configure_pressure(PressureConfig::default());
-        assert_eq!(
-            *heard.lock().unwrap(),
-            vec![PressureLevel::Soft, PressureLevel::Ok]
-        );
-    }
-
-    #[test]
-    fn changes_arrive_in_order_and_end_on_the_newest() {
-        let _budgets = budgets();
-        MemorySystem::init(Vec::new());
-        let tag = MemTag(224);
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&heard);
-        let id = MemorySystem::on_pressure(Box::new(move |level| {
-            sink.lock().unwrap().push(level);
-            // A slow subscriber, so other threads' changes queue behind this one.
-            std::thread::yield_now();
-        }));
-        MemorySystem::configure_pressure(PressureConfig {
-            platform_limit_bytes: 10_000,
-            ..PressureConfig::default()
-        });
-        let threads: Vec<_> = (0..4)
-            .map(|_| {
-                std::thread::spawn(move || {
-                    // One thread's 9,000 is Soft, two together Critical.
-                    for _ in 0..200 {
-                        MemorySystem::try_reserve(tag, 9_000).unwrap();
-                        MemorySystem::release(tag, 9_000);
-                    }
-                })
-            })
-            .collect();
-        for t in threads {
-            t.join().unwrap();
-        }
-        MemorySystem::unsubscribe(id);
-        MemorySystem::configure_pressure(PressureConfig::default());
-        let heard = heard.lock().unwrap();
-        assert_eq!(
-            heard.last(),
-            Some(&MemorySystem::pressure()),
-            "ends on the newest"
-        );
-        assert!(!heard.is_empty());
-        assert!(
-            heard.windows(2).all(|w| w[0] != w[1]),
-            "each call is a change: {heard:?}"
-        );
-    }
-
-    #[test]
-    fn pressure_rises_and_falls_with_hysteresis() {
-        let _budgets = budgets();
-        MemorySystem::init(Vec::new());
-        let tag = MemTag(220);
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&heard);
-        let id = MemorySystem::on_pressure(Box::new(move |level| {
-            // No memory lock is held: reading a report from the callback does not deadlock.
-            let _ = MemorySystem::report();
-            sink.lock().unwrap().push(level);
-        }));
-        MemorySystem::configure_pressure(PressureConfig {
-            platform_limit_bytes: 10_000,
-            ..PressureConfig::default()
-        });
-        // Thresholds: soft 8,500, hard 9,200, critical 9,700; each falls back 5% below.
-        MemorySystem::try_reserve(tag, 8_600).unwrap();
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Soft);
-        MemorySystem::release(tag, 200); // 8,400: under soft, inside the margin.
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Soft);
-        MemorySystem::try_reserve(tag, 1_400).unwrap(); // 9,800
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Critical);
-        MemorySystem::release(tag, 300); // 9,500: hard, inside critical's margin.
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Critical);
-        MemorySystem::release(tag, 500); // 9,000: past critical's margin, inside hard's.
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Hard);
-        MemorySystem::release(tag, 9_000);
-        assert_eq!(MemorySystem::pressure(), PressureLevel::Ok);
-        assert_eq!(
-            *heard.lock().unwrap(),
-            vec![
-                PressureLevel::Soft,
-                PressureLevel::Critical,
-                PressureLevel::Hard,
-                PressureLevel::Ok
-            ],
-            "one call per change"
-        );
-        MemorySystem::unsubscribe(id);
-        MemorySystem::configure_pressure(PressureConfig::default());
-    }
-
-    #[test]
-    fn report_lists_every_tag() {
-        let _budgets = budgets();
-        MemorySystem::init(vec![MemoryBudget {
-            tag: MemTag::Kernel,
-            soft_bytes: 10,
-            hard_bytes: 20,
-        }]);
-        MemorySystem::try_reserve(MemTag(221), 64).unwrap();
-        MemorySystem::try_reserve(MemTag::Kernel, 15).unwrap();
-        let report = MemorySystem::report();
-        let ids: Vec<MemTag> = report.tags.iter().map(|t| t.tag).collect();
-        assert!(ids.contains(&MemTag::Kernel) && ids.contains(&MemTag(221)));
-        assert!(ids.windows(2).all(|w| w[0].0 < w[1].0), "sorted by id");
-        let kernel = report
-            .tags
-            .iter()
-            .find(|t| t.tag == MemTag::Kernel)
-            .unwrap();
-        assert_eq!((kernel.soft_bytes, kernel.hard_bytes), (10, 20));
-        let unbudgeted = report.tags.iter().find(|t| t.tag == MemTag(221)).unwrap();
-        assert_eq!((unbudgeted.reserved_bytes, unbudgeted.hard_bytes), (64, 0));
-        assert!(!unbudgeted.over_hard);
-        assert!(report.total_reserved_bytes >= 79);
-        assert_eq!(report.level, PressureLevel::Soft);
-        MemorySystem::release(MemTag(221), 64);
-        MemorySystem::release(MemTag::Kernel, 15);
-        MemorySystem::init(Vec::new());
-    }
-}
+#[path = "budget_tests.rs"]
+mod tests;

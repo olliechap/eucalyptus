@@ -2784,6 +2784,28 @@ Still open:
 - Person check: read the tool descriptions as an agent would, in `surface_describe`.
 - Person check: `catalogue.json` grew by thirteen tools; the typed client is generated from it.
 
+### WPART-22 Cell arenas for staged cell data
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MEM-06, WPART-14 | todo |
+
+**Scope.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
+unchanged. The activation pipeline owns a `CellArenas` under `MemTag::World`, keyed by
+`CellId`'s bits, opens a cell's arena when the cell starts activating and releases it in one
+call when the cell reaches `Unloaded`. Staged data that lives as long as the cell (decoded
+entity payloads before they are spawned, instance runs) moves into it, and
+`CellPayloadKind::on_loaded` is handed the cell's arena so terrain and navigation tiles can
+stage there too; that changes a trait other modules implement, so it is agreed with them
+first. `StreamingStats` and the `world_*` surface gain memory by cell (`CellMemory` rows, used
+and committed bytes), which is the module spec's "memory by tag per cell". The partition
+subscribes to `MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and evicts
+on Hard. `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` become live here or in
+MEM-13, whichever lands second.
+
+**Spec.** Module spec "Threading and memory", Integration points (memory), Still to do (memory
+by tag per cell); memory's spec, Cell arenas.
+
 ### WPART-15 Interiors and portals
 
 | Milestone | Size | Depends on | Status |
