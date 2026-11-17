@@ -1,0 +1,24 @@
+// A neutral example of blown dust (VFX-12): large faint puffs in a box that follows the camera,
+// moving almost with the wind and barely falling. It is not game content.
+(
+    version: 2,
+    name: "weather.dust.example",
+    category: Weather,
+    determinism: Cosmetic,
+    bounds_m: 20.0,
+    emitters: [(
+        name: "puffs",
+        max_particles: 2048,
+        nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(150.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(6.0)), "max_s": Value(Float(9.0))}),
+            (module: "ShapeBox", stage: Init, inputs: {"half_extents_m": Value(Vec3((16.0, 4.0, 16.0)))}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(1.0)), "max_m": Value(Float(2.5))}),
+            (module: "Gravity", stage: Update, inputs: {"acceleration": Value(Vec3((0.0, -0.3, 0.0)))}),
+            (module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(4.0))}),
+            (module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((16.0, 4.0, 16.0)))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.72, 0.62, 0.48, 0.0)), (0.3, (0.72, 0.62, 0.48, 0.07)), (0.7, (0.72, 0.62, 0.48, 0.07)), (1.0, (0.72, 0.62, 0.48, 0.0))]))}),
+            (module: "Sprite", stage: Render, inputs: {"blend": Value(Choice("Alpha")), "soft_m": Value(Float(1.0))}),
+        ],
+    )],
+)

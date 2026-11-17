@@ -70,6 +70,7 @@ use crate::sprite::{
     default_sprite_materials, stage_layout, SPRITE_STAGE_WGSL, STAGE_PRELUDE_WGSL,
 };
 use crate::timing::PassTimings;
+use crate::weather::VfxWind;
 use crate::world::{
     EmitterBounds, StepJob, StopMode, VfxBudgets, VfxInstanceId, VfxInstanceInfo, VfxStats,
     VfxSystemId, VfxWorld, ViewFrustum, MAX_RECORDS, PAGE_PARTICLES, PARTICLE_BYTES,
@@ -153,6 +154,10 @@ struct Emitter {
     flipbook: vec4<f32>,
     sprite: vec4<f32>,
     renderer: vec4<f32>,
+    // x: follows the wind, y: its response per second.
+    wind: vec4<f32>,
+    // xyz: the wrap box's half-extents, w: wraps.
+    wrap: vec4<f32>,
 };
 fn linear_id(id: vec3<u32>, groups: vec3<u32>) -> u32 {
     return id.x + id.y * groups.x * 64u;
@@ -166,6 +171,11 @@ const SIM_WGSL: &str = r#"
 struct Step {
     counts: vec4<u32>,
     shift: vec4<f32>,
+    // The wind in m/s (VFX-12); w is non-zero when the wind volume holds it instead.
+    wind: vec4<f32>,
+    // The wind volume's minimum corner in simulation space, and texels per metre.
+    wind_min: vec4<f32>,
+    wind_scale: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> jobs: array<Job>;
 @group(1) @binding(1) var<storage, read> params: array<Emitter>;
@@ -178,6 +188,34 @@ struct Step {
 // Instances' user blocks (VFX-18): `MAX_USER_PARAMS` vec4s per entry. A job's entry starts at
 // the bits of its `origin.w`.
 @group(1) @binding(8) var<storage, read> user_block: array<vec4<f32>>;
+// The environment's wind volume: `[x, y, z, gust]` in m/s a texel, x fastest. Read with
+// `textureLoad`, since 32-bit float textures do not filter everywhere.
+@group(1) @binding(9) var wind_tex: texture_3d<f32>;
+
+// The wind in m/s at `x` (VFX-12): the frame's one velocity, or the wind volume blended
+// between its eight nearest texels and held at its edges.
+fn vfx_wind(x: vec3<f32>) -> vec3<f32> {
+    if (sim_step.wind.w == 0.0) {
+        return sim_step.wind.xyz;
+    }
+    let top = vec3<f32>(textureDimensions(wind_tex)) - vec3<f32>(1.0);
+    // Texel centres sit half a texel in from the corner.
+    let g = clamp((x - sim_step.wind_min.xyz) * sim_step.wind_scale.xyz - vec3<f32>(0.5), vec3<f32>(0.0), top);
+    let i0 = vec3<i32>(floor(g));
+    let i1 = min(i0 + vec3<i32>(1), vec3<i32>(top));
+    let f = g - floor(g);
+    let c000 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i0.z), 0).xyz;
+    let c100 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i0.z), 0).xyz;
+    let c010 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i0.z), 0).xyz;
+    let c110 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i0.z), 0).xyz;
+    let c001 = textureLoad(wind_tex, vec3<i32>(i0.x, i0.y, i1.z), 0).xyz;
+    let c101 = textureLoad(wind_tex, vec3<i32>(i1.x, i0.y, i1.z), 0).xyz;
+    let c011 = textureLoad(wind_tex, vec3<i32>(i0.x, i1.y, i1.z), 0).xyz;
+    let c111 = textureLoad(wind_tex, vec3<i32>(i1.x, i1.y, i1.z), 0).xyz;
+    let near = mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y);
+    let far = mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y);
+    return mix(near, far, f.z);
+}
 
 fn vfx_user_base(job: Job) -> u32 {
     return bitcast<u32>(job.origin.w);
@@ -384,10 +422,19 @@ fn vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit {
 
 fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32) {
     let e = params[job.a.w];
-    *v = (*v + e.forces.xyz * dt) * max(0.0, 1.0 - e.forces.w * dt);
+    *v = *v + e.forces.xyz * dt;
+    if (e.wind.x > 0.5) {
+        *v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-e.wind.y * dt));
+    }
+    *v = *v * max(0.0, 1.0 - e.forces.w * dt);
     *x = *x + *v * dt;
     if (sim_step.counts.w != 0u && e.collide.x > 0.5) {
         collide(x, v, e.collide.y, e.collide.z, dt);
+    }
+    if (e.wrap.w > 0.5) {
+        let h = e.wrap.xyz;
+        let d = *x - job.origin.xyz;
+        *x = job.origin.xyz + d - 2.0 * h * floor((d + h) / (2.0 * h));
     }
 }
 "#;
@@ -750,6 +797,8 @@ struct Shared {
     dirty_user: Vec<u32>,
     origin: WorldPos,
     sim_origin: Option<WorldPos>,
+    /// The wind particles with a `Wind` module follow (VFX-12).
+    wind: VfxWind,
     heap: Option<Heap>,
     draw_count: u32,
     draw_total: u32,
@@ -783,6 +832,30 @@ struct Shared {
     smoke_buffers: HashMap<ViewId, (Buffer, u64)>,
     /// Occluding effects already warned that their lit paint falls back to unlit.
     smoke_lit_logged: std::collections::BTreeSet<u32>,
+}
+
+/// The step uniform's three wind `vec4`s: the velocity and whether the volume holds it, the
+/// volume's minimum corner relative to `origin`, and its texels per metre.
+fn wind_uniform(wind: &VfxWind, origin: WorldPos, device: &Device) -> [f32; 12] {
+    let v = wind.velocity_m_s;
+    let mut out = [v.x, v.y, v.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let Some(volume) = wind.volume else {
+        return out;
+    };
+    let Some(desc) = device.texture_desc(volume.texture) else {
+        return out;
+    };
+    let size = [desc.extent[0], desc.extent[1], desc.extent[2]].map(|s| s.max(1) as f32);
+    let corner = volume.min_corner.relative_to(origin);
+    let extent = volume.extent_m;
+    out[3] = 1.0;
+    out[4..7].copy_from_slice(&[corner.x, corner.y, corner.z]);
+    out[8..11].copy_from_slice(&[
+        size[0] / extent.x.max(1e-3),
+        size[1] / extent.y.max(1e-3),
+        size[2] / extent.z.max(1e-3),
+    ]);
+    out
 }
 
 /// How effects simulated: on their fused kernels or the shared one.
@@ -871,6 +944,24 @@ impl Vfx {
 
     pub fn stop(&self, id: VfxInstanceId, mode: StopMode) {
         self.lock().world.stop(id, mode);
+    }
+
+    /// The wind that effects with a `Wind` module follow, from the next fixed step (VFX-12).
+    /// A game gives it the wind at the camera, and the environment's wind volume when it has
+    /// one. Calm by default.
+    pub fn set_wind(&self, wind: VfxWind) {
+        self.lock().wind = wind.cleaned();
+    }
+
+    pub fn wind(&self) -> VfxWind {
+        self.lock().wind
+    }
+
+    /// Multiplies a running effect's spawn counts, from the next fixed step (VFX-12): 0 spawns
+    /// nothing, 1 is the effect as authored. Tier and LOD still scale it too, and its
+    /// capacity still caps it. Kept between 0 and 16.
+    pub fn set_spawn_scale(&self, id: VfxInstanceId, scale: f32) -> Result<(), VfxError> {
+        self.lock().world.set_spawn_scale(id, scale)
     }
 
     pub fn set_transform(&self, id: VfxInstanceId, position: WorldPos, rotation: euc_math::Quat) {
@@ -1035,6 +1126,7 @@ struct Gpu {
     user: Option<(Buffer, usize)>,
     dummy_depth: Texture,
     dummy_normal: Texture,
+    dummy_wind: Texture,
     /// Each effect's fused kernel pipelines, by effect id, once built.
     fused: BTreeMap<u32, FusedPipelines>,
     /// Effects whose fused kernel did not build: they run the shared kernel.
@@ -1073,6 +1165,7 @@ impl VfxFeature {
                 world: VfxWorld::new(settings),
                 origin: WorldPos::ORIGIN,
                 sim_origin: None,
+                wind: VfxWind::default(),
                 heap: None,
                 draw_count: 0,
                 draw_total: 0,
@@ -1581,6 +1674,15 @@ impl RenderFeature for VfxFeature {
                 entry(6, compute, BindingType::DEPTH_2D),
                 entry(7, compute, BindingType::TEXTURE_2D_UNFILTERED),
                 entry(8, compute, BindingType::STORAGE_READ),
+                entry(
+                    9,
+                    compute,
+                    BindingType::SampledTexture {
+                        sample: euc_rhi::SampleKind::Float { filterable: false },
+                        dimension: euc_rhi::ViewDimension::D3,
+                        multisampled: false,
+                    },
+                ),
             ],
         ))?;
         let gather_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -1730,6 +1832,16 @@ impl RenderFeature for VfxFeature {
             Format::Rgba16Float,
             TextureUsage::SAMPLED,
         ))?;
+        // Bound when no wind volume is set; the step's flag keeps the kernel from reading it.
+        let mut desc = TextureDesc::d2(
+            "vfx.no_wind",
+            1,
+            1,
+            Format::Rgba32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        );
+        desc.dimension = euc_rhi::TextureDimension::D3;
+        let dummy_wind = device.create_texture(&desc)?;
         self.timings.create(device, &[SIM_PASS, DRAW_PASS]);
         let caps = device.caps();
         let limit = heap_page_limit(caps.max_storage_buffer_binding_size, caps.max_buffer_size);
@@ -1763,6 +1875,7 @@ impl RenderFeature for VfxFeature {
             user: None,
             dummy_depth,
             dummy_normal,
+            dummy_wind,
             fused: BTreeMap::new(),
             fused_failed: Default::default(),
         });
@@ -1989,6 +2102,7 @@ impl RenderFeature for VfxFeature {
                 BTreeMap::new()
             };
             let (dummy_depth, dummy_normal) = (gpu.dummy_depth, gpu.dummy_normal);
+            let dummy_wind = gpu.dummy_wind;
             let timings = timings.clone();
             graph.add_pass(
                 SIM_PASS,
@@ -2032,6 +2146,11 @@ impl RenderFeature for VfxFeature {
                             .map_or(Vec3::ZERO, |old| old.relative_to(origin));
                         state.sim_origin = Some(origin);
                         let dt = 1.0 / STEP_HZ as f32;
+                        // The frame's wind (VFX-12), with the volume's corner in simulation
+                        // space.
+                        let wind = state.wind;
+                        let wind_tex = wind.volume.map_or(dummy_wind, |v| v.texture);
+                        let wind_words = wind_uniform(&wind, origin, device);
                         let mut plans = Vec::new();
                         for s in 0..steps {
                             let jobs = state.world.plan_step();
@@ -2051,6 +2170,7 @@ impl RenderFeature for VfxFeature {
                                 let mut uniform =
                                     bytes_of(&[count, update_total, spawn_total, collide as u32]);
                                 uniform.extend(float_bytes(&[shift.x, shift.y, shift.z, dt]));
+                                uniform.extend(float_bytes(&wind_words));
                                 let _ = device.write_buffer(steps_buffer, uniform_at, &uniform);
                                 groups.push(GroupPlan {
                                     jobs_offset: at,
@@ -2148,6 +2268,7 @@ impl RenderFeature for VfxFeature {
                                             normal_tex.unwrap_or(dummy_normal),
                                         ),
                                         BindingResource::buffer(user_block),
+                                        BindingResource::Texture(wind_tex),
                                     ],
                                 ),
                             );

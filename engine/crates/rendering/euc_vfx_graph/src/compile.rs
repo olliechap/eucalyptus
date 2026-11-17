@@ -33,13 +33,14 @@ use crate::modules::ModuleRegistry;
 /// Provided: `struct Job` (`c.w` is the emitter index), `struct VfxInit { pos: vec3<f32>, vel:
 /// vec3<f32>, life: f32, size: f32 }`, `rand(key, serial, channel) -> f32`, `unit(key, serial,
 /// channel) -> vec3<f32>`, `collide(x, v, bounce, friction, dt)`, the `sim_step` uniform
-/// (`counts.w` is non-zero when the view has depth to collide with), and the instance's user
+/// (`counts.w` is non-zero when the view has depth to collide with), `vfx_wind(x) -> vec3<f32>`
+/// (the wind in m/s at a position, VFX-12), and the instance's user
 /// block (VFX-18): `vfx_user_base(job) -> u32` and `vfx_user(base, slot) -> vec4<f32>`, the
 /// value of run-time user parameter `slot` ([`FusedKernel::user_params`]).
 ///
 /// Defined: `vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit` and
 /// `vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32)`.
-/// Emitter functions take the user base as `ub`.
+/// Emitter functions take the user base as `ub`, and the update the effect's origin as `o`.
 pub const KERNEL_CONTRACT: &str =
     "vfx_init(job, key, serial) -> VfxInit; vfx_update(job, x, v, dt)";
 
@@ -128,6 +129,8 @@ impl InitSlot {
 pub mod force_order {
     /// Constant accelerations.
     pub const ACCELERATION: u8 = 0;
+    /// The pull toward the wind, after the accelerations and before the damping.
+    pub const WIND: u8 = 5;
     /// Velocity damping, after every acceleration.
     pub const DAMPING: u8 = 10;
 }
@@ -138,6 +141,8 @@ struct EmitterCode {
     init: BTreeMap<InitSlot, (String, String)>,
     forces: Vec<(u8, String)>,
     constraints: Vec<String>,
+    /// Constraints that run after every other one, such as the wrap into the effect's box.
+    last: Vec<String>,
 }
 
 /// Which user parameters an effect's kernel reads at run time, and which a module folded.
@@ -315,6 +320,12 @@ impl GpuEmitContext<'_> {
     pub fn constraint(&mut self, code: String) {
         self.code.constraints.push(code);
     }
+
+    /// Adds a constraint that runs after every [`Self::constraint`], whatever the module
+    /// order: `code` may also read `o`, the effect's origin.
+    pub fn constraint_last(&mut self, code: String) {
+        self.code.last.push(code);
+    }
 }
 
 /// A WGSL `f32` literal that parses back to exactly `v`.
@@ -477,13 +488,13 @@ fn emitter_wgsl(k: usize, code: &EmitterCode) -> String {
     }
     out.push_str("    return VfxInit(pos, vel, life, size);\n}\n");
     out.push_str(&format!(
-        "fn vfx_update_e{k}(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32, ub: u32) {{\n"
+        "fn vfx_update_e{k}(x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32, ub: u32, o: vec3<f32>) {{\n"
     ));
     for (_, force) in &code.forces {
         out.push_str(&indent(force));
     }
     out.push_str("    *x = *x + *v * dt;\n");
-    for constraint in &code.constraints {
+    for constraint in code.constraints.iter().chain(&code.last) {
         out.push_str(&indent(constraint));
     }
     out.push_str("}\n");
@@ -513,7 +524,7 @@ fn dispatch_wgsl(emitters: usize) -> String {
         "fn vfx_init(job: Job, key: vec2<u32>, serial: u32) -> VfxInit {{\n{}}}\n\
          fn vfx_update(job: Job, x: ptr<function, vec3<f32>>, v: ptr<function, vec3<f32>>, dt: f32) {{\n{}}}\n",
         cases("return vfx_init_e{k}(key, serial, ub);"),
-        cases("vfx_update_e{k}(x, v, dt, ub);"),
+        cases("vfx_update_e{k}(x, v, dt, ub, job.origin.xyz);"),
     )
 }
 
@@ -608,6 +619,21 @@ pub(crate) fn emit_builtin(
                 "if (sim_step.counts.w != 0u) {{\n    collide(x, v, {}, {}, dt);\n}}",
                 lit(bounce),
                 lit(friction)
+            ));
+            Ok(())
+        }
+        "Wind" => {
+            let k = ctx.float_expr("response_per_s")?;
+            ctx.force(
+                force_order::WIND,
+                format!("*v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-{k} * dt));"),
+            );
+            Ok(())
+        }
+        "WrapVolume" => {
+            let h = ctx.vec3_expr("half_extents_m")?;
+            ctx.constraint_last(format!(
+                "{{\n    let h = {h};\n    let d = *x - o;\n    *x = o + d - 2.0 * h * floor((d + h) / (2.0 * h));\n}}"
             ));
             Ok(())
         }

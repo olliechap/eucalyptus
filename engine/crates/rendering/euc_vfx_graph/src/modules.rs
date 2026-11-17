@@ -157,6 +157,12 @@ impl ModuleRegistry {
                 Update,
                 vec![float("bounce", 0.0), float("friction", 0.0)],
             ),
+            module("Wind", Update, vec![float("response_per_s", 1.0)]),
+            module(
+                "WrapVolume",
+                Update,
+                vec![vec3("half_extents_m", 10.0, 10.0, 10.0)],
+            ),
             module(
                 "ColorOverLife",
                 Update,

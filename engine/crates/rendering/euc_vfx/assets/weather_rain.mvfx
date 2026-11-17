@@ -1,0 +1,26 @@
+// A neutral example of rain (VFX-12): streaks in a box that follows the camera, falling at the
+// terminal velocity gravity and the wind's pull give them and blown by the wind. The weather
+// controller scales its spawn rate with the rain rate. It is not game content.
+(
+    version: 2,
+    name: "weather.rain.example",
+    category: Weather,
+    determinism: Cosmetic,
+    bounds_m: 16.0,
+    emitters: [(
+        name: "streaks",
+        max_particles: 8192,
+        nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(4000.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(1.6)), "max_s": Value(Float(2.0))}),
+            (module: "ShapeBox", stage: Init, inputs: {"half_extents_m": Value(Vec3((12.0, 8.0, 12.0)))}),
+            (module: "VelocityCone", stage: Init, inputs: {"direction": Value(Vec3((0.0, -1.0, 0.0))), "angle_deg": Value(Float(2.0)), "min_mps": Value(Float(7.5)), "max_mps": Value(Float(8.5))}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.008)), "max_m": Value(Float(0.014))}),
+            (module: "Gravity", stage: Update, inputs: {"acceleration": Value(Vec3((0.0, -9.81, 0.0)))}),
+            (module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(1.2))}),
+            (module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((12.0, 8.0, 12.0)))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.75, 0.8, 0.9, 0.0)), (0.1, (0.75, 0.8, 0.9, 0.35)), (0.9, (0.75, 0.8, 0.9, 0.35)), (1.0, (0.75, 0.8, 0.9, 0.0))]))}),
+            (module: "Beam", stage: Render, inputs: {"blend": Value(Choice("Alpha")), "length_s": Value(Float(0.035))}),
+        ],
+    )],
+)

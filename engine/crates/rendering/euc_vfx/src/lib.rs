@@ -30,6 +30,7 @@ pub mod renderers;
 mod settings;
 pub mod sprite;
 mod timing;
+pub mod weather;
 mod world;
 
 #[cfg(feature = "tools")]
@@ -81,10 +82,15 @@ pub use sprite::{
     sprite_stage, SPRITE_STAGE,
 };
 pub use timing::PassTimings;
+pub use weather::{
+    terminal_velocity, weather_intensity, wind_response, wrap_volume, VfxWind, WeatherDrive,
+    WeatherEffects, WeatherLayer, WeatherVfx, WindVolumeRef, EXAMPLE_DUST_EFFECT,
+    EXAMPLE_RAIN_EFFECT, EXAMPLE_SNOW_EFFECT, RAIN_FULL_MM_PER_H, SNOW_FULL_MM_PER_H,
+};
 pub use world::{
     EmitterBounds, StepJob, StopMode, VfxBudgets, VfxImportance, VfxInstanceId, VfxInstanceInfo,
     VfxSeed, VfxState, VfxStats, VfxSystemId, VfxWorld, ViewFrustum, BYTES_PER_PARTICLE,
-    MAX_RECORDS, OFFSCREEN_GRACE_STEPS, PAGE_PARTICLES, PARTICLE_BYTES,
+    MAX_RECORDS, MAX_SPAWN_SCALE, OFFSCREEN_GRACE_STEPS, PAGE_PARTICLES, PARTICLE_BYTES,
 };
 
 use euc_math::Vec2;
@@ -131,6 +137,9 @@ pub enum VfxError {
     OccluderMismatch,
     #[error("effect instance {0:?} is not an occluding effect")]
     NotOccluding(VfxInstanceId),
+    /// A spawn scale that is not a number (VFX-12).
+    #[error("a spawn scale must be a number")]
+    BadSpawnScale,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
