@@ -4,7 +4,9 @@
 //! Built so far: [`assign_objects`], which sorts placed objects into cells (WPART-01),
 //! [`ManifestBuilder`], which writes the world manifest (WPART-02), and [`build_hlod`], which
 //! builds the HLOD proxy of every cell that has content below it (WPART-08).
-//! [`EntityPayloadBuilder`] writes a cell's entity payload.
+//! [`EntityPayloadBuilder`] writes a cell's entity payload; [`LevelBuilder`] and
+//! [`InstanceListBuilder`] write cooked levels and the instances that place them, and
+//! [`check_instances`] checks what they expand to (WPART-11).
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.
@@ -14,6 +16,7 @@
 mod entities;
 mod hlod;
 mod hlod_cache;
+mod instances;
 mod manifest;
 
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
@@ -22,6 +25,10 @@ pub use hlod::{
     HlodSettings, HlodSource,
 };
 pub use hlod_cache::{HlodCook, HlodCooker, HLOD_STEP_NAME, HLOD_STEP_VERSION};
+pub use instances::{
+    check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
+    InstanceOverride, LevelBuilder,
+};
 pub use manifest::{ManifestBuilder, ManifestError};
 
 use euc_math::DAabb;

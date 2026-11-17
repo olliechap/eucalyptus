@@ -139,6 +139,10 @@ pub enum WorldError {
     /// Data layer records that cannot be used, or a layer switch that is not allowed.
     #[error("bad data layers: {0}")]
     BadLayers(String),
+    /// Level instances that do not expand: a level that is missing or damaged, or an override
+    /// that is not a patch.
+    #[error("bad level instances: {0}")]
+    BadInstances(String),
     #[error("cell {cell:?} payload '{kind}' failed to decode: {reason}")]
     PayloadDecode {
         cell: CellId,

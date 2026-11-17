@@ -130,6 +130,16 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         self.activation.register_payload_kind(kind)
     }
 
+    /// Registers what places one component of a level instance's entities
+    /// ([`Activation::register_instance_placer`]). Do it before the first `update`.
+    pub fn register_instance_placer(
+        &mut self,
+        type_path: &str,
+        placer: Box<dyn crate::InstancePlacer>,
+    ) -> Result<(), WorldError> {
+        self.activation.register_instance_placer(type_path, placer)
+    }
+
     /// One tick of streaming: gathers the world's [`crate::StreamingSource`]s, plans, and
     /// steps every cell, spawning and despawning within the tick's activation budget.
     pub fn update(&mut self, tick: u64, world: &mut World, io: &mut dyn CellIo) -> PlanStats {

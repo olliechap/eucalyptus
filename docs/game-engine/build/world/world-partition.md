@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers (WPART-10, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers and level instances (WPART-10 and WPART-11, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,7 +17,8 @@ the cook's `assign_objects`, with the plain-data types of the API sketch. So is 
 drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
 three together. Data layers (WPART-10, review) have three states, conditions and an override
-order, and switch on active cells as a diff. The spatial index is built too
+order, and switch on active cells as a diff. Level instances (WPART-11, review) place a level
+cooked once many times, with derived guids, transforms and overrides. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
 (WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
@@ -1647,12 +1648,182 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06 | todo |
+| P4 | M | WPART-06 | review |
 
-**Scope.** `LevelInstance` placements of a sub-level with a transform and an override patch, shared
-cooked payload, nesting to depth 4.
+**Goal.** A sub-level is cooked once and placed many times. A level instance places a cooked
+level in a cell, or inside another level to depth 4, with a transform and overrides; at
+activation its entities are spawned with guids derived from the instance's at each level of
+nesting, their components placed in the world and the overrides patched in.
 
-**Spec.** Task slicing step 12 (second half); What to build item 14.
+**Read first.** Module spec: What to build item 14, "Level instances" with its Resolution
+paragraph (binding), the `LevelInstance` block of the API sketch, invariant 7.
+`euc_ecs::EntityGuid::derive`; `euc_reflect::Patch`; `euc_world/src/entities.rs` and
+`src/activate.rs` (WPART-06), `src/activate/layers.rs` (WPART-10);
+`euc_world_cook/src/entities.rs`.
+
+**Change.** `euc_world`: new `src/instance.rs` (the two formats, their readers, the transform,
+the expansion), `src/activate/instances.rs` (spawning), `tests/instances.rs`; edits to
+`src/activate.rs` (staging the two built-in kinds, the placer registry, two counters) and
+`src/activate/layers.rs` (the same for a layer's list), `src/partition.rs` (one passthrough),
+`src/types.rs` (`WorldError::BadInstances`), `src/lib.rs` (a `mod` line and re-exports).
+`euc_world_cook`: new `src/instances.rs` and `tests/instances.rs`; `src/lib.rs` (a `mod` line and
+re-exports). No change to the manifest or the entity payload.
+
+**API.**
+
+```rust
+// ---------- euc_world: instance.rs ----------
+pub const INSTANCES_KIND: &str = "instances";   pub const LEVEL_KIND: &str = "level";
+pub const INSTANCE_LIST_MAGIC: [u8; 4] = *b"MLIN";  pub const LEVEL_MAGIC: [u8; 4] = *b"MLVL";
+pub const INSTANCE_FORMAT_VERSION: u16 = 1;
+pub const MAX_INSTANCE_DEPTH: u8 = 4;           pub const MAX_EXPANDED_INSTANCES: usize = 65_536;
+pub mod instance_layout { LIST_HEADER_LEN = 16; LEVEL_HEADER_LEN = 24; RECORD_LEN = 72; }
+
+pub struct InstanceTransform { pub position: WorldPos, pub rotation: Quat, pub scale: f32 }
+impl InstanceTransform {
+    pub const IDENTITY: Self;
+    pub fn at(position: WorldPos) -> Self;
+    pub fn vector(&self, local: DVec3) -> DVec3;      // scaled and rotated, in f64
+    pub fn point(&self, local: DVec3) -> WorldPos;    // and moved
+    pub fn orientation(&self, local: Quat) -> Quat;
+    pub fn length(&self, local: f32) -> f32;
+    pub fn then(&self, inner: &InstanceTransform) -> InstanceTransform;
+}
+pub struct LevelInstance { pub level: AssetId, pub transform: InstanceTransform, pub depth: u8,
+    pub parent: Option<EntityGuid> }                  // Component
+pub trait InstancePlacer: Send + Sync + 'static {    // also any matching closure
+    fn place(&self, value: &mut Value, transform: &InstanceTransform) -> Result<(), String>;
+}
+pub struct InstanceRecord<'a> { pub guid: u64, pub level: AssetId, pub transform: InstanceTransform, .. }
+impl InstanceRecord<'_> { pub fn override_count(&self) -> usize;
+    pub fn overrides(&self) -> impl Iterator<Item = InstanceOverrideRef<'_>>; }
+pub struct InstanceOverrideRef<'a> { pub type_path: &'a str, pub patch: &'a [u8], .. } // path()
+pub struct InstanceList<'a>;   // parse, len, is_empty, get, iter
+pub struct LevelPayload<'a>;   // parse, entities() -> &EntityPayload, instances() -> &InstanceList
+pub struct ExpandedInstance { pub guid: EntityGuid, pub parent: Option<EntityGuid>,
+    pub level: AssetId, pub transform: InstanceTransform, pub depth: u8 }
+pub struct ExpandedOverride { pub type_path: String, pub patch: Patch, pub depth: u8 }
+pub struct InstanceExpansion { pub instances: Vec<ExpandedInstance>,
+    pub overrides: BTreeMap<u64, Vec<ExpandedOverride>> }  // overrides_of(guid)
+pub fn expand_instances<'a>(list: &InstanceList<'_>,
+    level: &dyn Fn(AssetId) -> Option<&'a [u8]>) -> Result<InstanceExpansion, WorldError>;
+pub fn derive_instance_guid(instance: u64, local: u64) -> u64;
+
+impl Activation { pub fn register_instance_placer(&mut self, type_path: &str,
+    placer: Box<dyn InstancePlacer>) -> Result<(), WorldError>; }   // and on WorldPartition
+pub struct ActivationCounters { /* plus instances_spawned, instance_overrides_applied */ }
+pub enum WorldError { /* plus */ BadInstances(String) }
+
+// ---------- euc_world_cook: instances.rs ----------
+pub struct InstanceOverride { pub path: Vec<u64>, pub type_path: String, pub patch: Patch }
+pub struct InstanceDesc { pub guid: u64, pub level: AssetId, pub transform: InstanceTransform,
+    pub overrides: Vec<InstanceOverride> }
+pub struct InstanceListBuilder;  // new, add, len, is_empty, levels, finish -> MLIN bytes
+pub struct LevelBuilder { pub entities: EntityPayloadBuilder, pub instances: InstanceListBuilder }
+                                 // new, finish -> MLVL bytes
+pub struct InstanceCheck { pub instance_guids: Vec<u64>, pub entity_guids: Vec<u64>,
+    pub levels: BTreeSet<AssetId> }
+pub fn check_instances(list: &[u8], levels: &BTreeMap<AssetId, Vec<u8>>, placed: &[u64])
+    -> Result<InstanceCheck, InstanceError>;
+pub enum InstanceError { ZeroGuid, NoLevel(u64), InstanceConflict(u64), BadTransform { .. },
+    BadOverridePath { .. }, EmptyTypePath { .. }, OverrideConflict { .. }, TooMany(&'static str),
+    Entities(EntityPayloadError), Unreadable(String), Expansion(WorldError), DuplicateGuid(u64),
+    UnusedOverride { .. } }
+```
+
+**Steps.**
+1. **Formats.** A cooked level (`MLVL`) holds the sub-level's entities as an entity payload
+   with guids local to the level, and the instance records placed inside it. A cell's own
+   instances are an instance list (`MLIN`). A record is 72 bytes (guid, level asset, position
+   in `f64`, rotation, uniform scale) plus its overrides, each a path of local guids, a
+   component path and a `euc_reflect` patch. Both have one valid encoding, are checked once by
+   a reader that never panics, and are written by a builder that takes content in any order.
+2. **Shared, not copied.** A level is one asset. Every cell that holds an instance of it lists
+   that asset as a payload of kind `level`, with one for each level nested in it, beside the
+   cell's list of kind `instances`; both kinds are built in, like `entities`. The streamer and
+   the manifest need no change: the same asset in many cells is already allowed.
+3. **Expansion** (`expand_instances`, used by the cook's check and by activation): depth first,
+   each list ascending by guid. An instance placed in a cell keeps its record's guid; a nested
+   one gets `derive(outer instance guid, its local guid)`; transforms compose. An override's
+   path is walked with the same derivation to the guid of the entity it changes. Nesting past
+   depth 4 is `InstanceDepth`, which also stops a level that places itself.
+4. **Activation.** The cell's list is expanded when the cell is staged, before anything is
+   spawned, so a missing or damaged level fails the cell with nothing to undo. Then, sliced by
+   the activation budget after the cell's own entities: each instance's own entity (its guid
+   and a `LevelInstance` component), then its level's entities with guid
+   `derive(instance guid, local guid)`. Each component's value is decoded, given to the
+   `InstancePlacer` registered for its path if there is one, patched by the overrides for that
+   entity and component (the deepest instance's first, so the outermost placement wins), and
+   set through reflection. A derived guid that is already live is skipped and counted, never a
+   failure. The entities join the cell's list, or the layer's when the list is a layer's.
+5. **The cook's check** (`check_instances`) expands a list as activation will and refuses a
+   guid used twice among instances, their entities and the directly placed objects it is given,
+   a missing level, nesting past the limit and an override that names nothing. It returns the
+   expanded guids and the levels the cell must list.
+
+**Tests.** `euc_world/tests/instances.rs`: `transforms_place_and_compose`,
+`an_instance_spawns_its_level_with_derived_guids_at_its_transform`,
+`three_thousand_instances_share_one_cooked_payload` (the gate: 3,000 placements over two cells,
+72 bytes each, the level's asset read once per cell, 12,000 entities with distinct guids),
+`nested_instances_derive_again_at_every_level`, `nesting_goes_four_deep_and_no_deeper`,
+`overrides_patch_components_and_the_outermost_placement_wins`,
+`instance_spawning_is_sliced_and_undone_part_way`,
+`an_instance_entity_that_is_already_live_is_skipped_not_failed`,
+`a_cell_whose_instances_do_not_expand_fails_before_anything_spawns`,
+`instances_in_a_layer_come_and_go_with_it`,
+`the_instance_kinds_and_placers_are_registered_once`, `the_same_content_spawns_the_same_way`.
+`euc_world_cook/tests/instances.rs`: `a_level_and_a_list_read_back_what_was_written`,
+`the_bytes_do_not_depend_on_the_order_of_the_cook`, `bad_instances_are_refused_by_the_writer`,
+`damaged_bytes_never_panic_the_readers` (every truncation, and 20,000 seeded byte changes),
+`check_instances_lists_what_the_world_will_hold`,
+`check_instances_refuses_what_would_not_expand_cleanly`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook`, `cargo run -p xtask -- check-server`
+and `cargo run -p xtask -- ci` pass.
+
+**Review.** No entity of an instance ever holds a level's local guid. `euc_world` names no
+component type: placement goes through `InstancePlacer` by path. The readers allocate nothing a
+count in the bytes asks for before the bytes are checked to hold it.
+
+**Built (review).** As above. Provisional on: WPART-06 (review), WPART-10 (review). Differences
+from the module spec's sketch and choices made here:
+- **A sub-level is one cooked payload, not "its own cell manifest".** The spec's wording would
+  have a level be a small world with cells of its own. A level here is a single entity payload
+  plus nested instances, which is what a building, a camp or a petrol station is; it streams
+  with the host cell that lists it. A sub-level large enough to need its own cells is not
+  built: it would be a second manifest streamed by the host's planner.
+- **The transform is applied by registered placers.** The spec says entities are "spawned with
+  the instance transform applied", but invariant 7 forbids this crate from knowing which
+  component is a position. Whoever owns such a component registers an `InstancePlacer` for its
+  path; a component with none is spawned as authored. The transform is a position in `f64`, a
+  rotation and a uniform scale, composed in `f64`, so a level placed far from the origin keeps
+  its precision.
+- **Overrides are patches by local-guid path**, one per entity and component, stored on the
+  instance record. They are applied after placement, so an override of a position sets the
+  world value. The outermost placement wins.
+- **`LevelInstance` is a marker on the instance's own entity** (level, composed transform,
+  depth, parent), not the authoring record of the sketch: the overrides stay in the cooked
+  list. A top-level instance keeps its record's guid, as a placed object; only what is inside
+  an instance is derived.
+- **The level's bytes are found among the cell's payloads**, so a layer's instance list needs
+  its levels listed under that layer too; `check_instances` gives the cook the set.
+- **Caps**: depth 4 (the spec's), 65,536 expanded instances per list, 65,535 overrides per
+  record.
+- The cook side is new files only, and writes bytes: nothing registers the two kinds with the
+  asset pipeline or adds the payload records to a manifest for the caller. `LevelInstance` is
+  not `Reflect`, like the rest of the module.
+- Layer overrides (WPART-10) do not reach into instances: an entity a layer shares with an
+  instance by guid is treated as the cell's, and the instance's own entities are never
+  respawned by a layer switch.
+
+Still open:
+- Person check: the `MLVL` and `MLIN` formats (module spec, Human review required: format
+  changes invalidate cooks).
+- Person check: "a sub-level is one payload" narrows the module spec's "its own cell manifest";
+  confirm it, or schedule sub-levels with cells of their own.
+- No game registers placers yet; the P4 game's transform component needs one.
 
 ### WPART-12 Spatial index and queries
 
