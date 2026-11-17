@@ -74,16 +74,26 @@ catchment threshold become rivers whose width and cut depth grow downstream (`ri
 temperature and moisture table, by default Whittaker's diagram in ten biomes, then rock and water)
 and `biome.weight@1` (one biome as a mask).
 
+Scatter (PROC-08, review). `PointSet` and `PlacementSet` hold elements at world positions in one
+canonical order with a stable `OutputElementId` each; the evaluator stitches them across pieces.
+`scatter.poisson@1` gives points no closer than a spacing, thinned by a density mask, an exclude
+mask and another point set, with a hashed rotation, scale and variant; `scatter.filter@1` keeps
+points a mask allows, `scatter.exclude@1` drops points near another set's, `scatter.merge@1` joins
+two sets and `scatter.place@1` turns points into named placements on the ground. The scatter is
+laid out on the node's own lattice in world metres, so it is the same for any tile size and lattice
+resolution.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
 `halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
-requested pins. `GlobalThenTiled` nodes are refused for now. Hydraulic erosion is the grid (pipe)
+requested pins. `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
+node and the cell of the node's lattice it came from, not `(node, tile, local index)` (awaiting a
+person's approval; "Overrides and stable IDs" below still describes the old rule). Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The proc DDC, the rest of the node library (GPU erosion, rivers as splines, scatter,
-roads), the bake,
+**Still to do.** The proc DDC, the rest of the node library (GPU erosion, rivers as splines, roads), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
