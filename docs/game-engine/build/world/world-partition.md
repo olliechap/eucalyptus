@@ -28,13 +28,16 @@ one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and li
 manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
-baker (GEOM-05) is not built, so no such asset exists yet. Nothing selects or draws a proxy
-yet. The
+baker (GEOM-05) is not built, so no such asset exists yet. The HLOD runtime (WPART-09, review) keeps the proxies near the
+sources resident, shows one for each region whose content is not live, and holds a released cell
+until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
+its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
+runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 24 keys, none live. Each WP makes the keys it reads live.
+Settings: 24 keys, 10 live (WPART-14). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -2517,17 +2520,162 @@ Still open:
 - The delta is not compressed and holds reflection values with field names; zstd through
   `euc_compress` belongs to the save file (GAME-45).
 
-### WPART-14 Budgets, debug views and agent surface
+### WPART-14 Budgets, metrics and debug views
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09 | todo |
+| P4 | M | WPART-09 | review |
 
-**Scope.** Streaming metrics and `BudgetMonitor`s, the cell grid overlay and look-ahead cones,
-`world.*` tools (query cells, force loads, move sources in headless runs, dump timelines and pop-in
-reports) with contract tests. Editor panels are world-editor WPs.
+**Goal.** A game turns the partition on with one plugin and its settings file, and can see
+what streaming is doing: how many cells are in each state, how many bytes are in flight,
+whether cells arrived by the tick they were needed, where content popped in, and where there
+was a hole. The numbers are metrics and budget monitors, and the cell grid and the look-ahead
+are data a debug view can draw.
 
-**Spec.** Task slicing step 14; What to build items 18 to 20.
+This WP was "Budgets, debug views and agent surface". The agent surface (`world_*` tools with
+contract tests) is WPART-21: it needs a `tools` feature and a registration in
+`euc_engine_mcp`, and is reviewed as an interface of its own.
+
+**Read first.** Module spec: What to build items 18 to 20, "Budgets", "Observability", task
+slicing step 14, the settings file. `euc_world/src/partition.rs`, `planner.rs`
+(`PlannerConfig`), `stream.rs` (`StreamConfig`, `CellTransition`), `hlod_runtime.rs`
+(`HlodConfig`), `origin.rs` (`OriginPolicy`). `euc_diagnostics` (`MetricDesc`, `Metrics`,
+`BudgetMonitor`, `DebugDraw`), `euc_kernel` (`Plugin`, `FramePhase`), and `euc_weather`'s
+`plugin.rs` as the pattern for a plugin over shared state.
+
+**Change.** `euc_world`: `src/settings.rs`, `src/stats.rs`, `src/plugin.rs`, `src/debug.rs`
+(all new), `src/partition.rs`, `src/planner.rs` (`due_tick`, default radii), `src/types.rs`
+(`WorldError::BadSetting`), `Cargo.toml` (`euc_diagnostics`, `euc_memory`, `euc_kernel`),
+`tests/runtime.rs` (new). `world-partition.settings.ron`: ten keys live.
+
+**API.**
+
+```rust
+pub struct PartitionSettings {
+    pub role: PartitionRole,
+    pub planner: PlannerConfig,
+    pub stream: StreamConfig,
+    pub hlod: HlodConfig,
+    pub origin: OriginConfig,
+}
+impl PartitionSettings {
+    pub fn defaults(role: PartitionRole) -> Self;
+    pub fn from_settings(values: &Resolved, role: PartitionRole, tick_hz: u32)
+        -> Result<Self, WorldError>;
+}
+
+pub struct StreamingStats { /* cells per state, bytes in flight, pop-ins, holes, deadlines, ... */ }
+impl StreamingStats {
+    pub fn cells_in(&self, state: CellState) -> u32;
+    pub fn deadline_hit_ratio(&self) -> f64;
+    pub fn publish(&self, previous: &StreamingStats, metrics: &Metrics);
+    pub fn budget_monitors(&self, planner: &PlannerConfig) -> [BudgetMonitor; 2];
+}
+pub const WORLD_METRICS: [MetricDesc; 12];
+pub const TIMELINE_CAPACITY: usize = 4_096;
+
+impl<B: AsRef<[u8]>> WorldPartition<B> {
+    pub fn with_settings(manifest: WorldManifest<B>, settings: &PartitionSettings)
+        -> Result<Self, WorldError>;
+    pub fn stats(&self) -> StreamingStats;
+    pub fn timeline(&self) -> impl ExactSizeIterator<Item = CellTransition> + '_;
+    pub fn pop_ins(&self) -> impl ExactSizeIterator<Item = CellId> + '_;
+    pub fn local_origin(&self) -> WorldPos;
+    pub fn origin(&self) -> &OriginPolicy;
+    pub fn last_origin_shift(&self) -> Option<OriginShift>;
+    pub fn debug_cells(&self, out: &mut Vec<DebugCell>);
+    pub fn debug_lookahead(&self, sources: &[PlannerSource], out: &mut Vec<DebugLookahead>);
+}
+pub fn draw_debug_cells(cells: &[DebugCell], origin: WorldPos, draw: &mut DebugDraw);
+
+pub struct WorldPartitionPlugin<B = Vec<u8>> { /* world, partition and IO behind Arc<Mutex> */ }
+impl<B> WorldPartitionPlugin<B> {
+    pub fn new(world: Arc<Mutex<World>>, partition: Arc<Mutex<WorldPartition<B>>>,
+               io: Arc<Mutex<dyn CellIo + Send>>) -> Self;
+    pub fn with_metrics(self, metrics: Arc<Metrics>) -> Self;
+}
+pub const WORLD_PARTITION_PLUGIN: &str = "world.partition";
+pub const WORLD_STREAM_CALLBACK: &str = "world.stream";
+pub const WORLD_STREAM_ORDER: i32 = -40;
+```
+
+**Steps.**
+1. `PartitionSettings`: the four configs from a game's resolved settings, by role. A server
+   looks ahead one second at most, keeps no proxies and never moves its origin. A value that
+   is not a usable number is `WorldError::BadSetting` with the key.
+2. `WorldPartition` owns the origin policy: `update` moves the origin first (the `LocalOrigin`
+   resource, an `OriginShift` event), then plans, updates the proxies and streams.
+3. After the streamer's update, the partition drains its transitions into a bounded timeline
+   and counts: cells per state, deadlines met and missed (against the planner's due tick),
+   pop-ins (a content cell in a source's load radius that is not active) and holes (a pop-in
+   with no proxy on screen above it).
+4. `publish` writes the stats to `euc.world.*` metrics; `budget_monitors` gives the resident
+   cell and in-flight byte budgets as `BudgetMonitor`s.
+5. `WorldPartitionPlugin` runs `update` once a tick, in the `Tick` phase before gameplay.
+6. `debug_cells`, `debug_lookahead` and `draw_debug_cells`: the grid and the look-ahead as
+   data, and the grid as lines.
+
+**Tests.** `tests/runtime.rs`: the settings file's defaults are the code's; a game's saved
+values reach every config, for a client and a server; a bad value names its key; stats over a
+load and an unload; look-ahead meets its deadlines with no pop-in where a run without it pops
+in; the timeline keeps the newest 4,096 transitions; metrics register and publish; the budget
+monitors go over; the origin moves through the partition; the debug views; the plugin streams
+a world from `App::step_ticks`.
+
+**Settings.** Live: `world.load_radius_l0_m` to `l3_m`, `world.lookahead_s`,
+`world.stream_inflight_mb`, `world.max_resident_cells`, `world.activate_slice_entities`,
+`world.hlod_hysteresis`, `world.rebase_distance_m`. They are read when a partition is made;
+changing one in a running game takes a new `PartitionSettings` (not wired: a later WP or the
+game).
+
+**Done when.** `cargo test -p euc_world` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The stats cost nothing proportional to the world: one pass over the streamer's
+tracked cells and over the cells in the sources' load radii. The plugin takes its locks in one
+order (partition, IO, world).
+
+**Built (review).** As above. Provisional on: WPART-09 (review). Choices made here:
+- **The partition owns the origin.** WPART-07 left `OriginPolicy` for a client plugin to
+  drive; one `update` that rebases, plans and streams in a fixed order is harder to get wrong
+  than three calls a game must order itself.
+- **A pop-in is measured from the sources, not from a camera.** A content cell inside a
+  source's load radius for its level that is not active counts, once when it starts
+  (`euc.world.pop_in`) and once a tick while it lasts (`pop_in_cell_ticks`). It needs no
+  renderer, so a headless bot can gate on it. A hole is a pop-in with no proxy shown above it.
+- **Deadlines are the planner's due ticks.** They are conservative (a source is assumed able
+  to reach its top speed), so a miss is not always a visible pop-in; the two are counted apart.
+  A source that starts moving makes the cells it may now reach due at once, which shows as a
+  few misses.
+- **The default radii for levels 2 and 3 are 1,500 m and 3,000 m**, the settings file's
+  values, where the planner had 1,536 m and 3,072 m.
+- **Metric names are `euc.world.*`**, the registry's rule; the module spec's `world.*` names
+  are these without the prefix.
+- **The plugin shares the world behind a mutex**, as the weather plugin does, until the
+  kernel owns worlds (KERN-11).
+- The budget monitors are tagged `MemTag::Untagged`: cells and in-flight bytes are not a
+  memory tag's bytes.
+- Not built: memory by tag per cell, the look-ahead cones as lines (the samples are data;
+  `DebugDraw` has no circle yet), editor panels (world-editor WPs), settings applied live.
+
+Still open:
+- Person check: the overlay in a viewport once something draws `DebugDraw` in the game
+  window, and whether the pop-in rule matches what a person sees on the P4 world.
+- The `fly_500` and `drive_300` bots gating on `euc.world.hole` and `euc.world.pop_in`
+  (VER-06).
+
+### WPART-21 Agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-14 | todo |
+
+**Scope.** `world_*` tools behind a `tools` feature of `euc_world`, registered in
+`euc_engine_mcp` (the weather module's `EnvSurface` is the pattern): query cells and their
+states, the stats and budget monitors, the timeline and the pop-in report, force a region to
+load and wait on `is_region_ready`, move a streaming source in a headless run, and switch a
+data layer. Contract tests for every tool.
+
+**Spec.** Task slicing step 14; What to build item 20.
 
 ### WPART-15 Interiors and portals
 

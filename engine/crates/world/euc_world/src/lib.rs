@@ -42,6 +42,7 @@
 
 mod activate;
 mod bridge;
+mod debug;
 mod entities;
 mod grid;
 mod hlod;
@@ -52,8 +53,11 @@ pub mod manifest;
 mod origin;
 mod partition;
 mod planner;
+mod plugin;
 mod scripted;
+mod settings;
 mod spatial;
+mod stats;
 mod stream;
 mod types;
 
@@ -67,6 +71,7 @@ pub use activate::{
     CELL_DELTA_VERSION,
 };
 pub use bridge::IoBridge;
+pub use debug::{draw_debug_cells, DebugCell, DebugLookahead};
 pub use entities::{
     EntityPayload, PayloadComponent, ENTITIES_KIND, ENTITY_PAYLOAD_HEADER_LEN,
     ENTITY_PAYLOAD_MAGIC, ENTITY_PAYLOAD_VERSION,
@@ -94,16 +99,25 @@ pub use manifest::{
     MANIFEST_VERSION, MAX_LAYERS,
 };
 pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};
-pub use partition::WorldPartition;
+pub use partition::{WorldPartition, TIMELINE_CAPACITY};
 pub use planner::{
     gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
     PlannerSource, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
 };
+pub use plugin::{
+    WorldPartitionPlugin, WORLD_PARTITION_PLUGIN, WORLD_STREAM_CALLBACK, WORLD_STREAM_ORDER,
+};
 pub use scripted::{IoEvent, ScriptedIo};
+pub use settings::{
+    PartitionSettings, ACTIVATE_SLICE_SETTING, HLOD_HYSTERESIS_SETTING, LOAD_RADIUS_SETTINGS,
+    LOOKAHEAD_SETTING, MAX_RESIDENT_CELLS_SETTING, REBASE_DISTANCE_SETTING,
+    STREAM_INFLIGHT_SETTING,
+};
 pub use spatial::{
     distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,
     SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
 };
+pub use stats::{state_index, StreamingStats, CELL_STATES, WORLD_METRICS};
 pub use stream::{
     ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, IoPoll, IoTicket,
     LayerChange, LayerCounters, LoadedPayload, PayloadRequest, StepProgress, StreamConfig,

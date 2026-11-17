@@ -1,0 +1,555 @@
+//! WPART-14's gates: the partition reads its settings, measures itself, keeps a timeline,
+//! moves the origin, and runs from the kernel's tick.
+
+use std::sync::{Arc, Mutex};
+
+use euc_asset_db::AssetId;
+use euc_diagnostics::{BudgetStatus, DebugDraw, MetricRegistry, Metrics};
+use euc_ecs::{Component, EntityGuid, World, WorldDesc};
+use euc_kernel::{App, AppDesc, AppMode, FramePhase};
+use euc_math::{DVec3, Vec3, WorldPos};
+use euc_reflect::settings::{Catalogue, ModuleSettings, Resolved, SettingValue, Values};
+use euc_reflect::Reflect;
+use euc_world::{
+    draw_debug_cells, payload_kind_hash, CellId, CellIo, CellState, GridDesc, LocalOrigin,
+    MotionModel, OriginShift, PartitionRole, PartitionSettings, PayloadRecord, PlannerSource,
+    ScriptedIo, SourcePriority, StreamingSource, StreamingStats, WorldError, WorldManifest,
+    WorldPartition, WorldPartitionPlugin, ENTITIES_KIND, TIMELINE_CAPACITY, WORLD_METRICS,
+    WORLD_PARTITION_PLUGIN, WORLD_STREAM_CALLBACK,
+};
+use euc_world_cook::{EntityPayloadBuilder, ManifestBuilder};
+
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+struct Prop {
+    serial: i32,
+}
+
+impl Component for Prop {}
+
+const ENTITIES: u64 = payload_kind_hash(ENTITIES_KIND);
+
+fn pos(x: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, 0.0, z))
+}
+
+fn asset(cell: CellId) -> AssetId {
+    AssetId((u128::from(cell.to_bits()) << 1) | 1)
+}
+
+/// A square of leaf cells around the origin, `per_cell` props each.
+fn town(half_cells: u32, per_cell: u32) -> (WorldManifest, ScriptedIo) {
+    let grid = GridDesc::default();
+    let mut builder = ManifestBuilder::new(grid);
+    let mut io = ScriptedIo::new(14);
+    let centre = grid.cells_per_side(0) / 2;
+    for y in centre - half_cells..centre + half_cells {
+        for x in centre - half_cells..centre + half_cells {
+            let cell = CellId::new(0, x, y, 0).unwrap();
+            let mut payload = EntityPayloadBuilder::new();
+            for i in 0..per_cell {
+                let guid = (u64::from(y) << 40) | (u64::from(x) << 20) | u64::from(i + 1);
+                payload.add_value(
+                    guid,
+                    Prop::type_info().path,
+                    &Prop { serial: i as i32 }.to_value(),
+                );
+            }
+            let bytes = payload.finish().unwrap();
+            builder.add_payload(
+                cell,
+                PayloadRecord {
+                    kind: ENTITIES,
+                    layer: None,
+                    asset: asset(cell),
+                    level: 0,
+                    stored_bytes: bytes.len() as u32,
+                    raw_bytes: bytes.len() as u32,
+                },
+            );
+            builder.include_height(cell, -2.0, 30.0);
+            io.insert(asset(cell), 0, bytes);
+        }
+    }
+    (WorldManifest::open(builder.finish().unwrap()).unwrap(), io)
+}
+
+fn new_world() -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflect::<Prop>();
+    world
+}
+
+fn leaf_settings(radius: f32, lookahead_s: f32) -> PartitionSettings {
+    let mut settings = PartitionSettings::defaults(PartitionRole::Client);
+    settings.planner.load_radius_m = [-1.0; 16];
+    settings.planner.load_radius_m[0] = radius;
+    settings.planner.lookahead_s = lookahead_s;
+    settings
+}
+
+fn player(x: f64, z: f64) -> PlannerSource {
+    PlannerSource::new(pos(x, z), SourcePriority::Player)
+}
+
+/// The game's resolved settings from the module's own file, with `saved` on top.
+fn resolved(saved: &[(&str, SettingValue)]) -> Resolved {
+    let text =
+        include_str!("../../../../../docs/game-engine/modules/world/world-partition.settings.ron");
+    let module = ModuleSettings::from_ron(text).unwrap();
+    let mut values = Values::new();
+    for (key, value) in saved {
+        values.set(*key, value.clone());
+    }
+    Catalogue::new(vec![module]).resolve(&values, None)
+}
+
+#[test]
+fn the_settings_files_defaults_are_the_codes_defaults() {
+    let from_file =
+        PartitionSettings::from_settings(&resolved(&[]), PartitionRole::Client, 60).unwrap();
+    assert_eq!(
+        from_file,
+        PartitionSettings::defaults(PartitionRole::Client)
+    );
+    // And with no values at all.
+    let none =
+        PartitionSettings::from_settings(&Resolved::default(), PartitionRole::Client, 60).unwrap();
+    assert_eq!(none, from_file);
+}
+
+#[test]
+fn a_games_saved_values_reach_every_config() {
+    use SettingValue::{Float, Int};
+    let values = resolved(&[
+        ("world.load_radius_l0_m", Int(500)),
+        ("world.load_radius_l3_m", Int(9_000)),
+        ("world.lookahead_s", Float(6.0)),
+        ("world.stream_inflight_mb", Int(64)),
+        ("world.max_resident_cells", Int(900)),
+        ("world.activate_slice_entities", Int(250)),
+        ("world.hlod_hysteresis", Float(0.25)),
+        ("world.rebase_distance_m", Int(4_000)),
+    ]);
+    let settings = PartitionSettings::from_settings(&values, PartitionRole::Client, 120).unwrap();
+    assert_eq!(
+        settings.planner.load_radius_m[..4],
+        [500.0, 768.0, 1_500.0, 9_000.0]
+    );
+    assert_eq!(
+        (
+            settings.planner.lookahead_s,
+            settings.planner.air_lookahead_s
+        ),
+        (6.0, 12.0)
+    );
+    assert_eq!(settings.planner.tick_hz, 120);
+    assert_eq!(settings.planner.stream_inflight_bytes, 64 << 20);
+    assert_eq!(settings.planner.max_resident_cells, 900);
+    assert_eq!(settings.stream.activate_slice_entities, 250);
+    assert_eq!(settings.hlod.hysteresis, 0.25);
+    assert_eq!(settings.origin.rebase_distance_m, 4_000.0);
+    // A server looks ahead a second at most, keeps no proxies and never rebases.
+    let server = PartitionSettings::from_settings(&values, PartitionRole::Server, 60).unwrap();
+    assert_eq!(
+        (server.planner.lookahead_s, server.planner.air_lookahead_s),
+        (1.0, 1.0)
+    );
+    assert!(server.hlod.radius_m.iter().all(|r| *r < 0.0));
+    assert_eq!(server.origin.role, PartitionRole::Server);
+    // The partition takes them.
+    let (manifest, _) = town(4, 1);
+    let partition = WorldPartition::with_settings(manifest, &settings).unwrap();
+    assert_eq!(*partition.planner().config(), settings.planner);
+    assert_eq!(*partition.streamer().config(), settings.stream);
+    assert_eq!(*partition.hlod().config(), settings.hlod);
+    assert_eq!(*partition.origin().config(), settings.origin);
+}
+
+#[test]
+fn a_value_that_is_not_a_usable_number_names_its_key() {
+    let mut values = Values::new();
+    values.set("world.lookahead_s", SettingValue::Text("soon".to_string()));
+    // Straight from values: the catalogue would refuse this, a hand-written file would not.
+    let text =
+        include_str!("../../../../../docs/game-engine/modules/world/world-partition.settings.ron")
+            .replace("kind: Float(min: 0.5, max: 8.0)", "kind: Text");
+    let module = ModuleSettings::from_ron(&text).unwrap();
+    let resolved = Catalogue::new(vec![module]).resolve(&values, None);
+    let err = PartitionSettings::from_settings(&resolved, PartitionRole::Client, 60).unwrap_err();
+    assert_eq!(
+        err,
+        WorldError::BadSetting {
+            key: "world.lookahead_s",
+            value: "\"soon\"".to_string()
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "setting world.lookahead_s has the unusable value \"soon\""
+    );
+}
+
+struct Rig {
+    partition: WorldPartition,
+    io: ScriptedIo,
+    world: World,
+    tick: u64,
+}
+
+impl Rig {
+    fn new(settings: PartitionSettings, half_cells: u32, per_cell: u32) -> Self {
+        let (manifest, io) = town(half_cells, per_cell);
+        Self {
+            partition: WorldPartition::with_settings(manifest, &settings).unwrap(),
+            io,
+            world: new_world(),
+            tick: 0,
+        }
+    }
+
+    fn step(&mut self, sources: &[PlannerSource]) -> StreamingStats {
+        self.tick += 1;
+        self.io.set_tick(self.tick);
+        self.partition
+            .update_with_sources(self.tick, sources, &mut self.world, &mut self.io);
+        self.partition.stats()
+    }
+
+    fn run(&mut self, sources: &[PlannerSource], ticks: u32) -> StreamingStats {
+        let mut last = StreamingStats::default();
+        for _ in 0..ticks {
+            last = self.step(sources);
+        }
+        last
+    }
+}
+
+#[test]
+fn the_stats_count_cells_bytes_and_entities() {
+    let mut rig = Rig::new(leaf_settings(200.0, 0.0), 8, 5);
+    rig.io.set_latency(3, 0);
+    let source = [player(10.0, 10.0)];
+    let first = rig.step(&source);
+    let cells = first.wanted;
+    assert!(cells >= 16);
+    assert_eq!(first.tick, 1);
+    assert_eq!(first.cells_in(CellState::Requested), cells);
+    assert_eq!(first.cells.iter().sum::<u32>(), cells);
+    assert!(first.in_flight_bytes > 0);
+    assert_eq!((first.resident, first.live_entities), (0, 0));
+    assert_eq!(first.requests, u64::from(cells));
+    // Everything in range is missing on the first tick: one pop-in each, no proxies, so each
+    // is a hole too.
+    assert_eq!(first.pop_ins_now, cells);
+    assert_eq!(first.holes_now, cells);
+    assert_eq!(first.pop_in_events, u64::from(cells));
+    assert_eq!(rig.partition.pop_ins().len(), cells as usize);
+    // Settled: all active, nothing in flight, nothing missing.
+    let settled = rig.run(&source, 10);
+    assert_eq!(settled.cells_in(CellState::Active), cells);
+    assert_eq!(settled.cells.iter().sum::<u32>(), cells);
+    assert_eq!(settled.resident, cells);
+    assert_eq!(settled.in_flight_bytes, 0);
+    assert_eq!(settled.live_entities, cells * 5);
+    assert_eq!(settled.entities_spawned, u64::from(cells) * 5);
+    assert_eq!(settled.cells_activated, u64::from(cells));
+    assert_eq!((settled.pop_ins_now, settled.holes_now), (0, 0));
+    // The events did not grow: the same cells were missing throughout. The cell-ticks did.
+    assert_eq!(settled.pop_in_events, u64::from(cells));
+    assert!(settled.pop_in_cell_ticks > u64::from(cells) * 4);
+    assert_eq!(settled.hole_cell_ticks, settled.pop_in_cell_ticks);
+    // With no look-ahead every cell in range is due the tick it is asked for, and the disk's
+    // latency makes each late.
+    assert_eq!(settled.deadlines_met, 0);
+    assert!(settled.deadlines_missed >= 4);
+    assert_eq!(settled.deadline_hit_ratio(), 0.0);
+    // No source: everything goes.
+    let empty = rig.run(&[], 6);
+    assert_eq!(empty.cells.iter().sum::<u32>(), 0);
+    assert_eq!(empty.live_entities, 0);
+    assert_eq!(empty.entities_despawned, u64::from(cells) * 5);
+    assert_eq!(empty.cells_deactivated, u64::from(cells));
+}
+
+#[test]
+fn look_ahead_meets_its_deadlines_and_stops_the_pop_in() {
+    let drive = |lookahead_s: f32| {
+        let mut rig = Rig::new(leaf_settings(200.0, lookahead_s), 40, 1);
+        rig.io.set_latency(15, 10);
+        rig.run(&[player(-3_000.0, 10.0)], 60);
+        // The first ticks of motion are not counted: a source that starts moving widens what
+        // it may reach at once, and those cells are due at once.
+        let mut before = rig.partition.stats();
+        for i in 0..1_500u32 {
+            if i == 120 {
+                before = rig.partition.stats();
+            }
+            let source = PlannerSource {
+                velocity_m_s: Vec3::new(60.0, 0.0, 0.0),
+                motion: MotionModel::Ground {
+                    max_speed_mps: 80.0,
+                },
+                ..player(-3_000.0 + f64::from(i), 10.0)
+            };
+            rig.step(std::slice::from_ref(&source));
+        }
+        let after = rig.partition.stats();
+        (
+            after.pop_in_events - before.pop_in_events,
+            after.deadlines_met - before.deadlines_met,
+            after.deadlines_missed - before.deadlines_missed,
+        )
+    };
+    let (pop_ins, met, missed) = drive(4.0);
+    assert_eq!(pop_ins, 0);
+    assert!(met > 40, "{met}");
+    assert_eq!(missed, 0);
+    // Without it, every cell arrives late.
+    let (pop_ins, met, _) = drive(0.0);
+    assert!(pop_ins > 40, "{pop_ins}");
+    assert_eq!(met, 0);
+}
+
+#[test]
+fn the_timeline_keeps_the_newest_transitions() {
+    let mut rig = Rig::new(leaf_settings(200.0, 0.0), 8, 1);
+    let source = [player(10.0, 10.0)];
+    rig.run(&source, 5);
+    let log: Vec<_> = rig.partition.timeline().collect();
+    let cells = rig.partition.stats().wanted as usize;
+    // Requested, loaded, activating, active for each cell, in tick order.
+    assert_eq!(log.len(), cells * 4);
+    assert!(log.windows(2).all(|w| w[0].tick <= w[1].tick));
+    assert_eq!(log[0].to, CellState::Requested);
+    assert_eq!(log.last().unwrap().to, CellState::Active);
+    // The state machine's own log is empty: the partition took it.
+    assert_eq!(rig.partition.streamer_mut().drain_transitions().count(), 0);
+    // It is bounded: walking back and forth for a long time keeps the newest.
+    for i in 0..1_200u32 {
+        let x = if (i / 10) % 2 == 0 { 10.0 } else { 700.0 };
+        rig.step(&[player(x, 10.0)]);
+    }
+    let log: Vec<_> = rig.partition.timeline().collect();
+    assert_eq!(log.len(), TIMELINE_CAPACITY);
+    assert!(log.windows(2).all(|w| w[0].tick <= w[1].tick));
+    assert!(log.last().unwrap().tick > rig.tick - 10);
+}
+
+#[test]
+fn the_stats_publish_as_world_metrics() {
+    let registry = MetricRegistry::new();
+    registry.register_all(&WORLD_METRICS).unwrap();
+    assert_eq!(registry.list("euc.world.").len(), WORLD_METRICS.len());
+    let metrics = Metrics::new();
+    let mut rig = Rig::new(leaf_settings(200.0, 0.0), 8, 1);
+    rig.io.set_latency(3, 0);
+    let source = [player(10.0, 10.0)];
+    let mut published = StreamingStats::default();
+    for _ in 0..12 {
+        let stats = rig.step(&source);
+        stats.publish(&published, &metrics);
+        published = stats;
+    }
+    let cells = i64::from(published.wanted);
+    assert_eq!(metrics.gauge("euc.world.cells_active"), cells);
+    assert_eq!(metrics.gauge("euc.world.cells_resident"), cells);
+    assert_eq!(metrics.gauge("euc.world.inflight_bytes"), 0);
+    assert_eq!(metrics.gauge("euc.world.cells_held"), 0);
+    assert_eq!(metrics.gauge("euc.world.deadline_hit_ratio"), 0);
+    // Counters advance by what happened, however often they are published.
+    assert_eq!(metrics.get("euc.world.pop_in"), published.pop_in_events);
+    assert_eq!(
+        metrics.get("euc.world.pop_in_cell_ticks"),
+        published.pop_in_cell_ticks
+    );
+    assert_eq!(metrics.get("euc.world.hole"), published.hole_cell_ticks);
+    assert_eq!(
+        metrics.get("euc.world.deadline_miss"),
+        published.deadlines_missed
+    );
+    assert_eq!(metrics.get("euc.world.cells_failed"), 0);
+    published.publish(&published, &metrics);
+    assert_eq!(metrics.get("euc.world.pop_in"), published.pop_in_events);
+}
+
+#[test]
+fn the_budget_monitors_follow_the_two_budgets() {
+    let mut settings = leaf_settings(200.0, 0.0);
+    settings.planner.max_resident_cells = 6;
+    settings.planner.stream_inflight_bytes = 1;
+    let mut rig = Rig::new(settings, 8, 1);
+    rig.io.set_latency(50, 0);
+    let stats = rig.step(&[player(10.0, 10.0)]);
+    let [cells, bytes] = stats.budget_monitors(rig.partition.planner().config());
+    assert_eq!(cells.name, "world.max_resident_cells");
+    assert_eq!((cells.limit, cells.value), (6.0, 4.0));
+    assert_eq!(cells.status(), BudgetStatus::Within);
+    // The four cells under the source go out at once, past a one-byte budget.
+    assert_eq!(bytes.name, "world.stream_inflight_bytes");
+    assert_eq!(bytes.status(), BudgetStatus::Over);
+    assert!(bytes.assert_clean().is_err());
+}
+
+#[test]
+fn the_partition_moves_the_origin_and_says_so() {
+    let mut settings = leaf_settings(200.0, 0.0);
+    settings.origin.rebase_distance_m = 2_000.0;
+    let mut rig = Rig::new(settings, 8, 1);
+    rig.step(&[player(10.0, 10.0)]);
+    assert_eq!(rig.partition.local_origin(), WorldPos::ORIGIN);
+    assert_eq!(
+        rig.world.resource::<LocalOrigin>(),
+        Some(&LocalOrigin(WorldPos::ORIGIN))
+    );
+    assert_eq!(rig.partition.last_origin_shift(), None);
+    // Past the rebase distance: the origin snaps to the kilometre grid under the source.
+    let stats = rig.step(&[player(2_300.0, -400.0)]);
+    let shift = rig.partition.last_origin_shift().unwrap();
+    assert_eq!(shift.old_origin, WorldPos::ORIGIN);
+    assert_eq!(shift.new_origin, pos(2_000.0, 0.0));
+    assert_eq!(shift.tick, 2);
+    assert_eq!(rig.partition.local_origin(), pos(2_000.0, 0.0));
+    assert_eq!(
+        rig.world.resource::<LocalOrigin>(),
+        Some(&LocalOrigin(pos(2_000.0, 0.0)))
+    );
+    assert_eq!(stats.origin_shifts, 1);
+    // The event is there for the tick's other readers.
+    rig.world.run_schedule();
+    assert_eq!(rig.world.read_events::<OriginShift>(), [shift]);
+    // The next tick makes no shift.
+    rig.step(&[player(2_300.0, -400.0)]);
+    assert_eq!(rig.partition.last_origin_shift(), None);
+    // A server never moves.
+    let mut server = leaf_settings(200.0, 0.0);
+    server.role = PartitionRole::Server;
+    server.origin.role = PartitionRole::Server;
+    let mut rig = Rig::new(server, 8, 1);
+    let stats = rig.run(&[player(50_000.0, 50_000.0)], 3);
+    assert_eq!(rig.partition.local_origin(), WorldPos::ORIGIN);
+    assert_eq!(stats.origin_shifts, 0);
+}
+
+#[test]
+fn the_debug_views_list_cells_and_look_ahead() {
+    let mut rig = Rig::new(leaf_settings(200.0, 4.0), 8, 1);
+    rig.io.set_latency(3, 0);
+    let source = [player(10.0, 10.0)];
+    rig.step(&source);
+    let mut cells = Vec::new();
+    rig.partition.debug_cells(&mut cells);
+    assert_eq!(cells.len(), rig.partition.stats().wanted as usize);
+    assert!(cells.windows(2).all(|w| w[0].cell < w[1].cell));
+    for cell in &cells {
+        assert_eq!(cell.state, CellState::Requested);
+        assert!(cell.wanted && cell.has_content && !cell.held);
+        assert_eq!(cell.proxy_opacity, 0.0);
+        // The outline is the cell's, at the content's height.
+        assert_eq!(cell.bounds.size().x, 128.0);
+        assert_eq!((cell.bounds.min.0.y, cell.bounds.max.0.y), (-2.0, 30.0));
+    }
+    // Four lines a cell, in metres from the origin.
+    let mut draw = DebugDraw::new();
+    draw_debug_cells(&cells, rig.partition.local_origin(), &mut draw);
+    assert_eq!(draw.lines().len(), cells.len() * 4);
+    let first = cells[0].bounds;
+    assert_eq!(
+        draw.lines()[0].a,
+        Vec3::new(first.min.0.x as f32, -2.0, first.min.0.z as f32)
+    );
+    // A cell far beyond what f32 can hold from the origin is left out.
+    draw.clear();
+    draw_debug_cells(&cells, pos(1.0e9, 0.0), &mut draw);
+    assert!(draw.lines().is_empty());
+    // Look-ahead: a parked source is one sample; a moving one is a line of them.
+    let mut ahead = Vec::new();
+    rig.partition.debug_lookahead(&source, &mut ahead);
+    assert_eq!(ahead.len(), 1);
+    assert_eq!((ahead[0].source, ahead[0].level), (0, 0));
+    assert_eq!(ahead[0].radius_m, 200.0);
+    let moving = PlannerSource {
+        velocity_m_s: Vec3::new(64.0, 0.0, 0.0),
+        motion: MotionModel::Ground {
+            max_speed_mps: 80.0,
+        },
+        ..player(10.0, 10.0)
+    };
+    rig.partition
+        .debug_lookahead(std::slice::from_ref(&moving), &mut ahead);
+    // 256 m in 4 s, half a 128 m cell apart: the position now and four more.
+    assert_eq!(ahead.len(), 5);
+    assert_eq!(ahead[4].sample.position, pos(266.0, 10.0));
+    assert_eq!(ahead[4].sample.time_s, 4.0);
+}
+
+#[test]
+fn the_plugin_streams_once_a_tick() {
+    let (manifest, io) = town(8, 3);
+    let settings = leaf_settings(200.0, 0.0);
+    let partition = Arc::new(Mutex::new(
+        WorldPartition::with_settings(manifest, &settings).unwrap(),
+    ));
+    let world = Arc::new(Mutex::new(new_world()));
+    let player = {
+        let mut world = world.lock().unwrap();
+        let player = world.spawn();
+        world
+            .insert(
+                player,
+                StreamingSource::new(pos(10.0, 10.0), SourcePriority::Player),
+            )
+            .unwrap();
+        player
+    };
+    let io: Arc<Mutex<dyn CellIo + Send>> = Arc::new(Mutex::new(io));
+    let metrics = Arc::new(Metrics::new());
+    let mut app = App::new(AppDesc {
+        mode: AppMode::Test,
+        workers: Some(1),
+        tick_rate: 60,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    app.add_plugin(
+        &WorldPartitionPlugin::new(Arc::clone(&world), Arc::clone(&partition), io)
+            .with_metrics(Arc::clone(&metrics)),
+    )
+    .unwrap();
+    assert!(app.plugins().contains(&WORLD_PARTITION_PLUGIN));
+    let callbacks: Vec<_> = app
+        .frame_loop()
+        .callbacks()
+        .filter(|(_, name)| *name == WORLD_STREAM_CALLBACK)
+        .collect();
+    assert_eq!(callbacks, [(FramePhase::Tick, WORLD_STREAM_CALLBACK)]);
+    // The scripted IO has no clock of its own here: every read is back on the next poll.
+    app.step_ticks(6);
+    let stats = partition.lock().unwrap().stats();
+    assert_eq!(stats.tick, 6);
+    assert!(stats.cells_in(CellState::Active) >= 16);
+    assert_eq!(stats.live_entities, stats.cells_in(CellState::Active) * 3);
+    assert_eq!(
+        world.lock().unwrap().alive_count() as u32,
+        stats.live_entities + 1
+    );
+    assert_eq!(
+        metrics.gauge("euc.world.cells_active"),
+        i64::from(stats.cells_in(CellState::Active))
+    );
+    // The cells' entities carry their guids.
+    let centre = GridDesc::default().cells_per_side(0) / 2;
+    let guid = (u64::from(centre) << 40) | (u64::from(centre) << 20) | 1;
+    assert!(world
+        .lock()
+        .unwrap()
+        .guid_entity(EntityGuid(guid))
+        .is_some());
+    // The source leaves the world: the next ticks unload everything.
+    world.lock().unwrap().despawn(player).unwrap();
+    app.step_ticks(6);
+    assert_eq!(world.lock().unwrap().alive_count(), 0);
+    assert_eq!(partition.lock().unwrap().stats().live_entities, 0);
+    // Frames of any length run the same ticks: wall time does not stream.
+    app.step_frames(3, 0.0);
+    assert_eq!(partition.lock().unwrap().stats().tick, 12);
+}

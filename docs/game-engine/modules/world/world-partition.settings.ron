@@ -67,6 +67,7 @@
             scope: Game,
             phase: 4,
             spec: "Cell hierarchy",
+            live: true,
         ),
         (
             key: "world.load_radius_l1_m",
@@ -79,6 +80,7 @@
             scope: Game,
             phase: 4,
             spec: "Cell hierarchy",
+            live: true,
         ),
         (
             key: "world.load_radius_l2_m",
@@ -91,6 +93,7 @@
             scope: Game,
             phase: 4,
             spec: "Cell hierarchy",
+            live: true,
         ),
         (
             key: "world.load_radius_l3_m",
@@ -103,6 +106,7 @@
             scope: Game,
             phase: 4,
             spec: "Cell hierarchy",
+            live: true,
         ),
         (
             key: "world.lookahead_s",
@@ -115,6 +119,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "world.stream_inflight_mb",
@@ -127,6 +132,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "world.max_resident_cells",
@@ -139,6 +145,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "world.interior_stream_radius_m",
@@ -164,6 +171,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "world.activate_budget_ms",
@@ -188,6 +196,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         // The spec gives no triangle budget, error bound or size floor for a proxy; these are
         // chosen with the HLOD builder (WPART-08). One budget at every level means a proxy's
@@ -251,6 +260,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "world.index_subdivisions",
