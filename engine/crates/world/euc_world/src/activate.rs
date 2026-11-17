@@ -18,9 +18,15 @@ use euc_ecs::{Entity, World};
 
 mod instances;
 mod layers;
+mod persist;
 
 use layers::{place_entity, LiveLayer, Overridden, Placed};
 pub use layers::{CellLayerActivated, CellLayerDeactivated};
+pub use persist::{
+    cell_delta_migrations, CellDelta, CellDeltas, PersistCounters, CELL_DELTA_TYPE_PATH,
+    CELL_DELTA_VERSION,
+};
+use persist::{CellPersist, PersistShared};
 
 use instances::{plan_run, step_runs, InstanceRun};
 
@@ -130,6 +136,8 @@ struct LiveCell {
     overridden: BTreeMap<u64, Overridden>,
     /// The cell's instance lists, expanded, with how far each has been spawned (WPART-11).
     instance_runs: Vec<InstanceRun>,
+    /// The cell's delta and the entities persistence follows (WPART-13).
+    persist: CellPersist,
 }
 
 /// The state of the activation pipeline: the payload kinds and what each cell has live.
@@ -143,6 +151,8 @@ pub struct Activation {
     layer_priorities: BTreeMap<DataLayerId, i16>,
     /// What places each component of a level instance, by component path.
     placers: BTreeMap<String, Box<dyn InstancePlacer>>,
+    /// The persistence hooks' rules, counters and the deltas of unloaded cells (WPART-13).
+    persist: PersistShared,
 }
 
 impl std::fmt::Debug for Activation {
@@ -317,7 +327,14 @@ impl Activation {
         world: &mut World,
     ) -> Result<StepProgress, WorldError> {
         if !self.cells.get(&cell).is_some_and(|live| live.staged) {
-            self.cells.entry(cell).or_default();
+            if !self.cells.contains_key(&cell) {
+                // WPART-13: the cell starts from the delta it left last time.
+                let live = LiveCell {
+                    persist: CellPersist::begin(&mut self.persist, cell),
+                    ..LiveCell::default()
+                };
+                self.cells.insert(cell, live);
+            }
             self.stage(cell, payloads, world)?;
             if let Some(live) = self.cells.get_mut(&cell) {
                 live.staged = true;
@@ -342,6 +359,7 @@ impl Activation {
                 live.next.1 += 1;
                 let placed = place_entity(
                     &mut self.counters,
+                    &mut self.persist,
                     &self.layer_priorities,
                     live,
                     cell,
@@ -363,6 +381,7 @@ impl Activation {
             None,
             &self.placers,
             &mut self.counters,
+            &mut self.persist,
             live,
             cell,
             payloads,
@@ -372,6 +391,36 @@ impl Activation {
         live.instance_runs = runs;
         if stepped? == StepProgress::Working {
             return Ok(StepProgress::Working);
+        }
+        // WPART-13: last, the entities the cell adopted before it unloaded.
+        if !live.activated && self.persist.enabled {
+            while budget.entities_left > 0 {
+                let Some((guid, values)) = live.persist.next_added() else {
+                    break;
+                };
+                if world.guid_entity(guid).is_some() {
+                    // Live already: released again, or restored by the save. Keep that one.
+                    self.counters.guids_already_live += 1;
+                    continue;
+                }
+                budget.entities_left -= 1;
+                let entity = world.spawn();
+                live.entities.push(entity);
+                self.counters.entities_spawned += 1;
+                if world.assign_guid(entity, guid).is_err() {
+                    continue;
+                }
+                for (path, value) in &values {
+                    // A component this build no longer has is left out; the cell still loads.
+                    if world.set_value(entity, path, value).is_err() {
+                        self.persist.dropped_component();
+                    }
+                }
+                live.persist.added_spawned(&mut self.persist, entity, guid);
+            }
+            if live.persist.has_added_left() {
+                return Ok(StepProgress::Working);
+            }
         }
         if !live.activated {
             live.activated = true;
@@ -430,6 +479,8 @@ impl Activation {
                 return StepProgress::Working;
             }
             live.entities.pop();
+            // WPART-13: what the player changed is read back before the entity goes.
+            live.persist.retire(&mut self.persist, world, entity);
             // Gameplay may have despawned it already; that is not an error.
             if world.despawn(entity).is_ok() {
                 budget.entities_left -= 1;
@@ -438,7 +489,10 @@ impl Activation {
         }
         let was_active = live.activated;
         let loaded = std::mem::take(&mut live.loaded_kinds);
-        self.cells.remove(&cell);
+        if let Some(live) = self.cells.remove(&cell) {
+            // WPART-13: the cell's delta goes back to the store.
+            live.persist.finish(&mut self.persist, world, cell);
+        }
         for index in loaded.into_iter().rev() {
             self.kinds[index].1.on_unloaded(cell, world);
         }

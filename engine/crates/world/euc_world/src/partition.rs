@@ -29,7 +29,8 @@ use crate::{
 pub struct WorldPartition<B = Vec<u8>> {
     planner: StreamingPlanner,
     streamer: CellStreamer<B>,
-    activation: Activation,
+    // `pub(crate)`: the persistence hooks forward to it (WPART-13, `activate/persist.rs`).
+    pub(crate) activation: Activation,
     sources: Vec<PlannerSource>,
     /// The world's data layers and their states (WPART-10).
     layers: DataLayerTable,

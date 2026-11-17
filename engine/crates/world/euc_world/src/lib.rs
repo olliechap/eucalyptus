@@ -30,6 +30,11 @@
 //! [`InstanceRecord`]s with a transform and overrides; activation spawns each instance's
 //! entities with guids derived from the instance's, so one cooked payload serves them all.
 //!
+//! Persistence hooks (WPART-13): with [`Activation::enable_persistence`], a cell that unloads
+//! leaves a [`CellDelta`] (entities removed, components changed as patches, entities added),
+//! and a cell that loads is spawned with it applied. [`CellDeltas`] is the plain data a save
+//! system writes and reads back.
+//!
 //! Axes: the grid lies on the ground plane. A cell's `x` runs along world X and its `y` along
 //! world Z; world Y is up and only vertical slabs divide it.
 
@@ -59,6 +64,11 @@ mod types;
 pub use activate::{
     Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellPayloadKind,
     WorldActivator,
+};
+// Persistence hooks (WPART-13).
+pub use activate::{
+    cell_delta_migrations, CellDelta, CellDeltas, PersistCounters, CELL_DELTA_TYPE_PATH,
+    CELL_DELTA_VERSION,
 };
 pub use bridge::IoBridge;
 pub use debug::{draw_debug_cells, DebugCell, DebugLookahead};

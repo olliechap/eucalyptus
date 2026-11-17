@@ -152,6 +152,10 @@ pub enum WorldError {
         kind: &'static str,
         reason: String,
     },
+    /// A cell delta that is damaged or malformed, or a persistence call made at the wrong
+    /// time (WPART-13).
+    #[error("bad cell delta: {0}")]
+    BadDelta(String),
     #[error("level instance nesting exceeds depth {0}")]
     InstanceDepth(u8),
     #[error("streaming budget exceeded: {0}")]

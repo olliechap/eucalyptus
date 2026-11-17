@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers and level instances (WPART-10 and WPART-11, review); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers and level instances (WPART-10 and WPART-11, review); persistence hooks (WPART-13, review); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,7 +18,9 @@ drives it from streaming sources, looking ahead of moving ones (WPART-05, review
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
 three together. Data layers (WPART-10, review) have three states, conditions and an override
 order, and switch on active cells as a diff. Level instances (WPART-11, review) place a level
-cooked once many times, with derived guids, transforms and overrides. The spatial index is built too
+cooked once many times, with derived guids, transforms and overrides. Persistence hooks (WPART-13,
+review) keep what the player changed in a cell as a `CellDelta` of reflection patches, captured as
+the cell unloads and applied as it loads; the save system's side is GAME-45. The spatial index is built too
 (WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
 (WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
@@ -2289,14 +2291,234 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06, REFL-05, GAME-43 | todo |
+| P4 | M | WPART-06, REFL-05, GAME-43 | review |
 
-**Scope.** Per-cell dirty state (destroyed props, moved vehicles, opened doors) saved as reflection
-patches so a reloaded cell shows the player's changes. Destroyed authored entities move from the
-save's global tombstone list (GAME-43) into each cell's delta, with a save schema bump and a
-migration, and the cell loader despawns them before the cell activates.
+**Goal.** A cell that unloads and loads again shows what the player changed: destroyed props
+stay gone, changed components keep their values, entities given to a cell come back with it.
+Each cell's changes are a `CellDelta` of reflection patches against the cooked cell, captured
+as the cell deactivates, applied as it activates, and held as plain data (`CellDeltas`) that a
+save system writes and reads back. Destroyed authored entities live in their cell's delta; a
+save's older global tombstone list is taken in and placed cell by cell.
 
-**Spec.** What to build item 17.
+**Read first.** Module spec: What to build item 17, "Cell state machine" (Deactivating captures
+the cell's dirty state), "Data formats" (persistence patch log), the Known trap about `f32`
+positions relative to the local origin, invariants 3, 4 and 7. Gameplay-framework spec:
+"Save/load in a streamed world"; GAME-43 in its build spec and `euc_gameplay/src/save.rs`
+(`Tombstones`, `destroy`, `CellDelta { cell, data }`). `euc_world/src/activate.rs`,
+`activate/layers.rs` (`place_entity`, the override order), `activate/instances.rs`;
+`euc_reflect/src/patch.rs` (`Patch::diff`, `apply`) and `migrate.rs` (`encode_versioned`,
+`decode_versioned`, `MigrationSet`); `euc_ecs` (`get_value`, `set_value`, `reflected_names`,
+`guid_entity`, `assign_guid`, `is_alive`).
+
+**Change.** `euc_world`: new `src/activate/persist.rs` (the delta, its encoding, the store, the
+hooks' state, the public calls on `Activation` and `WorldPartition`) and
+`tests/persistence.rs`; hook calls, each marked `WPART-13`, in `src/activate.rs`,
+`src/activate/layers.rs` and `src/activate/instances.rs`; `WorldError::BadDelta` in
+`src/types.rs`; `WorldPartition::activation` becomes `pub(crate)` in `src/partition.rs`; the
+exports in `src/lib.rs`. `euc_gameplay` is not changed: its half is GAME-45.
+
+**Where each half lives.** `euc_world` is L3 and the save system (`euc_gameplay`) is L4, so
+this crate cannot call it. `euc_world` owns the delta: the data type, its versioned encoding,
+capture and apply, and the intake for tombstones that have no cell yet. The save system owns
+the file: it calls `capture_deltas`, writes each cell's bytes into `SaveGame.cells`
+(`CellDelta { cell: CellId::to_bits(), data: CellDelta::encode() }`), and hands them back with
+`load_deltas`. That wiring is GAME-45, an outline in the gameplay-framework build spec, because
+the saves run inside the world as a system while the partition lives beside it, and joining
+the two changes `euc_gameplay`'s save API, which other open work shares.
+
+**API.**
+
+```rust
+pub const CELL_DELTA_VERSION: u16 = 1;
+pub const CELL_DELTA_TYPE_PATH: &str = "euc_world::CellDelta";
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellDelta {
+    pub removed: BTreeSet<EntityGuid>,
+    pub changed: BTreeMap<EntityGuid, BTreeMap<String, Patch>>,   // by component path
+    pub added: BTreeMap<EntityGuid, BTreeMap<String, Value>>,     // by component path
+}
+impl Reflect for CellDelta { /* a struct at CELL_DELTA_VERSION under CELL_DELTA_TYPE_PATH */ }
+impl CellDelta {
+    pub fn is_empty(&self) -> bool;
+    pub fn problem(&self) -> Option<String>;
+    pub fn encode(&self) -> Result<Vec<u8>, WorldError>;
+    pub fn decode(bytes: &[u8]) -> Result<Self, WorldError>;      // never panics
+    pub fn decode_with(bytes: &[u8], migrations: &MigrationSet) -> Result<Self, WorldError>;
+}
+pub fn cell_delta_migrations() -> MigrationSet;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellDeltas { pub unplaced: BTreeSet<EntityGuid>, /* cells */ }
+impl CellDeltas {
+    pub fn new() -> Self;
+    pub fn get(&self, cell: CellId) -> Option<&CellDelta>;
+    pub fn set(&mut self, cell: CellId, delta: CellDelta);        // an empty delta clears
+    pub fn take(&mut self, cell: CellId) -> Option<CellDelta>;
+    pub fn iter(&self) -> impl Iterator<Item = (CellId, &CellDelta)> + '_;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+}
+
+pub struct PersistCounters { pub removed_skipped: u64, pub tombstones_placed: u64,
+    pub patches_applied: u64, pub patches_dropped: u64, pub added_spawned: u64,
+    pub entities_captured: u64, pub removals_recorded: u64 }
+
+impl Activation {
+    pub fn enable_persistence(&mut self) -> Result<(), WorldError>;
+    pub fn persistence_enabled(&self) -> bool;
+    pub fn always_persist(&mut self, type_path: &str);
+    pub fn never_persist(&mut self, type_path: &str);
+    pub fn load_deltas(&mut self, deltas: CellDeltas) -> Result<(), WorldError>;
+    pub fn capture_deltas(&self, world: &World) -> CellDeltas;
+    pub fn stored_deltas(&self) -> &CellDeltas;
+    pub fn persist_counters(&self) -> PersistCounters;
+    pub fn release_entity(&mut self, world: &World, entity: Entity) -> Option<CellId>;
+    pub fn adopt_entity(&mut self, world: &World, cell: CellId, entity: Entity)
+        -> Result<(), WorldError>;
+}
+// WorldPartition forwards enable_persistence, always_persist, never_persist, load_deltas,
+// capture_deltas, release_entity and adopt_entity.
+pub enum WorldError { /* … */ BadDelta(String) }
+```
+
+**Steps.**
+1. The delta. `removed`: authored entities that are not spawned again. `changed`: per authored
+   entity and component path, the `Patch` from what activation wrote to what the component
+   holds. `added`: entities the cell adopted, with their reflected components in full. Maps
+   and sets, so the same content is the same value whatever order it was built in.
+2. The encoding: `encode_versioned` of the delta's value form (guids as their 16 hex digits,
+   lists ascending by guid and path, a patch as `Patch::to_value`) under
+   `CELL_DELTA_TYPE_PATH` at `CELL_DELTA_VERSION`. `decode` runs `cell_delta_migrations()`
+   (empty at version 1), refuses a newer version, anything out of order or malformed, a value
+   that holds more than a delta, and bytes at this version that are not the one encoding of
+   their content. It never panics.
+3. Capture is a diff, not a log. With persistence on, every entity a cell spawns is followed:
+   what activation wrote for each component is read back and kept as bytes (the baseline).
+   When the entity is about to be despawned for unload, each baseline component is read again
+   and, where the bytes differ, `Patch::diff(baseline, now)` goes in the delta; an entity that
+   is no longer alive goes in `removed`. So capture is sliced by the activation budget with
+   the despawn, an untouched cell leaves an empty delta, and a value put back as cooked
+   leaves nothing. The cell's delta returns to the store when its deactivation completes.
+4. Apply, as the cell activates: an entity in `removed` is skipped from every source (base
+   payload, data layer, level instance); a changed one is spawned as authored, its baseline
+   taken, then patched; added ones are spawned last, within the budget, before the cell is
+   `Active`. A patch or added component that no longer fits (field or component gone) is
+   dropped and counted; the cell never fails for its delta.
+5. Data layers. When a layer's override arrives on or leaves a live entity, or the entity is
+   spawned again for a new owner, the player's changes are read back first and put on top of
+   the new values, the baseline becomes what the layer wrote, and what is kept to put back is
+   the authored value, not the player's. So an override is never saved as a change, and a
+   change survives the switch. A layer's entities are captured as the layer leaves an active
+   cell. Delta entries for entities not spawned this time (their layer is off) are kept.
+6. Which components. An authored entity: the components activation wrote (the cook's), plus
+   any path named by `always_persist`, saved whole. An adopted entity: every reflected
+   component it holds. `never_persist` keeps a path out of both, and out of patching. A
+   component the game removed is not recorded (the ECS has no removal by path).
+7. Leaving and joining. `release_entity` takes an entity out of its cell: the cell no longer
+   despawns it and lists it as removed, so the authored copy never comes back beside it.
+   `adopt_entity` gives a live entity with a guid to an active cell, which saves it in
+   `added`. A vehicle carried from one cell to another is a release and an adopt.
+8. Tombstones without a cell. `CellDeltas::unplaced` holds destroyed authored guids whose cell
+   is not known (GAME-43's global list). When a cell is about to spawn an entity with such a
+   guid, the guid moves into that cell's `removed`. `capture_deltas` returns the ones still
+   unplaced.
+9. `capture_deltas` reads every live cell in full, without unloading, and merges the stored
+   deltas: what a save writes. `load_deltas` replaces the store and is refused while cells
+   are live, as is turning persistence on, because live entities have no baseline.
+
+**Tests.** `tests/persistence.rs`. The bytes: `a_delta_reads_back_what_was_written`,
+`the_delta_bytes_do_not_depend_on_the_order_it_was_built_in`, `a_malformed_delta_is_refused`,
+`a_delta_from_a_newer_build_is_refused`, `a_damaged_delta_never_panics_the_reader` (every
+truncation and 20,000 seeded damages), `bytes_that_hold_more_than_a_delta_are_refused`. Unload
+and reload on `ScriptedIo` with a real `World`: `an_untouched_cell_leaves_no_delta`,
+`a_changed_component_survives_unload_and_reload_as_a_patch_of_what_changed`,
+`a_destroyed_entity_stays_gone_after_reload`,
+`with_persistence_off_a_cell_comes_back_as_cooked`,
+`persistence_is_set_up_before_cells_are_live`,
+`a_save_taken_from_live_cells_loads_into_a_fresh_world`,
+`the_same_edits_give_the_same_bytes_whatever_order_they_were_made_in`,
+`capture_is_sliced_with_the_despawn`, `a_cell_unwanted_part_way_in_keeps_its_delta`,
+`a_patch_that_no_longer_fits_is_dropped_and_the_cell_still_loads`,
+`an_unplaced_tombstone_is_taken_by_the_cell_that_authors_it`. Leaving and joining:
+`a_released_entity_outlives_its_cell_and_is_not_spawned_again`,
+`an_adopted_entity_is_saved_whole_and_comes_back_with_its_cell`,
+`an_entity_carried_from_one_cell_to_another_lives_in_the_second`,
+`components_are_kept_out_or_kept_whole_by_rule`. Layers and instances:
+`a_players_change_survives_layer_switches_and_an_override_is_not_a_change`,
+`a_destroyed_entity_comes_back_from_no_layer`,
+`the_entities_of_a_level_instance_keep_their_changes`. The property
+(`random_edits_and_destroys_survive_any_number_of_cycles`): 24 seeds of 14 rounds over five
+cells with slices of 3, 7 and 2,000 and jittery IO; random edits, destroys and puttings-back,
+cells unloaded and reloaded at random and part way, the whole state saved to bytes and loaded
+into a fresh world every fifth round; after every round the world matches a model, the deltas
+hold exactly what differs from the cook, and the cell nobody touched has none. The whole
+partition: `a_player_who_leaves_and_comes_back_finds_the_changes`.
+
+**Settings.** None. Persistence is turned on by the code that saves, not by a setting.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_world` still names no component type and does not depend on `euc_gameplay`.
+Nothing is captured or applied outside `WorldPartition::update` except `capture_deltas`, which
+only reads. With persistence off, activation does no extra reads and keeps no baseline. No
+map with a default hasher; a delta's bytes do not depend on the order of edits.
+
+**Built (review).** As above, for the `euc_world` half. Provisional on: WPART-06 (review),
+REFL-05 (review), GAME-43 (review). Differences from the outline and the module spec, each
+chosen here:
+- **The save side is GAME-45, not built here.** `euc_gameplay` is unchanged: no schema bump
+  and no migration were needed in this crate's half, because the old global tombstone list
+  is taken in as it is (`CellDeltas::unplaced`) and each guid moves into its cell's delta when
+  that cell next activates. A save migration cannot do that move itself: it sees only the
+  save, not the manifest, so it cannot know which cell authors a guid. GAME-45 fills
+  `SaveGame.cells`, feeds `unplaced` from `global.tombstones`, and decides whether the schema
+  number changes.
+- **A delta is three lists, not one list of `(EntityGuid, Patch)`.** The patch is per
+  component, keyed by the component's path, because reflection reads and writes one
+  component at a time; removed and added entities are lists of their own.
+- **Capture is a diff against a baseline kept while the entity is live**, not dirty flags or
+  an edit log. Nothing has to tell the partition that something changed, the result does not
+  depend on the order of edits, and a change that was undone costs nothing. The price is
+  memory and time while persistence is on: one binary copy of each authored component of
+  each live entity, and one read-back per component at spawn and at despawn. Persistence is
+  off by default, so a server that never saves pays nothing.
+- **The baseline is what activation wrote, read back from the world**, not the payload bytes:
+  a level instance's placer and overrides, a data layer's override and any defaulting in the
+  component's own `from_value` are then part of the cook, not of the player's changes.
+- **The capture happens as each entity is despawned**, in the slice, not in one pass when
+  deactivation starts (the module spec's order). Entities still waiting for their slice can
+  still change, and what is saved is what they held when they went.
+- **Destroyed means despawned.** The partition finds an authored entity gone and records it;
+  it does not need `euc_gameplay::destroy` or `Persistent`. An entity that should leave its
+  cell without being destroyed is released.
+- **Released and adopted entities are explicit calls.** The partition does not watch
+  positions (it names no position component), so nothing moves between cells by itself: an
+  entity that wanders stays its home cell's, and is saved there with its new position.
+- **A removed component is not recorded**, and a component added in play is saved only when
+  its path is named with `always_persist`: runtime components are often handles and caches.
+- **Positions are whatever the components hold.** A `WorldPos` in `f64` round-trips exactly
+  (tested to half a micrometre at 100 km). A component that stores something relative to the
+  local origin must be named with `never_persist`; nothing here can tell.
+- **Stale entries are kept.** A delta entry for a guid the cell did not spawn this time is
+  kept, because its data layer may be off. An entry for content a re-cook removed therefore
+  stays until the save is discarded; the changed components of an entity that is spawned are
+  recomputed each time, so those clean themselves.
+- **`load_deltas` needs an unloaded world.** Loading a save into a running world is: unload
+  every cell, `load_deltas`, stream in again. GAME-45 owns that sequence.
+
+Still open:
+- Person check: the delta format (`CELL_DELTA_TYPE_PATH`, version 1, the value layout in
+  `activate/persist.rs`). Format changes are human-reviewed; from here on a layout change
+  needs a version bump and a step in `cell_delta_migrations`.
+- Person check: the rules chosen above for which components are saved (`always_persist`,
+  `never_persist`, no removed components) and for entities that leave or join a cell
+  (`release_entity`, `adopt_entity`).
+- GAME-45: the save side. Until it is built, nothing writes a delta to a file.
+- The memory and time of the baseline are not measured; they belong with the activation
+  budget bench (WPART-14).
+- The delta is not compressed and holds reflection values with field names; zstd through
+  `euc_compress` belongs to the save file (GAME-45).
 
 ### WPART-14 Budgets, metrics and debug views
 
