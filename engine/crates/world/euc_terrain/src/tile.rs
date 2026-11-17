@@ -19,11 +19,12 @@ pub const MAX_HEIGHT_SCALE_LOG2: i8 = 0;
 /// The parts of a tile, for [`HeightfieldTile::new`]. `n` is `resolution`, `q` is `n - 1`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct TileParts {
-    /// A level-0, slab-0 cell.
+    /// A slab-0 cell: a leaf cell for a terrain tile, or a cell of a higher level for a far
+    /// (HLOD) heightfield, which covers that whole cell at a coarser spacing.
     pub cell: CellId,
     /// [`TILE_RESOLUTION`] or [`HERO_TILE_RESOLUTION`].
     pub resolution: u16,
-    /// Metres between samples: the grid's leaf size over `q`.
+    /// Metres between samples: the cell's size over `q`.
     pub spacing_m: f32,
     /// The height step is `2^height_scale_log2` metres.
     pub height_scale_log2: i8,
@@ -85,8 +86,8 @@ impl HeightfieldTile {
         if parts.resolution != TILE_RESOLUTION && parts.resolution != HERO_TILE_RESOLUTION {
             return Err(bad("resolution is not 129 or 513"));
         }
-        if parts.cell.level() != 0 || parts.cell.slab() != 0 {
-            return Err(bad("cell is not a level-0, slab-0 cell"));
+        if parts.cell.slab() != 0 {
+            return Err(bad("cell is not a slab-0 cell"));
         }
         if !(parts.spacing_m.is_finite() && parts.spacing_m > 0.0) {
             return Err(bad("spacing is not a positive number"));
@@ -154,6 +155,23 @@ impl HeightfieldTile {
 
     pub fn cell(&self) -> CellId {
         self.cell
+    }
+
+    /// The tile taken apart again, as [`HeightfieldTile::new`] takes it.
+    pub fn into_parts(self) -> TileParts {
+        TileParts {
+            cell: self.cell,
+            resolution: self.resolution,
+            spacing_m: self.spacing_m,
+            height_scale_log2: self.height_scale_log2,
+            height_offset_steps: self.height_offset_steps,
+            heights: self.heights.into_vec(),
+            normals: self.normals.into_vec(),
+            weights: self.weights.into_vec(),
+            layer_ids: self.layer_ids[..usize::from(self.layer_count)].to_vec(),
+            holes: self.holes.into_vec(),
+            quad_material: self.quad_material.into_vec(),
+        }
     }
 
     /// Samples per side: 129 or 513.
@@ -476,10 +494,6 @@ pub(crate) mod tests {
         let cases: Vec<(&str, Change)> = vec![
             ("resolution", Box::new(|p| p.resolution = 128)),
             (
-                "level",
-                Box::new(|p| p.cell = CellId::new(1, 0, 0, 0).unwrap()),
-            ),
-            (
                 "slab",
                 Box::new(|p| p.cell = CellId::new(0, 0, 0, 3).unwrap()),
             ),
@@ -510,6 +524,13 @@ pub(crate) mod tests {
                 "{name}"
             );
         }
+        // A cell of a higher level is a far heightfield, and a tile comes apart as it was made.
+        let mut far = ok.clone();
+        far.cell = CellId::new(3, 2, 1, 0).unwrap();
+        far.spacing_m = 8.0;
+        let tile = HeightfieldTile::new(far.clone()).unwrap();
+        assert_eq!(tile.size_m(), 1024.0);
+        assert_eq!(tile.into_parts(), far);
         let mut p = ok;
         p.layer_ids = (0..9).map(TerrainLayerId).collect();
         assert_eq!(

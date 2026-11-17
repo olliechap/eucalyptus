@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, review), roads (TERR-07, review), CDLOD drawing (TERR-04, review) |
+| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), roads (TERR-07, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,7 +17,10 @@ built at cook time (TERR-07, review): `SplineRoad` and its curve, the height con
 on source tiles, junctions, road and junction meshes per cell, and the `MTRD` road data (lane
 runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_render`'s
 `TerrainFeature` mirrors resident tiles into a GPU tile pool and draws CDLOD patches into the
-G-buffer and shadow depth, a plain grey until layers are drawn. Nothing streams or collides yet. The other work packages are outlines; each is expanded into a
+G-buffer and shadow depth, a plain grey until layers are drawn. Terrain streams (TERR-02,
+review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, far heightfields
+and foliage instances into the world with their cells. Nothing collides yet, and no plugin wires
+the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
 Settings: 10 keys, 3 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
@@ -313,12 +316,186 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-01, WPART-06 | todo |
+| P4 | M | TERR-01, WPART-06 | review |
 
-**Scope.** The `terrain`, `foliage` and `terrain_hlod` payload kinds on world partition's fake IO.
-Gate: the activation budget bench.
+**Goal.** Terrain arrives and leaves with its cells. World partition streams three kinds of
+terrain payload: a leaf cell's tile, a far heightfield over a cell of a higher level, and a leaf
+cell's persistent foliage. While a cell is active its tile is a resident tile of the world's
+`Terrain`, and `sample` reads the finest far heightfield where no leaf tile is resident.
 
-**Spec.** Task slicing step 3.
+**Read first.** Module spec: "Data flow", "Height sampling on CPU", "Foliage and scatter"
+(persistent foliage), "Data formats and schemas" (foliage payload, HLOD heightfields), the
+world-partition row of Integration points, the tile activation row of the budget table, module
+rule 3 (terrain never blocks on IO) and the fuzz row of Testing. `CellPayloadKind` and
+`Activation` in `euc_world/src/activate.rs`; `ScriptedIo` and the rig in
+`euc_world/tests/activation.rs`; `ManifestBuilder` in `euc_world_cook`; `SourceSet` in
+`euc_terrain_cook/src/lib.rs`.
+
+**Change.**
+- `euc_terrain`: `src/payload.rs` (the kinds), `src/foliage.rs` (instances, the `MTFL` payload,
+  `FoliageInstances`); far heightfields in `src/terrain.rs`; `HeightfieldTile` accepts a cell of
+  any level and gains `into_parts`; `tests/bench_activation.rs`; foliage cases in
+  `tests/reader_robustness.rs`.
+- `euc_terrain_cook`: `src/far.rs` (`SourceSet::cook_far`), `tests/payloads.rs`, and
+  dev-dependencies on `euc_asset_db`, `euc_ecs` and `euc_world_cook` for that test.
+- Module spec: the tile activation budget row names `bench_tile_activation`;
+  `verify/baselines/reference/euc_terrain.json` gains its row.
+
+**API.**
+
+```rust
+// euc_terrain
+pub const TERRAIN_KIND: &str = "terrain";
+pub const TERRAIN_HLOD_KIND: &str = "terrain_hlod";
+pub const FOLIAGE_KIND: &str = "foliage";
+pub struct TerrainTileKind { /* grid, staged tiles */ }
+impl TerrainTileKind {
+    pub fn tiles(grid: GridDesc) -> TerrainTileKind;     // "terrain", server-relevant
+    pub fn far_tiles(grid: GridDesc) -> TerrainTileKind; // "terrain_hlod", client only
+    pub fn staged(&self) -> usize;
+}
+impl CellPayloadKind for TerrainTileKind {}
+pub struct FoliageKind { /* staged instance lists */ }
+impl FoliageKind { pub fn new() -> FoliageKind; pub fn staged(&self) -> usize; }
+impl CellPayloadKind for FoliageKind {}                  // "foliage", server-relevant
+pub fn register_payload_kinds(activation: &mut Activation, grid: GridDesc)
+    -> Result<(), WorldError>;
+
+impl HeightfieldTile { pub fn into_parts(self) -> TileParts; } // cell: any level, slab 0
+impl Terrain {
+    pub fn insert_far_tile(&mut self, tile: HeightfieldTile)
+        -> Result<Option<HeightfieldTile>, TerrainError>;
+    pub fn remove_far_tile(&mut self, cell: CellId) -> Option<HeightfieldTile>;
+    pub fn far_tile(&self, cell: CellId) -> Option<&HeightfieldTile>;
+    pub fn far_cells(&self) -> impl Iterator<Item = CellId> + '_;
+}
+
+pub const FOLIAGE_MAGIC: [u8; 4] = *b"MTFL";
+pub const FOLIAGE_VERSION: u16 = 1;
+pub struct FoliageInstance {
+    pub type_index: u16,
+    pub offset: [f32; 3],   // from the cell's centre on the ground plane, height 0
+    pub rotation_bits: u32, // smallest-three quaternion, 32 bits
+    pub scale_code: u8,     // 2^((code - 128) / 32)
+    pub flags: u8,
+}
+impl FoliageInstance {
+    pub fn new(type_index: u16, offset: [f32; 3], rotation: Quat, scale: f32) -> FoliageInstance;
+    pub fn rotation(&self) -> Quat;
+    pub fn scale(&self) -> f32;
+    pub fn position(&self) -> Vec3;
+}
+pub fn encode_scale(scale: f32) -> u8;
+pub struct FoliageCellData { pub cell: CellId, pub instances: Vec<FoliageInstance> }
+impl FoliageCellData {
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<FoliageCellData, TerrainError>;
+}
+pub struct FoliageInstances { /* instance lists by cell */ }
+impl Resource for FoliageInstances {}
+impl FoliageInstances {
+    pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData>;
+    pub fn remove(&mut self, cell: CellId) -> Option<FoliageCellData>;
+    pub fn cell(&self, cell: CellId) -> &[FoliageInstance];
+    pub fn instance(&self, id: FoliageInstanceId) -> Option<&FoliageInstance>;
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+}
+
+// euc_terrain_cook
+impl SourceSet {
+    /// One far tile for every cell of `level` (1 to the top level, at most 7) over a source.
+    pub fn cook_far(&self, level: u8) -> Result<Vec<HeightfieldTile>, TerrainCookError>;
+}
+```
+
+**Steps.**
+1. The kinds follow the callbacks' contract: `on_loaded` decodes and stages (a payload that
+   does not decode, is for another cell, or is on the wrong level for its kind fails the cell
+   with `WorldError::PayloadDecode`); `on_activate` moves the staged data into the world's
+   resource, making the `Terrain` on the kind's grid or the `FoliageInstances` on first use;
+   `on_deactivate` takes it out; `on_unloaded` drops what is still staged. Nothing reads a
+   file or waits.
+2. A far heightfield is a `HeightfieldTile` whose cell is of level 1 or higher: 129² samples
+   at that cell's size over 128, the same payload. `Terrain` keeps far tiles apart from leaf
+   tiles; `sample` walks up from the leaf cell to the first level with a resident far tile
+   and reports `Hlod(spacing)`.
+3. `cook_far(level)` builds, for each cell of the level over any source, a source tile from
+   the leaf sources at every `2^level`-th sample (the owner's height, as for shared leaf
+   samples), holes over leaf cells with no source, and at most the eight heaviest layers; then
+   runs the leaf cook over a grid whose leaves are cells of that level, so far tiles of one
+   level share their edges bit for bit.
+4. Foliage: 20 bytes an instance as the module spec lays it out, sorted by type; the reader
+   checks the exact length, finite offsets and the type order. The scale table is built from
+   constants so it is the same on every machine.
+5. The bench, and the budget row that names it.
+
+**Tests.** In `euc_terrain/src/terrain.rs`: `sample_falls_back_to_the_finest_far_heightfield`.
+In `tile.rs`: `new_refuses_parts_that_do_not_make_a_tile` also covers a far cell and
+`into_parts`. In `foliage.rs`: `scales_are_log_encoded_to_within_two_percent`,
+`an_instance_keeps_its_rotation_and_scale_through_quantising`,
+`foliage_round_trips_through_its_payload`, `decode_refuses_damaged_foliage` and
+`the_resource_holds_cells_and_finds_instances_by_id`. In
+`euc_terrain/tests/reader_robustness.rs`:
+`random_and_damaged_bytes_never_panic_the_foliage_reader` (6,000 seeded cases). In
+`euc_terrain/tests/bench_activation.rs`:
+`the_bench_cycle_makes_the_tile_resident_and_takes_it_out` and the ignored
+`bench_tile_activation`. In `euc_terrain_cook/src/far.rs`:
+`far_tiles_follow_the_ground_at_their_spacing`,
+`far_tiles_share_their_edges_and_have_holes_over_missing_leaves`,
+`a_coarser_level_covers_more_with_fewer_tiles_and_feeds_sampling` and
+`levels_outside_the_grid_are_refused`. In `euc_terrain_cook/tests/payloads.rs`, on
+`ScriptedIo` with a cooked manifest: `the_three_kinds_are_registered_under_their_names`,
+`tiles_and_foliage_arrive_with_their_cells_and_leave_with_them`,
+`a_far_heightfield_stands_in_until_the_leaf_tile_arrives`,
+`a_server_loads_tiles_and_foliage_but_not_far_heightfields` and
+`a_payload_that_is_not_a_tile_of_its_cell_fails_the_cell_and_leaves_nothing`.
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook` and `cargo run -p xtask -- ci`
+pass; `cargo test --release -p euc_terrain --test bench_activation -- --ignored --nocapture`
+prints a median under 0.3 ms.
+
+**Review.** No kind reads a file, sleeps or blocks. A failed `on_loaded` leaves nothing in
+the world or staged. `FoliageCellData::decode` cannot panic or allocate past the bytes given.
+`euc_terrain` gained no dependency.
+
+**Built (review).** As above. Provisional on: TERR-01 (review), WPART-06 (review).
+Choices the module spec leaves open or that differ from its text, made here and for a person to
+confirm:
+- **A far heightfield is the tile format on a higher-level cell**, not a format of its own:
+  one reader, one cook path, and shared edges for free. The spec's baked albedo and normal
+  thumbnail (the virtual texture's mip tail) is not in it; it belongs with the virtual texture
+  (TERR-06). `HeightfieldTile` therefore no longer refuses cells above level 0; `Terrain`
+  keeps the two apart.
+- **Levels**: `cook_far` takes any level from 1 to the top (at most 7, where a far quad is one
+  leaf cell). The spec names 4, 16 and 64 m spacing on L2 to L7 cells; which levels a world
+  cooks is the caller's choice.
+- **Servers** load `terrain` and `foliage` and skip `terrain_hlod`.
+- **Foliage scale** is `2^((code − 128) / 32)`: 1/16 to just under 16 in steps of 2.2%.
+  **Instance ids** are indices in the cell's list, so a re-cook that reorders a cell changes
+  them; TERR-08, which writes the lists (by type, then Morton order), owns keeping them stable.
+- **Data layers**: a kind takes its payload from any layer; if a cell has the same kind in two
+  loaded layers the last one loaded wins. Nothing cooks terrain into a data layer yet.
+- **A tile that does not fit the world's grid** at activation is left out rather than failing
+  the cell, because the cell's entities already exist by then; `on_loaded` cannot check it
+  without the world's grid being the kind's, which it is in every correct cook.
+- **No plugin.** `register_payload_kinds` is a function on `Activation`; a `TerrainPlugin`
+  that calls it and adds the render feature waits for world partition's own plugin (its
+  runtime wiring is not built yet) and for the client's feature list.
+- **The render feature does not draw far heightfields** yet: it mirrors leaf tiles only.
+- The bench covers decode, staging and the `Terrain` insert and removal; the collider half of
+  the budget row comes with TERR-03. No `euc.terrain.activate` span is emitted: the kinds are
+  called on the thread that runs activation, and a span needs a diagnostics dependency the
+  shared crate does not have. On the build container the median was 0.011 ms.
+
+Still open:
+- Person check: approve the new `bench_tile_activation` row in
+  `verify/baselines/reference/euc_terrain.json` and the edited budget row (protected path).
+- Person check: the `MTFL` version 1 layout (the module spec asks for human review of payload
+  formats).
 
 ### TERR-03 Physics collider export
 
