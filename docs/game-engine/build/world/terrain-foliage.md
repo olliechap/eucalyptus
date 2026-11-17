@@ -1098,7 +1098,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-02, GEOM-05 | todo |
+| P4 | L | TERR-02, GEOM-05, GEOM-15 | todo |
 
 **Scope.** Cook-time scatter, instance payloads, geometry instancing and geometry-baked impostors.
 Gate: `forest_dense` performance.

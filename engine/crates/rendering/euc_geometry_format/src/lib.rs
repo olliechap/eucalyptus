@@ -17,6 +17,7 @@
 //! its boundary locked, any such cut has no cracks.
 
 mod codec;
+pub mod impostor;
 
 pub use codec::{decode, encode, FORMAT_VERSION, MAGIC};
 

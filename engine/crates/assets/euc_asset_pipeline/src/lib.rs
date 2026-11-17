@@ -29,6 +29,8 @@ mod fbx_import;
 mod gltf_import;
 pub mod hot_reload;
 mod image_import;
+#[cfg(feature = "mesh")]
+pub mod impostor_cook;
 pub mod ir;
 mod mesh;
 #[cfg(feature = "mesh")]
