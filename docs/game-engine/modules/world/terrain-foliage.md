@@ -55,6 +55,17 @@ Layers (TERR-05, review): `TerrainLayer` (a colour, a roughness, a blend contras
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
 
+Nav and surface exports (TERR-11, review): `HeightfieldTile::nav_grid` and `Terrain::nav_grid`
+give a leaf tile as a `TerrainNavGrid`, plain numbers for the navmesh builder: the tile's heights
+(exact in `f32` above the tile's height offset) and a `NavQuad` per quad, which is the
+`TerrainNavArea` of the quad's dominant layer (`Ground`, `Road`, `Sidewalk`, `Grass`, `Water`), a
+steep bit where either triangle rises more than `terrain.nav_steep_grade_pct`, or a hole.
+Navigation's `HeightGrid` source (`euc_nav_build`) bakes from such a grid with the same triangle
+split; the caller copies one into the other and maps the areas to its own, so there is no crate
+edge. `TerrainLayer` carries `surface` (the value of physics' `SurfaceType`) and `nav_area`, and
+`Terrain::surface_at` returns the surface of the layer under a position. Gate test:
+`a_road_through_terrain_bakes_with_its_areas` in `euc_terrain_cook/tests/nav_export.rs`.
+
 Where the code differs from the text below (build spec, TERR-01, for a person to confirm):
 `sample` interpolates over the two triangles of a quad, not bilinearly; a tile's heights are on a
 power-of-two lattice (scale exponent and whole-step offset, not free `f32` values); the tile has
@@ -66,13 +77,15 @@ drawing (TERR-04): the render features are in a client crate of their own, not b
 feature of `euc_terrain`; the quadtree is walked on the CPU; a vertex blends on through the
 levels by distance, not by its patch's level alone. For layers (TERR-05): a layer is plain data
 with an inline colour and roughness, not an asset with material references; blend contrast acts
-on the weight, not on a height map.
+on the weight, not on a height map. For the exports (TERR-11): the nav export is a function of
+the cooked tile and the layer table, not a cooked blob of its own; `surface_at` returns the `u16`
+of a `SurfaceType`; steep is a grade, not an angle.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with materials, textures and physics
-materials, the virtual texture, foliage and its render features, the exports,
-editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
+materials, the virtual texture, foliage and its render features, the collider export with its
+per-quad physics materials, editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.

@@ -23,6 +23,8 @@
   `query.rs` and `euc_nav_build/src/polymesh.rs`; `Instant::now` in `requests.rs` for the time budget.
 - Geometry sources: `NavGeometrySource`, `NavInput::gather` and `PhysicsSource` over physics
   colliders, behind the default `physics` feature (NAV-02, review).
+  `HeightGrid` is a source over a plain grid of heights with an area per quad, which terrain's
+  nav export fills (TERR-11, review).
 - Settings and agent surface (NAV-03, review): `NavSettings::from_values` reads the build, query and
   crowd keys, `Crowd::assign_lods` sets each agent's LOD from `nav.crowd_lod_distances` and runs
   reduced and separation-only avoidance at a lower cadence, and `euc_engine_mcp` has `nav_bake`,

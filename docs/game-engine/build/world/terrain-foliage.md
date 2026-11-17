@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), layers drawn (TERR-05, review), roads (TERR-07, review) |
+| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), layers drawn (TERR-05, review), roads (TERR-07, review), nav and surface exports (TERR-11, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,12 +20,15 @@ runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_rend
 G-buffer and shadow depth. Layers are drawn (TERR-05, review): a world's `TerrainLayer`
 table and each tile's weight maps blend per pixel into colour and roughness. Terrain streams (TERR-02,
 review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, far heightfields
-and foliage instances into the world with their cells. Nothing collides yet, and no plugin wires
+and foliage instances into the world with their cells. The nav and surface exports are built
+(TERR-11, review): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
+`HeightGrid` source bakes from with no crate edge, a layer's `surface` and `nav_area`, and
+`Terrain::surface_at`. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 10 keys, 3 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
-`terrain.tile_pool_slots`). Each WP makes the keys it reads live.
+Settings: 11 keys, 4 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+`terrain.tile_pool_slots`, `terrain.nav_steep_grade_pct`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -1128,7 +1131,7 @@ replicated event.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-02, NAV-02 | doing |
+| P4 | S | TERR-02, NAV-02 | review |
 
 **Goal.** A cooked tile gives the navmesh builder its ground: the tile's triangles as plain
 numbers, each quad marked road, sidewalk, grass or water from its dominant layer and steep from
@@ -1263,6 +1266,51 @@ phase 4, live).
 **Review.** `euc_terrain` and `euc_nav_build` do not name each other outside dev-dependencies.
 The grid's triangles are the sampled surface, same diagonal. Nothing reads a file or blocks.
 The steep test uses no trigonometry.
+
+**Built (review).** As above. Provisional on: TERR-02 (review), NAV-02 (review).
+Choices the module spec leaves open or that differ from its text, made here and for a person to
+confirm:
+- **The export is a function of the cooked tile, not a second cooked blob.** Both specs say
+  navigation reads terrain as cooked data with no crate edge. The tile payload and the world's
+  layer table are that data; `HeightfieldTile::nav_grid` turns them into plain numbers and
+  `euc_nav_build::HeightGrid` bakes from plain numbers, so neither crate names the other and
+  no format exists twice. The code that owns both (a world's nav cook, NAV-07; a game; the
+  test here) copies one into the other. A separate per-cell nav blob can still be added if a
+  consumer without `euc_terrain` appears.
+- **Triangles come from the tile, not from the collider.** The spec has nav triangles coming
+  "from the cooked tiles and colliders"; the collider (TERR-03) is not built, and the tile is
+  the same surface by invariant 1. Trees and rocks will reach the bake through
+  `PhysicsSource` once they have colliders (TERR-08).
+- **Area ids stay the project's.** Terrain tags a layer `Ground`, `Road`, `Sidewalk`, `Grass`
+  or `Water` (`TerrainNavArea`); the caller maps those to its `AreaId`s. Steep is a bit beside
+  the area, not an area, so a steep road is still a road.
+- **Roads and sidewalks are areas because their layer says so**: a road spline paints its
+  `surface_layer`, and that layer's `nav_area` is `Road`. A footpath is a `Path` spline with
+  a `Sidewalk` layer. Nothing reads `LaneKind::Sidewalk` lanes for this; lanes are the lane
+  graph's (NAV-06).
+- **Steep is a grade in percent**, not an angle, so the test is squared rise over squared run
+  with no trigonometry and the same quads are steep on every machine. The spec gives no
+  threshold; 60% is chosen (`terrain.nav_steep_grade_pct`). A quad is steep if either of its
+  triangles is.
+- **`surface_at` returns `u16`**, the value of physics' `SurfaceType`, not the type: `euc_terrain`
+  has no physics dependency until the collider export, and taking rapier into every terrain
+  build for a newtype was not worth it. TERR-03 can return the type when it adds the edge, or
+  `SurfaceType` can move to `euc_physics_format`. `TerrainLayer::surface` is the same `u16`.
+- **Per-quad physics materials are not here**: they are the collider's (TERR-03), which reads
+  `TerrainLayer::surface`. Audio, VFX and tyres read the collider, so until TERR-03 they have
+  only `surface_at`.
+- **Water** is a tag a layer can carry; nothing cooks water bodies yet, so nothing sets it.
+- **Far heightfields are not exported**: nav bakes from leaf tiles only.
+- `euc_terrain` gained a dependency on `euc_reflect` (core) to read its setting.
+
+Still open:
+- Person check: the terrain-and-navigation contract above (plain grids through the caller,
+  no shared format) against the two specs' "cooked asset data, no crate edge".
+- Person check: `terrain.nav_steep_grade_pct`'s default of 60%.
+- The spec's `terrain_city_roads` test terrain does not exist (it needs procgen); the gate
+  test builds two cells of rolling ground with one road and one footpath instead.
+- The board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### TERR-12 Editor data model, agent surface and debug views
 

@@ -1931,6 +1931,7 @@ version = "0.1.0"
 dependencies = [
  "euc_ecs",
  "euc_math",
+ "euc_reflect",
  "euc_verify_harness",
  "euc_world",
  "thiserror 2.0.21",
@@ -1943,6 +1944,8 @@ dependencies = [
  "euc_asset_db",
  "euc_ecs",
  "euc_math",
+ "euc_nav",
+ "euc_nav_build",
  "euc_terrain",
  "euc_world",
  "euc_world_cook",

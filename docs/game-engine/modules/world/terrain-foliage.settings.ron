@@ -59,6 +59,23 @@
             spec: "Heightfield and LOD",
         ),
         (
+            // The spec lists "steep" among the nav area flags without a threshold. 60% (about
+            // 31 degrees) is the chosen default: steeper than any road, shallower than the
+            // default agent's 45 degree limit, so it marks ground a walker can climb but a
+            // filter may want to avoid.
+            key: "terrain.nav_steep_grade_pct",
+            name: "Steep ground grade",
+            help: "Ground rising more than this many metres per 100 m is marked steep in the data navigation is baked from. Changing it needs the navmesh baked again.",
+            section: "Terrain",
+            kind: Float(min: 5.0, max: 200.0),
+            default: 60.0,
+            unit: "%",
+            scope: Game,
+            phase: 4,
+            live: true,
+            spec: "Collision, nav and surface exports",
+        ),
+        (
             key: "terrain.vt_cache_size",
             name: "Virtual texture cache",
             help: "Texels per side of the terrain page cache, for each channel group (albedo and height, normal, ORM). Larger keeps more detail resident.",
