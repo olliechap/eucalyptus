@@ -5,18 +5,21 @@
 //! resident tiles into a pool of GPU textures and draws them with continuous levels of
 //! detail (CDLOD): patches chosen on the CPU ([`select_patches`]), blended between levels in
 //! the vertex shader ([`morphed_vertex`] is its CPU twin), into the G-buffer and the shadow
-//! depth. The ground is a plain grey until layers are drawn (TERR-05); far terrain from
-//! HLOD heightfields comes with the payload kinds (TERR-02).
+//! depth. Layers (TERR-05): each tile's eight weighted layers are blended per pixel into the
+//! G-buffer's colour and roughness ([`blend_layers`] is the shader's CPU twin). Far
+//! heightfields are not drawn yet.
 
 #![forbid(unsafe_code)]
 
 mod feature;
+mod layers;
 mod select;
 mod shader;
 
 pub use feature::{
     TerrainDebugView, TerrainFeature, TerrainRenderConfig, KEYS, TERRAIN_PASS, TERRAIN_SHADOW_PASS,
 };
+pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
 pub use select::{
     morphed_vertex, select_patches, LodConfig, Patch, PatchSource, LEAF_NODE_SAMPLES,
     MAX_LOD_LEVELS, PATCH_QUADS,

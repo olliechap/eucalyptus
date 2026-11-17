@@ -18,6 +18,8 @@ euc_asset_db = { workspace = true }
 # engine's one wrapper over meshoptimizer (WPART-08).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_reflect = { workspace = true }
+# Each HLOD proxy is a cached cook step (WPART-19).
+euc_ddc = { workspace = true }
 thiserror = { workspace = true }
 
 [lints.rust]

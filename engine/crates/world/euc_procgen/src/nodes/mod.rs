@@ -11,7 +11,12 @@
 //! | `mask.slope@1` | height | mask | Steepness between two angles |
 //! | `mask.curvature@1` | height | mask | Ridges and valleys |
 //! | `mask.distance@1` | mask | mask | Falloff with distance from where a mask is set |
+//! | `climate.temperature@1` | height | mask | Temperature from altitude and latitude |
+//! | `climate.moisture@1` | optional `water`, `rain`, `height` | mask | Moisture from nearby water, rain and altitude |
+//! | `biome.classify@1` | `temperature`, `moisture`, optional `slope`, `water` | `biome` | A biome index per sample from a Whittaker-style table |
+//! | `biome.weight@1` | `biome` | mask | 1 where the biome map holds one index |
 
+pub mod climate;
 mod fieldops;
 mod masks;
 mod noise;
@@ -39,6 +44,10 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(masks::Slope),
         Box::new(masks::Curvature),
         Box::new(masks::Distance),
+        Box::new(climate::Temperature),
+        Box::new(climate::Moisture),
+        Box::new(climate::Classify),
+        Box::new(climate::Weight),
     ];
     for node in nodes {
         registry.register(node)?;

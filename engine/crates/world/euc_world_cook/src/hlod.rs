@@ -116,6 +116,14 @@ pub enum HlodError {
     StaleMesh { guid: u64, mesh: AssetId },
     #[error("the proxy of cell {cell} could not be built: {reason}")]
     Proxy { cell: CellId, reason: String },
+    /// A proxy's cook step failed ([`crate::HlodCooker`]). The reason is the step's own error.
+    #[error("the HLOD step of cell {cell} failed: {reason}")]
+    Step { cell: CellId, reason: String },
+    /// Two cooks of one proxy gave different bytes. Nothing was cached.
+    #[error("the HLOD step of cell {cell} is not deterministic: {detail}")]
+    NotDeterministic { cell: CellId, detail: String },
+    #[error("the derived-data cache: {0}")]
+    Cache(String),
 }
 
 /// What one proxy was built from.
@@ -212,34 +220,104 @@ pub fn build_hlod(
     meshes: &dyn HlodMeshes,
     settings: &HlodSettings,
 ) -> Result<HlodBuild, HlodError> {
+    let by_parent = check_inputs(grid, sources, settings)?;
+    let built = walk_levels(grid, &by_parent, 1, &|cell, input| {
+        build_proxy(grid, world, cell, input, meshes, settings).map(|proxy| (proxy, ()))
+    })?;
+    Ok(HlodBuild {
+        proxies: built
+            .into_iter()
+            .filter_map(|(_, proxy, ())| proxy)
+            .collect(),
+    })
+}
+
+/// Checks the settings, the grid and the sources, and groups the sources by the cell whose
+/// proxy they go into.
+pub(crate) fn check_inputs<'a>(
+    grid: &GridDesc,
+    sources: &'a [HlodSource],
+    settings: &HlodSettings,
+) -> Result<BTreeMap<CellId, Vec<&'a HlodSource>>, HlodError> {
     check_settings(settings)?;
     grid.validate()
         .map_err(|e| HlodError::BadGrid(e.to_string()))?;
-    let by_parent = group_sources(grid, sources)?;
-    let mut proxies: Vec<HlodProxy> = Vec::new();
-    // The proxies of the level below the one being built, by cell.
-    let mut below: BTreeMap<CellId, HlodProxy> = BTreeMap::new();
+    group_sources(grid, sources)
+}
+
+/// What [`walk_levels`] calls for each cell: the cell, what its proxy is built from, and back
+/// the proxy (or none) and whatever the caller wants to know about the build.
+pub(crate) type BuildFn<'f, T> =
+    dyn Fn(CellId, &ProxyInput<'_>) -> Result<(Option<HlodProxy>, T), HlodError> + Sync + 'f;
+
+/// Builds every proxy, level by level from level 1 up, so each cell's children are built
+/// before it. The cells of one level are built on up to `workers` threads; the result is in
+/// manifest order and does not depend on `workers`.
+pub(crate) fn walk_levels<T: Send>(
+    grid: &GridDesc,
+    by_parent: &BTreeMap<CellId, Vec<&HlodSource>>,
+    workers: usize,
+    build: &BuildFn<'_, T>,
+) -> Result<Vec<(CellId, Option<HlodProxy>, T)>, HlodError> {
+    let mut done: Vec<(CellId, Option<HlodProxy>, T)> = Vec::new();
+    // Where the level below the one being built starts in `done`.
+    let mut below = 0;
     for level in 1..=grid.top_level() {
         let mut inputs: BTreeMap<CellId, ProxyInput<'_>> = BTreeMap::new();
         for (cell, sources) in by_parent.range(level_range(level)) {
             inputs.entry(*cell).or_default().sources = sources.clone();
         }
-        for (child, proxy) in &below {
-            if let Some(parent) = child.parent().filter(|p| grid.contains_cell(*p)) {
+        for (child, proxy, _) in &done[below..] {
+            let parent = child.parent().filter(|p| grid.contains_cell(*p));
+            if let (Some(parent), Some(proxy)) = (parent, proxy) {
                 inputs.entry(parent).or_default().children.push(proxy);
             }
         }
-        let mut built = BTreeMap::new();
-        for (cell, input) in &inputs {
-            if let Some(proxy) = build_proxy(grid, world, *cell, input, meshes, settings)? {
-                built.insert(*cell, proxy);
-            }
+        let jobs: Vec<(CellId, ProxyInput<'_>)> = inputs.into_iter().collect();
+        let built = par_map(workers, &jobs, &|(cell, input)| build(*cell, input));
+        drop(jobs);
+        below = done.len();
+        // In cell order, so the first error is the same for any worker count.
+        for (cell, result) in built {
+            let (proxy, extra) = result?;
+            done.push((cell, proxy, extra));
         }
-        proxies.extend(std::mem::replace(&mut below, built).into_values());
     }
-    proxies.extend(below.into_values());
-    proxies.sort_unstable_by_key(|p| p.cell.morton_key());
-    Ok(HlodBuild { proxies })
+    done.sort_by_key(|(cell, _, _)| cell.morton_key());
+    Ok(done)
+}
+
+/// Maps `items` on up to `workers` threads and returns the results in input order, each with
+/// its item's cell.
+fn par_map<'i, R: Send>(
+    workers: usize,
+    items: &'i [(CellId, ProxyInput<'i>)],
+    f: &(dyn Fn(&(CellId, ProxyInput<'i>)) -> R + Sync),
+) -> Vec<(CellId, R)> {
+    let workers = workers.clamp(1, items.len().max(1));
+    if workers == 1 {
+        return items.iter().map(|item| (item.0, f(item))).collect();
+    }
+    let chunk = items.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|item| (item.0, f(item)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| match handle.join() {
+                Ok(part) => part,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
 }
 
 fn check_settings(settings: &HlodSettings) -> Result<(), HlodError> {
@@ -312,11 +390,11 @@ fn group_sources<'a>(
 }
 
 #[derive(Default)]
-struct ProxyInput<'a> {
+pub(crate) struct ProxyInput<'a> {
     /// Objects placed in the cell's children, in guid order.
-    sources: Vec<&'a HlodSource>,
+    pub(crate) sources: Vec<&'a HlodSource>,
     /// The children's proxies, in cell order.
-    children: Vec<&'a HlodProxy>,
+    pub(crate) children: Vec<&'a HlodProxy>,
 }
 
 /// The triangles of one material, as they are merged.
@@ -384,7 +462,7 @@ fn normalize(n: Vec3) -> [f32; 3] {
     }
 }
 
-fn build_proxy(
+pub(crate) fn build_proxy(
     grid: &GridDesc,
     world: AssetId,
     cell: CellId,

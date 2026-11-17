@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes (WPART-08, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); HLOD proxies as merged meshes, cached per cell (WPART-08 and WPART-19, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -21,7 +21,9 @@ three together. The spatial index is built too
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
 (WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
 one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
-manifest; nothing caches, selects or draws a proxy yet. The
+manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
+cache, one step per proxy, so an edit rebuilds only the proxies above it; nothing selects or
+draws a proxy yet. The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -1259,18 +1261,133 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-08, APIPE-09 | todo |
+| P4 | M | WPART-08, APIPE-09 | review |
 
-**Scope.** Each proxy becomes a cook step (`euc_ddc`'s `CookStep`) keyed by what it is built
-from: its settings, its objects (guid, transform, materials and the content hash of each mesh)
-and the hashes of its children's proxies. A cook reads unchanged proxies from the derived-data
-cache, local or shared, without reading a mesh, and rebuilds only the chain of proxies above an
-edit. Gates: an edit to one building rebuilds only the proxies above it; the same inputs give
-bit-identical proxies for any input order and worker count (the double-cook harness).
+**Goal.** `HlodCooker::cook` builds the same proxies as `build_hlod` through the derived-data
+cache. Each proxy is a cook step keyed by what it is built from, so a cook reads the proxies
+nothing changed under from the cache, local or shared, without reading a mesh, and an edit to
+one building rebuilds only the proxies above it.
 
-**Spec.** What to build item 10 ("incremental rebuild when a cell's content hash changes");
-"Data formats and schemas" (HLOD assets); the budget row "Cook: incremental HLOD rebuild after
-editing one building"; Risks ("HLOD cook time").
+**Read first.** Module spec: What to build item 10, "Data formats and schemas" (HLOD assets),
+the budget row "Cook: incremental HLOD rebuild after editing one building", Risks ("HLOD cook
+time"), invariant 6. WPART-08 above. `euc_ddc/src/step.rs` (`CookStep`, `CookCtx`,
+`StepInputs`, `StepRunner::run` and `double_cook`, `Determinism`), `cache.rs` and `shared.rs`
+(`FolderShare`); `Cooker::step_runner` in the asset pipeline's `cook.rs`;
+`euc_world_cook/src/hlod.rs`.
+
+**Change.** `euc_world_cook`: `src/hlod_cache.rs` (new), `src/hlod.rs` (the level walk shared
+by both cooks, three error variants), `src/lib.rs`, `tests/hlod_cache.rs` (new),
+`tests/common/mod.rs` (new: the generated meshes and towns both test files use, moved out of
+`tests/hlod.rs`), `Cargo.toml` (new dependency `euc_ddc`, L0).
+
+**API.**
+
+```rust
+pub const HLOD_STEP_NAME: &str = "euc.world.hlod_proxy";
+pub const HLOD_STEP_VERSION: u32 = 1;
+
+#[derive(Clone, Copy)]
+pub struct HlodCooker<'a> {
+    pub grid: &'a GridDesc,
+    pub world: AssetId,
+    pub meshes: &'a dyn HlodMeshes,
+    pub settings: HlodSettings,
+    pub runner: &'a StepRunner, // Cooker::step_runner(): cache, sample, host tag
+    pub workers: usize,         // threads over the cells of one level
+}
+impl HlodCooker<'_> {
+    pub fn cook(&self, sources: &[HlodSource]) -> Result<HlodCook, HlodError>;
+    /// The cells whose two cooks past the cache differ: none, for a deterministic cook.
+    pub fn double_cook(&self, sources: &[HlodSource]) -> Result<Vec<CellId>, HlodError>;
+}
+pub struct HlodCook {
+    pub build: HlodBuild,     // the same as build_hlod gives
+    pub rebuilt: Vec<CellId>, // steps cooked this time, in manifest order
+    pub cached: u32,          // steps answered from the cache
+    pub verified: u32,        // steps the double-cook sample checked
+}
+// HlodError gains Step { cell, reason }, NotDeterministic { cell, detail } and Cache(String).
+```
+
+**Steps.**
+1. One step per proxy, `euc.world.hlod_proxy`, with these inputs: `recipe` (the grid, the
+   world's id, the cell, the settings, and every object placed in the cell's children: guid,
+   cell, mesh id, the content hash of its cooked mesh, transform and materials, in guid order)
+   and one `child.<cell bits in hex>` per child proxy, holding the child's packed proxy. The
+   runner hashes each input into the key.
+2. Mesh bytes are not an input. The step reads them through `HlodMeshes` and WPART-08's check
+   refuses bytes that do not hash to what the recipe names, so the output is still a function
+   of the key, and a cache hit reads no mesh.
+3. The output is the packed proxy: the five `HlodProxyStats` counters, the descriptor's
+   length, the descriptor, the mesh. A cell with no proxy packs to nothing, and that is cached
+   too.
+4. Both cooks share one level walk (`walk_levels`): level 1 up, the cells of a level on up to
+   `workers` threads, results taken in cell order so the first error does not depend on the
+   thread count. `build_hlod` calls the builder directly; `HlodCooker` calls it inside the
+   step.
+5. An edit changes the recipe of the proxy above the edited cell. That step is a miss; its
+   new bytes are a new `child` input for the proxy above; and so on to the top of the grid.
+   Every other step keeps its key. If the rebuilt proxy has the bytes it had, the chain stops.
+6. The step is `Determinism::PerHost`: meshoptimizer's simplifier is third-party
+   floating-point code, so the runner's host tag is in the key and one kind of host never
+   serves another's proxies from a shared cache.
+7. `double_cook` runs `StepRunner::double_cook` on every step (one worker, then several) and
+   the normal cached run beside it, to have each step's children.
+
+**Tests.** `tests/hlod_cache.rs`, on seeded towns:
+`a_second_cook_reads_every_proxy_from_the_cache_and_no_mesh` (also from a reopened cache, and
+equal to `build_hlod` bit for bit), `an_edit_to_one_building_rebuilds_only_the_proxies_above_it`
+(the gate: exactly the seven proxies above the building are rebuilt, every other proxy is the
+bytes it was, meshes are read only for objects that go straight into those seven, and undoing
+the edit is all hits), `an_edit_under_a_tight_budget_stays_on_its_chain`,
+`adding_and_removing_an_object_rebuilds_its_chain`,
+`a_changed_mesh_rebuilds_the_proxies_above_every_object_that_uses_it`,
+`an_edit_that_leaves_a_proxy_as_it_was_stops_there`,
+`the_cached_cook_is_bit_identical_for_any_input_order_and_worker_count` (five shuffles on 1, 2,
+3, 8 and 64 workers, each into an empty cache), `every_proxy_step_double_cooks_to_the_same_bytes`
+(the determinism job, and the cook's own sample at 100% on misses and on hits),
+`a_shared_cache_serves_another_machine_of_the_same_kind` (and not one of another kind),
+`a_failed_step_names_its_cell_and_caches_nothing`.
+
+**Settings.** None. The cache, its shared address, the double-cook sample and the worker
+count are the asset pipeline's (`ddc.*`, `cook.verify_sample_pct`, `cook.workers`), carried by
+the `StepRunner` the cooker hands over.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook`, `cargo run -p xtask -- check-deps`
+and `cargo run -p xtask -- ci` pass.
+
+**Review.** The recipe holds everything `build_proxy` reads but the children and the mesh
+bytes, and the mesh bytes are checked against it. No step output depends on the worker count
+or on what else is in the cache. The gate test fails if a proxy's key takes in anything
+outside its own children (the whole source list, say).
+
+**Built (review).** As above. Provisional on: WPART-08 (review), APIPE-09 (review). Choices
+made here, for a person to confirm:
+- **Keyed by content hashes, not by mesh bytes.** `StepInputs` takes bytes, and hashing every
+  mesh of the world on every cook would cost what the cache is meant to save. The recipe names
+  each mesh by the hash of its cooked bytes and the step checks what it reads against it. This
+  is the one place the step reads something that is not a declared input, and the check is
+  what keeps it honest.
+- **A parent is keyed by its children's bytes**, not by their keys. That costs one hash of
+  each child proxy per cook, and buys the early stop: an edit that does not change a proxy
+  does not rebuild what is above it.
+- **Per-host determinism.** The mesh cook treats meshoptimizer's reordering as strict; the
+  simplifier does far more floating-point work, and nothing here can show two kinds of host
+  agree. A team on one kind of machine shares everything; a mixed team shares per kind.
+- **The cost of an edit** is one proxy per level: seven steps in the default grid, each
+  merging at most its direct objects and four child proxies of at most
+  `world.hlod_max_triangles`. It does not grow with the world. The budget row (20 s target,
+  60 s limit) is a cook-farm metric on real content and is not measured here.
+- **Removed proxies stay in the cache** until the cache's own size cap evicts them; undoing
+  an edit is all hits.
+- Not built: handing the `Cooker`'s runner to this cook from `eucalyptus-cook` (no command
+  cooks a world yet), and reporting why a proxy was rebuilt.
+
+Still open:
+- Person check: measure the incremental rebuild on the P4 world's cook and compare with the
+  budget row (20 s target, 60 s hard limit); it has no bench here.
+- Person check: confirm per-host keys for HLOD proxies, or show the simplifier agrees across
+  the hosts the team cooks on and make the step strict.
 
 ### WPART-20 HLOD at level 2 and above: impostors by reference
 
