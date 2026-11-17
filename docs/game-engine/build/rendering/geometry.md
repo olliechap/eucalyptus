@@ -37,8 +37,11 @@
   of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
   albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
   cached cook step. Nothing draws an impostor yet (GEOM-16).
+- Instancing at volume (GEOM-15, review): after each cull pass the batcher regroups every bin
+  into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
+  LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, the cluster cook step (GEOM-14), mesh shading, software
-  raster, streamed pages, instancing at volume (GEOM-15), impostor rendering (GEOM-16), the
+  raster, streamed pages, per-cell instance ranges (GEOM-09), impostor rendering (GEOM-16), the
   other `geo.debug_view` values, the agent surface. Settings: 15 keys, 5 live, 2 more read.
 
 ## Work packages
@@ -751,14 +754,161 @@ Gate: the double-cook passes; the FLIP bound; the throughput budget measured.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-13 | todo |
+| P4 | M | GEOM-13 | review |
 
-**Scope.** Instanced draws for foliage and props at volume, split from GEOM-05: instance
-batches (one mesh, many transforms) that reach the GPU scene and the instance cull without a
-CPU step an instance, per-instance cull data with a distance range and LOD bias, and the
-1M-instance forest benchmark as a budget. Per-cell instance ranges are GEOM-09's.
+**Goal.** Foliage and props at volume draw as instanced draws: however many instances the
+cull keeps, each bin gets one indirect draw per mesh and LOD, built on the GPU with no CPU
+step an instance. Instances get their own LOD bias and draw distance range, and one mesh at
+many transforms spawns as a batch. Split from GEOM-05. Per-cell instance ranges, which make
+the cull's cost follow the visible cells rather than every instance, stay GEOM-09's.
 
-**Spec.** Instancing at 50M placed objects; What to build items 10 and 11; task slicing step 10.
+**Read first.** Module spec: "Instancing at 50M placed objects", What to build items 10 and
+11, the `InstanceCullData` sketch in the Public API, task slicing step 10, Performance budgets.
+`euc_geometry/src/culling.rs` (the cull, its draw lists and bins, the late pass, frozen views,
+`VIS_CULL_STORAGE_BUFFERS`); the renderer's draw-list contract in `euc_renderer/src/deferred.rs`
+(`DRAW_ARGS`, `DRAW_COUNTS`, `DRAW_VISIBLE`: entry `first_instance + i` of the visible list is
+`slot | lod << 28`) and `DirectDrawFeature`, which already writes one instanced draw per mesh;
+`GpuScene::spawn`, `slot`, `draw_revision`; GEOM-13 above for the rule that per-frame CPU work
+does not walk the instances.
+
+**Change.** `euc_geometry`: `src/instancing.rs` (new: the batcher, `InstanceCullData`,
+`InstanceCulling`, `InstanceBatch`, `batch_draws`), `src/culling.rs` (the per-slot cull data
+binding, the distance test and LOD bias, the batcher after both cull passes, two `CullStats`
+counters), `src/lib.rs`, `tests/instancing.rs` (new), `tests/bench.rs` (`bench_forest`). The
+module spec's budget table gains the forest row, and `verify/baselines/reference/euc_geometry.json`
+its baseline.
+
+**API.**
+
+```rust
+// euc_geometry::instancing
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InstanceCullData {
+    pub lod_bias: f32,     // the error threshold times 2^lod_bias
+    pub min_distance: f32, // not drawn nearer than this (bounds' centre, main views)
+    pub max_distance: f32, // not drawn from this distance on; 0 is no limit
+}
+impl InstanceCullData {
+    pub const NONE: Self;
+    pub fn new(lod_bias: f32, max_distance: f32) -> Self;
+    pub fn in_range(&self, distance: f32) -> bool;        // CPU twin of the distance test
+    pub fn threshold_px(&self, threshold_px: f32) -> f32; // for select_lod
+}
+#[derive(Clone, Default)]
+pub struct InstanceCulling(/* shared table */);
+impl InstanceCulling {
+    pub fn set(&self, instance: InstanceId, data: InstanceCullData) -> Result<(), String>;
+    pub fn set_many(&self, instances: &[InstanceId], data: InstanceCullData) -> Result<(), String>;
+    pub fn remove(&self, instances: &[InstanceId]);
+    pub fn get(&self, instance: InstanceId) -> Option<InstanceCullData>;
+}
+pub struct BatchTransform { pub position: WorldPos, pub rotation: Quat, pub scale: Vec3 }
+pub struct InstanceBatch { pub geometry: GeometryId, pub instances: Vec<InstanceId> }
+impl InstanceBatch {
+    pub fn spawn(scene: &mut GpuScene, geometry: GeometryId, material: MaterialId, flags: u32,
+        transforms: &[BatchTransform], culling: Option<(&InstanceCulling, InstanceCullData)>)
+        -> Result<Self, BatchError>; // all or nothing
+    pub fn despawn(self, scene: &mut GpuScene, culling: Option<&InstanceCulling>);
+}
+pub fn batch_draws(kept: &[(GeometryId, u32)]) -> Vec<(GeometryId, u32, u32)>; // CPU twin
+
+// euc_geometry::culling
+impl CullingFeature {
+    pub fn with_instance_culling(self, table: InstanceCulling) -> Self;
+    pub fn without_batching(self) -> Self; // for tests and tools
+}
+pub struct CullStats { /* ... */ pub distance_culled: u32, pub draws: u32 }
+```
+
+**Steps.**
+1. The cull keeps writing one entry per kept instance into its bin, as before. After it, in
+   the same graph pass, the batcher regroups each bin's entries: `batch_count` counts each
+   entry against its `(bin, geometry, LOD)` key and keeps its place in the key's run;
+   `batch_scan` (one 64-thread workgroup a bin) turns the counts into each key's first entry
+   and draw index, keys in order; `batch_scatter` writes each entry's word into its run of
+   the visible list; `batch_draws` writes one draw per key with entries and sets the bin's
+   count to its draws. Each step is its own compute pass. The scratch lives in the entries'
+   own draw arguments, which `batch_scatter` clears, so a bin's unused entries are empty
+   draws again for adapters that draw `max` entries without a count buffer.
+2. The same run follows the late pass on the late lists, and covers the debug view's
+   occlusion-culled bins (8 to 15) and shadow views. A frozen view captures the batched lists
+   and replays them without batching again.
+3. Entry threads are dispatched per instance, not per bin and capacity: each instance is in at
+   most one bin of a set of lists, so a thread finds its bin by walking the eight (or
+   sixteen) counts.
+4. `InstanceCulling` is a table keyed by `InstanceId`. The feature writes it into a per-slot
+   buffer (16 bytes a slot) only when the scene's draw revision, its capacity or the table
+   changes; entries of despawned instances are dropped then. The cull reads it at binding 7:
+   past the frustum test, a main perspective view drops an instance outside its distance range
+   (counted in `distance_culled`), and every view scales the LOD threshold by `2^lod_bias`.
+5. `InstanceBatch::spawn` spawns through `GpuScene::spawn` and undoes what it spawned on the
+   first refusal, so a batch is in the scene whole or not at all.
+6. Without the record-writing cull the plain cull now binds 15 storage buffers per stage, and
+   the `visbuffer` variant 18 (`VIS_CULL_STORAGE_BUFFERS`).
+
+**Tests.** `tests/instancing.rs`: `a_forest_draws_once_per_mesh_and_lod` (1,600 trees of three
+species and three LODs; with occlusion off the GPU keeps exactly the trees the CPU frustum test
+keeps, and its draws equal `batch_draws` over the LODs `select_lod` picks for them),
+`batched_and_unbatched_forests_draw_the_same_image` (lit image and instance ids, byte for
+byte, and the same counts), `disoccluded_instances_are_batched_in_the_late_lists` (three
+cubes behind a wall come out as one late draw), `instances_outside_their_distance_range_are_not_drawn`
+(counts against `in_range`), `a_lod_bias_picks_coarser_lods_sooner` (LODs against
+`select_lod` with `threshold_px`), `cull_data_is_written_only_when_the_slots_or_the_table_change`
+(the `instance_cull.writes` counter), `a_batch_spawns_whole_or_not_at_all`. `tests/bench.rs`:
+`the_forest_batches_headless` (40,000 trees on any adapter) and `bench_forest` (a million
+trees; GPU timestamps of `geometry.cull` and `geometry.cull_late`, on hardware only). Every
+existing culling, debug, meshlet and visibility-buffer test now runs with batching on.
+
+**Settings.** None. Batching is always on; `without_batching` is for tests and tools.
+
+**Done when.** `cargo test -p euc_geometry`, `cargo run -p xtask -- budgets-sync`,
+`cargo run -p xtask -- check-deps` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No instance is drawn twice or dropped by batching (the image test, and the counts
+against the unbatched cull). The draw list contract is unchanged for every reader. No CPU work
+per instance per frame. The distance test cannot drop shadow casters from a shadow view's
+lists.
+
+**Built (review).** As above. On lavapipe, `the_forest_batches_headless` culls 40,000 trees of
+three species: 29,754 are drawn in 9 indirect draws where the cull used to write 29,754.
+Batched and unbatched forests draw the same image and instance ids byte for byte. Every
+existing culling, debug, meshlet and visibility-buffer test passes with batching on.
+Provisional on: GEOM-13 (review). Choices made here, for a person to confirm:
+- **Batching after the cull rather than in it.** The cull still writes one entry per instance;
+  four passes regroup the lists. That leaves the cull, the late pass, the debug lists and
+  frozen views as they were, and one batcher serves all of them. A cull that wrote straight into
+  per-key runs would save a pass and the scratch, at the cost of a second copy of each list
+  writer.
+- **Keys are every geometry slot times four LODs**, scanned by one 64-thread workgroup a bin, so
+  the scan's cost grows with the mesh pool, not the instances (a table of 16 bytes a key and
+  bin). A pool of tens of thousands of geometries wants a sparse key list; nothing here needs
+  one yet.
+- **Draws come out sorted by geometry and LOD**, which also makes their order deterministic;
+  the order of instances inside a draw is still the order the atomics gave.
+- **The LOD bias scales the error threshold by `2^bias`** rather than adding whole LODs, so it
+  works with any number of LODs and with the cluster selection rule later.
+- **Distance is measured from the bounds' centre, in main perspective views only.** A mesh with
+  `max_distance` D and an impostor or HLOD with `min_distance` D hand over without a gap or an
+  overlap. Shadow views keep casters a main view has dropped, so a far tree still shadows.
+- **The `visbuffer` cull now binds 18 storage buffers** (the per-slot cull data), the plain cull
+  15, so adapters with 16 still cull.
+- **`InstanceBatch` spawns through `GpuScene::spawn`**, one call an instance, once. The renderer's
+  scene has no bulk spawn, and adding one is the renderer's to do; after the spawn a batch costs
+  nothing per instance per frame.
+
+Still open:
+- Person check: run `bench_forest` on reference hardware and confirm the new budget row
+  (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its
+  baseline in `verify/baselines/reference/euc_geometry.json`; lavapipe records nothing.
+- Person check: the four batch passes on a real GPU with and without
+  `multi_draw_indirect_count` (lavapipe has it; without it every entry of a bin is drawn and the
+  batcher clears the ones past its draws).
+- Per-cell instance ranges (GEOM-09): the cull still runs a thread per instance in the scene.
+- A bulk spawn in `GpuScene`, if spawning a million instances one call at a time is too slow
+  for streaming cells. REND-10's `GpuScene::spawn_static` (compact static instances in a cell)
+  merged while this was in review: a batch could spawn into a static cell through it; slots and
+  every scene call work on such instances, so the cull data and batching hold for them.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### GEOM-16 Impostor rendering
 
