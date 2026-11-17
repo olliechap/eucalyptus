@@ -21,6 +21,10 @@ thiserror = { workspace = true }
 euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
 euc_world_cook = { workspace = true }
+# The nav integration test (TERR-11) bakes a navmesh from cooked tiles. Dev only: terrain and
+# navigation have no crate edge.
+euc_nav = { workspace = true }
+euc_nav_build = { workspace = true, default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

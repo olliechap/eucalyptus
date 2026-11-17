@@ -17,6 +17,7 @@ mod agent_surface;
 mod cache;
 mod contour;
 mod detail;
+mod heightgrid;
 mod ladders;
 mod links;
 #[cfg(feature = "physics")]
@@ -36,6 +37,7 @@ use euc_nav::{
 #[cfg(feature = "tools")]
 pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
+pub use heightgrid::HeightGrid;
 #[cfg(feature = "physics")]
 pub use physics::PhysicsSource;
 pub use source::NavGeometrySource;
