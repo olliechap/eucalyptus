@@ -113,6 +113,9 @@ pub enum TerrainError {
     /// A tile's parts do not make a valid tile, or the tile does not fit the terrain's grid.
     #[error("bad tile: {0}")]
     BadTile(&'static str),
+    /// A terrain layer, or a world's table of them, that cannot be used.
+    #[error("bad terrain layer: {0}")]
+    BadLayer(&'static str),
     /// A spline the cook cannot use.
     #[error("invalid spline {id}: {reason}")]
     BadSpline { id: u32, reason: &'static str },

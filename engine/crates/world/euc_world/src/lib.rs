@@ -20,6 +20,10 @@
 //! cell's descendants, and [`HLOD_MESH_KIND`] and [`HLOD_DESC_KIND`] are the proxy's two
 //! payloads in the manifest. The cook writes them; nothing here selects or draws one yet.
 //!
+//! Data layers (WPART-10): a [`DataLayerTable`] holds each layer's record, condition and
+//! state; [`CellStreamer::set_layer_state`] makes cells follow, and a cell that is already
+//! active gets or loses one layer's content as a diff, with its base content untouched.
+//!
 //! Axes: the grid lies on the ground plane. A cell's `x` runs along world X and its `y` along
 //! world Z; world Y is up and only vertical slabs divide it.
 
@@ -30,7 +34,9 @@ mod bridge;
 mod entities;
 mod grid;
 mod hlod;
+mod layers;
 pub mod manifest;
+mod origin;
 mod partition;
 mod planner;
 mod scripted;
@@ -38,7 +44,10 @@ mod spatial;
 mod stream;
 mod types;
 
-pub use activate::{Activation, ActivationCounters, CellPayloadKind, WorldActivator};
+pub use activate::{
+    Activation, ActivationCounters, CellLayerActivated, CellLayerDeactivated, CellPayloadKind,
+    WorldActivator,
+};
 pub use bridge::IoBridge;
 pub use entities::{
     EntityPayload, PayloadComponent, ENTITIES_KIND, ENTITY_PAYLOAD_HEADER_LEN,
@@ -49,10 +58,15 @@ pub use hlod::{
     hlod_origin, HlodDesc, HlodImpostor, HLOD_DESC_KIND, HLOD_DESC_MAGIC, HLOD_DESC_VERSION,
     HLOD_MESH_KIND,
 };
+pub use layers::{
+    DataLayer, DataLayerTable, LayerCondition, LayerContext, LayerStateMsg, LAYER_SEASONS,
+    MAX_CONDITION_DEPTH,
+};
 pub use manifest::{
     payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
     MANIFEST_VERSION, MAX_LAYERS,
 };
+pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};
 pub use partition::WorldPartition;
 pub use planner::{
     gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
@@ -65,7 +79,8 @@ pub use spatial::{
 };
 pub use stream::{
     ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, IoPoll, IoTicket,
-    LoadedPayload, PayloadRequest, StepProgress, StreamConfig, StreamCounters,
+    LayerChange, LayerCounters, LoadedPayload, PayloadRequest, StepProgress, StreamConfig,
+    StreamCounters,
 };
 pub use types::{
     CellActivated, CellDeactivated, CellState, DataLayerId, DataLayerKind, Fidelity, InteriorId,

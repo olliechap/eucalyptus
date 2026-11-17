@@ -20,7 +20,10 @@ use euc_rhi::{
     ShaderStages, StoreOp, Texture, TextureAspect, TextureDesc, TextureRegion, TextureUsage,
     ViewDimension,
 };
-use euc_terrain::{HeightfieldTile, Terrain, TILE_RESOLUTION};
+use euc_terrain::{
+    HeightfieldTile, Terrain, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS, MAX_WORLD_LAYERS,
+    TILE_RESOLUTION,
+};
 use euc_world::{CellId, GridDesc};
 
 use crate::select::{select_patches, LodConfig, Patch, PatchSource};
@@ -45,6 +48,7 @@ const MAX_WINDOW_CELLS: i64 = 128;
 const MAX_PATCHES: usize = 16_384;
 const NO_TILE: u32 = u32::MAX;
 const PARAMS_BYTES: u64 = 80;
+const LAYER_BYTES: u64 = MAX_WORLD_LAYERS as u64 * 32;
 
 /// What the terrain pass shows in place of the ground's colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -53,6 +57,8 @@ pub enum TerrainDebugView {
     Off,
     /// Each patch in the colour of its level of detail.
     Lod,
+    /// The weights of each tile's first three layer slots as red, green and blue.
+    Weights,
 }
 
 /// How the feature is set up. Settings applied before it is added to a renderer override
@@ -87,6 +93,8 @@ struct Pooled {
     /// Lowest and highest world height.
     min_m: f64,
     max_m: f64,
+    /// The tile's layer slots, unused ones the unused marker.
+    layer_ids: [TerrainLayerId; MAX_TILE_LAYERS],
 }
 
 /// A tile's texels on their way to the pool.
@@ -95,6 +103,8 @@ struct Upload {
     heights: Vec<u8>,
     normals: Vec<u8>,
     quads: Vec<u8>,
+    /// The two weight planes, one after the other.
+    weights: Vec<u8>,
 }
 
 struct Gpu {
@@ -104,6 +114,8 @@ struct Gpu {
     heights: Texture,
     normals: Texture,
     quads: Texture,
+    weights: [Texture; 2],
+    layers: Buffer,
     params: Buffer,
     patches: Buffer,
     table: Buffer,
@@ -140,6 +152,8 @@ pub struct TerrainFeature {
     free_slots: Vec<u32>,
     next_slot: u32,
     uploads: Vec<Upload>,
+    /// The world's layer table, as of the last sync.
+    layers: Vec<TerrainLayer>,
     seen_revision: Option<u64>,
     dropped: u64,
     gpu: Option<Gpu>,
@@ -161,6 +175,7 @@ impl TerrainFeature {
             free_slots: Vec::new(),
             next_slot: 0,
             uploads: Vec::new(),
+            layers: Vec::new(),
             seen_revision: None,
             dropped: 0,
             gpu: None,
@@ -204,6 +219,9 @@ impl TerrainFeature {
         }
         self.seen_revision = Some(terrain.revision());
         self.grid = *terrain.grid();
+        if self.layers != terrain.layers() {
+            self.layers = terrain.layers().to_vec();
+        }
         // Tiles that left or were replaced give their slots back.
         let stale: Vec<CellId> = self
             .pooled
@@ -248,6 +266,11 @@ impl TerrainFeature {
                     scale_m: tile.height_scale_m(),
                     min_m: tile.height_offset_m() + f64::from(low) * tile.height_scale_m(),
                     max_m: tile.height_offset_m() + f64::from(high) * tile.height_scale_m(),
+                    layer_ids: {
+                        let mut ids = [TerrainLayerId::NONE; MAX_TILE_LAYERS];
+                        ids[..tile.layer_ids().len()].copy_from_slice(tile.layer_ids());
+                        ids
+                    },
                 },
             );
         }
@@ -313,6 +336,16 @@ impl TerrainFeature {
             let offset = (pooled.offset_m - origin.0.y) as f32;
             self.bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
             self.bytes[at + 4..at + 8].copy_from_slice(&(pooled.scale_m as f32).to_le_bytes());
+            // Each layer slot's place in the world's table, a byte each; 255 for an unused
+            // slot or a layer the table lacks.
+            for (slot, id) in pooled.layer_ids.iter().enumerate() {
+                let index = self
+                    .layers
+                    .iter()
+                    .position(|layer| layer.id == *id)
+                    .map_or(u8::MAX, |index| index as u8);
+                self.bytes[at + 8 + slot] = index;
+            }
             if (0..cells).contains(&cx) && (0..cells).contains(&cz) {
                 let index = (cz * cells + cx) as usize;
                 self.bytes[index * 4..index * 4 + 4].copy_from_slice(&pooled.slot.to_le_bytes());
@@ -323,6 +356,27 @@ impl TerrainFeature {
             }
         }
         true
+    }
+
+    /// The layer table as the shader reads it: two rows of four floats a layer.
+    fn layer_bytes(&self) -> [u8; LAYER_BYTES as usize] {
+        let mut out = [0u8; LAYER_BYTES as usize];
+        for (layer, rows) in self.layers.iter().zip(out.as_chunks_mut::<32>().0) {
+            let values = [
+                layer.base_color[0],
+                layer.base_color[1],
+                layer.base_color[2],
+                layer.roughness,
+                layer.height_blend_contrast,
+                layer.tiling_m,
+                0.0,
+                0.0,
+            ];
+            for (chunk, value) in rows.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                *chunk = value.to_le_bytes();
+            }
+        }
+        out
     }
 
     fn params_bytes(&self) -> [u8; PARAMS_BYTES as usize] {
@@ -345,6 +399,7 @@ impl TerrainFeature {
             match self.config.debug_view {
                 TerrainDebugView::Off => 0,
                 TerrainDebugView::Lod => 1,
+                TerrainDebugView::Weights => 2,
             },
             0,
         ];
@@ -385,12 +440,22 @@ fn stage(tile: &HeightfieldTile, slot: u32) -> (Upload, u16, u16) {
             quads.push(material | u8::from(tile.is_hole(x, z)) << 7);
         }
     }
+    let mut weights = Vec::with_capacity(side * side * 8);
+    for plane in 0..2 {
+        let texels = tile.weights(plane);
+        for j in 0..side {
+            for i in 0..side {
+                weights.extend_from_slice(&texels[j * stride * n + i * stride]);
+            }
+        }
+    }
     (
         Upload {
             slot,
             heights,
             normals,
             quads,
+            weights,
         },
         low,
         high,
@@ -471,7 +536,7 @@ impl RenderFeature for TerrainFeature {
                 BindGroupLayoutEntry::new(0, stages, BindingType::UniformBuffer),
                 BindGroupLayoutEntry::new(1, ShaderStages::VERTEX, BindingType::STORAGE_READ),
                 BindGroupLayoutEntry::new(2, stages, BindingType::STORAGE_READ),
-                BindGroupLayoutEntry::new(3, ShaderStages::VERTEX, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(3, stages, BindingType::STORAGE_READ),
                 BindGroupLayoutEntry::new(4, ShaderStages::VERTEX, array(SampleKind::Uint)),
                 BindGroupLayoutEntry::new(
                     5,
@@ -483,6 +548,17 @@ impl RenderFeature for TerrainFeature {
                     ShaderStages::FRAGMENT,
                     array(SampleKind::Float { filterable: false }),
                 ),
+                BindGroupLayoutEntry::new(
+                    7,
+                    ShaderStages::FRAGMENT,
+                    array(SampleKind::Float { filterable: false }),
+                ),
+                BindGroupLayoutEntry::new(
+                    8,
+                    ShaderStages::FRAGMENT,
+                    array(SampleKind::Float { filterable: false }),
+                ),
+                BindGroupLayoutEntry::new(9, ShaderStages::FRAGMENT, BindingType::UniformBuffer),
             ],
         ))?;
         let source = format!("{VIEW_WGSL}{GBUFFER_MODEL_WGSL}{TERRAIN_WGSL}");
@@ -546,6 +622,15 @@ impl RenderFeature for TerrainFeature {
             heights: pool("terrain.heights", TILE, Format::R16Uint)?,
             normals: pool("terrain.normals", TILE, Format::Rg8Unorm)?,
             quads: pool("terrain.quads", TILE_QUADS, Format::R8Unorm)?,
+            weights: [
+                pool("terrain.weights_a", TILE, Format::Rgba8Unorm)?,
+                pool("terrain.weights_b", TILE, Format::Rgba8Unorm)?,
+            ],
+            layers: device.create_buffer(&BufferDesc::new(
+                "terrain.layers",
+                LAYER_BYTES,
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+            ))?,
             params: device.create_buffer(&BufferDesc::new(
                 "terrain.params",
                 PARAMS_BYTES,
@@ -573,6 +658,7 @@ impl RenderFeature for TerrainFeature {
             return Ok(());
         };
         let (heights, normals, quads) = (gpu.heights, gpu.normals, gpu.quads);
+        let (weights, layers) = (gpu.weights, gpu.layers);
         let (params, table, slots, pool_slots) = (gpu.params, gpu.table, gpu.slots, gpu.pool_slots);
         for upload in self.uploads.drain(..) {
             if upload.slot >= pool_slots {
@@ -590,6 +676,15 @@ impl RenderFeature for TerrainFeature {
                 .write_texture(normals, &layer(TILE), &upload.normals, Some(TILE * 2))?;
             ctx.device
                 .write_texture(quads, &layer(TILE_QUADS), &upload.quads, Some(TILE_QUADS))?;
+            let plane_bytes = upload.weights.len() / 2;
+            for (plane, texture) in weights.into_iter().enumerate() {
+                ctx.device.write_texture(
+                    texture,
+                    &layer(TILE),
+                    &upload.weights[plane * plane_bytes..][..plane_bytes],
+                    Some(TILE * 4),
+                )?;
+            }
         }
         self.patch_cursor = 0;
         self.patches_drawn = 0;
@@ -614,6 +709,7 @@ impl RenderFeature for TerrainFeature {
         ctx.device
             .write_buffer(slots, 0, &self.bytes[table_bytes..])?;
         ctx.device.write_buffer(params, 0, &self.params_bytes())?;
+        ctx.device.write_buffer(layers, 0, &self.layer_bytes())?;
         Ok(())
     }
 
@@ -676,6 +772,9 @@ impl RenderFeature for TerrainFeature {
             BindingResource::Texture(gpu.heights),
             BindingResource::Texture(gpu.normals),
             BindingResource::Texture(gpu.quads),
+            BindingResource::Texture(gpu.weights[0]),
+            BindingResource::Texture(gpu.weights[1]),
+            BindingResource::buffer(gpu.layers),
         ];
         let name = if shadow {
             TERRAIN_SHADOW_PASS
@@ -883,6 +982,8 @@ mod tests {
         assert_eq!(upload.heights.len(), 129 * 129 * 2);
         assert_eq!(upload.normals.len(), 129 * 129 * 2);
         assert_eq!(upload.quads.len(), 128 * 128);
+        // Both weight planes, four bytes a sample.
+        assert_eq!(upload.weights.len(), 2 * 129 * 129 * 4);
         // Sample (3, 2) is 7, little-endian.
         assert_eq!(&upload.heights[(2 * 129 + 3) * 2..][..2], &[7, 0]);
         // Quad 0 is a hole in layer slot 1; the others are just slot 1.
@@ -937,6 +1038,61 @@ mod tests {
         assert_eq!(block[68..72], 7u32.to_le_bytes());
         // With no tiles there is no window.
         assert!(!feature(4).place_window(eye, origin, 4));
+    }
+
+    #[test]
+    fn layers_reach_the_shader_by_their_place_in_the_worlds_table() {
+        let mut terrain = Terrain::new(grid());
+        // The test tile's layer slots are layers 1 and 2.
+        terrain.insert_tile(tile(8, 8, 129, |_, _| 0)).unwrap();
+        let rock = TerrainLayer {
+            roughness: 0.6,
+            height_blend_contrast: 0.25,
+            tiling_m: 3.0,
+            ..TerrainLayer::new(TerrainLayerId(2), "rock", [0.4, 0.5, 0.6])
+        };
+        terrain
+            .set_layers(vec![
+                TerrainLayer::new(TerrainLayerId(7), "sand", [0.8, 0.7, 0.5]),
+                rock,
+            ])
+            .unwrap();
+        let mut f = feature(4);
+        f.sync(&terrain);
+        assert_eq!(f.layers.len(), 2);
+        // The table: two rows of four floats a layer.
+        let table = f.layer_bytes();
+        let float = |at: usize| f32::from_le_bytes(table[at * 4..at * 4 + 4].try_into().unwrap());
+        assert_eq!(
+            [float(0), float(1), float(2), float(3)],
+            [0.8, 0.7, 0.5, 0.9]
+        );
+        assert_eq!(
+            [float(8), float(9), float(10), float(11)],
+            [0.4, 0.5, 0.6, 0.6]
+        );
+        assert_eq!([float(12), float(13)], [0.25, 3.0]);
+        assert!(table[64..].iter().all(|b| *b == 0));
+        // The slot's layer bytes: layer 1 is not in the table, layer 2 is its row 1, and
+        // the six unused slots have none.
+        assert!(f.place_window(WorldPos::ORIGIN, WorldPos::ORIGIN, 4));
+        let slot = f.pooled[&CellId::new(0, 8, 8, 0).unwrap()].slot as usize;
+        let cells = (f.window.cells * f.window.cells) as usize;
+        let bytes = &f.bytes[cells * 4 + slot * 16 + 8..][..8];
+        assert_eq!(bytes, &[255, 1, 255, 255, 255, 255, 255, 255]);
+        // A new table is picked up at the next sync, with no tile staged again.
+        f.uploads.clear();
+        terrain
+            .set_layers(vec![TerrainLayer::new(
+                TerrainLayerId(1),
+                "mud",
+                [0.2, 0.1, 0.1],
+            )])
+            .unwrap();
+        f.sync(&terrain);
+        assert!(f.uploads.is_empty());
+        assert!(f.place_window(WorldPos::ORIGIN, WorldPos::ORIGIN, 4));
+        assert_eq!(&f.bytes[cells * 4 + slot * 16 + 8..][..2], &[0, 255]);
     }
 
     #[test]

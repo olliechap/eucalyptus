@@ -193,6 +193,10 @@ fn the_built_in_nodes_register_once_with_documented_parameters() {
     assert_eq!(
         names,
         [
+            "biome.classify@1",
+            "biome.weight@1",
+            "climate.moisture@1",
+            "climate.temperature@1",
             "mask.blend@1",
             "mask.constant@1",
             "mask.curvature@1",
@@ -247,6 +251,21 @@ fn every_built_in_node_passes_the_tiling_gate() {
         let mut edges = vec![];
         for (index, input) in desc.inputs.iter().enumerate() {
             let source = 10 + index as u64;
+            if input.name == "biome" {
+                // A biome map is whole numbers: classify two noise masks to make one.
+                for id in [20, 21] {
+                    nodes.push(node(
+                        id,
+                        "mask.noise@1",
+                        &[("wavelength_m", f(17.0)), ("contrast", f(3.0))],
+                    ));
+                }
+                nodes.push(node(22, "biome.classify@1", &[]));
+                edges.push(edge((20, "mask"), (22, "temperature")));
+                edges.push(edge((21, "mask"), (22, "moisture")));
+                edges.push(edge((22, "biome"), (1, "biome")));
+                continue;
+            }
             let (source_type, out) = match input.ty {
                 PinType::Heightfield => ("terrain.noise@1", "height"),
                 PinType::Mask => ("mask.noise@1", "mask"),
@@ -267,6 +286,7 @@ fn every_built_in_node_passes_the_tiling_gate() {
                 ("warp_wavelength_m", f(31.0)),
             ],
             "mask.distance" => &[("max_distance_m", f(5.0)), ("threshold", f(0.6))],
+            "biome.weight" => &[("index", ParamValue::Int(5))],
             "mask.slope" => &[("min_deg", f(30.0)), ("max_deg", f(80.0))],
             "mask.curvature" => &[("mode", t("signed")), ("scale_m", f(0.2))],
             "terrain.terrace" => &[("step_m", f(15.0))],
