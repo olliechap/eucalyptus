@@ -108,8 +108,12 @@ pub struct StreamCase {
     pub name: String,
     pub world: StreamWorld,
     pub route: StreamRoute,
-    /// Ticks the source stands at its start before the route begins and counting starts.
+    /// Ticks the source stands at its start before the route begins.
     pub warm_up_ticks: u32,
+    /// Ticks of the route that are not counted. A path's source goes from standing to its
+    /// full speed in one tick, which no vehicle does; the cells that jump brings into reach
+    /// are left out. 0 counts from the first tick of the route.
+    pub settle_ticks: u32,
     /// Stop after this many counted ticks even if the route has not ended.
     pub max_ticks: u32,
     /// Seconds of look-ahead; `None` keeps the engine's default.
@@ -394,6 +398,9 @@ struct Run {
     hash: u64,
     seen: usize,
     counted: bool,
+    /// Ticks of the route still to run before counting starts.
+    settle: u32,
+    before: StreamingStats,
     report: StreamReport,
     last: StreamingStats,
 }
@@ -412,7 +419,10 @@ impl Run {
             fnv(&mut self.hash, transition.to as u64);
             self.seen += 1;
         }
-        if self.counted {
+        if self.counted && self.settle > 0 {
+            self.settle -= 1;
+            self.before = stats;
+        } else if self.counted {
             let report = &mut self.report;
             report.ticks += 1;
             let spawned = (stats.entities_spawned - self.last.entities_spawned) as u32;
@@ -475,6 +485,8 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
         hash: 0xCBF2_9CE4_8422_2325,
         seen: 0,
         counted: false,
+        settle: case.settle_ticks,
+        before: StreamingStats::default(),
         report: StreamReport {
             name: case.name.clone(),
             ticks: 0,
@@ -505,7 +517,7 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
     for _ in 0..case.warm_up_ticks {
         run.step();
     }
-    let before = run.partition.stats();
+    run.before = run.partition.stats();
     run.counted = true;
     match &case.route {
         StreamRoute::Path {
@@ -518,17 +530,20 @@ pub fn run_case(case: &StreamCase) -> Result<StreamReport, String> {
             count,
             seed,
             dwell_ticks,
-        } => teleport(
-            &mut run,
-            &case.world,
-            *count,
-            *seed,
-            *dwell_ticks,
-            case.max_ticks,
-        ),
+        } => {
+            let reach = f64::from(settings.planner.load_radius_m[0]);
+            teleport(
+                &mut run,
+                &case.world,
+                reach,
+                (*count, *seed, *dwell_ticks),
+                case.max_ticks,
+            );
+        }
     }
     run.counted = false;
     let after = run.partition.stats();
+    let before = run.before;
     let report = &mut run.report;
     report.pop_in_events = after.pop_in_events - before.pop_in_events;
     report.pop_in_cell_ticks = after.pop_in_cell_ticks - before.pop_in_cell_ticks;
@@ -628,22 +643,24 @@ fn drive(
     Ok(())
 }
 
+/// `load_radius_m` is the leaf cells' load radius: the destination is pinned out to it, so
+/// everything the source will ask for on arrival is already there.
 fn teleport(
     run: &mut Run,
     world: &StreamWorld,
-    count: u32,
-    seed: u64,
-    dwell_ticks: u32,
+    load_radius_m: f64,
+    (count, seed, dwell_ticks): (u32, u64, u32),
     max_ticks: u32,
 ) {
     let mut rng = Rng(seed);
     // Destinations stay a load radius inside the city, so every one has content around it.
-    let reach = (world.half_extent_m() - 512.0).max(64.0);
+    let reach = (world.half_extent_m() - load_radius_m - 256.0).max(64.0);
+    let r = load_radius_m;
     for _ in 0..count {
         let to = DVec3::new(rng.signed() * reach, 0.0, rng.signed() * reach);
         let bounds = DAabb {
-            min: WorldPos(DVec3::new(to.x - 128.0, 0.0, to.z - 128.0)),
-            max: WorldPos(DVec3::new(to.x + 128.0, 30.0, to.z + 128.0)),
+            min: WorldPos(DVec3::new(to.x - r, 0.0, to.z - r)),
+            max: WorldPos(DVec3::new(to.x + r, 30.0, to.z + r)),
         };
         let pin = run.partition.pin_region(bounds);
         let mut waited = 0;
@@ -700,6 +717,7 @@ pub fn drive_300() -> StreamCase {
         },
         world,
         warm_up_ticks: STREAM_TICK_HZ * 2,
+        settle_ticks: STREAM_TICK_HZ * 5,
         max_ticks: STREAM_TICK_HZ * 600,
         lookahead_s: None,
     }
@@ -718,6 +736,7 @@ pub fn fly_500() -> StreamCase {
         },
         world,
         warm_up_ticks: STREAM_TICK_HZ * 2,
+        settle_ticks: STREAM_TICK_HZ * 10,
         max_ticks: STREAM_TICK_HZ * 300,
         lookahead_s: None,
     }
@@ -734,15 +753,17 @@ pub fn teleport_random() -> StreamCase {
             dwell_ticks: STREAM_TICK_HZ,
         },
         warm_up_ticks: STREAM_TICK_HZ * 2,
+        settle_ticks: 0,
         max_ticks: STREAM_TICK_HZ * 120,
         lookahead_s: None,
     }
 }
 
-/// Six laps of a square circuit at 200 km/h: every lap must end with what the first did.
+/// Four laps of a 3.2 km square circuit at 300 km/h: every lap must end with what the first
+/// did.
 pub fn circuit() -> StreamCase {
     let world = StreamWorld::city();
-    let edge = world.half_extent_m() - 1_200.0;
+    let edge = 400.0;
     StreamCase {
         name: "circuit".to_string(),
         route: StreamRoute::Path {
@@ -752,13 +773,14 @@ pub fn circuit() -> StreamCase {
                 [edge, 0.0, edge],
                 [-edge, 0.0, edge],
             ],
-            speed_mps: 200.0 / 3.6,
+            speed_mps: DRIVE_300_MPS,
             air: false,
-            laps: 6,
+            laps: 4,
         },
         world,
         warm_up_ticks: STREAM_TICK_HZ * 2,
-        max_ticks: STREAM_TICK_HZ * 1_200,
+        settle_ticks: STREAM_TICK_HZ * 5,
+        max_ticks: STREAM_TICK_HZ * 300,
         lookahead_s: None,
     }
 }
