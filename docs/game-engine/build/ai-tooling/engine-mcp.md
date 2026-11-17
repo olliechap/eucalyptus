@@ -933,7 +933,10 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   IO counters read as expected, but a red row the first runs did not show appeared: the server
   never fired about 85% of client 9's shots (1,428 unexplained, `FireRate` unmatched claims each
   window). It also appears in about half of fresh seed-1 runs at 99b09031, so the fixes did not
-  cause it; it has no owner WP yet and is not known red (`ci-logs/mcp23-pr2b-soak-summary.md`).
+  cause it; it is not known red (`ci-logs/mcp23-pr2b-soak-summary.md`). Its owner is NETC-28:
+  client 9 began predicting with its lead built, its first state snapped, and it snapped on every
+  state after, so it never reconciled and the server never fired most of its shots. With NETC-28 its
+  `prediction` row is green and it draws no FireRate `Review` (#465).
 - **The nightly cost (C12, ruled on #465 ask 2).** The gate: a run takes 609 s; the release
   build of the two binaries about 9 minutes cold and under a second warm, so about 10 minutes
   warm and 19 cold; its timeout is 3,600 s and the driver's own deadline 1,080 s. The disk: 1.9
