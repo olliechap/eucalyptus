@@ -1321,22 +1321,40 @@ The default normal meets its 0.1° contract; only a proof needs more. Filed by R
 - An opt-in precise mode of the core contact query. In the rebased frame and in `f64`, either a
   closest-point iteration to a relative tolerance of about 1e-14, or a closed form for a capsule
   against one triangle or a cuboid. It returns d (`f32`), d_lo (a certified lower bound on the
-  gap), n, θ_q (a certified bound on the angle between n and the gap's gradient) and the
-  feature.
-- The certificate comes from the final iterate. For a closest-point iterate v and the support
-  point w of its last step, the true core distance lies in [v·w/|v|, |v|], so
-  θ_q = arccos(v·w/|v|²) and d_lo = v·w/|v| − r, up to stated `f64` rounding.
+  gap), n, a certified bound on |n − n*| with n* the gap's gradient (the chord, H3 of
+  `reviews/phys32-pr480-review.md`, in place of an angle θ_q) and the feature.
+- The certificate needs nothing of GJK but its final direction u: L, the least of u·c over the
+  Minkowski difference C from the two supports exactly, bounds the core distance below, and a
+  real point of C of length U bounds it above (H2), so |u − n*| ≤ √(2(U − L)/U) and
+  d_lo = L − r, each less the stated `f64` rounding: a pad derived operation by operation,
+  transforms included, and the rounding of the capsule's centre as one shift common to the
+  part, which enters the normal linearly (H4). `+ − × ÷ sqrt` only, so it is the same on every
+  target (H3). No certificate for a non-finite value (H1).
 - Every convex part class: triangles of meshes and height fields, cuboids, hulls, capsules and
   convex compound children.
 - The default mode stays bit-identical: every existing pin test passes unchanged, including the
   core-result and local-frame hashes. A tolerance is a proof constant, not a setting.
 
-**Tests (R31(c)).** At least 10⁵ queries per class (triangle, field triangle, cuboid, hull,
-capsule), over faces, edges and vertices, every gap bucket, and origins 0 to 1,088 m, against
-an `f64` reference and the central-difference gradient of its gap:
-- soundness: 0 cases with |n − grad| over θ_q plus the `f32` floor (about 2·2⁻²⁴·√3), and 0
-  cases with d_lo above the reference gap;
-- tightness: θ_q ≤ 2e-6 rad, |d − d_ref| ≤ 1e-7 m and d_ref − d_lo ≤ 2e-7 m, maxima printed;
+**Tests (R31(c), amended by H5 to H8).** At least 10⁵ queries per class (triangle, field
+triangle, cuboid, hull, capsule, ball, round cuboid, round hull, compound child), over faces,
+edges and vertices, structured cases (an upright capsule against axis-aligned faces, edges and
+vertices; flat and vertical triangles; flat field cells; slivers), large parts (cuboids to
+500 m, triangles to 1 km, hulls at the 10 m cap), gaps from −r/2 to 0.6 m (dense at skin ± 2τ,
+and 0), and origins 0 to 1,088 m, against an independent double-double reference with the
+gradient in closed form:
+- soundness: 0 cases with |n − n*| over the bound or d_lo over the reference gap, each with the
+  reference's own error budget and no `f32` floor (the floor belongs to PHYS-25's `f32`
+  conversion), and the smallest margins printed;
+- the pad's own check: the computed L against a double-double L along the same direction, and
+  the common shift against its bound, each within half;
+- loose certificates: 10⁴ queries per class at a tolerance of 1e-6 and 1e-3 and at caps of 2
+  and 3 iterations, with max |n − n*|/bound printed;
+- tightness: the bound ≤ 2e-6 for parts up to 10 m, and at most 2·√(2·pad/D) above that;
+  |d − d_ref| ≤ 1e-7 m and d_ref − d_lo ≤ 2e-7 m; maxima, iteration counts and how each run
+  stopped printed;
+- mutations, run once and logged: each of a zero pad, the radius not subtracted, the bound
+  halved, an early stop, a wrong support and the plane projection in place of a real point is
+  caught;
 - cost: time per query in each mode and class, single-threaded, release build (R31(d)).
 
 **Pins.** None move. A change to the default mode would be a Class B change behind its own

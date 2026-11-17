@@ -1,233 +1,575 @@
-//! PHYS-32's unit bars (R31(c) of `reviews/phys25-prb-measurement-plan-review.md`): the precise
-//! mode against an independent `f64` reference and the central-difference gradient of its gap.
+//! PHYS-32's bars (R31(c) of `reviews/phys25-prb-measurement-plan-review.md`, as amended by
+//! `reviews/phys32-pr480-review.md`, H5 to H8): the precise mode against an independent
+//! reference in double-double arithmetic, with the gap's gradient in closed form.
 //!
-//! The reference is written here and calls nothing in `local_frame`. It takes the signed distance
-//! from a point to a box, a hull (its faces as triangles and its planes), a triangle or a
-//! segment, and minimises it along the capsule's core segment by golden section. That works
-//! because the distance to a convex set is convex along a segment. Rotations are normalised in
-//! `f64`.
+//! **The reference** calls nothing in `local_frame`. It takes the `f32` inputs exactly, builds
+//! its own rotation matrices from the normalised quaternions, and moves the capsule's segment
+//! into the part's own axes (a compound child's own axes). There the part is its points, and
+//! the closest pair between the segment and their hull is one of a finite set of candidates:
+//! a segment end against a point, against a pair of points (the line through them) or against
+//! a triple (the plane through them), or the segment against a point or a pair. Every
+//! candidate whose parameters lie inside its features is a real pair of points, so the least
+//! of them is the true core distance, and its difference vector's unit is the gap's gradient
+//! (the segment–polytope closest pair always has a segment end or a pair of edges in it, and
+//! every face of a hull is a union of triangles of its points). The candidates are screened in
+//! `f64` and the near ones evaluated in double-double, whose relative rounding is about 1e-32:
+//! with coordinates up to a few km, its error is under 1e-24 m in distance and under 1e-23 in
+//! the normal, printed per class as the error budget. It shares no algorithm with `precise.rs`
+//! (no GJK, no Voronoi-region walk).
 //!
-//! `phys32_bars` runs 10⁵ queries per class and is `#[ignore]`d as a measurement (run it with
-//! `--ignored --nocapture` in release). `phys32_bars_quick` runs the same code on 2,000 queries
-//! per class in the suite.
+//! **Cross-checks of the reference:** dense sampling of the segment and every triple of the
+//! part's points with local refinement (`brute`), and the central difference of its own `f64`
+//! distance at offset 0.
+//!
+//! **The bars**, per query: |n − n*| ≤ `normal_err` plus the reference's error, and d_lo ≤
+//! d_ref plus the reference's error, with the smallest margins printed; the computed L against a
+//! double-double L along the same direction (the pad's own proof check, H8) and the common
+//! shift against its bound, each needing half its bound; tightness.
+//!
+//! `phys32_bars` runs 10⁵ queries per class and the loose runs (H6) at 10⁴, and is `#[ignore]`d
+//! as a measurement (run it with `--release -- --ignored --nocapture`). `phys32_bars_quick`
+//! runs the same code on a few hundred queries per class in the suite.
 
-use super::precise::{self, Feature};
+use super::precise::{self, Feature, Stop, Tuning};
 use rapier3d::math::{Pose, Rotation, Vector};
-use rapier3d::parry::shape::{Capsule, ConvexPolyhedron, Cuboid, HeightField, Shape, TriMesh};
+use rapier3d::parry::shape::{
+    Ball, Capsule, Compound, ConvexPolyhedron, Cuboid, HeightField, RoundConvexPolyhedron,
+    RoundCuboid, Shape, SharedShape, TriMesh,
+};
 use rapier3d::parry::utils::Array2;
+use std::ops::{Add, Div, Mul, Neg, Sub};
 
 type P = [f64; 3];
 
-fn add(a: P, b: P) -> P {
+// ---------------------------------------------------------------------------------------------
+// Double-double arithmetic (Dekker, Knuth): a value is hi + lo with |lo| ≤ ulp(hi)/2. No fused
+// multiply-add: products are split by Dekker's constant.
+
+#[derive(Clone, Copy, Debug)]
+struct Dd {
+    hi: f64,
+    lo: f64,
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    (s, b - (s - a))
+}
+
+fn split(a: f64) -> (f64, f64) {
+    let c = 134_217_729.0 * a;
+    let hi = c - (c - a);
+    (hi, a - hi)
+}
+
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    let (ah, al) = split(a);
+    let (bh, bl) = split(b);
+    (p, ((ah * bh - p) + ah * bl + al * bh) + al * bl)
+}
+
+impl Add for Dd {
+    type Output = Dd;
+    fn add(self, b: Dd) -> Dd {
+        let (s1, s2) = two_sum(self.hi, b.hi);
+        let (t1, t2) = two_sum(self.lo, b.lo);
+        let (s1, s2) = quick_two_sum(s1, s2 + t1);
+        let (hi, lo) = quick_two_sum(s1, s2 + t2);
+        Dd { hi, lo }
+    }
+}
+
+impl Neg for Dd {
+    type Output = Dd;
+    fn neg(self) -> Dd {
+        Dd {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+}
+
+impl Sub for Dd {
+    type Output = Dd;
+    fn sub(self, b: Dd) -> Dd {
+        self + -b
+    }
+}
+
+impl Mul for Dd {
+    type Output = Dd;
+    fn mul(self, b: Dd) -> Dd {
+        let (p1, p2) = two_prod(self.hi, b.hi);
+        let (hi, lo) = quick_two_sum(p1, p2 + (self.hi * b.lo + self.lo * b.hi));
+        Dd { hi, lo }
+    }
+}
+
+impl Div for Dd {
+    type Output = Dd;
+    fn div(self, b: Dd) -> Dd {
+        let q1 = self.hi / b.hi;
+        let r = self - b * Dd::of(q1);
+        let q2 = r.hi / b.hi;
+        let r = r - b * Dd::of(q2);
+        let q3 = r.hi / b.hi;
+        let (hi, lo) = quick_two_sum(q1, q2);
+        Dd { hi, lo } + Dd::of(q3)
+    }
+}
+
+impl PartialEq for Dd {
+    fn eq(&self, b: &Dd) -> bool {
+        self.hi == b.hi && self.lo == b.lo
+    }
+}
+
+impl PartialOrd for Dd {
+    fn partial_cmp(&self, b: &Dd) -> Option<std::cmp::Ordering> {
+        match self.hi.partial_cmp(&b.hi) {
+            Some(std::cmp::Ordering::Equal) => self.lo.partial_cmp(&b.lo),
+            o => o,
+        }
+    }
+}
+
+/// The arithmetic the reference is written in: `f64` to screen, [`Dd`] to decide.
+trait Num:
+    Copy
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + Neg<Output = Self>
+    + PartialOrd
+{
+    fn of(x: f64) -> Self;
+    fn hi(self) -> f64;
+    fn root(self) -> Self;
+}
+
+impl Num for f64 {
+    fn of(x: f64) -> Self {
+        x
+    }
+    fn hi(self) -> f64 {
+        self
+    }
+    fn root(self) -> Self {
+        self.sqrt()
+    }
+}
+
+impl Num for Dd {
+    fn of(x: f64) -> Self {
+        Dd { hi: x, lo: 0.0 }
+    }
+    fn hi(self) -> f64 {
+        self.hi + self.lo
+    }
+    fn root(self) -> Self {
+        if self.hi <= 0.0 {
+            return Dd::of(0.0);
+        }
+        let y = Dd::of(self.hi.sqrt());
+        y + (self - y * y) / (Dd::of(2.0) * y)
+    }
+}
+
+type V<N> = [N; 3];
+
+fn of3<N: Num>(p: P) -> V<N> {
+    p.map(N::of)
+}
+fn vadd<N: Num>(a: V<N>, b: V<N>) -> V<N> {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
-fn sub(a: P, b: P) -> P {
+fn vsub<N: Num>(a: V<N>, b: V<N>) -> V<N> {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn mul(a: P, k: f64) -> P {
+fn vmul<N: Num>(a: V<N>, k: N) -> V<N> {
     [a[0] * k, a[1] * k, a[2] * k]
 }
-fn dot(a: P, b: P) -> f64 {
+fn vdot<N: Num>(a: V<N>, b: V<N>) -> N {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: P, b: P) -> P {
+fn vcross<N: Num>(a: V<N>, b: V<N>) -> V<N> {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn len(a: P) -> f64 {
-    dot(a, a).sqrt()
+fn hi3<N: Num>(a: V<N>) -> P {
+    a.map(N::hi)
 }
 fn pd(v: Vector) -> P {
     [f64::from(v.x), f64::from(v.y), f64::from(v.z)]
 }
-
-/// A pose in `f64`, its rotation normalised.
-#[derive(Clone, Copy)]
-struct Xf {
-    m: [[f64; 3]; 3],
-    t: P,
+fn v32(p: P) -> Vector {
+    Vector::new(p[0] as f32, p[1] as f32, p[2] as f32)
+}
+fn len(a: P) -> f64 {
+    vdot(a, a).sqrt()
+}
+fn unit(a: P) -> P {
+    vmul(a, 1.0 / len(a))
 }
 
-impl Xf {
-    fn of(pose: &Pose) -> Self {
-        let q = pose.rotation;
-        let (mut x, mut y, mut z, mut w) = (
-            f64::from(q.x),
-            f64::from(q.y),
-            f64::from(q.z),
-            f64::from(q.w),
-        );
-        let n = (x * x + y * y + z * z + w * w).sqrt();
-        (x, y, z, w) = (x / n, y / n, z / n, w / n);
-        let m = [
-            [
-                1.0 - 2.0 * (y * y + z * z),
-                2.0 * (x * y - z * w),
-                2.0 * (x * z + y * w),
-            ],
-            [
-                2.0 * (x * y + z * w),
-                1.0 - 2.0 * (x * x + z * z),
-                2.0 * (y * z - x * w),
-            ],
-            [
-                2.0 * (x * z - y * w),
-                2.0 * (y * z + x * w),
-                1.0 - 2.0 * (x * x + y * y),
-            ],
-        ];
-        Xf {
-            m,
-            t: pd(pose.translation),
-        }
-    }
-    fn apply(&self, v: P) -> P {
-        add([0, 1, 2].map(|i| dot(self.m[i], v)), self.t)
-    }
-    fn inv(&self, v: P) -> P {
-        let d = sub(v, self.t);
-        [0, 1, 2].map(|j| (0..3).map(|i| self.m[i][j] * d[i]).sum())
-    }
-}
-
-/// The closest point of triangle `a b c` to `p` (Ericson, 5.1.5).
-fn closest_on_triangle(p: P, a: P, b: P, c: P) -> P {
-    let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
-    let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-    let bp = sub(p, b);
-    let (d3, d4) = (dot(ab, bp), dot(ac, bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        return add(a, mul(ab, d1 / (d1 - d3)));
-    }
-    let cp = sub(p, c);
-    let (d5, d6) = (dot(ab, cp), dot(ac, cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        return add(a, mul(ac, d2 / (d2 - d6)));
-    }
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return add(b, mul(sub(c, b), w));
-    }
-    let denom = 1.0 / (va + vb + vc);
-    add(a, add(mul(ab, vb * denom), mul(ac, vc * denom)))
-}
-
-/// A part as the reference sees it, in world axes.
-enum Ref {
-    Cuboid {
-        half: P,
-        xf: Xf,
-    },
-    Hull {
-        tris: Vec<[P; 3]>,
-        planes: Vec<(P, f64)>,
-    },
-    Triangle([P; 3]),
-    Segment {
-        a: P,
-        b: P,
-        r: f64,
-    },
-}
-
-impl Ref {
-    /// Distance from `p` (outside the part).
-    fn dist(&self, p: P) -> f64 {
-        match self {
-            Ref::Cuboid { half, xf } => {
-                let l = xf.inv(p);
-                let o = [0, 1, 2].map(|i| (l[i].abs() - half[i]).max(0.0));
-                len(o)
-            }
-            Ref::Hull { tris, planes } => {
-                if planes.iter().all(|(n, o)| dot(*n, p) - o <= 0.0) {
-                    return 0.0;
-                }
-                tris.iter()
-                    .map(|t| len(sub(p, closest_on_triangle(p, t[0], t[1], t[2]))))
-                    .fold(f64::INFINITY, f64::min)
-            }
-            Ref::Triangle(t) => len(sub(p, closest_on_triangle(p, t[0], t[1], t[2]))),
-            Ref::Segment { a, b, r } => {
-                let ab = sub(*b, *a);
-                let s = (dot(sub(p, *a), ab) / dot(ab, ab).max(1e-300)).clamp(0.0, 1.0);
-                len(sub(p, add(*a, mul(ab, s)))) - r
-            }
-        }
-    }
-
-    /// The gap from the segment `a`–`b` with radius `r`: the distance minimised along the
-    /// segment by golden section.
-    fn gap(&self, a: P, b: P, r: f64) -> f64 {
-        let at = |s: f64| self.dist(add(a, mul(sub(b, a), s)));
-        let g = 0.5 * (5f64.sqrt() - 1.0);
-        let (mut lo, mut hi) = (0.0f64, 1.0f64);
-        let (mut x1, mut x2) = (hi - g * (hi - lo), lo + g * (hi - lo));
-        let (mut f1, mut f2) = (at(x1), at(x2));
-        for _ in 0..90 {
-            if f1 <= f2 {
-                hi = x2;
-                x2 = x1;
-                f2 = f1;
-                x1 = hi - g * (hi - lo);
-                f1 = at(x1);
-            } else {
-                lo = x1;
-                x1 = x2;
-                f1 = f2;
-                x2 = lo + g * (hi - lo);
-                f2 = at(x2);
-            }
-        }
-        at(0.5 * (lo + hi)).min(at(0.0)).min(at(1.0)) - r
-    }
-}
-
-fn hull_of(points: &[P]) -> Ref {
-    let mut tris = Vec::new();
-    let mut planes: Vec<(P, f64)> = Vec::new();
-    let c = mul(
-        points.iter().fold([0.0; 3], |s, p| add(s, *p)),
-        1.0 / points.len() as f64,
+/// A rotation matrix from an `f32` quaternion, normalised in `N`.
+fn mat<N: Num>(q: Rotation) -> [V<N>; 3] {
+    let (x, y, z, w) = (
+        N::of(f64::from(q.x)),
+        N::of(f64::from(q.y)),
+        N::of(f64::from(q.z)),
+        N::of(f64::from(q.w)),
     );
-    for i in 0..points.len() {
-        for j in i + 1..points.len() {
-            for k in j + 1..points.len() {
-                let (a, b, cc) = (points[i], points[j], points[k]);
-                let mut n = cross(sub(b, a), sub(cc, a));
-                let l = len(n);
-                if l < 1e-9 {
-                    continue;
-                }
-                n = mul(n, 1.0 / l);
-                if dot(n, sub(c, a)) > 0.0 {
-                    n = mul(n, -1.0);
-                }
-                let o = dot(n, a);
-                if points.iter().all(|p| dot(n, *p) - o <= 1e-9) {
-                    tris.push([a, b, cc]);
-                    planes.push((n, o));
+    let n = (x * x + y * y + z * z + w * w).root();
+    let (x, y, z, w) = (x / n, y / n, z / n, w / n);
+    let (one, two) = (N::of(1.0), N::of(2.0));
+    [
+        [
+            one - two * (y * y + z * z),
+            two * (x * y - z * w),
+            two * (x * z + y * w),
+        ],
+        [
+            two * (x * y + z * w),
+            one - two * (x * x + z * z),
+            two * (y * z - x * w),
+        ],
+        [
+            two * (x * z - y * w),
+            two * (y * z + x * w),
+            one - two * (x * x + y * y),
+        ],
+    ]
+}
+fn apply<N: Num>(m: &[V<N>; 3], v: V<N>) -> V<N> {
+    [vdot(m[0], v), vdot(m[1], v), vdot(m[2], v)]
+}
+fn apply_t<N: Num>(m: &[V<N>; 3], v: V<N>) -> V<N> {
+    [0, 1, 2].map(|j| m[0][j] * v[0] + m[1][j] * v[1] + m[2][j] * v[2])
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reference.
+
+/// A part as the reference reads it: its points in its own axes (exact `f32` values), its
+/// rounding radius, its pose (world) and, for a compound child, the child's pose in the
+/// compound.
+#[derive(Clone)]
+struct RefPart {
+    pts: Vec<P>,
+    round: f64,
+    pose2: Pose,
+    child: Option<Pose>,
+}
+
+/// The capsule as the reference reads it.
+#[derive(Clone, Copy)]
+struct Cap {
+    centre: P,
+    rot: Rotation,
+    a: P,
+    b: P,
+    r: f64,
+}
+
+/// One candidate pair (see the module comment).
+#[derive(Clone, Copy, Debug)]
+enum Cand {
+    PtPt(usize, usize),
+    PtEdge(usize, usize, usize),
+    PtTri(usize, usize, usize, usize),
+    SegPt(usize),
+    SegEdge(usize, usize),
+}
+
+fn candidates(n: usize) -> Vec<Cand> {
+    let mut c = Vec::new();
+    for s in 0..2 {
+        for i in 0..n {
+            c.push(Cand::PtPt(s, i));
+            for j in i + 1..n {
+                c.push(Cand::PtEdge(s, i, j));
+                for k in j + 1..n {
+                    c.push(Cand::PtTri(s, i, j, k));
                 }
             }
         }
     }
-    Ref::Hull { tris, planes }
+    for i in 0..n {
+        c.push(Cand::SegPt(i));
+        for j in i + 1..n {
+            c.push(Cand::SegEdge(i, j));
+        }
+    }
+    c
 }
+
+/// The candidate's difference vector (segment point − part point), or `None` when its closest
+/// pair is outside its features by more than `slack` (a fraction of the feature).
+fn eval<N: Num>(c: Cand, s: &[V<N>; 2], p: &[V<N>], slack: f64) -> Option<V<N>> {
+    let inside = |t: N| t >= N::of(-slack) && t <= N::of(1.0 + slack);
+    let on_line = |x: V<N>, a: V<N>, b: V<N>| -> Option<V<N>> {
+        let e = vsub(b, a);
+        let ee = vdot(e, e);
+        if ee <= N::of(0.0) {
+            return None;
+        }
+        let t = vdot(vsub(x, a), e) / ee;
+        inside(t).then(|| vadd(a, vmul(e, t)))
+    };
+    match c {
+        Cand::PtPt(si, i) => Some(vsub(s[si], p[i])),
+        Cand::PtEdge(si, i, j) => on_line(s[si], p[i], p[j]).map(|q| vsub(s[si], q)),
+        Cand::PtTri(si, i, j, k) => {
+            let (a, b, cc, x) = (p[i], p[j], p[k], s[si]);
+            let n = vcross(vsub(b, a), vsub(cc, a));
+            let nn = vdot(n, n);
+            if nn <= N::of(0.0) {
+                return None;
+            }
+            let q = vsub(x, vmul(n, vdot(vsub(x, a), n) / nn));
+            // Barycentric coordinates by signed areas.
+            let la = vdot(vcross(vsub(cc, b), vsub(q, b)), n) / nn;
+            let lb = vdot(vcross(vsub(a, cc), vsub(q, cc)), n) / nn;
+            let lc = vdot(vcross(vsub(b, a), vsub(q, a)), n) / nn;
+            let ok = |l: N| l >= N::of(-slack);
+            (ok(la) && ok(lb) && ok(lc)).then(|| vsub(x, q))
+        }
+        Cand::SegPt(i) => on_line(p[i], s[0], s[1]).map(|q| vsub(q, p[i])),
+        Cand::SegEdge(i, j) => {
+            let (d1, d2, r) = (vsub(s[1], s[0]), vsub(p[j], p[i]), vsub(s[0], p[i]));
+            let (a, e, b) = (vdot(d1, d1), vdot(d2, d2), vdot(d1, d2));
+            let (c, f) = (vdot(d1, r), vdot(d2, r));
+            let den = a * e - b * b;
+            if den <= N::of(0.0) {
+                return None;
+            }
+            let ts = (b * f - c * e) / den;
+            let tp = (a * f - b * c) / den;
+            (inside(ts) && inside(tp))
+                .then(|| vsub(vadd(s[0], vmul(d1, ts)), vadd(p[i], vmul(d2, tp))))
+        }
+    }
+}
+
+/// The segment's ends in the part's own axes (a compound child's own axes).
+fn seg_local<N: Num>(cap: &Cap, part: &RefPart) -> [V<N>; 2] {
+    let mc = mat::<N>(cap.rot);
+    let m2 = mat::<N>(part.pose2.rotation);
+    let t2 = of3::<N>(pd(part.pose2.translation));
+    let end = |e: P| {
+        let w = vadd(of3(cap.centre), apply(&mc, of3(e)));
+        let l = apply_t(&m2, vsub(w, t2));
+        match part.child {
+            None => l,
+            Some(k) => apply_t(&mat::<N>(k.rotation), vsub(l, of3(pd(k.translation)))),
+        }
+    };
+    [end(cap.a), end(cap.b)]
+}
+
+/// The core distance in `f64` (to place a capsule and for the central difference): the least
+/// candidate, screened loosely.
+fn core64(cap: &Cap, part: &RefPart, cands: &[Cand]) -> f64 {
+    let s = seg_local::<f64>(cap, part);
+    let Some(c) = cands
+        .iter()
+        .filter_map(|c| eval(*c, &s, &part.pts, 0.0))
+        .min_by(|a, b| vdot(*a, *a).total_cmp(&vdot(*b, *b)))
+    else {
+        return 0.0;
+    };
+    // The candidates miss a crossing: the least of them is the distance only if it separates.
+    if support_gap(&s, &part.pts, c) < vdot(c, c) * (1.0 - 1e-9) {
+        return 0.0;
+    }
+    len(c)
+}
+
+/// min over the segment of u·s − max over the part of u·p.
+fn support_gap<N: Num>(s: &[V<N>; 2], p: &[V<N>], u: V<N>) -> N {
+    let (a, b) = (vdot(s[0], u), vdot(s[1], u));
+    let smin = if a < b { a } else { b };
+    let mut pmax = vdot(p[0], u);
+    for q in &p[1..] {
+        let x = vdot(*q, u);
+        if x > pmax {
+            pmax = x;
+        }
+    }
+    smin - pmax
+}
+
+/// The reference result.
+struct Reference {
+    /// Core distance, the gap's gradient (world, unit) and the gap, in double-double.
+    core: Dd,
+    grad: V<Dd>,
+    gap: Dd,
+    /// The largest coordinate it worked with, for its error budget.
+    scale: f64,
+}
+
+fn reference(cap: &Cap, part: &RefPart, cands: &[Cand]) -> Reference {
+    let s64 = seg_local::<f64>(cap, part);
+    let found: Vec<(Cand, f64)> = cands
+        .iter()
+        .filter_map(|c| eval(*c, &s64, &part.pts, 1e-9).map(|v| (*c, len(v))))
+        .collect();
+    let best = found.iter().map(|f| f.1).fold(f64::INFINITY, f64::min);
+    let s = seg_local::<Dd>(cap, part);
+    let p: Vec<V<Dd>> = part.pts.iter().map(|q| of3(*q)).collect();
+    let mut min: Option<(Dd, V<Dd>)> = None;
+    for (c, d) in &found {
+        if *d > best + 1e-9 * (1.0 + best) {
+            continue;
+        }
+        if let Some(v) = eval(*c, &s, &p, 0.0) {
+            let vv = vdot(v, v);
+            if min.as_ref().is_none_or(|m| vv < m.0) {
+                min = Some((vv, v));
+            }
+        }
+    }
+    let (vv, v) = min.expect("the reference finds the closest pair");
+    // Its own proof of optimality: along v, the supports are |v|² apart, so no pair is nearer
+    // (min over C of v·c = |v|² and v is in C). A missed candidate would fail this.
+    let slack = support_gap(&s, &p, v) - vv;
+    assert!(
+        slack.hi().abs() <= 1e-24 * (1.0 + vv.hi()),
+        "the reference is not optimal: {slack:?}"
+    );
+    let core = vv.root();
+    let mut n = vmul(v, Dd::of(1.0) / core);
+    if let Some(k) = part.child {
+        n = apply(&mat::<Dd>(k.rotation), n);
+    }
+    let grad = apply(&mat::<Dd>(part.pose2.rotation), n);
+    let gap = core - Dd::of(cap.r) - Dd::of(part.round);
+    let scale = cap
+        .centre
+        .iter()
+        .chain(&pd(part.pose2.translation))
+        .chain(part.pts.iter().flatten())
+        .fold(1.0f64, |m, x| m.max(x.abs()));
+    Reference {
+        core,
+        grad,
+        gap,
+        scale,
+    }
+}
+
+/// The reference's error budget: about 40 double-double operations per candidate and per
+/// transform, each with a relative rounding under 2⁻¹⁰⁴ ≈ 5e-32 of a value at most `scale`
+/// (or its square, divided back): 1e-29·scale in any length, taken as 1e-27·scale; in the unit
+/// normal, twice that over the core distance.
+fn ref_err(r: &Reference) -> (f64, f64) {
+    let e = 1e-27 * r.scale;
+    (e, 2.0 * e / r.core.hi())
+}
+
+/// Brute force: the least distance over a dense sampling of the segment and of every triple
+/// (or pair, or point) of the part's points, refined from the best samples by a pattern search
+/// that stays feasible (the segment parameter in [0, 1], the barycentric weights moved two at a
+/// time and stopped at 0). An upper bound on the core distance, close to it once refined.
+fn brute(cap: &Cap, part: &RefPart) -> f64 {
+    let s = seg_local::<f64>(cap, part);
+    let pts = &part.pts;
+    let n = pts.len();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for i in 0..n {
+        for j in i..n {
+            for k in j..n {
+                if n == 1 || (n == 2 && (i, j, k) == (0, 0, 1)) || (i < j && j < k) {
+                    tris.push([i, j, k]);
+                }
+            }
+        }
+    }
+    // The part's point in affine form, p₀ + λ₁(p₁ − p₀) + λ₂(p₂ − p₀): the weights drift off a
+    // sum of 1 over many moves, and weights times points hundreds of metres out would carry it.
+    let at = |t: f64, l: [f64; 3], tri: [usize; 3]| {
+        let x = vadd(s[0], vmul(vsub(s[1], s[0]), t));
+        let p0 = pts[tri[0]];
+        let q = vadd(
+            p0,
+            vadd(
+                vmul(vsub(pts[tri[1]], p0), l[1]),
+                vmul(vsub(pts[tri[2]], p0), l[2]),
+            ),
+        );
+        len(vsub(x, q))
+    };
+    let k = 24;
+    let mut seeds: Vec<(f64, f64, [f64; 3], [usize; 3])> = Vec::new();
+    for tri in &tris {
+        let mut best = (f64::INFINITY, 0.0, [1.0, 0.0, 0.0], *tri);
+        for it in 0..=60 {
+            let t = it as f64 / 60.0;
+            for a in 0..=k {
+                for b in 0..=k - a {
+                    let l = [
+                        a as f64 / k as f64,
+                        b as f64 / k as f64,
+                        (k - a - b) as f64 / k as f64,
+                    ];
+                    let dd = at(t, l, *tri);
+                    if dd < best.0 {
+                        best = (dd, t, l, *tri);
+                    }
+                }
+            }
+        }
+        seeds.push(best);
+    }
+    seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = f64::INFINITY;
+    for &(mut dd, mut t, mut l, tri) in seeds.iter().take(24) {
+        let mut step = 0.05;
+        let mut moves = 0;
+        while step > 1e-16 && moves < 20_000 {
+            moves += 1;
+            let mut moved = false;
+            for dir in 0..8 {
+                let (mut nt, mut nl) = (t, l);
+                match dir {
+                    0 => nt = (t + step).min(1.0),
+                    1 => nt = (t - step).max(0.0),
+                    _ => {
+                        let (i, j) = [(0, 1), (1, 0), (0, 2), (2, 0), (1, 2), (2, 1)][dir - 2];
+                        let m = step.min(nl[j]);
+                        nl[i] += m;
+                        nl[j] -= m;
+                    }
+                }
+                let nd = at(nt, nl, tri);
+                if nd < dd - 1e-17 * dd {
+                    (dd, t, l, moved) = (nd, nt, nl, true);
+                }
+            }
+            if !moved {
+                step *= 0.5;
+            }
+        }
+        out = out.min(dd);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cases.
 
 struct Rng(u64);
 
@@ -247,361 +589,867 @@ impl Rng {
             let v = [self.sym(), self.sym(), self.sym()];
             let l = len(v);
             if l > 0.1 && l <= 1.0 {
-                return mul(v, 1.0 / l);
+                return vmul(v, 1.0 / l);
             }
         }
+    }
+    fn rot(&mut self, max: f64) -> Rotation {
+        Rotation::from_axis_angle(v32(self.unit()), (self.next() * max) as f32)
+    }
+    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+        xs[((self.next() * xs.len() as f64) as usize).min(xs.len() - 1)]
     }
 }
 
 const HH: f32 = 0.5;
 const R: f32 = 0.35;
 const ORIGINS: [f64; 6] = [0.0, 100.0, 250.0, 500.0, 1000.0, 1088.0];
-/// The `f32` floor on the reported normal (R30): about 2·2⁻²⁴·√3.
-const FLOOR: f64 = 2.1e-7;
+const SKIN: f64 = 0.02;
+const TAU: f64 = 1e-4;
+
+/// One query's setting: the shape and its part, the reference's view of it, a point on or in
+/// it to place the capsule from, the direction to place it along (random when `None`), whether
+/// the capsule stands upright, and the part's largest extent (for the tightness bar).
+struct Case {
+    shape: Box<dyn Shape>,
+    part: Option<u32>,
+    rp: RefPart,
+    near: P,
+    dir: Option<P>,
+    upright: bool,
+    extent: f64,
+}
+
+type Make = fn(&mut Rng, f64) -> Case;
+
+fn world_of(pose: &Pose, p: P) -> P {
+    vadd(apply(&mat::<f64>(pose.rotation), p), pd(pose.translation))
+}
+
+fn tri_case(rng: &mut Rng, tri: [P; 3], origin_at: P, upright: bool, dir: Option<P>) -> Case {
+    let base = origin_at;
+    let pts: Vec<Vector> = tri.iter().map(|p| v32(vadd(base, *p))).collect();
+    let mesh = TriMesh::new(pts, vec![[0, 1, 2]]).unwrap();
+    let t = mesh.triangle(0);
+    let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+    let w = [rng.next(), rng.next(), rng.next()];
+    let ws = w[0] + w[1] + w[2];
+    let near = [0, 1, 2].map(|i| (pts[0][i] * w[0] + pts[1][i] * w[1] + pts[2][i] * w[2]) / ws);
+    let extent = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .map(|(i, j)| len(vsub(pts[i], pts[j])))
+        .fold(0.0, f64::max);
+    Case {
+        shape: Box::new(mesh),
+        part: Some(0),
+        rp: RefPart {
+            pts,
+            round: 0.0,
+            pose2: Pose::IDENTITY,
+            child: None,
+        },
+        near,
+        dir,
+        upright,
+        extent,
+    }
+}
+
+fn diag(origin: f64) -> P {
+    [origin / 2f64.sqrt(), 0.0, origin / 2f64.sqrt()]
+}
+
+fn hull_pts(rng: &mut Rng, s: f64, n: usize) -> Vec<Vector> {
+    (0..n)
+        .map(|_| v32(vmul(rng.unit(), s * (0.5 + 0.5 * rng.next()))))
+        .collect()
+}
+
+fn solid(shape: Box<dyn Shape>, pts: Vec<P>, round: f64, pose2: Pose, rng: &mut Rng) -> Case {
+    let c = vmul(
+        pts.iter().fold([0.0; 3], |s, p| vadd(s, *p)),
+        1.0 / pts.len() as f64,
+    );
+    let pick = pts[(rng.next() * pts.len() as f64) as usize % pts.len()];
+    let t = rng.next();
+    let near = world_of(&pose2, vadd(vmul(c, 1.0 - t), vmul(pick, t)));
+    let extent = pts.iter().map(|p| len(*p)).fold(0.0, f64::max) * 2.0;
+    Case {
+        shape,
+        part: None,
+        rp: RefPart {
+            pts,
+            round,
+            pose2,
+            child: None,
+        },
+        near,
+        dir: None,
+        upright: false,
+        extent,
+    }
+}
+
+fn box_pts(h: P) -> Vec<P> {
+    (0..8)
+        .map(|k: usize| [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] }))
+        .collect()
+}
+
+fn far_pose(rng: &mut Rng, origin: f64, k: [f64; 3]) -> Pose {
+    Pose::from_parts(
+        Vector::new((k[0] * origin) as f32, k[1] as f32, (k[2] * origin) as f32),
+        rng.rot(3.1),
+    )
+}
+
+fn classes() -> Vec<(&'static str, Make)> {
+    vec![
+        ("triangle", |rng, origin| {
+            let s = 0.2 + 2.8 * rng.next();
+            let tri = [0; 3].map(|_| vmul([rng.sym(), 0.3 * rng.sym(), rng.sym()], s));
+            tri_case(rng, tri, diag(origin), false, None)
+        }),
+        ("triangle, flat or vertical, upright", |rng, origin| {
+            // Flat (y constant) or vertical (in a plane through y) with one edge along y: the
+            // segment parallel to a face or to an edge, or square to the face.
+            let s = 0.3 + 2.7 * rng.next();
+            let (u, v) = (rng.sym() * s, rng.sym() * s);
+            let tri = if rng.next() < 0.5 {
+                [[0.0, 0.0, 0.0], [s, 0.0, u], [v, 0.0, s]]
+            } else {
+                [[0.0, 0.0, 0.0], [0.0, s, 0.0], [s, u, 0.0]]
+            };
+            let dir = rng.pick(&[None, Some([0.0, 1.0, 0.0]), Some([0.0, 0.0, 1.0])]);
+            tri_case(rng, tri, diag(origin), true, dir)
+        }),
+        ("triangle, sliver", |rng, origin| {
+            let s = 0.5 + 2.5 * rng.next();
+            let aspect = 10f64.powf(-3.0 + 2.0 * rng.next());
+            let (e1, e2) = (rng.unit(), rng.unit());
+            let e2 = unit(vsub(e2, vmul(e1, vdot(e1, e2))));
+            let t = rng.next();
+            let tri = [
+                [0.0; 3],
+                vmul(e1, s),
+                vadd(vmul(e1, s * t), vmul(e2, s * aspect)),
+            ];
+            let upright = rng.next() < 0.5;
+            tri_case(rng, tri, diag(origin), upright, None)
+        }),
+        ("triangle, large (to 1 km)", |rng, origin| {
+            let s = 10f64.powf(1.0 + 2.0 * rng.next());
+            let tri = [0; 3].map(|_| vmul([rng.sym(), 0.05 * rng.sym(), rng.sym()], s / 2.0));
+            let upright = rng.next() < 0.5;
+            tri_case(rng, tri, diag(origin), upright, None)
+        }),
+        ("field triangle", |rng, origin| {
+            let heights: Vec<f32> = (0..64).map(|_| (rng.next() * 0.6) as f32).collect();
+            field_case(rng, origin, heights, false)
+        }),
+        ("field triangle, flat, upright", |rng, origin| {
+            let h = (rng.next() * 0.5) as f32;
+            field_case(rng, origin, vec![h; 64], true)
+        }),
+        ("cuboid", |rng, origin| {
+            let h = [0; 3].map(|_| 0.05 + 3.0 * rng.next());
+            let b = Cuboid::new(v32(h));
+            let pose2 = far_pose(rng, origin, [1.0, 0.5, -0.3]);
+            solid(Box::new(b), box_pts(pd(b.half_extents)), 0.0, pose2, rng)
+        }),
+        ("cuboid, axis-aligned, upright", |rng, origin| {
+            // A face, an edge or a vertex region, the capsule placed straight out from its
+            // centre, midpoint or corner: the segment parallel to faces and edges, or its end
+            // exactly over an edge or a vertex.
+            let h = [0; 3].map(|_| f64::from((0.1 + 3.0 * rng.next()) as f32));
+            let b = Cuboid::new(v32(h));
+            let pose2 =
+                Pose::from_translation(Vector::new(origin as f32, 0.5, -0.3 * origin as f32));
+            let sx = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+            let sz = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+            let regions: [(P, P); 5] = [
+                (
+                    [sx, 0.0, 0.0],
+                    [h[0] * sx, rng.sym() * h[1], rng.sym() * h[2]],
+                ),
+                ([0.0, 1.0, 0.0], [rng.sym() * h[0], h[1], rng.sym() * h[2]]),
+                ([sx, 0.0, sz], [h[0] * sx, rng.sym() * h[1], h[2] * sz]),
+                ([sx, 1.0, 0.0], [h[0] * sx, h[1], rng.sym() * h[2]]),
+                ([sx, 1.0, sz], [h[0] * sx, h[1], h[2] * sz]),
+            ];
+            let (dir, at) = rng.pick(&regions);
+            let mut c = solid(Box::new(b), box_pts(h), 0.0, pose2, rng);
+            c.near = world_of(&pose2, at);
+            c.dir = Some(unit(dir));
+            c.upright = true;
+            c
+        }),
+        ("cuboid, large (to 500 m)", |rng, origin| {
+            let h = [0; 3].map(|_| 10f64.powf(rng.next() * 2.7));
+            let b = Cuboid::new(v32(h));
+            let pose2 = far_pose(rng, origin, [1.0, 0.5, -0.3]);
+            let h = pd(b.half_extents);
+            // From a point on a face, outwards.
+            let k = (rng.next() * 3.0) as usize % 3;
+            let sgn = if rng.next() < 0.5 { 1.0 } else { -1.0 };
+            let mut at = [0, 1, 2].map(|i| rng.sym() * h[i]);
+            at[k] = sgn * h[k];
+            let mut n = [0.0; 3];
+            n[k] = sgn;
+            let dir = unit(vadd(n, vmul(rng.unit(), 0.7)));
+            let dir = if vdot(dir, n) > 0.1 { dir } else { n };
+            let mut c = solid(Box::new(b), box_pts(h), 0.0, pose2, rng);
+            c.near = world_of(&pose2, at);
+            c.dir = Some(apply(&mat::<f64>(pose2.rotation), dir));
+            c.upright = rng.next() < 0.5;
+            c
+        }),
+        ("hull", |rng, origin| {
+            let s = 0.2 + 2.0 * rng.next();
+            let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, s, 10)).unwrap();
+            let pts = hull.points().iter().map(|p| pd(*p)).collect();
+            let pose2 = far_pose(rng, -origin, [1.0, 0.2, -0.7]);
+            solid(Box::new(hull), pts, 0.0, pose2, rng)
+        }),
+        ("hull, at the 10 m cap", |rng, origin| {
+            let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 10.0, 12)).unwrap();
+            let pts = hull.points().iter().map(|p| pd(*p)).collect();
+            let pose2 = far_pose(rng, -origin, [1.0, 0.2, -0.7]);
+            solid(Box::new(hull), pts, 0.0, pose2, rng)
+        }),
+        ("capsule", |rng, origin| {
+            let c = Capsule::new_y(
+                (0.1 + 0.9 * rng.next()) as f32,
+                (0.1 + 0.4 * rng.next()) as f32,
+            );
+            let pts = vec![pd(c.segment.a), pd(c.segment.b)];
+            let pose2 = far_pose(rng, origin, [0.6, 1.0, 0.8]);
+            solid(Box::new(c), pts, f64::from(c.radius), pose2, rng)
+        }),
+        ("ball", |rng, origin| {
+            let b = Ball::new((0.05 + 1.0 * rng.next()) as f32);
+            let pose2 = far_pose(rng, origin, [-0.6, 1.0, 0.8]);
+            solid(Box::new(b), vec![[0.0; 3]], f64::from(b.radius), pose2, rng)
+        }),
+        ("round cuboid", |rng, origin| {
+            let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+            let b = RoundCuboid {
+                inner_shape: Cuboid::new(v32(h)),
+                border_radius: (0.01 + 0.2 * rng.next()) as f32,
+            };
+            let pts = box_pts(pd(b.inner_shape.half_extents));
+            let pose2 = far_pose(rng, origin, [0.3, 0.5, 1.0]);
+            let round = f64::from(b.border_radius);
+            solid(Box::new(b), pts, round, pose2, rng)
+        }),
+        ("round hull", |rng, origin| {
+            let s = 0.2 + 2.0 * rng.next();
+            let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, s, 10)).unwrap();
+            let pts = hull.points().iter().map(|p| pd(*p)).collect();
+            let b = RoundConvexPolyhedron {
+                inner_shape: hull,
+                border_radius: (0.01 + 0.2 * rng.next()) as f32,
+            };
+            let pose2 = far_pose(rng, origin, [-0.3, 0.5, 1.0]);
+            let round = f64::from(b.border_radius);
+            solid(Box::new(b), pts, round, pose2, rng)
+        }),
+        (
+            "compound child (near or 300 m from its origin)",
+            |rng, origin| {
+                let far = if rng.next() < 0.5 { 300.0 } else { 1.0 };
+                let child_pose = Pose::from_parts(
+                    Vector::new(
+                        (far * rng.sym()) as f32,
+                        (far * 0.2 * rng.sym()) as f32,
+                        far as f32,
+                    ),
+                    rng.rot(3.1),
+                );
+                let (shape, pts, round): (SharedShape, Vec<P>, f64) = match rng.pick(&[0, 1, 2, 3])
+                {
+                    0 => {
+                        let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+                        let b = Cuboid::new(v32(h));
+                        (SharedShape::new(b), box_pts(pd(b.half_extents)), 0.0)
+                    }
+                    1 => {
+                        let hull =
+                            ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 1.5, 10)).unwrap();
+                        let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                        (SharedShape::new(hull), pts, 0.0)
+                    }
+                    2 => {
+                        let r = (0.05 + 0.5 * rng.next()) as f32;
+                        (SharedShape::new(Ball::new(r)), vec![[0.0; 3]], f64::from(r))
+                    }
+                    _ => {
+                        let c = Capsule::new_y(0.6, 0.2);
+                        let pts = vec![pd(c.segment.a), pd(c.segment.b)];
+                        (SharedShape::new(c), pts, 0.2)
+                    }
+                };
+                let filler = SharedShape::new(Ball::new(0.1));
+                let compound = Compound::new(vec![(Pose::IDENTITY, filler), (child_pose, shape)]);
+                let pose2 = far_pose(rng, origin, [0.7, 0.0, 0.7]);
+                let mut c = solid(Box::new(compound), pts, round, pose2, rng);
+                // The child's points are in its own axes: the reference composes the child's pose.
+                let in_compound = |p: P| world_of(&child_pose, p);
+                let mid = vmul(
+                    c.rp.pts
+                        .iter()
+                        .fold([0.0; 3], |s, p| vadd(s, in_compound(*p))),
+                    1.0 / c.rp.pts.len() as f64,
+                );
+                c.near = world_of(&pose2, mid);
+                c.part = Some(1);
+                c.rp.child = Some(child_pose);
+                c
+            },
+        ),
+    ]
+}
+
+fn field_case(rng: &mut Rng, origin: f64, heights: Vec<f32>, upright: bool) -> Case {
+    let field = HeightField::new(Array2::new(8, 8, heights), Vector::new(14.0, 1.0, 14.0));
+    let pose2 = Pose::from_translation(v32(diag(origin)));
+    let mut id = (rng.next() * 98.0) as u32;
+    if field.triangle_at_id(id).is_none() {
+        id = 0;
+    }
+    let t = field.triangle_at_id(id).unwrap();
+    let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+    // A vertex, an edge's midpoint or an inner point of the cell, straight above when upright.
+    let at = match rng.pick(&[0, 1, 2]) {
+        0 => pts[0],
+        1 => vmul(vadd(pts[0], pts[1]), 0.5),
+        _ => vmul(vadd(vadd(pts[0], pts[1]), pts[2]), 1.0 / 3.0),
+    };
+    let extent = 14.0 / 7.0 * 2f64.sqrt();
+    Case {
+        shape: Box::new(field),
+        part: Some(id),
+        rp: RefPart {
+            pts,
+            round: 0.0,
+            pose2,
+            child: None,
+        },
+        near: world_of(&pose2, at),
+        dir: if upright { Some([0.0, 1.0, 0.0]) } else { None },
+        upright,
+        extent,
+    }
+}
+
+/// A gap to aim for: anywhere from −r/2 to 0.6 m, densely at the skin ± 2τ, at 0, and
+/// log-uniform from 1e-4 to 0.6 m.
+fn want_gap(rng: &mut Rng) -> f64 {
+    let r = f64::from(R);
+    match rng.pick(&[0, 1, 2, 3, 3]) {
+        0 => -r / 2.0 + (0.6 + r / 2.0) * rng.next(),
+        1 => SKIN + 2.0 * TAU * rng.sym(),
+        2 => 0.0,
+        _ => 10f64.powf(-4.0 + 3.78 * rng.next()),
+    }
+}
+
+/// The capsule centre along `dir` from `near` whose reference core distance is `target`
+/// (regula falsi, Illinois), or `None` if no bracket is found.
+fn place(cap: &Cap, part: &RefPart, cands: &[Cand], near: P, dir: P, target: f64) -> Option<P> {
+    let f = |m: f64| {
+        let c = Cap {
+            centre: vadd(near, vmul(dir, m)),
+            ..*cap
+        };
+        core64(&c, part, cands) - target
+    };
+    let (mut a, mut fa) = (0.0, f(0.0));
+    let (mut b, mut fb) = (2.0, f(2.0));
+    while fb <= 0.0 {
+        if b > 4096.0 {
+            return None;
+        }
+        (a, fa) = (b, fb);
+        b *= 2.0;
+        fb = f(b);
+    }
+    if fa > 0.0 {
+        return None;
+    }
+    let mut side = 0;
+    for _ in 0..200 {
+        let m = (a * fb - b * fa) / (fb - fa);
+        let fm = f(m);
+        if fm.abs() < 1e-13 || (b - a).abs() < 1e-14 {
+            return Some(vadd(near, vmul(dir, m)));
+        }
+        if fm > 0.0 {
+            (b, fb) = (m, fm);
+            if side == 1 {
+                fa *= 0.5;
+            }
+            side = 1;
+        } else {
+            (a, fa) = (m, fm);
+            if side == -1 {
+                fb *= 0.5;
+            }
+            side = -1;
+        }
+    }
+    Some(vadd(near, vmul(dir, 0.5 * (a + b))))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The run.
 
 #[derive(Default)]
 struct Tally {
     n: u64,
     uncertified: u64,
-    angle_fails: u64,
+    normal_fails: u64,
     lo_fails: u64,
-    worst_theta: f64,
+    l_fails: u64,
+    shift_fails: u64,
+    tight_fails: u64,
+    brute_fails: u64,
+    fd_fails: u64,
+    /// Central differences taken.
+    fd: u64,
+    min_normal_margin: f64,
+    min_lo_margin: f64,
+    worst_err: f64,
+    worst_err_ratio: f64,
     worst_d: f64,
     worst_lo: f64,
-    worst_excess: f64,
+    worst_ref: (f64, f64),
+    worst_l: f64,
+    worst_shift: f64,
+    worst_fd: f64,
+    worst_brute: f64,
+    iters: u64,
+    max_iters: u32,
+    stops: [u64; 5],
     features: [u64; 3],
     nanos: u128,
-    /// The default mode's time on the same queries (`core_contact`, the whole shape).
     default_nanos: u128,
 }
 
-/// One class: `make(rng, origin)` gives the shape, its pose, the part, and its reference; the
-/// capsule is put at a random gap from 1e-4 to 0.5 m from it in a random direction.
-/// One case of a class: the shape, its pose, the part, its reference and a point near it.
-type Case = (Box<dyn Shape>, Pose, Option<u32>, Ref, P);
-
-fn run_class(name: &str, per_class: u64, seed: u64, make: &dyn Fn(&mut Rng, f64) -> Case) -> Tally {
-    let mut rng = Rng(seed);
-    let mut t = Tally::default();
-    let capsule = Capsule::new_y(HH, R);
-    while t.n < per_class {
-        let origin = ORIGINS[(t.n % ORIGINS.len() as u64) as usize];
-        let (shape, pose2, part, rf, near) = make(&mut rng, origin);
-        // A capsule centre about `want` from the part, found along a random direction from a
-        // point near it, then measured by the reference.
-        let want = 1e-4 + 0.5 * rng.next() * rng.next();
-        let dir = rng.unit();
-        let tilt = Rotation::from_axis_angle(
-            Vector::new(rng.sym() as f32, rng.sym() as f32, rng.sym() as f32)
-                .normalize_or(Vector::Y),
-            (rng.next() * 0.6) as f32,
-        );
-        let centre_of = |k: f64| add(near, mul(dir, k));
-        // Push out until the reference gap reaches `want` (the gap grows along `dir` once outside).
-        let seg = |c: P| {
-            let xf = Xf::of(&Pose::from_parts(Vector::ZERO, tilt));
-            let a = add(c, xf.apply(pd(capsule.segment.a)));
-            let b = add(c, xf.apply(pd(capsule.segment.b)));
-            (a, b)
-        };
-        let (mut lo, mut hi) = (0.0f64, 4.0f64);
-        for _ in 0..80 {
-            let m = 0.5 * (lo + hi);
-            let (a, b) = seg(centre_of(m));
-            if rf.gap(a, b, f64::from(R)) < want {
-                lo = m;
-            } else {
-                hi = m;
-            }
+impl Tally {
+    fn new() -> Self {
+        Tally {
+            min_normal_margin: f64::INFINITY,
+            min_lo_margin: f64::INFINITY,
+            ..Default::default()
         }
-        let c = centre_of(hi);
-        let cf = Vector::new(c[0] as f32, c[1] as f32, c[2] as f32);
-        let at = Pose::from_parts(cf, tilt);
-        let (a, b) = seg(pd(cf));
-        let d_ref = rf.gap(a, b, f64::from(R));
-        if !(1e-5..=0.6).contains(&d_ref) {
+    }
+}
+
+/// Run one class: `n` queries with `tuning`, `brute_every` queries checked by brute force.
+fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_every: u64) -> Tally {
+    let mut rng = Rng(seed);
+    let mut t = Tally::new();
+    let capsule = Capsule::new_y(HH, R);
+    let loose = tuning.rel_tol != precise::REL_TOL || tuning.max_iter != precise::MAX_ITER;
+    let mut tries = 0u64;
+    while t.n < n {
+        tries += 1;
+        assert!(tries < 20 * n + 100, "{name}: cannot place the capsule");
+        let origin = ORIGINS[(tries % ORIGINS.len() as u64) as usize];
+        let case = make(&mut rng, origin);
+        let cands = candidates(case.rp.pts.len());
+        let rot = if case.upright {
+            Rotation::IDENTITY
+        } else {
+            rng.rot(0.6)
+        };
+        let dir = case.dir.unwrap_or_else(|| rng.unit());
+        let cap = Cap {
+            centre: case.near,
+            rot,
+            a: pd(capsule.segment.a),
+            b: pd(capsule.segment.b),
+            r: f64::from(R),
+        };
+        let target = want_gap(&mut rng) + f64::from(R) + case.rp.round;
+        let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+            continue;
+        };
+        let cf = v32(c);
+        let cap = Cap {
+            centre: pd(cf),
+            ..cap
+        };
+        let at = Pose::from_parts(cf, rot);
+        let rf = reference(&cap, &case.rp, &cands);
+        if rf.core.hi() < f64::from(R) / 2.0 - 1e-6 {
             continue;
         }
+        let pose2 = case.rp.pose2;
         let start = euc_kernel::Stopwatch::start();
-        let got = precise::contact(&at, &capsule, &pose2, &*shape, part);
-        t.nanos += start.elapsed().as_nanos();
-        let start = euc_kernel::Stopwatch::start();
-        let _ = std::hint::black_box(crate::query::core_contact(
-            &at,
+        let got = precise::contact_tuned(
+            pd(cf),
+            rot,
             &capsule,
             &pose2,
-            &*shape,
-            d_ref as f32 + 0.1,
-        ));
-        t.default_nanos += start.elapsed().as_nanos();
+            &*case.shape,
+            case.part,
+            tuning,
+        );
+        t.nanos += start.elapsed().as_nanos();
+        if !loose {
+            let start = euc_kernel::Stopwatch::start();
+            let _ = std::hint::black_box(crate::query::core_contact(
+                &at,
+                &capsule,
+                &pose2,
+                &*case.shape,
+                rf.gap.hi() as f32 + 0.1,
+            ));
+            t.default_nanos += start.elapsed().as_nanos();
+        }
         t.n += 1;
         let Some(got) = got else {
-            println!("{name} origin {origin}: no certificate at gap {d_ref:.6e}");
             t.uncertified += 1;
+            if t.uncertified <= 3 {
+                println!(
+                    "{name} origin {origin}: no certificate at gap {:.6e}",
+                    rf.gap.hi()
+                );
+            }
             continue;
         };
-        // The gradient of the reference gap in the capsule's position.
-        let h = 1e-6;
-        let mut grad = [0.0; 3];
-        for (k, g) in grad.iter_mut().enumerate() {
-            let mut e = [0.0; 3];
-            e[k] = h;
-            let (ap, bp) = (add(a, e), add(b, e));
-            let (am, bm) = (sub(a, e), sub(b, e));
-            *g = (rf.gap(ap, bp, f64::from(R)) - rf.gap(am, bm, f64::from(R))) / (2.0 * h);
-        }
-        let gl = len(grad);
-        let angle = (dot(got.normal, grad) / gl).clamp(-1.0, 1.0).acos();
-        if angle > got.theta + FLOOR {
-            t.angle_fails += 1;
-            if t.angle_fails <= 5 {
+        let (ref_d, ref_n) = ref_err(&rf);
+        t.worst_ref = (t.worst_ref.0.max(ref_d), t.worst_ref.1.max(ref_n));
+        // |n − n*|, in double-double.
+        let diff = vsub(of3::<Dd>(got.normal), rf.grad);
+        let err = vdot(diff, diff).root().hi();
+        let margin = got.normal_err - err - ref_n;
+        t.min_normal_margin = t.min_normal_margin.min(margin);
+        t.worst_err_ratio = t.worst_err_ratio.max(err / got.normal_err);
+        if margin < 0.0 {
+            t.normal_fails += 1;
+            if t.normal_fails <= 3 {
                 println!(
-                    "{name} origin {origin}: angle {angle:.3e} > θ {:.3e} at gap {d_ref:.6e}",
-                    got.theta
+                    "{name} origin {origin}: |n − n*| {err:.3e} > bound {:.3e} at gap {:.6e}, {:?}, {:?}",
+                    got.normal_err,
+                    rf.gap.hi(),
+                    got.feature,
+                    got.stop
                 );
             }
         }
-        t.worst_excess = t.worst_excess.max(angle - got.theta);
-        // The reference works in world coordinates, so its own rounding is a few ulps of the
-        // largest coordinate (about 1.5e-11 m at 1 km): a d_lo above d_ref by less than that
-        // is the reference's error, not the certificate's.
-        let ref_eps =
-            64.0 * f64::EPSILON * a.iter().chain(b.iter()).fold(1.0f64, |m, x| m.max(x.abs()));
-        if got.dist_lo > d_ref + ref_eps {
+        let lo_margin = (rf.gap - Dd::of(got.dist_lo)).hi() - ref_d;
+        t.min_lo_margin = t.min_lo_margin.min(lo_margin);
+        if lo_margin < 0.0 {
             t.lo_fails += 1;
-            if t.lo_fails <= 5 {
+            if t.lo_fails <= 3 {
                 println!(
-                    "{name} origin {origin}: d_lo {:.9e} > d_ref {d_ref:.9e}",
-                    got.dist_lo
+                    "{name} origin {origin}: d_lo {:.12e} > d_ref {:.12e}",
+                    got.dist_lo,
+                    rf.gap.hi()
                 );
             }
         }
-        if got.theta > 2e-6 && got.theta > t.worst_theta {
-            println!(
-                "{name} origin {origin}: θ {:.3e} at gap {d_ref:.6e}, feature {:?}",
-                got.theta, got.feature
-            );
-        }
-        t.worst_theta = t.worst_theta.max(got.theta);
-        t.worst_d = t.worst_d.max((f64::from(got.dist) - d_ref).abs());
-        t.worst_lo = t.worst_lo.max(d_ref - got.dist_lo);
+        t.worst_err = t.worst_err.max(got.normal_err);
+        t.worst_d = t.worst_d.max((f64::from(got.dist) - rf.gap.hi()).abs());
+        t.worst_lo = t.worst_lo.max((rf.gap - Dd::of(got.dist_lo)).hi());
+        t.iters += u64::from(got.iters);
+        t.max_iters = t.max_iters.max(got.iters);
+        t.stops[match got.stop {
+            Stop::Converged => 0,
+            Stop::Repeat => 1,
+            Stop::NoProgress => 2,
+            Stop::Flat => 3,
+            Stop::Cap => 4,
+        }] += 1;
         t.features[match got.feature {
             Feature::Vertex => 0,
             Feature::Edge => 1,
             Feature::Face => 2,
         }] += 1;
+        // H8: L against a double-double L along the same direction, less the common shift.
+        let (l_ratio, shift_ratio) = check_l(&cap, &case.rp, &got.proof);
+        t.worst_l = t.worst_l.max(l_ratio);
+        t.worst_shift = t.worst_shift.max(shift_ratio);
+        if l_ratio > 0.5 {
+            t.l_fails += 1;
+        }
+        if shift_ratio > 0.5 {
+            t.shift_fails += 1;
+        }
+        if !loose {
+            // Tightness: 2e-6 up to 10 m of part; above that the pad's size term, √(2·pad/D)
+            // twice over (H7).
+            let bar = if case.extent <= 10.0 {
+                2e-6
+            } else {
+                2e-6f64.max(2.0 * (2.0 * got.proof.pad / rf.core.hi()).sqrt())
+            };
+            let d_bad = (f64::from(got.dist) - rf.gap.hi()).abs() > 1e-7;
+            if got.normal_err > bar || d_bad || rf.gap.hi() - got.dist_lo > 2e-7 {
+                t.tight_fails += 1;
+                if t.tight_fails <= 3 {
+                    println!(
+                        "{name} origin {origin}: bound {:.3e} (bar {bar:.3e}), |d − d_ref| {:.3e}, d_ref − d_lo {:.3e}, extent {:.1}, {:?} after {}, {:?}, |v| − L {:.3e}, pad {:.3e}",
+                        got.normal_err,
+                        (f64::from(got.dist) - rf.gap.hi()).abs(),
+                        rf.gap.hi() - got.dist_lo,
+                        case.extent,
+                        got.stop,
+                        got.iters,
+                        got.feature,
+                        f64::from(got.dist) + f64::from(R) - got.proof.l,
+                        got.proof.pad
+                    );
+                }
+            }
+        }
+        if brute_every > 0 && t.n % brute_every == 1 {
+            let b = brute(&cap, &case.rp);
+            let core = rf.core.hi();
+            t.worst_brute = t.worst_brute.max(b - core);
+            // The brute force works in `f64` on coordinates up to `scale`: its own rounding is a
+            // few ulps of that, 64·EPS·scale with room.
+            if b < core - 64.0 * f64::EPSILON * rf.scale || b - core > 1e-6 {
+                t.brute_fails += 1;
+                println!("{name}: brute force {b:.12e} against the reference {core:.12e}");
+            }
+        }
+        if brute_every > 0 && origin == 0.0 && (t.fd < 5 || t.n % brute_every == 1) {
+            t.fd += 1;
+            {
+                // The central difference of the reference's own `f64` distance.
+                let h = 1e-6;
+                let mut fd = [0.0; 3];
+                for (k, g) in fd.iter_mut().enumerate() {
+                    let mut e = [0.0; 3];
+                    e[k] = h;
+                    let p = Cap {
+                        centre: vadd(cap.centre, e),
+                        ..cap
+                    };
+                    let m = Cap {
+                        centre: vsub(cap.centre, e),
+                        ..cap
+                    };
+                    *g = (core64(&p, &case.rp, &cands) - core64(&m, &case.rp, &cands)) / (2.0 * h);
+                }
+                let e = len(vsub(fd, hi3(rf.grad)));
+                t.worst_fd = t.worst_fd.max(e);
+                if e > 1e-5 {
+                    t.fd_fails += 1;
+                }
+            }
+        }
     }
-    println!(
-        "| {name} | {} | {} | {} | {} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {}/{}/{} | {:.0} | {:.0} |",
-        t.n,
-        t.uncertified,
-        t.angle_fails,
-        t.lo_fails,
-        t.worst_theta,
-        t.worst_excess,
-        t.worst_d,
-        t.worst_lo,
-        t.features[0],
-        t.features[1],
-        t.features[2],
-        t.nanos as f64 / t.n.max(1) as f64,
-        t.default_nanos as f64 / t.n.max(1) as f64
-    );
     t
 }
 
-fn v32(p: P) -> Vector {
-    Vector::new(p[0] as f32, p[1] as f32, p[2] as f32)
+/// H8's proof check: the computed L, less u·e for the measured common shift e, against L in
+/// double-double along the same unit direction, as a fraction of the pad; and |e| as a
+/// fraction of its bound. Each must be at most 1/2.
+fn check_l(cap: &Cap, part: &RefPart, proof: &precise::Proof) -> (f64, f64) {
+    let m2 = mat::<Dd>(part.pose2.rotation);
+    let mc = mat::<Dd>(cap.rot);
+    let rel = vsub(of3::<Dd>(cap.centre), of3(pd(part.pose2.translation)));
+    let lc = apply_t(&m2, rel);
+    let seg: Vec<V<Dd>> = [cap.a, cap.b]
+        .iter()
+        .map(|e| apply_t(&m2, apply(&mc, of3(*e))))
+        .collect();
+    let pts: Vec<V<Dd>> = part
+        .pts
+        .iter()
+        .map(|p| {
+            let q = match part.child {
+                None => of3(*p),
+                Some(k) => vadd(
+                    apply(&mat::<Dd>(k.rotation), of3(*p)),
+                    of3(pd(k.translation)),
+                ),
+            };
+            vsub(q, lc)
+        })
+        .collect();
+    let u = of3::<Dd>(proof.u);
+    let u = vmul(u, Dd::of(1.0) / vdot(u, u).root());
+    let smin = seg
+        .iter()
+        .map(|s| vdot(*s, u))
+        .fold(None, |m: Option<Dd>, x| {
+            Some(m.map_or(x, |m| if x < m { x } else { m }))
+        })
+        .unwrap();
+    let pmax = pts
+        .iter()
+        .map(|p| vdot(*p, u))
+        .fold(None, |m: Option<Dd>, x| {
+            Some(m.map_or(x, |m| if x > m { x } else { m }))
+        })
+        .unwrap();
+    let l_dd = smin - pmax;
+    let e = vsub(of3::<Dd>(proof.lc), lc);
+    let ue = vdot(u, e);
+    let resid = (Dd::of(proof.l) - ue - l_dd).hi().abs();
+    let elen = vdot(e, e).root().hi();
+    (resid / proof.pad, elen / proof.shift.max(1e-300))
 }
 
-/// Every class at `per_class` queries: the table, and the bars.
-fn bars(per_class: u64) {
-    type Make = Box<dyn Fn(&mut Rng, f64) -> Case>;
-    let classes: Vec<(&str, Make)> = vec![
-        (
-            "triangle",
-            Box::new(|rng: &mut Rng, origin: f64| {
-                // A triangle of 0.2 to 3 m whose own mesh origin is `origin` away, on a diagonal.
-                let base = [origin / 2f64.sqrt(), 0.0, origin / 2f64.sqrt()];
-                let s = 0.2 + 2.8 * rng.next();
-                let p = [0; 3].map(|_| add(base, mul([rng.sym(), 0.3 * rng.sym(), rng.sym()], s)));
-                let mesh =
-                    TriMesh::new(p.iter().map(|q| v32(*q)).collect(), vec![[0, 1, 2]]).unwrap();
-                let t = mesh.triangle(0);
-                let rf = Ref::Triangle([pd(t.a), pd(t.b), pd(t.c)]);
-                let w = [rng.next(), rng.next(), rng.next()];
-                let ws = w[0] + w[1] + w[2];
-                let near = [0, 1, 2]
-                    .map(|i| (pd(t.a)[i] * w[0] + pd(t.b)[i] * w[1] + pd(t.c)[i] * w[2]) / ws);
-                (
-                    Box::new(mesh) as Box<dyn Shape>,
-                    Pose::IDENTITY,
-                    Some(0),
-                    rf,
-                    near,
-                )
-            }),
-        ),
-        (
-            "field triangle",
-            Box::new(|rng: &mut Rng, origin: f64| {
-                // An 8 × 8 rough field of 1.75 m cells, its origin `origin` from the contact.
-                let heights: Vec<f32> = (0..64).map(|_| (rng.next() * 0.6) as f32).collect();
-                let field =
-                    HeightField::new(Array2::new(8, 8, heights), Vector::new(14.0, 1.0, 14.0));
-                let pose2 = Pose::from_translation(Vector::new(
-                    (origin / 2f64.sqrt()) as f32,
-                    0.0,
-                    (origin / 2f64.sqrt()) as f32,
-                ));
-                let id = (rng.next() * 98.0) as u32;
-                let Some(t) = field.triangle_at_id(id) else {
-                    let t = field.triangle_at_id(0).unwrap();
-                    let xf = Xf::of(&pose2);
-                    let tri = [pd(t.a), pd(t.b), pd(t.c)].map(|p| xf.apply(p));
-                    let near = mul(add(add(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
-                    return (
-                        Box::new(field) as Box<dyn Shape>,
-                        pose2,
-                        Some(0),
-                        Ref::Triangle(tri),
-                        near,
-                    );
-                };
-                let xf = Xf::of(&pose2);
-                let tri = [pd(t.a), pd(t.b), pd(t.c)].map(|p| xf.apply(p));
-                let near = mul(add(add(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
-                (
-                    Box::new(field) as Box<dyn Shape>,
-                    pose2,
-                    Some(id),
-                    Ref::Triangle(tri),
-                    near,
-                )
-            }),
-        ),
-        (
-            "cuboid",
-            Box::new(|rng: &mut Rng, origin: f64| {
-                let half = [
-                    0.05 + 3.0 * rng.next(),
-                    0.05 + 3.0 * rng.next(),
-                    0.05 + 3.0 * rng.next(),
-                ];
-                let rot = Rotation::from_axis_angle(
-                    Vector::new(rng.sym() as f32, rng.sym() as f32, rng.sym() as f32)
-                        .normalize_or(Vector::Y),
-                    (rng.next() * 3.1) as f32,
-                );
-                let pose2 =
-                    Pose::from_parts(Vector::new(origin as f32, 0.5, -0.3 * origin as f32), rot);
-                let b = Cuboid::new(v32(half));
-                let xf = Xf::of(&pose2);
-                let near = xf.apply([0, 1, 2].map(|i| rng.sym() * half[i]));
-                (
-                    Box::new(b) as Box<dyn Shape>,
-                    pose2,
-                    None,
-                    Ref::Cuboid {
-                        half: pd(b.half_extents),
-                        xf,
-                    },
-                    near,
-                )
-            }),
-        ),
-        (
-            "hull",
-            Box::new(|rng: &mut Rng, origin: f64| {
-                let s = 0.2 + 2.0 * rng.next();
-                let pts: Vec<Vector> = (0..10)
-                    .map(|_| v32(mul(rng.unit(), s * (0.5 + 0.5 * rng.next()))))
-                    .collect();
-                let hull = ConvexPolyhedron::from_convex_hull(&pts).unwrap();
-                let rot = Rotation::from_axis_angle(
-                    Vector::new(rng.sym() as f32, rng.sym() as f32, rng.sym() as f32)
-                        .normalize_or(Vector::Y),
-                    (rng.next() * 3.1) as f32,
-                );
-                let pose2 =
-                    Pose::from_parts(Vector::new(-(origin as f32), 0.2, 0.7 * origin as f32), rot);
-                let xf = Xf::of(&pose2);
-                let world: Vec<P> = hull.points().iter().map(|p| xf.apply(pd(*p))).collect();
-                let near = mul(
-                    world.iter().fold([0.0; 3], |s, p| add(s, *p)),
-                    1.0 / world.len() as f64,
-                );
-                (
-                    Box::new(hull) as Box<dyn Shape>,
-                    pose2,
-                    None,
-                    hull_of(&world),
-                    near,
-                )
-            }),
-        ),
-        (
-            "capsule",
-            Box::new(|rng: &mut Rng, origin: f64| {
-                let c = Capsule::new_y(
-                    (0.1 + 0.9 * rng.next()) as f32,
-                    (0.1 + 0.4 * rng.next()) as f32,
-                );
-                let rot = Rotation::from_axis_angle(
-                    Vector::new(rng.sym() as f32, rng.sym() as f32, rng.sym() as f32)
-                        .normalize_or(Vector::Y),
-                    (rng.next() * 3.1) as f32,
-                );
-                let pose2 = Pose::from_parts(
-                    Vector::new(0.6 * origin as f32, 1.0, origin as f32 * 0.8),
-                    rot,
-                );
-                let xf = Xf::of(&pose2);
-                let rf = Ref::Segment {
-                    a: xf.apply(pd(c.segment.a)),
-                    b: xf.apply(pd(c.segment.b)),
-                    r: f64::from(c.radius),
-                };
-                (Box::new(c) as Box<dyn Shape>, pose2, None, rf, xf.t)
-            }),
-        ),
-    ];
-    println!("| class | queries | uncertified | angle over θ + floor | d_lo over d_ref | max θ (rad) | max (angle − θ) | max |d − d_ref| | max (d_ref − d_lo) | vertex/edge/face | ns per query | default mode ns |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|");
+/// Every class at `n` queries, then the loose runs at `loose` queries per class and setting.
+fn bars(n: u64, loose: u64, brute_every: u64) {
+    println!("| class | queries | uncertified | bound fails | d_lo fails | min (bound − |n − n*|) | min (d_ref − d_lo) | max bound | max |n − n*|/bound | max |d − d_ref| | max (d_ref − d_lo) | ref error (d, n) | L resid/pad | |e|/shift | brute − ref | fd − ref | iters mean/max | stops conv/repeat/none/flat/cap | v/e/f | precise ns | default ns, whole shape |");
+    println!(
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    );
     let mut fails = Vec::new();
-    for (k, (name, make)) in classes.iter().enumerate() {
-        let t = run_class(name, per_class, 0x32_0000 + k as u64, &**make);
-        if t.angle_fails > 0 || t.lo_fails > 0 {
-            fails.push(format!(
-                "{name}: soundness ({} angle, {} d_lo)",
-                t.angle_fails, t.lo_fails
-            ));
-        }
-        if t.worst_theta > 2e-6 || t.worst_d > 1e-7 || t.worst_lo > 2e-7 {
-            fails.push(format!(
-                "{name}: tightness (θ {:.3e}, |d − d_ref| {:.3e}, d_ref − d_lo {:.3e})",
-                t.worst_theta, t.worst_d, t.worst_lo
-            ));
-        }
-        if t.uncertified > 0 {
-            fails.push(format!(
-                "{name}: {} queries without a certificate",
-                t.uncertified
-            ));
+    for (k, (name, make)) in classes().iter().enumerate() {
+        let t = run_class(
+            name,
+            *make,
+            n,
+            0x32_0000 + k as u64,
+            Tuning::DEFAULT,
+            brute_every,
+        );
+        println!(
+            "| {name} | {} | {} | {} | {} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.3e} | {:.1e}, {:.1e} | {:.3} | {:.3} | {:.1e} | {:.1e} | {:.2}/{} | {}/{}/{}/{}/{} | {}/{}/{} | {:.0} | {:.0} |",
+            t.n,
+            t.uncertified,
+            t.normal_fails,
+            t.lo_fails,
+            t.min_normal_margin,
+            t.min_lo_margin,
+            t.worst_err,
+            t.worst_err_ratio,
+            t.worst_d,
+            t.worst_lo,
+            t.worst_ref.0,
+            t.worst_ref.1,
+            t.worst_l,
+            t.worst_shift,
+            t.worst_brute,
+            t.worst_fd,
+            t.iters as f64 / t.n.max(1) as f64,
+            t.max_iters,
+            t.stops[0],
+            t.stops[1],
+            t.stops[2],
+            t.stops[3],
+            t.stops[4],
+            t.features[0],
+            t.features[1],
+            t.features[2],
+            t.nanos as f64 / t.n.max(1) as f64,
+            t.default_nanos as f64 / t.n.max(1) as f64
+        );
+        let named = [
+            ("uncertified", t.uncertified),
+            ("normal bound", t.normal_fails),
+            ("d_lo", t.lo_fails),
+            ("L over pad/2", t.l_fails),
+            ("shift over bound/2", t.shift_fails),
+            ("tightness", t.tight_fails),
+            ("brute force", t.brute_fails),
+            ("central difference", t.fd_fails),
+        ];
+        for (what, count) in named {
+            if count > 0 {
+                fails.push(format!("{name}: {count} {what}"));
+            }
         }
     }
-    assert!(fails.is_empty(), "R31(c) bars: {fails:#?}");
+    println!();
+    println!("Loose certificates (H6): | class | rel_tol | max_iter | queries | uncertified | bound fails | d_lo fails | max |n − n*|/bound | max bound | L resid/pad |");
+    for (k, (name, make)) in classes().iter().enumerate() {
+        for (rel_tol, max_iter) in [
+            (1e-6, precise::MAX_ITER),
+            (1e-3, precise::MAX_ITER),
+            (precise::REL_TOL, 2),
+            (precise::REL_TOL, 3),
+        ] {
+            let tuning = Tuning { rel_tol, max_iter };
+            let t = run_class(name, *make, loose, 0x6_0000 + k as u64, tuning, 0);
+            println!(
+                "| {name} | {rel_tol:e} | {max_iter} | {} | {} | {} | {} | {:.3} | {:.3e} | {:.3} |",
+                t.n, t.uncertified, t.normal_fails, t.lo_fails, t.worst_err_ratio, t.worst_err, t.worst_l
+            );
+            for (what, count) in [
+                ("normal bound", t.normal_fails),
+                ("d_lo", t.lo_fails),
+                ("L over pad/2", t.l_fails),
+                ("shift over bound/2", t.shift_fails),
+            ] {
+                if count > 0 {
+                    fails.push(format!(
+                        "{name}, loose {rel_tol:e}/{max_iter}: {count} {what}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
 }
 
 #[test]
 fn phys32_bars_quick() {
-    bars(2_000);
+    bars(150, 25, 75);
 }
 
 #[test]
-#[ignore = "a measurement: 10⁵ queries per class, run in release"]
+#[ignore = "a measurement: 10⁵ queries per class and 10⁴ per loose setting, run in release"]
 fn phys32_bars() {
-    bars(100_000);
+    bars(100_000, 10_000, 2_000);
+}
+
+/// `ROT_K`'s check: `rotate` against a double-double rotation over 10⁶ random `f32`
+/// quaternions (some off unit length as a product of two is) and vectors up to 2 km. The
+/// error must stay within half the bound.
+#[test]
+fn rotation_error_is_within_its_bound() {
+    let mut rng = Rng(0x2077);
+    let mut worst = 0.0f64;
+    for i in 0..1_000_000 {
+        let mut q = rng.rot(3.2);
+        if i % 3 == 0 {
+            q *= rng.rot(3.2);
+        }
+        let v = vmul(rng.unit(), 10f64.powf(-2.0 + 5.3 * rng.next()));
+        let v = pd(v32(v));
+        for inverse in [false, true] {
+            let got = super::super::rotate(q, v, inverse);
+            let m = mat::<Dd>(q);
+            let want = if inverse {
+                apply_t(&m, of3(v))
+            } else {
+                apply(&m, of3(v))
+            };
+            let e = vsub(of3::<Dd>(got), want);
+            let e = vdot(e, e).root().hi();
+            worst = worst.max(e / (f64::EPSILON * len(v)));
+        }
+    }
+    println!(
+        "rotate: worst error {worst:.2}·EPS·|v| (bound {})",
+        precise::ROT_K
+    );
+    assert!(worst <= precise::ROT_K / 2.0, "{worst}");
+}
+
+/// The double-double arithmetic itself, against exact rational cases.
+#[test]
+fn double_double_is_exact_where_it_must_be() {
+    let third = Dd::of(1.0) / Dd::of(3.0);
+    let back = third * Dd::of(3.0) - Dd::of(1.0);
+    assert!(back.hi().abs() < 1e-31, "{back:?}");
+    let two = Dd::of(2.0).root();
+    let sq = two * two - Dd::of(2.0);
+    assert!(sq.hi().abs() < 1e-31, "{sq:?}");
+    // (1 + 2⁻⁶⁰)² − 1 = 2⁻⁵⁹ + 2⁻¹²⁰: f64 loses it, double-double keeps 2⁻⁵⁹.
+    let x = Dd::of(1.0) + Dd::of(2f64.powi(-60));
+    let y = x * x - Dd::of(1.0);
+    assert!((y.hi() - 2f64.powi(-59)).abs() < 1e-35, "{y:?}");
 }
 
 #[test]
@@ -616,7 +1464,7 @@ fn a_flat_face_gives_its_normal_and_a_tight_certificate() {
         c.dist_lo <= f64::from(c.dist) && f64::from(c.dist) - c.dist_lo < 2e-7,
         "{c:?}"
     );
-    assert!(c.theta < 2e-6, "{c:?}");
+    assert!(c.normal_err < 2e-6, "{c:?}");
     assert!((c.normal[1] - 1.0).abs() < 1e-12, "{c:?}");
     assert_eq!(c.feature, Feature::Face);
     // The witness is on the top face, under the capsule.
@@ -624,4 +1472,16 @@ fn a_flat_face_gives_its_normal_and_a_tight_certificate() {
         (c.point.y - 0.5).abs() < 1e-5 && (c.point.x - 500.3).abs() < 1e-3,
         "{c:?}"
     );
+}
+
+/// A gap of exactly 0 (all values binary-exact): certified, with d_lo at or under 0.
+#[test]
+fn a_touching_capsule_is_certified_at_zero() {
+    let b = Cuboid::new(Vector::new(1.0, 0.5, 1.0));
+    let capsule = Capsule::new_y(0.5, 0.25);
+    let at = Pose::from_translation(Vector::new(0.25, 1.25, 0.5));
+    let c = precise::contact(&at, &capsule, &Pose::IDENTITY, &b, None).expect("certified");
+    assert!(c.dist_lo <= 0.0 && c.dist_lo > -1e-12, "{c:?}");
+    assert_eq!(c.dist, 0.0);
+    assert!(c.normal_err < 1e-6, "{c:?}");
 }
