@@ -33,7 +33,9 @@ fn hull(rng: &mut Lcg, n: usize, s: f32) -> ConvexPolyhedron {
 }
 
 /// (name, shape, part, the top of the part over its pose).
-fn classes(rng: &mut Lcg) -> Vec<(&'static str, Box<dyn Shape>, Option<u32>, f32)> {
+type Class = (&'static str, Box<dyn Shape>, Option<u32>, f32);
+
+fn classes(rng: &mut Lcg) -> Vec<Class> {
     let tri = TriMesh::new(
         vec![
             Vector::new(-2.0, 0.0, -2.0),

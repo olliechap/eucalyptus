@@ -285,7 +285,7 @@ thread_local! {
 }
 
 // PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double path
-// skipped where |v| − L exceeds 4·pad. Always 0 outside the mutation runs.
+// skipped where |v| − L exceeds 2·pad. Always 0 outside the mutation runs.
 #[cfg(test)]
 thread_local! {
     pub(crate) static PATH_MUTANT: Cell<u8> = const { Cell::new(0) };
@@ -947,7 +947,8 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
     (u, l, open)
 }
 
-/// [`upper_dd`] in `f64`, for any part, with its rounding term: the combination of the rounded vertices,
+/// [`upper_dd`] in `f64`, for any part, with its rounding term (now only on the paths as G5's
+/// golden was cut, and in the tests): the combination of the rounded vertices,
 /// plus the rounding of forming it. Each vertex is a subtraction (ε per component, so the
 /// rounded vertex is within EPS·√3·`size` of the exact difference), and the combination is at
 /// most four products and sums of points up to 2√3·`size` long, with weights summing to 1
@@ -1029,20 +1030,24 @@ fn certify(
     // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
     // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
     // edge), and L loses the part's reach times that. That loss shows in |v| − L itself:
-    // wherever it exceeds the rounding budget (4·pad), the direction and the upper bound are
-    // taken in double-double and the better of the two directions kept. Elsewhere `f64` costs
-    // less and loses at most |v| − L ≤ 4·pad against the fine path, plus the pad (PHYS-34, G2
-    // and G3). Either way this only tightens: the proof needs nothing but "any u gives L" and
-    // "real points give U".
-    let fine = (gt(len - l, 4.0 * frame.pad) || (as_cut() && gt(frame.size, 16.0 * len)))
-        && path_mutant() != 4;
+    // wherever it exceeds 2·pad, the direction is polished in double-double and the better of
+    // the two directions kept. U is always taken in double-double, with no size term. So, with
+    // |v| − L ≤ 2·pad, up − lo ≤ 4·pad and the chord is at most √(8·pad/|v|): PHYS-32's
+    // tightness bar (H7) is what sets the 2. Either way this only tightens: the proof needs
+    // nothing but "any u gives L" and "real points give U" (PHYS-34, G2).
+    let cut = as_cut();
+    let fine = if cut {
+        gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
+    } else {
+        gt(len - l, 2.0 * frame.pad)
+    } && path_mutant() != 4;
     let mut polish_open = false;
     if fine {
         (u, l, polish_open) = polish(frame, kept, u, l);
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    let up = if fine {
+    let up = if fine || !cut {
         upper_dd(frame, kept, weights)
     } else {
         upper(frame, kept, weights)
@@ -1351,9 +1356,9 @@ mod tests {
             up >= true_d - 1e-13 && up_dd >= true_d - 1e-13,
             "{up} {up_dd} {true_d}"
         );
-        // Through the certificate the query uses, on both paths: a pad of 0 puts |v| − L over
-        // 4·pad and forces the double-double one (G2), a pad of |v| − L keeps `f64`. Either way
-        // U must stay a real point's distance.
+        // Through the certificate the query uses, with and without the polish: a pad of 0 puts
+        // |v| − L over 2·pad and polishes the direction (G2), a pad of |v| − L keeps the `f64`
+        // one. Either way U must stay a real point's distance.
         let len = norm(p);
         let u = scale(p, 1.0 / len);
         let l = frame.support_gap(u);

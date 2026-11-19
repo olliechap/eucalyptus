@@ -1406,7 +1406,8 @@ query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; 
 1. No steady-state allocation (H11): fixed arrays for the covered classes, the simplex and its
    weights in `[_; 4]`, a hull buffer per thread taken while in use (G4); a golden of every
    result field, bit for bit, before and after (G5).
-2. The double-double path triggered by |v| − L > 4·pad alone (G2, G3). No new constant.
+2. The double-double polish triggered by |v| − L > 2·pad alone, with U always in double-double
+   (G2; the 2 follows from PHYS-32's tightness bar, see `local_frame/precise.rs`'s `certify`).
 
 **Rejected: closed forms as GJK's warm start (J9, G1; G15).** A prototype converged in 0
 iterations but cost more than the 1 to 4 iterations it saved: per query, a field triangle 309 →

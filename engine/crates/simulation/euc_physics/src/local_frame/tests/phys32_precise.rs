@@ -2085,7 +2085,7 @@ fn phys34_a_stale_hull_buffer_is_caught() {
 }
 
 /// G8's third and fourth mutants: the shared pad halved on every path, and the double-double
-/// path skipped where |v| − L exceeds 4·pad. Each must fail a bar. A measurement at 10⁴ per
+/// path skipped where |v| − L exceeds 2·pad. Each must fail a bar. A measurement at 10⁴ per
 /// class, ignored in the suite; `EUC_PHYS34_MUTANT` picks one.
 #[test]
 #[ignore = "a measurement: G8's path mutants through the bars, run in release"]
