@@ -1390,7 +1390,7 @@ list.
 **Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
 holds with the certificate. `cargo run -p xtask -- ci`.
 
-### PHYS-34 The precise query's cost: allocation-free, warm-started, one tightness trigger
+### PHYS-34 The precise query's cost: allocation-free, one tightness cap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1398,7 +1398,8 @@ holds with the certificate. `cargo run -p xtask -- ci`.
 
 **Goal.** PHYS-32's precise mode is cheap enough for PHYS-25 PR B's mover to make every swept
 query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; the plan is
-`reviews/phys34-plan.md` and its ruling, conditions G1 to G14, is `reviews/phys34-plan-review.md`.
+`reviews/phys34-plan.md` and its ruling, conditions G1 to G18, is `reviews/phys34-plan-review.md`;
+the PR's review, with its named fixes N1 to N11, is `reviews/phys34-pr507-review.md`.
 **Merges before PHYS-25 PR B.**
 
 **Scope.**
@@ -1406,10 +1407,10 @@ query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; 
 1. No steady-state allocation (H11): fixed arrays for the covered classes, the simplex and its
    weights in `[_; 4]`, a hull buffer per thread taken while in use (G4); a golden of every
    result field, bit for bit, before and after (G5).
-2. The double-double polish triggered by |v| − L > 2·pad alone, and U with no size term: in
-   `f64` charged to the simplex (8ε·Σwᵢ|cᵢ|) where that is within 1.5·pad of L, else in
-   double-double (G2; the 2 follows from PHYS-32's tightness bar, see `local_frame/precise.rs`'s
-   `certify`).
+2. One tightness cap, `TIGHT_PADS` = 1.5 pads (PR 507 review N1): the double-double polish
+   where |v| − L exceeds it, and U with no size term, in `f64` charged to the simplex
+   (8·EPS·Σwᵢ|cᵢ|) where that is within it of L, else in double-double (G2; the bar's 2 pads
+   less half a pad, see `local_frame/precise.rs`'s `certify`).
 
 **Rejected: closed forms as GJK's warm start (J9, G1; G15).** A prototype converged in 0
 iterations but cost more than the 1 to 4 iterations it saved: per query, a field triangle 309 →
@@ -1422,7 +1423,14 @@ same bar without it, and are gone with G2 as corrected (`ci-logs/phys34/time-by-
 
 **Done when.** G6's allocation test reads 0 for every class; PHYS-32's bars hold on every path;
 the fine path's rate and the time per query by class, before
-and after; G8's mutations caught; `cargo run -p xtask -- ci`; a debug-on run (G9).
+and after; G8's mutations caught, as amended (PR 507 review, (e): the pad cut to a 32nd caught by
+H8, the pad halved recorded as a survivor with its observed margin); `cargo run -p xtask -- ci`;
+a debug-on run (G9).
+
+**Follow-ups (not conditions).** The ball is the one class slower than main per query, 197 →
+235 ns (`ci-logs/phys34/time-by-class-88ab053c.log`; N8). A second golden digest on the
+production paths, so later changes see any bit change in the precise query, not only on the
+paths as cut (N11).
 
 ### PHYS-35 Dense floors' query cost
 
@@ -1439,7 +1447,7 @@ than today's controller, with PHYS-25 PR B's mover. Filed by R77 of
 lever (candidate culling, face-line screening, a per-mesh cache) and apply it within the
 mover's proof.
 
-**Done when.** Dense floors and row M meet R74(4)'s 2× of today's, measured as R76 says;
+**Done when.** Dense floors and row M meet R84(4)'s 2× of today's, measured as R76 says;
 `cargo run -p xtask -- ci`.
 
 ## Module rules for implementers

@@ -1330,12 +1330,17 @@ fn check_l(cap: &Cap, part: &RefPart, proof: &precise::Proof) -> (f64, f64) {
 
 /// Every class at `n` queries, then the loose runs at `loose` queries per class and setting.
 fn bars(n: u64, loose: u64, brute_every: u64) {
-    let fails = bar_fails(n, loose, brute_every);
+    let (fails, _) = bar_fails(n, loose, brute_every);
     assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
 }
 
-/// The bars' table, and every class and bar that failed.
-fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
+/// The bars' table, every class and bar that failed, and the largest L residual over its pad.
+/// `EUC_PHYS32_ONLY` (names separated by `;`) runs only the classes it names.
+fn bar_fails(n: u64, loose: u64, brute_every: u64) -> (Vec<String>, f64) {
+    let only: Option<Vec<String>> = std::env::var("EUC_PHYS32_ONLY")
+        .ok()
+        .map(|v| v.split(';').map(str::to_owned).collect());
+    let mut worst_l = 0.0f64;
     println!("| class | queries | uncertified | bound fails | d_lo fails | min (bound − |n − n*|) | min (d_ref − d_lo) | max bound | max |n − n*|/bound | max |d − d_ref| | max (d_ref − d_lo) | ref error (d, n) | L resid/pad | |e|/shift | brute − ref | fd − ref | iters mean/max | stops conv/repeat/none/flat/cap | v/e/f | precise ns | default ns, whole shape |");
     println!(
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
@@ -1343,6 +1348,9 @@ fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
     let mut fails = Vec::new();
     let mut extra = Vec::new();
     for (k, (name, make)) in classes().iter().enumerate() {
+        if only.as_ref().is_some_and(|o| !o.iter().any(|c| c == name)) {
+            continue;
+        }
         let t = run_class(
             name,
             *make,
@@ -1398,6 +1406,7 @@ fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
                 fails.push(format!("{name}: {count} {what}"));
             }
         }
+        worst_l = worst_l.max(t.worst_l);
         extra.push(format!(
             "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} | {} |",
             t.n,
@@ -1446,7 +1455,7 @@ fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
             }
         }
     }
-    fails
+    (fails, worst_l)
 }
 
 #[test]
@@ -2088,11 +2097,13 @@ fn phys34_a_stale_hull_buffer_is_caught() {
     assert!(moved.contains(&"hull, 255 vertices") && moved.contains(&"hull, at the 10 m cap"));
 }
 
-/// G8's path mutants: 3 the shared pad halved on every path, 4 the double-double polish
-/// skipped where |v| − L exceeds 2·pad, 5 its trigger back at 4·pad, 6 U in `f64` with the size
-/// term, 8 the pad cut to a 32nd, 9 the `f64` U up to 2·pad over L (caught at 10⁵ per class,
-/// not 10⁴). Each must fail a bar; 3 does not, as the pad's margin is wider than half (PHYS-34
-/// report). A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
+/// G8's path mutants, as amended by the PR 507 review (e): 4 the double-double polish skipped
+/// where |v| − L exceeds TIGHT_PADS pads, 5 its trigger back at 4·pad, 6 U in `f64` with the size
+/// term, 8 the pad cut to a 32nd, 9 TIGHT_PADS back at 2 (caught at 10⁵ per class, not 10⁴):
+/// each must fail a bar. 3, the pad halved, is an expected survivor: it must pass every bar,
+/// L's residual within half the halved pad, and the run prints that residual (N6). 7 (U always
+/// in double-double) and 0 (the head) must pass every bar. A measurement at 10⁴ per class
+/// (`EUC_PHYS34_N`; `EUC_PHYS32_ONLY` for some classes), ignored in the suite;
 /// `EUC_PHYS34_MUTANT` picks one.
 #[test]
 #[ignore = "a measurement: G8's path mutants through the bars, run in release"]
@@ -2106,8 +2117,18 @@ fn phys34_path_mutants() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10_000);
     let was = precise::PATH_MUTANT.with(|c| c.replace(m));
-    let fails = bar_fails(n, 0, 0);
+    let (fails, worst_l) = bar_fails(n, 0, 0);
     precise::PATH_MUTANT.with(|c| c.set(was));
     println!("mutant {m}: {fails:#?}");
-    assert!(!fails.is_empty(), "mutant {m} was not caught");
+    match m {
+        3 => {
+            println!(
+                "mutant 3, an expected survivor: largest L residual {worst_l:.3} of the halved pad ({:.3} of the full pad)",
+                worst_l / 2.0
+            );
+            assert!(fails.is_empty(), "mutant 3 failed a bar: {fails:#?}");
+        }
+        0 | 7 => assert!(fails.is_empty(), "mode {m} failed a bar: {fails:#?}"),
+        _ => assert!(!fails.is_empty(), "mutant {m} was not caught"),
+    }
 }

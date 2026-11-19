@@ -54,6 +54,10 @@ use super::{add, cross, d, f, rotate, sub, D3};
 
 const EPS: f64 = f64::EPSILON;
 
+/// The pads U − L may reach before the direction is polished or U is taken in double-double: the
+/// tightness bar's 2, less half a pad kept back (`certify`). A proof constant, not a setting.
+const TIGHT_PADS: f64 = 1.5;
+
 /// GJK stops when |v|² − v·w ≤ `REL_TOL`·|v|². A proof constant (R31(e)), not a setting.
 pub(crate) const REL_TOL: f64 = 1e-14;
 
@@ -286,11 +290,12 @@ thread_local! {
     pub(crate) static BUFFER_MUTANT: Cell<u8> = const { Cell::new(0) };
 }
 
-// PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double polish
-// skipped where |v| − L exceeds 2·pad, 5 the polish's trigger back at 4·pad, 6 U taken in `f64`
-// with the size term, 7 U always in double-double (the cost of the `f64` U, not a fault), 8 the
-// shared pad cut to a 32nd (3 is within the pad's margin: the worst L residual is 0.064 of half),
-// 9 the `f64` U taken up to 2·pad over L rather than 1.5.
+// PHYS-34's G8 path mutants: 3 the shared pad halved on every path (an expected survivor: the
+// pad's observed use is 0.038 of it at 10⁵, PR 507 review N6), 4 the double-double polish
+// skipped where |v| − L exceeds TIGHT_PADS pads, 5 the polish's trigger back at 4·pad, 6 U
+// taken in `f64` with the size term, 7 U always in double-double (for its cost and its bars,
+// not a fault), 8 the shared pad cut to a 32nd, 9 TIGHT_PADS back at 2 for both the polish and
+// the `f64` U.
 // Always 0 outside the mutation runs.
 #[cfg(test)]
 thread_local! {
@@ -532,8 +537,9 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly<'_>> {
 /// three steps of [`certify`]: lo = L − pad, up = U + pad and dist_lo = lo − shift − r each
 /// round by EPS/2 of their result, and each result is under 2√3·`size` (every point of C is,
 /// and r is no more than any part point's distance from the capsule centre, which lies on the
-/// segment, wherever dist_lo ≥ 0): 3√3·EPS·size < 5.2·EPS·size in all. `upper`'s rounding
-/// is inside its own 32·EPS term. Where dist_lo < 0 by more than the part's size, its last
+/// segment, wherever dist_lo ≥ 0): 3√3·EPS·size < 5.2·EPS·size in all. U's rounding is inside
+/// its own terms: [`upper_fast`]'s 8·EPS·S and [`upper_dd`]'s factor on the production paths,
+/// and `upper`'s 32·EPS on the path as the golden was cut. Where dist_lo < 0 by more than the part's size, its last
 /// rounding (EPS/2·r) is far less than the overlap it reports.
 struct Frame {
     seg: [D3; 2],
@@ -986,14 +992,15 @@ fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
 }
 
 /// [`upper_dd`]'s bound in `f64`, with the error charged to the simplex rather than to the
-/// part's size. Each vertex is one `f64` subtraction of two stored points, so it is within
-/// ε/2 of its exact difference, with no size term. The combination's rounding, with that, is
-/// within 3ε·S, where S = Σ wᵢ|cᵢ| (four terms and their products; S itself is computed to
-/// within 5ε), and its length's within 2ε of |q|. The weights' 5ε is the factor, as in
-/// [`upper_dd`]. So (|q| + 8·EPS·S)(1 + 8·EPS) bounds a point of C, with every constant at
-/// least double what it covers. S is |v| where the simplex does not cancel (a ball, a
-/// capsule, a short part near the segment), so this is |v| to about 16ε there; where the
-/// vertices are far apart S is large and the caller takes [`upper_dd`] instead (PHYS-34).
+/// part's size. Each vertex is one correctly rounded `f64` subtraction of two stored points, so
+/// each component is within ε of the exact difference's, relative to the result, with no size
+/// term. The weights, clamped and normalised, are a real convex combination's times (1 + δ),
+/// |δ| ≤ 5ε. Forming the combination q from the rounded vertices and weights rounds by about
+/// 5ε·S, where S = Σ wᵢ|cᵢ| (S itself is computed to within a few ε), and |q| is within 2ε. So
+/// (|q| + 8·EPS·S)(1 + 8·EPS) bounds a real point's length, with each constant at least
+/// double what it covers. S is |v| where the simplex does not cancel (a ball, a capsule, a
+/// short part near the segment), so this is |v| to about 16 EPS there; where the vertices are
+/// far apart S is large and `certify` takes [`upper_dd`] instead (PHYS-34).
 fn upper_fast(kept: &[Vert], weights: &[f64]) -> f64 {
     let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
@@ -1084,19 +1091,26 @@ fn certify(
 ) -> Option<Bounds> {
     // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
     // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
-    // edge), and L loses the part's reach times that. That loss shows in |v| − L itself:
-    // wherever it exceeds 2·pad, the direction is polished in double-double and the better of
-    // the two directions kept. U has no size term: in double-double, or in `f64` charged to the
-    // simplex where that is within 1.5·pad of L (below). So, with U − L ≤ 2·pad (|v| − L ≤
-    // 2·pad and U within ε of |v| on the double-double path), up − lo ≤ 4·pad and the chord is
-    // at most √(8·pad/|v|): PHYS-32's tightness bar (H7) is what sets the 2. Either way this
-    // only tightens: the proof needs nothing but "any u gives L" and "real points give U"
-    // (PHYS-34, G2).
+    // edge), and L loses the part's reach times that. That loss shows in |v| − L itself: wherever
+    // it exceeds TIGHT_PADS pads, the direction is polished in double-double and the better of
+    // the two directions kept. U has no size term: in `f64` charged to the simplex where that is
+    // within TIGHT_PADS pads of L, otherwise in double-double, within O(EPS·|v|) of |v|.
+    // PHYS-32's tightness bar (H7) is the chord √(8·pad/|v|), reached at U − L = 2·pad (up − lo
+    // = 4·pad) before the shift and NORMAL_PAD terms; TIGHT_PADS keeps half a pad of that back
+    // for the `f64` charge and for U's O(EPS·|v|) above |v|, on both paths. At 2 pads one large
+    // triangle in 10⁵ reached the bar (2.197e-6 against 2.197e-6, PR 507 review N1). It is a
+    // cap on the result, tuned for tightness, not a model of the error. Either way this only
+    // tightens: the proof needs nothing but "any u gives L" and "real points give U" (PHYS-34,
+    // G2).
     let cut = as_cut();
     let fine = if cut {
         gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
     } else {
-        let k = if path_mutant() == 5 { 4.0 } else { 2.0 };
+        let k = match path_mutant() {
+            5 => 4.0,
+            9 => 2.0,
+            _ => TIGHT_PADS,
+        };
         gt(len - l, k * frame.pad)
     } && path_mutant() != 4;
     let mut polish_open = false;
@@ -1105,15 +1119,13 @@ fn certify(
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    // U: in `f64` charged to the simplex where that keeps U − L within 1.5·pad, so up − lo ≤
-    // 3.5·pad, half a pad inside the double-double path's worst; otherwise in double-double.
-    // At 2·pad the `f64` U reached the bar itself (one large triangle in 10⁵ at 2.197e-6, its
-    // bar 2.197e-6, before the shift and NORMAL_PAD terms). Either is a real point's length.
+    // U: in `f64` charged to the simplex where that keeps U − L within TIGHT_PADS pads, else in
+    // double-double (above). Either is a real point's length.
     let quick = (!cut && path_mutant() != 6).then(|| upper_fast(kept, weights));
     let dd_upper = match quick {
         None => cut && fine,
         Some(q) => {
-            let k = if path_mutant() == 9 { 2.0 } else { 1.5 };
+            let k = if path_mutant() == 9 { 2.0 } else { TIGHT_PADS };
             fine || path_mutant() == 7 || gt(q - l, k * frame.pad)
         }
     };
@@ -1187,7 +1199,8 @@ pub(crate) struct FaceLine {
     /// R₂u, world axes, `f64`: the slope along a move is `normal·dir` ([`FaceLine::support_line`]).
     pub normal: D3,
     /// For R56's "wrong side" mutation only: the same plane measured from the segment's far
-    /// end, −L(−u) − `pad` − `shift` − r. Not a bound.
+    /// end, −L(−u) − `pad` − `shift` − r. Not a bound; tests only (PR 507 review N5).
+    #[cfg(test)]
     pub wrong_side: f64,
 }
 
@@ -1259,8 +1272,10 @@ pub(crate) fn face_lines(
         out.push(FaceLine {
             dist_lo,
             normal: rotate(pose2.rotation, u, false),
+            #[cfg(test)]
             wrong_side: -l_back - frame.pad - frame.shift - r,
         });
+        let _ = l_back;
     }
     out
 }
@@ -1430,8 +1445,8 @@ mod tests {
             "{up} {up_dd} {up_fast} {true_d}"
         );
         // Through the certificate the query uses, with and without the polish: a pad of 0 puts
-        // |v| − L over 2·pad and polishes the direction (G2), a pad of |v| − L keeps the `f64`
-        // one. Either way U must stay a real point's distance.
+        // |v| − L over TIGHT_PADS pads and polishes the direction (G2), a pad of |v| − L keeps
+        // the `f64` one. Either way U must stay a real point's distance.
         let len = norm(p);
         let u = scale(p, 1.0 / len);
         let l = frame.support_gap(u);
