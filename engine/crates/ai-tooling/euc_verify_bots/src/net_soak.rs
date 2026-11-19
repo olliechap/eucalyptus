@@ -98,9 +98,10 @@ pub struct SoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub fault: Option<Fault>,
-    /// Whether any shot the server never fired fails the run (the nightly form). Otherwise
-    /// only an unfired shot with no synthesised frame beside it does (the pre-merge form,
-    /// until NETC-25).
+    /// Whether a shot with no verdict fails the run unless it meets the late-claim bar
+    /// (NETC-25 PR 2, L14: a phantom, or a claim that never reached the server within `h`).
+    /// Otherwise only an unfired shot with no synthesised frame beside it does. Both forms are
+    /// strict since NETC-25 PR 2.
     pub strict_unfired: bool,
     /// A latency spike on one client's link (NETC-28's scenario; none in the gate).
     pub spike: Option<Spike>,
@@ -174,7 +175,7 @@ impl SoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             fault: None,
-            strict_unfired: false,
+            strict_unfired: true,
             spike: None,
             drops: Vec::new(),
         }
@@ -452,8 +453,8 @@ pub struct UnfiredShots {
     /// Of the rest, the spiked client's shots predicted between the spike and its first
     /// compare inside its history after it (reported; see [`Spike`]).
     pub excused: u64,
-    /// Whether "every shot the client fired was fired by the server" was judged: in the
-    /// nightly form, and pre-merge once NETC-25 lands.
+    /// Whether every shot with no verdict was judged against the late-claim bar
+    /// ([`crate::shot_path::ShotPaths::late_claim_failure`]): in both forms since NETC-25 PR 2.
     pub strict_judged: bool,
     /// Whether "every unfired shot is explained" was judged: always.
     pub explained_judged: bool,
@@ -1831,12 +1832,18 @@ pub fn judge(report: &mut SoakReport) {
                     u.unexplained
                 ),
             );
-        } else if u.strict_judged && u.unfired > u.excused {
-            // A spike's excused shots are not judged in the strict form either.
+        } else if u.strict_judged
+            && u.unfired > u.excused
+            && let Some(why) = report
+                .shot_paths
+                .late_claim_failure(u.unfired, report.config.loss_pct == 0.0)
+        {
+            // A spike's excused shots are not judged in the strict form either. The rest meet
+            // the late-claim bar (NETC-25 PR 2, L14): phantoms are NETC-39's, reported.
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {shots} shots had no verdict from the server (NETC-25; the shot paths say why)",
+                    "{} of {shots} shots had no verdict from the server: {why}",
                     u.unfired - u.excused
                 ),
             );

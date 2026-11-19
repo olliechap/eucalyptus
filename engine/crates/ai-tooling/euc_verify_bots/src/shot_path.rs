@@ -386,6 +386,38 @@ pub struct LateClaimBar {
     pub h: u64,
 }
 
+impl ShotPaths {
+    /// The unfired bar of a strict run (NETC-25 PR 2, the ruling's L14), or why it fails. The
+    /// soak's `unfired` count (shots with no verdict, spike-excused ones included) must be these
+    /// paths' unheard shots; each of those is a phantom (NETC-39's row, reported) or in exactly
+    /// one late-claim class; none had its claim reach the server within `h`; and with
+    /// `zero_loss_loopback` there is no phantom and no remainder either.
+    pub fn late_claim_failure(&self, unfired: u64, zero_loss_loopback: bool) -> Option<String> {
+        let l = &self.late_claims;
+        let unheard = self.shots.saturating_sub(self.heard);
+        let phantoms = self.rows.phantom;
+        let remainder = l.claim_never_received + l.claim_past_three + l.claim_expired_by_delay;
+        let classed = l.unheard_claim_within_h + remainder;
+        if unfired != unheard || unheard != phantoms + classed {
+            return Some(format!(
+                "{unfired} shots had no verdict and the shot paths have {unheard} unheard: {phantoms} phantoms and {classed} in a late-claim class do not account for them"
+            ));
+        }
+        if l.unheard_claim_within_h > 0 {
+            return Some(format!(
+                "{} shots had no verdict although their claim reached the server within h = {} ticks",
+                l.unheard_claim_within_h, l.h
+            ));
+        }
+        if zero_loss_loopback && unheard > 0 {
+            return Some(format!(
+                "{unheard} shots had no verdict at 0% loss on loopback ({phantoms} phantoms, {remainder} in the remainder)"
+            ));
+        }
+        None
+    }
+}
+
 impl LateClaimBar {
     fn merge(&mut self, o: &Self) {
         self.unheard_claim_within_h += o.unheard_claim_within_h;
@@ -1154,6 +1186,32 @@ pub fn grade(
 mod tests {
     use super::*;
     use euc_verify_scenes::soak::shot_log::late_code;
+
+    #[test]
+    fn the_unfired_bar_takes_phantoms_and_the_remainder_but_not_a_claim_in_time() {
+        let mut p = ShotPaths {
+            shots: 100,
+            heard: 96,
+            ..ShotPaths::default()
+        };
+        p.rows.phantom = 2;
+        p.late_claims.claim_never_received = 1;
+        p.late_claims.claim_expired_by_delay = 1;
+        p.late_claims.h = 16;
+        assert_eq!(p.late_claim_failure(4, false), None);
+        // At 0% loss on loopback nothing may stay unheard.
+        assert!(p.late_claim_failure(4, true).is_some());
+        // The soak's count and the paths disagree.
+        assert!(p.late_claim_failure(5, false).is_some());
+        // A shot whose claim reached the server within h and got no verdict.
+        p.late_claims.claim_expired_by_delay = 0;
+        p.late_claims.unheard_claim_within_h = 1;
+        let why = p.late_claim_failure(4, false).unwrap();
+        assert!(why.contains("within h = 16"), "{why}");
+        // A shot in no class.
+        p.late_claims.unheard_claim_within_h = 0;
+        assert!(p.late_claim_failure(4, false).is_some());
+    }
 
     fn shot(seq: u32, tick: u64, outcome: ShotOutcome) -> ClientShot {
         ClientShot { seq, tick, outcome }

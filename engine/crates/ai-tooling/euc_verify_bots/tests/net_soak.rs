@@ -134,10 +134,10 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         first.clients.iter().map(|c| c.shots).sum::<u64>()
     );
     // A press in an input frame that arrives late was a shot with no verdict (NETC-25); with
-    // late claims (PR 2) its claim is judged late, and this run has none left. The gate form
-    // fails only on one with no late frame beside it; the nightly form fails on any.
+    // late claims (PR 2) its claim is judged late, and this run has none left. Both forms are
+    // strict: a shot with no verdict fails unless it meets the late-claim bar (L14).
     assert_eq!(unfired.unexplained, 0, "{unfired:?}");
-    assert!(!unfired.strict_judged && unfired.explained_judged);
+    assert!(unfired.strict_judged && unfired.explained_judged);
     assert!(first
         .clients
         .iter()

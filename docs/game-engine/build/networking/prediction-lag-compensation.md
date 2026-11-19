@@ -3164,3 +3164,35 @@ trigger. Stale aim is reported beside it.
 `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review; the anti-cheat review covers fire timing.
+
+### NETC-40 The input-buffer target starts at its clamp
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** A client's input-buffer target starts at the 3-tick clamp when it connects and stays
+there for about 7 s, so its first shots carry the most input latency the server allows. Filed by
+NETC-25 PR 2's P2-23 (`reviews/netc25-pr506-review.md`, delegated review, 2026-11-19), which asks
+for one when the target sits at the clamp for more than a couple of seconds.
+
+**What was seen** (NETC-25 PR 2's runs at its head, `ci-logs/netc25-pr2/final-loopback-*`, the
+report's `target_first_seconds` and `target_clamp_longest_ticks`). On loopback at 0% loss every
+client's target is 3.0 for its first 400 takes (6.7 s), then falls at the buffer's limit of
+1/8 tick a second and is under 1 tick about 30 s after connect. Over the window the
+target's p99 is 3.0 at base and head alike, so the overall p99 C12 named is the warm-up's; from
+60 s after connect (C12's steady state) its p99 is 0.66 at 0% and 1.47 at 1%.
+
+**Scope.**
+- Say what holds the target at the clamp for those 400 takes (its starting value,
+  `netcode.input_buffer_target_ticks`, late frames while clock sync settles, or jitter in the
+  first margins), and what a client loses if it starts lower: late frames in its first seconds,
+  each a synthesised tick.
+- Decide with data: start from the first measured margins, or fall faster while nothing is late.
+  Keep the 3-tick clamp and the steady-state behaviour unchanged.
+
+**Done when.** The soak's `target_clamp_longest_ticks` is at most 120 (2 s) at 0% and 1% loss on
+loopback, with no rise in late frames or unheard shots over the first 60 s;
+`cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review.

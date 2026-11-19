@@ -1624,11 +1624,15 @@ pub fn judge(report: &mut UdpSoakReport) {
                 None,
             );
         }
-        if u.strict_judged && u.unfired > 0 {
+        if u.strict_judged
+            && u.unfired > 0
+            && let Some(why) = report.shot_paths.late_claim_failure(u.unfired, false)
+        {
+            // The late-claim bar (NETC-25 PR 2, L14): phantoms are NETC-39's, reported.
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {} shots had no verdict from the server (the nightly rule)",
+                    "{} of {} shots had no verdict from the server: {why}",
                     u.unfired, u.shots
                 ),
                 Some(KNOWN_RED_UNFIRED),
