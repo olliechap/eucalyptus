@@ -1427,8 +1427,9 @@ and after; G8's mutations caught, as amended (PR 507 review, (e): the pad cut to
 H8, the pad halved recorded as a survivor with its observed margin); `cargo run -p xtask -- ci`;
 a debug-on run (G9).
 
-**Follow-ups (not conditions).** The ball is the one class slower than main per query, 197 →
-235 ns (`ci-logs/phys34/time-by-class-88ab053c.log`; N8). A second golden digest on the
+**Follow-ups (not conditions).** The ball is the one class slower than main per query, 194 →
+247 ns at abac53d3 (197 → 235 at 88ab053c; `ci-logs/phys34/time-by-class-abac53d3.log`; N8);
+find why and bring it back to main's cost. A second golden digest on the
 production paths, so later changes see any bit change in the precise query, not only on the
 paths as cut (N11).
 
