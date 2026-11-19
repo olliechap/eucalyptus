@@ -347,6 +347,9 @@ pub struct ClientTiming {
     pub late_bump_ticks: f32,
     pub margin_p5_ticks: f32,
     pub margin_p50_ticks: f32,
+    /// The target's median and 99th percentile over the window's takes (P2-8).
+    pub target_p50_ticks: f32,
+    pub target_p99_ticks: f32,
     pub recovered: u64,
     pub dropped_out_of_window: u64,
 }
@@ -474,9 +477,11 @@ impl ShotPaths {
         );
         for t in &self.timing {
             out += &format!(
-                "  input timing, client {}: target {:.3}, J {:.3}, late bump {:.3}, margin p5 {:.3} p50 {:.3} (ticks), recovered {}, ahead of the window {}\n",
+                "  input timing, client {}: target {:.3} (p50 {:.3}, p99 {:.3}), J {:.3}, late bump {:.3}, margin p5 {:.3} p50 {:.3} (ticks), recovered {}, ahead of the window {}\n",
                 t.client,
                 t.target_ticks,
+                t.target_p50_ticks,
+                t.target_p99_ticks,
                 t.jitter_ticks,
                 t.late_bump_ticks,
                 t.margin_p5_ticks,
@@ -759,6 +764,8 @@ pub fn grade(
             late_bump_ticks: server.late_bump_ticks,
             margin_p5_ticks: server.margin_p5_ticks,
             margin_p50_ticks: server.margin_p50_ticks,
+            target_p50_ticks: server.target_p50_ticks,
+            target_p99_ticks: server.target_p99_ticks,
             recovered: server.recovered,
             dropped_out_of_window: server.dropped_out_of_window,
         }],

@@ -78,6 +78,10 @@ wire_struct! {
         /// jitter and late bump at the end.
         pub margin_p5_ticks: f32,
         pub margin_p50_ticks: f32,
+        /// The buffer's target over every take in the window: its median and 99th percentile, in
+        /// ticks (P2-8). Backported to the base of NETC-25 PR 2 for its baseline runs only.
+        pub target_p50_ticks: f32,
+        pub target_p99_ticks: f32,
         pub target_ticks: f32,
         pub jitter_ticks: f32,
         pub late_bump_ticks: f32,
@@ -125,6 +129,7 @@ struct ServerClientState {
     seq: Option<u32>,
     newest: Option<u64>,
     margins: Vec<f32>,
+    targets: Vec<f32>,
     out_of_window0: Option<u64>,
     log: ServerShotLog,
 }
@@ -219,6 +224,7 @@ impl ServerShotRecorder {
                 if let Some(m) = timing.margin_ticks {
                     push_capped(&mut c.margins, m);
                 }
+                push_capped(&mut c.targets, timing.target_ticks);
                 log.target_ticks = timing.target_ticks;
                 log.jitter_ticks = timing.jitter_ticks;
                 log.late_bump_ticks = timing.late_bump_ticks;
@@ -290,17 +296,21 @@ impl ServerShotRecorder {
             return ServerShotLog::default();
         };
         let mut log = c.log.clone();
-        let mut m = c.margins.clone();
-        m.sort_unstable_by(f32::total_cmp);
-        let at = |p: usize| {
-            m.get((m.len() * p).div_ceil(100).clamp(1, m.len().max(1)) - 1)
-                .copied()
-                .unwrap_or(0.0)
-        };
-        log.margin_p5_ticks = at(5);
-        log.margin_p50_ticks = at(50);
+        log.margin_p5_ticks = percentile(&c.margins, 5);
+        log.margin_p50_ticks = percentile(&c.margins, 50);
+        log.target_p50_ticks = percentile(&c.targets, 50);
+        log.target_p99_ticks = percentile(&c.targets, 99);
         log
     }
+}
+
+/// The `p`th percentile of `values` (nearest rank), 0 when empty.
+fn percentile(values: &[f32], p: usize) -> f32 {
+    let mut m = values.to_vec();
+    m.sort_unstable_by(f32::total_cmp);
+    m.get((m.len() * p).div_ceil(100).clamp(1, m.len().max(1)) - 1)
+        .copied()
+        .unwrap_or(0.0)
 }
 
 /// The shots the weapon's count says were fired this tick: shot `s` raised it to `s + 1`.
@@ -459,6 +469,8 @@ mod tests {
             dropped_out_of_window: 2,
             margin_p5_ticks: 0.5,
             margin_p50_ticks: 1.0,
+            target_p50_ticks: 0.625,
+            target_p99_ticks: 1.5,
             target_ticks: 0.75,
             jitter_ticks: 0.125,
             late_bump_ticks: 0.25,
