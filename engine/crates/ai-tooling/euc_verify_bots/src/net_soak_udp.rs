@@ -1369,8 +1369,17 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
                 },
             })
             .collect();
-        let mut paths =
-            crate::shot_path::grade(i, &shots, &s.path, &c.sends, records::VERDICT_GIVE_UP);
+        let mut paths = crate::shot_path::grade(
+            i,
+            &shots,
+            &s.path,
+            &c.sends,
+            records::VERDICT_GIVE_UP,
+            report
+                .config
+                .as_ref()
+                .map(|c| (f64::from(c.rtt_ms()) * 500.0) as u64),
+        );
         report.shot_paths.merge(&paths);
         paths.listed.clear();
         row.shot_paths = paths;

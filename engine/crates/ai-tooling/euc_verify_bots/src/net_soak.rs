@@ -1016,7 +1016,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let mut shot_rec = ServerShotRecorder::new(n);
     shot_rec.begin(&mut lock(&scene.server_world));
     for (i, t) in tracks.iter_mut().enumerate() {
-        t.sends.begin(&scene.clients[i].netcode);
+        t.sends.begin(&scene.clients[i].netcode, link_up(&scene, i));
         t.up_lost0 = up_lost(&scene, i);
     }
     let (mut bd_lead, mut bd_margin, mut bd_judge, mut bd_hear): (
@@ -1094,9 +1094,10 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
-        shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns);
+        shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns, None);
         for (i, t) in tracks.iter_mut().enumerate() {
-            t.sends.tick(&scene.clients[i].netcode);
+            t.sends
+                .tick(&scene.clients[i].netcode, link_up(&scene, i), None);
         }
         let (verdicts, timing_now): (Vec<HitResolved>, BTreeMap<_, _>) = {
             let w = lock(&scene.server_world);
@@ -1440,6 +1441,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             &shot_rec.log(i),
             &t.sends.log(lost),
             VERDICT_GIVE_UP,
+            None,
         );
         report.shot_paths.merge(&paths);
         // The listed paths go once, in the report's total, with their client.
@@ -1644,6 +1646,13 @@ fn rows_margins<'a>(
 ) -> impl Iterator<Item = (&'a mut ClientRow, &'a mut [f32])> {
     rows.iter_mut()
         .zip(tracks.iter_mut().map(|t| &mut t.margins[..]))
+}
+
+/// Client `i`'s upstream conditioner counts now.
+fn link_up(scene: &Scene, i: usize) -> Option<euc_transport::LinkStats> {
+    lock(&scene.clients[i]._endpoint)
+        .link_stats()
+        .map(|(up, _)| up)
 }
 
 /// Client `i`'s upstream datagrams its conditioner dropped so far.

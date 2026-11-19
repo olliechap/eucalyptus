@@ -247,7 +247,7 @@ mod surface;
 
 pub use buffer::{
     InputBufferConfig, InputBufferStats, InputTraceEvent, ReceiveOutcome, ServerInputBuffer,
-    TakenInput, MAX_MESSAGES_PER_TICK,
+    TakenInput, MAX_FLOODED_TRACE_PER_TICK, MAX_MESSAGES_PER_TICK,
 };
 pub use capture::{
     name_hash, read_body, read_capture, CaptureError, CaptureFile, CaptureRecord, CaptureStats,

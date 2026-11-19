@@ -288,6 +288,54 @@ fn hostile_client_cannot_break_the_buffer() {
         ReceiveOutcome::Accepted { kept: 0 }
     );
 
+    // Traced: each event carries its datagram's receive time, and a take keeps at most
+    // MAX_FLOODED_TRACE_PER_TICK flooded events while the count stays exact (NETC-25, M13).
+    let mut b = buffer(&schema);
+    b.set_trace(true);
+    b.take(10).unwrap();
+    for i in 0..100u64 {
+        b.set_trace_received_us(1_000 + i);
+        b.receive(&one, 10.5, 11);
+    }
+    let mut trace = Vec::new();
+    b.drain_trace(&mut trace);
+    let flooded: Vec<u64> = trace
+        .iter()
+        .filter_map(|e| match *e {
+            euc_netcode::InputTraceEvent::Flooded { received_us, .. } => Some(received_us),
+            _ => None,
+        })
+        .collect();
+    let first = u64::from(MAX_MESSAGES_PER_TICK);
+    assert_eq!(
+        flooded,
+        (1_000 + first..1_000 + first + u64::from(euc_netcode::MAX_FLOODED_TRACE_PER_TICK))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(b.stats().flooded, 100 - first);
+    assert!(matches!(
+        trace[0],
+        euc_netcode::InputTraceEvent::Message {
+            newest: 11,
+            received_us: 1_000,
+            ..
+        }
+    ));
+    // The cap on events resets at the take.
+    b.take(11).unwrap();
+    for _ in 0..(first + 2) {
+        b.receive(&one, 11.5, 12);
+    }
+    trace.clear();
+    b.drain_trace(&mut trace);
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|e| matches!(e, euc_netcode::InputTraceEvent::Flooded { .. }))
+            .count(),
+        2
+    );
+
     // Random bytes: malformed, never a panic.
     let mut b = buffer(&schema);
     let mut rng = Rng::stream(2, StreamId(7));

@@ -3,16 +3,31 @@
 //! and, for every synthesised or late frame, its cause, sorted from the server's arrivals and
 //! the client's send record rather than the buffer's own counters.
 //!
-//! Cause classes (C3):
-//! - `single_loss` (i): the frame's own message was lost, one datagram, and redundancy brought
-//!   the frame a send interval later, too late;
-//! - `burst` (ii): two or more consecutive messages lost;
+//! Cause classes (C3, named by recovery delay after the PR 1 review's M2 and M3):
+//! - `one_interval_late` (i): the frame's own message was dropped by the conditioner and the next
+//!   message arrived, so redundancy brought the frame one send interval later, too late. This is
+//!   the class the loss floor fixes. A run's last tick is here too: its run membership is
+//!   reported beside the counts (`run_membership`);
+//! - `two_or_more_intervals_late` (ii): the own message and the next were dropped;
+//! - `unaccounted_gap`: no message brought the tick as its newest, and the conditioner dropped
+//!   none of that tick's flush (only where the client read its conditioner after every tick);
 //! - `client_late` (iii): the client never sent the tick as a message's newest frame (it ran two
-//!   ticks or more between sends);
-//! - `margin_drift` (iv): nothing lost, the frame's own message arrived after its take;
-//! - `flood_cap` (v): a message was discarded by the per-tick message cap before the take;
-//! - `unknown`: none of these. Class (vi), out of window, is a synthesised tick no listed shot
-//!   is near: the totals count every one, the shot rows only those beside a shot.
+//!   ticks or more between sends), or, on a wall-clock run, it sent it after a hitch too late to
+//!   arrive by its take at the link's one-way latency;
+//! - `margin_drift` (iv): nothing lost, the frame's own message reached the server after its
+//!   take: on a wall-clock run, received after the take's frame ended; on loopback, after the
+//!   take's poll;
+//! - `in_host_before_take`: the own message was received by the server's IO before the poll of
+//!   its take's frame and still not read for it (an engine defect, never excused);
+//! - `during_take_frame`: received after the poll but before the take's frame ended, so not
+//!   provably after the take (wall-clock runs only);
+//! - `flood_cap` (v): the frame is attributed, by arrival, to a message the per-tick message cap
+//!   discarded (the `k` flooded messages after the newest read carried the `k` ticks after it);
+//! - `unknown`: none of these.
+//!
+//! Class (vi): `dropped_out_of_window`, frames ahead of the server's window, is reported as the
+//! buffer counts it. Causes beside unheard shots are compared with C11's bound only at a
+//! distance of at most [`NEAR_TICKS`]; the rest are reported by distance.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +36,8 @@ use serde::Serialize;
 
 /// Shot paths listed in a report, at most.
 pub const MAX_LISTED: usize = 64;
+/// A cause this close to an unheard shot, in ticks, is counted beside it (M8).
+pub const NEAR_TICKS: u64 = 1;
 
 /// What became of a shot the client predicted, as the soak judged it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,63 +62,96 @@ pub struct ClientShot {
 /// Counts by cause class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct CauseCounts {
-    pub single_loss: u64,
-    pub burst: u64,
+    pub one_interval_late: u64,
+    pub two_or_more_intervals_late: u64,
+    pub unaccounted_gap: u64,
     pub client_late: u64,
     pub margin_drift: u64,
+    pub in_host_before_take: u64,
+    pub during_take_frame: u64,
     pub flood_cap: u64,
     pub unknown: u64,
 }
 
 impl CauseCounts {
-    fn add(&mut self, cause: Cause) {
-        *match cause {
-            Cause::SingleLoss => &mut self.single_loss,
-            Cause::Burst => &mut self.burst,
+    fn slot(&mut self, cause: Cause) -> &mut u64 {
+        match cause {
+            Cause::OneIntervalLate => &mut self.one_interval_late,
+            Cause::TwoOrMoreIntervalsLate => &mut self.two_or_more_intervals_late,
+            Cause::UnaccountedGap => &mut self.unaccounted_gap,
             Cause::ClientLate => &mut self.client_late,
             Cause::MarginDrift => &mut self.margin_drift,
+            Cause::InHostBeforeTake => &mut self.in_host_before_take,
+            Cause::DuringTakeFrame => &mut self.during_take_frame,
             Cause::FloodCap => &mut self.flood_cap,
             Cause::Unknown => &mut self.unknown,
-        } += 1;
+        }
+    }
+
+    fn add(&mut self, cause: Cause) {
+        *self.slot(cause) += 1;
+    }
+
+    pub fn get(&self, cause: Cause) -> u64 {
+        let mut c = *self;
+        *c.slot(cause)
     }
 
     pub fn total(&self) -> u64 {
-        self.single_loss
-            + self.burst
-            + self.client_late
-            + self.margin_drift
-            + self.flood_cap
-            + self.unknown
+        Cause::ALL.iter().map(|&c| self.get(c)).sum()
     }
 
     pub fn merge(&mut self, o: &Self) {
-        self.single_loss += o.single_loss;
-        self.burst += o.burst;
-        self.client_late += o.client_late;
-        self.margin_drift += o.margin_drift;
-        self.flood_cap += o.flood_cap;
-        self.unknown += o.unknown;
+        for c in Cause::ALL {
+            *self.slot(c) += o.get(c);
+        }
+    }
+
+    fn line(&self) -> String {
+        Cause::ALL
+            .iter()
+            .map(|&c| format!("{} {}", c.name().replace('_', " "), self.get(c)))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
 /// A synthesised or late frame's cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
-    SingleLoss,
-    Burst,
+    OneIntervalLate,
+    TwoOrMoreIntervalsLate,
+    UnaccountedGap,
     ClientLate,
     MarginDrift,
+    InHostBeforeTake,
+    DuringTakeFrame,
     FloodCap,
     Unknown,
 }
 
 impl Cause {
+    pub const ALL: [Cause; 9] = [
+        Cause::OneIntervalLate,
+        Cause::TwoOrMoreIntervalsLate,
+        Cause::UnaccountedGap,
+        Cause::ClientLate,
+        Cause::MarginDrift,
+        Cause::InHostBeforeTake,
+        Cause::DuringTakeFrame,
+        Cause::FloodCap,
+        Cause::Unknown,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
-            Cause::SingleLoss => "single_loss",
-            Cause::Burst => "burst",
+            Cause::OneIntervalLate => "one_interval_late",
+            Cause::TwoOrMoreIntervalsLate => "two_or_more_intervals_late",
+            Cause::UnaccountedGap => "unaccounted_gap",
             Cause::ClientLate => "client_late",
             Cause::MarginDrift => "margin_drift",
+            Cause::InHostBeforeTake => "in_host_before_take",
+            Cause::DuringTakeFrame => "during_take_frame",
             Cause::FloodCap => "flood_cap",
             Cause::Unknown => "unknown",
         }
@@ -245,6 +295,9 @@ pub struct ShotPaths {
     pub claims: ClaimFates,
     /// Server phantoms: shots it fired on a synthesised frame that the client never claimed.
     pub phantoms: u64,
+    /// Of those, the ones on a tick whose sent frame let go of fire (the client's send record
+    /// confirms the lost release).
+    pub phantoms_confirmed: u64,
     /// The server's fire tick less the predicted tick, over every shot the server fired:
     /// (difference, shots).
     pub fire_delta: Vec<(i64, u64)>,
@@ -253,20 +306,61 @@ pub struct ShotPaths {
     /// Every late frame (one late-bump increment each), by cause. Redundancy covering a loss
     /// in time never makes a late frame; one here with no loss is `margin_drift`.
     pub late: CauseCounts,
-    /// The causes beside shots without a verdict heard in time, and their distances:
-    /// (cause, distance, shots).
+    /// The causes beside shots without a verdict heard in time, within [`NEAR_TICKS`], and
+    /// further away; and every distance: (cause, distance, shots).
     pub near_shots: CauseCounts,
+    pub far_shots: CauseCounts,
     pub distance: Vec<(&'static str, u64, u64)>,
+    /// Each synthesised tick in a run of lost messages: (run length, place in the run from 1,
+    /// ticks), so a run's last tick is told from a single loss.
+    pub run_membership: Vec<(u64, u64, u64)>,
     /// Runs of consecutive lost messages: (length, runs), and the total lost.
     pub loss_runs: Vec<(u64, u64)>,
     pub lost_messages: u64,
     /// The conditioner's own upstream drop count, to check the gaps against.
     pub up_lost: Option<u64>,
-    /// Expected shots lost to a burst of two at the measured run lengths (C11's E with k = 1),
-    /// and the bound `E + 3√E + 1`.
+    /// Messages the conditioner's drop log says it dropped, and those it may have.
+    pub dropped_messages: u64,
+    pub maybe_dropped_messages: u64,
+    /// Expected shots lost to a drop of two messages in a row (C11's E with k = 1), from the
+    /// conditioner's drop log (`e_source` "conditioner") or, without one, from the gaps
+    /// ("gaps"); and the bound `E + 3√E + 1`.
     pub burst_expected: f64,
     pub burst_bound: u64,
+    pub e_source: &'static str,
+    /// The server's input timing for each client at the window's end (M5).
+    pub timing: Vec<ClientTiming>,
+    /// Frames that came after their take in their own message, with their times (at most
+    /// [`MAX_LISTED`]).
+    pub io_events: Vec<IoEvent>,
     pub listed: Vec<ShotPath>,
+}
+
+/// One client's input timing at the server (M5): the buffer's target, `J`, the late bump, the
+/// arrival margin's 5th percentile and median (quantised on loopback, where every message is
+/// read at a frame's poll), and its counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct ClientTiming {
+    pub client: usize,
+    pub target_ticks: f32,
+    pub jitter_ticks: f32,
+    pub late_bump_ticks: f32,
+    pub margin_p5_ticks: f32,
+    pub margin_p50_ticks: f32,
+    pub recovered: u64,
+    pub dropped_out_of_window: u64,
+}
+
+/// A frame that came after its take in its own message: its times in microseconds against its
+/// take's frame (the poll, and the end where measured).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct IoEvent {
+    pub client: usize,
+    pub tick: u64,
+    pub cause: &'static str,
+    /// Receive time less the take's poll, and less the take's frame end (`None` unmeasured).
+    pub after_poll_us: i64,
+    pub after_end_us: Option<i64>,
 }
 
 impl ShotPaths {
@@ -281,10 +375,34 @@ impl ShotPaths {
         self.claims.never_received += o.claims.never_received;
         self.claims.mismatch += o.claims.mismatch;
         self.phantoms += o.phantoms;
+        self.phantoms_confirmed += o.phantoms_confirmed;
         merge_hist(&mut self.fire_delta, &o.fire_delta);
         self.synthesized.merge(&o.synthesized);
         self.late.merge(&o.late);
         self.near_shots.merge(&o.near_shots);
+        self.far_shots.merge(&o.far_shots);
+        let mut m: BTreeMap<(u64, u64), u64> = self
+            .run_membership
+            .iter()
+            .map(|&(l, p, n)| ((l, p), n))
+            .collect();
+        for &(l, p, n) in &o.run_membership {
+            *m.entry((l, p)).or_default() += n;
+        }
+        self.run_membership = m.into_iter().map(|((l, p), n)| (l, p, n)).collect();
+        self.dropped_messages += o.dropped_messages;
+        self.maybe_dropped_messages += o.maybe_dropped_messages;
+        self.e_source = match (self.e_source, o.e_source) {
+            ("", b) => b,
+            (a, b) if a == b => a,
+            _ => "mixed",
+        };
+        self.timing.extend_from_slice(&o.timing);
+        for e in &o.io_events {
+            if self.io_events.len() < MAX_LISTED {
+                self.io_events.push(*e);
+            }
+        }
         let mut d: BTreeMap<(&'static str, u64), u64> =
             self.distance.iter().map(|&(c, d, n)| ((c, d), n)).collect();
         for &(c, dist, n) in &o.distance {
@@ -312,15 +430,10 @@ impl ShotPaths {
     pub fn summary(&self) -> String {
         let r = &self.rows;
         let c = &self.claims;
-        let n = |x: &CauseCounts| {
-            format!(
-                "single loss {}, burst {}, client late {}, margin drift {}, flood cap {}, unknown {}",
-                x.single_loss, x.burst, x.client_late, x.margin_drift, x.flood_cap, x.unknown
-            )
-        };
-        format!(
-            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, unexplained {}; claims in time {}, late only {}, dropped past the newest three {}, never received {}, mismatched {}; server phantoms {}; fire tick less predicted {:?}\n  \
-             input causes (NETC-25): synthesised ticks: {}; late frames (late-bump steps): {}; beside unheard shots: {}; distances {:?}; lost messages {} in runs {:?} (conditioner's upstream drops {:?}); burst E {:.2}, bound {}\n",
+        let n = CauseCounts::line;
+        let mut out = format!(
+            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, unexplained {}; claims in time {}, late only {}, dropped past the newest three {}, never received {}, mismatched {}; server phantoms {} ({} confirmed by a sent release); fire tick less predicted {:?}\n  \
+             input causes (NETC-25): synthesised ticks: {}; late frames (late-bump steps): {}; beside unheard shots within {} tick: {}; further: {}; distances {:?}; synthesised ticks by (run length, place) {:?}; lost messages {} in runs {:?} (conditioner's upstream drops {:?}, its drop log {} dropped and {} maybe); burst E {:.2} from the {}, bound {}\n",
             self.shots,
             self.heard,
             r.never_fired,
@@ -337,17 +450,53 @@ impl ShotPaths {
             c.never_received,
             c.mismatch,
             self.phantoms,
+            self.phantoms_confirmed,
             self.fire_delta,
             n(&self.synthesized),
             n(&self.late),
+            NEAR_TICKS,
             n(&self.near_shots),
+            n(&self.far_shots),
             self.distance,
+            self.run_membership,
             self.lost_messages,
             self.loss_runs,
             self.up_lost,
+            self.dropped_messages,
+            self.maybe_dropped_messages,
             self.burst_expected,
+            if self.e_source == "conditioner" {
+                "conditioner's drop log"
+            } else {
+                "server's gaps"
+            },
             self.burst_bound,
-        )
+        );
+        for t in &self.timing {
+            out += &format!(
+                "  input timing, client {}: target {:.3}, J {:.3}, late bump {:.3}, margin p5 {:.3} p50 {:.3} (ticks), recovered {}, ahead of the window {}\n",
+                t.client,
+                t.target_ticks,
+                t.jitter_ticks,
+                t.late_bump_ticks,
+                t.margin_p5_ticks,
+                t.margin_p50_ticks,
+                t.recovered,
+                t.dropped_out_of_window,
+            );
+        }
+        for e in &self.io_events {
+            out += &format!(
+                "  after its take, client {} tick {}: {}, received {} us after the take's poll{}\n",
+                e.client,
+                e.tick,
+                e.cause,
+                e.after_poll_us,
+                e.after_end_us
+                    .map_or(String::new(), |d| format!(", {d} us after its frame's end")),
+            );
+        }
+        out
     }
 }
 
@@ -373,10 +522,17 @@ struct Index {
     reordered: BTreeSet<u64>,
     unsent: BTreeSet<u64>,
     flooded: BTreeSet<u64>,
+    /// The conditioner's drop log (dropped and maybe dropped), where the client kept one.
+    dropped: Option<BTreeSet<u64>>,
+    /// tick → (receive, take poll, take frame end) for a frame late in its own message.
+    late_io: BTreeMap<u64, (u64, u64, u64)>,
+    /// tick → wall send time, around client hitches.
+    hitches: BTreeMap<u64, u64>,
+    one_way_us: Option<u64>,
 }
 
 impl Index {
-    fn new(server: &ServerShotLog, client: &ClientSendLog) -> Self {
+    fn new(server: &ServerShotLog, client: &ClientSendLog, one_way_us: Option<u64>) -> Self {
         let unsent: BTreeSet<u64> = client.unsent.iter().copied().collect();
         let reordered: BTreeSet<u64> = server.reordered.iter().copied().collect();
         let mut missing = BTreeSet::new();
@@ -403,7 +559,26 @@ impl Index {
             missing,
             reordered,
             unsent,
-            flooded: server.flooded.iter().copied().collect(),
+            flooded: server
+                .flooded
+                .iter()
+                .flat_map(|&(a, b)| a..=b.min(a.saturating_add(64)))
+                .collect(),
+            dropped: client.drop_log.then(|| {
+                client
+                    .dropped
+                    .iter()
+                    .chain(&client.maybe_dropped)
+                    .copied()
+                    .collect()
+            }),
+            late_io: server
+                .late_io
+                .iter()
+                .map(|&[t, r, p, e]| (t, (r, p, e)))
+                .collect(),
+            hitches: client.hitches.iter().copied().collect(),
+            one_way_us,
         }
     }
 
@@ -416,17 +591,52 @@ impl Index {
             return Cause::FloodCap;
         }
         if self.missing.contains(&t) {
+            if self.dropped.as_ref().is_some_and(|d| !d.contains(&t)) {
+                return Cause::UnaccountedGap;
+            }
+            // Recovery delay: the next message that arrived brought it.
             let run = (t..).take_while(|x| self.missing.contains(x)).count();
             return if run >= 2 {
-                Cause::Burst
+                Cause::TwoOrMoreIntervalsLate
             } else {
-                Cause::SingleLoss
+                Cause::OneIntervalLate
             };
         }
-        if self.late.get(&t).is_some_and(|&(place, _)| place == 0) || self.reordered.contains(&t) {
+        if self.late.get(&t).is_some_and(|&(place, _)| place == 0) {
+            return match self.late_io.get(&t) {
+                Some(&(received, poll, end)) => {
+                    let sent_late = self
+                        .hitches
+                        .get(&t)
+                        .zip(self.one_way_us)
+                        .is_some_and(|(&sent, ow)| sent.saturating_add(ow) > poll);
+                    if sent_late {
+                        Cause::ClientLate
+                    } else if received <= poll {
+                        Cause::InHostBeforeTake
+                    } else if end > 0 && received <= end {
+                        Cause::DuringTakeFrame
+                    } else {
+                        Cause::MarginDrift
+                    }
+                }
+                None => Cause::MarginDrift,
+            };
+        }
+        if self.reordered.contains(&t) {
             return Cause::MarginDrift;
         }
         Cause::Unknown
+    }
+
+    /// The run of missing ticks `t` is in: (length, place from 1).
+    fn run_of(&self, t: u64) -> (u64, u64) {
+        let before = (0..t)
+            .rev()
+            .take_while(|x| self.missing.contains(x))
+            .count() as u64;
+        let after = (t..).take_while(|x| self.missing.contains(x)).count() as u64;
+        (before + after, before + 1)
     }
 
     /// `server` is the server's shot on the predicted tick, if it fired one there.
@@ -527,17 +737,31 @@ impl Index {
 
 /// Grades one client's shots against the server's log for it and its own send log. `window`
 /// is how far, in ticks, a synthesised frame may sit from a shot and still be named beside it
-/// (the soak's give-up).
+/// (the soak's give-up); `one_way_us` is the link's one-way latency on a wall-clock run, to
+/// tell a client's late send from a late delivery.
 pub fn grade(
     client_index: usize,
     shots: &[ClientShot],
     server: &ServerShotLog,
     client: &ClientSendLog,
     window: u64,
+    one_way_us: Option<u64>,
 ) -> ShotPaths {
-    let ix = Index::new(server, client);
+    let ix = Index::new(server, client, one_way_us);
     let mut out = ShotPaths {
         up_lost: client.up_lost,
+        dropped_messages: client.dropped.len() as u64,
+        maybe_dropped_messages: client.maybe_dropped.len() as u64,
+        timing: vec![ClientTiming {
+            client: client_index,
+            target_ticks: server.target_ticks,
+            jitter_ticks: server.jitter_ticks,
+            late_bump_ticks: server.late_bump_ticks,
+            margin_p5_ticks: server.margin_p5_ticks,
+            margin_p50_ticks: server.margin_p50_ticks,
+            recovered: server.recovered,
+            dropped_out_of_window: server.dropped_out_of_window,
+        }],
         ..ShotPaths::default()
     };
     let fires: BTreeMap<u32, u64> = server.fires.iter().copied().collect();
@@ -565,11 +789,37 @@ pub fn grade(
             .collect()
     };
     out.phantoms = phantoms.len() as u64;
+    let releases: BTreeSet<u64> = client.releases.iter().copied().collect();
+    out.phantoms_confirmed = server
+        .fires
+        .iter()
+        .filter(|(seq, at)| phantoms.contains(seq) && releases.contains(at))
+        .count() as u64;
+    let mut membership: BTreeMap<(u64, u64), u64> = BTreeMap::new();
     for &t in &server.synthesized {
         out.synthesized.add(ix.cause(t));
+        if ix.missing.contains(&t) {
+            *membership.entry(ix.run_of(t)).or_default() += 1;
+        }
     }
+    out.run_membership = membership
+        .into_iter()
+        .map(|((l, p), n)| (l, p, n))
+        .collect();
     for &(t, _) in &server.late {
-        out.late.add(ix.cause(t));
+        let cause = ix.cause(t);
+        out.late.add(cause);
+        if let Some(&(received, poll, end)) = ix.late_io.get(&t)
+            && out.io_events.len() < MAX_LISTED
+        {
+            out.io_events.push(IoEvent {
+                client: client_index,
+                tick: t,
+                cause: cause.name(),
+                after_poll_us: received as i64 - poll as i64,
+                after_end_us: (end > 0).then(|| received as i64 - end as i64),
+            });
+        }
     }
     let mut delta: BTreeMap<i64, u64> = BTreeMap::new();
     let mut distance: BTreeMap<(&'static str, u64), u64> = BTreeMap::new();
@@ -653,8 +903,12 @@ pub fn grade(
             .map(|t| (t, t.abs_diff(shot.tick)))
             .or_else(|| ix.nearest_synthesized(shot.tick, window));
         let cause = beside.map(|(t, _)| ix.cause(t));
-        if let Some(c) = cause {
-            out.near_shots.add(c);
+        if let (Some(c), Some((_, d))) = (cause, beside) {
+            if d <= NEAR_TICKS {
+                out.near_shots.add(c);
+            } else {
+                out.far_shots.add(c);
+            }
         }
         if let (Some(c), Some((_, d))) = (cause, beside) {
             *distance.entry((c.name(), d)).or_default() += 1;
@@ -695,12 +949,27 @@ pub fn grade(
         pairs += len - 1;
     }
     out.loss_runs = runs.into_iter().collect();
-    // E with k = 1: shots fired times the measured chance that a tick and the next are both lost.
+    // E with k = 1: shots fired times the measured chance that a message and the next are both
+    // dropped, from the conditioner's own drop log where there is one.
     let fired_shots = server.fires.len() as f64;
-    let q2 = if server.messages + out.lost_messages > 0 {
-        pairs as f64 / (server.messages + out.lost_messages) as f64
-    } else {
-        0.0
+    let q2 = match &ix.dropped {
+        Some(d) => {
+            out.e_source = "conditioner";
+            let both = d.iter().filter(|&&t| d.contains(&(t + 1))).count();
+            if client.messages > 0 {
+                both as f64 / client.messages as f64
+            } else {
+                0.0
+            }
+        }
+        None => {
+            out.e_source = "gaps";
+            if server.messages + out.lost_messages > 0 {
+                pairs as f64 / (server.messages + out.lost_messages) as f64
+            } else {
+                0.0
+            }
+        }
     };
     out.burst_expected = fired_shots * q2;
     out.burst_bound = burst_bound(out.burst_expected);
@@ -710,6 +979,7 @@ pub fn grade(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_verify_scenes::soak::shot_log::late_code;
 
     fn shot(seq: u32, tick: u64, outcome: ShotOutcome) -> ClientShot {
         ClientShot { seq, tick, outcome }
@@ -720,8 +990,21 @@ mod tests {
             messages: 1000,
             unsent: unsent.to_vec(),
             claims_sent: claims.to_vec(),
-            up_lost: None,
+            ..ClientSendLog::default()
         }
+    }
+
+    /// A client whose conditioner drop log names `dropped`.
+    fn logged(dropped: &[u64], claims: &[(u64, u32)]) -> ClientSendLog {
+        ClientSendLog {
+            drop_log: true,
+            dropped: dropped.to_vec(),
+            ..client(&[], claims)
+        }
+    }
+
+    fn one(shots: &[ClientShot], server: &ServerShotLog, client: &ClientSendLog) -> ShotPaths {
+        grade(0, shots, server, client, 120, None)
     }
 
     #[test]
@@ -732,42 +1015,146 @@ mod tests {
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let g = one(
             &[shot(5, 100, ShotOutcome::Heard)],
             &server,
             &client(&[], &[(100, claim_key(0, 5))]),
-            120,
         );
         assert_eq!((g.heard, g.claims.in_time, g.rows.total()), (1, 1, 0));
         assert_eq!(g.fire_delta, vec![(0, 1)]);
     }
 
     #[test]
-    fn a_single_lost_message_recovered_late_fires_on_a_synthesised_frame_with_no_claim() {
-        // Message 100 lost (a gap of one), its frame arrived late at place 1 with its claim.
+    fn a_single_dropped_message_recovered_late_fires_on_a_synthesised_frame_with_no_claim() {
+        // Message 100 dropped by the conditioner, its frame arrived late at place 1 with its
+        // claim: one interval late.
         let server = ServerShotLog {
             fires: vec![(5, 100)],
             synthesized: vec![100],
-            late: vec![(100, euc_verify_scenes::soak::shot_log::late_code(1, true))],
+            late: vec![(100, late_code(1, true))],
             gaps: vec![(100, 100)],
             messages: 999,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let g = one(
             &[shot(5, 100, ShotOutcome::NoVerdict)],
             &server,
-            &client(&[], &[(100, claim_key(0, 5))]),
-            120,
+            &logged(&[100], &[(100, claim_key(0, 5))]),
         );
         assert_eq!(g.rows.fired_synthesized_no_claim, 1);
         assert_eq!(g.claims.late_only, 1);
-        assert_eq!(g.synthesized.single_loss, 1);
-        assert_eq!(g.late.single_loss, 1);
-        assert_eq!(g.listed[0].cause, Some("single_loss"));
+        assert_eq!(g.synthesized.one_interval_late, 1);
+        assert_eq!(g.late.one_interval_late, 1);
+        assert_eq!(g.near_shots.one_interval_late, 1);
+        assert_eq!(g.listed[0].cause, Some("one_interval_late"));
         assert_eq!(g.listed[0].distance, Some(0));
         assert_eq!((g.phantoms, g.lost_messages), (0, 1));
+        assert_eq!(g.run_membership, vec![(1, 1, 1)]);
+        assert_eq!((g.e_source, g.dropped_messages), ("conditioner", 1));
+    }
+
+    #[test]
+    fn a_runs_middle_tick_is_two_intervals_late_and_its_last_one_interval_late() {
+        // Messages 100 to 102 dropped: frame 100 comes 3 intervals late, 101 two, 102 one. By
+        // delay the last tick is one interval late; its run membership says it was a run's end.
+        let server = ServerShotLog {
+            synthesized: vec![100, 101, 102],
+            gaps: vec![(100, 102)],
+            messages: 997,
+            ..ServerShotLog::default()
+        };
+        let g = one(&[], &server, &logged(&[100, 101, 102], &[]));
+        assert_eq!(
+            (
+                g.synthesized.two_or_more_intervals_late,
+                g.synthesized.one_interval_late
+            ),
+            (2, 1)
+        );
+        assert_eq!(g.run_membership, vec![(3, 1, 1), (3, 2, 1), (3, 3, 1)]);
+        assert_eq!(g.loss_runs, vec![(3, 1)]);
+    }
+
+    #[test]
+    fn a_gap_the_conditioner_did_not_drop_is_unaccounted_and_not_in_e() {
+        let server = ServerShotLog {
+            fires: (0..100).map(|s| (s, 1000 + 12 * u64::from(s))).collect(),
+            synthesized: vec![200, 201, 300],
+            gaps: vec![(200, 201), (300, 300)],
+            messages: 997,
+            ..ServerShotLog::default()
+        };
+        // The drop log has only 300 (and a pair at 500, 501 with no gap seen: E counts it).
+        let g = one(&[], &server, &logged(&[300, 500, 501], &[]));
+        assert_eq!(g.synthesized.unaccounted_gap, 2);
+        assert_eq!(g.synthesized.one_interval_late, 1);
+        // E = 100 shots × one pair in 1000 messages.
+        assert!(
+            (g.burst_expected - 0.1).abs() < 1e-9,
+            "{}",
+            g.burst_expected
+        );
+        assert_eq!(g.e_source, "conditioner");
+        // Without a drop log the gaps are taken as loss, and E comes from them.
+        let g = one(&[], &server, &client(&[], &[]));
+        assert_eq!(g.synthesized.unaccounted_gap, 0);
+        assert_eq!(g.synthesized.two_or_more_intervals_late, 1);
+        assert_eq!(g.e_source, "gaps");
+    }
+
+    #[test]
+    fn a_flooded_message_is_attributed_to_the_ticks_after_the_newest_read() {
+        let server = ServerShotLog {
+            synthesized: vec![401, 402],
+            flooded: vec![(401, 402)],
+            messages: 1000,
+            ..ServerShotLog::default()
+        };
+        let g = one(&[], &server, &client(&[], &[]));
+        assert_eq!(g.synthesized.flood_cap, 2);
+    }
+
+    #[test]
+    fn a_frame_late_in_its_own_message_is_told_by_its_receive_time() {
+        // Ticks 100 to 103, each late at place 0, received: before the take's poll; after the
+        // poll but before the frame's end; after the end; and 104 sent after a client hitch.
+        let late = |t| (t, late_code(0, false));
+        let server = ServerShotLog {
+            synthesized: vec![100, 101, 102, 104],
+            late: vec![late(100), late(101), late(102), late(104)],
+            late_io: vec![
+                [100, 1_000, 1_100, 1_500],
+                [101, 1_200, 1_100, 1_500],
+                [102, 1_600, 1_100, 1_500],
+                [104, 9_000, 8_000, 8_500],
+            ],
+            messages: 1000,
+            ..ServerShotLog::default()
+        };
+        let mut c = client(&[], &[]);
+        c.hitches = vec![(104, 7_000)];
+        let g = grade(0, &[], &server, &c, 120, Some(2_000));
+        assert_eq!(
+            (
+                g.late.in_host_before_take,
+                g.late.during_take_frame,
+                g.late.margin_drift,
+                g.late.client_late
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(g.io_events.len(), 4);
+        assert_eq!(
+            (g.io_events[0].after_poll_us, g.io_events[0].after_end_us),
+            (-100, Some(-500))
+        );
+        // On loopback (no frame end), after the poll is a late delivery.
+        let mut lo = server.clone();
+        lo.late_io = vec![[101, 1_200, 1_100, 0]];
+        lo.synthesized = vec![101];
+        lo.late = vec![late(101)];
+        let g = one(&[], &lo, &client(&[], &[]));
+        assert_eq!(g.late.margin_drift, 1);
     }
 
     #[test]
@@ -776,16 +1163,14 @@ mod tests {
         let server = ServerShotLog {
             fires: vec![(5, 101)],
             synthesized: vec![100],
-            late: vec![(100, euc_verify_scenes::soak::shot_log::late_code(0, true))],
+            late: vec![(100, late_code(0, true))],
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let g = one(
             &[shot(5, 100, ShotOutcome::NoVerdict)],
             &server,
             &client(&[], &[(100, claim_key(0, 5))]),
-            120,
         );
         assert_eq!(g.rows.fired_late, 1);
         assert_eq!(g.claims.late_only, 1);
@@ -794,18 +1179,18 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_is_told_from_a_single_loss_and_from_a_client_hitch() {
+    fn a_dropped_message_is_told_from_a_client_hitch() {
         let server = ServerShotLog {
             synthesized: vec![100, 200, 300],
             gaps: vec![(100, 102), (200, 200), (300, 300)],
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(0, &[], &server, &client(&[300], &[]), 120);
+        let g = one(&[], &server, &client(&[300], &[]));
         assert_eq!(
             (
-                g.synthesized.burst,
-                g.synthesized.single_loss,
+                g.synthesized.two_or_more_intervals_late,
+                g.synthesized.one_interval_late,
                 g.synthesized.client_late
             ),
             (1, 1, 1)
@@ -822,12 +1207,10 @@ mod tests {
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let g = one(
             &[shot(5, 100, ShotOutcome::NoVerdict)],
             &server,
             &client(&[], &[(100, claim_key(0, 5))]),
-            120,
         );
         assert_eq!(g.rows.fired_real_no_claim, 1);
         assert_eq!(g.claims.dropped_redundancy, 1);
@@ -845,17 +1228,17 @@ mod tests {
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let mut c = client(&[], &[(388, claim_key(0, 8)), (412, claim_key(0, 9))]);
+        c.releases = vec![400];
+        let g = one(
             &[
                 shot(8, 388, ShotOutcome::Heard),
                 shot(9, 412, ShotOutcome::NoVerdict),
             ],
             &server,
-            &client(&[], &[(388, claim_key(0, 8)), (412, claim_key(0, 9))]),
-            120,
+            &c,
         );
-        assert_eq!(g.phantoms, 1);
+        assert_eq!((g.phantoms, g.phantoms_confirmed), (1, 1));
         assert_eq!(g.rows.fired_mismatched_claim, 1);
         assert_eq!(g.claims.mismatch, 1);
         assert_eq!(g.listed[0].mismatch, Some((9, 10)));
@@ -871,14 +1254,88 @@ mod tests {
             messages: 1000,
             ..ServerShotLog::default()
         };
-        let g = grade(
-            0,
+        let g = one(
             &[shot(9, 401, ShotOutcome::NoVerdict)],
             &server,
             &client(&[], &[(388, claim_key(0, 8))]),
-            120,
         );
-        assert_eq!((g.phantoms, g.rows.phantom), (1, 1));
+        assert_eq!(
+            (g.phantoms, g.rows.phantom, g.phantoms_confirmed),
+            (1, 1, 0)
+        );
+    }
+
+    #[test]
+    fn every_row_is_reached() {
+        // One shot for each row: never fired (100), fired late (200 → 203), fired on a
+        // synthesised frame (300), on a real frame past the newest three (400), with another
+        // shot's claim (500), a verdict after the give-up (600), and a real frame with its
+        // claim in time yet no verdict (700, unexplained).
+        let server = ServerShotLog {
+            fires: vec![(2, 203), (3, 300), (4, 400), (9, 500), (6, 600), (7, 700)],
+            synthesized: vec![300],
+            deep: vec![(400, 3)],
+            claims: vec![(500, claim_key(0, 5)), (700, claim_key(0, 7))],
+            messages: 1000,
+            ..ServerShotLog::default()
+        };
+        let shots = [
+            shot(1, 100, ShotOutcome::NoVerdict),
+            shot(2, 200, ShotOutcome::NoVerdict),
+            shot(3, 300, ShotOutcome::NoVerdict),
+            shot(4, 400, ShotOutcome::NoVerdict),
+            shot(5, 500, ShotOutcome::NoVerdict),
+            shot(6, 600, ShotOutcome::VerdictLate),
+            shot(7, 700, ShotOutcome::NoVerdict),
+        ];
+        let c = client(&[], &[(300, claim_key(0, 3)), (500, claim_key(0, 5))]);
+        let g = one(&shots, &server, &c);
+        let r = g.rows;
+        assert_eq!(
+            [
+                r.never_fired,
+                r.fired_late,
+                r.fired_synthesized_no_claim,
+                r.fired_real_no_claim,
+                r.fired_mismatched_claim,
+                r.verdict_late,
+                r.unexplained,
+            ],
+            [1; 7],
+            "{r:?}"
+        );
+        let rows: Vec<&str> = g.listed.iter().map(|p| p.row).collect();
+        assert_eq!(
+            rows,
+            [
+                "never_fired",
+                "fired_late",
+                "fired_synthesized_no_claim",
+                "fired_real_no_claim",
+                "fired_mismatched_claim",
+                "verdict_late",
+                "unexplained"
+            ]
+        );
+        assert_eq!(r.total(), 7);
+    }
+
+    #[test]
+    fn a_cause_further_than_one_tick_is_reported_by_distance_only() {
+        let server = ServerShotLog {
+            synthesized: vec![110],
+            gaps: vec![(110, 110)],
+            messages: 999,
+            ..ServerShotLog::default()
+        };
+        let g = one(
+            &[shot(5, 100, ShotOutcome::NoVerdict)],
+            &server,
+            &logged(&[110], &[]),
+        );
+        assert_eq!(g.near_shots.total(), 0);
+        assert_eq!(g.far_shots.one_interval_late, 1);
+        assert_eq!(g.distance, vec![("one_interval_late", 10, 1)]);
     }
 
     #[test]

@@ -4,18 +4,21 @@
 //! client's slot-0 weapon with its tick, every hit claim it took with a frame, the ticks it ran
 //! on a synthesised frame, the real frames whose first copy came too deep in its message to
 //! carry claims, every late frame, and the gaps in the newest-frame ticks of the input messages
-//! that arrived. The client side ([`ClientSendRecorder`]) keeps the ticks it never sent as a
-//! message's newest frame and the claims it sent. `euc_verify_bots::shot_path` grades the two.
+//! that arrived, with the receive and take times of each frame that came after its take. The
+//! client side ([`ClientSendRecorder`]) keeps the ticks it never sent as a message's newest
+//! frame, the claims each message carried, the messages its conditioner dropped (its own drop
+//! count, read after each tick's flush), the send times around a client hitch and the ticks it let
+//! go of fire. `euc_verify_bots::shot_path` grades the two.
 //!
 //! Both are graded from the server's own weapon record and arrivals, never from the soak's
 //! verdict count alone. Every list is capped at [`MAX_ROWS`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use euc_ecs::{Entity, World};
 use euc_gameplay_net::{NetWeapon, NetWeaponOf};
 use euc_netcode::{InputTraceEvent, NetcodeClient, SentInput, ServerInputs, CLAIM_REDUNDANCY};
-use euc_transport::ConnectionId;
+use euc_transport::{ConnectionId, LinkStats};
 
 use super::records::MAX_ROWS;
 use crate::wire::wire_struct;
@@ -56,12 +59,21 @@ wire_struct! {
         pub gaps: Vec<(u64, u64)>,
         /// Newest-frame ticks whose message arrived after a newer one.
         pub reordered: Vec<u64>,
-        /// Ticks before whose take a message was discarded by the per-tick message cap.
-        pub flooded: Vec<u64>,
+        /// Frames a message discarded by the per-tick message cap is taken to have carried, by
+        /// arrival: the `k` flooded messages after the newest message read so far carried the `k`
+        /// ticks after it. (first, last), inclusive.
+        pub flooded: Vec<(u64, u64)>,
+        /// Each frame that came after its take in its own message (place 0):
+        /// [tick, receive time, the poll time of its take's frame, that frame's end], in
+        /// microseconds on the server's endpoint clock; the end is 0 where it was not measured.
+        pub late_io: Vec<[u64; 4]>,
         /// Messages accepted.
         pub messages: u64,
-        /// Frames redundancy delivered first (the buffer's own count, at the end).
+        /// Frames first kept from a message whose newest frame is newer (the buffer's own count,
+        /// at the end). Not a loss measure: a send of two new ticks counts its older one.
         pub recovered: u64,
+        /// Frames ahead of the buffer's window, over the window (the buffer's count).
+        pub dropped_out_of_window: u64,
         /// The arrival margin's 5th percentile and median in ticks, and the buffer's target,
         /// jitter and late bump at the end.
         pub margin_p5_ticks: f32,
@@ -84,8 +96,28 @@ wire_struct! {
         pub claims_sent: Vec<(u64, u32)>,
         /// The client's upstream datagrams the conditioner dropped, where it counts them.
         pub up_lost: Option<u64>,
+        /// Whether the conditioner's drop count was read after every tick, so `dropped` and
+        /// `maybe_dropped` are complete.
+        pub drop_log: bool,
+        /// Newest ticks of messages whose tick's flush the conditioner dropped whole.
+        pub dropped: Vec<u64>,
+        /// Newest ticks of messages sent in a tick whose flush lost some datagrams but not all,
+        /// or that sent more than one message: which one it dropped is not known.
+        pub maybe_dropped: Vec<u64>,
+        /// (newest tick, wall send time in microseconds) of each message sent after a wall gap of
+        /// [`HITCH_US`] or more since the one before, and of the [`HITCH_FOLLOW`] after it.
+        pub hitches: Vec<(u64, u64)>,
+        /// Newest ticks of messages that let go of fire, held in the message before.
+        pub releases: Vec<u64>,
     }
 }
+
+/// A wall gap between two sends that the send record keeps the times around (a client hitch).
+pub const HITCH_US: u64 = 25_000;
+/// Sends kept after a hitch's first.
+pub const HITCH_FOLLOW: u32 = 8;
+/// Takes whose times the server side remembers, for frames that come after them.
+const TAKE_TIMES: usize = 128;
 
 #[derive(Default)]
 struct ServerClientState {
@@ -93,6 +125,7 @@ struct ServerClientState {
     seq: Option<u32>,
     newest: Option<u64>,
     margins: Vec<f32>,
+    out_of_window0: Option<u64>,
     log: ServerShotLog,
 }
 
@@ -101,6 +134,8 @@ struct ServerClientState {
 #[derive(Default)]
 pub struct ServerShotRecorder {
     clients: Vec<ServerClientState>,
+    /// (tick, poll time, frame end) of the newest takes.
+    takes: VecDeque<(u64, u64, u64)>,
     on: bool,
     /// After [`ServerShotRecorder::end`]: only the server's shots are still recorded, for the
     /// clients' shots fired near the window's end; the input counts stop with the window.
@@ -111,6 +146,7 @@ impl ServerShotRecorder {
     pub fn new(clients: usize) -> Self {
         Self {
             clients: (0..clients).map(|_| ServerClientState::default()).collect(),
+            takes: VecDeque::new(),
             on: false,
             ended: false,
         }
@@ -130,10 +166,23 @@ impl ServerShotRecorder {
     }
 
     /// After a server tick: `conns[i]` and `pawns[i]` are client `i`'s connection and pawn.
-    pub fn tick(&mut self, world: &mut World, conns: &[Option<ConnectionId>], pawns: &[Entity]) {
+    /// `end_us` is the tick's frame's end on the endpoint's clock where the caller measures it
+    /// (a wall-clock session), else `None`.
+    pub fn tick(
+        &mut self,
+        world: &mut World,
+        conns: &[Option<ConnectionId>],
+        pawns: &[Entity],
+        end_us: Option<u64>,
+    ) {
         if !self.on {
             return;
         }
+        let (now_tick, poll_us) = world
+            .resource::<ServerInputs>()
+            .map_or((0, 0), |inputs| (inputs.tick, inputs.poll_us));
+        let takes = &self.takes;
+        let take_of = |t: u64| takes.iter().find(|&&(k, ..)| k == t).copied();
         for (i, c) in self.clients.iter_mut().enumerate() {
             let (Some(conn), Some(&pawn)) = (conns.get(i).copied().flatten(), pawns.get(i)) else {
                 continue;
@@ -181,8 +230,14 @@ impl ServerShotRecorder {
             }
             if let Some(stats) = inputs.stats.get(&conn) {
                 log.recovered = stats.recovered;
+                let base = *c.out_of_window0.get_or_insert(stats.dropped_out_of_window);
+                log.dropped_out_of_window = stats.dropped_out_of_window.saturating_sub(base);
             }
+            let mut flooded_run = 0u64;
             for event in inputs.arrivals.get(&conn).map_or(&[][..], Vec::as_slice) {
+                if !matches!(event, InputTraceEvent::Flooded { .. }) {
+                    flooded_run = 0;
+                }
                 match *event {
                     InputTraceEvent::Message { newest, .. } => {
                         log.messages += 1;
@@ -195,17 +250,38 @@ impl ServerShotRecorder {
                         }
                         c.newest = Some(c.newest.map_or(newest, |l| l.max(newest)));
                     }
-                    InputTraceEvent::Flooded { .. } => push_capped(&mut log.flooded, tick),
+                    InputTraceEvent::Flooded { .. } => {
+                        // The run's k-th flooded message carried the k-th tick past the newest
+                        // read: the client sends one new tick a message.
+                        flooded_run += 1;
+                        let at = c.newest.unwrap_or(tick).saturating_add(flooded_run);
+                        match log.flooded.last_mut() {
+                            Some((_, last)) if flooded_run > 1 && *last + 1 == at => *last = at,
+                            _ => push_capped(&mut log.flooded, (at, at)),
+                        }
+                    }
                     InputTraceEvent::Late {
                         tick: late,
                         index,
                         claims,
+                        received_us,
                         ..
-                    } => push_capped(&mut log.late, (late, late_code(index, claims))),
+                    } => {
+                        push_capped(&mut log.late, (late, late_code(index, claims)));
+                        if index == 0 {
+                            let (poll, end) = take_of(late).map_or((0, 0), |(_, p, e)| (p, e));
+                            push_capped(&mut log.late_io, [late, received_us, poll, end]);
+                        }
+                    }
                 }
             }
             record_fires(log, &mut c.seq, seq, tick);
         }
+        if self.takes.len() >= TAKE_TIMES {
+            self.takes.pop_front();
+        }
+        self.takes
+            .push_back((now_tick, poll_us, end_us.unwrap_or(0)));
     }
 
     /// Client `i`'s log so far, with its margin percentiles.
@@ -250,21 +326,87 @@ pub struct ClientSendRecorder {
     sent: Vec<SentInput>,
     log: ClientSendLog,
     on: bool,
+    /// The conditioner's (offered, dropped) at the last tick, while every tick read it.
+    link: Option<(u64, u64)>,
+    link_every_tick: bool,
+    last_sent_us: Option<u64>,
+    hitch_left: u32,
+    fire_mask: u64,
+    fire_held: bool,
+}
+
+/// Datagrams the conditioner did not deliver for any reason of its own.
+fn link_drops(s: &LinkStats) -> u64 {
+    s.lost + s.outage_drops + s.queue_drops + s.too_big
+}
+
+/// The soak's fire button, as a frame's button bit.
+fn fire_mask() -> u64 {
+    euc_gameplay_net::harness::intent()
+        .layout
+        .schema()
+        .button_index("fire")
+        .map_or(0, |b| 1u64 << b)
 }
 
 impl ClientSendRecorder {
-    pub fn begin(&mut self, netcode: &NetcodeClient) {
+    /// `link` is the client's conditioner counts now, where it has a conditioner.
+    pub fn begin(&mut self, netcode: &NetcodeClient, link: Option<LinkStats>) {
         netcode.set_send_record(true);
         self.on = true;
+        self.link = link.map(|s| (s.offered, link_drops(&s)));
+        self.link_every_tick = link.is_some();
+        self.fire_mask = fire_mask();
     }
 
-    pub fn tick(&mut self, netcode: &NetcodeClient) {
+    /// After each of the client's ticks, once its frame has flushed: `link` is its
+    /// conditioner's counts now, and `wall_us` the wall clock in microseconds where the run
+    /// measures it (a wall-clock session).
+    pub fn tick(&mut self, netcode: &NetcodeClient, link: Option<LinkStats>, wall_us: Option<u64>) {
         if !self.on {
             return;
         }
         self.sent.clear();
         netcode.drain_send_record(&mut self.sent);
+        // What the conditioner did with this tick's flush.
+        let (offered, dropped) = match (link, self.link) {
+            (Some(now), Some((o0, d0))) => {
+                let d = link_drops(&now);
+                self.link = Some((now.offered, d));
+                (now.offered.saturating_sub(o0), d.saturating_sub(d0))
+            }
+            _ => {
+                self.link_every_tick = false;
+                (0, 0)
+            }
+        };
+        let whole = dropped > 0 && dropped >= offered && self.sent.len() == 1;
         for s in &self.sent {
+            if dropped > 0 {
+                if whole {
+                    push_capped(&mut self.log.dropped, s.newest);
+                } else {
+                    push_capped(&mut self.log.maybe_dropped, s.newest);
+                }
+            }
+            if let Some(now) = wall_us {
+                if self
+                    .last_sent_us
+                    .is_some_and(|last| now.saturating_sub(last) >= HITCH_US)
+                {
+                    self.hitch_left = HITCH_FOLLOW + 1;
+                }
+                if self.hitch_left > 0 {
+                    self.hitch_left -= 1;
+                    push_capped(&mut self.log.hitches, (s.newest, now));
+                }
+                self.last_sent_us = Some(now);
+            }
+            let held = s.buttons & self.fire_mask != 0;
+            if self.fire_held && !held && self.fire_mask != 0 {
+                push_capped(&mut self.log.releases, s.newest);
+            }
+            self.fire_held = held;
             self.log.messages += 1;
             if let Some(last) = self.newest
                 && s.newest > last.saturating_add(1)
@@ -289,6 +431,7 @@ impl ClientSendRecorder {
     pub fn log(&self, up_lost: Option<u64>) -> ClientSendLog {
         ClientSendLog {
             up_lost,
+            drop_log: self.link_every_tick,
             ..self.log.clone()
         }
     }
@@ -309,9 +452,11 @@ mod tests {
             late: vec![(1012, late_code(1, true))],
             gaps: vec![(1012, 1012)],
             reordered: vec![1030],
-            flooded: vec![1040],
+            flooded: vec![(1040, 1041)],
+            late_io: vec![[1050, 17_000_100, 17_000_000, 17_000_400]],
             messages: 3600,
             recovered: 35,
+            dropped_out_of_window: 2,
             margin_p5_ticks: 0.5,
             margin_p50_ticks: 1.0,
             target_ticks: 0.75,
@@ -324,6 +469,11 @@ mod tests {
             unsent: vec![1013],
             claims_sent: vec![(1000, claim_key(0, 7))],
             up_lost: Some(36),
+            drop_log: true,
+            dropped: vec![1012],
+            maybe_dropped: vec![1013],
+            hitches: vec![(1020, 17_000_000)],
+            releases: vec![1090],
         };
         assert_eq!(ClientSendLog::from_json(&client.to_json()), Some(client));
         assert_eq!((claim_key(2, 9), late_code(3, true)), (0x209, 259));
