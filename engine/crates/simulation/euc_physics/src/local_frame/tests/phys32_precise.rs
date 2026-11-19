@@ -1021,6 +1021,8 @@ struct Tally {
     /// J5: queries on the double-double path, and those whose polish ended still raising L.
     fine: u64,
     polish_open: u64,
+    /// PHYS-34: queries whose U was taken in double-double.
+    dd_upper: u64,
     /// J5: placements that found no centre, and centres whose core came under r/2.
     skipped_place: u64,
     skipped_core: u64,
@@ -1179,6 +1181,7 @@ fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_ev
             }
         }
         t.fine += u64::from(got.proof.fine);
+        t.dd_upper += u64::from(got.proof.dd_upper);
         t.polish_open += u64::from(got.proof.polish_open);
         t.worst_err = t.worst_err.max(got.normal_err);
         t.worst_d = t.worst_d.max((f64::from(got.dist) - rf.gap.hi()).abs());
@@ -1396,19 +1399,20 @@ fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
             }
         }
         extra.push(format!(
-            "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} |",
+            "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} | {} |",
             t.n,
             t.up_fails,
             t.min_up_margin,
             t.fine,
+            t.dd_upper,
             t.polish_open,
             t.skipped_place,
             t.skipped_core
         ));
     }
     println!();
-    println!("Upper bound and paths (J2, J5): | class | queries | U fails | min (U + shift − d_ref core − ref error) | double-double path | polish still rising | placements skipped | cores under r/2 skipped |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("Upper bound and paths (J2, J5): | class | queries | U fails | min (U + shift − d_ref core − ref error) | double-double path | U in double-double | polish still rising | placements skipped | cores under r/2 skipped |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for row in &extra {
         println!("{row}");
     }
@@ -2085,8 +2089,9 @@ fn phys34_a_stale_hull_buffer_is_caught() {
 }
 
 /// G8's path mutants: 3 the shared pad halved on every path, 4 the double-double polish
-/// skipped where |v| − L exceeds 2·pad, 5 its trigger back at 4·pad, 6 U in `f64`. Each must
-/// fail a bar. A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
+/// skipped where |v| − L exceeds 2·pad, 5 its trigger back at 4·pad, 6 U in `f64` with the size
+/// term, 8 the pad cut to a 32nd. Each must fail a bar; 3 does not, as the pad's margin is
+/// wider than half (PHYS-34 report). A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
 /// `EUC_PHYS34_MUTANT` picks one.
 #[test]
 #[ignore = "a measurement: G8's path mutants through the bars, run in release"]

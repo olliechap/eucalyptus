@@ -98,6 +98,12 @@ fn phys34_time() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(20_000);
+    // `EUC_PHYS34_MUTANT=7` times U always in double-double, for the cost of the `f64` U.
+    let m: u8 = std::env::var("EUC_PHYS34_MUTANT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let was = precise::PATH_MUTANT.with(|c| c.replace(m));
     let mut rng = Lcg(7);
     let capsule = Capsule::new_y(0.5, 0.35);
     for (name, shape, part, top) in classes(&mut rng) {
@@ -126,4 +132,5 @@ fn phys34_time() {
         let ns = start.elapsed().as_nanos() as f64 / f64::from(n);
         println!("phys34_time | {name} | {n} | {certified} | {ns:.0} |");
     }
+    precise::PATH_MUTANT.with(|c| c.set(was));
 }

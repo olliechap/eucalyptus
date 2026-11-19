@@ -120,6 +120,8 @@ pub(crate) struct Proof {
     /// Whether the double-double path ran, and whether its polish ended still raising L.
     pub fine: bool,
     pub polish_open: bool,
+    /// Whether U was taken in double-double (outside the golden's digest).
+    pub dd_upper: bool,
     /// The capsule's centre in the part's (or compound's) axes, as computed.
     pub lc: D3,
 }
@@ -285,7 +287,9 @@ thread_local! {
 }
 
 // PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double polish
-// skipped where |v| − L exceeds 2·pad, 5 the polish's trigger back at 4·pad, 6 U taken in `f64`.
+// skipped where |v| − L exceeds 2·pad, 5 the polish's trigger back at 4·pad, 6 U taken in `f64`
+// with the size term, 7 U always in double-double (the cost of the `f64` U, not a fault), 8 the
+// shared pad cut to a 32nd (3 is within the pad's margin: the worst L residual is 0.064 of half).
 // Always 0 outside the mutation runs.
 #[cfg(test)]
 thread_local! {
@@ -569,6 +573,8 @@ impl Frame {
         let mut pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
         if path_mutant() == 3 {
             pad /= 2.0;
+        } else if path_mutant() == 8 {
+            pad /= 32.0;
         }
         Frame {
             seg,
@@ -978,32 +984,78 @@ fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
     best + 32.0 * EPS * (frame.size + best)
 }
 
+/// [`upper_dd`]'s bound in `f64`, with the error charged to the simplex rather than to the
+/// part's size. Each vertex is one `f64` subtraction of two stored points, so it is within
+/// ε/2 of its exact difference, with no size term. The combination's rounding, with that, is
+/// within 3ε·S, where S = Σ wᵢ|cᵢ| (four terms and their products; S itself is computed to
+/// within 5ε), and its length's within 2ε of |q|. The weights' 5ε is the factor, as in
+/// [`upper_dd`]. So (|q| + 8·EPS·S)(1 + 8·EPS) bounds a point of C, with every constant at
+/// least double what it covers. S is |v| where the simplex does not cancel (a ball, a
+/// capsule, a short part near the segment), so this is |v| to about 16ε there; where the
+/// vertices are far apart S is large and the caller takes [`upper_dd`] instead (PHYS-34).
+fn upper_fast(kept: &[Vert], weights: &[f64]) -> f64 {
+    let ws = clamped(weights);
+    let total: f64 = ws.iter().sum();
+    let mut best = f64::INFINITY;
+    if gt(total, 0.0) {
+        let (q, s) = kept
+            .iter()
+            .zip(ws.iter())
+            .fold(([0.0; 3], 0.0), |(q, s), (k, w)| {
+                let w = w / total;
+                (add(q, scale(k.c, w)), s + w * norm(k.c))
+            });
+        best = norm(q) + 8.0 * EPS * s;
+    }
+    for k in kept {
+        best = best.min(norm(k.c));
+    }
+    best * (1.0 + 8.0 * EPS)
+}
+
 /// An upper bound on d* from points that are really in C (H2): the convex combination the
 /// weights describe (clamped to be non-negative and normalised) and each simplex vertex,
 /// whichever is shortest, each formed in double-double from the exact vertex differences, so
 /// each is a point of C to about 1e-32 of its size. The normalised `f64` weights sum to 1
-/// within 5ε, so the combination is (1 + δ) times a point of C, |δ| ≤ 5ε; the factor
-/// (1 + 8·EPS) covers that and the rounding of the length to `f64`.
+/// within 5ε, so the combination is (1 + δ) times a point of C, |δ| ≤ 5ε. Only the squared
+/// lengths are compared in double-double; the shortest is rounded to `f64` (ε/2, ε/4 on the
+/// length) and its root taken in `f64` (ε/2), so the factor (1 + 8·EPS) covers δ, those and
+/// the product's own rounding. A one-vertex simplex is its own combination and is formed once.
+/// This runs on every query (PHYS-34, G2), so it avoids the double-double root and division.
 fn upper_dd(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
     let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
     let mut c: Few<Dd3, 4> = Few::new();
     kept.iter().for_each(|k| c.push(exact(frame, k)));
-    let mut best = f64::INFINITY;
-    if gt(total, 0.0) {
-        let comb = c
-            .iter()
+    let combine = |c: &Few<Dd3, 4>| {
+        c.iter()
             .zip(ws.iter())
             .fold([Dd::of(0.0); 3], |acc, (ci, w)| {
                 let k = Dd::of(w / total);
                 [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
-            });
-        best = dd_dot(comb, comb).sqrt().value();
+            })
+    };
+    if as_cut() {
+        // The form the golden was cut against: a double-double root of each candidate.
+        let mut best = f64::INFINITY;
+        if gt(total, 0.0) {
+            let comb = combine(&c);
+            best = dd_dot(comb, comb).sqrt().value();
+        }
+        for ci in c.iter() {
+            best = best.min(dd_dot(*ci, *ci).sqrt().value());
+        }
+        return best * (1.0 + 8.0 * EPS);
+    }
+    let mut best2 = f64::INFINITY;
+    if gt(total, 0.0) && c.len() > 1 {
+        let comb = combine(&c);
+        best2 = dd_dot(comb, comb).value();
     }
     for ci in c.iter() {
-        best = best.min(dd_dot(*ci, *ci).sqrt().value());
+        best2 = best2.min(dd_dot(*ci, *ci).value());
     }
-    best * (1.0 + 8.0 * EPS)
+    best2.max(0.0).sqrt() * (1.0 + 8.0 * EPS)
 }
 
 /// The certificate from GJK's end: its last simplex and weights, |v|, and the direction u with
@@ -1017,6 +1069,7 @@ struct Bounds {
     dist_lo: f64,
     fine: bool,
     polish_open: bool,
+    dd_upper: bool,
 }
 
 fn certify(
@@ -1032,9 +1085,10 @@ fn certify(
     // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
     // edge), and L loses the part's reach times that. That loss shows in |v| − L itself:
     // wherever it exceeds 2·pad, the direction is polished in double-double and the better of
-    // the two directions kept. U is always taken in double-double, with no size term. So, with
-    // |v| − L ≤ 2·pad, up − lo ≤ 4·pad and the chord is at most √(8·pad/|v|): PHYS-32's
-    // tightness bar (H7) is what sets the 2. Either way this only tightens: the proof needs
+    // the two directions kept. U has no size term: in double-double, or in `f64` charged to the
+    // simplex where that is already within 2·pad of L. So, with U − L ≤ 2·pad (|v| − L ≤ 2·pad
+    // and U within ε of |v| on the double-double path), up − lo ≤ 4·pad and the chord is at
+    // most √(8·pad/|v|): PHYS-32's tightness bar (H7) is what sets the 2. Either way this only tightens: the proof needs
     // nothing but "any u gives L" and "real points give U" (PHYS-34, G2).
     let cut = as_cut();
     let fine = if cut {
@@ -1049,10 +1103,17 @@ fn certify(
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    let up = if (fine || !cut) && path_mutant() != 6 {
-        upper_dd(frame, kept, weights)
-    } else {
-        upper(frame, kept, weights)
+    // U: in `f64` charged to the simplex where that already keeps U − L within 2·pad, so
+    // up − lo ≤ 4·pad as above; otherwise in double-double. Either is a real point's length.
+    let quick = (!cut && path_mutant() != 6).then(|| upper_fast(kept, weights));
+    let dd_upper = match quick {
+        None => cut && fine,
+        Some(q) => fine || path_mutant() == 7 || gt(q - l, 2.0 * frame.pad),
+    };
+    let up = match quick {
+        _ if dd_upper => upper_dd(frame, kept, weights),
+        Some(q) => q,
+        None => upper(frame, kept, weights),
     } + frame.pad;
     if !(lo > 0.0 && lo.is_finite() && up.is_finite()) {
         return None;
@@ -1071,6 +1132,7 @@ fn certify(
         dist_lo,
         fine,
         polish_open,
+        dd_upper,
     })
 }
 
@@ -1298,6 +1360,7 @@ pub(crate) fn contact_tuned(
             lc: frame.lc,
             fine: b.fine,
             polish_open: b.polish_open,
+            dd_upper: b.dd_upper,
         },
     })
 }
@@ -1354,9 +1417,10 @@ mod tests {
         let kept: Vec<Vert> = (0..3).map(|i| frame.vert(0, i)).collect();
         let up = upper(&frame, &kept, &w);
         let up_dd = upper_dd(&frame, &kept, &w);
+        let up_fast = upper_fast(&kept, &w);
         assert!(
-            up >= true_d - 1e-13 && up_dd >= true_d - 1e-13,
-            "{up} {up_dd} {true_d}"
+            up >= true_d - 1e-13 && up_dd >= true_d - 1e-13 && up_fast >= true_d - 1e-13,
+            "{up} {up_dd} {up_fast} {true_d}"
         );
         // Through the certificate the query uses, with and without the polish: a pad of 0 puts
         // |v| − L over 2·pad and polishes the direction (G2), a pad of |v| − L keeps the `f64`
