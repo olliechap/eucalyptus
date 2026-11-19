@@ -246,8 +246,8 @@ mod spawn;
 mod surface;
 
 pub use buffer::{
-    InputBufferConfig, InputBufferStats, ReceiveOutcome, ServerInputBuffer, TakenInput,
-    MAX_MESSAGES_PER_TICK,
+    InputBufferConfig, InputBufferStats, InputTraceEvent, ReceiveOutcome, ServerInputBuffer,
+    TakenInput, MAX_MESSAGES_PER_TICK,
 };
 pub use capture::{
     name_hash, read_body, read_capture, CaptureError, CaptureFile, CaptureRecord, CaptureStats,
@@ -272,7 +272,8 @@ pub mod __private {
 }
 pub use input::{
     decode_input_message, decode_input_message_with_views, view_lag, FrameExtra, InputHistory,
-    InputSender, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
+    InputSender, CLAIM_REDUNDANCY, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG,
+    VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
     drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,
@@ -286,8 +287,8 @@ pub use lagcomp::{
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServer,
-    NetcodeServerPlugin, ServerBufferStatus, ServerInputs, StepCounts, NETCODE_PLUGIN,
-    NETCODE_TICK_ORDER, SERVER_AFTER, SERVER_BEFORE, SETTING_KEYS,
+    NetcodeServerPlugin, SentInput, ServerBufferStatus, ServerInputs, StepCounts, TakenTiming,
+    NETCODE_PLUGIN, NETCODE_TICK_ORDER, SERVER_AFTER, SERVER_BEFORE, SETTING_KEYS,
 };
 #[cfg(feature = "tools")]
 pub use plugin::{HIT_LOG_ROWS, HIT_LOG_TICKS};

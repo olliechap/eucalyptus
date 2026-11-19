@@ -36,6 +36,7 @@ mod run;
 mod scripted;
 mod session;
 mod settings;
+pub mod shot_path;
 pub mod streaming;
 
 pub use detect::{

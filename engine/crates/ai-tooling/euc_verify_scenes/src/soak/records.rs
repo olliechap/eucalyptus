@@ -28,6 +28,7 @@ use euc_physics::WorldTransform;
 use euc_transport::ConnectionId;
 use serde_json::{json, Value};
 
+use super::shot_log::{ClientSendLog, ClientSendRecorder, ServerShotLog, ServerShotRecorder};
 use crate::wire::{wire_struct, Wire};
 
 /// Ticks in one byte window: one second of server ticks at 60 Hz (C11).
@@ -84,6 +85,8 @@ wire_struct! {
         pub travel_m: f64,
         pub turn_rad: f32,
         pub pushed: bool,
+        /// Its input arrivals, claims and the server's shots (NETC-25, reported).
+        pub path: ServerShotLog,
     }
 }
 
@@ -261,6 +264,7 @@ pub struct ServerTrack {
     os_dropped0: (Option<u64>, Vec<Option<u64>>),
     refused0: IoRefused,
     end: Option<ServerRecord>,
+    shots: ServerShotRecorder,
 }
 
 /// The connection client index `i` holds on the server: client id `i + 1`.
@@ -355,6 +359,7 @@ impl ServerTrack {
             os_dropped0: (None, Vec::new()),
             refused0: IoRefused::default(),
             end: None,
+            shots: ServerShotRecorder::new(clients),
         }
     }
 
@@ -365,7 +370,8 @@ impl ServerTrack {
     /// Starts the window.
     pub fn begin(&mut self, part: &ServerPart) {
         let conns = conns(part, self.clients);
-        let world = lock(&part.world);
+        let mut world = lock(&part.world);
+        self.shots.begin(&mut world);
         for (i, conn) in conns.iter().enumerate() {
             self.t0[i] = conn_counters(part, &world, *conn);
             self.window_edge[i] = self.t0[i].down;
@@ -416,7 +422,9 @@ impl ServerTrack {
                 }
             }
         }
-        let world = lock(&part.world);
+        let mut world = lock(&part.world);
+        // From `begin` on, and on past `end` for shots fired near it (NETC-25).
+        self.shots.tick(&mut world, &conns, &part.pawns);
         for v in world.read_events::<HitResolved>() {
             let Some(i) = client_of(v.shooter) else {
                 continue;
@@ -523,6 +531,7 @@ impl ServerTrack {
             return;
         }
         self.measuring = false;
+        self.shots.end();
         let conns = conns(part, self.clients);
         let world = lock(&part.world);
         let mut clients = Vec::with_capacity(self.clients);
@@ -602,6 +611,7 @@ impl ServerTrack {
         for (i, row) in record.clients.iter_mut().enumerate() {
             row.verdicts = self.verdicts[i].iter().map(|(s, t)| (*s, *t)).collect();
             row.synthesized_at = self.synthesized_at[i].clone();
+            row.path = self.shots.log(i);
         }
         record.anticheat = self.counts.clone();
         if let Some((handle, _)) = &self.anticheat {
@@ -841,6 +851,8 @@ wire_struct! {
         pub seq: u32,
         /// The client's own tick it fired on, from the start of the window.
         pub fired: u64,
+        /// The tick its prediction fired it on (the server's tick numbering).
+        pub tick: u64,
         /// Its own ticks from firing until it had heard the verdict's server tick; `None` when the
         /// server never fired it.
         pub took: Option<u64>,
@@ -881,6 +893,8 @@ wire_struct! {
         pub script_start: Option<u64>,
         /// Its prediction from its first predicted tick through the window's end (NETC-28).
         pub prediction: PredictionRow,
+        /// The input messages it sent (NETC-25, reported).
+        pub sends: ClientSendLog,
     }
 }
 
@@ -919,6 +933,11 @@ fn client_counters(client: &Client) -> ClientCounters {
     c
 }
 
+/// The client's upstream datagrams its conditioner dropped so far.
+fn up_lost(client: &Client) -> Option<u64> {
+    lock(&client._endpoint).link_stats().map(|(up, _)| up.lost)
+}
+
 /// The client's own predicted pawn.
 fn own_pawn(world: &mut World) -> Option<Entity> {
     world
@@ -947,6 +966,8 @@ pub struct ClientTrack {
     os_dropped0: Option<u64>,
     end_frame: Option<u64>,
     prediction: PredictionWatch,
+    sends: ClientSendRecorder,
+    up_lost0: Option<u64>,
 }
 
 impl ClientTrack {
@@ -971,6 +992,8 @@ impl ClientTrack {
             os_dropped0: None,
             end_frame: None,
             prediction: PredictionWatch::default(),
+            sends: ClientSendRecorder::default(),
+            up_lost0: None,
         }
     }
 
@@ -991,6 +1014,8 @@ impl ClientTrack {
             .socket_info()
             .and_then(|info| info.os_dropped);
         self.record.script_start = *lock(&client.start);
+        self.sends.begin(&client.netcode);
+        self.up_lost0 = up_lost(client);
         self.measuring = true;
     }
 
@@ -998,6 +1023,7 @@ impl ClientTrack {
     /// ticks its prediction ran this tick, re-simulated ones included.
     pub fn tick(&mut self, client: &Client) {
         let weapons = std::mem::take(&mut *lock(&client.weapons));
+        self.sends.tick(&client.netcode);
         if self.end_frame.is_none() {
             // From the client's first tick, before the window too (NETC-28).
             if let Some(sample) = client.netcode.inspect(|p, _, _| PredictionSample::of(p)) {
@@ -1128,6 +1154,10 @@ impl ClientTrack {
             .socket_info()
             .and_then(|info| info.os_dropped)
             .map(|n| n.saturating_sub(self.os_dropped0.unwrap_or(0)));
+        let lost = up_lost(client)
+            .zip(self.up_lost0)
+            .map(|(now, t0)| now.saturating_sub(t0));
+        r.sends = self.sends.log(lost);
     }
 
     /// The first of its own ticks on which it had heard server tick `tick`.
@@ -1184,6 +1214,7 @@ pub fn pair_shots(
                 Some(heard) if heard <= end => out.push(ShotRow {
                     seq,
                     fired: at,
+                    tick: shot_tick,
                     took: Some(heard.saturating_sub(at)),
                     explained: false,
                     unheard: false,
@@ -1191,6 +1222,7 @@ pub fn pair_shots(
                 _ if end - at >= VERDICT_GIVE_UP => out.push(ShotRow {
                     seq,
                     fired: at,
+                    tick: shot_tick,
                     took: None,
                     explained: false,
                     unheard: true,
@@ -1201,6 +1233,7 @@ pub fn pair_shots(
             None => out.push(ShotRow {
                 seq,
                 fired: at,
+                tick: shot_tick,
                 took: None,
                 explained: synthesized_at
                     .iter()
@@ -1462,6 +1495,7 @@ mod tests {
             vec![ShotRow {
                 seq: 0,
                 fired: 10,
+                tick: 100,
                 took: Some(10),
                 explained: false,
                 unheard: false,
@@ -1479,6 +1513,7 @@ mod tests {
             vec![ShotRow {
                 seq: 0,
                 fired: 800,
+                tick: 0,
                 took: None,
                 explained: false,
                 unheard: true,
@@ -1535,6 +1570,7 @@ mod tests {
                 .map(|seq| ShotRow {
                     seq,
                     fired: u64::from(seq) * 20,
+                    tick: u64::from(seq) * 20 + 5,
                     took: Some(10),
                     explained: false,
                     unheard: false,

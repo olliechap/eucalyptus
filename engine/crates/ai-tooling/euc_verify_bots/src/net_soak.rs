@@ -31,10 +31,12 @@ use euc_netcode::{HitResolved, InterpolationClock, NetcodeConfig, Predicted};
 use euc_physics::WorldTransform;
 use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
 use euc_verify::budgets::{parse_budget_table, BudgetRow};
+use euc_verify_scenes::soak::shot_log::{ClientSendRecorder, ServerShotRecorder};
 use euc_verify_scenes::soak::{self, YARD_X, YARD_Z};
 pub use euc_verify_scenes::soak::{LOOP, SCENE};
 use serde::Serialize;
 
+use crate::shot_path::{self, ClientShot, ShotOutcome, ShotPaths};
 use crate::{
     BotObservation, BotSettings, Detector, DetectorObservation, FallThroughDetector, ObjectiveView,
     OutOfBoundsDetector, SoftLockDetector, StuckDetector,
@@ -322,6 +324,20 @@ pub struct ClientRow {
     pub server_inputs_synthesized: u64,
     /// Of those, ticks whose real frame arrived afterwards (reported).
     pub server_inputs_late: u64,
+    /// NETC-25 (reported): frames redundancy delivered after their own message was lost or
+    /// late; the input buffer's target, jitter and late bump at the end; the 5th percentile of
+    /// its frames' arrival margin in ticks.
+    pub server_inputs_recovered: u64,
+    pub buffer_target_ticks: f32,
+    pub buffer_jitter_ticks: f32,
+    pub buffer_late_bump_ticks: f32,
+    pub buffer_margin_p5_ticks: f32,
+    /// NETC-25 (reported): unfired shots the server's own count shows it fired (it matched no
+    /// claim, so it sent no verdict), and each unfired shot.
+    pub shots_unfired_fired: u64,
+    pub unfired_at: Vec<UnfiredShot>,
+    /// Each shot's path, graded from the server's own records (NETC-25, reported).
+    pub shot_paths: ShotPaths,
     /// Its prediction from its first predicted tick, through the connect and to T0 too
     /// (NETC-28; judged as `prediction`).
     #[serde(serialize_with = "crate::net_soak_udp::wire_json")]
@@ -374,6 +390,40 @@ pub struct EndState {
     /// The furthest any player walked from its start, metres: bots that never move pass nothing.
     pub min_travel_m: f64,
     pub min_turn_rad: f32,
+}
+
+/// One shot a client predicted that drew no verdict (NETC-25, reported).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct UnfiredShot {
+    pub sequence: u32,
+    /// The measured tick it was fired on, and its predicted tick.
+    pub frame: u64,
+    pub tick: u64,
+    /// Ticks to the nearest server tick that ran this client on a synthesised frame, if any of
+    /// the last 64 did.
+    pub nearest_synthesized: Option<u64>,
+    /// The server's own shot count for this client's weapon had passed it: fired, no verdict.
+    pub server_fired: bool,
+}
+
+/// Where a shot's verdict time goes (NETC-25, reported): percentiles over every shot judged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct VerdictBreakdown {
+    pub samples: usize,
+    /// The client's predicted lead when it fired, in ticks.
+    pub lead_p50_ticks: f32,
+    pub lead_p99_ticks: f32,
+    /// How early the shot's input frame reached the server, in ticks: p5 and p50.
+    pub margin_p5_ticks: f32,
+    pub margin_p50_ticks: f32,
+    /// Shots whose tick the server ran on a synthesised frame.
+    pub synthesized: usize,
+    /// Server ticks from the shot's tick to the verdict.
+    pub judge_p50_ticks: u32,
+    pub judge_p99_ticks: u32,
+    /// Measured ticks from the verdict to the client hearing its server tick.
+    pub hear_p50_ticks: u32,
+    pub hear_p99_ticks: u32,
 }
 
 /// Ticks from a client's shot to the server's verdict reaching that client, over every shot.
@@ -467,6 +517,9 @@ pub struct SoakReport {
     pub end_state: EndState,
     pub verdict_ticks: VerdictTicks,
     pub unfired_shots: UnfiredShots,
+    pub verdict_breakdown: VerdictBreakdown,
+    /// Every client's shot paths together (NETC-25, reported).
+    pub shot_paths: ShotPaths,
     pub correction_distances: CorrectionDistances,
     pub bytes: BytesBreakdown,
     pub failures: Vec<Failure>,
@@ -564,6 +617,25 @@ impl SoakReport {
             self.verdict_ticks.limit_ticks,
             self.verdict_ticks.in_spec_limit,
         );
+        let b = &self.verdict_breakdown;
+        out += &format!(
+            "  verdict breakdown (NETC-25, reported, ticks): {} judged; lead at fire p50 {:.2} p99 {:.2}; arrival margin p5 {:.2} p50 {:.2}; on a synthesised frame {}; shot to judged p50 {} p99 {}; judged to heard p50 {} p99 {}; buffer target max {:.2}, late bump max {:.2}, margin p5 min {:.2}, recovered {}\n",
+            b.samples,
+            b.lead_p50_ticks,
+            b.lead_p99_ticks,
+            b.margin_p5_ticks,
+            b.margin_p50_ticks,
+            b.synthesized,
+            b.judge_p50_ticks,
+            b.judge_p99_ticks,
+            b.hear_p50_ticks,
+            b.hear_p99_ticks,
+            max(&|r| f64::from(r.buffer_target_ticks)),
+            max(&|r| f64::from(r.buffer_late_bump_ticks)),
+            c.iter().map(|r| r.buffer_margin_p5_ticks).fold(f32::INFINITY, f32::min),
+            sum(&|r| r.server_inputs_recovered),
+        );
+        out += &self.shot_paths.summary();
         let d = &self.correction_distances;
         out += &format!(
             "  correction distance: p50 {:.3} m, p99 {:.3} m, max {:.3} m (snap distance {:.1} m)\n",
@@ -659,14 +731,25 @@ struct Track {
     shot_seq: Option<u32>,
     /// Shots waiting for a verdict: sequence to the frame that fired it and the tick it was
     /// predicted on.
-    fired: BTreeMap<u32, (u64, u64)>,
+    fired: BTreeMap<u32, (u64, u64, f32)>,
     /// The newest server ticks that ran this client on a synthesised input frame.
     synthesized_at: VecDeque<u64>,
     synthesized_seen: u64,
     /// Unfired shots with no synthesised frame beside them: (frame fired, predicted tick).
     unexplained: Vec<[u64; 2]>,
     /// Verdicts waiting for the client to hear the server's tick: (server tick, fired frame).
-    judged: Vec<(u64, u64)>,
+    judged: Vec<(u64, u64, u64)>,
+    /// NETC-25: the server's input timing for this client, newest last (256 ticks).
+    timing: VecDeque<euc_netcode::TakenTiming>,
+    margins: Vec<f32>,
+    /// The client's weapon on the server, for its own shot count.
+    server_weapon: Option<Entity>,
+    /// Every shot of the window with what the soak judged of it, the shots given up on (an
+    /// index into it), its send record and the conditioner's upstream drops at T0 (NETC-25).
+    shot_log: Vec<ClientShot>,
+    given_up: BTreeMap<u32, usize>,
+    sends: ClientSendRecorder,
+    up_lost0: Option<u64>,
     seen_verdicts: BTreeSet<u32>,
     /// The server's synthesised and late input counts for this client at T0.
     synth0: (u64, u64),
@@ -793,6 +876,15 @@ fn end_distance(server: &[[f64; 3]], client: &[[f64; 3]]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The `p`th percentile of `values`, sorted in place; 0 for none.
+fn percentile_f32(values: &mut [f32], p: usize) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_unstable_by(f32::total_cmp);
+    values[((values.len() * p).div_ceil(100)).clamp(1, values.len()) - 1]
+}
+
 fn percentile(sorted: &[u32], p: usize) -> u32 {
     if sorted.is_empty() {
         return 0;
@@ -858,6 +950,8 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         end_state: EndState::default(),
         verdict_ticks: VerdictTicks::default(),
         unfired_shots: UnfiredShots::default(),
+        verdict_breakdown: VerdictBreakdown::default(),
+        shot_paths: ShotPaths::default(),
         correction_distances: CorrectionDistances::default(),
         bytes: BytesBreakdown::default(),
         failures: Vec::new(),
@@ -908,7 +1002,30 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }) {
             t.synth0 = (stats.synthesized, stats.late);
         }
+        // Its weapon on the server (slot 0), for the server's own shot count (NETC-25).
+        let pawn = scene.pawns[i];
+        let mut server = lock(&scene.server_world);
+        let server: &mut World = &mut server;
+        t.server_weapon = server
+            .query::<(Entity, &euc_gameplay_net::NetWeaponOf)>()
+            .iter(server)
+            .find(|(_, of)| of.pawn == pawn && of.slot == 0)
+            .map(|(e, _)| e);
     }
+    // Each shot's path (NETC-25): the server's arrivals and shots, each client's sends.
+    let mut shot_rec = ServerShotRecorder::new(n);
+    shot_rec.begin(&mut lock(&scene.server_world));
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.sends.begin(&scene.clients[i].netcode);
+        t.up_lost0 = up_lost(&scene, i);
+    }
+    let (mut bd_lead, mut bd_margin, mut bd_judge, mut bd_hear): (
+        Vec<f32>,
+        Vec<f32>,
+        Vec<u32>,
+        Vec<u32>,
+    ) = Default::default();
+    let mut bd_synthesized = 0usize;
     let mut rows: Vec<ClientRow> = (0..n)
         .map(|client| ClientRow {
             client,
@@ -977,9 +1094,18 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
-        let verdicts: Vec<HitResolved> = {
+        shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns);
+        for (i, t) in tracks.iter_mut().enumerate() {
+            t.sends.tick(&scene.clients[i].netcode);
+        }
+        let (verdicts, timing_now): (Vec<HitResolved>, BTreeMap<_, _>) = {
             let w = lock(&scene.server_world);
-            w.read_events::<HitResolved>()
+            (
+                w.read_events::<HitResolved>(),
+                w.resource::<euc_netcode::ServerInputs>()
+                    .map(|inputs| inputs.timing.clone())
+                    .unwrap_or_default(),
+            )
         };
         for v in verdicts {
             let Some(i) = conns.iter().position(|c| *c == Some(v.shooter)) else {
@@ -992,8 +1118,26 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             if matches!(v.verdict, euc_netcode::HitVerdict::Confirmed { .. }) {
                 confirmed_hits += 1;
             }
-            if let Some((fired, _)) = t.fired.remove(&v.shot_seq) {
-                t.judged.push((server_tick, fired));
+            if let Some(&at) = t.given_up.get(&v.shot_seq) {
+                t.shot_log[at].outcome = ShotOutcome::VerdictLate;
+            }
+            if let Some((fired, shot_tick, lead_ms)) = t.fired.remove(&v.shot_seq) {
+                t.shot_log.push(ClientShot {
+                    seq: v.shot_seq,
+                    tick: shot_tick,
+                    outcome: ShotOutcome::Heard,
+                });
+                t.judged.push((server_tick, fired, frame));
+                bd_lead.push(lead_ms * HZ as f32 / 1000.0);
+                bd_judge
+                    .push(u32::try_from(server_tick.saturating_sub(shot_tick)).unwrap_or(u32::MAX));
+                // This tick's timing is read before the tracks take it in.
+                let now = timing_now.get(&v.shooter).filter(|x| x.tick == shot_tick);
+                match now.or_else(|| t.timing.iter().find(|x| x.tick == shot_tick)) {
+                    Some(x) if x.real => bd_margin.extend(x.margin_ticks),
+                    Some(_) => bd_synthesized += 1,
+                    None => {}
+                }
             }
         }
 
@@ -1051,6 +1195,33 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         t.synthesized_at.pop_front();
                     }
                 }
+                if let Some(x) = conns[i].and_then(|conn| {
+                    server
+                        .resource::<euc_netcode::ServerInputs>()
+                        .and_then(|inputs| inputs.timing.get(&conn).copied())
+                }) {
+                    if let Some(m) = x.margin_ticks {
+                        t.margins.push(m);
+                    }
+                    row.buffer_target_ticks = x.target_ticks;
+                    row.buffer_jitter_ticks = x.jitter_ticks;
+                    row.buffer_late_bump_ticks = x.late_bump_ticks;
+                    t.timing.push_back(x);
+                    if t.timing.len() > 256 {
+                        t.timing.pop_front();
+                    }
+                }
+                if let Some(stats) = conns[i].and_then(|conn| {
+                    server
+                        .resource::<euc_netcode::ServerInputs>()
+                        .and_then(|inputs| inputs.stats.get(&conn))
+                }) {
+                    row.server_inputs_recovered = stats.recovered;
+                }
+                let lead_ms = scene.clients[i]
+                    .netcode
+                    .clock_sync()
+                    .map_or(0.0, |c| c.lead_ms());
                 if let Some(seq) = newest_seq {
                     if let Some(prev) = t.shot_seq
                         && seq > prev
@@ -1066,7 +1237,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                                 .find(|&&(_, after)| after > s)
                                 .map_or(0, |&(tick, _)| tick);
                             if !t.seen_verdicts.contains(&s) {
-                                t.fired.insert(s, (frame, shot_tick));
+                                t.fired.insert(s, (frame, shot_tick, lead_ms));
                                 row.shots += 1;
                                 second.shots += 1;
                             }
@@ -1081,10 +1252,13 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     .resource::<InterpolationClock>()
                     .and_then(InterpolationClock::newest_tick);
                 if let Some(heard) = heard {
-                    t.judged.retain(|&(tick, fired)| {
+                    t.judged.retain(|&(tick, fired, judged_at)| {
                         if heard < tick {
                             return true;
                         }
+                        bd_hear.push(
+                            u32::try_from(frame.saturating_sub(judged_at)).unwrap_or(u32::MAX),
+                        );
                         let took = frame.saturating_sub(fired);
                         row.verdict_max_ticks = row.verdict_max_ticks.max(took);
                         verdict_took.push(u32::try_from(took).unwrap_or(u32::MAX));
@@ -1099,10 +1273,35 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 }
                 let synthesized_at = &t.synthesized_at;
                 let unexplained = &mut t.unexplained;
-                t.fired.retain(|_, (fired, shot_tick)| {
+                let (shot_log, given_up) = (&mut t.shot_log, &mut t.given_up);
+                let server_seq = t
+                    .server_weapon
+                    .and_then(|w| server.get::<euc_gameplay_net::NetWeapon>(w))
+                    .map(|w| w.shot_seq);
+                t.fired.retain(|&seq, (fired, shot_tick, _)| {
                     let waiting = frame.saturating_sub(*fired) < VERDICT_GIVE_UP;
                     if !waiting {
+                        given_up.insert(seq, shot_log.len());
+                        shot_log.push(ClientShot {
+                            seq,
+                            tick: *shot_tick,
+                            outcome: ShotOutcome::NoVerdict,
+                        });
                         row.shots_unfired += 1;
+                        let server_fired = server_seq.is_some_and(|n| n > seq);
+                        row.shots_unfired_fired += u64::from(server_fired);
+                        if row.unfired_at.len() < 64 {
+                            row.unfired_at.push(UnfiredShot {
+                                sequence: seq,
+                                frame: *fired,
+                                tick: *shot_tick,
+                                nearest_synthesized: synthesized_at
+                                    .iter()
+                                    .map(|at| at.abs_diff(*shot_tick))
+                                    .min(),
+                                server_fired,
+                            });
+                        }
                         if !synthesized_at
                             .iter()
                             .any(|at| at.abs_diff(*shot_tick) <= UNFIRED_EXPLAINED_TICKS)
@@ -1227,6 +1426,25 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 row.shots_unfired_excused_at.push([fired, tick]);
             }
         }
+    }
+
+    // Each shot's path (NETC-25, reported).
+    for i in 0..n {
+        let t = &tracks[i];
+        let lost = up_lost(&scene, i)
+            .zip(t.up_lost0)
+            .map(|(now, t0)| now.saturating_sub(t0));
+        let mut paths = shot_path::grade(
+            i,
+            &t.shot_log,
+            &shot_rec.log(i),
+            &t.sends.log(lost),
+            VERDICT_GIVE_UP,
+        );
+        report.shot_paths.merge(&paths);
+        // The listed paths go once, in the report's total, with their client.
+        paths.listed.clear();
+        rows[i].shot_paths = paths;
     }
 
     // The totals, before anyone stands still.
@@ -1362,6 +1580,23 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             note: "a press in an input frame that arrives late is lost: the server runs that tick on a synthesised frame (NETC-25)",
         };
     }
+    for (row, t) in rows_margins(&mut report.clients, &mut tracks) {
+        row.buffer_margin_p5_ticks = percentile_f32(t, 5);
+    }
+    bd_judge.sort_unstable();
+    bd_hear.sort_unstable();
+    report.verdict_breakdown = VerdictBreakdown {
+        samples: bd_judge.len(),
+        lead_p50_ticks: percentile_f32(&mut bd_lead, 50),
+        lead_p99_ticks: percentile_f32(&mut bd_lead, 99),
+        margin_p5_ticks: percentile_f32(&mut bd_margin, 5),
+        margin_p50_ticks: percentile_f32(&mut bd_margin, 50),
+        synthesized: bd_synthesized,
+        judge_p50_ticks: percentile(&bd_judge, 50),
+        judge_p99_ticks: percentile(&bd_judge, 99),
+        hear_p50_ticks: percentile(&bd_hear, 50),
+        hear_p99_ticks: percentile(&bd_hear, 99),
+    };
     report.verdict_ticks = VerdictTicks {
         rtt_ticks,
         limit_ticks: in_time,
@@ -1400,6 +1635,22 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     report.wall_s = wall.elapsed().as_secs_f64();
     soak::set_idle(false);
     report
+}
+
+/// Each client's row beside its measured margins (NETC-25).
+fn rows_margins<'a>(
+    rows: &'a mut [ClientRow],
+    tracks: &'a mut [Track],
+) -> impl Iterator<Item = (&'a mut ClientRow, &'a mut [f32])> {
+    rows.iter_mut()
+        .zip(tracks.iter_mut().map(|t| &mut t.margins[..]))
+}
+
+/// Client `i`'s upstream datagrams its conditioner dropped so far.
+fn up_lost(scene: &Scene, i: usize) -> Option<u64> {
+    lock(&scene.clients[i]._endpoint)
+        .link_stats()
+        .map(|(up, _)| up.lost)
 }
 
 /// The per-tick part of [`counters`]: prediction's corrections only.
