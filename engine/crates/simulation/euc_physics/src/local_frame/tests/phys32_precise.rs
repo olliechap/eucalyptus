@@ -2055,3 +2055,21 @@ fn phys34_golden_quick() {
 fn phys34_golden() {
     golden_check(100_000, GOLDEN_100K);
 }
+
+/// G8's fifth mutant: the hull buffer not cleared on take keeps the last query's points, which
+/// moves the golden of every class with a hull of more than eight points.
+#[test]
+fn phys34_a_stale_hull_buffer_is_caught() {
+    let was = precise::BUFFER_MUTANT.with(|c| c.replace(1));
+    let got = golden(200);
+    precise::BUFFER_MUTANT.with(|c| c.set(was));
+    let clean = golden(200);
+    let moved: Vec<&str> = got
+        .iter()
+        .zip(&clean)
+        .filter(|(a, b)| a.1 != b.1)
+        .map(|(a, _)| a.0)
+        .collect();
+    println!("stale buffer moved: {moved:?}");
+    assert!(moved.contains(&"hull, 255 vertices") && moved.contains(&"hull, at the 10 m cap"));
+}

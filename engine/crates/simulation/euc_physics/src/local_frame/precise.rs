@@ -44,6 +44,9 @@
     expect(dead_code, reason = "the caller is PHYS-25 PR B's mover")
 )]
 
+use std::cell::Cell;
+use std::ops::Deref;
+
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::shape::{Capsule, Shape};
 
@@ -177,16 +180,196 @@ impl Tuning {
     };
 }
 
+/// At most `N` values, in a fixed array (H11: the query allocates nothing).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Few<T: Copy, const N: usize> {
+    a: [T; N],
+    n: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Few<T, N> {
+    fn new() -> Self {
+        Few {
+            a: [T::default(); N],
+            n: 0,
+        }
+    }
+
+    fn one(x: T) -> Self {
+        let mut f = Few::new();
+        f.push(x);
+        f
+    }
+
+    fn push(&mut self, x: T) {
+        self.a[self.n] = x;
+        self.n += 1;
+    }
+
+    /// Drops the first value, keeping the others in order.
+    fn remove_first(&mut self) {
+        self.a.copy_within(1..self.n, 0);
+        self.n -= 1;
+    }
+}
+
+impl<'a, T: Copy, const N: usize> IntoIterator for &'a Few<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.a[..self.n].iter()
+    }
+}
+
+impl<T: Copy, const N: usize> Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.a[..self.n]
+    }
+}
+
+/// A part's points in its own axes: up to eight held here (a triangle, a cuboid, a capsule's
+/// segment, a ball's centre), or a hull's own `f32` points, read where they are.
+#[derive(Clone, Copy)]
+enum Src<'a> {
+    Fixed([D3; 8], usize),
+    Hull(&'a [Vector]),
+}
+
 /// A convex part as points in its own axes and a rounding radius: its support is the points'.
 /// A compound child also carries its pose in the compound.
-struct Poly {
-    pts: Vec<D3>,
+struct Poly<'a> {
+    pts: Src<'a>,
     round: f64,
     child: Option<(Rotation, D3)>,
 }
 
+impl Poly<'_> {
+    fn len(&self) -> usize {
+        match self.pts {
+            Src::Fixed(_, n) => n,
+            Src::Hull(h) => h.len(),
+        }
+    }
+
+    /// Point `i`, `f64`: the `f32` value taken exactly.
+    fn at(&self, i: usize) -> D3 {
+        match self.pts {
+            Src::Fixed(ref a, _) => a[i],
+            Src::Hull(h) => d(h[i]),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = D3> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+}
+
+fn fixed(pts: &[D3]) -> Src<'static> {
+    let mut a = [[0.0; 3]; 8];
+    a[..pts.len()].copy_from_slice(pts);
+    Src::Fixed(a, pts.len())
+}
+
+thread_local! {
+    /// A hull's points in the query's frame, reused (G4): taken out while a [`Frame`] holds
+    /// them and cleared on take, so a nested query cannot alias them and none sees stale ones.
+    static HULL_PTS: Cell<Vec<D3>> = const { Cell::new(Vec::new()) };
+}
+
+// PHYS-34's G8 mutants of the hull buffer: 1 does not clear it on take, 2 does not put it
+// back. Always 0 outside the mutation runs.
+#[cfg(feature = "test-faults")]
+thread_local! {
+    pub(crate) static BUFFER_MUTANT: Cell<u8> = const { Cell::new(0) };
+}
+
+fn buffer_mutant() -> u8 {
+    #[cfg(feature = "test-faults")]
+    {
+        BUFFER_MUTANT.with(Cell::get)
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        0
+    }
+}
+
+/// The hull buffer while a [`Frame`] holds it; put back on drop.
+struct HullBuf(Vec<D3>);
+
+impl HullBuf {
+    fn take() -> HullBuf {
+        let mut v = HULL_PTS.take();
+        if buffer_mutant() != 1 {
+            v.clear();
+        }
+        HullBuf(v)
+    }
+}
+
+impl Drop for HullBuf {
+    fn drop(&mut self) {
+        if buffer_mutant() != 2 {
+            HULL_PTS.set(std::mem::take(&mut self.0));
+        }
+    }
+}
+
+/// A [`Frame`]'s part points: in a fixed array for up to eight, else in the hull buffer.
+enum Pts {
+    Small([D3; 8], usize),
+    Hull(HullBuf),
+}
+
+impl Pts {
+    fn with_room(n: usize) -> Pts {
+        if n <= 8 {
+            Pts::Small([[0.0; 3]; 8], 0)
+        } else {
+            Pts::Hull(HullBuf::take())
+        }
+    }
+
+    fn push(&mut self, p: D3) {
+        match self {
+            Pts::Small(a, n) => {
+                a[*n] = p;
+                *n += 1;
+            }
+            Pts::Hull(h) => h.0.push(p),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Pts {
+    fn of(pts: &[D3]) -> Pts {
+        let mut p = Pts::with_room(pts.len());
+        pts.iter().for_each(|x| p.push(*x));
+        p
+    }
+}
+
+#[cfg(test)]
+impl Clone for Pts {
+    fn clone(&self) -> Pts {
+        Pts::of(self)
+    }
+}
+
+impl Deref for Pts {
+    type Target = [D3];
+    fn deref(&self) -> &[D3] {
+        match self {
+            Pts::Small(a, n) => &a[..*n],
+            Pts::Hull(h) => &h.0,
+        }
+    }
+}
+
 /// One vertex of the simplex: the point of C and where it came from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Vert {
     c: D3,
     s: usize,
@@ -205,20 +388,20 @@ fn norm(a: D3) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn tri(t: rapier3d::parry::shape::Triangle) -> Vec<D3> {
-    vec![d(t.a), d(t.b), d(t.c)]
+fn tri(t: rapier3d::parry::shape::Triangle) -> Src<'static> {
+    fixed(&[d(t.a), d(t.b), d(t.c)])
 }
 
 /// `shape` (or its part `part`) as points in its own axes, `f64`, or `None` for a shape the
 /// mode does not cover.
-fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
-    let plain = |pts: Vec<D3>, round: f64| {
+fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly<'_>> {
+    fn plain(pts: Src<'_>, round: f64) -> Option<Poly<'_>> {
         Some(Poly {
             pts,
             round,
             child: None,
         })
-    };
+    }
     if let Some(i) = part {
         if let Some(mesh) = shape.as_trimesh() {
             if i as usize >= mesh.indices().len() {
@@ -246,19 +429,23 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
     }
     if let Some(b) = shape.as_cuboid() {
         let h = d(b.half_extents);
-        let pts = (0..8)
-            .map(|k| [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] }))
-            .collect();
-        return plain(pts, 0.0);
+        let mut a = [[0.0; 3]; 8];
+        for (k, p) in a.iter_mut().enumerate() {
+            *p = [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] });
+        }
+        return plain(Src::Fixed(a, 8), 0.0);
     }
     if let Some(h) = shape.as_convex_polyhedron() {
-        return plain(h.points().iter().map(|p| d(*p)).collect(), 0.0);
+        return plain(Src::Hull(h.points()), 0.0);
     }
     if let Some(c) = shape.as_capsule() {
-        return plain(vec![d(c.segment.a), d(c.segment.b)], f64::from(c.radius));
+        return plain(
+            fixed(&[d(c.segment.a), d(c.segment.b)]),
+            f64::from(c.radius),
+        );
     }
     if let Some(b) = shape.as_ball() {
-        return plain(vec![[0.0; 3]], f64::from(b.radius));
+        return plain(fixed(&[[0.0; 3]]), f64::from(b.radius));
     }
     if let Some(s) = shape.as_round_cuboid() {
         let mut p = poly_of(&s.inner_shape, None)?;
@@ -307,7 +494,7 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
 /// rounding (EPS/2·r) is far less than the overlap it reports.
 struct Frame {
     seg: [D3; 2],
-    pts: Vec<D3>,
+    pts: Pts,
     lc: D3,
     size: f64,
     shift: f64,
@@ -320,17 +507,18 @@ impl Frame {
         let lc = rotate(pose2.rotation, rel, true);
         let local = |p: Vector| rotate(pose2.rotation, rotate(rotation, d(p), false), true);
         let seg = [local(capsule.segment.a), local(capsule.segment.b)];
-        let (pts, m): (Vec<D3>, f64) = match poly.child {
-            None => (poly.pts.iter().map(|p| sub(*p, lc)).collect(), 0.0),
+        let mut pts = Pts::with_room(poly.len());
+        let m = match poly.child {
+            None => {
+                poly.iter().for_each(|p| pts.push(sub(p, lc)));
+                0.0
+            }
             Some((q, t)) => {
                 let off = sub(t, lc);
-                let m = poly.pts.iter().map(|p| norm(*p)).fold(0.0, f64::max);
-                let pts = poly
-                    .pts
-                    .iter()
-                    .map(|p| add(rotate(q, *p, false), off))
-                    .collect();
-                (pts, m)
+                let m = poly.iter().map(norm).fold(0.0, f64::max);
+                poly.iter()
+                    .for_each(|p| pts.push(add(rotate(q, p, false), off)));
+                m
             }
         };
         let size = pts
@@ -476,22 +664,33 @@ fn tri_closest(a: D3, b: D3, c: D3) -> (D3, [f64; 3]) {
 }
 
 /// The nearest point of a simplex, the vertices kept and their weights.
-type Nearest = (D3, Vec<Vert>, Vec<f64>);
+type Nearest = (D3, Few<Vert, 4>, Few<f64, 4>);
 
 /// The simplex's point nearest the origin: (point, the vertices with positive weight, their
 /// weights), or `None` when the origin is inside a tetrahedron (the cores overlap).
 fn closest(simplex: &[Vert]) -> Option<Nearest> {
     let keep = |vs: &[Vert], w: &[f64], p: D3| {
-        let (k, ws): (Vec<Vert>, Vec<f64>) = vs
-            .iter()
-            .zip(w)
-            .filter(|(_, w)| **w > 0.0)
-            .map(|(v, w)| (*v, *w))
-            .unzip();
+        let (mut k, mut ws) = (Few::new(), Few::new());
+        for (v, w) in vs.iter().zip(w).filter(|(_, w)| **w > 0.0) {
+            k.push(*v);
+            ws.push(*w);
+        }
         (p, k, ws)
     };
+    // The simplex less its vertex `k`, in order.
+    fn without<T: Copy>(xs: [T; 4], k: usize) -> [T; 3] {
+        let mut out = [xs[0]; 3];
+        let mut m = 0;
+        for (j, x) in xs.into_iter().enumerate() {
+            if j != k {
+                out[m] = x;
+                m += 1;
+            }
+        }
+        out
+    }
     match simplex.len() {
-        1 => Some((simplex[0].c, simplex.to_vec(), vec![1.0])),
+        1 => Some((simplex[0].c, Few::one(simplex[0]), Few::one(1.0))),
         2 => {
             let (p, w) = seg_closest(simplex[0].c, simplex[1].c);
             Some(keep(simplex, &w, p))
@@ -501,10 +700,11 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
             Some(keep(simplex, &w, p))
         }
         _ => {
-            let c: Vec<D3> = simplex.iter().map(|v| v.c).collect();
+            let vs = [simplex[0], simplex[1], simplex[2], simplex[3]];
+            let c = vs.map(|v| v.c);
             // Inside the tetrahedron: every face has the origin on its far vertex's side.
             let inside = (0..4).all(|k| {
-                let f: Vec<D3> = (0..4).filter(|&j| j != k).map(|j| c[j]).collect();
+                let f = without(c, k);
                 let n = cross(sub(f[1], f[0]), sub(f[2], f[0]));
                 dot(n, sub(c[k], f[0])) * -dot(n, f[0]) > 0.0
             });
@@ -513,7 +713,7 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
             }
             let mut best: Option<(f64, Nearest)> = None;
             for k in 0..4 {
-                let face: Vec<Vert> = (0..4).filter(|&j| j != k).map(|j| simplex[j]).collect();
+                let face = without(vs, k);
                 let (p, w) = tri_closest(face[0].c, face[1].c, face[2].c);
                 let nn = dot(p, p);
                 if best.as_ref().is_none_or(|b| nn < b.0) {
@@ -528,7 +728,7 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
 /// Double-double arithmetic (Dekker, Knuth) for the two steps after GJK that would otherwise
 /// lose most of their digits to coordinates far larger than the gap: `+ − ×` and one `÷` and
 /// `sqrt`, no fused multiply-add, so the same on every target.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Dd {
     hi: f64,
     lo: f64,
@@ -633,7 +833,8 @@ fn exact(frame: &Frame, k: &Vert) -> Dd3 {
 /// `f64` it is off by about EPS·size/d, which tilts L down by size times that, 4e-10 m on a
 /// 500 m box at 1 km (`cuboid, large`). `None` for a degenerate simplex.
 fn refined(frame: &Frame, kept: &[Vert]) -> Option<D3> {
-    let c: Vec<Dd3> = kept.iter().map(|k| exact(frame, k)).collect();
+    let mut c: Few<Dd3, 4> = Few::new();
+    kept.iter().for_each(|k| c.push(exact(frame, k)));
     let v = match c.len() {
         1 => c[0],
         2 => {
@@ -674,7 +875,8 @@ fn refined(frame: &Frame, kept: &[Vert]) -> Option<D3> {
 /// u by 1e-12 rad, and L drops by the part's reach times that: a segment square to a flat cell
 /// with its end within 1e-12 m of being over a vertex stops on the vertex with L 2e-12 short.
 fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool) {
-    let mut simplex: Vec<Vert> = kept.to_vec();
+    let mut simplex: Few<Vert, 4> = Few::new();
+    kept.iter().for_each(|k| simplex.push(*k));
     if let Some(ur) = refined(frame, &simplex) {
         let lr = frame.support_gap(ur);
         if gt(lr, l) {
@@ -690,7 +892,7 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
         }
         simplex.push(w);
         if simplex.len() > 3 {
-            simplex.remove(0);
+            simplex.remove_first();
         }
         let Some(ur) = refined(frame, &simplex) else {
             break;
@@ -710,14 +912,21 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
 /// rounded vertex is within EPS·√3·`size` of the exact difference), and the combination is at
 /// most four products and sums of points up to 2√3·`size` long, with weights summing to 1
 /// within 5ε: under 32·EPS·(size + |point|) in all.
+/// The weights clamped to be non-negative.
+fn clamped(weights: &[f64]) -> Few<f64, 4> {
+    let mut ws = Few::new();
+    weights.iter().for_each(|w| ws.push(w.max(0.0)));
+    ws
+}
+
 fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
-    let ws: Vec<f64> = weights.iter().map(|w| w.max(0.0)).collect();
+    let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
     let mut best = f64::INFINITY;
     if gt(total, 0.0) {
         let comb = kept
             .iter()
-            .zip(&ws)
+            .zip(ws.iter())
             .fold([0.0; 3], |acc, (k, w)| add(acc, scale(k.c, w / total)));
         best = norm(comb);
     }
@@ -734,18 +943,22 @@ fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
 /// within 5ε, so the combination is (1 + δ) times a point of C, |δ| ≤ 5ε; the factor
 /// (1 + 8·EPS) covers that and the rounding of the length to `f64`.
 fn upper_dd(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
-    let ws: Vec<f64> = weights.iter().map(|w| w.max(0.0)).collect();
+    let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
-    let c: Vec<Dd3> = kept.iter().map(|k| exact(frame, k)).collect();
+    let mut c: Few<Dd3, 4> = Few::new();
+    kept.iter().for_each(|k| c.push(exact(frame, k)));
     let mut best = f64::INFINITY;
     if gt(total, 0.0) {
-        let comb = c.iter().zip(&ws).fold([Dd::of(0.0); 3], |acc, (ci, w)| {
-            let k = Dd::of(w / total);
-            [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
-        });
+        let comb = c
+            .iter()
+            .zip(ws.iter())
+            .fold([Dd::of(0.0); 3], |acc, (ci, w)| {
+                let k = Dd::of(w / total);
+                [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
+            });
         best = dd_dot(comb, comb).sqrt().value();
     }
-    for ci in &c {
+    for ci in c.iter() {
         best = best.min(dd_dot(*ci, *ci).sqrt().value());
     }
     best * (1.0 + 8.0 * EPS)
@@ -848,7 +1061,7 @@ pub(crate) fn contact_at(
 }
 
 /// R56: a free face-plane line of a triangle or cuboid part (no GJK).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FaceLine {
     /// A certified lower bound on the gap at the query's centre: L(u) − `pad` − `shift` − r, with
     /// u the face's own normal (the triangle's plane, or one of the cuboid's axes).
@@ -882,34 +1095,38 @@ pub(crate) fn face_lines(
     pose2: &Pose,
     shape: &dyn Shape,
     part: Option<u32>,
-) -> Vec<FaceLine> {
+) -> Few<FaceLine, 3> {
     let is_tri = shape.as_trimesh().is_some()
         || shape.as_heightfield().is_some()
         || shape.as_triangle().is_some();
     if !is_tri && shape.as_cuboid().is_none() {
-        return Vec::new();
+        return Few::new();
     }
     let Some(poly) = poly_of(shape, part) else {
-        return Vec::new();
+        return Few::new();
     };
     if poly.child.is_some() || poly.round != 0.0 {
-        return Vec::new();
+        return Few::new();
     }
     let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
     let r = f64::from(capsule.radius);
-    let axes: Vec<D3> = if is_tri {
+    let axes: Few<D3, 3> = if is_tri {
         let (a, b, c) = (frame.pts[0], frame.pts[1], frame.pts[2]);
         let n = cross(sub(b, a), sub(c, a));
         let l = norm(n);
         if !(l > 0.0 && l.is_finite()) {
-            return Vec::new();
+            return Few::new();
         }
-        vec![scale(n, 1.0 / l)]
+        Few::one(scale(n, 1.0 / l))
     } else {
-        vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        let mut a = Few::new();
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .for_each(|x| a.push(x));
+        a
     };
-    let mut out = Vec::with_capacity(axes.len());
-    for n in axes {
+    let mut out = Few::new();
+    for &n in axes.iter() {
         // The side facing the capsule: the larger L of ±n.
         let (lp, ln) = (frame.support_gap(n), frame.support_gap(scale(n, -1.0)));
         let (u, l, l_back) = if lp >= ln {
@@ -942,10 +1159,9 @@ pub(crate) fn contact_tuned(
 ) -> Option<Certified> {
     let poly = poly_of(shape, part)?;
     let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
-    let mut simplex = vec![frame.vert(0, 0)];
-    let mut v = simplex[0].c;
-    let mut kept = simplex.clone();
-    let mut weights = vec![1.0];
+    let mut kept: Few<Vert, 4> = Few::one(frame.vert(0, 0));
+    let mut v = kept[0].c;
+    let mut weights: Few<f64, 4> = Few::one(1.0);
     let mut iters = 0;
     let mut stop = Stop::Cap;
     while iters < tuning.max_iter {
@@ -964,7 +1180,7 @@ pub(crate) fn contact_tuned(
             stop = Stop::Repeat;
             break;
         }
-        simplex = kept.clone();
+        let mut simplex = kept;
         simplex.push(w);
         let Some((p, k, wt)) = closest(&simplex) else {
             // A tetrahedron about the origin while |v| is far from 0 is rounding in the test of
@@ -994,14 +1210,20 @@ pub(crate) fn contact_tuned(
     let b = certify(&frame, &kept, &weights, len, u, l, r)?;
     let u = b.u;
     let ws: f64 = weights.iter().map(|w| w.max(0.0)).sum();
-    let witness = kept.iter().zip(&weights).fold([0.0; 3], |acc, (k, w)| {
-        add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
-    });
+    let witness = kept
+        .iter()
+        .zip(weights.iter())
+        .fold([0.0; 3], |acc, (k, w)| {
+            add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
+        });
     let witness = add(add(witness, frame.lc), scale(u, -poly.round));
-    let mut ps: Vec<usize> = kept.iter().map(|k| k.p).collect();
+    let mut ps = [usize::MAX; 4];
+    kept.iter().enumerate().for_each(|(i, k)| ps[i] = k.p);
     ps.sort_unstable();
-    ps.dedup();
-    let feature = match ps.len() {
+    let distinct = (0..kept.len())
+        .filter(|&i| i == 0 || ps[i] != ps[i - 1])
+        .count();
+    let feature = match distinct {
         1 => Feature::Vertex,
         2 => Feature::Edge,
         _ => Feature::Face,
@@ -1074,7 +1296,7 @@ mod tests {
         assert!(norm(p) < true_d - 6e-4, "{} {true_d}", norm(p));
         let frame = Frame {
             seg: [[0.0; 3]; 2],
-            pts: vec![scale(a, -1.0), scale(b, -1.0), scale(c, -1.0)],
+            pts: Pts::of(&[scale(a, -1.0), scale(b, -1.0), scale(c, -1.0)]),
             lc: [0.0; 3],
             size: 3.0,
             shift: 0.0,
