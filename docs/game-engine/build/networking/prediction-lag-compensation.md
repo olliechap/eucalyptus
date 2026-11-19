@@ -2703,7 +2703,7 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   message's newest tick, each message the per-tick cap discarded, and each late frame with its
   place and whether it carried claims. A client keeps a send record on request
   (`NetcodeClient::set_send_record`): each message's newest tick, frame count, clock sync's
-  server-tick estimate and the newest frame's claims.
+  server-tick estimate and the claims it carried, by frame (its newest three frames).
 - **The soaks.** Both soaks record, per client, the server's shots on the client's weapon with
   their ticks, the claims it took, its synthesised, deep and late frames and the gaps in the
   messages' newest ticks (`euc_verify_scenes::soak::shot_log`), and the client's sends.
@@ -2713,12 +2713,30 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   frame, fired on a real frame with no claim, mismatched claim, verdict late, phantom,
   unexplained), and every synthesised or late frame's cause (single loss, burst, client late,
   margin drift, flood cap, unknown) with its distance from the shot, loss runs against the
-  conditioner's own drop count, and C11's `E` and bound at `k = 1`. All reported; the existing
-  `unfired_shots` rule is unchanged until PR 2.
+  conditioner's own drop count, and C11's `E` and bound at `k = 1`. Each listed shot carries
+  both sides' records within 16 ticks of it. All reported; the existing `unfired_shots` rule is
+  unchanged until PR 2.
 - **Tests.** Scripted-loss buffer tests (none, one loss inside and under a one-interval margin, a
   double burst, a triple burst recovered past the newest three with its claim dropped while the
   frame is real), the grader's cause and phantom tests (a lost release fires a phantom that
   offsets the next claim's shot number).
+- **Measured** (head 0d55005e, one 4-core host; logs and the per-run table in
+  `ci-logs/netc25-pr1/`, `summary-0d55005e.md`). Loopback, 10 minutes, 16 clients, seeds 1 to
+  3: at 0% loss every shot heard (26 874 a seed); at 1% loss 43, 37 and 28 unheard of about
+  26 880, 0 unexplained, 0 never fired. They split into fired on a synthesised frame (32, 30,
+  20), fired late at a run's start (4, 5, 5) and phantoms (7, 2, 3). Beside them the causes are
+  single loss (37, 28, 23), burst (5, 6, 5, under C11's bound of 8, 8, 9), client late (1, 3, 0).
+  UDP at 1% loss (2 minutes at seeds 1 to 3, ten more at seed 1, and 10 minutes at seed 1):
+  3 to 10 unheard a 2-minute run and 32 in the 10-minute run, 0 unexplained, single loss the
+  largest cause, and margin drift beside a few (up to 9 in the 10-minute run) where the host
+  stalled. UDP at 0% loss: seeds 1 and 3 pass at 2 minutes; seed 2 has 1 unheard shot and the
+  10-minute run 6, every one margin drift, with no datagram lost, in host stalls (probe
+  overshoot max 23 and 45 ms). The data bears out the hypothesis (C1): a lost press is not
+  seen; the claim is lost with the frame its message carried. The phantoms fit lost releases
+  (read from the per-shot records and the script, not traced tick by tick): in the soak's script four fire runs end on a tick the weapon is ready again, so the server's
+  synthesised frame holds fire there and fires; the client takes that shot only on correction,
+  one tick later and with no claim, and the soak counts it among the client's shots. PR 2 has
+  to answer margin drift over UDP at 0% loss as well as single loss at 1%.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
