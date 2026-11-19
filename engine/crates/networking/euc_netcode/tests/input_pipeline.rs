@@ -1339,3 +1339,182 @@ fn a_claim_arriving_late_joins_its_stored_frame() {
     b.take(10).unwrap();
     assert_eq!(b.taken_claims().as_slice(), [claim]);
 }
+
+/// NETC-25: a frame whose own message was lost and that redundancy delivered in the next one is
+/// counted `recovered`, and each take reports its frame's arrival margin (none when
+/// synthesised).
+#[test]
+fn a_frame_redundancy_delivered_is_counted_and_its_margin_reported() {
+    let schema = typical_schema();
+    let mut b = buffer(&schema);
+    let frames: Vec<InputFrame> = (10..14).map(|t| play_frame(t, &schema)).collect();
+    // Tick 10 arrives on its own 1.5 ticks early; 11's message is lost; 12's carries 11 and 12.
+    b.receive(&message(&frames[..1], &schema), 8.5, 9);
+    b.receive(&message(&frames[..3], &schema), 10.25, 10);
+    assert_eq!(b.stats().recovered, 1, "{:?}", b.stats());
+    b.take(10).unwrap();
+    assert_eq!(b.taken_margin(), Some(1.5));
+    b.take(11).unwrap();
+    assert_eq!(b.taken_margin(), Some(0.75));
+    b.take(12).unwrap();
+    assert_eq!(b.taken_margin(), Some(1.75));
+    // 13 never arrives: synthesised, no margin.
+    b.take(13).unwrap();
+    assert_eq!(b.taken_margin(), None);
+    assert_eq!(b.stats().synthesized, 1);
+    assert!(b.jitter_ticks() >= 0.0 && b.late_bump_ticks() == 0.0);
+}
+
+/// NETC-25's scripted loss: a client sends one message a tick, its newest frame `tick` with one
+/// claim (shot = the tick's low byte), redundancy 6, from tick 95; the message for `tick`
+/// arrives at server time `tick - margin` unless `lost(tick)`. The server takes ticks 90 to 119
+/// and receives what has arrived before each take (ticks 90 to 94 run synthesised). Returns each take (tick, real, first place, claim shots) with
+/// the buffer and its arrival trace.
+#[allow(clippy::type_complexity)]
+fn scripted_loss(
+    margin: f64,
+    lost: impl Fn(u64) -> bool,
+) -> (
+    Vec<(u64, bool, Option<u8>, Vec<u8>)>,
+    ServerInputBuffer,
+    Vec<euc_netcode::InputTraceEvent>,
+) {
+    let schema = typical_schema();
+    let mut b = buffer(&schema);
+    b.set_trace(true);
+    let mut h = InputHistory::new(64);
+    let sender = InputSender::new(6);
+    let mut in_flight: Vec<(f64, Vec<u8>)> = Vec::new();
+    for tick in 95..120 {
+        h.push(play_frame(tick, &schema)).unwrap();
+        let mut c = FrameClaims::default();
+        c.push(ShotClaim {
+            slot: 0,
+            shot: tick as u8,
+            ..ShotClaim::default()
+        });
+        assert!(h.set_claims(tick, c));
+        let mut bytes = Vec::new();
+        sender
+            .encode(&h, &TransportStats::default(), &schema, &mut bytes)
+            .unwrap();
+        if !lost(tick) {
+            in_flight.push((tick as f64 - margin, bytes));
+        }
+    }
+    in_flight.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut takes = Vec::new();
+    let mut trace = Vec::new();
+    let mut next = 0;
+    // Takes from 90, so the first messages arrive one a tick (under the per-tick cap); ticks 90
+    // to 94 have no frame and run synthesised. Takes from 100 are returned.
+    for t in 90..120u64 {
+        while next < in_flight.len() && in_flight[next].0 <= t as f64 {
+            b.receive(&in_flight[next].1, in_flight[next].0, t);
+            next += 1;
+        }
+        let taken = b.take(t).unwrap();
+        if t < 100 {
+            continue;
+        }
+        takes.push((
+            t,
+            matches!(taken, TakenInput::Real(_)),
+            b.taken_first_index(),
+            b.taken_claims().as_slice().iter().map(|c| c.shot).collect(),
+        ));
+    }
+    // What arrives after the last take still counts as late.
+    while next < in_flight.len() {
+        b.receive(&in_flight[next].1, in_flight[next].0, 120);
+        next += 1;
+    }
+    b.drain_trace(&mut trace);
+    (takes, b, trace)
+}
+
+fn late_events(trace: &[euc_netcode::InputTraceEvent]) -> Vec<(u64, u8, bool)> {
+    trace
+        .iter()
+        .filter_map(|e| match *e {
+            euc_netcode::InputTraceEvent::Late {
+                tick,
+                index,
+                claims,
+                ..
+            } => Some((tick, index, claims)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn with_no_loss_every_frame_is_real_newest_and_claimed() {
+    let (takes, b, trace) = scripted_loss(0.5, |_| false);
+    for (t, real, place, shots) in &takes {
+        assert!(*real, "tick {t}");
+        assert_eq!(*place, Some(0), "tick {t}");
+        assert_eq!(shots, &[*t as u8], "tick {t}");
+    }
+    assert_eq!(
+        (b.stats().recovered, b.stats().late, b.stats().synthesized),
+        (0, 0, 5)
+    );
+    assert!(late_events(&trace).is_empty());
+}
+
+#[test]
+fn one_lost_message_inside_a_one_interval_margin_is_recovered_in_time() {
+    // The margin covers one send interval: message 106 brings 105 at 104.5, in time.
+    let (takes, b, trace) = scripted_loss(1.5, |t| t == 105);
+    let t105 = &takes[5];
+    assert_eq!((t105.0, t105.1, t105.2), (105, true, Some(1)));
+    assert_eq!(t105.3, vec![105u8], "the claim survives the recovered copy");
+    assert_eq!((b.stats().recovered, b.stats().late), (1, 0));
+    assert!(late_events(&trace).is_empty());
+}
+
+#[test]
+fn one_lost_message_under_a_one_interval_margin_is_late_with_its_claim() {
+    // Margin 0.5: message 106 brings 105 at 105.5, after its take. Tick 105 runs synthesised,
+    // with no claim; its frame is counted late, carrying the claim (place 1).
+    let (takes, b, trace) = scripted_loss(0.5, |t| t == 105);
+    let t105 = &takes[5];
+    assert_eq!((t105.1, t105.2, t105.3.len()), (false, None, 0));
+    assert_eq!((b.stats().synthesized, b.stats().late), (5 + 1, 1));
+    assert_eq!(late_events(&trace), vec![(105, 1, true)]);
+}
+
+#[test]
+fn a_double_burst_is_late_by_two_intervals() {
+    let (takes, b, trace) = scripted_loss(1.5, |t| t == 105 || t == 106);
+    // 106 comes in 107's message at 105.5: in time, place 1. 105 comes at place 2, late.
+    assert_eq!((takes[5].1, takes[6].1, takes[6].2), (false, true, Some(1)));
+    assert_eq!(late_events(&trace), vec![(105, 2, true)]);
+    assert_eq!((b.stats().recovered, b.stats().late), (1, 1));
+}
+
+#[test]
+fn a_frame_recovered_past_the_newest_three_runs_real_with_no_claim() {
+    // A burst of three under a margin of 3.5: 105 first arrives in 108's message at place 3,
+    // before its take, so its tick runs on the real frame, but claims ride only on the newest
+    // three: the claim is dropped while the frame is real (NETC-25 C5).
+    let (takes, b, trace) = scripted_loss(3.5, |t| (105..=107).contains(&t));
+    let t105 = &takes[5];
+    assert_eq!((t105.1, t105.2), (true, Some(3)));
+    assert!(t105.3.is_empty(), "{:?}", t105.3);
+    // 106 and 107 came at places 2 and 1, with their claims.
+    assert_eq!((takes[6].2, takes[6].3.clone()), (Some(2), vec![106u8]));
+    assert_eq!((takes[7].2, takes[7].3.clone()), (Some(1), vec![107u8]));
+    assert_eq!((b.stats().recovered, b.stats().late), (3, 0));
+    // The trace shows the gap: no message with newest 105 to 107.
+    let newest: Vec<u64> = trace
+        .iter()
+        .filter_map(|e| match *e {
+            euc_netcode::InputTraceEvent::Message { newest, .. } => Some(newest),
+            _ => None,
+        })
+        .collect();
+    assert!(newest.contains(&104) && newest.contains(&108));
+    assert!(!(105..=107).any(|t| newest.contains(&t)));
+}

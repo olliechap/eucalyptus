@@ -327,6 +327,19 @@ pub struct StepCounts {
     pub holds: u64,
 }
 
+/// One input message a client sent, in a soak's send record (NETC-25): its newest frame's tick,
+/// its frame count, clock sync's estimate of the server's tick when it went out, and the hit
+/// claims it carried.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SentInput {
+    pub newest: u64,
+    pub frames: u32,
+    pub server_tick_estimate: f64,
+    /// The hit claims the message carried: (tick, claims) for each of its newest
+    /// [`crate::CLAIM_REDUNDANCY`] frames that has any, oldest first.
+    pub claims: Vec<(u64, FrameClaims)>,
+}
+
 struct ClientState {
     sync: ClockSync,
     predict: PredictionClient,
@@ -343,6 +356,8 @@ struct ClientState {
     /// Whether a tick was predicted since the last send.
     send: bool,
     counts: StepCounts,
+    /// Each input message sent, while a soak records them (NETC-25); `None` records nothing.
+    sent_log: Option<Vec<SentInput>>,
     /// `NetcodeConfig::view_press_buttons` (NETC-18).
     press_buttons: u64,
     /// The last built frame's buttons, for a press with no edge.
@@ -447,6 +462,7 @@ impl NetcodeClientPlugin {
             tick_dt: 1.0 / f64::from(hz),
             send: false,
             counts: StepCounts::default(),
+            sent_log: None,
             press_buttons: config.view_press_buttons,
             last_buttons: 0,
             capture,
@@ -702,11 +718,28 @@ impl EnginePlugin for NetcodeClientPlugin {
                     .encode(&st.history, stats, &st.schema, &mut st.message)
                 {
                     Ok(0) => {}
-                    Ok(_) => {
-                        if let Some(c) = endpoint.connections_mut().find(|c| c.id() == conn)
-                            && let Err(e) = c.send(st.input, &st.message)
-                        {
-                            tracing::warn!("netcode: input send failed: {e:?}");
+                    Ok(frames) => {
+                        if let Some(c) = endpoint.connections_mut().find(|c| c.id() == conn) {
+                            match c.send(st.input, &st.message) {
+                                Err(e) => tracing::warn!("netcode: input send failed: {e:?}"),
+                                Ok(_) => {
+                                    if let (Some(log), Some(newest)) =
+                                        (&mut st.sent_log, st.history.newest_tick())
+                                    {
+                                        log.push(SentInput {
+                                            newest,
+                                            frames: u32::try_from(frames).unwrap_or(u32::MAX),
+                                            server_tick_estimate: st.sync.server_tick_estimate(),
+                                            claims: (newest
+                                                .saturating_sub(crate::CLAIM_REDUNDANCY as u64 - 1)
+                                                ..=newest)
+                                                .map(|t| (t, st.history.claims(t)))
+                                                .filter(|(_, c)| !c.is_empty())
+                                                .collect(),
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(e) => tracing::warn!("netcode: input encode failed: {e}"),
@@ -769,6 +802,26 @@ impl NetcodeClient {
 
     pub fn step_counts(&self) -> StepCounts {
         lock(&self.state, "netcode").map_or_else(StepCounts::default, |s| s.counts)
+    }
+
+    /// Turns the send record on or off (NETC-25, for a soak): off, nothing is recorded.
+    pub fn set_send_record(&self, on: bool) {
+        if let Some(mut st) = lock(&self.state, "netcode") {
+            match (on, st.sent_log.is_some()) {
+                (true, false) => st.sent_log = Some(Vec::new()),
+                (false, true) => st.sent_log = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Moves the messages sent since the last drain into `out`.
+    pub fn drain_send_record(&self, out: &mut Vec<SentInput>) {
+        if let Some(mut st) = lock(&self.state, "netcode")
+            && let Some(log) = &mut st.sent_log
+        {
+            out.append(log);
+        }
     }
 
     /// The newest predicted tick.
@@ -869,10 +922,36 @@ pub struct ServerInputs {
     /// (ACHT-04): cumulative counts (flooded, malformed, ahead of the window, forged flags,
     /// resync-sized timing reports), updated in place; an entry goes when its client leaves.
     pub stats: BTreeMap<ConnectionId, crate::InputBufferStats>,
+    /// Each connected client's input timing at this tick's take (NETC-25, reported).
+    pub timing: BTreeMap<ConnectionId, TakenTiming>,
+    /// Set by a soak to record each client's input arrivals (NETC-25): off by default, so a
+    /// server records and allocates nothing for it.
+    pub trace_arrivals: bool,
+    /// While `trace_arrivals` is on: each client's arrivals since the previous take, in order,
+    /// replaced at every take.
+    pub arrivals: BTreeMap<ConnectionId, Vec<crate::InputTraceEvent>>,
     pub host: Option<InputFrame>,
 }
 
 impl euc_ecs::Resource for ServerInputs {}
+
+/// A client's input at one take (NETC-25): whether its own frame was here, how early its first
+/// copy arrived, and the buffer's target with its two parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TakenTiming {
+    pub tick: u64,
+    /// The client's own frame (not a synthesised one).
+    pub real: bool,
+    /// The place of the frame's first kept copy in its message, 0 for the message's newest
+    /// frame; at or past `CLAIM_REDUNDANCY` it carried no claims. `None` when synthesised.
+    pub first_index: Option<u8>,
+    /// The frame's tick less the server's tick when its first copy arrived; `None` when
+    /// synthesised.
+    pub margin_ticks: Option<f32>,
+    pub target_ticks: f32,
+    pub jitter_ticks: f32,
+    pub late_bump_ticks: f32,
+}
 
 struct ServerState {
     buffers: BTreeMap<ConnectionId, ServerInputBuffer>,
@@ -1283,7 +1362,20 @@ impl EnginePlugin for NetcodeServerPlugin {
                 inputs.claims.clear();
                 // Updated in place, and a connection's entry goes when it leaves.
                 inputs.stats.retain(|conn, _| st.buffers.contains_key(conn));
+                inputs
+                    .timing
+                    .retain(|conn, _| st.buffers.contains_key(conn));
+                inputs
+                    .arrivals
+                    .retain(|conn, _| st.buffers.contains_key(conn));
+                let trace = inputs.trace_arrivals;
                 for (conn, buffer) in &mut st.buffers {
+                    if trace {
+                        let out = inputs.arrivals.entry(*conn).or_default();
+                        out.clear();
+                        buffer.drain_trace(out);
+                    }
+                    buffer.set_trace(trace);
                     match buffer.take(tick) {
                         Ok(taken) => {
                             if let Some(lag) = &mut lag {
@@ -1312,6 +1404,18 @@ impl EnginePlugin for NetcodeServerPlugin {
                         Err(e) => tracing::warn!("netcode: input take: {e}"),
                     }
                     *inputs.stats.entry(*conn).or_default() = *buffer.stats();
+                    inputs.timing.insert(
+                        *conn,
+                        TakenTiming {
+                            tick,
+                            real: buffer.taken_first_index().is_some(),
+                            first_index: buffer.taken_first_index(),
+                            margin_ticks: buffer.taken_margin(),
+                            target_ticks: buffer.target_ticks(),
+                            jitter_ticks: buffer.jitter_ticks(),
+                            late_bump_ticks: buffer.late_bump_ticks(),
+                        },
+                    );
                 }
                 inputs.host = match &mut st.host {
                     Some(source) => {

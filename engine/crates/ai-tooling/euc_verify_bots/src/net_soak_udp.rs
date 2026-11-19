@@ -198,6 +198,9 @@ pub struct UdpClientRow {
     pub verdicts_unheard: u64,
     pub shots_unfired: u64,
     pub shots_unfired_unexplained: u64,
+    /// Each shot's path, graded from the server's own records (NETC-25, reported; the listed
+    /// paths are in the report's total).
+    pub shot_paths: crate::shot_path::ShotPaths,
     pub verdict_max_ticks: u64,
     pub interp_frames: u64,
     pub interp_starved_frames: u64,
@@ -406,6 +409,8 @@ pub struct UdpSoakReport {
     pub convergence: Convergence,
     pub verdict_ticks: UdpVerdictTicks,
     pub unfired_shots: UdpUnfired,
+    /// Every client's shot paths together (NETC-25, reported).
+    pub shot_paths: crate::shot_path::ShotPaths,
     pub correction_p99_m: f32,
     pub kernel_drops: KernelDrops,
     pub host: HostProbe,
@@ -488,7 +493,7 @@ impl UdpSoakReport {
             snapped,
         );
         out += &format!(
-            "  shots {}, verdicts heard {}, never heard {}, never fired by the server {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
+            "  shots {}, verdicts heard {}, never heard {}, no verdict by the give-up {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
             self.unfired_shots.shots,
             sum(&|r| r.verdicts_heard),
             sum(&|r| r.verdicts_unheard),
@@ -498,6 +503,7 @@ impl UdpSoakReport {
             v.p99,
             v.max,
         );
+        out += &self.shot_paths.summary();
         out += &format!(
             "  ticks: server {}, fewest of any client {}, fewest shots of any client {}\n",
             self.server_ticks,
@@ -1350,6 +1356,24 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             row.skipped_ticks = status["skipped_ticks"].as_u64().unwrap_or(0);
         }
         tally_shots(&mut row, &c.shots, &mut took);
+        let shots: Vec<crate::shot_path::ClientShot> = c
+            .shots
+            .iter()
+            .map(|shot| crate::shot_path::ClientShot {
+                seq: shot.seq,
+                tick: shot.tick,
+                outcome: match (shot.took, shot.unheard) {
+                    (Some(_), _) => crate::shot_path::ShotOutcome::Heard,
+                    (None, true) => crate::shot_path::ShotOutcome::VerdictLate,
+                    (None, false) => crate::shot_path::ShotOutcome::NoVerdict,
+                },
+            })
+            .collect();
+        let mut paths =
+            crate::shot_path::grade(i, &shots, &s.path, &c.sends, records::VERDICT_GIVE_UP);
+        report.shot_paths.merge(&paths);
+        paths.listed.clear();
+        row.shot_paths = paths;
         unfired.shots += row.shots;
         unfired.unfired += row.shots_unfired;
         unfired.unexplained += row.shots_unfired_unexplained;
@@ -1585,7 +1609,7 @@ pub fn judge(report: &mut UdpSoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} shots were never fired by the server with no late input beside them",
+                    "{} shots had no verdict with no late input beside them",
                     u.unexplained
                 ),
                 None,
@@ -1595,7 +1619,7 @@ pub fn judge(report: &mut UdpSoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {} shots were never fired by the server (the nightly rule)",
+                    "{} of {} shots had no verdict from the server (the nightly rule)",
                     u.unfired, u.shots
                 ),
                 Some(KNOWN_RED_UNFIRED),

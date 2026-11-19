@@ -98,6 +98,29 @@ impl TakenInput {
     }
 }
 
+/// One input arrival at the server, in a soak's trace (NETC-25): what the transport delivered,
+/// in order, so lost datagrams show as gaps in `newest` and late frames name their place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InputTraceEvent {
+    /// An accepted message: its newest frame's tick, the server's fractional tick when it
+    /// arrived, and the frames first kept from it.
+    Message {
+        newest: u64,
+        arrival_tick: f64,
+        kept: u32,
+    },
+    /// A message discarded by the per-tick message cap.
+    Flooded { arrival_tick: f64 },
+    /// A frame for a tick already run on a synthesised frame, counted late: its place in its
+    /// message (0 = newest) and whether it carried claims.
+    Late {
+        tick: u64,
+        index: u8,
+        claims: bool,
+        arrival_tick: f64,
+    },
+}
+
 /// What [`ServerInputBuffer::receive`] did with a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiveOutcome {
@@ -139,6 +162,9 @@ pub struct InputBufferStats {
     /// server's view of the risk, not a count of resyncs), and anti-cheat restarts its warm-up
     /// when this grows (ACHT-04).
     pub resync_reports: u64,
+    /// Frames first kept from a message whose newest frame is newer: their own message was
+    /// lost or came later, and redundancy delivered them (NETC-25, reported).
+    pub recovered: u64,
 }
 
 /// One client's input jitter buffer on the server.
@@ -151,6 +177,18 @@ pub struct ServerInputBuffer {
     /// Each slot's view lag (in 1/16 ticks), beside its frame.
     views: Vec<Option<u16>>,
     claims: Vec<FrameClaims>,
+    /// Each slot's arrival margin in ticks: its tick less the server's tick when its first copy
+    /// arrived (NETC-25, reported).
+    margins: Vec<Option<f32>>,
+    /// The arrival margin of the frame the last take returned; `None` for a synthesised one.
+    taken_margin: Option<f32>,
+    /// Each slot's first kept copy's place in its message, 0 for the message's newest frame.
+    first_index: Vec<u8>,
+    /// The place in its message of the frame the last take returned; `None` when synthesised.
+    taken_first_index: Option<u8>,
+    /// What arrived since the last take, for a soak's grading (NETC-25); recorded only while
+    /// [`ServerInputBuffer::set_trace`] is on.
+    trace: Option<Vec<InputTraceEvent>>,
     /// The claims of the frame the last take returned (none for a synthesised frame).
     taken_claims: FrameClaims,
     /// The view lag of the frame the last take returned: a real frame's own, or for a
@@ -194,6 +232,11 @@ impl ServerInputBuffer {
             ring: vec![None; ring_len],
             views: vec![None; ring_len],
             claims: vec![FrameClaims::default(); ring_len],
+            margins: vec![None; ring_len],
+            taken_margin: None,
+            first_index: vec![0; ring_len],
+            taken_first_index: None,
+            trace: None,
             taken_claims: FrameClaims::default(),
             taken_view: None,
             last_taken: None,
@@ -235,6 +278,9 @@ impl ServerInputBuffer {
     pub fn receive(&mut self, bytes: &[u8], arrival_tick: f64, server_tick: u64) -> ReceiveOutcome {
         if self.messages_this_tick >= MAX_MESSAGES_PER_TICK {
             self.stats.flooded += 1;
+            if let Some(trace) = &mut self.trace {
+                trace.push(InputTraceEvent::Flooded { arrival_tick });
+            }
             return ReceiveOutcome::Flooded;
         }
         self.messages_this_tick += 1;
@@ -257,7 +303,10 @@ impl ServerInputBuffer {
         }
         let mut kept = 0;
         let mut newest_in_window = None;
-        for (mut frame, extra) in frames {
+        // Newest first: the message's own tick.
+        let newest_sent = frames.first().map(|(f, _)| f.tick);
+        for (index, (mut frame, extra)) in frames.into_iter().enumerate() {
+            let index = u8::try_from(index).unwrap_or(u8::MAX);
             if frame.flags.contains(InputFrameFlags::SYNTHESIZED) {
                 frame.flags.0 &= !InputFrameFlags::SYNTHESIZED;
                 self.stats.forged_flags += 1;
@@ -270,7 +319,16 @@ impl ServerInputBuffer {
             if tick > high {
                 self.stats.dropped_out_of_window += 1;
             } else if tick < low {
-                self.past(tick);
+                if self.past(tick)
+                    && let Some(trace) = &mut self.trace
+                {
+                    trace.push(InputTraceEvent::Late {
+                        tick,
+                        index,
+                        claims: !extra.claims.is_empty(),
+                        arrival_tick,
+                    });
+                }
             } else {
                 newest_in_window = Some(newest_in_window.map_or(tick, |n: u64| n.max(tick)));
                 let slot = self.slot(tick);
@@ -285,6 +343,12 @@ impl ServerInputBuffer {
                     self.ring[slot] = Some(frame);
                     self.views[slot] = extra.view_lag;
                     self.claims[slot] = extra.claims;
+                    let margin = tick as f64 - arrival_tick;
+                    self.margins[slot] = margin.is_finite().then_some(margin as f32);
+                    self.first_index[slot] = index;
+                    if newest_sent.is_some_and(|n| tick < n) {
+                        self.stats.recovered += 1;
+                    }
                     kept += 1;
                 }
             }
@@ -298,6 +362,13 @@ impl ServerInputBuffer {
                 self.previous_margin = Some(margin);
                 self.report_margin = Some(margin);
             }
+        }
+        if let (Some(trace), Some(newest)) = (&mut self.trace, newest_sent) {
+            trace.push(InputTraceEvent::Message {
+                newest,
+                arrival_tick,
+                kept: u32::try_from(kept).unwrap_or(u32::MAX),
+            });
         }
         ReceiveOutcome::Accepted { kept }
     }
@@ -325,11 +396,11 @@ impl ServerInputBuffer {
     }
 
     /// A frame at or below the last taken tick: late once if that tick was synthesised,
-    /// otherwise a duplicate.
-    fn past(&mut self, tick: u64) {
+    /// otherwise a duplicate. True when it was counted late.
+    fn past(&mut self, tick: u64) -> bool {
         let Some(taken) = self.last_taken else {
             self.stats.duplicates += 1;
-            return;
+            return false;
         };
         let back = taken - tick;
         if back < HISTORY_BITS {
@@ -338,10 +409,11 @@ impl ServerInputBuffer {
                 self.late_bits |= bit;
                 self.stats.late += 1;
                 self.late_bump = (self.late_bump + LATE_BUMP_TICKS).min(MAX_LATE_BUMP_TICKS);
-                return;
+                return true;
             }
         }
         self.stats.duplicates += 1;
+        false
     }
 
     /// Once per server tick, with consecutive ticks after the first. The client's frame if it
@@ -366,6 +438,8 @@ impl ServerInputBuffer {
             Some(frame) if frame.tick == tick => {
                 self.taken_view = self.views[slot];
                 self.taken_claims = self.claims[slot];
+                self.taken_margin = self.margins[slot];
+                self.taken_first_index = Some(self.first_index[slot]);
                 self.stats.real += 1;
                 self.stats.synthesized_streak = 0;
                 self.last_real_tick = tick;
@@ -379,6 +453,8 @@ impl ServerInputBuffer {
             }
             _ => {
                 self.taken_claims = FrameClaims::default();
+                self.taken_margin = None;
+                self.taken_first_index = None;
                 let frame = self.synthesize(tick);
                 self.synthesized_bits |= 1;
                 self.stats.synthesized += 1;
@@ -474,6 +550,44 @@ impl ServerInputBuffer {
     /// reads), if one has.
     pub fn arrival_margin(&self) -> Option<f64> {
         self.previous_margin
+    }
+
+    /// After a take: the arrival margin in ticks of the frame it returned (its tick less the
+    /// server's tick when its first copy arrived), or `None` for a synthesised frame (NETC-25).
+    pub fn taken_margin(&self) -> Option<f32> {
+        self.taken_margin
+    }
+
+    /// The jitter estimate `J` in ticks, and the late bump, both inside the target (NETC-25).
+    pub fn jitter_ticks(&self) -> f32 {
+        self.jitter as f32
+    }
+
+    pub fn late_bump_ticks(&self) -> f32 {
+        self.late_bump as f32
+    }
+
+    /// After a take: the place of the returned frame's first kept copy in its message (0 for
+    /// the message's newest frame), or `None` when synthesised. A place at or past
+    /// [`crate::input::CLAIM_REDUNDANCY`] carried no claims (NETC-25).
+    pub fn taken_first_index(&self) -> Option<u8> {
+        self.taken_first_index
+    }
+
+    /// Turns the arrival trace on or off (NETC-25): off, nothing is recorded or allocated.
+    pub fn set_trace(&mut self, on: bool) {
+        match (on, self.trace.is_some()) {
+            (true, false) => self.trace = Some(Vec::new()),
+            (false, true) => self.trace = None,
+            _ => {}
+        }
+    }
+
+    /// Moves what arrived since the last drain into `out` (nothing while the trace is off).
+    pub fn drain_trace(&mut self, out: &mut Vec<InputTraceEvent>) {
+        if let Some(trace) = &mut self.trace {
+            out.append(trace);
+        }
     }
 
     /// After a take: the view lag (in 1/16 ticks) of the frame it returned, or for a

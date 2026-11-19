@@ -2581,7 +2581,7 @@ REND-17's follow-up). NETC-21 was named and deliberately not filed; the number i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-19, VER-05 | todo |
+| P3b | M | NETC-19, VER-05 | doing |
 
 **Goal.** The shooter hears the server's verdict on a shot within the transport's RTT, plus the
 server's input-buffer target, plus 1 tick, for 99% of shots. The P3b to P4 gate depends on this
@@ -2659,6 +2659,103 @@ real UDP, MCP-23), which carries `known_red: "NETC-25"` until then.
 
 **Review.** Filed by VER-05's ruling (`reviews/mcp10-ver05-plan-review.md`, section 8, delegated
 review, 2026-11-13).
+
+**Plan ruling** (`reviews/netc25-plan-review.md`, delegated review, 2026-11-19: approved with
+conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
+- **PR 1 measures** (C2 to C5) and changes no behaviour. **PR 2** takes the fix, chosen by a
+  person or the delegated review from PR 1's numbers (C6): a derived loss floor on the target
+  (C9), a press counter, or verdict-only late claims. Option B (merging a late frame's edges) is
+  dropped (C7): the soak's weapon fires on held state, not edges, and any late-input path needs
+  its own anti-cheat review.
+- **The mechanism is a hypothesis until PR 1's data** (C1). In the soak's held Auto fire, a
+  synthesised frame still fires (buttons held, cooldown on the server) but carries no claim, so
+  no verdict is sent; at a run's start the server fires a tick late on the next real frame. A
+  lost release can fire a phantom shot. A truly lost press needs a tap one tick long.
+- **The verdict on the wire leaves this WP** for NETC-32 (C10): its own WP, at the P3b
+  milestone. That it is off the P3b → P4 gate is proposed; a person confirms the gate's scope. The `unfired_shots` row closes with PR 2,
+  graded from the server's weapon and claim records, the transport's loss counts and the
+  client's shot log, none of which needs a new message to the shooter. The latency criterion is
+  judged when NETC-32 lands; until then the heard-tick proxy stays, labelled as a proxy.
+- **Resolution (delegated review, 2026-11-19): the latency criterion.** At most RTT +
+  input-buffer target + 1 tick for 99% of shots, hard limit that plus 1 tick, RTT and the target
+  read when the shot is fired; judged by rows only once NETC-32 gives a direct arrival time.
+  Alongside it, absolute checks the target cannot pass by growing (C12): the target's p99 at 0%
+  loss at most 1.0 tick with no loss floor, and any loss floor's added latency at 1% loss at most
+  one send interval.
+- **The unfired bar for PR 2** (C11): 0 unexplained in every run on every seed; every explained
+  case has a cause class, none a single lost datagram, and burst cases at most
+  `E + 3√E + 1`, where `E` sums over the server's shot ticks the measured chance that every
+  message which could still bring the frame in time was lost; 0 of any kind at 0% loss;
+  phantoms reported, 0 at 0% loss. `known_red: "NETC-25"` comes off `net_soak_udp` only when
+  three UDP runs and the 10-minute UDP run meet it.
+- **Follow-ups filed** (C8): NETC-33 (a press counter for one-tick taps) and NETC-34
+  (verdict-only late claims), each "decide with data". Server re-simulation of past ticks for
+  late input is rejected: its cost, determinism risk and authority surface are out of proportion
+  to the gain.
+
+**PR 1: each shot's path (measurement, reported, no behaviour change).**
+- **Netcode.** The server's input buffer counts frames whose first copy came in a message
+  where it was not the newest frame (`InputBufferStats::recovered`). That is not a loss measure:
+  it was 8 924 at 0% loss on loopback, probably from client sends that carry two new ticks, and PR 2 must
+  not use it as a trigger. After a take the buffer reports the frame's arrival margin and its
+  first copy's place in its message (`taken_margin`, `taken_first_index`). `ServerInputs::timing`
+  carries each client's take (real or synthesised, margin, place, target, jitter, late bump).
+  With `ServerInputs::trace_arrivals` set (soaks only; off, nothing is recorded or allocated)
+  `ServerInputs::arrivals` lists each client's arrivals since the previous take: each accepted
+  message's newest tick, each message the per-tick cap discarded, and each late frame with its
+  place and whether it carried claims. A client keeps a send record on request
+  (`NetcodeClient::set_send_record`): each message's newest tick, frame count, clock sync's
+  server-tick estimate and the claims it carried, by frame (its newest three frames).
+- **The soaks.** Both soaks record, per client, the server's shots on the client's weapon with
+  their ticks, the claims it took, its synthesised, deep and late frames and the gaps in the
+  messages' newest ticks (`euc_verify_scenes::soak::shot_log`), and the client's sends.
+  `euc_verify_bots::shot_path` grades each shot: the predicted and fired ticks, the frame kind
+  there, the claim's fate (in time, late only, dropped past the newest three, never received,
+  mismatched with both numbers), the split rows (never fired, fired late, fired on a synthesised
+  frame, fired on a real frame with no claim, mismatched claim, verdict late, phantom,
+  unexplained), and every synthesised or late frame's cause (single loss, burst, client late,
+  margin drift, flood cap, unknown) with its distance from the shot, loss runs against the
+  conditioner's own drop count, and C11's `E` and bound at `k = 1`. Each listed shot carries
+  both sides' records within 16 ticks of it. All reported; the existing `unfired_shots` rule is
+  unchanged until PR 2.
+- **Tests.** Scripted-loss buffer tests (none, one loss inside and under a one-interval margin, a
+  double burst, a triple burst recovered past the newest three with its claim dropped while the
+  frame is real), the grader's cause and phantom tests (a lost release fires a phantom that
+  offsets the next claim's shot number).
+- **Measured** (head 0d55005e, one 4-core host; logs and the per-run table in
+  `ci-logs/netc25-pr1/`, `summary-0d55005e.md`; the numbers here are read from the JSON).
+  - **Loopback, 10 minutes, 16 clients, seeds 1 to 3.** At 0% loss every shot heard (26 874 a
+    seed). At 1% loss 43, 37 and 28 unheard of about 26 880, 0 unexplained, 0 never fired:
+    fired on a synthesised frame (32, 30, 20), fired late at a run's start (4, 5, 5) and
+    phantoms (7, 2, 3). Beside them the causes are single loss (37, 28, 23), burst (5, 6, 5,
+    under C11's bound of 8, 8, 9) and client late (1, 3, 0).
+  - **UDP at 1% loss** (2 minutes at seeds 1 to 3, ten more at seed 1 for run 6, and 10 minutes
+    at seed 1): 1 to 7 unheard a 2-minute run and 32 in the 10-minute run, 0 in the new
+    `unexplained` row, single loss the largest cause, and margin drift beside a few (up to 9 in
+    the 10-minute run) where the host stalled.
+  - **Run 6 recurred** (run 6-5). The old rule failed it with "1 unexplained"; the new rows name
+    it: client 8, shot 257, tick 5802, fired on a real frame with no claim, the claim dropped
+    past the newest three. Messages for ticks 5801 to 5804 were missing (a gap on every client
+    at once, more gaps than the conditioner dropped), so frame 5802 came real from place 3 or
+    deeper of a later message and carried no claim. The same run failed the `prediction` row
+    (client 11, two snaps from tick 5813) in that event. The old rule's line, which said "never
+    fired by the server" for shots the server did fire, now says "no verdict".
+  - **UDP at 0% loss.** Seeds 1 and 3 pass at 2 minutes; seed 2 has 1 unheard shot and the
+    10-minute run 6, every one margin drift, in host stalls (probe overshoot max 23 and 45 ms).
+    Neither the conditioner nor the kernel dropped a datagram, but the server saw gaps in the
+    newest ticks (13 in the 10-minute run, one classed burst) and the flood cap discarded
+    messages (2 synthesised ticks classed flood cap).
+  - **The late bump.** Every late frame was a tick already run synthesised, and every one has a
+    named cause (none unknown) in all 24 runs; none was an in-time copy, so the bump has no
+    defect. The case of a single loss whose recovery still came in time did not occur: single
+    losses were recovered late.
+  - **The reading.** The data bears out the hypothesis (C1): a lost press is not seen; the claim
+    is lost with the frame its message carried. The phantoms fit lost releases (read from the
+    per-shot records and the script, not traced tick by tick): four of the script's fire runs
+    end on a tick the weapon is ready again, so the server's synthesised frame holds fire there
+    and fires; the client takes that shot only on correction, one tick later and with no claim,
+    and the soak counts it among the client's shots. PR 2 has to answer margin drift over UDP at
+    0% loss as well as single loss at 1%.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
@@ -2840,3 +2937,75 @@ both compared at their own ticks with no wrong correction.
 **Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** The choice between the options is a person's decision.
+
+### NETC-32 The verdict reaches the shooter
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-19, VER-05 | todo |
+
+**Goal.** A compact hit confirm reaches the shooter in the first snapshot or reliable message
+after the tick that judged it, so a soak times its arrival directly instead of the tick it
+hears, and the latency criterion (NETC-25's Resolution) is judged by rows. Filed by NETC-25's
+plan ruling (`reviews/netc25-plan-review.md`, delegated review, 2026-11-19, C10). A P3b-milestone
+WP. Off the P3b → P4 gate is proposed, not ruled; a person confirms the gate's scope.
+
+**Scope.** Either route moves a Class A pin, deliberately:
+- **An owner-only replicated event**, or a new field on an existing one, changes `schema_hash`,
+  which `Hello` carries and whose golden is pinned;
+- **or the owner slot** beside `ServerTimingReport`: the confirm must fit the 64-byte slot, and
+  the report's codec change needs `TIMING_REPORT_SCHEMA_VERSION` bumped, which moves the channel
+  layout hash checked at connect.
+
+The deliverable is that move under replication's and transport's rules: the version bump, a
+test that a mixed build is refused, every moved pin named, the old values reproduced bit for bit
+behind `test-faults` where a pin is Class B, and no edit to the protected handshake, `Hello`
+construction or `DisconnectReason` code: only hashed schema content changes.
+
+**The rows turn on.** `net_soak` and `net_soak_udp` judge the criterion per shot from the
+direct arrival time, and `INTERIM_VERDICT_P99_TICKS` and `INTERIM_VERDICT_MAX_TICKS` go. The
+criterion's wording goes to the module spec's Target outcome, its hit-marker note and the
+verification spec's Network soak paragraph.
+
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_replication -p
+euc_verify_bots`; `cargo run -p xtask -- ci`; the mixed-build refusal test; every moved pin named
+in the PR.
+
+**Review.** Protected: its plan goes to the delegated review before any code. Networking code
+gets a person's review.
+
+### NETC-33 A press counter for one-tick taps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Decide with data. A tap held for one tick on a Single-fire weapon is lost when its
+frame runs synthesised: the next real frame no longer holds the button. The standard hardening
+is a small "presses since the last acked frame" count in each frame, applied on the next real
+frame. Filed by NETC-25's plan ruling (C8). Justified if, after NETC-25's PR 2, a one-tick-tap
+scenario at 1% loss still loses presses; NETC-25's PR 1 numbers say how often a tick runs
+synthesised (its `synthesized` cause counts).
+
+**Done when.** A plan ruling first (a wire change). Then a one-tick-tap scenario at 1% loss
+with no lost press, and `cargo run -p xtask -- ci`.
+
+**Review.** An input-wire change: networking code gets a person's review.
+
+### NETC-34 Verdict-only late claims
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Decide with data. Keep a late frame's claims for a bounded window (the recovery
+window, a few ticks at most) and match them by slot and shot number to a shot the server already
+fired, for the verdict only: damage stays the server's own trace, and the favour cap and the
+rewind checks still apply. Filed by NETC-25's plan ruling (C8). Justified by the shots still
+without a verdict after NETC-25's PR 2: its `late_only` claim fate and burst cause counts.
+
+**Done when.** A plan ruling first, with anti-cheat's review of the window. Then a scenario at
+1% loss where a claim arriving late within the window gets its verdict, one arriving after it
+does not, and `cargo run -p xtask -- ci`.
+
+**Review.** Touches hit validation: networking code and anti-cheat get a person's review.

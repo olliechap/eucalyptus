@@ -26,7 +26,8 @@ use euc_verify_bots::HostRule;
 const REPORT_CAP: usize = 1_000_000;
 
 const USAGE: &str = "usage: net-soak [--transport loopback|udp] [--minutes N | --seconds N] \
-[--clients 1..=32] [--seed S] [--out FILE] [--flood RATE[:PAYLOAD]] [--scratch] [--spike]";
+[--clients 1..=32] [--seed S] [--loss PCT] [--out FILE] [--flood RATE[:PAYLOAD]] [--scratch] \
+[--spike]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Transport {
@@ -44,6 +45,8 @@ struct Args {
     scratch: bool,
     /// NETC-28's loopback scenario: client 0's link at 400 ms for 2 ticks, 10 s in.
     spike: bool,
+    /// Each link's loss in percent, when not the gate profile's 1% (NETC-25's 0% runs).
+    loss_pct: Option<f32>,
 }
 
 fn parse_flood(value: &str) -> Result<Flood, String> {
@@ -72,6 +75,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         flood: None,
         scratch: false,
         spike: false,
+        loss_pct: None,
     };
     while let Some(flag) = args.next() {
         if flag == "--scratch" {
@@ -102,6 +106,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => parsed.seed = number()?,
             "--out" => parsed.out = Some(PathBuf::from(&value)),
             "--flood" => parsed.flood = Some(parse_flood(&value)?),
+            "--loss" => {
+                let pct: f32 = value
+                    .parse()
+                    .map_err(|_| format!("--loss takes a percentage, not `{value}`"))?;
+                if !(0.0..=50.0).contains(&pct) {
+                    return Err("--loss must be from 0 to 50 percent".into());
+                }
+                parsed.loss_pct = Some(pct);
+            }
             _ => return Err(format!("unknown argument {flag}")),
         }
     }
@@ -150,12 +163,14 @@ fn write_report(out: &PathBuf, report: &impl serde::Serialize) -> Result<(), Str
 }
 
 fn loopback(args: &Args, budgets: &SoakBudgets) -> ExitCode {
+    let gate = SoakConfig::gate(args.clients, args.seconds, args.seed);
     let report = run(
         &SoakConfig {
             // The nightly form: any shot the server never fired fails the run.
             strict_unfired: true,
             spike: args.spike.then(Spike::netc28),
-            ..SoakConfig::gate(args.clients, args.seconds, args.seed)
+            loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
+            ..gate
         },
         budgets,
     );
@@ -206,9 +221,11 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
     let root = project_root();
     // The host probe's thresholds, from verification.settings.ron (C8).
     let rule = HostRule::load(&root);
+    let gate = UdpSoakConfig::gate(args.clients, args.seconds, args.seed);
     let config = UdpSoakConfig {
         flood: args.flood,
-        ..UdpSoakConfig::gate(args.clients, args.seconds, args.seed)
+        loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
+        ..gate
     };
     let requested = || {
         euc_platform::stop_requested().map(|s| {
