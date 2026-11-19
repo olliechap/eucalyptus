@@ -12,10 +12,13 @@
 //! - A client whose copy of another player is moved fails on `desync`; a client given a clean
 //!   link instead of the configured one fails on `link`.
 //! - The limits are the specs' budget rows.
+//! - NETC-25 PR 2's engine-level scenario: single dropped messages cost no verdict. A dropped
+//!   press and a dropped mid-run shot tick each get their verdict from the late claim; a
+//!   dropped release is a phantom, listed as such (NETC-39's).
 
 use euc_verify_bots::net_soak::{
-    judge, project_root, run, Fault, SoakBudgets, SoakConfig, SoakReport, Spike, ENGINE_VALIDATORS,
-    SCENE,
+    judge, project_root, run, Fault, ScriptedDrop, SoakBudgets, SoakConfig, SoakReport, Spike,
+    ENGINE_VALIDATORS, SCENE,
 };
 
 /// Simulated seconds of the short form (reviews/mcp10-ver05-plan-review.md, C5: 30 s when one
@@ -130,21 +133,34 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         first.verdict_ticks.samples as u64 + unfired.unfired,
         first.clients.iter().map(|c| c.shots).sum::<u64>()
     );
-    // A press in an input frame that arrives late is a shot the server never fires (NETC-25).
-    // This run has some. Until NETC-25 lands, this form fails only on one with no late frame
-    // beside it; the nightly form fails on any.
-    assert!(
-        unfired.unfired > 0 && unfired.unexplained == 0,
-        "{unfired:?}"
-    );
+    // A press in an input frame that arrives late was a shot with no verdict (NETC-25); with
+    // late claims (PR 2) its claim is judged late, and this run has none left. The gate form
+    // fails only on one with no late frame beside it; the nightly form fails on any.
+    assert_eq!(unfired.unexplained, 0, "{unfired:?}");
     assert!(!unfired.strict_judged && unfired.explained_judged);
     assert!(first
         .clients
         .iter()
         .all(|c| c.shots_unfired <= c.server_inputs_synthesized));
-    fails_on(&first, "unfired_shots", |r| {
-        r.unfired_shots.strict_judged = true
-    });
+    // The strict form passes this run; one shot with no verdict fails it.
+    let mut strict = first.clone();
+    strict.unfired_shots.strict_judged = true;
+    judge(&mut strict);
+    assert!(
+        !criteria(&strict).contains(&"unfired_shots"),
+        "{}",
+        strict.summary()
+    );
+    let mut one = first.clone();
+    one.unfired_shots.strict_judged = true;
+    one.unfired_shots.unfired = one.unfired_shots.excused + 1;
+    one.unfired_shots.explained = 1;
+    judge(&mut one);
+    assert!(
+        criteria(&one).contains(&"unfired_shots"),
+        "{}",
+        one.summary()
+    );
     fails_on(&first, "unfired_shots", |r| r.unfired_shots.unexplained = 1);
 
     // Every other judged row fails when one field or limit is moved past it (C10's "limits
@@ -345,4 +361,59 @@ fn a_latency_spike_snaps_once_and_the_client_recovers() {
         );
         assert_eq!(c.shots_unfired_excused, 0, "client {}", c.client);
     }
+}
+
+#[test]
+fn a_single_dropped_message_costs_no_verdict_with_late_claims() {
+    // 0% loss and no jitter, so only the scripted drops lose anything. On loopback the arrival
+    // margin is whole ticks, and each drop is placed where client 0's margin is 0, so its frame
+    // comes one interval late (found from the base run, which is deterministic):
+    // - 2305, a held tick with no shot: late, with no claim;
+    // - 3540, the press of the 540..575 run: the server fires a tick late, on the first real
+    //   tick after the synthesised one, and the late claim gets its verdict there;
+    // - 4110, the release of the 450..510 run on a ready tick: a phantom, which the client
+    //   never fired (NETC-39's);
+    // - 4752, a shot in the 540..575 run: fired on a synthesised frame, and the late claim gets
+    //   its verdict.
+    let mut config = SoakConfig::gate(2, 85, 1);
+    config.loss_pct = 0.0;
+    config.jitter_ms = 0.0;
+    config.drops = [2305, 3540, 4110, 4752]
+        .map(|script_tick| ScriptedDrop {
+            client: 0,
+            script_tick,
+        })
+        .to_vec();
+    let report = run(&config, &budgets());
+    let paths = &report.clients[0].shot_paths;
+    let summary = paths.summary();
+    println!("{summary}");
+    // The four drops happened, and each frame came one interval late.
+    assert_eq!(paths.dropped_messages, 4, "{summary}");
+    assert_eq!(paths.late.one_interval_late, 4, "{summary}");
+    // Two late claims got their verdicts, each a tick or two after its frame's tick; no shot
+    // the client fired is left without one; the release is a phantom.
+    let l = &paths.late_claims;
+    assert_eq!(l.late_verdict_count(), 2, "{summary}");
+    assert!(l.late_verdict_max_ticks <= l.h, "{summary}");
+    assert_eq!(
+        (
+            l.unheard_claim_within_h,
+            l.claim_never_received,
+            l.claim_past_three,
+            l.claim_expired_by_delay
+        ),
+        (0, 0, 0, 0),
+        "{summary}"
+    );
+    assert_eq!(paths.phantoms, 1, "{summary}");
+    // The other client lost nothing and needed no late claim.
+    let other = &report.clients[1].shot_paths;
+    assert_eq!(
+        other.late_claims.late_verdict_count(),
+        0,
+        "{}",
+        other.summary()
+    );
+    assert_eq!(other.shots, other.heard, "{}", other.summary());
 }

@@ -88,6 +88,7 @@ impl Fixture {
             claim: ShotClaim::default(),
             verdict,
             rewind_ms: 100.0,
+            late_by_ticks: 0,
             trace: Some(HitTrace {
                 view: TickTime::new(view, 0.0),
                 origin: wp(-5.0, 0.0, 0.0),
@@ -398,9 +399,27 @@ fn the_tick_cap_sheds_and_counts() {
             sampled_out: 0,
             shed: 20,
             unviewable: 1,
+            late_unviewable: 0,
             blocked: 0,
         }
     );
+}
+
+#[test]
+fn a_late_row_whose_view_left_the_window_is_counted_per_connection() {
+    let mut f = Fixture::new();
+    f.step(10);
+    let mut sampler = LosSampler::new(1, 10);
+    f.step(40);
+    let mut late = f.hit(5, confirmed(), LayerMask::ALL);
+    late.late_by_ticks = 16;
+    let shooter = late.shooter;
+    let on_time = f.hit(5, confirmed(), LayerMask::ALL);
+    f.inspect(&mut sampler, 101, &[late, on_time]);
+    let s = sampler.stats();
+    assert_eq!((s.unviewable, s.late_unviewable), (2, 1), "{s:?}");
+    assert_eq!(sampler.late_unviewable(shooter), 1);
+    assert_eq!(sampler.late_unviewable(ConnectionId(999)), 0);
 }
 
 #[test]

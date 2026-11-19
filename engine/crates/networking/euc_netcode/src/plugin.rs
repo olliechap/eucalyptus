@@ -957,6 +957,14 @@ pub struct ServerInputs {
     /// microseconds: every input read before this tick's take was received by then (NETC-25).
     pub poll_us: u64,
     pub host: Option<InputFrame>,
+    /// Each connected client's late claims handed over at this take (NETC-25 PR 2): claims from
+    /// frames that arrived after their tick ran synthesised, for gameplay to match to the shot
+    /// the server already fired, for its verdict only. Replaced at every take.
+    pub late_claims: BTreeMap<ConnectionId, Vec<crate::LateClaims>>,
+    /// How long, in ticks after its tick, a late claim may still be matched: the rewind window
+    /// (`netcode.max_rewind_ms` as [`crate::PredictionConfig::ring_ticks`]), 16 at 250 ms and
+    /// 60 Hz.
+    pub late_claim_ticks: u64,
 }
 
 impl euc_ecs::Resource for ServerInputs {}
@@ -988,6 +996,8 @@ struct ServerState {
     host_frame: InputFrame,
     poll_time: Arc<Mutex<NetInstant>>,
     tick_us: f64,
+    /// The late-claim window in ticks (NETC-25 PR 2): the rewind window.
+    late_claim_ticks: u64,
     /// Each connection's `(srtt_ms, rttvar_ms)` from its newest receive.
     rtt: BTreeMap<ConnectionId, (f32, f32)>,
     /// The last ticks' resolved hits, for `netcode_hit` (NETC-08): only with `tools`.
@@ -1112,6 +1122,7 @@ impl NetcodeServerPlugin {
             host_frame: InputFrame::new(0, axes),
             poll_time,
             tick_us: 1e6 / f64::from(hz),
+            late_claim_ticks: config.prediction.ring_ticks() as u64,
             rtt: BTreeMap::new(),
             #[cfg(feature = "tools")]
             hits: HitLog::new(),
@@ -1401,7 +1412,14 @@ impl EnginePlugin for NetcodeServerPlugin {
                     inputs.arrivals.clear();
                 }
                 inputs.poll_us = st.poll_time.lock().map_or(0, |t| t.as_micros());
+                inputs.late_claim_ticks = st.late_claim_ticks;
+                inputs
+                    .late_claims
+                    .retain(|conn, _| st.buffers.contains_key(conn));
                 for (conn, buffer) in &mut st.buffers {
+                    let late = inputs.late_claims.entry(*conn).or_default();
+                    late.clear();
+                    buffer.drain_late_claims(late);
                     if trace {
                         let out = inputs.arrivals.entry(*conn).or_default();
                         out.clear();

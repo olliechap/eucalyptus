@@ -104,6 +104,18 @@ pub struct SoakConfig {
     pub strict_unfired: bool,
     /// A latency spike on one client's link (NETC-28's scenario; none in the gate).
     pub spike: Option<Spike>,
+    /// Upstream input messages dropped on purpose (NETC-25's engine-level scenarios; none in the
+    /// gate).
+    pub drops: Vec<ScriptedDrop>,
+}
+
+/// Drops the upstream datagrams of `client`'s frame that sends script tick `script_tick` as its
+/// input message's newest frame: the conditioner loses everything that client sends in that
+/// frame, and nothing else changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptedDrop {
+    pub client: usize,
+    pub script_tick: u64,
 }
 
 /// One client's link stalls: every packet either way is `latency_ms` late for `ticks` ticks
@@ -164,6 +176,7 @@ impl SoakConfig {
             fault: None,
             strict_unfired: false,
             spike: None,
+            drops: Vec::new(),
         }
     }
 
@@ -1068,8 +1081,25 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             tick_us[tick_next] = us;
         }
         tick_next = (tick_next + 1) % 36_000;
-        for client in &mut scene.clients {
+        for (i, client) in scene.clients.iter_mut().enumerate() {
+            // A scripted drop: the frame that predicts and sends that script tick.
+            let start = *client.start.lock().unwrap_or_else(|e| e.into_inner());
+            let next = client.netcode.newest_tick().map(|t| t + 1);
+            let drop = start.zip(next).is_some_and(|(t0, next)| {
+                config
+                    .drops
+                    .iter()
+                    .any(|d| d.client == i && t0 + d.script_tick == next)
+            });
+            if drop {
+                let mut lossy = conditioner(config, i);
+                lossy.upstream.loss = LossModel::Random { p: 1.0 };
+                lock(&client._endpoint).set_conditioner(&lossy);
+            }
             client.app.step_frames(1, harness::DT);
+            if drop {
+                lock(&client._endpoint).set_conditioner(&conditioner(config, i));
+            }
         }
         scene.frames_run += 1;
         let server_tick = harness::server_tick(&scene);

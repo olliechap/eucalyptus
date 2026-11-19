@@ -17,7 +17,10 @@ use std::collections::{BTreeSet, VecDeque};
 
 use euc_ecs::{Entity, World};
 use euc_gameplay_net::{NetWeapon, NetWeaponOf};
-use euc_netcode::{InputTraceEvent, NetcodeClient, SentInput, ServerInputs, CLAIM_REDUNDANCY};
+use euc_netcode::{
+    HitResolved, InputTraceEvent, LagCompensator, NetcodeClient, SentInput, ServerInputs,
+    UnclaimedShot, CLAIM_REDUNDANCY,
+};
 use euc_transport::{ConnectionId, LinkStats};
 
 use super::records::MAX_ROWS;
@@ -74,14 +77,32 @@ wire_struct! {
         pub recovered: u64,
         /// Frames ahead of the buffer's window, over the window (the buffer's count).
         pub dropped_out_of_window: u64,
+        /// Each of the client's slot-0 shots the server traced with no claim: (shot sequence,
+        /// 1 when the server's own trace hit a replicated target, else 0).
+        pub unclaimed: Vec<(u32, u32)>,
+        /// Late frames that carried claims (NETC-25 PR 2): (tick, the server tick whose take
+        /// handed the claims over).
+        pub late_claim_arrivals: Vec<(u64, u64)>,
+        /// Verdicts from late claims on the slot-0 weapon: (shot sequence, ticks from the shot
+        /// to the verdict).
+        pub late_verdicts: Vec<(u32, u32)>,
+        /// The late-claim window `h`, in ticks.
+        pub late_claim_ticks: u64,
         /// The arrival margin's 5th percentile and median in ticks, and the buffer's target,
         /// jitter and late bump at the end.
         pub margin_p5_ticks: f32,
         pub margin_p50_ticks: f32,
         /// The buffer's target over every take in the window: its median and 99th percentile, in
-        /// ticks (P2-8). Backported to the base of NETC-25 PR 2 for its baseline runs only.
+        /// ticks (P2-8).
         pub target_p50_ticks: f32,
         pub target_p99_ticks: f32,
+        /// P2-23: the target's largest value in each second of the first 60 after this client's
+        /// first take, its 99th percentile over the takes after those 60 s (the steady state),
+        /// and its takes at the 3-tick clamp: all of them, and the longest run.
+        pub target_first_seconds: Vec<f32>,
+        pub target_steady_p99_ticks: f32,
+        pub target_clamp_takes: u64,
+        pub target_clamp_longest_ticks: u64,
         pub target_ticks: f32,
         pub jitter_ticks: f32,
         pub late_bump_ticks: f32,
@@ -113,6 +134,9 @@ wire_struct! {
         pub hitches: Vec<(u64, u64)>,
         /// Newest ticks of messages that let go of fire, held in the message before.
         pub releases: Vec<u64>,
+        /// Each claim sent whose trace hit a replicated target (the client predicted a hit):
+        /// (tick, [`claim_key`]).
+        pub predicted_hits: Vec<(u64, u32)>,
     }
 }
 
@@ -120,6 +144,12 @@ wire_struct! {
 pub const HITCH_US: u64 = 25_000;
 /// Sends kept after a hitch's first.
 pub const HITCH_FOLLOW: u32 = 8;
+/// The soaks' server tick rate, and the warm-up P2-23 reports the target over, in seconds.
+const TICKS_PER_SECOND: u64 = 60;
+const WARM_UP_SECONDS: usize = 60;
+/// The input buffer's largest target, in ticks (`buffer.rs`'s clamp).
+const TARGET_CLAMP_TICKS: f32 = 3.0;
+
 /// Takes whose times the server side remembers, for frames that come after them.
 const TAKE_TIMES: usize = 128;
 
@@ -130,6 +160,9 @@ struct ServerClientState {
     newest: Option<u64>,
     margins: Vec<f32>,
     targets: Vec<f32>,
+    steady_targets: Vec<f32>,
+    first_take: Option<u64>,
+    clamp_run: u64,
     out_of_window0: Option<u64>,
     log: ServerShotLog,
 }
@@ -141,6 +174,7 @@ pub struct ServerShotRecorder {
     clients: Vec<ServerClientState>,
     /// (tick, poll time, frame end) of the newest takes.
     takes: VecDeque<(u64, u64, u64)>,
+    unclaimed: Vec<UnclaimedShot>,
     on: bool,
     /// After [`ServerShotRecorder::end`]: only the server's shots are still recorded, for the
     /// clients' shots fired near the window's end; the input counts stop with the window.
@@ -152,6 +186,7 @@ impl ServerShotRecorder {
         Self {
             clients: (0..clients).map(|_| ServerClientState::default()).collect(),
             takes: VecDeque::new(),
+            unclaimed: Vec::new(),
             on: false,
             ended: false,
         }
@@ -161,6 +196,9 @@ impl ServerShotRecorder {
     pub fn begin(&mut self, world: &mut World) {
         if let Some(inputs) = world.resource_mut::<ServerInputs>() {
             inputs.trace_arrivals = true;
+        }
+        if let Some(lag) = world.resource_mut::<LagCompensator>() {
+            lag.set_unclaimed_record(true);
         }
         self.on = true;
     }
@@ -186,6 +224,16 @@ impl ServerShotRecorder {
         let (now_tick, poll_us) = world
             .resource::<ServerInputs>()
             .map_or((0, 0), |inputs| (inputs.tick, inputs.poll_us));
+        self.unclaimed.clear();
+        if let Some(lag) = world.resource_mut::<LagCompensator>() {
+            lag.drain_unclaimed(&mut self.unclaimed);
+        }
+        // Verdicts from late claims (NETC-25 PR 2), kept once per shot.
+        let late_verdicts: Vec<HitResolved> = world
+            .read_events::<HitResolved>()
+            .into_iter()
+            .filter(|v| v.late_by_ticks > 0)
+            .collect();
         let takes = &self.takes;
         let take_of = |t: u64| takes.iter().find(|&&(k, ..)| k == t).copied();
         for (i, c) in self.clients.iter_mut().enumerate() {
@@ -208,6 +256,18 @@ impl ServerShotRecorder {
             };
             let tick = inputs.tick;
             let log = &mut c.log;
+            for u in self.unclaimed.iter().filter(|u| u.conn == conn) {
+                push_capped(&mut log.unclaimed, (u.shot_seq, u32::from(u.server_hit)));
+            }
+            log.late_claim_ticks = inputs.late_claim_ticks;
+            for v in late_verdicts
+                .iter()
+                .filter(|v| v.shooter == conn && Some(v.weapon) == c.weapon)
+            {
+                if !log.late_verdicts.iter().any(|&(s, _)| s == v.shot_seq) {
+                    push_capped(&mut log.late_verdicts, (v.shot_seq, v.late_by_ticks));
+                }
+            }
             if self.ended {
                 record_fires(log, &mut c.seq, seq, tick);
                 continue;
@@ -225,6 +285,25 @@ impl ServerShotRecorder {
                     push_capped(&mut c.margins, m);
                 }
                 push_capped(&mut c.targets, timing.target_ticks);
+                let first = *c.first_take.get_or_insert(tick);
+                let second = ((tick - first) / TICKS_PER_SECOND) as usize;
+                if second < WARM_UP_SECONDS {
+                    if log.target_first_seconds.len() <= second {
+                        log.target_first_seconds.resize(second + 1, 0.0);
+                    }
+                    let top = &mut log.target_first_seconds[second];
+                    *top = top.max(timing.target_ticks);
+                } else {
+                    push_capped(&mut c.steady_targets, timing.target_ticks);
+                }
+                if timing.target_ticks >= TARGET_CLAMP_TICKS - 1e-3 {
+                    c.clamp_run += 1;
+                    log.target_clamp_takes += 1;
+                    log.target_clamp_longest_ticks =
+                        log.target_clamp_longest_ticks.max(c.clamp_run);
+                } else {
+                    c.clamp_run = 0;
+                }
                 log.target_ticks = timing.target_ticks;
                 log.jitter_ticks = timing.jitter_ticks;
                 log.late_bump_ticks = timing.late_bump_ticks;
@@ -274,6 +353,9 @@ impl ServerShotRecorder {
                         ..
                     } => {
                         push_capped(&mut log.late, (late, late_code(index, claims)));
+                        if claims {
+                            push_capped(&mut log.late_claim_arrivals, (late, tick));
+                        }
                         if index == 0 {
                             let (poll, end) = take_of(late).map_or((0, 0), |(_, p, e)| (p, e));
                             push_capped(&mut log.late_io, [late, received_us, poll, end]);
@@ -300,6 +382,7 @@ impl ServerShotRecorder {
         log.margin_p50_ticks = percentile(&c.margins, 50);
         log.target_p50_ticks = percentile(&c.targets, 50);
         log.target_p99_ticks = percentile(&c.targets, 99);
+        log.target_steady_p99_ticks = percentile(&c.steady_targets, 99);
         log
     }
 }
@@ -431,6 +514,9 @@ impl ClientSendRecorder {
                     let key = (*tick, claim_key(claim.slot, claim.shot));
                     if self.log.claims_sent.len() < MAX_ROWS && self.seen.insert(key) {
                         self.log.claims_sent.push(key);
+                        if claim.target.is_some() {
+                            push_capped(&mut self.log.predicted_hits, key);
+                        }
                     }
                 }
             }
@@ -467,10 +553,18 @@ mod tests {
             messages: 3600,
             recovered: 35,
             dropped_out_of_window: 2,
+            unclaimed: vec![(8, 1)],
+            late_claim_arrivals: vec![(1005, 1007)],
+            late_verdicts: vec![(8, 2)],
+            late_claim_ticks: 16,
             margin_p5_ticks: 0.5,
             margin_p50_ticks: 1.0,
             target_p50_ticks: 0.625,
             target_p99_ticks: 1.5,
+            target_first_seconds: vec![3.0, 2.5],
+            target_steady_p99_ticks: 1.25,
+            target_clamp_takes: 4,
+            target_clamp_longest_ticks: 3,
             target_ticks: 0.75,
             jitter_ticks: 0.125,
             late_bump_ticks: 0.25,
@@ -486,6 +580,7 @@ mod tests {
             maybe_dropped: vec![1013],
             hitches: vec![(1020, 17_000_000)],
             releases: vec![1090],
+            predicted_hits: vec![(1000, claim_key(0, 7))],
         };
         assert_eq!(ClientSendLog::from_json(&client.to_json()), Some(client));
         assert_eq!((claim_key(2, 9), late_code(3, true)), (0x209, 259));

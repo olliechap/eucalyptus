@@ -29,6 +29,10 @@
 //!   cleared, aim assist zeroed, the axes ×0.75 for each synthesised tick in a row (one `f32`
 //!   multiply per tick, never `powf`), the `SYNTHESIZED` flag set, and the frame quantised to what
 //!   the wire carries.
+//! - **Late claims** (NETC-25 PR 2). A frame counted late is never applied, but its hit claims
+//!   are kept: the first decoded copy that carries claims for a synthesised tick hands them
+//!   over, once per tick, through [`ServerInputBuffer::drain_late_claims`], for gameplay to match
+//!   to the shot the server already fired, for its verdict only.
 
 use euc_input::{AimAssistDelta, InputFrame, InputFrameFlags, InputSchema};
 use euc_kernel::TickTime;
@@ -128,6 +132,17 @@ pub enum InputTraceEvent {
     },
 }
 
+/// A late frame's hit claims (NETC-25 PR 2), with the synthesised tick they were sent with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LateClaims {
+    pub tick: u64,
+    pub claims: FrameClaims,
+    /// A later copy for a tick whose late claims were already handed over, carrying different
+    /// claims: each is a duplicate and gets no verdict. A copy with the same claims is the
+    /// transport's redundancy and is not handed over again.
+    pub repeat: bool,
+}
+
 /// What [`ServerInputBuffer::receive`] did with a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiveOutcome {
@@ -209,6 +224,13 @@ pub struct ServerInputBuffer {
     /// Bit `d` is the tick `last_taken − d`: synthesised, and late already counted.
     synthesized_bits: u64,
     late_bits: u64,
+    /// Bit `d`: the late claims of tick `last_taken − d` were handed over.
+    late_claim_bits: u64,
+    /// Late claims since the last drain, at most one entry per tick of the history; allocated
+    /// once, at that cap.
+    late_claims: Vec<LateClaims>,
+    /// The claims handed over for each tick of the history, by `tick % HISTORY_BITS`.
+    late_handed: Vec<FrameClaims>,
     last_real: Option<InputFrame>,
     last_synthesized: Option<InputFrame>,
     last_real_tick: u64,
@@ -255,6 +277,9 @@ impl ServerInputBuffer {
             last_taken: None,
             synthesized_bits: 0,
             late_bits: 0,
+            late_claim_bits: 0,
+            late_claims: Vec::with_capacity(HISTORY_BITS as usize),
+            late_handed: vec![FrameClaims::default(); HISTORY_BITS as usize],
             last_real: None,
             last_synthesized: None,
             last_real_tick: 0,
@@ -339,6 +364,9 @@ impl ServerInputBuffer {
                 self.stats.dropped_out_of_window += 1;
             } else if tick < low {
                 let received_us = self.trace_received_us;
+                if !extra.claims.is_empty() {
+                    self.keep_late_claims(tick, &extra.claims);
+                }
                 if self.past(tick)
                     && let Some(trace) = &mut self.trace
                 {
@@ -438,6 +466,47 @@ impl ServerInputBuffer {
         false
     }
 
+    /// A late copy's claims for `tick` (below the window): kept if the tick was synthesised and
+    /// no copy has handed its claims over yet. A copy for a tick taken with the client's own
+    /// frame keeps nothing: its claims were judged on time.
+    fn keep_late_claims(&mut self, tick: u64, claims: &FrameClaims) {
+        let Some(taken) = self.last_taken else {
+            return;
+        };
+        let back = taken - tick;
+        if back >= HISTORY_BITS {
+            return;
+        }
+        let bit = 1u64 << back;
+        if self.synthesized_bits & bit == 0 {
+            return;
+        }
+        let at = (tick % HISTORY_BITS) as usize;
+        let repeat = self.late_claim_bits & bit != 0;
+        if repeat && self.late_handed[at] == *claims {
+            return;
+        }
+        if !repeat {
+            self.late_claim_bits |= bit;
+            self.late_handed[at] = *claims;
+        }
+        // Bounded between drains; a client sending more differing copies than this in one take
+        // loses the rest, which only it could have sent.
+        if self.late_claims.len() < HISTORY_BITS as usize {
+            self.late_claims.push(LateClaims {
+                tick,
+                claims: *claims,
+                repeat,
+            });
+        }
+    }
+
+    /// Moves the late claims kept since the last drain into `out`, in arrival order
+    /// (NETC-25 PR 2).
+    pub fn drain_late_claims(&mut self, out: &mut Vec<LateClaims>) {
+        out.append(&mut self.late_claims);
+    }
+
     /// Once per server tick, with consecutive ticks after the first. The client's frame if it
     /// is here, else a synthesised one.
     pub fn take(&mut self, tick: u64) -> Result<TakenInput, NetcodeError> {
@@ -451,6 +520,7 @@ impl ServerInputBuffer {
             }
             self.synthesized_bits <<= 1;
             self.late_bits <<= 1;
+            self.late_claim_bits <<= 1;
         }
         self.last_taken = Some(tick);
         self.messages_this_tick = 0;

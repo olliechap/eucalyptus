@@ -246,8 +246,8 @@ mod spawn;
 mod surface;
 
 pub use buffer::{
-    InputBufferConfig, InputBufferStats, InputTraceEvent, ReceiveOutcome, ServerInputBuffer,
-    TakenInput, MAX_FLOODED_TRACE_PER_TICK, MAX_MESSAGES_PER_TICK,
+    InputBufferConfig, InputBufferStats, InputTraceEvent, LateClaims, ReceiveOutcome,
+    ServerInputBuffer, TakenInput, MAX_FLOODED_TRACE_PER_TICK, MAX_MESSAGES_PER_TICK,
 };
 pub use capture::{
     name_hash, read_body, read_capture, CaptureError, CaptureFile, CaptureRecord, CaptureStats,
@@ -282,8 +282,9 @@ pub use interp::{
 };
 pub use lagcomp::{
     ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitTrace, HitVerdict,
-    LagCompensationConfig, LagCompensationStats, LagCompensator, ShotView, VerdictCounts,
-    ViewCheck, ViewMeasure, VIEW_WARMUP_SAMPLES,
+    LagCompensationConfig, LagCompensationStats, LagCompensator, LateClaimCounts, LateClaimFate,
+    ShotView, UnclaimedShot, VerdictCounts, ViewCheck, ViewMeasure, LATE_DELAY_BUCKETS,
+    VIEW_WARMUP_SAMPLES,
 };
 pub use plugin::{
     InputRequest, InputSource, NetcodeClient, NetcodeClientPlugin, NetcodeConfig, NetcodeServer,

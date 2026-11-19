@@ -61,6 +61,10 @@ pub struct LosStats {
     pub shed: u64,
     /// Hits whose view had left the rewind window, or with no rewind history: not judged.
     pub unviewable: u64,
+    /// Of `unviewable`, rows judged late (`HitResolved::late_by_ticks > 0`, NETC-25 PR 2): a late
+    /// claim's view can leave the window before the sampler reads it. Per connection:
+    /// [`LosSampler::late_unviewable`].
+    pub late_unviewable: u64,
     /// Checks that found the line blocked.
     pub blocked: u64,
 }
@@ -72,6 +76,8 @@ pub struct LosSampler {
     max_per_tick: usize,
     /// Per shooter, its sampleable hits so far.
     counters: BTreeMap<ConnectionId, u64>,
+    /// Per shooter, its late rows that were unviewable; dropped when it leaves.
+    late_unviewable: BTreeMap<ConnectionId, u64>,
     /// Shots judged on each of the last second's ticks, oldest first, with its tick.
     window: VecDeque<(u64, usize)>,
     in_window: usize,
@@ -89,6 +95,7 @@ impl LosSampler {
             sample_n: u64::from(sample_n.clamp(1, 16)),
             max_per_tick: max_per_tick.clamp(1, 1024) as usize,
             counters: BTreeMap::new(),
+            late_unviewable: BTreeMap::new(),
             window: VecDeque::new(),
             in_window: 0,
             stats: LosStats::default(),
@@ -104,6 +111,19 @@ impl LosSampler {
 
     pub fn stats(&self) -> LosStats {
         self.stats
+    }
+
+    /// How many of `conn`'s late rows were unviewable while it has been connected.
+    pub fn late_unviewable(&self, conn: ConnectionId) -> u64 {
+        self.late_unviewable.get(&conn).copied().unwrap_or(0)
+    }
+
+    fn note_unviewable(&mut self, row: &HitResolved) {
+        self.stats.unviewable += 1;
+        if row.late_by_ticks > 0 {
+            self.stats.late_unviewable += 1;
+            *self.late_unviewable.entry(row.shooter).or_default() += 1;
+        }
     }
 
     /// The stats as of the last tick, readable after the sampler is registered with a server.
@@ -203,6 +223,7 @@ impl ServerValidator for LosSampler {
     fn inspect(&mut self, ctx: &InspectCtx<'_>, out: &mut Vec<ViolationEvent>) {
         for c in ctx.left {
             self.counters.remove(c);
+            self.late_unviewable.remove(c);
         }
         let rows = ctx.world.read_events::<HitResolved>();
         let busy = self.count_shots(ctx.tick, ctx.tick_rate, rows.len()) > EVERY_HIT_SHOTS;
@@ -223,11 +244,11 @@ impl ServerValidator for LosSampler {
             }
             checked += 1;
             let Some(found) = physics.map(|p| self.blocker(ctx.world, p, &trace)) else {
-                self.stats.unviewable += 1;
+                self.note_unviewable(row);
                 continue;
             };
             match found {
-                Err(()) => self.stats.unviewable += 1,
+                Err(()) => self.note_unviewable(row),
                 Ok(blocked) => {
                     self.stats.checked += 1;
                     if let Some((at, len)) = blocked {

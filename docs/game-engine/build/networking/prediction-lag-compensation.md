@@ -2672,7 +2672,8 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   no verdict is sent; at a run's start the server fires a tick late on the next real frame. A
   lost release can fire a phantom shot. A truly lost press needs a tap one tick long.
 - **The verdict on the wire leaves this WP** for NETC-32 (C10): its own WP, at the P3b
-  milestone. That it is off the P3b → P4 gate is proposed; a person confirms the gate's scope. The `unfired_shots` row closes with PR 2,
+  milestone, off the P3b → P4 gate (ruled under "Revision 2 accepted" in
+  `reviews/netc25-plan-review.md`, delegated review, 2026-11-19). The `unfired_shots` row closes with PR 2,
   graded from the server's weapon and claim records, the transport's loss counts and the
   client's shot log, none of which needs a new message to the shooter. The latency criterion is
   judged when NETC-32 lands; until then the heard-tick proxy stays, labelled as a proxy.
@@ -2948,7 +2949,8 @@ both compared at their own ticks with no wrong correction.
 after the tick that judged it, so a soak times its arrival directly instead of the tick it
 hears, and the latency criterion (NETC-25's Resolution) is judged by rows. Filed by NETC-25's
 plan ruling (`reviews/netc25-plan-review.md`, delegated review, 2026-11-19, C10). A P3b-milestone
-WP. Off the P3b → P4 gate is proposed, not ruled; a person confirms the gate's scope.
+WP, off the P3b → P4 gate: ruled under "Revision 2 accepted" in `reviews/netc25-plan-review.md`
+(delegated review, 2026-11-19).
 
 **Scope.** Either route moves a Class A pin, deliberately:
 - **An owner-only replicated event**, or a new field on an existing one, changes `schema_hash`,
@@ -2996,7 +2998,13 @@ with no lost press, and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | todo |
+| P4 | S | NETC-25 | review |
+
+**Superseded by NETC-25 PR 2** (delegated review, 2026-11-19: "PR 2 interim" in
+`reviews/netc25-pr506-review.md`, P2-15 to P2-26, and the plan revision 3 ruling in
+`reviews/netc25-plan-review.md`, L1 to L16). Its scope, its anti-cheat review of the window and
+its done-when tests are carried by NETC-25 PR 2, which builds it; the window is the rewind
+window, not the recovery window below.
 
 **Goal.** Decide with data. Keep a late frame's claims for a bounded window (the recovery
 window, a few ticks at most) and match them by slot and shot number to a shot the server already
@@ -3009,3 +3017,150 @@ without a verdict after NETC-25's PR 2: its `late_only` claim fate and burst cau
 does not, and `cargo run -p xtask -- ci`.
 
 **Review.** Touches hit validation: networking code and anti-cheat get a person's review.
+
+### NETC-35 Claims on every frame a target can still use
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Decide with data. A message carries hit claims only on its newest three frames
+(`CLAIM_REDUNDANCY`), so a frame that comes real from place 3 or deeper of a later message
+carries none, and its shot gets no verdict: run 6-5's path (client 8, shot 257, tick 5802, after
+a gap on every client at once). Carry claims on every frame a target can still use. Filed by
+NETC-25's PR 1 review (`reviews/netc25-pr506-review.md`, P2-12 (1)). PR 2's late claims leave
+this path open (no copy carrying the claim reaches the server), and its grader lists these shots
+as `claim_past_three`.
+
+**Scope.** What "a frame a target can still use" is (the recovery window against the rewind
+window); the bytes it costs in the worst-case message against the MTU floor; checked against the
+input-message golden, which moves deliberately if the layout changes.
+
+**Done when.** A plan ruling first (a wire change). Then a scripted deep recovery whose claim
+reaches the server, and `cargo run -p xtask -- ci`.
+
+**Review.** An input-wire change: networking code gets a person's review.
+
+### NETC-36 Server catch-up order and the newest message under the flood cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NETC-25, ACHT-04 | todo |
+
+**Goal.** Decide with data. Two engine candidates for the late frames over UDP at 0% loss,
+which are common-mode (many clients synthesised on the same server ticks) and come beside host
+stalls: the server's catch-up after a stall runs several takes before it reads the inputs that
+have already arrived; and the flood cap (`MAX_MESSAGES_PER_TICK`, 4) keeps the first four
+messages of a poll and drops the newest, which hold the most information. A shipped server on a
+cloud VM sees 20 to 50 ms stalls, so neither is harness noise. Filed by NETC-25's PR 1 review
+(`reviews/netc25-pr506-review.md`, (g) and P2-12 (2)).
+
+**Scope.** Attribute each 0% UDP late frame to one of the two, with NETC-25 PR 2's `FloodCap`,
+`InHostBeforeTake` and `DuringTakeFrame` classes. Then either change the catch-up order (read
+the inputs before each catch-up take) or keep the newest message under the cap, or both. The
+flood cap is a security control: its change, and ACHT-04's counts against it, get their own
+review before code.
+
+**Done when.** A plan ruling, with anti-cheat's review of any cap change. Then a scripted stall
+over UDP at 0% loss with no late frame from either cause, ACHT-04's counts unchanged on its
+flood tests, and `cargo run -p xtask -- ci`.
+
+**Review.** The flood cap is anti-cheat's: networking code and anti-cheat get a person's review.
+
+### NETC-37 Run 6-5's common-mode event against the prediction ring
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25, NETC-28 | todo |
+
+**Goal.** Decide with data, for NETC-28's owner. In NETC-25's run 6-5 (UDP, 1% loss) the
+messages for ticks 5801 to 5804 were missing on every client at once, more gaps than the
+conditioner dropped, and the same run failed the `prediction` row: client 11 snapped twice from
+tick 5813. Say whether a common-mode stall of that length can push a client's states past the
+depth of the prediction ring (`max_rewind_ms`), and whether the snap is the expected outcome
+or a defect. Filed by NETC-25's PR 1 review (`reviews/netc25-pr506-review.md`, P2-12 (3)).
+
+**Scope.** Reproduce the event in the loopback scene with a scripted all-client stall of four
+ticks; record each client's lag against the ring at each state; say what depth (or what NETC-29
+check) would have kept client 11 inside the history.
+
+**Done when.** The reproduction with its numbers, the owner's ruling, and any change with
+`cargo test -p euc_netcode` and `cargo run -p xtask -- ci`.
+
+**Review.** The ruling is NETC-28's owner's.
+
+### NETC-38 NETC-22 under heavy loss: stray predicted bodies, expired spawns and rollback attribution
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NETC-22 | todo |
+
+**Goal.** NETC-22's own invariants fail at some link seeds at one loss in five. Filed by the
+delegated ruling on NETC-25 PR 2's design note (`reviews/netc25-pr506-review.md`, "PR 2 design
+note: the NETC-22 grenade test", 2026-11-19).
+
+**What was seen** (link seeds 3 to 81 odd, loss 0.2, with NETC-25 PR 2's withdrawn loss floor
+and without it; logs `ci-logs/netc25-pr2/grenade-sweep-main-634bdde7.log` and
+`grenade-sweep-head-167bd843.log`). The test code is kept as
+`ci-logs/netc25-pr2/kept-branches/0003-*.patch`: `grenade_invariants_at_every_seed` (ignored,
+naming this WP), a multi-seed test, and the attributed bound below. NETC-25 PR 2 leaves
+`tests/plugins.rs` unchanged: without the floor the seed-7 test passes as on main.
+- **An extra body** at seed 49 on main (634bdde7) and at seed 65 with NETC-25's floor: a body
+  whose entity is no longer alive, with no spawn key and one collider, seen for exactly one
+  frame (main: client 1, newest tick 823; with the floor: client 0, tick 698). It reads as a
+  despawned entity whose body is removed a frame late. The grenade scene has no damage system.
+- **Expired predicted spawns** at seeds 13, 27, 55, 61 and 75 on main (13, 23, 27, 55 and 61 with
+  the floor): no server entity matched before the spawn's tick left the 16-tick window.
+- **A predicted history that differs from the server's** at 13, 27 and 75 on main (13 and 27 with
+  the floor), each beside an expired spawn.
+- **Rollbacks are not attributed by cause.** `PredictionStats::rollbacks` counts every cause, so
+  the lossy test's bound counts the pawn's rollbacks after a synthesised input too (at seed 7,
+  client 1's two rollbacks follow the server's synthesis of ticks 368 and 775, each with only the
+  pawn corrected). This WP takes over the attributed bound `(confirmed − adopted) + synthesised
+  ticks`, looser than the grenade-only claim, which holds at all 40 seeds on main and with the
+  floor (the delegated review's "PR 2 interim" ruling).
+
+**Scope.**
+- First, a scripted loss pattern that reproduces each defect independently of the seed.
+- Classify the extra body and say whether its collider takes part in a physics step in the frame
+  it lives.
+- A rollback-cause counter in reconcile (the entity and component of the first mismatch), so the
+  lossy test's bound returns to the grenade-only claim.
+- A ruling on expiry against loss: acceptable behaviour or a defect.
+
+**Gate.** Not on the P3b → P4 gate on this evidence (20% loss, 2 of 80 seed-runs, one frame). It
+moves onto the gate, a person's decision, if the body lives more than one frame, has a gameplay
+effect (collides, explodes or deals damage), or appears in a gate-profile soak.
+
+**Done when.** The kept tests applied; the scripted repros; `grenade_invariants_at_every_seed`
+passes and loses its `#[ignore]`; `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review.
+
+### NETC-39 Deferred fire resolution on synthesised ticks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | NETC-25 | todo |
+
+**Goal.** When the server synthesises a client's tick, it repeats the last held input, so a
+held trigger fires a shot the player may not have fired (a phantom), with the aim of the last
+real frame (stale aim). NETC-25 PR 2 judges the late claim for such a shot, but the shot itself
+is already resolved. Filed by the delegated ruling on NETC-25 PR 2's plan revision 3
+(`reviews/netc25-plan-review.md`, 2026-11-19).
+
+**What was seen.** The soak grader reports phantoms in their own row (`shot_path`, "phantom"):
+a server shot on a synthesised tick for which the client's real frame, when it arrives, holds
+no trigger. The scripted single-drop soak shows one phantom per dropped message with a held
+trigger. Stale aim is reported beside it.
+
+**Scope.**
+- Decide with data whether a shot fired on a synthesised tick is resolved at once, held until
+  the real frame arrives (bounded by the rewind window), or not fired.
+- Whatever the choice, keep the server authoritative and deterministic, keep ACHT-01's rate
+  check, and keep the wire and the capture format unchanged unless a reviewer agrees otherwise.
+
+**Done when.** The phantom row is 0 in the scripted soak, or the decision records why it is not;
+`cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review; the anti-cheat review covers fire timing.

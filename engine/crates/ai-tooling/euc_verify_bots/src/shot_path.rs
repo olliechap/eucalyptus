@@ -5,8 +5,8 @@
 //!
 //! Cause classes (C3, named by recovery delay after the PR 1 review's M2 and M3):
 //! - `one_interval_late` (i): the frame's own message was dropped by the conditioner and the next
-//!   message arrived, so redundancy brought the frame one send interval later, too late. This is
-//!   the class the loss floor fixes. A run's last tick is here too: its run membership is
+//!   message arrived, so redundancy brought the frame one send interval later, too late for the
+//!   take; its claims are judged late (NETC-25 PR 2, `LateClaimBar`). A run's last tick is here too: its run membership is
 //!   reported beside the counts (`run_membership`);
 //! - `two_or_more_intervals_late` (ii): the own message and the next were dropped;
 //! - `unaccounted_gap`: no message brought the tick as its newest, and the conditioner dropped
@@ -31,6 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use euc_netcode::CLAIM_REDUNDANCY;
 use euc_verify_scenes::soak::shot_log::{claim_key, ClientSendLog, ServerShotLog};
 use serde::Serialize;
 
@@ -330,6 +331,9 @@ pub struct ShotPaths {
     pub e_source: &'static str,
     /// The server's input timing for each client at the window's end (M5).
     pub timing: Vec<ClientTiming>,
+    pub stale_aim: StaleAim,
+    /// The late-claim bar (NETC-25 PR 2, L14).
+    pub late_claims: LateClaimBar,
     /// Frames that came after their take in their own message, with their times (at most
     /// [`MAX_LISTED`]).
     pub io_events: Vec<IoEvent>,
@@ -339,7 +343,7 @@ pub struct ShotPaths {
 /// One client's input timing at the server (M5): the buffer's target, `J`, the late bump, the
 /// arrival margin's 5th percentile and median (quantised on loopback, where every message is
 /// read at a frame's poll), and its counters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ClientTiming {
     pub client: usize,
     pub target_ticks: f32,
@@ -350,8 +354,85 @@ pub struct ClientTiming {
     /// The target's median and 99th percentile over the window's takes (P2-8).
     pub target_p50_ticks: f32,
     pub target_p99_ticks: f32,
+    /// P2-23: the target's largest value in each of the first 60 s after the client's first
+    /// take, its 99th percentile after them (C12's steady state), and its takes at the 3-tick
+    /// clamp, all and the longest run.
+    pub target_first_seconds: Vec<f32>,
+    pub target_steady_p99_ticks: f32,
+    pub target_clamp_takes: u64,
+    pub target_clamp_longest_ticks: u64,
     pub recovered: u64,
     pub dropped_out_of_window: u64,
+}
+
+/// The late-claim bar (NETC-25 PR 2, the ruling's L14), over the shots the client fired with no
+/// verdict heard (phantoms, which the client never fired, are their own row): each lands in
+/// exactly one count by what became of its claim, and the verdicts late claims got are
+/// listed by delay.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LateClaimBar {
+    /// No verdict heard although the claim reached the server within `h` (on time, or late
+    /// within the window): the bar is 0.
+    pub unheard_claim_within_h: u64,
+    /// The remainder, listed: no copy carrying the claim reached the server;
+    pub claim_never_received: u64,
+    /// only copies past the newest three of their messages, which carry no claims (P2-12's WP);
+    pub claim_past_three: u64,
+    /// the claim reached the server after `h`.
+    pub claim_expired_by_delay: u64,
+    /// Verdicts from late claims: (ticks from the shot, verdicts), the largest delay, and `h`.
+    pub late_verdicts: Vec<(u64, u64)>,
+    pub late_verdict_max_ticks: u64,
+    pub h: u64,
+}
+
+impl LateClaimBar {
+    fn merge(&mut self, o: &Self) {
+        self.unheard_claim_within_h += o.unheard_claim_within_h;
+        self.claim_never_received += o.claim_never_received;
+        self.claim_past_three += o.claim_past_three;
+        self.claim_expired_by_delay += o.claim_expired_by_delay;
+        let mut d: BTreeMap<u64, u64> = self.late_verdicts.iter().copied().collect();
+        for &(k, n) in &o.late_verdicts {
+            *d.entry(k).or_default() += n;
+        }
+        self.late_verdicts = d.into_iter().collect();
+        self.late_verdict_max_ticks = self.late_verdict_max_ticks.max(o.late_verdict_max_ticks);
+        self.h = self.h.max(o.h);
+    }
+
+    /// Late verdicts in all.
+    pub fn late_verdict_count(&self) -> u64 {
+        self.late_verdicts.iter().map(|&(_, n)| n).sum()
+    }
+}
+
+/// The stale-aim cost of what remains (P2-13), reported and never judged: each shot fired on a
+/// synthesised frame or late (with no claim, so the server's own trace stood), by whether the
+/// server's trace hit a replicated target and whether the client predicted a hit; and the
+/// phantoms, by whether the server's trace hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct StaleAim {
+    pub both_hit: u64,
+    pub server_hit_client_missed: u64,
+    pub server_missed_client_hit: u64,
+    pub both_missed: u64,
+    /// No server trace found for the shot.
+    pub unknown: u64,
+    pub phantom_hit: u64,
+    pub phantom_missed: u64,
+}
+
+impl StaleAim {
+    fn merge(&mut self, o: &Self) {
+        self.both_hit += o.both_hit;
+        self.server_hit_client_missed += o.server_hit_client_missed;
+        self.server_missed_client_hit += o.server_missed_client_hit;
+        self.both_missed += o.both_missed;
+        self.unknown += o.unknown;
+        self.phantom_hit += o.phantom_hit;
+        self.phantom_missed += o.phantom_missed;
+    }
 }
 
 /// A frame that came after its take in its own message: its times in microseconds against its
@@ -401,6 +482,8 @@ impl ShotPaths {
             _ => "mixed",
         };
         self.timing.extend_from_slice(&o.timing);
+        self.stale_aim.merge(&o.stale_aim);
+        self.late_claims.merge(&o.late_claims);
         for e in &o.io_events {
             if self.io_events.len() < MAX_LISTED {
                 self.io_events.push(*e);
@@ -477,11 +560,14 @@ impl ShotPaths {
         );
         for t in &self.timing {
             out += &format!(
-                "  input timing, client {}: target {:.3} (p50 {:.3}, p99 {:.3}), J {:.3}, late bump {:.3}, margin p5 {:.3} p50 {:.3} (ticks), recovered {}, ahead of the window {}\n",
+                "  input timing, client {}: target {:.3} (p50 {:.3}, p99 {:.3}, p99 after the first 60 s {:.3}; at the 3-tick clamp {} takes, longest {} ticks), J {:.3}, late bump {:.3}, margin p5 {:.3} p50 {:.3} (ticks), recovered {}, ahead of the window {}\n",
                 t.client,
                 t.target_ticks,
                 t.target_p50_ticks,
                 t.target_p99_ticks,
+                t.target_steady_p99_ticks,
+                t.target_clamp_takes,
+                t.target_clamp_longest_ticks,
                 t.jitter_ticks,
                 t.late_bump_ticks,
                 t.margin_p5_ticks,
@@ -490,6 +576,29 @@ impl ShotPaths {
                 t.dropped_out_of_window,
             );
         }
+        let l = &self.late_claims;
+        out += &format!(
+            "  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = {} ticks {} (bar 0); remainder: claim never received {}, past the newest three {}, expired by delay {}; late verdicts {} (by delay {:?}, max {} ticks)\n",
+            l.h,
+            l.unheard_claim_within_h,
+            l.claim_never_received,
+            l.claim_past_three,
+            l.claim_expired_by_delay,
+            l.late_verdict_count(),
+            l.late_verdicts,
+            l.late_verdict_max_ticks,
+        );
+        let a = &self.stale_aim;
+        out += &format!(
+            "  stale aim (P2-13, reported): shots fired on a synthesised frame or late: both hit {}, the server's trace hit and the client's missed {}, the client's hit and the server's missed {}, both missed {}, no trace found {}; phantoms the server's trace hit {}, missed {}\n",
+            a.both_hit,
+            a.server_hit_client_missed,
+            a.server_missed_client_hit,
+            a.both_missed,
+            a.unknown,
+            a.phantom_hit,
+            a.phantom_missed,
+        );
         for e in &self.io_events {
             out += &format!(
                 "  after its take, client {} tick {}: {}, received {} us after the take's poll{}\n",
@@ -766,6 +875,10 @@ pub fn grade(
             margin_p50_ticks: server.margin_p50_ticks,
             target_p50_ticks: server.target_p50_ticks,
             target_p99_ticks: server.target_p99_ticks,
+            target_first_seconds: server.target_first_seconds.clone(),
+            target_steady_p99_ticks: server.target_steady_p99_ticks,
+            target_clamp_takes: server.target_clamp_takes,
+            target_clamp_longest_ticks: server.target_clamp_longest_ticks,
             recovered: server.recovered,
             dropped_out_of_window: server.dropped_out_of_window,
         }],
@@ -796,6 +909,16 @@ pub fn grade(
             .collect()
     };
     out.phantoms = phantoms.len() as u64;
+    let h = server.late_claim_ticks;
+    out.late_claims.h = h;
+    let late_arrival: BTreeMap<u64, u64> = server.late_claim_arrivals.iter().copied().collect();
+    let mut delays: BTreeMap<u64, u64> = BTreeMap::new();
+    for &(_, d) in &server.late_verdicts {
+        *delays.entry(u64::from(d)).or_default() += 1;
+        out.late_claims.late_verdict_max_ticks =
+            out.late_claims.late_verdict_max_ticks.max(u64::from(d));
+    }
+    out.late_claims.late_verdicts = delays.into_iter().collect();
     let releases: BTreeSet<u64> = client.releases.iter().copied().collect();
     out.phantoms_confirmed = server
         .fires
@@ -826,6 +949,19 @@ pub fn grade(
                 after_poll_us: received as i64 - poll as i64,
                 after_end_us: (end > 0).then(|| received as i64 - end as i64),
             });
+        }
+    }
+    let server_hit: BTreeMap<u32, bool> = server
+        .unclaimed
+        .iter()
+        .map(|&(seq, hit)| (seq, hit != 0))
+        .collect();
+    let predicted_hits: BTreeSet<(u64, u32)> = client.predicted_hits.iter().copied().collect();
+    for seq in &phantoms {
+        match server_hit.get(seq) {
+            Some(true) => out.stale_aim.phantom_hit += 1,
+            Some(false) => out.stale_aim.phantom_missed += 1,
+            None => out.stale_aim.unknown += 1,
         }
     }
     let mut delta: BTreeMap<i64, u64> = BTreeMap::new();
@@ -901,6 +1037,37 @@ pub fn grade(
                 },
             }
         };
+        // The late-claim bar: every client-fired shot with no verdict, by its claim's fate.
+        if shot.outcome == ShotOutcome::NoVerdict && row != "phantom" {
+            let b = &mut out.late_claims;
+            match fate {
+                ClaimFate::LateOnly => match late_arrival.get(&shot.tick) {
+                    Some(&at) if at > shot.tick.saturating_add(h) => {
+                        b.claim_expired_by_delay += 1;
+                    }
+                    _ => b.unheard_claim_within_h += 1,
+                },
+                ClaimFate::DroppedRedundancy => b.claim_past_three += 1,
+                ClaimFate::NeverReceived => match ix.late.get(&shot.tick) {
+                    Some(&(place, false)) if usize::from(place) >= CLAIM_REDUNDANCY => {
+                        b.claim_past_three += 1;
+                    }
+                    _ => b.claim_never_received += 1,
+                },
+                ClaimFate::InTime | ClaimFate::Mismatch(..) => b.unheard_claim_within_h += 1,
+            }
+        }
+        if matches!(row, "fired_late" | "fired_synthesized_no_claim") {
+            let client_hit = predicted_hits.contains(&(shot.tick, claim_key(0, shot.seq as u8)));
+            let a = &mut out.stale_aim;
+            match (server_seq.and_then(|q| server_hit.get(&q)), client_hit) {
+                (Some(true), true) => a.both_hit += 1,
+                (Some(true), false) => a.server_hit_client_missed += 1,
+                (Some(false), true) => a.server_missed_client_hit += 1,
+                (Some(false), false) => a.both_missed += 1,
+                (None, _) => a.unknown += 1,
+            }
+        }
         // The synthesised or late frame beside it: its own tick, the server's fire tick, else
         // the nearest within the window.
         let beside = [Some(shot.tick), fired]
@@ -1343,6 +1510,33 @@ mod tests {
         assert_eq!(g.near_shots.total(), 0);
         assert_eq!(g.far_shots.one_interval_late, 1);
         assert_eq!(g.distance, vec![("one_interval_late", 10, 1)]);
+    }
+
+    #[test]
+    fn stale_aim_is_reported_for_shots_fired_on_a_synthesised_frame_or_late() {
+        let server = ServerShotLog {
+            fires: vec![(2, 203), (3, 300), (9, 400)],
+            synthesized: vec![300, 400],
+            unclaimed: vec![(2, 1), (3, 0), (9, 1)],
+            messages: 1000,
+            ..ServerShotLog::default()
+        };
+        let mut c = client(&[], &[(200, claim_key(0, 2)), (300, claim_key(0, 3))]);
+        c.predicted_hits = vec![(300, claim_key(0, 3))];
+        let g = one(
+            &[
+                shot(2, 200, ShotOutcome::NoVerdict),
+                shot(3, 300, ShotOutcome::NoVerdict),
+            ],
+            &server,
+            &c,
+        );
+        let a = g.stale_aim;
+        assert_eq!(
+            (a.server_hit_client_missed, a.server_missed_client_hit),
+            (1, 1)
+        );
+        assert_eq!((a.phantom_hit, a.phantom_missed, a.unknown), (1, 0, 0));
     }
 
     #[test]

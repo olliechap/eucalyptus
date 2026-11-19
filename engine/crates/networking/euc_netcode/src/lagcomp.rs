@@ -160,6 +160,8 @@ pub struct LagCompensationStats {
     pub live_fallbacks: u64,
     /// Verdicts on every connection's hit claims.
     pub verdicts: VerdictCounts,
+    /// Every connection's late claims (NETC-25 PR 2).
+    pub late_claims: LateClaimCounts,
 }
 
 /// One connection's counts, for anti-cheat (ACHT-01) to read: signals, never a punishment here.
@@ -179,6 +181,51 @@ pub struct ConnectionViewStats {
     pub ceiling_ticks: f64,
     /// Verdicts on this connection's hit claims.
     pub verdicts: VerdictCounts,
+    /// This connection's late claims (NETC-25 PR 2), apart from `verdicts`.
+    pub late_claims: LateClaimCounts,
+}
+
+/// Buckets of [`LateClaimCounts::delay_ticks`]: 0 to 15 ticks, and 16 or more.
+pub const LATE_DELAY_BUCKETS: usize = 17;
+
+/// What became of a connection's late claims (NETC-25 PR 2): claims from frames that arrived
+/// after their tick ran synthesised. Each claim lands in exactly one of `matched`, `expired`,
+/// `unmatched`, `duplicate`; `overflow` also counts the claims a full queue let go (each also
+/// classified as if expired). A matched claim's verdict is judged against the values the server
+/// stored at the shot's tick; it never changes damage.
+///
+/// Anti-cheat's accounting (the delegated review's Resolution, 2026-11-19): a late claim counts
+/// where its on-time twin would, or worse. A matched verdict that disagrees (`ServerOnly`, any
+/// `Rejected`) goes into [`VerdictCounts`] as on time; one that agrees (`Confirmed`, `Adjusted`,
+/// `Miss`) goes only into `agreed` here, so it never improves agreement. Unmatched late claims
+/// go into [`VerdictCounts::unmatched`] too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LateClaimCounts {
+    /// Matched to a shot the server fired, and judged.
+    pub matched: u64,
+    /// Of `matched`: verdicts that agreed (`Confirmed`, `Adjusted`, `Miss`), counted here only.
+    pub agreed: u64,
+    /// Of `matched`: `Rejected(FireRate)`, on a shot that overdrew its weapon's bucket.
+    pub fire_rate: u64,
+    /// Past the window, naming a shot the server fired with no claim: the shot stays unclaimed.
+    pub expired: u64,
+    /// Naming no shot the server fired: also in [`VerdictCounts::unmatched`].
+    pub unmatched: u64,
+    /// Naming a shot already claimed, on time or late: no verdict.
+    pub duplicate: u64,
+    /// Let go by a full queue, oldest first (each also classified as above).
+    pub overflow: u64,
+    /// Matched verdicts by delay in ticks from the claim's frame tick: `[k]` for k ticks, the last
+    /// bucket for 16 or more.
+    pub delay_ticks: [u64; LATE_DELAY_BUCKETS],
+}
+
+/// What became of one late claim, for [`LagCompensator::note_late_claim`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LateClaimFate {
+    Expired,
+    Unmatched,
+    Duplicate,
 }
 
 /// Verdicts by kind, and the client's shots the server traced with no claim.
@@ -438,6 +485,10 @@ pub struct HitResolved {
     pub verdict: HitVerdict,
     /// How far the shot was rewound.
     pub rewind_ms: f32,
+    /// 0 for a verdict on time; for a late claim's (NETC-25 PR 2), the ticks from the claim's
+    /// frame tick to the verdict's, 1 to the window `h`. A late verdict never changes damage, and anti-cheat keeps it apart
+    /// from on-time ones.
+    pub late_by_ticks: u32,
     /// The server's own trace of the hit, for anti-cheat's line-of-sight sampler (ACHT-05):
     /// set for a `Confirmed` or `Adjusted` hitscan hit traced in a rewound view, `None` for every
     /// other verdict. Projectiles send no `HitResolved`: they are judged where they land
@@ -479,6 +530,19 @@ pub struct LagCompensator {
     config: LagCompensationConfig,
     estimates: BTreeMap<ConnectionId, LagEstimate>,
     stats: LagCompensationStats,
+    /// Each unclaimed shot's server trace, while a soak records them (NETC-25); `None`
+    /// records and allocates nothing.
+    unclaimed: Option<Vec<UnclaimedShot>>,
+}
+
+/// A shot the server traced with no claim, in a soak's record (NETC-25): its shooter, tick
+/// and sequence number, and whether the server's own trace hit a replicated target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnclaimedShot {
+    pub conn: ConnectionId,
+    pub tick: u64,
+    pub shot_seq: u32,
+    pub server_hit: bool,
 }
 
 impl euc_ecs::Resource for LagCompensator {}
@@ -489,6 +553,23 @@ impl LagCompensator {
             config,
             estimates: BTreeMap::new(),
             stats: LagCompensationStats::default(),
+            unclaimed: None,
+        }
+    }
+
+    /// Turns the record of unclaimed shots on or off (NETC-25, for a soak).
+    pub fn set_unclaimed_record(&mut self, on: bool) {
+        match (on, self.unclaimed.is_some()) {
+            (true, false) => self.unclaimed = Some(Vec::new()),
+            (false, true) => self.unclaimed = None,
+            _ => {}
+        }
+    }
+
+    /// Moves the unclaimed shots recorded since the last drain into `out`.
+    pub fn drain_unclaimed(&mut self, out: &mut Vec<UnclaimedShot>) {
+        if let Some(rows) = &mut self.unclaimed {
+            out.append(rows);
         }
     }
 
@@ -793,6 +874,85 @@ impl LagCompensator {
         self.stats.verdicts.unclaimed += 1;
         if let Some(e) = self.estimates.get_mut(&conn) {
             e.stats.verdicts.unclaimed += 1;
+        }
+    }
+
+    /// [`Self::note_unclaimed`], and the shot's server trace while a soak records them.
+    pub fn note_unclaimed_shot(
+        &mut self,
+        conn: ConnectionId,
+        tick: u64,
+        shot_seq: u32,
+        server_hit: bool,
+    ) {
+        self.note_unclaimed(conn);
+        if let Some(rows) = &mut self.unclaimed {
+            rows.push(UnclaimedShot {
+                conn,
+                tick,
+                shot_seq,
+                server_hit,
+            });
+        }
+    }
+
+    /// Counts a late claim matched to `conn`'s shot and judged `verdict` under `check`, `delay`
+    /// ticks after the shot (NETC-25 PR 2). A shot traced with no claim (`unclaimed`) leaves
+    /// that count; an overdrawn shot (`Rejected(FireRate)`) never entered it. A verdict that
+    /// agrees is counted in [`LateClaimCounts::agreed`] only; any other in [`VerdictCounts`] as
+    /// on time.
+    pub fn note_late_verdict(
+        &mut self,
+        conn: ConnectionId,
+        verdict: &HitVerdict,
+        check: ViewCheck,
+        delay: u64,
+    ) {
+        let overdrawn = matches!(verdict, HitVerdict::Rejected(HitRejectReason::FireRate));
+        let agreed = matches!(
+            verdict,
+            HitVerdict::Confirmed { .. } | HitVerdict::Adjusted { .. } | HitVerdict::Miss
+        );
+        let bump = |v: &mut VerdictCounts, l: &mut LateClaimCounts| {
+            if !overdrawn {
+                v.unclaimed = v.unclaimed.saturating_sub(1);
+            }
+            if agreed {
+                l.agreed += 1;
+            } else {
+                v.add(verdict, check);
+            }
+            if overdrawn {
+                l.fire_rate += 1;
+            }
+            l.matched += 1;
+            l.delay_ticks[(delay as usize).min(LATE_DELAY_BUCKETS - 1)] += 1;
+        };
+        bump(&mut self.stats.verdicts, &mut self.stats.late_claims);
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            bump(&mut e.stats.verdicts, &mut e.stats.late_claims);
+        }
+    }
+
+    /// Counts a late claim of `conn`'s that got no verdict (NETC-25 PR 2): an unmatched one in
+    /// [`VerdictCounts::unmatched`] too, as on time. `overflow` when a full queue let it go.
+    pub fn note_late_claim(&mut self, conn: ConnectionId, fate: LateClaimFate, overflow: bool) {
+        let bump = |v: &mut VerdictCounts, l: &mut LateClaimCounts| {
+            match fate {
+                LateClaimFate::Expired => l.expired += 1,
+                LateClaimFate::Unmatched => {
+                    l.unmatched += 1;
+                    v.unmatched += 1;
+                }
+                LateClaimFate::Duplicate => l.duplicate += 1,
+            }
+            if overflow {
+                l.overflow += 1;
+            }
+        };
+        bump(&mut self.stats.verdicts, &mut self.stats.late_claims);
+        if let Some(e) = self.estimates.get_mut(&conn) {
+            bump(&mut e.stats.verdicts, &mut e.stats.late_claims);
         }
     }
 
