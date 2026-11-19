@@ -1327,6 +1327,12 @@ fn check_l(cap: &Cap, part: &RefPart, proof: &precise::Proof) -> (f64, f64) {
 
 /// Every class at `n` queries, then the loose runs at `loose` queries per class and setting.
 fn bars(n: u64, loose: u64, brute_every: u64) {
+    let fails = bar_fails(n, loose, brute_every);
+    assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
+}
+
+/// The bars' table, and every class and bar that failed.
+fn bar_fails(n: u64, loose: u64, brute_every: u64) -> Vec<String> {
     println!("| class | queries | uncertified | bound fails | d_lo fails | min (bound − |n − n*|) | min (d_ref − d_lo) | max bound | max |n − n*|/bound | max |d − d_ref| | max (d_ref − d_lo) | ref error (d, n) | L resid/pad | |e|/shift | brute − ref | fd − ref | iters mean/max | stops conv/repeat/none/flat/cap | v/e/f | precise ns | default ns, whole shape |");
     println!(
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
@@ -1436,7 +1442,7 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
             }
         }
     }
-    assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
+    fails
 }
 
 #[test]
@@ -2076,4 +2082,21 @@ fn phys34_a_stale_hull_buffer_is_caught() {
         .collect();
     println!("stale buffer moved: {moved:?}");
     assert!(moved.contains(&"hull, 255 vertices") && moved.contains(&"hull, at the 10 m cap"));
+}
+
+/// G8's third and fourth mutants: the shared pad halved on every path, and the double-double
+/// path skipped where |v| − L exceeds 4·pad. Each must fail a bar. A measurement at 10⁴ per
+/// class, ignored in the suite; `EUC_PHYS34_MUTANT` picks one.
+#[test]
+#[ignore = "a measurement: G8's path mutants through the bars, run in release"]
+fn phys34_path_mutants() {
+    let m: u8 = std::env::var("EUC_PHYS34_MUTANT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let was = precise::PATH_MUTANT.with(|c| c.replace(m));
+    let fails = bar_fails(10_000, 0, 0);
+    precise::PATH_MUTANT.with(|c| c.set(was));
+    println!("mutant {m}: {fails:#?}");
+    assert!(!fails.is_empty(), "mutant {m} was not caught");
 }

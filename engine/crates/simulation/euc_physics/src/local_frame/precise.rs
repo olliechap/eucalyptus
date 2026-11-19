@@ -284,6 +284,24 @@ thread_local! {
     pub(crate) static BUFFER_MUTANT: Cell<u8> = const { Cell::new(0) };
 }
 
+// PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double path
+// skipped where |v| − L exceeds 4·pad. Always 0 outside the mutation runs.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PATH_MUTANT: Cell<u8> = const { Cell::new(0) };
+}
+
+fn path_mutant() -> u8 {
+    #[cfg(test)]
+    {
+        PATH_MUTANT.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
 fn buffer_mutant() -> u8 {
     #[cfg(feature = "test-faults")]
     {
@@ -547,7 +565,10 @@ impl Frame {
             .fold(0.0f64, f64::max);
         let h = norm(d(capsule.segment.a)).max(norm(d(capsule.segment.b)));
         let shift = (ROT_K + 2.0) * EPS * norm(rel) * (1.0 + 1e-12);
-        let pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
+        let mut pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
+        if path_mutant() == 3 {
+            pad /= 2.0;
+        }
         Frame {
             seg,
             pts,
@@ -1013,7 +1034,8 @@ fn certify(
     // less and loses at most |v| − L ≤ 4·pad against the fine path, plus the pad (PHYS-34, G2
     // and G3). Either way this only tightens: the proof needs nothing but "any u gives L" and
     // "real points give U".
-    let fine = gt(len - l, 4.0 * frame.pad) || (as_cut() && gt(frame.size, 16.0 * len));
+    let fine = (gt(len - l, 4.0 * frame.pad) || (as_cut() && gt(frame.size, 16.0 * len)))
+        && path_mutant() != 4;
     let mut polish_open = false;
     if fine {
         (u, l, polish_open) = polish(frame, kept, u, l);

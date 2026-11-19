@@ -416,6 +416,7 @@ mod tests {
 
     mod phys29_rows;
     mod phys32_precise;
+    mod phys34_time;
 
     #[test]
     fn a_real_face_is_reproduced_bit_for_bit() {
