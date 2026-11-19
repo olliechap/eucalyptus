@@ -289,7 +289,8 @@ thread_local! {
 // PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double polish
 // skipped where |v| − L exceeds 2·pad, 5 the polish's trigger back at 4·pad, 6 U taken in `f64`
 // with the size term, 7 U always in double-double (the cost of the `f64` U, not a fault), 8 the
-// shared pad cut to a 32nd (3 is within the pad's margin: the worst L residual is 0.064 of half).
+// shared pad cut to a 32nd (3 is within the pad's margin: the worst L residual is 0.064 of half),
+// 9 the `f64` U taken up to 2·pad over L rather than 1.5.
 // Always 0 outside the mutation runs.
 #[cfg(test)]
 thread_local! {
@@ -1086,10 +1087,11 @@ fn certify(
     // edge), and L loses the part's reach times that. That loss shows in |v| − L itself:
     // wherever it exceeds 2·pad, the direction is polished in double-double and the better of
     // the two directions kept. U has no size term: in double-double, or in `f64` charged to the
-    // simplex where that is already within 2·pad of L. So, with U − L ≤ 2·pad (|v| − L ≤ 2·pad
-    // and U within ε of |v| on the double-double path), up − lo ≤ 4·pad and the chord is at
-    // most √(8·pad/|v|): PHYS-32's tightness bar (H7) is what sets the 2. Either way this only tightens: the proof needs
-    // nothing but "any u gives L" and "real points give U" (PHYS-34, G2).
+    // simplex where that is within 1.5·pad of L (below). So, with U − L ≤ 2·pad (|v| − L ≤
+    // 2·pad and U within ε of |v| on the double-double path), up − lo ≤ 4·pad and the chord is
+    // at most √(8·pad/|v|): PHYS-32's tightness bar (H7) is what sets the 2. Either way this
+    // only tightens: the proof needs nothing but "any u gives L" and "real points give U"
+    // (PHYS-34, G2).
     let cut = as_cut();
     let fine = if cut {
         gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
@@ -1103,12 +1105,17 @@ fn certify(
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    // U: in `f64` charged to the simplex where that already keeps U − L within 2·pad, so
-    // up − lo ≤ 4·pad as above; otherwise in double-double. Either is a real point's length.
+    // U: in `f64` charged to the simplex where that keeps U − L within 1.5·pad, so up − lo ≤
+    // 3.5·pad, half a pad inside the double-double path's worst; otherwise in double-double.
+    // At 2·pad the `f64` U reached the bar itself (one large triangle in 10⁵ at 2.197e-6, its
+    // bar 2.197e-6, before the shift and NORMAL_PAD terms). Either is a real point's length.
     let quick = (!cut && path_mutant() != 6).then(|| upper_fast(kept, weights));
     let dd_upper = match quick {
         None => cut && fine,
-        Some(q) => fine || path_mutant() == 7 || gt(q - l, 2.0 * frame.pad),
+        Some(q) => {
+            let k = if path_mutant() == 9 { 2.0 } else { 1.5 };
+            fine || path_mutant() == 7 || gt(q - l, k * frame.pad)
+        }
     };
     let up = match quick {
         _ if dd_upper => upper_dd(frame, kept, weights),

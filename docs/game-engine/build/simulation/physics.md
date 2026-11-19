@@ -1406,15 +1406,19 @@ query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; 
 1. No steady-state allocation (H11): fixed arrays for the covered classes, the simplex and its
    weights in `[_; 4]`, a hull buffer per thread taken while in use (G4); a golden of every
    result field, bit for bit, before and after (G5).
-2. The double-double polish triggered by |v| − L > 2·pad alone, with U always in double-double
-   (G2; the 2 follows from PHYS-32's tightness bar, see `local_frame/precise.rs`'s `certify`).
+2. The double-double polish triggered by |v| − L > 2·pad alone, and U with no size term: in
+   `f64` charged to the simplex (8ε·Σwᵢ|cᵢ|) where that is within 1.5·pad of L, else in
+   double-double (G2; the 2 follows from PHYS-32's tightness bar, see `local_frame/precise.rs`'s
+   `certify`).
 
 **Rejected: closed forms as GJK's warm start (J9, G1; G15).** A prototype converged in 0
 iterations but cost more than the 1 to 4 iterations it saved: per query, a field triangle 309 →
 458 ns and a mesh triangle 427 → 467 ns, a cuboid 33 to 133 ns faster, and the open field's mover
-time unchanged; with G2 it also put the normal's chord over PHYS-32's tightness bar on 1,139 of
-10⁵ large triangles and 147 of 10⁵ large cuboids (`ci-logs/phys34/time-by-class-g1-prototype.log`,
-`bars-g1-prototype.log`, `g1-warm-start-prototype.diff`, `reviews/phys34-g1-g10-report.md`).
+time unchanged. The rejection rests on time alone: the tightness failures first charged to it
+(1,139 of 10⁵ large triangles, 147 of 10⁵ large cuboids) were G2's first form's, which fails the
+same bar without it, and are gone with G2 as corrected (`ci-logs/phys34/time-by-class-g1-prototype.log`,
+`bars-g1-prototype.log`, `bars-g2.log`, `g1-warm-start-prototype.diff`,
+`reviews/phys34-g1-g10-report.md`).
 
 **Done when.** G6's allocation test reads 0 for every class; PHYS-32's bars hold on every path;
 the fine path's rate and the time per query by class, before

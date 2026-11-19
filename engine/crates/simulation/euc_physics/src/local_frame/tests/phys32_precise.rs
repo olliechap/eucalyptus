@@ -2090,8 +2090,9 @@ fn phys34_a_stale_hull_buffer_is_caught() {
 
 /// G8's path mutants: 3 the shared pad halved on every path, 4 the double-double polish
 /// skipped where |v| − L exceeds 2·pad, 5 its trigger back at 4·pad, 6 U in `f64` with the size
-/// term, 8 the pad cut to a 32nd. Each must fail a bar; 3 does not, as the pad's margin is
-/// wider than half (PHYS-34 report). A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
+/// term, 8 the pad cut to a 32nd, 9 the `f64` U up to 2·pad over L (caught at 10⁵ per class,
+/// not 10⁴). Each must fail a bar; 3 does not, as the pad's margin is wider than half (PHYS-34
+/// report). A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
 /// `EUC_PHYS34_MUTANT` picks one.
 #[test]
 #[ignore = "a measurement: G8's path mutants through the bars, run in release"]
