@@ -328,14 +328,16 @@ pub struct StepCounts {
 }
 
 /// One input message a client sent, in a soak's send record (NETC-25): its newest frame's tick,
-/// its frame count, clock sync's estimate of the server's tick when it went out, and the newest
-/// frame's hit claims.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// its frame count, clock sync's estimate of the server's tick when it went out, and the hit
+/// claims it carried.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SentInput {
     pub newest: u64,
     pub frames: u32,
     pub server_tick_estimate: f64,
-    pub claims: FrameClaims,
+    /// The hit claims the message carried: (tick, claims) for each of its newest
+    /// [`crate::CLAIM_REDUNDANCY`] frames that has any, oldest first.
+    pub claims: Vec<(u64, FrameClaims)>,
 }
 
 struct ClientState {
@@ -728,7 +730,12 @@ impl EnginePlugin for NetcodeClientPlugin {
                                             newest,
                                             frames: u32::try_from(frames).unwrap_or(u32::MAX),
                                             server_tick_estimate: st.sync.server_tick_estimate(),
-                                            claims: st.history.claims(newest),
+                                            claims: (newest
+                                                .saturating_sub(crate::CLAIM_REDUNDANCY as u64 - 1)
+                                                ..=newest)
+                                                .map(|t| (t, st.history.claims(t)))
+                                                .filter(|(_, c)| !c.is_empty())
+                                                .collect(),
                                         });
                                     }
                                 }

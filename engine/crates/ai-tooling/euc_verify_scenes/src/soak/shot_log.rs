@@ -80,7 +80,7 @@ wire_struct! {
         /// Ticks never sent as a message's newest frame: the client ran two ticks or more
         /// between sends (a hitch), so their frames went out only behind a newer one.
         pub unsent: Vec<u64>,
-        /// Each claim sent with a message's newest frame, once: (tick, [`claim_key`]).
+        /// Each claim sent, once, with the tick of the frame it rode: (tick, [`claim_key`]).
         pub claims_sent: Vec<(u64, u32)>,
         /// The client's upstream datagrams the conditioner dropped, where it counts them.
         pub up_lost: Option<u64>,
@@ -274,10 +274,12 @@ impl ClientSendRecorder {
                 }
             }
             self.newest = Some(self.newest.map_or(s.newest, |l| l.max(s.newest)));
-            for claim in s.claims.as_slice() {
-                let key = (s.newest, claim_key(claim.slot, claim.shot));
-                if self.log.claims_sent.len() < MAX_ROWS && self.seen.insert(key) {
-                    self.log.claims_sent.push(key);
+            for (tick, claims) in &s.claims {
+                for claim in claims.as_slice() {
+                    let key = (*tick, claim_key(claim.slot, claim.shot));
+                    if self.log.claims_sent.len() < MAX_ROWS && self.seen.insert(key) {
+                        self.log.claims_sent.push(key);
+                    }
                 }
             }
         }

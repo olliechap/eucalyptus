@@ -209,6 +209,31 @@ pub struct ShotPath {
     /// The cause of the synthesised or late frame beside it, and its distance in ticks.
     pub cause: Option<&'static str>,
     pub distance: Option<u64>,
+    /// Both sides' records within [`CONTEXT_TICKS`] of the predicted tick.
+    pub context: PathContext,
+}
+
+/// Ticks either side of a listed shot's predicted tick that its [`PathContext`] covers.
+pub const CONTEXT_TICKS: u64 = 16;
+
+/// Both sides' records near one listed shot, every tick in the server's numbering.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct PathContext {
+    /// The server's slot-0 shots: (sequence, tick).
+    pub server_fires: Vec<(u32, u64)>,
+    /// The client's predicted slot-0 shots: (sequence, tick).
+    pub client_shots: Vec<(u32, u64)>,
+    /// Claims the server took: (tick, slot << 8 | shot byte).
+    pub server_claims: Vec<(u64, u32)>,
+    /// Claims the client sent with a message's newest frame: (tick, slot << 8 | shot byte).
+    pub client_claims: Vec<(u64, u32)>,
+    pub synthesized: Vec<u64>,
+    /// Late frames: (tick, place, carried claims).
+    pub late: Vec<(u64, u8, bool)>,
+    /// Newest-frame ticks no message brought, less what the client never sent.
+    pub missing: Vec<u64>,
+    pub unsent: Vec<u64>,
+    pub deep: Vec<u64>,
 }
 
 /// One client's graded paths.
@@ -443,6 +468,52 @@ impl Index {
             .min_by_key(|&(_, d)| d)
     }
 
+    fn context(
+        &self,
+        tick: u64,
+        server: &ServerShotLog,
+        client: &ClientSendLog,
+        shots: &[ClientShot],
+    ) -> PathContext {
+        let lo = tick.saturating_sub(CONTEXT_TICKS);
+        let hi = tick.saturating_add(CONTEXT_TICKS);
+        let near = |t: u64| (lo..=hi).contains(&t);
+        PathContext {
+            server_fires: server
+                .fires
+                .iter()
+                .copied()
+                .filter(|&(_, t)| near(t))
+                .collect(),
+            client_shots: shots
+                .iter()
+                .filter(|s| near(s.tick))
+                .map(|s| (s.seq, s.tick))
+                .collect(),
+            server_claims: server
+                .claims
+                .iter()
+                .copied()
+                .filter(|&(t, _)| near(t))
+                .collect(),
+            client_claims: client
+                .claims_sent
+                .iter()
+                .copied()
+                .filter(|&(t, _)| near(t))
+                .collect(),
+            synthesized: self.synthesized.range(lo..=hi).copied().collect(),
+            late: self
+                .late
+                .range(lo..=hi)
+                .map(|(&t, &(place, claims))| (t, place, claims))
+                .collect(),
+            missing: self.missing.range(lo..=hi).copied().collect(),
+            unsent: self.unsent.range(lo..=hi).copied().collect(),
+            deep: self.deep.range(lo..=hi).copied().collect(),
+        }
+    }
+
     fn frame(&self, t: u64) -> &'static str {
         if !self.synthesized.contains(&t) {
             "real"
@@ -603,6 +674,7 @@ pub fn grade(
                 row,
                 cause: cause.map(Cause::name),
                 distance: beside.map(|(_, d)| d),
+                context: ix.context(shot.tick, server, client, shots),
             });
         }
     }
