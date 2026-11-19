@@ -493,7 +493,7 @@ impl UdpSoakReport {
             snapped,
         );
         out += &format!(
-            "  shots {}, verdicts heard {}, never heard {}, never fired by the server {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
+            "  shots {}, verdicts heard {}, never heard {}, no verdict by the give-up {} ({} unexplained); shot to verdict p50 {} p99 {} max {} ticks (reported on UDP)\n",
             self.unfired_shots.shots,
             sum(&|r| r.verdicts_heard),
             sum(&|r| r.verdicts_unheard),
@@ -1609,7 +1609,7 @@ pub fn judge(report: &mut UdpSoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} shots were never fired by the server with no late input beside them",
+                    "{} shots had no verdict with no late input beside them",
                     u.unexplained
                 ),
                 None,
@@ -1619,7 +1619,7 @@ pub fn judge(report: &mut UdpSoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {} shots were never fired by the server (the nightly rule)",
+                    "{} of {} shots had no verdict from the server (the nightly rule)",
                     u.unfired, u.shots
                 ),
                 Some(KNOWN_RED_UNFIRED),

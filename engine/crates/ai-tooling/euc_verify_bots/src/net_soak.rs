@@ -605,7 +605,7 @@ impl SoakReport {
             sum(&|r| r.resimulated_ticks),
         );
         out += &format!(
-            "  shots {}, never fired by the server {} ({} with no late input beside them); shot to verdict at the client p50 {} p99 {} max {} ticks (fence p99 {} max {}); within the spec row's {} ticks: {} (not judged, NETC-25)\n",
+            "  shots {}, no verdict {} ({} with no late input beside them); shot to verdict at the client p50 {} p99 {} max {} ticks (fence p99 {} max {}); within the spec row's {} ticks: {} (not judged, NETC-25)\n",
             sum(&|r| r.shots),
             sum(&|r| r.shots_unfired),
             sum(&|r| r.shots_unfired_unexplained),
@@ -1788,7 +1788,7 @@ pub fn judge(report: &mut SoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} shots were never fired by the server with no late input beside them",
+                    "{} shots had no verdict with no late input beside them",
                     u.unexplained
                 ),
             );
@@ -1797,7 +1797,7 @@ pub fn judge(report: &mut SoakReport) {
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {shots} shots were never fired by the server: each press was in an input frame that arrived late (NETC-25)",
+                    "{} of {shots} shots had no verdict from the server (NETC-25; the shot paths say why)",
                     u.unfired - u.excused
                 ),
             );
