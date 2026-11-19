@@ -28,6 +28,7 @@ use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
 pub(crate) mod composite;
+pub(crate) mod precise;
 pub(crate) use composite::composite_contact;
 
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
@@ -414,6 +415,7 @@ mod tests {
     use super::*;
 
     mod phys29_rows;
+    mod phys32_precise;
 
     #[test]
     fn a_real_face_is_reproduced_bit_for_bit() {
