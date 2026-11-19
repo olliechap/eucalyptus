@@ -501,6 +501,7 @@ reviews/tran11-row-proposal.md proposes one for a person, after a reference-VM r
 
 Still open:
 - Person check: on the dedicated-server reference VM, run `cargo test --release -p euc_transport -- --ignored bench_` and record the medians in reviews/tran11-row-proposal.md before the row is decided.
+- From TRAN-23's ruling (T23): the same reference-VM run also runs `cargo test --release -p euc_replication --test bench -- --ignored bench_replay_append --exact --nocapture`, the first reference sample for `verify/baselines/reference/euc_replication.json` (its `samples` are `[]`).
 - The row decision (a person, after that run; reviews/tran11-pr304-review.md recommends ≤ 0.1 ms, hard limit 0.2 ms, under the conditions it states).
 - AES-GCM, which would cut seal and open by a further 3× on CPUs with AES instructions, but is a wire and crypto change for a person.
 - An upstream report of RustCrypto `poly1305`'s slow autodetected AVX2 path.
@@ -1533,11 +1534,18 @@ it; the bench does not time either. What remains in the timed tick: `Motion::enc
 a first report divided by `write_delta_body`'s 19,442 calls instead),
 `write_snapshot` 6.5M, history `value_at` 6.4M, the plan sort 4.5M. TRAN-23 takes it.
 
+**Correction (TRAN-23's ruling, 2026-11-19).** Under valgrind the bench stops at "the writer
+fell behind": `Recorder::tick` ran 1,920 times, but `Motion::encode_delta_bits` only 12,750
+(150 pawns × 85 delta ticks). So these profiles cover about 86 working ticks, all inside the
+bench's untimed 120-tick warm-up, and the other calls returned early. The shares inside a
+working tick hold. The totals compare between the two trees only because both stopped at the
+same tick, and they are not the timed ticks.
+
 ### TRAN-23 The recorder's append within its mean on both machines
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-22 | todo |
+| P3b | M | TRAN-22 | review |
 
 **Goal.** `bench_replay_append`'s mean at or under REPL-09's 0.1 ms on the build machine and on
 the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the recorder's tick from
@@ -1558,6 +1566,14 @@ model line; it read Intel Xeon @ 2.10 GHz, 4 cores, on 2026-11-14. Raw:
 per-call overhead around it (the erased call, the reader and writer set-up). Keep TRAN-22's total
 equivalence and its property test. The callgrind output is in
 `ci-logs/tran22-callgrind-after-inclusive.txt`.
+
+**Re-scoped by the plan ruling** (`reviews/tran23-plan-review.md`, delegated review,
+2026-11-19, section 8 and T25). The failure that opened this WP was contention on a shared host,
+not code speed: main meets the 0.1 ms mean on a quiet 2.10 GHz host with no code change. So
+TRAN-23 closes on the measurement criterion alone. The word-at-a-time delta encoder (step 2) is
+approved as a design and moves to TRAN-28, at P4 and off the P3b → P4 gate. The recorder's
+remaining shared costs, `history.value_at` and `order_plan` (step 3), are on the live send path
+and move to REPL-35. No TRAN-23 change touches engine code.
 
 **The measurement question, for a ruling with data.** Run a fixed pure-CPU calibration loop
 beside the bench on both machines and report its spread, so the ruling knows how much of the
@@ -1581,7 +1597,67 @@ for 10 s (`DisconnectReason::Timeout`, REPL-33's stall rule, armed per message i
 `euc_replication`). A generic reliable-stall disconnect in transport itself, so every reliable
 user gets it, is a candidate for this module; it is not in TRAN-23's Done when.
 
-**Review.** A plan ruling before code, as a transport change.
+**Review.** A plan ruling before code, as a transport change. Ruling:
+`reviews/tran23-plan-review.md` (delegated review, 2026-11-19), approved with conditions T1 to T26.
+
+**Resolution (delegated review, 2026-11-19): how a cloud host's figure is judged** (T5, confirmed
+by the ruling's section 8). Until the dedicated-server reference VM has samples, a cloud host's
+figure is judged by margin, never by scaling:
+- **A pass.** A run with the host header passes when its plain mean is at most 0.1 ms and the
+  bench's hard-limit assert holds. Noise only adds time, so a noisy pass still counts.
+- **A valid run** has all three of: the calibration median at most 1.05 times its fastest; steal
+  at most 1% over the run, where it can be read; and the plain mean at most 1.25 times the
+  least-of-three mean.
+- **A fail.** A valid run over 0.1 ms fails. A run over 0.1 ms that is not valid is inconclusive:
+  never a pass, and rerun later.
+- **The count.** A machine meets the Done when with the first three runs of one session that are
+  not inconclusive, all passing. Every run made is reported. A valid fail anywhere in that
+  session fails it. A host that gives only inconclusive runs over three sessions is reported for
+  a measurement ruling; it neither satisfies nor blocks.
+- **Scaling by the calibration loop is rejected:** the loop has no memory traffic, so its ratio
+  does not carry across microarchitectures, and it runs before the bench, so it misses
+  contention during it. Instruction counts track code changes and regressions; they are not a
+  budget.
+- **The two machines** (ruling 3). "The build machine and the dashboard thread's machine" is
+  read as two different cloud containers of at least 4 cores, each with three runs judged as
+  above and each run's host fields (CPU family, model and stepping, load average, steal, commit
+  and tree, plain and least-of-three mean). Neither is reference hardware. The reference-VM
+  measurement stays a person check in TRAN-11 and the perf gate's runner class, outside this WP.
+- **Single-run outliers** (ruling 4) are reported, not judged. The hard limit is judged, as
+  REPL-09 decided, on each tick's least over three runs: a least-of-three worst over 0.3 ms
+  fails.
+- **The bar does not change** (T4): REPL-09's 0.1 ms target and 0.3 ms hard limit, the plain
+  mean as the gate statistic, the bench's asserts, `verify/gates` and `verify/baselines`.
+
+**Built (measurement only, no code change).** `bench_replay_append` at main `01a1485b` (tree
+`90732404`, clean, `--release`, rustc 1.99.0), three runs each with its host header, load
+average and steal, run by `tools/tran23/tran23-runs.sh` in the shared folder. Plain mean ms a
+tick, with the least-of-three mean, the ratio, steal and the least-of-three worst tick:
+
+| Host | Run 1 | Run 2 | Run 3 | Verdict |
+|---|---|---|---|---|
+| A: build machine, boot id `b0291887`, Xeon @ 2.10 GHz family 6 model 207 stepping 2, 4 cores | 0.0549 (0.0508, 1.08, 0.35%, 0.070) | 0.0550 (0.0511, 1.08, 0.51%, 0.072) | 0.0598 (0.0514, 1.16, 0.34%, 0.071) | three valid passes |
+| B: the physics thread's container, boot id `222b468e`, Xeon @ 2.10 GHz family 6 model 207 stepping 2, 4 cores | 0.0667 (0.0609, 1.10, 0.15%, 0.125) | 0.0657 (0.0601, 1.09, 0.46%, 0.095) | 0.0755 (0.0600, 1.26, 0.15%, 0.088) | three passes; runs 1 and 2 valid, run 3 a noisy pass (ratio over 1.25) |
+
+- **Two machines.** The hosts are different containers (boot ids `b0291887` and `222b468e`, both
+  hostname `vm`) with the same CPU line, family, model and stepping; host B's calibration loop is
+  about 13% slower (fastest 43.5 against 38.5 ms). Each host's three runs are its first session's
+  runs, none inconclusive, all passing: the Done when is met on both, under the Resolution above.
+  The load average before each run (2.5 to 2.8) is the lag of the release build just before; it
+  was under 1 when each script started.
+- **Host B's calibration.** Ten idle calls: the median at most 1.026 times the fastest in each;
+  over all 50 runs fastest 43.5 ms, median 43.9 ms, slowest 49.5 ms. Single-run worst ticks
+  reached 1.599 ms, 0 to 3 a run over 0.3 ms (reported, T26).
+- **Host A's calibration.** Ten idle calls of the loop: the median at most 1.023 times the
+  fastest in each; over all 50 runs fastest 38.5 ms, median 39.2 ms, slowest 42.5 ms. Single-run
+  worst ticks reached 0.506 ms, 0 to 2 a run over 0.3 ms (reported, T26). An earlier session on
+  the same host (`ci-logs/tran23-step1-01a1485b.log`, without steal or the CPU fields) gave
+  0.0726, 0.0558 and 0.0550 ms.
+- **The profile** (`ci-logs/tran23-callgrind-main-inclusive.txt`) covers about 86 working ticks
+  inside the bench's untimed warm-up, as TRAN-22's did (see its Built note). Inside a working
+  tick, `Motion::encode_delta_bits` is 18.8M of `Recorder::tick`'s 66.4M instructions (28%),
+  1,477 a call. TRAN-28 measures past the warm-up.
+- **Logs:** `ci-logs/tran23-runs-hostA-b0291887.log`, `ci-logs/tran23-runs-hostB-222b468e.log`.
 
 ### TRAN-24 Seed the round trip from the handshake
 
@@ -1762,6 +1838,51 @@ it.
   other thread's work (load 1.6 to 2.0 from the build just before and the bench itself; headers
   now carry `wmem_max`): 4096 KB granted, 0 lost, 0 kernel drops, the flood adding a median
   0.164 ms (0.154 to 0.168), against the old 4 MB row's 0.178 (ci-logs/tran27-bench-default/).
+
+### TRAN-28 A word-at-a-time delta encoder from a field table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TRAN-22, TRAN-23 | todo |
+
+**Goal.** Cut `Motion::encode_delta_bits`' cost (about 1,480 instructions a call, 28% of the
+replay recorder's working tick) on every host. Filed by TRAN-23's plan ruling
+(`reviews/tran23-plan-review.md`, delegated review, 2026-11-19, section 8, ruling 2): this was
+TRAN-23's step 2. The 0.1 ms append target is already met on a quiet 2.10 GHz host with no code
+change, so this is not on the P3b → P4 gate; it is worth doing for margin, because the append's
+cost scales with the bytes that change (`bench_replay_append_heavy` is at 0.14 ms, reported).
+
+**Scope.** That ruling is this WP's plan ruling: T6 to T17, with T14 as amended. A change of
+design needs a new ruling. In short:
+- **A table and one helper** (T6). For each `many` shape the derive emits a hidden `const` table
+  of `NetWord { bits, limit }` in sent-field order, and one hand-written, unit-tested `__derive`
+  helper computes the delta from two slices and the table. The derive gains no second per-field
+  generator.
+- **The trait keeps its reader method** (T7). A new hidden slice method is added, with a default
+  that wraps the readers; replication's `delta_encode` calls it.
+- **Loads** (T8). A field wider than fits a `u64` window at its bit offset is read from a 16-byte
+  `u128::from_le_bytes` window or by two loads; every window is bounded at the slice end by a
+  zero-filled copy; a 64-bit width is masked without `1 << 64`; no `unsafe`.
+- **Errors stay identical** (T9): short input takes the reader path.
+- **Flags** (T10): mask bit i is field i, least significant bit first, in chunks of up to 64.
+- **What qualifies does not change** (T11), and fieldless enums, `[]`, a single `Inner` field
+  and primitive words keep their current code (T12). Span coalescing is deferred (T13).
+
+**Tests.** T15's helper tests over random tables (every width 1 to 64 at every bit offset,
+field counts 1, 2, 16, 63, 64, 65 and 130, cut-short and padded slices), the slice method
+against the value path over the derived types listed there, and TRAN-22's tests unedited. T16's
+eleven mutations, each caught by a named test, logged.
+
+**Done when.** `cargo test -p euc_transport -p euc_transport_macros -p euc_replication -p
+euc_gameplay_net`; `cargo run -p xtask -- ci`; `Recorder::tick`'s instructions per delta tick
+cut by at least 10%, measured before and after past the bench's warm-up (T14 as amended: a
+profiling-only fixture whose sink keeps up, or collection from tick 120, with
+`encode_delta_bits`' call count shown to be 150 times the delta ticks profiled); every Class A
+pin in T17 unchanged; interleaved before-and-after bench runs judged under TRAN-23's Resolution
+(T18). If the floor is missed, stop and report.
+
+**Review.** Plan ruled (TRAN-23's ruling). A codec change: networking code gets a person's
+review.
 
 ## Module rules for implementers
 

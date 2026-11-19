@@ -603,6 +603,23 @@ Still open:
   intrinsic kernels are scheduled (they need `euc_math` on README §7.3's `unsafe` list).
 - Person check: approve the golden hash in `culling_results_are_pinned`.
 
+### MATH-13 A word-at-a-time `BitReader` refill
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** `euc_math`'s `BitReader` refills byte by byte. A refill that loads up to a word at a
+time (bounded at the slice end, little-endian by construction, no `unsafe`) helps every decoder
+on one code path. Filed by TRAN-23's plan ruling (`reviews/tran23-plan-review.md`, delegated
+review, 2026-11-19, T23), as the simpler alternative to transport-only fast paths.
+
+**Tests.** Every read width at every bit offset against today's reader, cut-short input giving
+the same errors, and the transport and replication pins unchanged.
+
+**Done when.** `cargo test -p euc_math -p euc_transport -p euc_replication`; `cargo run -p xtask
+-- ci`; decoders' instructions before and after, reported.
+
 ## Module rules for implementers
 
 1. Right-handed, Y-up, −Z forward, metres, radians.

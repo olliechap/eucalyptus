@@ -1768,7 +1768,11 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
     (0.046 ms at `c1e858fb`; 0.066 to 0.073 ms before TRAN-22 at `6a280e64`). So the target is
     missed on a 2.10 GHz host and met on a 2.30 GHz host; it is not plainly met. TRAN-23 asks
     for a ruling on how a host's figure is judged (TRAN-22's Built note,
-    `dashboard/capture/raw-p3b/TRAN-22/bench.txt`).
+    `dashboard/capture/raw-p3b/TRAN-22/bench.txt`). Its ruling (2026-11-19) judges a cloud
+    host's figure by margin, with noise able to make a run inconclusive but never a pass; that
+    failure was contention, and at main `01a1485b` two different 2.10 GHz hosts measured 0.055
+    to 0.060 ms and 0.066 to 0.076 ms, three passes each (the transport build spec's TRAN-23
+    note).
   - **The bench is `#[ignore]`.** Only the perf gate runs it, so a regression does not show in
     `xtask ci`.
   - **Why this fixture is the gated one.** Its pawn changes a 19-byte `Motion` and a `Pose`
@@ -2995,3 +2999,27 @@ then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
 `cargo run -p xtask -- ci`.
 
 **Review.** The targets link no feature a shipped build lacks.
+
+### REPL-35 The replay recorder's shared costs: `value_at` and the plan sort
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TRAN-28 | todo |
+
+**Goal.** After TRAN-28, the replay recorder's tick still spends instructions in history
+`value_at` (6.4M of 66.4M in a working tick at TRAN-22's profile) and the plan sort in
+`order_plan` (4.5M). Both are shared with the live send path: gather and the live send call
+`value_at`, and `flush_plan` calls `order_plan`, whose key `(Reverse(offset), net.index())` sets a
+snapshot's wire order. Filed by TRAN-23's plan ruling (`reviews/tran23-plan-review.md`,
+delegated review, 2026-11-19, T19): this was TRAN-23's step 3, and it is not transport's work.
+
+**Scope.** Measure both after TRAN-28, with instruction shares per delta tick past the bench's
+warm-up, on the replay recorder and on `bench_repl_16x60`. Propose cuts that keep the wire order
+byte for byte (the key is unique, so a different sort can keep it). The reader set-up in
+`delta_encode` is not in scope: it is about 1% of the tick, and TRAN-28's slice method removes it.
+
+**Done when.** A plan ruling first. Then `cargo test -p euc_replication`; `cargo run -p xtask --
+ci`; every payload pin, the bandwidth goldens and `tests/golden/replay.txt` unchanged.
+
+**Review.** Networking code gets a person's review; a plan ruling before code, since this is the
+live send path.
