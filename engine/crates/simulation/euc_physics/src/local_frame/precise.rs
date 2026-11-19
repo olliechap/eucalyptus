@@ -295,6 +295,25 @@ fn buffer_mutant() -> u8 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The paths as G5's golden was cut (before G2 and G1): the double-double path also
+    /// whenever the part reaches past 16|v|, and no warm start. So the golden keeps pinning the
+    /// storage (H11) while the paths change on purpose.
+    pub(crate) static AS_CUT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn as_cut() -> bool {
+    #[cfg(test)]
+    {
+        AS_CUT.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// The hull buffer while a [`Frame`] holds it; put back on drop.
 struct HullBuf(Vec<D3>);
 
@@ -907,7 +926,7 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
     (u, l, open)
 }
 
-/// [`upper_dd`] in `f64`, for parts within 16|v|: the combination of the rounded vertices,
+/// [`upper_dd`] in `f64`, for any part, with its rounding term: the combination of the rounded vertices,
 /// plus the rounding of forming it. Each vertex is a subtraction (ε per component, so the
 /// rounded vertex is within EPS·√3·`size` of the exact difference), and the combination is at
 /// most four products and sums of points up to 2√3·`size` long, with weights summing to 1
@@ -988,12 +1007,13 @@ fn certify(
 ) -> Option<Bounds> {
     // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
     // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
-    // edge), and L loses the part's reach times that. Wherever |v| − L exceeds the rounding
-    // budget (4·pad), or the part reaches past 16|v| where that loss is bound to, the direction
-    // and the upper bound are taken in double-double and the better of the two directions
-    // kept. Elsewhere `f64` costs less and loses under the pad. Either way this only tightens:
-    // the proof needs nothing but "any u gives L" and "real points give U".
-    let fine = gt(frame.size, 16.0 * len) || gt(len - l, 4.0 * frame.pad);
+    // edge), and L loses the part's reach times that. That loss shows in |v| − L itself:
+    // wherever it exceeds the rounding budget (4·pad), the direction and the upper bound are
+    // taken in double-double and the better of the two directions kept. Elsewhere `f64` costs
+    // less and loses at most |v| − L ≤ 4·pad against the fine path, plus the pad (PHYS-34, G2
+    // and G3). Either way this only tightens: the proof needs nothing but "any u gives L" and
+    // "real points give U".
+    let fine = gt(len - l, 4.0 * frame.pad) || (as_cut() && gt(frame.size, 16.0 * len));
     let mut polish_open = false;
     if fine {
         (u, l, polish_open) = polish(frame, kept, u, l);
@@ -1309,22 +1329,24 @@ mod tests {
             up >= true_d - 1e-13 && up_dd >= true_d - 1e-13,
             "{up} {up_dd} {true_d}"
         );
-        // Through the certificate the query uses, on both paths: `size` past 16|v| forces the
-        // double-double one. Its U must stay a real point's distance.
+        // Through the certificate the query uses, on both paths: a pad of 0 puts |v| − L over
+        // 4·pad and forces the double-double one (G2), a pad of |v| − L keeps `f64`. Either way
+        // U must stay a real point's distance.
         let len = norm(p);
         let u = scale(p, 1.0 / len);
-        for size in [0.5, 100.0] {
+        let l = frame.support_gap(u);
+        assert!(len - l > 0.0, "{len} {l}");
+        for pad in [0.0, len - l] {
             let frame = Frame {
                 seg: frame.seg,
                 pts: frame.pts.clone(),
-                size,
+                pad,
                 ..frame
             };
-            let b =
-                certify(&frame, &kept, &w, len, u, frame.support_gap(u), 0.0).expect("certified");
-            assert!(b.fine || size < 16.0 * len, "{size}");
-            assert!(b.up >= true_d - 1e-13, "{} {true_d} {size}", b.up);
-            assert!(b.dist_lo <= true_d, "{} {true_d} {size}", b.dist_lo);
+            let b = certify(&frame, &kept, &w, len, u, l, 0.0).expect("certified");
+            assert_eq!(b.fine, pad == 0.0, "{pad}");
+            assert!(b.up >= true_d - 1e-13, "{} {true_d} {pad}", b.up);
+            assert!(b.dist_lo <= true_d, "{} {true_d} {pad}", b.dist_lo);
         }
     }
 

@@ -1988,7 +1988,9 @@ fn golden(n: u64) -> Vec<(&'static str, String, u64)> {
 }
 
 fn golden_check(n: u64, want: &[&str]) {
+    let was = precise::AS_CUT.with(|c| c.replace(true));
     let got = golden(n);
+    precise::AS_CUT.with(|c| c.set(was));
     for (name, hex, none) in &got {
         println!("golden {n} {name}: {hex} ({none} None)");
     }
@@ -2060,10 +2062,12 @@ fn phys34_golden() {
 /// moves the golden of every class with a hull of more than eight points.
 #[test]
 fn phys34_a_stale_hull_buffer_is_caught() {
+    let cut = precise::AS_CUT.with(|c| c.replace(true));
     let was = precise::BUFFER_MUTANT.with(|c| c.replace(1));
     let got = golden(200);
     precise::BUFFER_MUTANT.with(|c| c.set(was));
     let clean = golden(200);
+    precise::AS_CUT.with(|c| c.set(cut));
     let moved: Vec<&str> = got
         .iter()
         .zip(&clean)
