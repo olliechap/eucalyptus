@@ -284,8 +284,9 @@ thread_local! {
     pub(crate) static BUFFER_MUTANT: Cell<u8> = const { Cell::new(0) };
 }
 
-// PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double path
-// skipped where |v| − L exceeds 2·pad. Always 0 outside the mutation runs.
+// PHYS-34's G8 path mutants: 3 the shared pad halved on every path, 4 the double-double polish
+// skipped where |v| − L exceeds 2·pad, 5 the polish's trigger back at 4·pad, 6 U taken in `f64`.
+// Always 0 outside the mutation runs.
 #[cfg(test)]
 thread_local! {
     pub(crate) static PATH_MUTANT: Cell<u8> = const { Cell::new(0) };
@@ -1039,7 +1040,8 @@ fn certify(
     let fine = if cut {
         gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
     } else {
-        gt(len - l, 2.0 * frame.pad)
+        let k = if path_mutant() == 5 { 4.0 } else { 2.0 };
+        gt(len - l, k * frame.pad)
     } && path_mutant() != 4;
     let mut polish_open = false;
     if fine {
@@ -1047,7 +1049,7 @@ fn certify(
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    let up = if fine || !cut {
+    let up = if (fine || !cut) && path_mutant() != 6 {
         upper_dd(frame, kept, weights)
     } else {
         upper(frame, kept, weights)

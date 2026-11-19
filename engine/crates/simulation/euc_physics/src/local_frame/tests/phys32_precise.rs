@@ -2084,9 +2084,10 @@ fn phys34_a_stale_hull_buffer_is_caught() {
     assert!(moved.contains(&"hull, 255 vertices") && moved.contains(&"hull, at the 10 m cap"));
 }
 
-/// G8's third and fourth mutants: the shared pad halved on every path, and the double-double
-/// path skipped where |v| − L exceeds 2·pad. Each must fail a bar. A measurement at 10⁴ per
-/// class, ignored in the suite; `EUC_PHYS34_MUTANT` picks one.
+/// G8's path mutants: 3 the shared pad halved on every path, 4 the double-double polish
+/// skipped where |v| − L exceeds 2·pad, 5 its trigger back at 4·pad, 6 U in `f64`. Each must
+/// fail a bar. A measurement at 10⁴ per class (`EUC_PHYS34_N`), ignored in the suite;
+/// `EUC_PHYS34_MUTANT` picks one.
 #[test]
 #[ignore = "a measurement: G8's path mutants through the bars, run in release"]
 fn phys34_path_mutants() {
@@ -2094,8 +2095,12 @@ fn phys34_path_mutants() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(3);
+    let n: u64 = std::env::var("EUC_PHYS34_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000);
     let was = precise::PATH_MUTANT.with(|c| c.replace(m));
-    let fails = bar_fails(10_000, 0, 0);
+    let fails = bar_fails(n, 0, 0);
     precise::PATH_MUTANT.with(|c| c.set(was));
     println!("mutant {m}: {fails:#?}");
     assert!(!fails.is_empty(), "mutant {m} was not caught");
