@@ -1390,6 +1390,48 @@ list.
 **Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
 holds with the certificate. `cargo run -p xtask -- ci`.
 
+### PHYS-34 The precise query's cost: allocation-free, warm-started, one tightness trigger
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | PHYS-32 | todo |
+
+**Goal.** PHYS-32's precise mode is cheap enough for PHYS-25 PR B's mover to make every swept
+query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; the plan is
+`reviews/phys34-plan.md` and its ruling, conditions G1 to G14, is `reviews/phys34-plan-review.md`.
+**Merges before PHYS-25 PR B.**
+
+**Scope.**
+0. The support line (R55) and face-plane lines (R56) with their unit tests (G7).
+1. No steady-state allocation (H11): fixed arrays for the covered classes, the simplex and its
+   weights in `[_; 4]`, a hull buffer per thread taken while in use (G4); a golden of every
+   result field, bit for bit, before and after (G5).
+2. Closed forms for segment against triangle and against cuboid as a warm start for GJK, never
+   as the result: L, U, the feature and the witness come from today's code (G1).
+3. The double-double path triggered by |v| − L > 4·pad alone (G2, G3). No new constant.
+
+**Done when.** G6's allocation test reads 0 for every class; PHYS-32's bars hold on every path;
+the closed forms' 10⁶-case checks; the fine path's rate and the time per query by class, before
+and after; G8's mutations caught; `cargo run -p xtask -- ci`; a debug-on run (G9).
+
+### PHYS-35 Dense floors' query cost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-25 | todo |
+
+**Goal.** A character on a dense mesh floor (0.25 m triangles and finer) costs no more per tick
+than today's controller, with PHYS-25 PR B's mover. Filed by R77 of
+`reviews/phys25-prb-measurement-plan-review.md`; PR B reports dense floors only (R74(6)).
+**Off the P3b → P4 gate.**
+
+**Scope.** Measure dense floors and row M under PR B's mover, by class and by kind; find the
+lever (candidate culling, face-line screening, a per-mesh cache) and apply it within the
+mover's proof.
+
+**Done when.** Dense floors and row M meet R74(4)'s 2× of today's, measured as R76 says;
+`cargo run -p xtask -- ci`.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
