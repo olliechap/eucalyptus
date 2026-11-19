@@ -688,6 +688,58 @@ passes on `main`; `cargo run -p xtask -- ci`.
 **Review.** Filed with NETC-27 on the reviewer's ruling of 2026-11-14. It touches `engine/ci`,
 a protected area: the plan goes to review first.
 
+### VER-15 The bench host header: CPU family, model, stepping and steal
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** `euc_verify_harness::bench::host_header()` adds the CPU family, model and stepping from
+`/proc/cpuinfo` (a cloud model line such as "Intel(R) Xeon(R) Processor @ 2.10GHz" does not name
+the microarchitecture), and a helper that reports steal time over a bench from the first line of
+`/proc/stat` before and after ("n/a" where it cannot be read). Filed by TRAN-23's plan ruling
+(`reviews/tran23-plan-review.md`, delegated review, 2026-11-19, T23): TRAN-23's measurement
+Resolution judges a run's validity by steal, and today a shell wrapper records it.
+
+**Tests.** The header names the three fields on Linux and says `unknown` elsewhere; steal over a
+busy loop parses and is between 0 and 100%.
+
+**Done when.** `cargo test -p euc_verify_harness`; `cargo run -p xtask -- ci`; replication's
+budget benches print the new fields.
+
+### VER-16 An instruction-count report for hot-path benches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | VER-15 | todo |
+
+**Goal.** A report, not a gate: the instructions a hot-path bench spends per measured unit (for
+example `Recorder::tick` per delta tick past the warm-up), on CI hosts, so code changes and
+regressions show whatever the host's noise. Filed by TRAN-23's plan ruling (T23). Instructions
+are not time, so this never replaces a budget in milliseconds; whether it ever becomes a gate is
+a person's decision.
+
+**Scope.** Name the benches it covers, how instructions are counted where `perf` counters are not
+readable (callgrind's instruction counts work in any container), and how the measured units are
+cut out of a bench's warm-up.
+
+**Done when.** `cargo run -p xtask -- ci`; the report runs on `bench_replay_append` and
+`bench_repl_16x60` and its numbers repeat within 1% on one tree.
+
+### VER-17 Benches name the ticks over their hard limit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** A bench that judges a hard limit on each tick's least over several runs (REPL-09's
+`bench_replay_append`, 0.3 ms) prints, for each run, the tick indices over the limit, so a
+repetition at the same tick across runs is visible: one that repeats is a code fault, one that
+does not is host preemption. Filed by TRAN-23's plan ruling (ruling 4 and T23).
+
+**Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`; the indices print in
+`bench_replay_append`'s output without changing what it asserts.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
