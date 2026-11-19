@@ -105,6 +105,11 @@ pub(crate) struct Proof {
     pub pad: f64,
     /// The bound on the common shift |e|.
     pub shift: f64,
+    /// U plus the pad: the upper bound on the shifted part's core distance.
+    pub up: f64,
+    /// Whether the double-double path ran, and whether its polish ended still raising L.
+    pub fine: bool,
+    pub polish_open: bool,
     /// The capsule's centre in the part's (or compound's) axes, as computed.
     pub lc: D3,
 }
@@ -267,6 +272,14 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
 /// So `pad` = 24·EPS·size + 130·EPS·h + (`ROT_K` + 2)·EPS·m + 3·EPS·size bounds every non-rigid
 /// rounding between the true geometry and the computed L. It moves each support function by at
 /// most `pad`, so L ≥ (the true geometry's, shifted by e) L − `pad`, and so on for U.
+///
+/// The L term uses 2·5.5·√3 + √3 < 20.8 of the 27·EPS·size taken. The rest covers the last
+/// three steps of [`certify`]: lo = L − pad, up = U + pad and dist_lo = lo − shift − r each
+/// round by EPS/2 of their result, and each result is under 2√3·`size` (every point of C is,
+/// and r is no more than any part point's distance from the capsule centre, which lies on the
+/// segment, wherever dist_lo ≥ 0): 3√3·EPS·size < 5.2·EPS·size in all. `upper`'s rounding
+/// is inside its own 32·EPS term. Where dist_lo < 0 by more than the part's size, its last
+/// rounding (EPS/2·r) is far less than the overlap it reports.
 struct Frame {
     seg: [D3; 2],
     pts: Vec<D3>,
@@ -635,7 +648,7 @@ fn refined(frame: &Frame, kept: &[Vert]) -> Option<D3> {
 /// next step gains less than its rounding in |v|²; but a step that gains 1e-25 in |v|² can turn
 /// u by 1e-12 rad, and L drops by the part's reach times that: a segment square to a flat cell
 /// with its end within 1e-12 m of being over a vertex stops on the vertex with L 2e-12 short.
-fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64) {
+fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool) {
     let mut simplex: Vec<Vert> = kept.to_vec();
     if let Some(ur) = refined(frame, &simplex) {
         let lr = frame.support_gap(ur);
@@ -643,7 +656,9 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64) {
             (u, l) = (ur, lr);
         }
     }
-    for _ in 0..3 {
+    // Whether the third step still raised L: the polish may not have converged.
+    let mut open = false;
+    for step in 0..3 {
         let w = frame.vert(support(&frame.seg, scale(u, -1.0)), support(&frame.pts, u));
         if simplex.iter().any(|k| k.s == w.s && k.p == w.p) {
             break;
@@ -660,8 +675,9 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64) {
             break;
         }
         (u, l) = (ur, lr);
+        open = step == 2;
     }
-    (u, l)
+    (u, l, open)
 }
 
 /// [`upper_dd`] in `f64`, for parts within 16|v|: the combination of the rounded vertices,
@@ -708,6 +724,67 @@ fn upper_dd(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
         best = best.min(dd_dot(*ci, *ci).sqrt().value());
     }
     best * (1.0 + 8.0 * EPS)
+}
+
+/// The certificate from GJK's end: its last simplex and weights, |v|, and the direction u with
+/// its L. Everything the bounds are made of is here, in one place, so that the tests reach the
+/// same code as [`contact_tuned`].
+struct Bounds {
+    u: D3,
+    l: f64,
+    up: f64,
+    normal_err: f64,
+    dist_lo: f64,
+    fine: bool,
+    polish_open: bool,
+}
+
+fn certify(
+    frame: &Frame,
+    kept: &[Vert],
+    weights: &[f64],
+    len: f64,
+    mut u: D3,
+    mut l: f64,
+    r: f64,
+) -> Option<Bounds> {
+    // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
+    // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
+    // edge), and L loses the part's reach times that. Wherever |v| − L exceeds the rounding
+    // budget (4·pad), or the part reaches past 16|v| where that loss is bound to, the direction
+    // and the upper bound are taken in double-double and the better of the two directions
+    // kept. Elsewhere `f64` costs less and loses under the pad. Either way this only tightens:
+    // the proof needs nothing but "any u gives L" and "real points give U".
+    let fine = gt(frame.size, 16.0 * len) || gt(len - l, 4.0 * frame.pad);
+    let mut polish_open = false;
+    if fine {
+        (u, l, polish_open) = polish(frame, kept, u, l);
+    }
+    // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
+    let lo = l - frame.pad;
+    let up = if fine {
+        upper_dd(frame, kept, weights)
+    } else {
+        upper(frame, kept, weights)
+    } + frame.pad;
+    if !(lo > 0.0 && lo.is_finite() && up.is_finite()) {
+        return None;
+    }
+    let chord = (2.0 * (up - lo).max(0.0) / up).sqrt();
+    let normal_err = chord + 2.0 * frame.shift / lo + NORMAL_PAD;
+    let dist_lo = lo - frame.shift - r;
+    if !(normal_err.is_finite() && dist_lo.is_finite()) {
+        return None;
+    }
+    Some(Bounds {
+        u,
+        l,
+        up,
+        normal_err,
+        dist_lo,
+        fine,
+        polish_open,
+    })
 }
 
 /// The precise mode of the core contact query: the capsule at `at` against `shape` at `pose2`
@@ -803,35 +880,11 @@ pub(crate) fn contact_tuned(
     if !(len > 0.0 && len.is_finite()) {
         return None;
     }
-    // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
-    // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
-    // edge), and L loses the part's reach times that. Wherever |v| − L exceeds the rounding
-    // budget (4·pad), or the part reaches past 16|v| where that loss is bound to, the direction
-    // and the upper bound are taken in double-double and the better of the two directions
-    // kept. Elsewhere `f64` costs less and loses under the pad.
-    let mut u = scale(v, 1.0 / len);
-    let mut l = frame.support_gap(u);
-    let fine = gt(frame.size, 16.0 * len) || gt(len - l, 4.0 * frame.pad);
-    if fine {
-        (u, l) = polish(&frame, &kept, u, l);
-    }
-    // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
-    let lo = l - frame.pad;
-    let up = if fine {
-        upper_dd(&frame, &kept, &weights)
-    } else {
-        upper(&frame, &kept, &weights)
-    } + frame.pad;
-    if !(lo > 0.0 && lo.is_finite() && up.is_finite()) {
-        return None;
-    }
-    let chord = (2.0 * (up - lo).max(0.0) / up).sqrt();
-    let normal_err = chord + 2.0 * frame.shift / lo + NORMAL_PAD;
+    let u = scale(v, 1.0 / len);
+    let l = frame.support_gap(u);
     let r = f64::from(capsule.radius) + poly.round;
-    let dist_lo = lo - frame.shift - r;
-    if !(normal_err.is_finite() && dist_lo.is_finite()) {
-        return None;
-    }
+    let b = certify(&frame, &kept, &weights, len, u, l, r)?;
+    let u = b.u;
     let ws: f64 = weights.iter().map(|w| w.max(0.0)).sum();
     let witness = kept.iter().zip(&weights).fold([0.0; 3], |acc, (k, w)| {
         add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
@@ -849,9 +902,9 @@ pub(crate) fn contact_tuned(
     let to_world = |p: D3| add(rotate(pose2.rotation, p, false), t2);
     Some(Certified {
         dist: (len - r) as f32,
-        dist_lo,
+        dist_lo: b.dist_lo,
         normal: rotate(pose2.rotation, u, false),
-        normal_err,
+        normal_err: b.normal_err,
         point: f(to_world(witness)),
         feature,
         iters,
@@ -859,10 +912,13 @@ pub(crate) fn contact_tuned(
         #[cfg(test)]
         proof: Proof {
             u,
-            l,
+            l: b.l,
+            up: b.up,
             pad: frame.pad,
             shift: frame.shift,
             lc: frame.lc,
+            fine: b.fine,
+            polish_open: b.polish_open,
         },
     })
 }
@@ -923,6 +979,41 @@ mod tests {
             up >= true_d - 1e-13 && up_dd >= true_d - 1e-13,
             "{up} {up_dd} {true_d}"
         );
+        // Through the certificate the query uses, on both paths: `size` past 16|v| forces the
+        // double-double one. Its U must stay a real point's distance.
+        let len = norm(p);
+        let u = scale(p, 1.0 / len);
+        for size in [0.5, 100.0] {
+            let frame = Frame {
+                seg: frame.seg,
+                pts: frame.pts.clone(),
+                size,
+                ..frame
+            };
+            let b =
+                certify(&frame, &kept, &w, len, u, frame.support_gap(u), 0.0).expect("certified");
+            assert!(b.fine || size < 16.0 * len, "{size}");
+            assert!(b.up >= true_d - 1e-13, "{} {true_d} {size}", b.up);
+            assert!(b.dist_lo <= true_d, "{} {true_d} {size}", b.dist_lo);
+        }
+    }
+
+    /// J7: the double-double operations are exact on three cases whose answers are known.
+    #[test]
+    fn double_double_is_exact_on_known_cases() {
+        let tiny = 2f64.powi(-60);
+        // 1 + 2^-60 is no f64 but is a double-double, and taking 1 away gives back 2^-60.
+        let x = Dd::of(1.0).add(Dd::of(tiny));
+        assert_eq!((x.hi, x.lo), (1.0, tiny));
+        assert_eq!(x.sub(Dd::of(1.0)).value(), tiny);
+        // (1 + 2^-30)² = 1 + 2^-29 + 2^-60 exactly: the low word holds the 2^-60 f64 drops.
+        let y = Dd::of(1.0 + 2f64.powi(-30));
+        let sq = y.mul(y);
+        assert_eq!((sq.hi, sq.lo), (1.0 + 2f64.powi(-29), tiny));
+        // 3·0.1 − 0.3 of the f64 inputs is exactly 2^-55; f64 alone gives 2^-54.
+        let r = Dd::of(0.1).mul(Dd::of(3.0)).sub(Dd::of(0.3)).value();
+        assert_eq!(r, 2f64.powi(-55));
+        assert_eq!(3.0 * 0.1 - 0.3, 2f64.powi(-54));
     }
 
     /// H1, end to end: an upright capsule beside a vertical box edge, the segment parallel to the

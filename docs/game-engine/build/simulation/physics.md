@@ -1346,7 +1346,10 @@ gradient in closed form:
   reference's own error budget and no `f32` floor (the floor belongs to PHYS-25's `f32`
   conversion), and the smallest margins printed;
 - the pad's own check: the computed L against a double-double L along the same direction, and
-  the common shift against its bound, each within half;
+  the common shift against its bound, each within half; and U plus the shift bound at least the
+  reference's core distance (with its error), the smallest margin printed;
+- counts per class of queries on the double-double path, polishes that ended still raising L,
+  skipped placements and cores under r/2;
 - loose certificates: 10⁴ queries per class at a tolerance of 1e-6 and 1e-3 and at caps of 2
   and 3 iterations, with max |n − n*|/bound printed;
 - tightness: the bound ≤ 2e-6 for parts up to 10 m, and at most 2·√(2·pad/D) above that;
@@ -1354,7 +1357,11 @@ gradient in closed form:
   stopped printed;
 - mutations, run once and logged: each of a zero pad, the radius not subtracted, the bound
   halved, an early stop, a wrong support and the plane projection in place of a real point is
-  caught;
+  caught (the last by `a_thin_triangle_cannot_lower_the_upper_bound`, which runs through the
+  query's own certificate function; the per-query U bar does not trip on it); of the double-double
+  path off, `upper` for `upper_dd`, the polish discarded and the 2·shift/L term dropped, the first
+  and third are caught, `upper` is sound on its own (the double-double U only tightens, within the
+  bars), and the shift term is covered by the shift's own bar, |e| at most half its bound;
 - cost: time per query in each mode and class, single-threaded, release build (R31(d)).
 
 **Pins.** None move. A change to the default mode would be a Class B change behind its own

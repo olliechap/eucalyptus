@@ -886,7 +886,7 @@ fn classes() -> Vec<(&'static str, Make)> {
                     _ => {
                         let c = Capsule::new_y(0.6, 0.2);
                         let pts = vec![pd(c.segment.a), pd(c.segment.b)];
-                        (SharedShape::new(c), pts, 0.2)
+                        (SharedShape::new(c), pts, f64::from(c.radius))
                     }
                 };
                 let filler = SharedShape::new(Ball::new(0.1));
@@ -1015,6 +1015,15 @@ struct Tally {
     tight_fails: u64,
     brute_fails: u64,
     fd_fails: u64,
+    /// J2: U + shift below the reference core distance (with its error).
+    up_fails: u64,
+    min_up_margin: f64,
+    /// J5: queries on the double-double path, and those whose polish ended still raising L.
+    fine: u64,
+    polish_open: u64,
+    /// J5: placements that found no centre, and centres whose core came under r/2.
+    skipped_place: u64,
+    skipped_core: u64,
     /// Central differences taken.
     fd: u64,
     min_normal_margin: f64,
@@ -1041,6 +1050,7 @@ impl Tally {
         Tally {
             min_normal_margin: f64::INFINITY,
             min_lo_margin: f64::INFINITY,
+            min_up_margin: f64::INFINITY,
             ..Default::default()
         }
     }
@@ -1074,6 +1084,7 @@ fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_ev
         };
         let target = want_gap(&mut rng) + f64::from(R) + case.rp.round;
         let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+            t.skipped_place += 1;
             continue;
         };
         let cf = v32(c);
@@ -1084,6 +1095,7 @@ fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_ev
         let at = Pose::from_parts(cf, rot);
         let rf = reference(&cap, &case.rp, &cands);
         if rf.core.hi() < f64::from(R) / 2.0 - 1e-6 {
+            t.skipped_core += 1;
             continue;
         }
         let pose2 = case.rp.pose2;
@@ -1152,6 +1164,22 @@ fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_ev
                 );
             }
         }
+        // J2: U is a real point's distance, so U plus the shift bound is at least the true core
+        // distance; the reference's own error is taken against U.
+        let up_margin = (Dd::of(got.proof.up) + Dd::of(got.proof.shift) - rf.core).hi() - ref_d;
+        t.min_up_margin = t.min_up_margin.min(up_margin);
+        if up_margin < 0.0 {
+            t.up_fails += 1;
+            if t.up_fails <= 3 {
+                println!(
+                    "{name} origin {origin}: U + shift {:.12e} < core_ref {:.12e}",
+                    got.proof.up + got.proof.shift,
+                    rf.core.hi()
+                );
+            }
+        }
+        t.fine += u64::from(got.proof.fine);
+        t.polish_open += u64::from(got.proof.polish_open);
         t.worst_err = t.worst_err.max(got.normal_err);
         t.worst_d = t.worst_d.max((f64::from(got.dist) - rf.gap.hi()).abs());
         t.worst_lo = t.worst_lo.max((rf.gap - Dd::of(got.dist_lo)).hi());
@@ -1304,6 +1332,7 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     let mut fails = Vec::new();
+    let mut extra = Vec::new();
     for (k, (name, make)) in classes().iter().enumerate() {
         let t = run_class(
             name,
@@ -1348,6 +1377,7 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
             ("uncertified", t.uncertified),
             ("normal bound", t.normal_fails),
             ("d_lo", t.lo_fails),
+            ("U + shift under the core", t.up_fails),
             ("L over pad/2", t.l_fails),
             ("shift over bound/2", t.shift_fails),
             ("tightness", t.tight_fails),
@@ -1359,6 +1389,22 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
                 fails.push(format!("{name}: {count} {what}"));
             }
         }
+        extra.push(format!(
+            "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} |",
+            t.n,
+            t.up_fails,
+            t.min_up_margin,
+            t.fine,
+            t.polish_open,
+            t.skipped_place,
+            t.skipped_core
+        ));
+    }
+    println!();
+    println!("Upper bound and paths (J2, J5): | class | queries | U fails | min (U + shift − d_ref core − ref error) | double-double path | polish still rising | placements skipped | cores under r/2 skipped |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for row in &extra {
+        println!("{row}");
     }
     println!();
     println!("Loose certificates (H6): | class | rel_tol | max_iter | queries | uncertified | bound fails | d_lo fails | max |n − n*|/bound | max bound | L resid/pad |");
@@ -1378,6 +1424,7 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
             for (what, count) in [
                 ("normal bound", t.normal_fails),
                 ("d_lo", t.lo_fails),
+                ("U + shift under the core", t.up_fails),
                 ("L over pad/2", t.l_fails),
                 ("shift over bound/2", t.shift_fails),
             ] {
