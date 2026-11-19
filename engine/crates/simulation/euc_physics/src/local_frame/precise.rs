@@ -44,12 +44,19 @@
     expect(dead_code, reason = "the caller is PHYS-25 PR B's mover")
 )]
 
+use std::cell::Cell;
+use std::ops::Deref;
+
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::shape::{Capsule, Shape};
 
 use super::{add, cross, d, f, rotate, sub, D3};
 
 const EPS: f64 = f64::EPSILON;
+
+/// The pads U − L may reach before the direction is polished or U is taken in double-double: the
+/// tightness bar's 2, less half a pad kept back (`certify`). A proof constant, not a setting.
+const TIGHT_PADS: f64 = 1.5;
 
 /// GJK stops when |v|² − v·w ≤ `REL_TOL`·|v|². A proof constant (R31(e)), not a setting.
 pub(crate) const REL_TOL: f64 = 1e-14;
@@ -64,6 +71,13 @@ pub(crate) const MAX_ITER: u32 = 64;
 /// component with ε = `EPS`/2, so 31·`EPS`·|v| per component and 54·`EPS`·|v| in length.
 /// `rotation_error_is_within_its_bound` checks it against a double-double rotation.
 pub(crate) const ROT_K: f64 = 64.0;
+
+/// R55: the support line's slope error per unit of |dir|, in units of `EPS`. The reported
+/// `normal` is R₂u computed by [`rotate`] (`ROT_K`·EPS·|u| off the exact R₂u), its dot product
+/// with `dir` rounds by under 2·EPS·|dir|, and u is off unit length by at most 4·EPS, which the
+/// first pose's `pad` covers there and which moves L by at most 4·EPS·|dir|·|Δ| more along the
+/// move: (`ROT_K` + 8)·EPS in all. A proof constant, not a setting.
+pub(crate) const SLOPE_PAD: f64 = (ROT_K + 8.0) * EPS;
 
 /// Rounding added to the normal error: the reported normal is R₂u, with |u| off 1 by 4ε and
 /// the rotation off by `ROT_K`·ε, plus the few ulps of the chord's own square root and
@@ -110,6 +124,8 @@ pub(crate) struct Proof {
     /// Whether the double-double path ran, and whether its polish ended still raising L.
     pub fine: bool,
     pub polish_open: bool,
+    /// Whether U was taken in double-double (outside the golden's digest).
+    pub dd_upper: bool,
     /// The capsule's centre in the part's (or compound's) axes, as computed.
     pub lc: D3,
 }
@@ -122,7 +138,9 @@ pub(crate) struct Certified {
     pub dist: f32,
     /// A certified lower bound on the true gap.
     pub dist_lo: f64,
-    /// The unit normal out of the part towards the capsule, world axes, `f64`.
+    /// The unit normal out of the part towards the capsule, world axes, `f64`: R₂u, the
+    /// direction u the certificate's L was evaluated along, rotated to world axes. The support
+    /// line ([`Certified::support_line`]) takes its slope from it.
     pub normal: D3,
     /// A certified bound on |`normal` − n*|, n* the gap's gradient in the capsule's position
     /// (a unit vector): the chord, at most 2·sin of half the angle between them.
@@ -135,6 +153,22 @@ pub(crate) struct Certified {
     pub stop: Stop,
     #[cfg(test)]
     pub proof: Proof,
+}
+
+impl Certified {
+    /// R55: the certificate's support line along a translation of the capsule by `dir`
+    /// (world, any length): (slope, slope error), such that for every real Δ the gap at
+    /// `centre + dir·Δ` is at least `dist_lo + slope·Δ − err·|Δ|`.
+    ///
+    /// L(u) = min over the segment of u·s − max over the part of u·p, and a translation of the
+    /// capsule by w moves every segment point by R₂⁻¹w and no part point, so L moves by exactly
+    /// u·R₂⁻¹w = (R₂u)·w. Every other term of `dist_lo` (the pads, the shift, r) is a constant
+    /// of the query. No convexity and no bound on |u − n*| is used: the line holds for the u
+    /// the certificate was computed with, whatever its error as a normal.
+    pub(crate) fn support_line(&self, dir: D3) -> (f64, f64) {
+        let slope = dot(self.normal, dir);
+        (slope, SLOPE_PAD * norm(dir) * (1.0 + 1e-12))
+    }
 }
 
 /// GJK's tolerance and cap: [`Tuning::DEFAULT`] everywhere but the tests that loosen the
@@ -152,16 +186,238 @@ impl Tuning {
     };
 }
 
+/// At most `N` values, in a fixed array (H11: the query allocates nothing).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Few<T: Copy, const N: usize> {
+    a: [T; N],
+    n: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Few<T, N> {
+    fn new() -> Self {
+        Few {
+            a: [T::default(); N],
+            n: 0,
+        }
+    }
+
+    fn one(x: T) -> Self {
+        let mut f = Few::new();
+        f.push(x);
+        f
+    }
+
+    fn push(&mut self, x: T) {
+        self.a[self.n] = x;
+        self.n += 1;
+    }
+
+    /// Drops the first value, keeping the others in order.
+    fn remove_first(&mut self) {
+        self.a.copy_within(1..self.n, 0);
+        self.n -= 1;
+    }
+}
+
+impl<'a, T: Copy, const N: usize> IntoIterator for &'a Few<T, N> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.a[..self.n].iter()
+    }
+}
+
+impl<T: Copy, const N: usize> Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.a[..self.n]
+    }
+}
+
+/// A part's points in its own axes: up to eight held here (a triangle, a cuboid, a capsule's
+/// segment, a ball's centre), or a hull's own `f32` points, read where they are.
+#[derive(Clone, Copy)]
+enum Src<'a> {
+    Fixed([D3; 8], usize),
+    Hull(&'a [Vector]),
+}
+
 /// A convex part as points in its own axes and a rounding radius: its support is the points'.
 /// A compound child also carries its pose in the compound.
-struct Poly {
-    pts: Vec<D3>,
+struct Poly<'a> {
+    pts: Src<'a>,
     round: f64,
     child: Option<(Rotation, D3)>,
 }
 
+impl Poly<'_> {
+    fn len(&self) -> usize {
+        match self.pts {
+            Src::Fixed(_, n) => n,
+            Src::Hull(h) => h.len(),
+        }
+    }
+
+    /// Point `i`, `f64`: the `f32` value taken exactly.
+    fn at(&self, i: usize) -> D3 {
+        match self.pts {
+            Src::Fixed(ref a, _) => a[i],
+            Src::Hull(h) => d(h[i]),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = D3> + '_ {
+        (0..self.len()).map(|i| self.at(i))
+    }
+}
+
+fn fixed(pts: &[D3]) -> Src<'static> {
+    let mut a = [[0.0; 3]; 8];
+    a[..pts.len()].copy_from_slice(pts);
+    Src::Fixed(a, pts.len())
+}
+
+thread_local! {
+    /// A hull's points in the query's frame, reused (G4): taken out while a [`Frame`] holds
+    /// them and cleared on take, so a nested query cannot alias them and none sees stale ones.
+    static HULL_PTS: Cell<Vec<D3>> = const { Cell::new(Vec::new()) };
+}
+
+// PHYS-34's G8 mutants of the hull buffer: 1 does not clear it on take, 2 does not put it
+// back. Always 0 outside the mutation runs.
+#[cfg(feature = "test-faults")]
+thread_local! {
+    pub(crate) static BUFFER_MUTANT: Cell<u8> = const { Cell::new(0) };
+}
+
+// PHYS-34's G8 path mutants: 3 the shared pad halved on every path (an expected survivor: the
+// pad's observed use is 0.038 of it at 10⁵, PR 507 review N6), 4 the double-double polish
+// skipped where |v| − L exceeds TIGHT_PADS pads, 5 the polish's trigger back at 4·pad, 6 U
+// taken in `f64` with the size term, 7 U always in double-double (for its cost and its bars,
+// not a fault), 8 the shared pad cut to a 32nd, 9 TIGHT_PADS back at 2 for both the polish and
+// the `f64` U.
+// Always 0 outside the mutation runs.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PATH_MUTANT: Cell<u8> = const { Cell::new(0) };
+}
+
+fn path_mutant() -> u8 {
+    #[cfg(test)]
+    {
+        PATH_MUTANT.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
+fn buffer_mutant() -> u8 {
+    #[cfg(feature = "test-faults")]
+    {
+        BUFFER_MUTANT.with(Cell::get)
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        0
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The paths as G5's golden was cut (before G2 and G1): the double-double path also
+    /// whenever the part reaches past 16|v|, and no warm start. So the golden keeps pinning the
+    /// storage (H11) while the paths change on purpose.
+    pub(crate) static AS_CUT: Cell<bool> = const { Cell::new(false) };
+}
+
+fn as_cut() -> bool {
+    #[cfg(test)]
+    {
+        AS_CUT.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// The hull buffer while a [`Frame`] holds it; put back on drop.
+struct HullBuf(Vec<D3>);
+
+impl HullBuf {
+    fn take() -> HullBuf {
+        let mut v = HULL_PTS.take();
+        if buffer_mutant() != 1 {
+            v.clear();
+        }
+        HullBuf(v)
+    }
+}
+
+impl Drop for HullBuf {
+    fn drop(&mut self) {
+        if buffer_mutant() != 2 {
+            HULL_PTS.set(std::mem::take(&mut self.0));
+        }
+    }
+}
+
+/// A [`Frame`]'s part points: in a fixed array for up to eight, else in the hull buffer.
+enum Pts {
+    Small([D3; 8], usize),
+    Hull(HullBuf),
+}
+
+impl Pts {
+    fn with_room(n: usize) -> Pts {
+        if n <= 8 {
+            Pts::Small([[0.0; 3]; 8], 0)
+        } else {
+            Pts::Hull(HullBuf::take())
+        }
+    }
+
+    fn push(&mut self, p: D3) {
+        match self {
+            Pts::Small(a, n) => {
+                a[*n] = p;
+                *n += 1;
+            }
+            Pts::Hull(h) => h.0.push(p),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Pts {
+    fn of(pts: &[D3]) -> Pts {
+        let mut p = Pts::with_room(pts.len());
+        pts.iter().for_each(|x| p.push(*x));
+        p
+    }
+}
+
+#[cfg(test)]
+impl Clone for Pts {
+    fn clone(&self) -> Pts {
+        Pts::of(self)
+    }
+}
+
+impl Deref for Pts {
+    type Target = [D3];
+    fn deref(&self) -> &[D3] {
+        match self {
+            Pts::Small(a, n) => &a[..*n],
+            Pts::Hull(h) => &h.0,
+        }
+    }
+}
+
 /// One vertex of the simplex: the point of C and where it came from.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Vert {
     c: D3,
     s: usize,
@@ -180,20 +436,20 @@ fn norm(a: D3) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn tri(t: rapier3d::parry::shape::Triangle) -> Vec<D3> {
-    vec![d(t.a), d(t.b), d(t.c)]
+fn tri(t: rapier3d::parry::shape::Triangle) -> Src<'static> {
+    fixed(&[d(t.a), d(t.b), d(t.c)])
 }
 
 /// `shape` (or its part `part`) as points in its own axes, `f64`, or `None` for a shape the
 /// mode does not cover.
-fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
-    let plain = |pts: Vec<D3>, round: f64| {
+fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly<'_>> {
+    fn plain(pts: Src<'_>, round: f64) -> Option<Poly<'_>> {
         Some(Poly {
             pts,
             round,
             child: None,
         })
-    };
+    }
     if let Some(i) = part {
         if let Some(mesh) = shape.as_trimesh() {
             if i as usize >= mesh.indices().len() {
@@ -221,19 +477,23 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
     }
     if let Some(b) = shape.as_cuboid() {
         let h = d(b.half_extents);
-        let pts = (0..8)
-            .map(|k| [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] }))
-            .collect();
-        return plain(pts, 0.0);
+        let mut a = [[0.0; 3]; 8];
+        for (k, p) in a.iter_mut().enumerate() {
+            *p = [0, 1, 2].map(|i| if k >> i & 1 == 1 { h[i] } else { -h[i] });
+        }
+        return plain(Src::Fixed(a, 8), 0.0);
     }
     if let Some(h) = shape.as_convex_polyhedron() {
-        return plain(h.points().iter().map(|p| d(*p)).collect(), 0.0);
+        return plain(Src::Hull(h.points()), 0.0);
     }
     if let Some(c) = shape.as_capsule() {
-        return plain(vec![d(c.segment.a), d(c.segment.b)], f64::from(c.radius));
+        return plain(
+            fixed(&[d(c.segment.a), d(c.segment.b)]),
+            f64::from(c.radius),
+        );
     }
     if let Some(b) = shape.as_ball() {
-        return plain(vec![[0.0; 3]], f64::from(b.radius));
+        return plain(fixed(&[[0.0; 3]]), f64::from(b.radius));
     }
     if let Some(s) = shape.as_round_cuboid() {
         let mut p = poly_of(&s.inner_shape, None)?;
@@ -277,12 +537,13 @@ fn poly_of(shape: &dyn Shape, part: Option<u32>) -> Option<Poly> {
 /// three steps of [`certify`]: lo = L − pad, up = U + pad and dist_lo = lo − shift − r each
 /// round by EPS/2 of their result, and each result is under 2√3·`size` (every point of C is,
 /// and r is no more than any part point's distance from the capsule centre, which lies on the
-/// segment, wherever dist_lo ≥ 0): 3√3·EPS·size < 5.2·EPS·size in all. `upper`'s rounding
-/// is inside its own 32·EPS term. Where dist_lo < 0 by more than the part's size, its last
+/// segment, wherever dist_lo ≥ 0): 3√3·EPS·size < 5.2·EPS·size in all. U's rounding is inside
+/// its own terms: [`upper_fast`]'s 8·EPS·S and [`upper_dd`]'s factor on the production paths,
+/// and `upper`'s 32·EPS on the path as the golden was cut. Where dist_lo < 0 by more than the part's size, its last
 /// rounding (EPS/2·r) is far less than the overlap it reports.
 struct Frame {
     seg: [D3; 2],
-    pts: Vec<D3>,
+    pts: Pts,
     lc: D3,
     size: f64,
     shift: f64,
@@ -295,17 +556,18 @@ impl Frame {
         let lc = rotate(pose2.rotation, rel, true);
         let local = |p: Vector| rotate(pose2.rotation, rotate(rotation, d(p), false), true);
         let seg = [local(capsule.segment.a), local(capsule.segment.b)];
-        let (pts, m): (Vec<D3>, f64) = match poly.child {
-            None => (poly.pts.iter().map(|p| sub(*p, lc)).collect(), 0.0),
+        let mut pts = Pts::with_room(poly.len());
+        let m = match poly.child {
+            None => {
+                poly.iter().for_each(|p| pts.push(sub(p, lc)));
+                0.0
+            }
             Some((q, t)) => {
                 let off = sub(t, lc);
-                let m = poly.pts.iter().map(|p| norm(*p)).fold(0.0, f64::max);
-                let pts = poly
-                    .pts
-                    .iter()
-                    .map(|p| add(rotate(q, *p, false), off))
-                    .collect();
-                (pts, m)
+                let m = poly.iter().map(norm).fold(0.0, f64::max);
+                poly.iter()
+                    .for_each(|p| pts.push(add(rotate(q, p, false), off)));
+                m
             }
         };
         let size = pts
@@ -315,7 +577,12 @@ impl Frame {
             .fold(0.0f64, f64::max);
         let h = norm(d(capsule.segment.a)).max(norm(d(capsule.segment.b)));
         let shift = (ROT_K + 2.0) * EPS * norm(rel) * (1.0 + 1e-12);
-        let pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
+        let mut pad = 27.0 * EPS * size + 130.0 * EPS * h + (ROT_K + 2.0) * EPS * m;
+        if path_mutant() == 3 {
+            pad /= 2.0;
+        } else if path_mutant() == 8 {
+            pad /= 32.0;
+        }
         Frame {
             seg,
             pts,
@@ -451,22 +718,33 @@ fn tri_closest(a: D3, b: D3, c: D3) -> (D3, [f64; 3]) {
 }
 
 /// The nearest point of a simplex, the vertices kept and their weights.
-type Nearest = (D3, Vec<Vert>, Vec<f64>);
+type Nearest = (D3, Few<Vert, 4>, Few<f64, 4>);
 
 /// The simplex's point nearest the origin: (point, the vertices with positive weight, their
 /// weights), or `None` when the origin is inside a tetrahedron (the cores overlap).
 fn closest(simplex: &[Vert]) -> Option<Nearest> {
     let keep = |vs: &[Vert], w: &[f64], p: D3| {
-        let (k, ws): (Vec<Vert>, Vec<f64>) = vs
-            .iter()
-            .zip(w)
-            .filter(|(_, w)| **w > 0.0)
-            .map(|(v, w)| (*v, *w))
-            .unzip();
+        let (mut k, mut ws) = (Few::new(), Few::new());
+        for (v, w) in vs.iter().zip(w).filter(|(_, w)| **w > 0.0) {
+            k.push(*v);
+            ws.push(*w);
+        }
         (p, k, ws)
     };
+    // The simplex less its vertex `k`, in order.
+    fn without<T: Copy>(xs: [T; 4], k: usize) -> [T; 3] {
+        let mut out = [xs[0]; 3];
+        let mut m = 0;
+        for (j, x) in xs.into_iter().enumerate() {
+            if j != k {
+                out[m] = x;
+                m += 1;
+            }
+        }
+        out
+    }
     match simplex.len() {
-        1 => Some((simplex[0].c, simplex.to_vec(), vec![1.0])),
+        1 => Some((simplex[0].c, Few::one(simplex[0]), Few::one(1.0))),
         2 => {
             let (p, w) = seg_closest(simplex[0].c, simplex[1].c);
             Some(keep(simplex, &w, p))
@@ -476,10 +754,11 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
             Some(keep(simplex, &w, p))
         }
         _ => {
-            let c: Vec<D3> = simplex.iter().map(|v| v.c).collect();
+            let vs = [simplex[0], simplex[1], simplex[2], simplex[3]];
+            let c = vs.map(|v| v.c);
             // Inside the tetrahedron: every face has the origin on its far vertex's side.
             let inside = (0..4).all(|k| {
-                let f: Vec<D3> = (0..4).filter(|&j| j != k).map(|j| c[j]).collect();
+                let f = without(c, k);
                 let n = cross(sub(f[1], f[0]), sub(f[2], f[0]));
                 dot(n, sub(c[k], f[0])) * -dot(n, f[0]) > 0.0
             });
@@ -488,7 +767,7 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
             }
             let mut best: Option<(f64, Nearest)> = None;
             for k in 0..4 {
-                let face: Vec<Vert> = (0..4).filter(|&j| j != k).map(|j| simplex[j]).collect();
+                let face = without(vs, k);
                 let (p, w) = tri_closest(face[0].c, face[1].c, face[2].c);
                 let nn = dot(p, p);
                 if best.as_ref().is_none_or(|b| nn < b.0) {
@@ -503,7 +782,7 @@ fn closest(simplex: &[Vert]) -> Option<Nearest> {
 /// Double-double arithmetic (Dekker, Knuth) for the two steps after GJK that would otherwise
 /// lose most of their digits to coordinates far larger than the gap: `+ − ×` and one `÷` and
 /// `sqrt`, no fused multiply-add, so the same on every target.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Dd {
     hi: f64,
     lo: f64,
@@ -608,7 +887,8 @@ fn exact(frame: &Frame, k: &Vert) -> Dd3 {
 /// `f64` it is off by about EPS·size/d, which tilts L down by size times that, 4e-10 m on a
 /// 500 m box at 1 km (`cuboid, large`). `None` for a degenerate simplex.
 fn refined(frame: &Frame, kept: &[Vert]) -> Option<D3> {
-    let c: Vec<Dd3> = kept.iter().map(|k| exact(frame, k)).collect();
+    let mut c: Few<Dd3, 4> = Few::new();
+    kept.iter().for_each(|k| c.push(exact(frame, k)));
     let v = match c.len() {
         1 => c[0],
         2 => {
@@ -649,7 +929,8 @@ fn refined(frame: &Frame, kept: &[Vert]) -> Option<D3> {
 /// u by 1e-12 rad, and L drops by the part's reach times that: a segment square to a flat cell
 /// with its end within 1e-12 m of being over a vertex stops on the vertex with L 2e-12 short.
 fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool) {
-    let mut simplex: Vec<Vert> = kept.to_vec();
+    let mut simplex: Few<Vert, 4> = Few::new();
+    kept.iter().for_each(|k| simplex.push(*k));
     if let Some(ur) = refined(frame, &simplex) {
         let lr = frame.support_gap(ur);
         if gt(lr, l) {
@@ -665,7 +946,7 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
         }
         simplex.push(w);
         if simplex.len() > 3 {
-            simplex.remove(0);
+            simplex.remove_first();
         }
         let Some(ur) = refined(frame, &simplex) else {
             break;
@@ -680,19 +961,27 @@ fn polish(frame: &Frame, kept: &[Vert], mut u: D3, mut l: f64) -> (D3, f64, bool
     (u, l, open)
 }
 
-/// [`upper_dd`] in `f64`, for parts within 16|v|: the combination of the rounded vertices,
+/// [`upper_dd`] in `f64`, for any part, with its rounding term (now only on the paths as G5's
+/// golden was cut, and in the tests): the combination of the rounded vertices,
 /// plus the rounding of forming it. Each vertex is a subtraction (ε per component, so the
 /// rounded vertex is within EPS·√3·`size` of the exact difference), and the combination is at
 /// most four products and sums of points up to 2√3·`size` long, with weights summing to 1
 /// within 5ε: under 32·EPS·(size + |point|) in all.
+/// The weights clamped to be non-negative.
+fn clamped(weights: &[f64]) -> Few<f64, 4> {
+    let mut ws = Few::new();
+    weights.iter().for_each(|w| ws.push(w.max(0.0)));
+    ws
+}
+
 fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
-    let ws: Vec<f64> = weights.iter().map(|w| w.max(0.0)).collect();
+    let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
     let mut best = f64::INFINITY;
     if gt(total, 0.0) {
         let comb = kept
             .iter()
-            .zip(&ws)
+            .zip(ws.iter())
             .fold([0.0; 3], |acc, (k, w)| add(acc, scale(k.c, w / total)));
         best = norm(comb);
     }
@@ -702,28 +991,79 @@ fn upper(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
     best + 32.0 * EPS * (frame.size + best)
 }
 
+/// [`upper_dd`]'s bound in `f64`, with the error charged to the simplex rather than to the
+/// part's size. Each vertex is one correctly rounded `f64` subtraction of two stored points, so
+/// each component is within ε of the exact difference's, relative to the result, with no size
+/// term. The weights, clamped and normalised, are a real convex combination's times (1 + δ),
+/// |δ| ≤ 5ε. Forming the combination q from the rounded vertices and weights rounds by about
+/// 5ε·S, where S = Σ wᵢ|cᵢ| (S itself is computed to within a few ε), and |q| is within 2ε. So
+/// (|q| + 8·EPS·S)(1 + 8·EPS) bounds a real point's length, with each constant at least
+/// double what it covers. S is |v| where the simplex does not cancel (a ball, a capsule, a
+/// short part near the segment), so this is |v| to about 16 EPS there; where the vertices are
+/// far apart S is large and `certify` takes [`upper_dd`] instead (PHYS-34).
+fn upper_fast(kept: &[Vert], weights: &[f64]) -> f64 {
+    let ws = clamped(weights);
+    let total: f64 = ws.iter().sum();
+    let mut best = f64::INFINITY;
+    if gt(total, 0.0) {
+        let (q, s) = kept
+            .iter()
+            .zip(ws.iter())
+            .fold(([0.0; 3], 0.0), |(q, s), (k, w)| {
+                let w = w / total;
+                (add(q, scale(k.c, w)), s + w * norm(k.c))
+            });
+        best = norm(q) + 8.0 * EPS * s;
+    }
+    for k in kept {
+        best = best.min(norm(k.c));
+    }
+    best * (1.0 + 8.0 * EPS)
+}
+
 /// An upper bound on d* from points that are really in C (H2): the convex combination the
 /// weights describe (clamped to be non-negative and normalised) and each simplex vertex,
 /// whichever is shortest, each formed in double-double from the exact vertex differences, so
 /// each is a point of C to about 1e-32 of its size. The normalised `f64` weights sum to 1
-/// within 5ε, so the combination is (1 + δ) times a point of C, |δ| ≤ 5ε; the factor
-/// (1 + 8·EPS) covers that and the rounding of the length to `f64`.
+/// within 5ε, so the combination is (1 + δ) times a point of C, |δ| ≤ 5ε. Only the squared
+/// lengths are compared in double-double; the shortest is rounded to `f64` (ε/2, ε/4 on the
+/// length) and its root taken in `f64` (ε/2), so the factor (1 + 8·EPS) covers δ, those and
+/// the product's own rounding. A one-vertex simplex is its own combination and is formed once.
+/// This runs on every query (PHYS-34, G2), so it avoids the double-double root and division.
 fn upper_dd(frame: &Frame, kept: &[Vert], weights: &[f64]) -> f64 {
-    let ws: Vec<f64> = weights.iter().map(|w| w.max(0.0)).collect();
+    let ws = clamped(weights);
     let total: f64 = ws.iter().sum();
-    let c: Vec<Dd3> = kept.iter().map(|k| exact(frame, k)).collect();
-    let mut best = f64::INFINITY;
-    if gt(total, 0.0) {
-        let comb = c.iter().zip(&ws).fold([Dd::of(0.0); 3], |acc, (ci, w)| {
-            let k = Dd::of(w / total);
-            [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
-        });
-        best = dd_dot(comb, comb).sqrt().value();
+    let mut c: Few<Dd3, 4> = Few::new();
+    kept.iter().for_each(|k| c.push(exact(frame, k)));
+    let combine = |c: &Few<Dd3, 4>| {
+        c.iter()
+            .zip(ws.iter())
+            .fold([Dd::of(0.0); 3], |acc, (ci, w)| {
+                let k = Dd::of(w / total);
+                [0, 1, 2].map(|i| acc[i].add(ci[i].mul(k)))
+            })
+    };
+    if as_cut() {
+        // The form the golden was cut against: a double-double root of each candidate.
+        let mut best = f64::INFINITY;
+        if gt(total, 0.0) {
+            let comb = combine(&c);
+            best = dd_dot(comb, comb).sqrt().value();
+        }
+        for ci in c.iter() {
+            best = best.min(dd_dot(*ci, *ci).sqrt().value());
+        }
+        return best * (1.0 + 8.0 * EPS);
     }
-    for ci in &c {
-        best = best.min(dd_dot(*ci, *ci).sqrt().value());
+    let mut best2 = f64::INFINITY;
+    if gt(total, 0.0) && c.len() > 1 {
+        let comb = combine(&c);
+        best2 = dd_dot(comb, comb).value();
     }
-    best * (1.0 + 8.0 * EPS)
+    for ci in c.iter() {
+        best2 = best2.min(dd_dot(*ci, *ci).value());
+    }
+    best2.max(0.0).sqrt() * (1.0 + 8.0 * EPS)
 }
 
 /// The certificate from GJK's end: its last simplex and weights, |v|, and the direction u with
@@ -737,6 +1077,7 @@ struct Bounds {
     dist_lo: f64,
     fine: bool,
     polish_open: bool,
+    dd_upper: bool,
 }
 
 fn certify(
@@ -750,22 +1091,48 @@ fn certify(
 ) -> Option<Bounds> {
     // Any direction gives a lower bound. `f64` tilts u by about EPS·size/|v|, and by more where
     // the final simplex is nearly degenerate (a segment square to a flat cell, its end over an
-    // edge), and L loses the part's reach times that. Wherever |v| − L exceeds the rounding
-    // budget (4·pad), or the part reaches past 16|v| where that loss is bound to, the direction
-    // and the upper bound are taken in double-double and the better of the two directions
-    // kept. Elsewhere `f64` costs less and loses under the pad. Either way this only tightens:
-    // the proof needs nothing but "any u gives L" and "real points give U".
-    let fine = gt(frame.size, 16.0 * len) || gt(len - l, 4.0 * frame.pad);
+    // edge), and L loses the part's reach times that. That loss shows in |v| − L itself: wherever
+    // it exceeds TIGHT_PADS pads, the direction is polished in double-double and the better of
+    // the two directions kept. U has no size term: in `f64` charged to the simplex where that is
+    // within TIGHT_PADS pads of L, otherwise in double-double, within O(EPS·|v|) of |v|.
+    // PHYS-32's tightness bar (H7) is the chord √(8·pad/|v|), reached at U − L = 2·pad (up − lo
+    // = 4·pad) before the shift and NORMAL_PAD terms; TIGHT_PADS keeps half a pad of that back
+    // for the `f64` charge and for U's O(EPS·|v|) above |v|, on both paths. At 2 pads one large
+    // triangle in 10⁵ reached the bar (2.197e-6 against 2.197e-6, PR 507 review N1). It is a
+    // cap on the result, tuned for tightness, not a model of the error. Either way this only
+    // tightens: the proof needs nothing but "any u gives L" and "real points give U" (PHYS-34,
+    // G2).
+    let cut = as_cut();
+    let fine = if cut {
+        gt(len - l, 4.0 * frame.pad) || gt(frame.size, 16.0 * len)
+    } else {
+        let k = match path_mutant() {
+            5 => 4.0,
+            9 => 2.0,
+            _ => TIGHT_PADS,
+        };
+        gt(len - l, k * frame.pad)
+    } && path_mutant() != 4;
     let mut polish_open = false;
     if fine {
         (u, l, polish_open) = polish(frame, kept, u, l);
     }
     // L less the non-rigid rounding: a lower bound on the distance of the part shifted by e.
     let lo = l - frame.pad;
-    let up = if fine {
-        upper_dd(frame, kept, weights)
-    } else {
-        upper(frame, kept, weights)
+    // U: in `f64` charged to the simplex where that keeps U − L within TIGHT_PADS pads, else in
+    // double-double (above). Either is a real point's length.
+    let quick = (!cut && path_mutant() != 6).then(|| upper_fast(kept, weights));
+    let dd_upper = match quick {
+        None => cut && fine,
+        Some(q) => {
+            let k = if path_mutant() == 9 { 2.0 } else { TIGHT_PADS };
+            fine || path_mutant() == 7 || gt(q - l, k * frame.pad)
+        }
+    };
+    let up = match quick {
+        _ if dd_upper => upper_dd(frame, kept, weights),
+        Some(q) => q,
+        None => upper(frame, kept, weights),
     } + frame.pad;
     if !(lo > 0.0 && lo.is_finite() && up.is_finite()) {
         return None;
@@ -784,6 +1151,7 @@ fn certify(
         dist_lo,
         fine,
         polish_open,
+        dd_upper,
     })
 }
 
@@ -822,6 +1190,96 @@ pub(crate) fn contact_at(
     )
 }
 
+/// R56: a free face-plane line of a triangle or cuboid part (no GJK).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FaceLine {
+    /// A certified lower bound on the gap at the query's centre: L(u) − `pad` − `shift` − r, with
+    /// u the face's own normal (the triangle's plane, or one of the cuboid's axes).
+    pub dist_lo: f64,
+    /// R₂u, world axes, `f64`: the slope along a move is `normal·dir` ([`FaceLine::support_line`]).
+    pub normal: D3,
+    /// For R56's "wrong side" mutation only: the same plane measured from the segment's far
+    /// end, −L(−u) − `pad` − `shift` − r. Not a bound; tests only (PR 507 review N5).
+    #[cfg(test)]
+    pub wrong_side: f64,
+}
+
+impl FaceLine {
+    /// As [`Certified::support_line`]: the line `dist_lo + slope·Δ − err·|Δ|` is at or under the
+    /// gap at `centre + dir·Δ` for every Δ.
+    pub(crate) fn support_line(&self, dir: D3) -> (f64, f64) {
+        (dot(self.normal, dir), SLOPE_PAD * norm(dir) * (1.0 + 1e-12))
+    }
+}
+
+/// R56: the face-plane lines of a triangle part (one: its plane, the side facing the capsule) or a
+/// cuboid (three: each axis, the side facing the capsule), with no iteration. L(u) bounds the
+/// core distance for any unit u (every point c of C has u·c ≥ L), so these lines need no
+/// convergence and share [`Frame`]'s rounding budget with the certificate; u is unit to within
+/// the 4·EPS that budget already takes. On a flat floor tessellated into many triangles each of
+/// these lines is the floor gap itself, so tied triangles clear with no query. Empty for every
+/// other shape, and for a compound's children.
+pub(crate) fn face_lines(
+    centre: D3,
+    rotation: Rotation,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape: &dyn Shape,
+    part: Option<u32>,
+) -> Few<FaceLine, 3> {
+    let is_tri = shape.as_trimesh().is_some()
+        || shape.as_heightfield().is_some()
+        || shape.as_triangle().is_some();
+    if !is_tri && shape.as_cuboid().is_none() {
+        return Few::new();
+    }
+    let Some(poly) = poly_of(shape, part) else {
+        return Few::new();
+    };
+    if poly.child.is_some() || poly.round != 0.0 {
+        return Few::new();
+    }
+    let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
+    let r = f64::from(capsule.radius);
+    let axes: Few<D3, 3> = if is_tri {
+        let (a, b, c) = (frame.pts[0], frame.pts[1], frame.pts[2]);
+        let n = cross(sub(b, a), sub(c, a));
+        let l = norm(n);
+        if !(l > 0.0 && l.is_finite()) {
+            return Few::new();
+        }
+        Few::one(scale(n, 1.0 / l))
+    } else {
+        let mut a = Few::new();
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .for_each(|x| a.push(x));
+        a
+    };
+    let mut out = Few::new();
+    for &n in axes.iter() {
+        // The side facing the capsule: the larger L of ±n.
+        let (lp, ln) = (frame.support_gap(n), frame.support_gap(scale(n, -1.0)));
+        let (u, l, l_back) = if lp >= ln {
+            (n, lp, ln)
+        } else {
+            (scale(n, -1.0), ln, lp)
+        };
+        let dist_lo = l - frame.pad - frame.shift - r;
+        if !dist_lo.is_finite() {
+            continue;
+        }
+        out.push(FaceLine {
+            dist_lo,
+            normal: rotate(pose2.rotation, u, false),
+            #[cfg(test)]
+            wrong_side: -l_back - frame.pad - frame.shift - r,
+        });
+        let _ = l_back;
+    }
+    out
+}
+
 /// [`contact_at`] with GJK's tolerance and cap given.
 pub(crate) fn contact_tuned(
     centre: D3,
@@ -834,10 +1292,9 @@ pub(crate) fn contact_tuned(
 ) -> Option<Certified> {
     let poly = poly_of(shape, part)?;
     let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
-    let mut simplex = vec![frame.vert(0, 0)];
-    let mut v = simplex[0].c;
-    let mut kept = simplex.clone();
-    let mut weights = vec![1.0];
+    let mut kept: Few<Vert, 4> = Few::one(frame.vert(0, 0));
+    let mut v = kept[0].c;
+    let mut weights: Few<f64, 4> = Few::one(1.0);
     let mut iters = 0;
     let mut stop = Stop::Cap;
     while iters < tuning.max_iter {
@@ -856,7 +1313,7 @@ pub(crate) fn contact_tuned(
             stop = Stop::Repeat;
             break;
         }
-        simplex = kept.clone();
+        let mut simplex = kept;
         simplex.push(w);
         let Some((p, k, wt)) = closest(&simplex) else {
             // A tetrahedron about the origin while |v| is far from 0 is rounding in the test of
@@ -886,14 +1343,20 @@ pub(crate) fn contact_tuned(
     let b = certify(&frame, &kept, &weights, len, u, l, r)?;
     let u = b.u;
     let ws: f64 = weights.iter().map(|w| w.max(0.0)).sum();
-    let witness = kept.iter().zip(&weights).fold([0.0; 3], |acc, (k, w)| {
-        add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
-    });
+    let witness = kept
+        .iter()
+        .zip(weights.iter())
+        .fold([0.0; 3], |acc, (k, w)| {
+            add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
+        });
     let witness = add(add(witness, frame.lc), scale(u, -poly.round));
-    let mut ps: Vec<usize> = kept.iter().map(|k| k.p).collect();
+    let mut ps = [usize::MAX; 4];
+    kept.iter().enumerate().for_each(|(i, k)| ps[i] = k.p);
     ps.sort_unstable();
-    ps.dedup();
-    let feature = match ps.len() {
+    let distinct = (0..kept.len())
+        .filter(|&i| i == 0 || ps[i] != ps[i - 1])
+        .count();
+    let feature = match distinct {
         1 => Feature::Vertex,
         2 => Feature::Edge,
         _ => Feature::Face,
@@ -919,6 +1382,7 @@ pub(crate) fn contact_tuned(
             lc: frame.lc,
             fine: b.fine,
             polish_open: b.polish_open,
+            dd_upper: b.dd_upper,
         },
     })
 }
@@ -966,7 +1430,7 @@ mod tests {
         assert!(norm(p) < true_d - 6e-4, "{} {true_d}", norm(p));
         let frame = Frame {
             seg: [[0.0; 3]; 2],
-            pts: vec![scale(a, -1.0), scale(b, -1.0), scale(c, -1.0)],
+            pts: Pts::of(&[scale(a, -1.0), scale(b, -1.0), scale(c, -1.0)]),
             lc: [0.0; 3],
             size: 3.0,
             shift: 0.0,
@@ -975,26 +1439,29 @@ mod tests {
         let kept: Vec<Vert> = (0..3).map(|i| frame.vert(0, i)).collect();
         let up = upper(&frame, &kept, &w);
         let up_dd = upper_dd(&frame, &kept, &w);
+        let up_fast = upper_fast(&kept, &w);
         assert!(
-            up >= true_d - 1e-13 && up_dd >= true_d - 1e-13,
-            "{up} {up_dd} {true_d}"
+            up >= true_d - 1e-13 && up_dd >= true_d - 1e-13 && up_fast >= true_d - 1e-13,
+            "{up} {up_dd} {up_fast} {true_d}"
         );
-        // Through the certificate the query uses, on both paths: `size` past 16|v| forces the
-        // double-double one. Its U must stay a real point's distance.
+        // Through the certificate the query uses, with and without the polish: a pad of 0 puts
+        // |v| − L over TIGHT_PADS pads and polishes the direction (G2), a pad of |v| − L keeps
+        // the `f64` one. Either way U must stay a real point's distance.
         let len = norm(p);
         let u = scale(p, 1.0 / len);
-        for size in [0.5, 100.0] {
+        let l = frame.support_gap(u);
+        assert!(len - l > 0.0, "{len} {l}");
+        for pad in [0.0, len - l] {
             let frame = Frame {
                 seg: frame.seg,
                 pts: frame.pts.clone(),
-                size,
+                pad,
                 ..frame
             };
-            let b =
-                certify(&frame, &kept, &w, len, u, frame.support_gap(u), 0.0).expect("certified");
-            assert!(b.fine || size < 16.0 * len, "{size}");
-            assert!(b.up >= true_d - 1e-13, "{} {true_d} {size}", b.up);
-            assert!(b.dist_lo <= true_d, "{} {true_d} {size}", b.dist_lo);
+            let b = certify(&frame, &kept, &w, len, u, l, 0.0).expect("certified");
+            assert_eq!(b.fine, pad == 0.0, "{pad}");
+            assert!(b.up >= true_d - 1e-13, "{} {true_d} {pad}", b.up);
+            assert!(b.dist_lo <= true_d, "{} {true_d} {pad}", b.dist_lo);
         }
     }
 

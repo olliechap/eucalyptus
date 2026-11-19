@@ -329,3 +329,124 @@ pub fn set_handover_off(off: bool) -> bool {
 pub(crate) fn handover_off() -> bool {
     HANDOVER_OFF.with(Cell::get)
 }
+
+/// PHYS-34's G6: `per_class` precise queries (and face-plane lines) of every class the precise
+/// mode covers: a cuboid, a lone triangle, a mesh triangle, a field triangle, a 255-point hull,
+/// a capsule, a ball, a round cuboid, a round hull, and a compound child of each, at 1 km from
+/// the origin. Each call returns how many queries were certified, and how many were made; a
+/// warm call allocates nothing.
+pub fn precise_queries(per_class: u32) -> impl FnMut() -> (usize, usize) {
+    use crate::local_frame::precise;
+    use rapier3d::math::{Pose, Rotation, Vector};
+    use rapier3d::parry::shape::{
+        Ball, Capsule, Compound, ConvexPolyhedron, Cuboid, HeightField, RoundConvexPolyhedron,
+        RoundCuboid, Shape, SharedShape, TriMesh, Triangle,
+    };
+    use rapier3d::parry::utils::Array2;
+    // 255 points on a sphere of radius 1.5: a golden-angle spiral, every one a hull vertex.
+    let sphere: Vec<Vector> = (0..255)
+        .map(|i| {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / 255.0;
+            let r = (1.0 - y * y).sqrt();
+            let a = i as f32 * 2.399_963;
+            Vector::new(r * a.cos(), y, r * a.sin()) * 1.5
+        })
+        .collect();
+    let hull = ConvexPolyhedron::from_convex_hull(&sphere).expect("a hull");
+    let small_hull = ConvexPolyhedron::from_convex_hull(&[
+        Vector::new(-1.0, -0.8, -1.0),
+        Vector::new(1.2, -1.0, -0.9),
+        Vector::new(0.9, -0.7, 1.1),
+        Vector::new(-1.1, -0.9, 0.8),
+        Vector::new(0.1, 1.0, 0.2),
+        Vector::new(-0.3, 0.6, -0.9),
+    ])
+    .expect("a hull");
+    let tri = Triangle::new(
+        Vector::new(-2.0, 0.0, -1.5),
+        Vector::new(2.5, 0.1, -1.0),
+        Vector::new(0.0, -0.1, 2.0),
+    );
+    let mesh = TriMesh::new(vec![tri.a, tri.b, tri.c], vec![[0, 1, 2]]).expect("a triangle");
+    let field = HeightField::new(
+        Array2::from_fn(5, 5, |i, j| ((i * 3 + j * 7) % 5) as f32 * 0.05),
+        Vector::new(8.0, 1.0, 8.0),
+    );
+    let prims: Vec<SharedShape> = vec![
+        SharedShape::new(Cuboid::new(Vector::new(1.0, 0.6, 1.4))),
+        SharedShape::new(tri),
+        SharedShape::new(hull.clone()),
+        SharedShape::new(Capsule::new_y(0.6, 0.3)),
+        SharedShape::new(Ball::new(0.7)),
+        SharedShape::new(RoundCuboid {
+            inner_shape: Cuboid::new(Vector::new(0.8, 0.5, 1.0)),
+            border_radius: 0.1,
+        }),
+        SharedShape::new(RoundConvexPolyhedron {
+            inner_shape: small_hull.clone(),
+            border_radius: 0.1,
+        }),
+        SharedShape::new(small_hull),
+    ];
+    // (shape, part), each with the capsule placed above it.
+    let mut shapes: Vec<(Box<dyn Shape>, Option<u32>)> =
+        vec![(Box::new(mesh), Some(0)), (Box::new(field), Some(5))];
+    for p in &prims {
+        shapes.push((p.clone_dyn(), None));
+        let filler = SharedShape::new(Ball::new(0.1));
+        let child = Pose::from_parts(
+            Vector::new(3.0, 0.2, -2.0),
+            Rotation::from_axis_angle(Vector::new(0.3, 1.0, 0.2).normalize(), 0.7),
+        );
+        let compound = Compound::new(vec![(Pose::IDENTITY, filler), (child, p.clone())]);
+        shapes.push((Box::new(compound), Some(1)));
+    }
+    let capsule = Capsule::new_y(0.5, 0.35);
+    let pose2 = Pose::from_parts(
+        Vector::new(1000.0, 0.0, -1000.0),
+        Rotation::from_axis_angle(Vector::new(0.1, 1.0, -0.2).normalize(), 0.4),
+    );
+    move || {
+        let (mut certified, mut made) = (0, 0);
+        for (shape, part) in &shapes {
+            // Above the part: a compound child is at its pose in the compound.
+            let local = if matches!(part, Some(1)) {
+                Vector::new(3.0, 0.2, -2.0)
+            } else {
+                Vector::ZERO
+            };
+            for i in 0..per_class {
+                let k = i as f32 / per_class as f32;
+                let off = Vector::new(0.6 * (k * 7.0).sin(), 3.2 + k, 0.5 * (k * 5.0).cos());
+                let c = pose2 * (local + off);
+                let centre = [f64::from(c.x), f64::from(c.y), f64::from(c.z)];
+                let q = precise::contact_at(
+                    centre,
+                    Rotation::IDENTITY,
+                    &capsule,
+                    &pose2,
+                    &**shape,
+                    *part,
+                );
+                let lines = precise::face_lines(
+                    centre,
+                    Rotation::IDENTITY,
+                    &capsule,
+                    &pose2,
+                    &**shape,
+                    *part,
+                );
+                std::hint::black_box(&lines);
+                certified += usize::from(q.is_some());
+                made += 1;
+            }
+        }
+        (certified, made)
+    }
+}
+
+/// PHYS-34's G8 mutants of the precise query's hull buffer on this thread: 0 none, 1 the
+/// buffer not cleared on take, 2 not put back. Returns the previous value.
+pub fn set_precise_buffer_mutant(m: u8) -> u8 {
+    crate::local_frame::precise::BUFFER_MUTANT.with(|c| c.replace(m))
+}

@@ -61,3 +61,8 @@ harness = false
 [[test]]
 name = "composite_alloc"
 harness = false
+
+# PHYS-34's G6: a warm precise query allocates nothing, counted alone.
+[[test]]
+name = "precise_alloc"
+harness = false

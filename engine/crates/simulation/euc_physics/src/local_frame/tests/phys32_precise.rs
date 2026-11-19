@@ -1021,6 +1021,8 @@ struct Tally {
     /// J5: queries on the double-double path, and those whose polish ended still raising L.
     fine: u64,
     polish_open: u64,
+    /// PHYS-34: queries whose U was taken in double-double.
+    dd_upper: u64,
     /// J5: placements that found no centre, and centres whose core came under r/2.
     skipped_place: u64,
     skipped_core: u64,
@@ -1179,6 +1181,7 @@ fn run_class(name: &str, make: Make, n: u64, seed: u64, tuning: Tuning, brute_ev
             }
         }
         t.fine += u64::from(got.proof.fine);
+        t.dd_upper += u64::from(got.proof.dd_upper);
         t.polish_open += u64::from(got.proof.polish_open);
         t.worst_err = t.worst_err.max(got.normal_err);
         t.worst_d = t.worst_d.max((f64::from(got.dist) - rf.gap.hi()).abs());
@@ -1327,6 +1330,17 @@ fn check_l(cap: &Cap, part: &RefPart, proof: &precise::Proof) -> (f64, f64) {
 
 /// Every class at `n` queries, then the loose runs at `loose` queries per class and setting.
 fn bars(n: u64, loose: u64, brute_every: u64) {
+    let (fails, _) = bar_fails(n, loose, brute_every);
+    assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
+}
+
+/// The bars' table, every class and bar that failed, and the largest L residual over its pad.
+/// `EUC_PHYS32_ONLY` (names separated by `;`) runs only the classes it names.
+fn bar_fails(n: u64, loose: u64, brute_every: u64) -> (Vec<String>, f64) {
+    let only: Option<Vec<String>> = std::env::var("EUC_PHYS32_ONLY")
+        .ok()
+        .map(|v| v.split(';').map(str::to_owned).collect());
+    let mut worst_l = 0.0f64;
     println!("| class | queries | uncertified | bound fails | d_lo fails | min (bound − |n − n*|) | min (d_ref − d_lo) | max bound | max |n − n*|/bound | max |d − d_ref| | max (d_ref − d_lo) | ref error (d, n) | L resid/pad | |e|/shift | brute − ref | fd − ref | iters mean/max | stops conv/repeat/none/flat/cap | v/e/f | precise ns | default ns, whole shape |");
     println!(
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
@@ -1334,6 +1348,9 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
     let mut fails = Vec::new();
     let mut extra = Vec::new();
     for (k, (name, make)) in classes().iter().enumerate() {
+        if only.as_ref().is_some_and(|o| !o.iter().any(|c| c == name)) {
+            continue;
+        }
         let t = run_class(
             name,
             *make,
@@ -1389,20 +1406,22 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
                 fails.push(format!("{name}: {count} {what}"));
             }
         }
+        worst_l = worst_l.max(t.worst_l);
         extra.push(format!(
-            "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} |",
+            "| {name} | {} | {} | {:.3e} | {} | {} | {} | {} | {} |",
             t.n,
             t.up_fails,
             t.min_up_margin,
             t.fine,
+            t.dd_upper,
             t.polish_open,
             t.skipped_place,
             t.skipped_core
         ));
     }
     println!();
-    println!("Upper bound and paths (J2, J5): | class | queries | U fails | min (U + shift − d_ref core − ref error) | double-double path | polish still rising | placements skipped | cores under r/2 skipped |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("Upper bound and paths (J2, J5): | class | queries | U fails | min (U + shift − d_ref core − ref error) | double-double path | U in double-double | polish still rising | placements skipped | cores under r/2 skipped |");
+    println!("|---|---|---|---|---|---|---|---|---|");
     for row in &extra {
         println!("{row}");
     }
@@ -1436,7 +1455,7 @@ fn bars(n: u64, loose: u64, brute_every: u64) {
             }
         }
     }
-    assert!(fails.is_empty(), "PHYS-32 bars: {fails:#?}");
+    (fails, worst_l)
 }
 
 #[test]
@@ -1531,4 +1550,585 @@ fn a_touching_capsule_is_certified_at_zero() {
     assert!(c.dist_lo <= 0.0 && c.dist_lo > -1e-12, "{c:?}");
     assert_eq!(c.dist, 0.0);
     assert!(c.normal_err < 1e-6, "{c:?}");
+}
+
+/// R55: the support line `dist_lo + slope·Δ − err·|Δ|` is at or under the gap at every point of
+/// the capsule's move, for every class and origin distance. Checked at Δ from ±1e-4 to ±0.5 m
+/// along a random direction, against the double-double reference's gap and against the
+/// certificate recomputed at the second pose (its upper bound U + shift − r). Returns
+/// (lines checked, failures, the least margin to the reference, the least margin to U).
+fn support_lines(n: u64, seed: u64) -> (u64, u64, f64, f64) {
+    let capsule = Capsule::new_y(HH, R);
+    let (mut checked, mut fails, mut least_ref, mut least_up) =
+        (0u64, 0u64, f64::INFINITY, f64::INFINITY);
+    for (k, (name, make)) in classes().iter().enumerate() {
+        let mut rng = Rng(seed + k as u64);
+        let (mut done, mut tries) = (0u64, 0u64);
+        while done < n {
+            tries += 1;
+            assert!(tries < 20 * n + 100, "{name}: cannot place the capsule");
+            let origin = ORIGINS[(tries % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = want_gap(&mut rng) + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let Some(got) =
+                precise::contact_at(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+            else {
+                continue;
+            };
+            done += 1;
+            // The move: a random direction, not the placement's.
+            let mv = rng.unit();
+            let (slope, err) = got.support_line(mv);
+            for delta in [1e-4, -1e-4, 1e-2, -1e-2, 0.1, -0.1, 0.5, -0.5] {
+                let c2 = vadd(c, vmul(mv, delta));
+                let line = got.dist_lo + slope * delta - err * delta.abs();
+                let cap2 = Cap { centre: c2, ..cap };
+                if core64(&cap2, &case.rp, &cands) < 1e-3 {
+                    // Touching or overlapping cores: the reference is not defined there.
+                    continue;
+                }
+                let rf = reference(&cap2, &case.rp, &cands);
+                checked += 1;
+                // c2 = c + mv·Δ is rounded to f64 (half an ulp per component), and the reference
+                // takes the rounded point: the gap there is off the line's point by at most
+                // that, along any normal. 1.1e-13 m at 1,088 m.
+                let c2_round: f64 = c2.iter().map(|x| x.abs() * f64::EPSILON / 2.0).sum();
+                let m_ref = (rf.gap - Dd::of(line)).hi() + ref_err(&rf).0 + c2_round;
+                least_ref = least_ref.min(m_ref);
+                let mut bad = m_ref < 0.0;
+                if let Some(g2) =
+                    precise::contact_at(c2, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+                {
+                    let up = g2.proof.up + g2.proof.shift - f64::from(R) - case.rp.round;
+                    least_up = least_up.min(up - line + c2_round);
+                    bad |= up + c2_round < line;
+                }
+                if bad {
+                    fails += 1;
+                    if fails <= 5 {
+                        println!("{name} origin {origin}: Δ {delta}: line {line:.15e} over the gap {:.15e}", rf.gap.hi());
+                    }
+                }
+            }
+        }
+    }
+    (checked, fails, least_ref, least_up)
+}
+
+#[test]
+fn the_support_line_is_a_lower_bound_along_the_move() {
+    let (checked, fails, least_ref, least_up) = support_lines(60, 0x55_0000);
+    println!("support lines: {checked} checked, {fails} over the gap; least margin to the reference {least_ref:.3e}, to U {least_up:.3e}");
+    assert!(checked > 1000, "{checked}");
+    assert_eq!(fails, 0);
+}
+
+/// R55's mutation: the slope taken from the `f32` normal instead of the certificate's u. It
+/// must be caught by the same check (an `f32` normal is off by up to 2⁻²⁴ per component).
+#[test]
+fn a_slope_from_the_f32_normal_is_caught() {
+    let capsule = Capsule::new_y(HH, R);
+    let mut rng = Rng(0x55_f32);
+    let mut worst = f64::NEG_INFINITY;
+    for (_, make) in classes().iter().take(2) {
+        for k in 0..400u64 {
+            let origin = ORIGINS[(k % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = 0.02 + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let Some(got) =
+                precise::contact_at(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+            else {
+                continue;
+            };
+            // Tangential moves on a flat contact: the f32 slope error is not hidden by curvature.
+            let n32 = pd(v32(got.normal));
+            let r = rng.unit();
+            let mv = unit(vsub(r, vmul(got.normal, vdot(r, got.normal))));
+            for delta in [0.5, -0.5] {
+                let slope32: f64 = vdot(n32, mv);
+                let line = got.dist_lo + slope32 * delta;
+                let cap2 = Cap {
+                    centre: vadd(c, vmul(mv, delta)),
+                    ..cap
+                };
+                if core64(&cap2, &case.rp, &cands) > 1e-3 {
+                    let rf = reference(&cap2, &case.rp, &cands);
+                    worst = worst.max((Dd::of(line) - rf.gap).hi());
+                }
+            }
+        }
+    }
+    println!("f32-normal slope: largest line − gap {worst:.3e}");
+    assert!(worst > 0.0, "the f32 slope was never caught: {worst:e}");
+}
+
+#[test]
+#[ignore = "a measurement: 5,000 queries per class, 8 points each, run in release"]
+fn the_support_line_is_a_lower_bound_along_the_move_10k() {
+    let (checked, fails, least_ref, least_up) = support_lines(5_000, 0x55_1000);
+    println!("support lines: {checked} checked, {fails} over the gap; least margin to the reference {least_ref:.3e}, to U {least_up:.3e}");
+    assert_eq!(fails, 0);
+}
+
+/// R56: every face-plane line is at or under the gap along the move, for the triangle, field
+/// triangle and cuboid classes at every origin distance; the two R56 mutations (the line from
+/// the wrong side, the line without r) are each caught. Returns (lines checked, failures,
+/// least margin, wrong-side caught, no-r caught, lines exact to 1e-9 on a flat face).
+fn face_line_check(n: u64, seed: u64) -> (u64, u64, f64, u64, u64) {
+    let capsule = Capsule::new_y(HH, R);
+    let (mut checked, mut fails, mut least) = (0u64, 0u64, f64::INFINITY);
+    let (mut wrong_caught, mut no_r_caught) = (0u64, 0u64);
+    for (k, (name, make)) in classes().iter().enumerate() {
+        if !(name.contains("triangle") || name.starts_with("cuboid")) {
+            continue;
+        }
+        let mut rng = Rng(seed + k as u64);
+        let (mut done, mut tries) = (0u64, 0u64);
+        while done < n {
+            tries += 1;
+            assert!(tries < 20 * n + 100, "{name}: cannot place the capsule");
+            let origin = ORIGINS[(tries % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = want_gap(&mut rng).max(1e-3) + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let lines =
+                precise::face_lines(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part);
+            assert!(!lines.is_empty(), "{name}: no face line");
+            done += 1;
+            let mv = rng.unit();
+            let mut wrong = false;
+            let mut no_r = false;
+            for fl in &lines {
+                let (slope, err) = fl.support_line(mv);
+                for delta in [0.0, 1e-4, -1e-4, 1e-2, -1e-2, 0.1, -0.1, 0.5, -0.5] {
+                    let c2 = vadd(c, vmul(mv, delta));
+                    let cap2 = Cap { centre: c2, ..cap };
+                    if core64(&cap2, &case.rp, &cands) < 1e-3 {
+                        continue;
+                    }
+                    let rf = reference(&cap2, &case.rp, &cands);
+                    let c2_round: f64 = c2.iter().map(|x| x.abs() * f64::EPSILON / 2.0).sum();
+                    let slack = ref_err(&rf).0 + c2_round;
+                    let line = fl.dist_lo + slope * delta - err * delta.abs();
+                    checked += 1;
+                    let m = (rf.gap - Dd::of(line)).hi() + slack;
+                    least = least.min(m);
+                    if m < 0.0 {
+                        fails += 1;
+                        if fails <= 5 {
+                            println!("{name} origin {origin}: Δ {delta}: face line {line:.15e} over the gap {:.15e}", rf.gap.hi());
+                        }
+                    }
+                    wrong |= (rf.gap - Dd::of(fl.wrong_side + slope * delta)).hi() + slack < 0.0;
+                    no_r |= (rf.gap - Dd::of(line + f64::from(R))).hi() + slack < 0.0;
+                }
+            }
+            wrong_caught += u64::from(wrong);
+            no_r_caught += u64::from(no_r);
+        }
+    }
+    (checked, fails, least, wrong_caught, no_r_caught)
+}
+
+#[test]
+fn face_lines_are_lower_bounds_and_their_mutations_are_caught() {
+    let (checked, fails, least, wrong, no_r) = face_line_check(60, 0x56_0000);
+    println!("face lines: {checked} checked, {fails} over the gap, least margin {least:.3e}; wrong side caught on {wrong} queries, no r on {no_r}");
+    assert!(checked > 1000, "{checked}");
+    assert_eq!(fails, 0);
+    assert!(wrong > 0 && no_r > 0);
+}
+
+#[test]
+#[ignore = "a measurement: 5,000 queries per class, run in release"]
+fn face_lines_are_lower_bounds_10k() {
+    let (checked, fails, least, wrong, no_r) = face_line_check(5_000, 0x56_1000);
+    println!("face lines: {checked} checked, {fails} over the gap, least margin {least:.3e}; wrong side caught on {wrong} queries, no r on {no_r}");
+    assert_eq!(fails, 0);
+}
+
+/// R56: on a flat floor, a triangle's face line is the floor gap itself (to the rounding
+/// budget), so a tied triangle clears with no query.
+#[test]
+fn a_flat_triangle_face_line_is_the_floor_gap() {
+    let capsule = Capsule::new_y(HH, R);
+    let mesh = TriMesh::new(
+        vec![
+            Vector::new(-1.0, 0.0, -1.0),
+            Vector::new(1.0, 0.0, -1.0),
+            Vector::new(0.0, 0.0, 1.0),
+        ],
+        vec![[0, 1, 2]],
+    )
+    .unwrap();
+    let pose2 = Pose::from_translation(Vector::new(1088.0, 0.0, 1088.0));
+    let c = [1088.25, f64::from(HH) + f64::from(R) + 0.02, 1088.0];
+    let lines = precise::face_lines(c, Rotation::IDENTITY, &capsule, &pose2, &mesh, Some(0));
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].dist_lo - 0.02).abs() < 1e-12, "{lines:?}");
+    assert!((lines[0].normal[1] - 1.0).abs() < 1e-15, "{lines:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// PHYS-34's golden (G5): every bit of every result field, `None` included, for every class
+// `poly_of` covers, before and after the allocation removal (H11). It pins nothing on the
+// default path. The capsule is placed from a point on or in the part along a random direction
+// at a random distance, with no reference, so overlaps (`None`) are pinned too.
+
+/// The golden's extra classes: a lone `Triangle`, a hull with up to 255 vertices, and a
+/// compound child of every class.
+fn golden_classes() -> Vec<(&'static str, Make)> {
+    let mut v = classes();
+    v.push(("lone triangle", |rng, origin| {
+        let s = 0.2 + 2.8 * rng.next();
+        let tri = [0; 3].map(|_| v32(vmul([rng.sym(), 0.3 * rng.sym(), rng.sym()], s)));
+        let t = rapier3d::parry::shape::Triangle::new(tri[0], tri[1], tri[2]);
+        let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+        let pose2 = far_pose(rng, origin, [0.7, 0.1, -0.7]);
+        solid(Box::new(t), pts, 0.0, pose2, rng)
+    }));
+    v.push(("hull, 255 vertices", |rng, origin| {
+        let s = 0.5 + 4.5 * rng.next();
+        let pts: Vec<Vector> = (0..255).map(|_| v32(vmul(rng.unit(), s))).collect();
+        let hull = ConvexPolyhedron::from_convex_hull(&pts).unwrap();
+        let pts = hull.points().iter().map(|p| pd(*p)).collect();
+        let pose2 = far_pose(rng, origin, [-0.5, 0.3, 0.9]);
+        solid(Box::new(hull), pts, 0.0, pose2, rng)
+    }));
+    v.push(("compound child of each class", |rng, origin| {
+        let child_pose = Pose::from_parts(
+            Vector::new(
+                (30.0 * rng.sym()) as f32,
+                (5.0 * rng.sym()) as f32,
+                (30.0 * rng.sym()) as f32,
+            ),
+            rng.rot(3.1),
+        );
+        let (shape, pts, round): (SharedShape, Vec<P>, f64) =
+            match rng.pick(&[0, 1, 2, 3, 4, 5, 6, 7]) {
+                0 => {
+                    let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+                    let b = Cuboid::new(v32(h));
+                    (SharedShape::new(b), box_pts(pd(b.half_extents)), 0.0)
+                }
+                1 => {
+                    let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 1.5, 10)).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    (SharedShape::new(hull), pts, 0.0)
+                }
+                2 => {
+                    let r = (0.05 + 0.5 * rng.next()) as f32;
+                    (SharedShape::new(Ball::new(r)), vec![[0.0; 3]], f64::from(r))
+                }
+                3 => {
+                    let c = Capsule::new_y(0.6, 0.2);
+                    let pts = vec![pd(c.segment.a), pd(c.segment.b)];
+                    (SharedShape::new(c), pts, f64::from(c.radius))
+                }
+                4 => {
+                    let tri = [0; 3].map(|_| v32(vmul(rng.unit(), 1.5)));
+                    let t = rapier3d::parry::shape::Triangle::new(tri[0], tri[1], tri[2]);
+                    let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+                    (SharedShape::new(t), pts, 0.0)
+                }
+                5 => {
+                    let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+                    let b = RoundCuboid {
+                        inner_shape: Cuboid::new(v32(h)),
+                        border_radius: (0.01 + 0.2 * rng.next()) as f32,
+                    };
+                    let pts = box_pts(pd(b.inner_shape.half_extents));
+                    let round = f64::from(b.border_radius);
+                    (SharedShape::new(b), pts, round)
+                }
+                6 => {
+                    let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 1.5, 10)).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    let b = RoundConvexPolyhedron {
+                        inner_shape: hull,
+                        border_radius: (0.01 + 0.2 * rng.next()) as f32,
+                    };
+                    let round = f64::from(b.border_radius);
+                    (SharedShape::new(b), pts, round)
+                }
+                _ => {
+                    let pts: Vec<Vector> = (0..255).map(|_| v32(vmul(rng.unit(), 2.0))).collect();
+                    let hull = ConvexPolyhedron::from_convex_hull(&pts).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    (SharedShape::new(hull), pts, 0.0)
+                }
+            };
+        let filler = SharedShape::new(Ball::new(0.1));
+        let compound = Compound::new(vec![(Pose::IDENTITY, filler), (child_pose, shape)]);
+        let pose2 = far_pose(rng, origin, [0.7, 0.0, 0.7]);
+        let mut c = solid(Box::new(compound), pts, round, pose2, rng);
+        let in_compound = |p: P| world_of(&child_pose, p);
+        let mid = vmul(
+            c.rp.pts
+                .iter()
+                .fold([0.0; 3], |s, p| vadd(s, in_compound(*p))),
+            1.0 / c.rp.pts.len() as f64,
+        );
+        c.near = world_of(&pose2, mid);
+        c.part = Some(1);
+        c
+    }));
+    v
+}
+
+/// Every field of one result, as bit patterns, into `h`; one marker byte for `None`.
+fn golden_bits(h: &mut blake3::Hasher, got: Option<&precise::Certified>) {
+    let Some(c) = got else {
+        h.update(&[0xff]);
+        return;
+    };
+    h.update(&[0x01]);
+    let mut put = |x: f64| {
+        h.update(&x.to_bits().to_le_bytes());
+    };
+    put(f64::from_bits(u64::from(c.dist.to_bits())));
+    put(c.dist_lo);
+    c.normal.iter().for_each(|x| put(*x));
+    put(c.normal_err);
+    [c.point.x, c.point.y, c.point.z]
+        .iter()
+        .for_each(|x| put(f64::from_bits(u64::from(x.to_bits()))));
+    let p = &c.proof;
+    p.u.iter().for_each(|x| put(*x));
+    put(p.l);
+    put(p.pad);
+    put(p.shift);
+    put(p.up);
+    p.lc.iter().for_each(|x| put(*x));
+    let feature = match c.feature {
+        Feature::Vertex => 0u8,
+        Feature::Edge => 1,
+        Feature::Face => 2,
+    };
+    let stop = match c.stop {
+        Stop::Converged => 0u8,
+        Stop::Repeat => 1,
+        Stop::NoProgress => 2,
+        Stop::Flat => 3,
+        Stop::Cap => 4,
+    };
+    h.update(&[feature, stop, u8::from(p.fine), u8::from(p.polish_open)]);
+    h.update(&c.iters.to_le_bytes());
+}
+
+/// The golden's digest per class, and how many results were `None`, at `n` queries per class.
+fn golden(n: u64) -> Vec<(&'static str, String, u64)> {
+    let capsule = Capsule::new_y(HH, R);
+    golden_classes()
+        .into_iter()
+        .enumerate()
+        .map(|(k, (name, make))| {
+            let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (k as u64 + 1));
+            let mut h = blake3::Hasher::new();
+            let mut none = 0;
+            for i in 0..n {
+                let origin = ORIGINS[(i % ORIGINS.len() as u64) as usize];
+                let case = make(&mut rng, origin);
+                let rot = if case.upright {
+                    Rotation::IDENTITY
+                } else {
+                    rng.rot(0.6)
+                };
+                let dir = case.dir.unwrap_or_else(|| rng.unit());
+                let m = -0.05 + 2.5 * rng.next() + f64::from(R) + case.rp.round;
+                let centre = v32(vadd(case.near, vmul(dir, m)));
+                let got = precise::contact_at(
+                    pd(centre),
+                    rot,
+                    &capsule,
+                    &case.rp.pose2,
+                    &*case.shape,
+                    case.part,
+                );
+                none += u64::from(got.is_none());
+                golden_bits(&mut h, got.as_ref());
+            }
+            (name, h.finalize().to_hex()[..32].to_string(), none)
+        })
+        .collect()
+}
+
+fn golden_check(n: u64, want: &[&str]) {
+    let was = precise::AS_CUT.with(|c| c.replace(true));
+    let got = golden(n);
+    precise::AS_CUT.with(|c| c.set(was));
+    for (name, hex, none) in &got {
+        println!("golden {n} {name}: {hex} ({none} None)");
+    }
+    let hexes: Vec<&str> = got.iter().map(|g| g.1.as_str()).collect();
+    assert_eq!(
+        hexes, want,
+        "PHYS-34's golden moved at {n} queries per class"
+    );
+}
+
+/// The digests cut on main before H11 (G5), at 500 queries per class.
+const GOLDEN_500: &[&str] = &[
+    "7caf800db5d4be1ada1d05f0dac002b1",
+    "4557a8bc0da03abfdb30f95f27479b2d",
+    "f25e5b67c65831edab96dcb55f2c7562",
+    "4be87a3cf82188f768f940e46fb38bb3",
+    "c66d854b847daf8db0a98932c9ac3b2b",
+    "83e95e509cfafd2523d054427cdceaaa",
+    "b494ba4fa77ee7d01d68489ecc17a0b7",
+    "cc6664dd783d30f03b9399c136477e03",
+    "2903210d7e4363980a53244c62088246",
+    "71598e006fd0320018d0859a977e2e20",
+    "94eb6f068608e854b2d710bab766b291",
+    "f86aaaa0aa4e6fa26012868a86faa471",
+    "65f877d1a3025b1e35a92fde9d96664a",
+    "2b2badeeeeaf5b76a6549847481cf691",
+    "da8d79d8a404c43cf9d0d61cf872caf8",
+    "7b055e8e0e6e6f1dd9e095debeb6a9e1",
+    "96ca4771d87703b8ae7b0a10e25ea293",
+    "20a89e5421935ca5ea1cd17e7e651058",
+    "21578957e3704723aaf714dd3c1457b6",
+];
+
+/// The same at 10⁵ per class.
+const GOLDEN_100K: &[&str] = &[
+    "46c44b94d59106e1c0bb4c40050d66c1",
+    "9e2d45d3fed5e145e8712854f5f586e5",
+    "151c95414a8907cfd0d6a27293eed92f",
+    "13fa432caf8e640b8883c974e878694e",
+    "151a2bc4941eee35b339f2d04788d189",
+    "9cddd242b67cab89be5bec739178cb52",
+    "18bc7705ce514c41c0903c16992440ea",
+    "2c147ffaee8068cf0b97f70d1980c1b7",
+    "a511bd35cec68a1f3b30b0c868d618cc",
+    "67435d7f711158112fee18bf02254057",
+    "25e7846060ca49f2652c782e864886e8",
+    "54c529c6339774c57a6e9e6432612f09",
+    "1e75f340a2af12c9c55c50a6bb2740ca",
+    "2d7172a111974952842a335d00887a3f",
+    "3e8ba75d677ddeadbe7bce75e7549663",
+    "9e9a7f9d77e6d8de002920bf2f93e7b9",
+    "48a584a24a37e404eccb9ea27434f684",
+    "9c26d0ef7f90f65e0666c939dbbf86b1",
+    "a6242575ff8058e92ac667f31832bcf1",
+];
+
+#[test]
+fn phys34_golden_quick() {
+    golden_check(500, GOLDEN_500);
+}
+
+#[test]
+#[ignore = "a measurement: 10⁵ queries per class, run in release"]
+fn phys34_golden() {
+    golden_check(100_000, GOLDEN_100K);
+}
+
+/// G8's fifth mutant: the hull buffer not cleared on take keeps the last query's points, which
+/// moves the golden of every class with a hull of more than eight points.
+#[test]
+fn phys34_a_stale_hull_buffer_is_caught() {
+    let cut = precise::AS_CUT.with(|c| c.replace(true));
+    let was = precise::BUFFER_MUTANT.with(|c| c.replace(1));
+    let got = golden(200);
+    precise::BUFFER_MUTANT.with(|c| c.set(was));
+    let clean = golden(200);
+    precise::AS_CUT.with(|c| c.set(cut));
+    let moved: Vec<&str> = got
+        .iter()
+        .zip(&clean)
+        .filter(|(a, b)| a.1 != b.1)
+        .map(|(a, _)| a.0)
+        .collect();
+    println!("stale buffer moved: {moved:?}");
+    assert!(moved.contains(&"hull, 255 vertices") && moved.contains(&"hull, at the 10 m cap"));
+}
+
+/// G8's path mutants, as amended by the PR 507 review (e): 4 the double-double polish skipped
+/// where |v| − L exceeds TIGHT_PADS pads, 5 its trigger back at 4·pad, 6 U in `f64` with the size
+/// term, 8 the pad cut to a 32nd, 9 TIGHT_PADS back at 2 (caught at 10⁵ per class, not 10⁴):
+/// each must fail a bar. 3, the pad halved, is an expected survivor: it must pass every bar,
+/// L's residual within half the halved pad, and the run prints that residual (N6). 7 (U always
+/// in double-double) and 0 (the head) must pass every bar. A measurement at 10⁴ per class
+/// (`EUC_PHYS34_N`; `EUC_PHYS32_ONLY` for some classes), ignored in the suite;
+/// `EUC_PHYS34_MUTANT` picks one.
+#[test]
+#[ignore = "a measurement: G8's path mutants through the bars, run in release"]
+fn phys34_path_mutants() {
+    let m: u8 = std::env::var("EUC_PHYS34_MUTANT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    let n: u64 = std::env::var("EUC_PHYS34_N")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10_000);
+    let was = precise::PATH_MUTANT.with(|c| c.replace(m));
+    let (fails, worst_l) = bar_fails(n, 0, 0);
+    precise::PATH_MUTANT.with(|c| c.set(was));
+    println!("mutant {m}: {fails:#?}");
+    match m {
+        3 => {
+            println!(
+                "mutant 3, an expected survivor: largest L residual {worst_l:.3} of the halved pad ({:.3} of the full pad)",
+                worst_l / 2.0
+            );
+            assert!(fails.is_empty(), "mutant 3 failed a bar: {fails:#?}");
+        }
+        0 | 7 => assert!(fails.is_empty(), "mode {m} failed a bar: {fails:#?}"),
+        _ => assert!(!fails.is_empty(), "mutant {m} was not caught"),
+    }
 }
