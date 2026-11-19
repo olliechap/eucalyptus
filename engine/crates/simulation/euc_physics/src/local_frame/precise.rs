@@ -65,6 +65,13 @@ pub(crate) const MAX_ITER: u32 = 64;
 /// `rotation_error_is_within_its_bound` checks it against a double-double rotation.
 pub(crate) const ROT_K: f64 = 64.0;
 
+/// R55: the support line's slope error per unit of |dir|, in units of `EPS`. The reported
+/// `normal` is R₂u computed by [`rotate`] (`ROT_K`·EPS·|u| off the exact R₂u), its dot product
+/// with `dir` rounds by under 2·EPS·|dir|, and u is off unit length by at most 4·EPS, which the
+/// first pose's `pad` covers there and which moves L by at most 4·EPS·|dir|·|Δ| more along the
+/// move: (`ROT_K` + 8)·EPS in all. A proof constant, not a setting.
+pub(crate) const SLOPE_PAD: f64 = (ROT_K + 8.0) * EPS;
+
 /// Rounding added to the normal error: the reported normal is R₂u, with |u| off 1 by 4ε and
 /// the rotation off by `ROT_K`·ε, plus the few ulps of the chord's own square root and
 /// division (a relative error of 4ε on a value at most 2).
@@ -122,7 +129,9 @@ pub(crate) struct Certified {
     pub dist: f32,
     /// A certified lower bound on the true gap.
     pub dist_lo: f64,
-    /// The unit normal out of the part towards the capsule, world axes, `f64`.
+    /// The unit normal out of the part towards the capsule, world axes, `f64`: R₂u, the
+    /// direction u the certificate's L was evaluated along, rotated to world axes. The support
+    /// line ([`Certified::support_line`]) takes its slope from it.
     pub normal: D3,
     /// A certified bound on |`normal` − n*|, n* the gap's gradient in the capsule's position
     /// (a unit vector): the chord, at most 2·sin of half the angle between them.
@@ -135,6 +144,22 @@ pub(crate) struct Certified {
     pub stop: Stop,
     #[cfg(test)]
     pub proof: Proof,
+}
+
+impl Certified {
+    /// R55: the certificate's support line along a translation of the capsule by `dir`
+    /// (world, any length): (slope, slope error), such that for every real Δ the gap at
+    /// `centre + dir·Δ` is at least `dist_lo + slope·Δ − err·|Δ|`.
+    ///
+    /// L(u) = min over the segment of u·s − max over the part of u·p, and a translation of the
+    /// capsule by w moves every segment point by R₂⁻¹w and no part point, so L moves by exactly
+    /// u·R₂⁻¹w = (R₂u)·w. Every other term of `dist_lo` (the pads, the shift, r) is a constant
+    /// of the query. No convexity and no bound on |u − n*| is used: the line holds for the u
+    /// the certificate was computed with, whatever its error as a normal.
+    pub(crate) fn support_line(&self, dir: D3) -> (f64, f64) {
+        let slope = dot(self.normal, dir);
+        (slope, SLOPE_PAD * norm(dir) * (1.0 + 1e-12))
+    }
 }
 
 /// GJK's tolerance and cap: [`Tuning::DEFAULT`] everywhere but the tests that loosen the
@@ -820,6 +845,89 @@ pub(crate) fn contact_at(
         part,
         Tuning::DEFAULT,
     )
+}
+
+/// R56: a free face-plane line of a triangle or cuboid part (no GJK).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FaceLine {
+    /// A certified lower bound on the gap at the query's centre: L(u) − `pad` − `shift` − r, with
+    /// u the face's own normal (the triangle's plane, or one of the cuboid's axes).
+    pub dist_lo: f64,
+    /// R₂u, world axes, `f64`: the slope along a move is `normal·dir` ([`FaceLine::support_line`]).
+    pub normal: D3,
+    /// For R56's "wrong side" mutation only: the same plane measured from the segment's far
+    /// end, −L(−u) − `pad` − `shift` − r. Not a bound.
+    pub wrong_side: f64,
+}
+
+impl FaceLine {
+    /// As [`Certified::support_line`]: the line `dist_lo + slope·Δ − err·|Δ|` is at or under the
+    /// gap at `centre + dir·Δ` for every Δ.
+    pub(crate) fn support_line(&self, dir: D3) -> (f64, f64) {
+        (dot(self.normal, dir), SLOPE_PAD * norm(dir) * (1.0 + 1e-12))
+    }
+}
+
+/// R56: the face-plane lines of a triangle part (one: its plane, the side facing the capsule) or a
+/// cuboid (three: each axis, the side facing the capsule), with no iteration. L(u) bounds the
+/// core distance for any unit u (every point c of C has u·c ≥ L), so these lines need no
+/// convergence and share [`Frame`]'s rounding budget with the certificate; u is unit to within
+/// the 4·EPS that budget already takes. On a flat floor tessellated into many triangles each of
+/// these lines is the floor gap itself, so tied triangles clear with no query. Empty for every
+/// other shape, and for a compound's children.
+pub(crate) fn face_lines(
+    centre: D3,
+    rotation: Rotation,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape: &dyn Shape,
+    part: Option<u32>,
+) -> Vec<FaceLine> {
+    let is_tri = shape.as_trimesh().is_some()
+        || shape.as_heightfield().is_some()
+        || shape.as_triangle().is_some();
+    if !is_tri && shape.as_cuboid().is_none() {
+        return Vec::new();
+    }
+    let Some(poly) = poly_of(shape, part) else {
+        return Vec::new();
+    };
+    if poly.child.is_some() || poly.round != 0.0 {
+        return Vec::new();
+    }
+    let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
+    let r = f64::from(capsule.radius);
+    let axes: Vec<D3> = if is_tri {
+        let (a, b, c) = (frame.pts[0], frame.pts[1], frame.pts[2]);
+        let n = cross(sub(b, a), sub(c, a));
+        let l = norm(n);
+        if !(l > 0.0 && l.is_finite()) {
+            return Vec::new();
+        }
+        vec![scale(n, 1.0 / l)]
+    } else {
+        vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    };
+    let mut out = Vec::with_capacity(axes.len());
+    for n in axes {
+        // The side facing the capsule: the larger L of ±n.
+        let (lp, ln) = (frame.support_gap(n), frame.support_gap(scale(n, -1.0)));
+        let (u, l, l_back) = if lp >= ln {
+            (n, lp, ln)
+        } else {
+            (scale(n, -1.0), ln, lp)
+        };
+        let dist_lo = l - frame.pad - frame.shift - r;
+        if !dist_lo.is_finite() {
+            continue;
+        }
+        out.push(FaceLine {
+            dist_lo,
+            normal: rotate(pose2.rotation, u, false),
+            wrong_side: -l_back - frame.pad - frame.shift - r,
+        });
+    }
+    out
 }
 
 /// [`contact_at`] with GJK's tolerance and cap given.

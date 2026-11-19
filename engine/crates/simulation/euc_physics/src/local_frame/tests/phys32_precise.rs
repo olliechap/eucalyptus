@@ -1532,3 +1532,273 @@ fn a_touching_capsule_is_certified_at_zero() {
     assert_eq!(c.dist, 0.0);
     assert!(c.normal_err < 1e-6, "{c:?}");
 }
+
+/// R55: the support line `dist_lo + slope·Δ − err·|Δ|` is at or under the gap at every point of
+/// the capsule's move, for every class and origin distance. Checked at Δ from ±1e-4 to ±0.5 m
+/// along a random direction, against the double-double reference's gap and against the
+/// certificate recomputed at the second pose (its upper bound U + shift − r). Returns
+/// (lines checked, failures, the least margin to the reference, the least margin to U).
+fn support_lines(n: u64, seed: u64) -> (u64, u64, f64, f64) {
+    let capsule = Capsule::new_y(HH, R);
+    let (mut checked, mut fails, mut least_ref, mut least_up) =
+        (0u64, 0u64, f64::INFINITY, f64::INFINITY);
+    for (k, (name, make)) in classes().iter().enumerate() {
+        let mut rng = Rng(seed + k as u64);
+        let (mut done, mut tries) = (0u64, 0u64);
+        while done < n {
+            tries += 1;
+            assert!(tries < 20 * n + 100, "{name}: cannot place the capsule");
+            let origin = ORIGINS[(tries % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = want_gap(&mut rng) + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let Some(got) =
+                precise::contact_at(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+            else {
+                continue;
+            };
+            done += 1;
+            // The move: a random direction, not the placement's.
+            let mv = rng.unit();
+            let (slope, err) = got.support_line(mv);
+            for delta in [1e-4, -1e-4, 1e-2, -1e-2, 0.1, -0.1, 0.5, -0.5] {
+                let c2 = vadd(c, vmul(mv, delta));
+                let line = got.dist_lo + slope * delta - err * delta.abs();
+                let cap2 = Cap { centre: c2, ..cap };
+                if core64(&cap2, &case.rp, &cands) < 1e-3 {
+                    // Touching or overlapping cores: the reference is not defined there.
+                    continue;
+                }
+                let rf = reference(&cap2, &case.rp, &cands);
+                checked += 1;
+                // c2 = c + mv·Δ is rounded to f64 (half an ulp per component), and the reference
+                // takes the rounded point: the gap there is off the line's point by at most
+                // that, along any normal. 1.1e-13 m at 1,088 m.
+                let c2_round: f64 = c2.iter().map(|x| x.abs() * f64::EPSILON / 2.0).sum();
+                let m_ref = (rf.gap - Dd::of(line)).hi() + ref_err(&rf).0 + c2_round;
+                least_ref = least_ref.min(m_ref);
+                let mut bad = m_ref < 0.0;
+                if let Some(g2) =
+                    precise::contact_at(c2, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+                {
+                    let up = g2.proof.up + g2.proof.shift - f64::from(R) - case.rp.round;
+                    least_up = least_up.min(up - line + c2_round);
+                    bad |= up + c2_round < line;
+                }
+                if bad {
+                    fails += 1;
+                    if fails <= 5 {
+                        println!("{name} origin {origin}: Δ {delta}: line {line:.15e} over the gap {:.15e}", rf.gap.hi());
+                    }
+                }
+            }
+        }
+    }
+    (checked, fails, least_ref, least_up)
+}
+
+#[test]
+fn the_support_line_is_a_lower_bound_along_the_move() {
+    let (checked, fails, least_ref, least_up) = support_lines(60, 0x55_0000);
+    println!("support lines: {checked} checked, {fails} over the gap; least margin to the reference {least_ref:.3e}, to U {least_up:.3e}");
+    assert!(checked > 1000, "{checked}");
+    assert_eq!(fails, 0);
+}
+
+/// R55's mutation: the slope taken from the `f32` normal instead of the certificate's u. It
+/// must be caught by the same check (an `f32` normal is off by up to 2⁻²⁴ per component).
+#[test]
+fn a_slope_from_the_f32_normal_is_caught() {
+    let capsule = Capsule::new_y(HH, R);
+    let mut rng = Rng(0x55_f32);
+    let mut worst = f64::NEG_INFINITY;
+    for (_, make) in classes().iter().take(2) {
+        for k in 0..400u64 {
+            let origin = ORIGINS[(k % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = 0.02 + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let Some(got) =
+                precise::contact_at(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part)
+            else {
+                continue;
+            };
+            // Tangential moves on a flat contact: the f32 slope error is not hidden by curvature.
+            let n32 = pd(v32(got.normal));
+            let r = rng.unit();
+            let mv = unit(vsub(r, vmul(got.normal, vdot(r, got.normal))));
+            for delta in [0.5, -0.5] {
+                let slope32: f64 = vdot(n32, mv);
+                let line = got.dist_lo + slope32 * delta;
+                let cap2 = Cap {
+                    centre: vadd(c, vmul(mv, delta)),
+                    ..cap
+                };
+                if core64(&cap2, &case.rp, &cands) > 1e-3 {
+                    let rf = reference(&cap2, &case.rp, &cands);
+                    worst = worst.max((Dd::of(line) - rf.gap).hi());
+                }
+            }
+        }
+    }
+    println!("f32-normal slope: largest line − gap {worst:.3e}");
+    assert!(worst > 0.0, "the f32 slope was never caught: {worst:e}");
+}
+
+#[test]
+#[ignore = "a measurement: 5,000 queries per class, 8 points each, run in release"]
+fn the_support_line_is_a_lower_bound_along_the_move_10k() {
+    let (checked, fails, least_ref, least_up) = support_lines(5_000, 0x55_1000);
+    println!("support lines: {checked} checked, {fails} over the gap; least margin to the reference {least_ref:.3e}, to U {least_up:.3e}");
+    assert_eq!(fails, 0);
+}
+
+/// R56: every face-plane line is at or under the gap along the move, for the triangle, field
+/// triangle and cuboid classes at every origin distance; the two R56 mutations (the line from
+/// the wrong side, the line without r) are each caught. Returns (lines checked, failures,
+/// least margin, wrong-side caught, no-r caught, lines exact to 1e-9 on a flat face).
+fn face_line_check(n: u64, seed: u64) -> (u64, u64, f64, u64, u64) {
+    let capsule = Capsule::new_y(HH, R);
+    let (mut checked, mut fails, mut least) = (0u64, 0u64, f64::INFINITY);
+    let (mut wrong_caught, mut no_r_caught) = (0u64, 0u64);
+    for (k, (name, make)) in classes().iter().enumerate() {
+        if !(name.contains("triangle") || name.starts_with("cuboid")) {
+            continue;
+        }
+        let mut rng = Rng(seed + k as u64);
+        let (mut done, mut tries) = (0u64, 0u64);
+        while done < n {
+            tries += 1;
+            assert!(tries < 20 * n + 100, "{name}: cannot place the capsule");
+            let origin = ORIGINS[(tries % ORIGINS.len() as u64) as usize];
+            let case = make(&mut rng, origin);
+            let cands = candidates(case.rp.pts.len());
+            let rot = if case.upright {
+                Rotation::IDENTITY
+            } else {
+                rng.rot(0.6)
+            };
+            let dir = case.dir.unwrap_or_else(|| rng.unit());
+            let cap = Cap {
+                centre: case.near,
+                rot,
+                a: pd(capsule.segment.a),
+                b: pd(capsule.segment.b),
+                r: f64::from(R),
+            };
+            let target = want_gap(&mut rng).max(1e-3) + f64::from(R) + case.rp.round;
+            let Some(c) = place(&cap, &case.rp, &cands, case.near, dir, target) else {
+                continue;
+            };
+            let c = pd(v32(c));
+            let lines =
+                precise::face_lines(c, rot, &capsule, &case.rp.pose2, &*case.shape, case.part);
+            assert!(!lines.is_empty(), "{name}: no face line");
+            done += 1;
+            let mv = rng.unit();
+            let mut wrong = false;
+            let mut no_r = false;
+            for fl in &lines {
+                let (slope, err) = fl.support_line(mv);
+                for delta in [0.0, 1e-4, -1e-4, 1e-2, -1e-2, 0.1, -0.1, 0.5, -0.5] {
+                    let c2 = vadd(c, vmul(mv, delta));
+                    let cap2 = Cap { centre: c2, ..cap };
+                    if core64(&cap2, &case.rp, &cands) < 1e-3 {
+                        continue;
+                    }
+                    let rf = reference(&cap2, &case.rp, &cands);
+                    let c2_round: f64 = c2.iter().map(|x| x.abs() * f64::EPSILON / 2.0).sum();
+                    let slack = ref_err(&rf).0 + c2_round;
+                    let line = fl.dist_lo + slope * delta - err * delta.abs();
+                    checked += 1;
+                    let m = (rf.gap - Dd::of(line)).hi() + slack;
+                    least = least.min(m);
+                    if m < 0.0 {
+                        fails += 1;
+                        if fails <= 5 {
+                            println!("{name} origin {origin}: Δ {delta}: face line {line:.15e} over the gap {:.15e}", rf.gap.hi());
+                        }
+                    }
+                    wrong |= (rf.gap - Dd::of(fl.wrong_side + slope * delta)).hi() + slack < 0.0;
+                    no_r |= (rf.gap - Dd::of(line + f64::from(R))).hi() + slack < 0.0;
+                }
+            }
+            wrong_caught += u64::from(wrong);
+            no_r_caught += u64::from(no_r);
+        }
+    }
+    (checked, fails, least, wrong_caught, no_r_caught)
+}
+
+#[test]
+fn face_lines_are_lower_bounds_and_their_mutations_are_caught() {
+    let (checked, fails, least, wrong, no_r) = face_line_check(60, 0x56_0000);
+    println!("face lines: {checked} checked, {fails} over the gap, least margin {least:.3e}; wrong side caught on {wrong} queries, no r on {no_r}");
+    assert!(checked > 1000, "{checked}");
+    assert_eq!(fails, 0);
+    assert!(wrong > 0 && no_r > 0);
+}
+
+#[test]
+#[ignore = "a measurement: 5,000 queries per class, run in release"]
+fn face_lines_are_lower_bounds_10k() {
+    let (checked, fails, least, wrong, no_r) = face_line_check(5_000, 0x56_1000);
+    println!("face lines: {checked} checked, {fails} over the gap, least margin {least:.3e}; wrong side caught on {wrong} queries, no r on {no_r}");
+    assert_eq!(fails, 0);
+}
+
+/// R56: on a flat floor, a triangle's face line is the floor gap itself (to the rounding
+/// budget), so a tied triangle clears with no query.
+#[test]
+fn a_flat_triangle_face_line_is_the_floor_gap() {
+    let capsule = Capsule::new_y(HH, R);
+    let mesh = TriMesh::new(
+        vec![
+            Vector::new(-1.0, 0.0, -1.0),
+            Vector::new(1.0, 0.0, -1.0),
+            Vector::new(0.0, 0.0, 1.0),
+        ],
+        vec![[0, 1, 2]],
+    )
+    .unwrap();
+    let pose2 = Pose::from_translation(Vector::new(1088.0, 0.0, 1088.0));
+    let c = [1088.25, f64::from(HH) + f64::from(R) + 0.02, 1088.0];
+    let lines = precise::face_lines(c, Rotation::IDENTITY, &capsule, &pose2, &mesh, Some(0));
+    assert_eq!(lines.len(), 1);
+    assert!((lines[0].dist_lo - 0.02).abs() < 1e-12, "{lines:?}");
+    assert!((lines[0].normal[1] - 1.0).abs() < 1e-15, "{lines:?}");
+}
