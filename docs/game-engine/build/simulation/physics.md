@@ -1394,7 +1394,7 @@ holds with the certificate. `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-32 | todo |
+| P3b | M | PHYS-32 | review |
 
 **Goal.** PHYS-32's precise mode is cheap enough for PHYS-25 PR B's mover to make every swept
 query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; the plan is
