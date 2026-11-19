@@ -3,6 +3,13 @@
 //! children and a 255-point hull included. Its own test binary without libtest's harness, so
 //! nothing else allocates while the counting allocator counts. The hull buffer not put back
 //! (G8's sixth mutant) must show here.
+//!
+//! Its 18 classes are every branch of `poly_of` once: a mesh triangle and a field triangle (a
+//! composite's part), and eight shapes each alone and as a compound's child: a cuboid, a lone
+//! triangle, a 255-point hull (the buffer path), a capsule, a ball, a round cuboid, a round hull
+//! and a 6-point hull (the fixed-array path). The golden's 19 (`phys34_golden`) cover the same
+//! branches with PHYS-32's 16 shape and placement classes, a lone triangle, a 255-point hull and
+//! a compound child of each class; the two lists differ in placement variants, not in branches.
 
 use euc_memory::CountingAllocator;
 

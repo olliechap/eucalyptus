@@ -1394,7 +1394,7 @@ holds with the certificate. `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-32 | review |
+| P3b | S | PHYS-32 | review |
 
 **Goal.** PHYS-32's precise mode is cheap enough for PHYS-25 PR B's mover to make every swept
 query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; the plan is
@@ -1406,12 +1406,17 @@ query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; 
 1. No steady-state allocation (H11): fixed arrays for the covered classes, the simplex and its
    weights in `[_; 4]`, a hull buffer per thread taken while in use (G4); a golden of every
    result field, bit for bit, before and after (G5).
-2. Closed forms for segment against triangle and against cuboid as a warm start for GJK, never
-   as the result: L, U, the feature and the witness come from today's code (G1).
-3. The double-double path triggered by |v| − L > 4·pad alone (G2, G3). No new constant.
+2. The double-double path triggered by |v| − L > 4·pad alone (G2, G3). No new constant.
+
+**Rejected: closed forms as GJK's warm start (J9, G1; G15).** A prototype converged in 0
+iterations but cost more than the 1 to 4 iterations it saved: per query, a field triangle 309 →
+458 ns and a mesh triangle 427 → 467 ns, a cuboid 33 to 133 ns faster, and the open field's mover
+time unchanged; with G2 it also put the normal's chord over PHYS-32's tightness bar on 1,139 of
+10⁵ large triangles and 147 of 10⁵ large cuboids (`ci-logs/phys34/time-by-class-g1-prototype.log`,
+`bars-g1-prototype.log`, `g1-warm-start-prototype.diff`, `reviews/phys34-g1-g10-report.md`).
 
 **Done when.** G6's allocation test reads 0 for every class; PHYS-32's bars hold on every path;
-the closed forms' 10⁶-case checks; the fine path's rate and the time per query by class, before
+the fine path's rate and the time per query by class, before
 and after; G8's mutations caught; `cargo run -p xtask -- ci`; a debug-on run (G9).
 
 ### PHYS-35 Dense floors' query cost
