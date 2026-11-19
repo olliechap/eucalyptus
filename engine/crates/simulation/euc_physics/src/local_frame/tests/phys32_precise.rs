@@ -1802,3 +1802,256 @@ fn a_flat_triangle_face_line_is_the_floor_gap() {
     assert!((lines[0].dist_lo - 0.02).abs() < 1e-12, "{lines:?}");
     assert!((lines[0].normal[1] - 1.0).abs() < 1e-15, "{lines:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// PHYS-34's golden (G5): every bit of every result field, `None` included, for every class
+// `poly_of` covers, before and after the allocation removal (H11). It pins nothing on the
+// default path. The capsule is placed from a point on or in the part along a random direction
+// at a random distance, with no reference, so overlaps (`None`) are pinned too.
+
+/// The golden's extra classes: a lone `Triangle`, a hull with up to 255 vertices, and a
+/// compound child of every class.
+fn golden_classes() -> Vec<(&'static str, Make)> {
+    let mut v = classes();
+    v.push(("lone triangle", |rng, origin| {
+        let s = 0.2 + 2.8 * rng.next();
+        let tri = [0; 3].map(|_| v32(vmul([rng.sym(), 0.3 * rng.sym(), rng.sym()], s)));
+        let t = rapier3d::parry::shape::Triangle::new(tri[0], tri[1], tri[2]);
+        let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+        let pose2 = far_pose(rng, origin, [0.7, 0.1, -0.7]);
+        solid(Box::new(t), pts, 0.0, pose2, rng)
+    }));
+    v.push(("hull, 255 vertices", |rng, origin| {
+        let s = 0.5 + 4.5 * rng.next();
+        let pts: Vec<Vector> = (0..255).map(|_| v32(vmul(rng.unit(), s))).collect();
+        let hull = ConvexPolyhedron::from_convex_hull(&pts).unwrap();
+        let pts = hull.points().iter().map(|p| pd(*p)).collect();
+        let pose2 = far_pose(rng, origin, [-0.5, 0.3, 0.9]);
+        solid(Box::new(hull), pts, 0.0, pose2, rng)
+    }));
+    v.push(("compound child of each class", |rng, origin| {
+        let child_pose = Pose::from_parts(
+            Vector::new(
+                (30.0 * rng.sym()) as f32,
+                (5.0 * rng.sym()) as f32,
+                (30.0 * rng.sym()) as f32,
+            ),
+            rng.rot(3.1),
+        );
+        let (shape, pts, round): (SharedShape, Vec<P>, f64) =
+            match rng.pick(&[0, 1, 2, 3, 4, 5, 6, 7]) {
+                0 => {
+                    let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+                    let b = Cuboid::new(v32(h));
+                    (SharedShape::new(b), box_pts(pd(b.half_extents)), 0.0)
+                }
+                1 => {
+                    let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 1.5, 10)).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    (SharedShape::new(hull), pts, 0.0)
+                }
+                2 => {
+                    let r = (0.05 + 0.5 * rng.next()) as f32;
+                    (SharedShape::new(Ball::new(r)), vec![[0.0; 3]], f64::from(r))
+                }
+                3 => {
+                    let c = Capsule::new_y(0.6, 0.2);
+                    let pts = vec![pd(c.segment.a), pd(c.segment.b)];
+                    (SharedShape::new(c), pts, f64::from(c.radius))
+                }
+                4 => {
+                    let tri = [0; 3].map(|_| v32(vmul(rng.unit(), 1.5)));
+                    let t = rapier3d::parry::shape::Triangle::new(tri[0], tri[1], tri[2]);
+                    let pts = vec![pd(t.a), pd(t.b), pd(t.c)];
+                    (SharedShape::new(t), pts, 0.0)
+                }
+                5 => {
+                    let h = [0; 3].map(|_| 0.05 + 2.0 * rng.next());
+                    let b = RoundCuboid {
+                        inner_shape: Cuboid::new(v32(h)),
+                        border_radius: (0.01 + 0.2 * rng.next()) as f32,
+                    };
+                    let pts = box_pts(pd(b.inner_shape.half_extents));
+                    let round = f64::from(b.border_radius);
+                    (SharedShape::new(b), pts, round)
+                }
+                6 => {
+                    let hull = ConvexPolyhedron::from_convex_hull(&hull_pts(rng, 1.5, 10)).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    let b = RoundConvexPolyhedron {
+                        inner_shape: hull,
+                        border_radius: (0.01 + 0.2 * rng.next()) as f32,
+                    };
+                    let round = f64::from(b.border_radius);
+                    (SharedShape::new(b), pts, round)
+                }
+                _ => {
+                    let pts: Vec<Vector> = (0..255).map(|_| v32(vmul(rng.unit(), 2.0))).collect();
+                    let hull = ConvexPolyhedron::from_convex_hull(&pts).unwrap();
+                    let pts = hull.points().iter().map(|p| pd(*p)).collect();
+                    (SharedShape::new(hull), pts, 0.0)
+                }
+            };
+        let filler = SharedShape::new(Ball::new(0.1));
+        let compound = Compound::new(vec![(Pose::IDENTITY, filler), (child_pose, shape)]);
+        let pose2 = far_pose(rng, origin, [0.7, 0.0, 0.7]);
+        let mut c = solid(Box::new(compound), pts, round, pose2, rng);
+        let in_compound = |p: P| world_of(&child_pose, p);
+        let mid = vmul(
+            c.rp.pts
+                .iter()
+                .fold([0.0; 3], |s, p| vadd(s, in_compound(*p))),
+            1.0 / c.rp.pts.len() as f64,
+        );
+        c.near = world_of(&pose2, mid);
+        c.part = Some(1);
+        c
+    }));
+    v
+}
+
+/// Every field of one result, as bit patterns, into `h`; one marker byte for `None`.
+fn golden_bits(h: &mut blake3::Hasher, got: Option<&precise::Certified>) {
+    let Some(c) = got else {
+        h.update(&[0xff]);
+        return;
+    };
+    h.update(&[0x01]);
+    let mut put = |x: f64| {
+        h.update(&x.to_bits().to_le_bytes());
+    };
+    put(f64::from_bits(u64::from(c.dist.to_bits())));
+    put(c.dist_lo);
+    c.normal.iter().for_each(|x| put(*x));
+    put(c.normal_err);
+    [c.point.x, c.point.y, c.point.z]
+        .iter()
+        .for_each(|x| put(f64::from_bits(u64::from(x.to_bits()))));
+    let p = &c.proof;
+    p.u.iter().for_each(|x| put(*x));
+    put(p.l);
+    put(p.pad);
+    put(p.shift);
+    put(p.up);
+    p.lc.iter().for_each(|x| put(*x));
+    let feature = match c.feature {
+        Feature::Vertex => 0u8,
+        Feature::Edge => 1,
+        Feature::Face => 2,
+    };
+    let stop = match c.stop {
+        Stop::Converged => 0u8,
+        Stop::Repeat => 1,
+        Stop::NoProgress => 2,
+        Stop::Flat => 3,
+        Stop::Cap => 4,
+    };
+    h.update(&[feature, stop, u8::from(p.fine), u8::from(p.polish_open)]);
+    h.update(&c.iters.to_le_bytes());
+}
+
+/// The golden's digest per class, and how many results were `None`, at `n` queries per class.
+fn golden(n: u64) -> Vec<(&'static str, String, u64)> {
+    let capsule = Capsule::new_y(HH, R);
+    golden_classes()
+        .into_iter()
+        .enumerate()
+        .map(|(k, (name, make))| {
+            let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (k as u64 + 1));
+            let mut h = blake3::Hasher::new();
+            let mut none = 0;
+            for i in 0..n {
+                let origin = ORIGINS[(i % ORIGINS.len() as u64) as usize];
+                let case = make(&mut rng, origin);
+                let rot = if case.upright {
+                    Rotation::IDENTITY
+                } else {
+                    rng.rot(0.6)
+                };
+                let dir = case.dir.unwrap_or_else(|| rng.unit());
+                let m = -0.05 + 2.5 * rng.next() + f64::from(R) + case.rp.round;
+                let centre = v32(vadd(case.near, vmul(dir, m)));
+                let got = precise::contact_at(
+                    pd(centre),
+                    rot,
+                    &capsule,
+                    &case.rp.pose2,
+                    &*case.shape,
+                    case.part,
+                );
+                none += u64::from(got.is_none());
+                golden_bits(&mut h, got.as_ref());
+            }
+            (name, h.finalize().to_hex()[..32].to_string(), none)
+        })
+        .collect()
+}
+
+fn golden_check(n: u64, want: &[&str]) {
+    let got = golden(n);
+    for (name, hex, none) in &got {
+        println!("golden {n} {name}: {hex} ({none} None)");
+    }
+    let hexes: Vec<&str> = got.iter().map(|g| g.1.as_str()).collect();
+    assert_eq!(
+        hexes, want,
+        "PHYS-34's golden moved at {n} queries per class"
+    );
+}
+
+/// The digests cut on main before H11 (G5), at 500 queries per class.
+const GOLDEN_500: &[&str] = &[
+    "7caf800db5d4be1ada1d05f0dac002b1",
+    "4557a8bc0da03abfdb30f95f27479b2d",
+    "f25e5b67c65831edab96dcb55f2c7562",
+    "4be87a3cf82188f768f940e46fb38bb3",
+    "c66d854b847daf8db0a98932c9ac3b2b",
+    "83e95e509cfafd2523d054427cdceaaa",
+    "b494ba4fa77ee7d01d68489ecc17a0b7",
+    "cc6664dd783d30f03b9399c136477e03",
+    "2903210d7e4363980a53244c62088246",
+    "71598e006fd0320018d0859a977e2e20",
+    "94eb6f068608e854b2d710bab766b291",
+    "f86aaaa0aa4e6fa26012868a86faa471",
+    "65f877d1a3025b1e35a92fde9d96664a",
+    "2b2badeeeeaf5b76a6549847481cf691",
+    "da8d79d8a404c43cf9d0d61cf872caf8",
+    "7b055e8e0e6e6f1dd9e095debeb6a9e1",
+    "96ca4771d87703b8ae7b0a10e25ea293",
+    "20a89e5421935ca5ea1cd17e7e651058",
+    "21578957e3704723aaf714dd3c1457b6",
+];
+
+/// The same at 10⁵ per class.
+const GOLDEN_100K: &[&str] = &[
+    "46c44b94d59106e1c0bb4c40050d66c1",
+    "9e2d45d3fed5e145e8712854f5f586e5",
+    "151c95414a8907cfd0d6a27293eed92f",
+    "13fa432caf8e640b8883c974e878694e",
+    "151a2bc4941eee35b339f2d04788d189",
+    "9cddd242b67cab89be5bec739178cb52",
+    "18bc7705ce514c41c0903c16992440ea",
+    "2c147ffaee8068cf0b97f70d1980c1b7",
+    "a511bd35cec68a1f3b30b0c868d618cc",
+    "67435d7f711158112fee18bf02254057",
+    "25e7846060ca49f2652c782e864886e8",
+    "54c529c6339774c57a6e9e6432612f09",
+    "1e75f340a2af12c9c55c50a6bb2740ca",
+    "2d7172a111974952842a335d00887a3f",
+    "3e8ba75d677ddeadbe7bce75e7549663",
+    "9e9a7f9d77e6d8de002920bf2f93e7b9",
+    "48a584a24a37e404eccb9ea27434f684",
+    "9c26d0ef7f90f65e0666c939dbbf86b1",
+    "a6242575ff8058e92ac667f31832bcf1",
+];
+
+#[test]
+fn phys34_golden_quick() {
+    golden_check(500, GOLDEN_500);
+}
+
+#[test]
+#[ignore = "a measurement: 10⁵ queries per class, run in release"]
+fn phys34_golden() {
+    golden_check(100_000, GOLDEN_100K);
+}
