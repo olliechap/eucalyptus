@@ -41,7 +41,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | ECS-01 | review |
+| M0 | S | ECS-01 | done |
 
 **Goal.** `cargo run -p xtask -- ci` runs the headless world from ECS-01 twice and fails if the state
 hashes differ, naming the first divergent tick through the determinism checker.
@@ -75,6 +75,8 @@ names the function systems that write the component. Until the done sweep's fix
 (`reviews/done-sweep/batch8-ruling-a.md` A3) the second run had no job system and only legacy
 systems, so both runs were serial. Both runs still share one process and binary; VER-14 owns the
 run built differently.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/ver01-pr533-review.md` V1 to V15, which closes `reviews/done-sweep/batch8-ruling-a.md` A3, with the qa-lead sign-off (delegated) for the `verify/gates/engine.ron` comment and VER-24 filed; record `reviews/done-sweep/VER-01.md`; merged in #533 (6074bad3), with its logs `ci-logs/ver01-ci-39f47bfb.log`, `ci-logs/ver01-dbg-39f47bfb.log`, `ci-logs/ver01-targeted-6c2307ba.log`, `ci-logs/ver01-mutation.log`, `ci-logs/ver01-mutations-cd-b84c5388.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### VER-02 Flake quarantine and finding retention
 

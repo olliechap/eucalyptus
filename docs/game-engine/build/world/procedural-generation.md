@@ -201,7 +201,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-01 | review |
+| P4 | M | PROC-01 | done |
 
 **Goal.** A graph and a node registry compile to an ordered, checked form the evaluator can run, or
 to a list of what is wrong that an editor or an agent can act on.
@@ -293,7 +293,7 @@ generator must reach accepted, rejected and cyclic graphs),
 edges; no key contains the seed, the tile, the resolution or the layout; nothing iterates a hashed
 container.
 
-**Built (review).** Provisional on: PROC-01 (review). `compile.rs`, as the API block says. `bench_compile`
+**Built (review).** `compile.rs`, as the API block says. `bench_compile`
 measured a 2.5 ms median for the 500-node graph (optimised, a cloud container, not the reference
 machine), against the 20 ms target. Choices:
 
@@ -328,6 +328,8 @@ machine), against the 20 ms target. Choices:
   reports the type error and not a second, misleading one.
 - Random wiring is a seeded test in the suite, not a nightly fuzz target: the spec's 1 CPU-hour fuzz
   run needs the verification module's fuzz harness and is left for it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combined-pr529-review.md` X1 and X2 ("Per WP after the merge"), which closes `reviews/done-sweep/batch6-ruling-a.md` A6; the X1 fix is 5cd21164, with its mutation failure in `ci-logs/sweep-batch-mutations-7856e19f.log`; record `reviews/done-sweep/PROC-02.md`; merged in #529 (6d5dfd04), with its logs `ci-logs/sweep-batch-ci-79bd5c7c.log`, `ci-logs/sweep-batch-dbg-79bd5c7c.log`, `ci-logs/sweep-batch-targeted-7856e19f.log`, `ci-logs/sweep-batch-targeted-3c0fb178.log`, `ci-logs/sweep-batch-targeted-6dd66f74.log`, `ci-logs/sweep-batch-mutations-7856e19f.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### PROC-03 Tiled evaluator
 
@@ -444,7 +446,7 @@ deterministic and shuffled job modes), `a_tile_dependent_node_is_caught_by_the_g
 **Review.** No result depends on which job finished first; the cache changes timing only; a node
 never sees a tile edge in its inputs; nothing reads a clock.
 
-**Built (review).** Provisional on: PROC-02 (review), KERN-03 (review). `field.rs` and `evaluator.rs`, as
+**Built (review).** `field.rs` and `evaluator.rs`, as
 the API block says. Choices and differences from the module spec's sketch:
 
 - **Synchronous.** `evaluate` waits for the run inside a kernel job scope and returns the result; a

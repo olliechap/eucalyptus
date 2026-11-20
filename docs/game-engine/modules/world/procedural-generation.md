@@ -30,7 +30,7 @@ node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`), parameters as a closed s
 `HashRng` per node, and the sample lattice (`GridRect`, `TileKey`) regions and tiles are measured in.
 `euc_procgen_nodes_offline` holds the cook-only nodes (below).
 
-The compiler (PROC-02, review) checks a graph against the registry: node types exist, edges join an
+The compiler (PROC-02, done) checks a graph against the registry: node types exist, edges join an
 output to an input of the same type, each input has one source, required inputs are connected, there
 is no cycle, parameters are declared, of the right kind and in range, and a graph that may run in a
 game holds only nodes that may. `compile` returns the first error and `diagnose` all of them. A

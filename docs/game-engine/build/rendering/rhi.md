@@ -67,7 +67,7 @@ reconfigures on change. `low_latency` maps to mailbox where offered (vendor mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** After a frame's timestamps resolve, the RHI returns each timed pass's begin and end in
 nanoseconds on the CPU clock, with the frame number, so diagnostics can place them on its timeline
@@ -86,17 +86,19 @@ timestamps are unsupported).
 
 Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B2; a fix on
 this WP, XS, not a new WP):
-- Fixed, at review: `resolved_passes_are_ordered_and_on_frame` slept 5 ms in a loop of up to 100
+- Fixed (#527): `resolved_passes_are_ordered_and_on_frame` slept 5 ms in a loop of up to 100
   tries (rule 11), so its assert depended on wall time. It now calls `wait_idle`, which blocks
   until the GPU has finished, and takes the resolved passes, for at most eight rounds and with no
   sleep; a test that runs out of rounds fails with a message that names the bound. The same
   change went to `timed_passes_become_gpu_spans_on_the_profiler_timeline` (DIAG-05's test) and
   to `buffers_upload_and_read_back`'s poll loop, which slept 1 ms a turn with no bound, so
   `tests/gpu.rs` has no sleep and no unbounded wait left. The
-  architect's sign-off for `tests/gpu.rs` was withheld until the sleep went, and is the
-  reviewer's to give; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
+  architect's sign-off (delegated) for `tests/gpu.rs` is given (`reviews/sweep-fixes-pr527-review.md`,
+  W7 and W8); `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` were signed off before.
 - Not blocking: `PassTimer.pending` grows without bound, each entry holding a readback-ring slice,
   if nobody calls `take_resolved_passes`; today only tests and CTS call `timed_pass`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/sweep-fixes-pr527-review.md` W7 to W9 ("Per WP after the merge"), which closes `reviews/done-sweep/batch2-ruling-b.md` B2, with the architect sign-off (delegated) for `tests/gpu.rs` given once W7 and W8 landed; record `reviews/done-sweep/RHI-02.md`; merged in #527 (82bd446b), with its logs `ci-logs/sweep-fixes-ci-62cda49.log`, `ci-logs/sweep-fixes-debug-on-62cda49.log`, `ci-logs/sweep-fixes-rhi-extra-62cda49.log`, `ci-logs/sweep-fixes-targeted-0769299.log`, `ci-logs/sweep-fixes-targeted-73324c8.log`, `ci-logs/sweep-fixes-rhi02-mutations.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### RHI-03 Block-compressed texture upload
 
@@ -363,7 +365,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-01, KERN-06 | review |
+| P3a | M | RHI-01, KERN-06 | done |
 
 **Goal.** The RHI reports present and GPU-done markers to the kernel's latency markers, and a
 fallback latency provider waits before input sampling so the queue holds one frame
@@ -406,6 +408,8 @@ CPU-bound: frame times are back within six frames). Not measured yet: the end-to
 real GPU and display (the module spec's latency rig). Follow-ups: GPU-done is when the CPU saw the
 work finish, not a GPU timestamp (resolved timestamps would be exact where the adapter has them),
 and `SystemClock` sleeps the thread, which the web build will need another way to do.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combo-pr531-review.md` Z5 to Z7, Z11 and Z12, which closes `reviews/done-sweep/batch7-ruling-b.md`'s item, with the `euc_rhi` sign-off (delegated) for `src/latency.rs` and `tests/gpu.rs`; record `reviews/done-sweep/RHI-07.md`; merged in #531 (9e550fee), with its logs `ci-logs/combo-apipe02-rhi07-agent05-ci-8fe71313.log`, `ci-logs/combo-apipe02-rhi07-agent05-dbg-8fe71313.log`, `ci-logs/combo-apipe02-rhi07-agent05-targeted-da33a761.log`, `ci-logs/combo-pr531-adapter-da33a761.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### RHI-08 GPU breadcrumbs and device-lost handling
 

@@ -1460,8 +1460,6 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 `with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
 `a_grid_is_bounded_before_it_is_built` (review R1).
 
-Provisional on: APIPE-17 (while it is at `review`).
-
 ### REND-23 Overlay insertion point
 
 | Milestone | Size | Depends on | Status |
