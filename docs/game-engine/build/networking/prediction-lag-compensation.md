@@ -2654,8 +2654,14 @@ are not accounted for. Its 10-minute run (`ci-logs/ver05-soak-final.txt`) measur
 the breakdown asserted. The soak's 10 minutes at seed 1 with no unfired shot. NETC-19's hit-registration scenarios still pass.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`;
-`cargo run -p xtask -- ci`; and the `unfired_shots` row of `gate.net_soak_udp` (the soak over
-real UDP, MCP-23), which carries `known_red: "NETC-25"` until then.
+`cargo run -p xtask -- ci`; and, restated by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G6; a person
+confirms it at review): every valid run at the final head has 0 unexplained shots of NETC-25's
+classes; 0 unheard shots whose claim the late path could see within h; and its remainder within
+`E + 3√E + 1`. Every other failing shot is listed with its cause and its owning WP (NETC-43,
+NETC-44, NETC-45, NETC-39). The `unfired_shots` row of `gate.net_soak_udp` carried
+`known_red: "NETC-25"` until NETC-25 PR 2 and now carries `known_red: "NETC-43"`, which names
+only the first of its three owners (NETC-43 the trigger, NETC-44 no claim after re-simulation,
+NETC-45 the prediction row).
 
 **Review.** Filed by VER-05's ruling (`reviews/mcp10-ver05-plan-review.md`, section 8, delegated
 review, 2026-11-13).
@@ -2896,10 +2902,13 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   history (predicted ticks 11465 to 11467), and 9 shots got no verdict, 3 of them with no
   synthesised frame within 5 ticks. None of these was touched by the late-claim book: their
   clients sent no claim-carrying late frame in the window, and the book writes no weapon
-  state. They are routed: client 10's shot 523 (the fire offset, an on-time mismatch) to
-  NETC-39; clients 6 and 7's shot 519 (no claim sent after a snap) to NETC-28's follow-up; the
-  stall's backlog under the flood cap to NETC-43, which the UDP unfired row's `known_red`
-  names. The loopback row stays unlabelled.
+  state. Run 1 is a valid fail of `gate.net_soak_udp` (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G3), and the gate stays red until
+  a session's first three valid 10-minute runs at 1% all pass. The causes are routed: the
+  stall's backlog under the flood cap, the trigger, to NETC-43 (P3b), which the UDP unfired
+  row's `known_red` names, handed over from NETC-25; clients 6 and 7's shot 519 (no claim for a
+  shot fired on a re-simulated tick) to NETC-44 (P3b); the 9 clients' snaps to NETC-45 (P3b);
+  client 10's shot 523 (the fire offset, an on-time mismatch) to NETC-39 (P4) as its test case.
+  The loopback row stays unlabelled.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
@@ -2988,19 +2997,9 @@ unchanged.
 `compared` against replication's own routed count, is filed as VER-19.
 
 **Follow-up (the #509 fix re-review, R8; P2-24).** A seed-1 UDP prediction failure on a host
-that reads quiet: NETC-25 PR 2's fix run 1 at 1% loss
-(`ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.log`, steal 0.52%, probe max 36.6 ms).
-Clients 4, 6, 7, 10, 11, 12, 13, 14 and 15 snapped to 2 or 4 states older than their history,
-first at predicted ticks 11465 to 11467, after a stall in which clients 1 and 6 sent frames 36
-to 43 ms late (ticks 11451 to 11455) and 84 synthesised ticks were flood-capped. It first came
-with the physics floor and has recurred without it. Beside it, a concrete bug: **after a snap,
-a shot the client fires on a re-simulated tick sends no claim.** `predict_fire` pushes a
-`ShotClaim` to `ClaimOutbox` only when `first_time_predicted`, so a shot that the correction
-moves onto a tick already predicted is never claimed, and a snap to an older weapon state
-replays the shot counter, so the client claims an old shot's number again. In that run client 6
-(snap at 11465, 4 states back) sent byte 5 (shot 517) again at 11466 and no claim for shot 519
-(fired at 11472 on both sides); client 7 (snap at 11467) sent no claim for its shot 519 either.
-Both shots got no verdict. Neither `predict_fire` nor `claim.rs` changed in NETC-25.
+that reads quiet, in NETC-25 PR 2's fix run 1, is NETC-45 (P3b); the missing claim after a snap
+beside it is NETC-44 (P3b). Both are split out of this entry by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)",
+G4).
 
 ### NETC-29 The history window against the lead bound
 
@@ -3372,15 +3371,18 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | todo |
+| P3b | S | NETC-25 | todo |
 
 **Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
 tick it missed; the server decodes at most 4 messages a client a tick
 (`MAX_MESSAGES_PER_TICK`) and drops the rest undecoded, and a message carries claims only in
 its newest three frames (`CLAIM_REDUNDANCY`). So a stall's backlog loses frames and claims that
 arrived in time, and their ticks run synthesised. Filed by the #509 fix re-review (R8,
-`reviews/netc25-pr509-review.md`). The UDP soak's `unfired_shots` row carries
-`known_red: "NETC-43"` until this WP or a ruling takes it off.
+`reviews/netc25-pr509-review.md`); on the P3b → P4 gate by its gate ruling (G4): it removes
+the trigger of NETC-25 PR 2's fix run 1 (frames 11452 to 11458 would arrive, so no run is
+synthesised and no shot is fired late). The UDP soak's `unfired_shots` row carries
+`known_red: "NETC-43"` until this WP or a ruling takes it off; the row's other owners are NETC-44
+and NETC-45.
 
 **What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
 (UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
@@ -3399,3 +3401,75 @@ unfired row's label removed if three UDP runs and the 10-minute run meet the bar
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+### NETC-44 Claims for shots fired on a re-simulated tick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-25 | todo |
+
+**Goal.** An honest client's shot that a correction moves onto a tick it has already predicted
+gets exactly one claim and one verdict, and a snap to an older weapon state re-sends no shot
+byte already claimed. Filed by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G4 and G5); on the P3b → P4 gate.
+Size S to M: a short plan goes to the delegated review before code.
+
+**What was seen** (NETC-25 PR 2's fix run 1, `ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.json`,
+`shot_paths.listed`; `fix-package-6a8d63c8.md`, R6). `predict_fire` (`euc_gameplay_net/src/weapon.rs`)
+pushes a `ShotClaim` to `ClaimOutbox` only when `cx.first_time_predicted`, so a shot first fired
+during re-simulation is never claimed, and a snap to an older weapon state replays the shot
+counter. Client 6 (snap at 11465, 4 states back) re-sent byte 5 (shot 517) at 11466 and sent no
+claim for shot 519 (fired at 11472 on both sides); client 7 (snap at 11467) sent no claim for its
+shot 519; client 10 re-sent byte 10 (shot 522) at 11467. Both shots 519 got no verdict and made
+the UDP `unfired_shots` row fail. The path is the same on main.
+
+**Anti-cheat side (G5).** The bug charges honest clients. Re-sent old bytes arrive on time in real
+frames where the server fired no shot with that byte, so `count_unmatched` counts each one
+`unmatched` in ACHT-01's signal (not `duplicate`, which since NETC-25's amendment is only the
+buffer's repeat copies). Shots that get no claim count `unclaimed` and escape line-of-sight
+sampling (ACHT-15's gap). A snap's one or two `unmatched` claims stay under ACHT-01's threshold
+(30 or more claims in its window, review only), and every run shows review 0, but a client on a
+bad link that snaps often builds a false share. ACHT-01's threshold is not tuned on data from
+before this fix.
+
+**Scope.**
+- The frame of the shot's tick has already been sent, so a claim made in re-simulation needs a
+  way to reach the server: a claim on the current frame that names its shot's tick (a wire
+  change), or server matching across ticks (anti-cheat surface). The plan chooses one, with its
+  wire and anti-cheat cost, and goes to the delegated review first.
+- A snap re-sends no byte the client has already claimed.
+
+**Tests.** A shot first fired in a re-simulated tick gets exactly one claim and one verdict; a
+snap to an older weapon state re-sends no claimed byte; after a snap an honest client has 0
+`unmatched`. Anti-cheat's person review sees the last.
+
+**Done when.** The plan ruling; the tests above; `cargo test -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Networking code and anti-cheat get a person's review.
+
+### NETC-45 Many clients snap too old at once over UDP
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | NETC-28 | todo |
+
+**Goal.** Find and fix why many clients snapped to server states older than their history at the
+same moment, on a host that reads quiet. The soak's `prediction` row is a gate row. Split out of
+NETC-28's follow-up by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G4; P2-24 assigns a recurrence to NETC-28's
+owner); on the P3b → P4 gate.
+
+**What was seen.** NETC-25 PR 2's fix run 1 (`ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.log`,
+UDP, 10 minutes, seed 1, 1%; steal 0.52%, probe max 36.6 ms): clients 4, 6, 7, 10, 11, 12, 13, 14
+and 15 snapped to 2 or 4 states older than their history, first at predicted ticks 11465 to
+11467, after a stall in which clients 1 and 6 sent frames 36 to 43 ms late (ticks 11451 to
+11455) and 84 synthesised ticks were flood-capped. It first came with the physics floor and has
+recurred without it.
+
+**Scope.** First the cause: downstream delay or a lead jump that put many clients' compared states
+outside their history at once. Then the fix, with NETC-28's A′ rule and its pins unchanged unless
+a reviewer agrees.
+
+**Done when.** The cause is shown from a run's own records; the `prediction` row is green in a
+session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review.

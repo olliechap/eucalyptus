@@ -877,7 +877,8 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   `known_red: "PHYS-25"`, counted by kind over every finding rather than read from the first
   64 kept (#465 F5). A known-red row still fails (C13). The unfired row is judged by the
   late-claim bar and, over UDP, carries `known_red: "NETC-43"` (a stall's backlog against the
-  flood cap; the #509 fix re-review, R7); the loopback soak's unfired row has no label. The server's IO and endpoint counters over the
+  flood cap; the #509 fix re-review, R7), the first of the row's three owners with NETC-44 and
+  NETC-45; the loopback soak's unfired row has no label. The server's IO and endpoint counters over the
   window (inbox full, source and unconfirmed budgets, datagrams received, malformed and
   foreign) are reported beside the kernel drops and the flood (#465 F6). The host probe (C8) sleeps 1 ms in a loop on a
   thread of its own and records the overshoot, and the driver samples the host's steal time and
