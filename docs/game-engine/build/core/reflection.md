@@ -69,7 +69,7 @@ impl TypeRegistry { pub fn register<T: Reflect>(&mut self); pub fn get(&self, na
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-01 | review |
+| M1 | L | REFL-01 | done |
 
 **Goal.** `#[derive(Reflect)]` works for structs with named fields, tuple structs, unit structs and
 enums with any variant shape, generates `TypeInfo`, and carries field attributes through.
@@ -110,6 +110,8 @@ skip on a non-Default field).
 `cargo run -p xtask -- ci`; `cargo deny check licenses` if installed.
 
 **Review.** Value layout for existing types unchanged (binary goldens still match).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A2, with the architect's sign-off (delegated) for the `euc_reflect_macros` row and the `("euc_reflect", "euc_reflect_macros")` edge (`engine/layers.ron`:14, :225), and REFL-12 filed; record `reviews/done-sweep/REFL-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REFL-03 Editor hints
 
@@ -420,6 +422,22 @@ required). `Value` stays off the tick (REFL-D4).
 > **From REPL-08.** Reflection has no `u64` (`Value::U64` is in the spec, not built);
 > `OwnerChange { at_tick: u64 }` is therefore not `Reflect` and is registered by name. It becomes
 > `Reflect` when `u64` lands.
+
+### REFL-12 `derive(Reflect)` refuses duplicate reflected names
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | REFL-02 | todo |
+
+**Goal.** Two fields, or two variants, with the same reflected name after `rename` are a spanned
+compile error naming both. Today nothing refuses them (`euc_reflect_macros/src/lib.rs`:413, :518):
+`#[reflect(rename = "b")] a` beside a field `b` writes two `"b"` entries, and `from_value` reads the
+first for both, so a round trip silently swaps a value. Off the P3b → P4 gate. Filed by the REFL-02
+done ruling (`reviews/done-sweep/batch4-ruling-a.md` A2).
+
+**Tests.** A `compile_fail` doctest for a duplicate field name and one for a duplicate variant name.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md) (derive).
 
 ## Module rules for implementers
 

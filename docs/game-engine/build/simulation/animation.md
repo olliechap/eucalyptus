@@ -287,6 +287,30 @@ root motion every tick; a remote pawn at the same distance runs at Half.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates, ANIM-07).
 
+### ANIM-19 Socket followers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ANIM-05 | todo |
+
+**Goal.** Animation writes a socket follower's transform, so an effect or item attached to a bone
+follows it. The binding layer review of VFX-05's attachment design asked for this WP (its condition
+1, then named ANIM-16, which was never filed; ANIM-16 is now "Pose rows between ticks"). Off the
+P3b → P4 gate; the owner may move it into P3a if the P3a slice's muzzle effects need it. Filed by
+the VFX-05 conformance ruling (`reviews/done-sweep/conformance-ruling-2.md` C15).
+- `SocketFollower { attach: SocketName | Joint, offset }` on a `ChildOf(character)` entity.
+- `anim.sockets` runs after `anim.evaluate` and writes `WorldTransform`, declaring
+  `TRANSFORM_ACCESS` as a write.
+- It runs on servers, and followers are never replicated or saved.
+
+**Tests.** `follower_tracks_socket`,
+`follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, and a hash test across
+worker counts. Plus `effect_follows_animated_socket` in `euc_vfx`, with `euc_animation` as a
+dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
+[vfx.md](../../modules/rendering/vfx.md) (attachment).
+
 ## Module rules for implementers
 
 1. `evaluate` is pure and allocation-free; hashes match across worker counts.

@@ -21,7 +21,7 @@
   against the OS trust store or PEM roots (TELE-03, done).
 - Consent and region checks at ingest: declared in request headers, events beyond the consent
   dropped, a region not served refused with 421, data kept per residency region and expired by
-  each region's signed policy (TELE-10, review).
+  each region's signed policy (TELE-10, done).
 - Network and session events: seven `net.*` and `online.*` events with closed value lists, a
   client reporter at `telemetry.perf_hz` and a server aggregate at 1 Hz, in `net.rs` (TELE-04,
   review).
@@ -436,7 +436,7 @@ tenth of that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-03, TELE-09 | review |
+| P3b | M | TELE-03, TELE-09 | done |
 
 **Goal.** Ingest stores nothing above the consent a request declares and keeps each residency
 region's data in that region, under a per-region policy document a person writes and signs.
@@ -490,10 +490,12 @@ at that level loses no crash event. Expansion and reviews: `reviews/tele10-expan
 `reviews/tele10-expansion-review.md`, `reviews/tele10-pr300-review.md`.
 
 Still open:
-- Person check: the Region policy section and the `RegionPolicies` fields are enough for the
+- Carried to TELE-11 (delegated review, Decision Maker, 2026-11-20): the Region policy section and the `RegionPolicies` fields are enough for the
   policies the person will sign (module spec, Human review required: "region crash policy").
-- The account's residency region from online services (an interface request in the module spec),
-  for the coordinator to file.
+- The account's residency region from online services (an interface request in the module spec):
+  filed as ONLN-13.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B4, with the Region policy Person check carried to TELE-11; record `reviews/done-sweep/TELE-10.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TELE-11 Ingest service
 
@@ -514,6 +516,9 @@ a module's `start + size` is rebased too, so no in-module absolute address leave
 (N6); and the 400 for more than 64 modules says so (N7). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md). From the TELE-09 review (`reviews/tele09-expansion-review.md`, non-blocking notes 3 and 5 and the recheck): cap the request head's size, keep one zstd decoder per worker, and keep matching `Content-Type` exactly.
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
+
+Still open:
+- Person check: TELE-10: the Region policy section and the `RegionPolicies` fields are enough for the policies the person will sign (module spec, Human review required: "region crash policy").
 
 ### TELE-12 v3 at flagship scale
 

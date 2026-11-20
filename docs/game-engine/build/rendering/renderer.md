@@ -634,7 +634,7 @@ rotation pairs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | review |
+| P3c | M | KERN-17 | done |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
@@ -715,6 +715,8 @@ spec's line on the overlay's order is corrected: the overlay builds after post, 
 UI only when it is added before the UI feature, because both modify the output at the UI point.
 `Features::add` adds the canvas first, and two client tests pin that order. REND-23 replaces that
 with an insertion point. Provisional on: KERN-17 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B8; record `reviews/done-sweep/REND-18.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-19 Canvas blend modes, ink layers and grade
 

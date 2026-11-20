@@ -29,7 +29,7 @@
 - APIPE-09 (review): `euc_ddc` holds the cache; a folder-share shared cache behind it
   (`ddc.shared_url`, written only with `ddc.shared_write`); `CookStep`, `CookCtx` and `StepRunner`
   for other modules' bake steps; `Cooker::double_cook` and `eucalyptus-cook double-cook`.
-- APIPE-01 (review): `Content::cooked_texture` hands back the cooked blocks and every mip;
+- APIPE-01 (done): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
   single-allocation cap; a long ignored run is proposed as the nightly `gate.import_robustness`.
@@ -43,7 +43,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | RHI-03 | review |
+| M1 | M | RHI-03 | done |
 
 **Goal.** Cooked BC7, BC5 and RGBA16F textures go to the GPU as they are, instead of being decoded to
 RGBA8 on the CPU at load.
@@ -61,6 +61,8 @@ that a BC7 texture samples within 2/255 of the CPU-decoded reference.
 `cargo run -p xtask -- ci`.
 
 **Review.** No format conversion on the hot load path when the GPU supports the format.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B7; the GPU test binary's adapter use (llvmpipe devices created) is in `ci-logs/done-sweep/extra-b4-gpu.log`; record `reviews/done-sweep/APIPE-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-02 JPEG, KTX2 and OBJ import
 

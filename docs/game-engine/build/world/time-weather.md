@@ -18,7 +18,7 @@
 - `celestial` and `CelestialState` (WTHR-02, review): sun and moon directions, moon phase and
   sidereal angle from the clock and a latitude, longitude and tilt, in deterministic maths,
   against a golden table.
-- `WeatherGrid`, `ClimateProfile`, `WeatherState` (WTHR-03, review): regions that each run a
+- `WeatherGrid`, `ClimateProfile`, `WeatherState` (WTHR-03, done): regions that each run a
   Markov chain over weather kinds, event-driven and counter-seeded so the result does not depend
   on update cadence; dwell times, ramped changes, bilinear `sample`.
 - `WeatherFront` and `WeatherOverride` (WTHR-04, review): up to 32 fronts that move in game time
@@ -335,7 +335,7 @@ table's header matches how the test reads it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-01 | review |
+| P4 | M | WTHR-01 | done |
 
 **Goal.** The world has weather: a grid of regions that each run a Markov chain over weather kinds
 from a climate profile, with dwell times and ramped changes, sampled anywhere without a seam.
@@ -453,7 +453,7 @@ impl WeatherGrid {
 **Review.** No `HashMap`; no stateful RNG in the grid; nothing in `update` reads a player position
 or the tick count.
 
-**Built (review).** As the text. Provisional on: WTHR-01 (review).
+**Built (review).** As the text.
 - **Event-driven, not rate-sliced (the main design choice).** The spec updates regions at 1 Hz
   near players and 0.1 Hz far away. That makes the weather depend on where players stand and on
   how updates are sliced, against this file's module rule 1 (weather is a pure function of seed,
@@ -490,8 +490,10 @@ or the tick count.
 - **Mutations run, with the tests that fail:** `transition_row` ignoring `leads_to`
   (`regions_dwell_…`, `transition_rows_…`, `set_region_…`); a tenth of the least dwell
   (`regions_dwell_…`); `sample` reading the nearest region only (`sampling_blends_…`).
-- **Still open.** `bench_regions` is not written. `WeatherPreset` and `EnvError::Asset` wait for
+- **Still open.** `bench_regions` is not written (WTHR-12). `WeatherPreset` and `EnvError::Asset` wait for
   the WP that loads assets by id.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B9, with WTHR-12 filed; record `reviews/done-sweep/WTHR-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### WTHR-04 Fronts and overrides
 
@@ -969,6 +971,25 @@ competitive sessions, snapshot cost inside the 12 ms tick. Gate: the client-set 
 **Scope.** 10,240-region cap, altitude wind for clouds, local wind sources and channelling.
 
 **Spec.** Evolution path v3.
+
+### WTHR-12 Weather benches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WTHR-03 | todo |
+
+**Goal.** Write `bench_regions` against `verify/baselines/reference/euc_weather.json`; its budget
+row is in the module spec and has a target in the baselines (VER-12), and no WP owned it. The row
+measures decisions per tick under the event-driven grid, so its "sliced across the 1 Hz bucket"
+wording is for a person to restate (a budget; not changed here). `bench_celestial` (WTHR-02),
+`bench_fronts` (WTHR-04), `bench_wind_one` and `bench_wind_batch` (WTHR-05) and `bench_wetness`
+(WTHR-07) are equally unwritten and may be folded in when those WPs are ruled. Off the P3b → P4
+gate. Filed by the WTHR-03 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B9).
+
+**Tests.** The benches record through `euc_verify_harness::bench` and are `#[ignore]`d in ci, as
+other benches are.
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) (budgets).
 
 ## Module rules for implementers
 

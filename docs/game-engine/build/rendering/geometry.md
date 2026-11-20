@@ -23,7 +23,7 @@
   `build_meshlets` or from cooked triangle groups through `order_by_meshlets`);
   `CullingFeature::with_meshlets` culls them per main view (frustum, normal cone, previous-frame
   HZB) and rasterises survivors into `vis.ids` with indirect draws, records in `vis.clusters`;
-  `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, review). Skinned
+  `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, done). Skinned
   meshes stay on the instance path.
 - The visibility buffer under `visbuffer` (GEOM-13, review): both instance-cull passes and the
   meshlet cull write every kept instance's records at its LOD into one record space, drawn into
@@ -72,7 +72,7 @@ what was culled; `geo.debug_view` shows LOD and culled state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | APIPE-07 | review |
+| P3a | L | APIPE-07 | done |
 
 **Goal.** Meshes with cooked meshlets are culled per meshlet (frustum, normal cone, HZB) and drawn
 with indirect draws that write instance and triangle ids for REND-06.
@@ -84,6 +84,11 @@ with indirect draws that write instance and triangle ids for REND-06.
 **Done when.** `cargo test -p euc_geometry -p euc_renderer`; `cargo run -p xtask -- ci`.
 
 **Review.** Meshes without meshlets keep the instance path.
+
+The test-scene goldens are replaced by `shared_scene_vis_ids_name_the_drawn_instances` (accepted,
+`reviews/done-sweep/batch4-ruling-a.md` A7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A7 (sample, passed); the GPU test binary's adapter use (llvmpipe devices created) is in `ci-logs/done-sweep/extra-b4-gpu.log`, with GEOM-17 filed; record `reviews/done-sweep/GEOM-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GEOM-03 Two-pass occlusion
 
@@ -738,6 +743,23 @@ the visibility buffer; meshlets then draw no ids under `visbuffer` either
 caps the regions (`with_record_cap`) and checks the clamped draws. Meshlet instances have one cull pass, so under `visbuffer` a disoccluded
 one appears a frame late until two-pass occlusion for meshlets. The bench times `prepare` and
 `build`, not the passes' recording.
+
+### GEOM-17 Meshlet cull past one dispatch
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-02 | todo |
+
+**Goal.** Meshlet culling works for any item count. `dispatch(item_count.div_ceil(64), 1, 1)`
+(`euc_geometry/src/meshlet.rs`:896), with one item per instance and meshlet (:760), passes WebGPU's
+65,535-workgroup limit at about 4.19 million items (for example 2,100 instances of a 2,000-meshlet
+mesh), and at 8 million items the items buffer passes the 128 MiB binding limit; either is a
+validation error. Split the dispatch or use two dimensions, and bound the items buffer. Off the
+P3b → P4 gate. Filed by the GEOM-02 done ruling (`reviews/done-sweep/batch4-ruling-a.md` A7).
+
+**Tests.** An item count past 65,535 × 64 (CPU-side, or with the limit lowered).
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (meshlets).
 
 ## Module rules for implementers
 

@@ -135,7 +135,7 @@ copied from elsewhere.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MATH-01 | review |
+| M1 | M | MATH-01 | done |
 
 **Goal.** Catmull-Rom (centripetal) and cubic Bézier splines over `Vec3` and `WorldPos`, with an
 arc-length table and rotation-minimising frames, for camera rails, roads and lanes.
@@ -160,11 +160,13 @@ impl Spline {
 
 **Review.** Allocation only in construction.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A8; record `reviews/done-sweep/MATH-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-05 Deterministic `exp`, `ln`, `pow` and the error-bound report
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | MATH-02 | review |
+| P3b | M | MATH-02 | done |
 
 **Goal.** Strict mode covers `exp`, `ln` and `pow` with bit-identical results on every target, and
 one function reports every approximation's tested error bound.
@@ -204,6 +206,8 @@ one function reports every approximation's tested error bound.
   against its 0.5° bound, the closest row.
 - Not built: the `math.error_bounds` agent tool and the `xtask math-report` table. Both can
   read `error_bounds()`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A9; record `reviews/done-sweep/MATH-05.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-06 `f64` world v2: cell-relative `QuantizedWorldPos` and the precision soak
 

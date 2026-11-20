@@ -18,7 +18,7 @@
   `chunk.rs` (`ChunkStore`, pinned FastCDC cut points), `plan.rs` (`PatchPlan`), `store.rs`
   (`Sideload`, `SteamPipe`, `FirstPartyDepot`; nothing uploads without `--upload` and variables set
   outside the repository), `warmup.rs` and `prewarm.rs` (`PsoWarmup`).
-- PKG-01 (review): manifest format 2 records each `.mpak`'s Merkle root and whether it is signed
+- PKG-01 (done): manifest format 2 records each `.mpak`'s Merkle root and whether it is signed
   (`mpak_roots`); `verify_install` checks a `.mpak` through its root, blocks and signature instead
   of its whole-file hash, and format 1 manifests still verify. `euc_io` is no longer behind `tools`.
 - PKG-02 (review): a pipeline's `Package([...])` step runs `xtask package` under
@@ -42,7 +42,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | IO-03 | review |
+| M1 | M | IO-03 | done |
 
 **Goal.** The manifest records each `.mpak`'s Merkle root and signature from io-streaming, and
 `verify_install` checks a package through its root instead of rehashing the whole file.
@@ -59,6 +59,8 @@
 **Done when.** `cargo test -p euc_package -p euc_io`; `cargo run -p xtask -- ci`.
 
 **Review.** No second container format; nothing here writes `.mpak` bytes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B3; record `reviews/done-sweep/PKG-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PKG-02 `CiStep::Package` and an agent surface
 

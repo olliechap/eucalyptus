@@ -379,7 +379,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-08 | review |
+| P3b | M | PHYS-08 | done |
 
 **Goal.** Rewound hit checks meet the 16-client lag-compensation row: one server tick of 16 views
 and 40 rays in ≤ 0.1 ms, with no change to results, the API or the 1 MiB memory pin.
@@ -447,7 +447,9 @@ Still open:
 - `bench_rewind_rays` is over 0.15 ms on 4 workers. What is left is the ray cost itself: 500 rays
   through the live `SceneQuery` narrow phase at 3,000 hitboxes, rays not batched in Morton order,
   and four workers on a 4-vCPU VM.
-- Person check: the rewind benches on the reference machine (14 workers).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): the rewind benches on the reference machine (14 workers).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A10, with the reference-machine Person check carried to VER-20; record `reviews/done-sweep/PHYS-19.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-20 Statics in the rewind window
 

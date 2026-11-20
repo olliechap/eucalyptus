@@ -82,7 +82,7 @@ not direct `spawn` inside iteration.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-01 | review |
+| M1 | L | ECS-01 | done |
 
 **Goal.** Systems and tests iterate components with compile-time typed queries over archetype chunks
 instead of `entities_with` plus per-entity lookups.
@@ -145,6 +145,8 @@ is clean; `cargo run -p xtask -- ci` passes.
 **Review.** Every `unsafe` block (allowed in `euc_ecs`) has a `// SAFETY:` comment and a test that
 exercises it. No allocation per `iter` call after the first (the cache may allocate on archetype
 change only).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A1, with ECS-25 filed; record `reviews/done-sweep/ECS-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-03 Function systems with typed parameters
 
@@ -1688,6 +1690,25 @@ worlds that differ only in cosmetic components hash the same; a non-cosmetic dif
 diverges.
 
 **Spec.** This module's spec (reflection and snapshots); verification "Determinism".
+
+### ECS-25 Allocation-free sparse writes in typed queries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ECS-02 | todo |
+
+**Goal.** The sparse `&mut T` fetch takes rows from the dense column without collecting a `Vec` per
+iteration. Today `MutFetch::offer` (`euc_ecs/src/query.rs`:592 to :600) collects a
+`Vec<Option<&mut T>>` of the whole dense column on every `iter_mut`, `get_mut` and
+`for_each_chunk`, so `get_mut` on a sparse `&mut T` is also O(column), against ECS-02's "No
+allocation per `iter` call after the first". Off the P3b → P4 gate. Filed by the ECS-02 done ruling
+(`reviews/done-sweep/batch4-ruling-a.md` A1).
+
+**Tests.** A `harness = false` counting-allocator test (as `tests/changed_alloc.rs`) shows that
+`iter`, `iter_mut` and `get_mut`, over table and sparse components, reading and writing, allocate
+nothing after warm-up.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (queries).
 
 ## Module rules for implementers
 
