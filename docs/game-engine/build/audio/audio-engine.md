@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** `euc_audio_types` holds `SoundEventId`, `ParamId`, `SwitchId` and `GameplayLoudness`, with
 no mixer or device code, so gameplay and servers name sounds without linking the mixer.
@@ -49,11 +49,13 @@ Add it to `LAYERS`, the workspace and its `[package.metadata.euc]` side as `shar
 
 **Review.** No behaviour change; ids hash the same as before.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B4, with the architect's sign-off (delegated) for the `("euc_audio_types", 1)` row and the licence-owner's (delegated); record `reviews/done-sweep/AUD-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### AUD-03 Move the chip synth into its own crate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** `chip.rs` and `sequencer.rs` move to `euc_audio_chip` (L2), which depends on `euc_audio`
 for media loading, so the core mixer has no retro-synth code (RFC-002 "when touched" item).
@@ -69,6 +71,8 @@ Add the crate to `LAYERS`, the workspace and the module spec's crate list.
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change: chip render goldens identical.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B5, with the architect's sign-off (delegated) for the `("euc_audio_chip", 2)` row and the `("euc_audio_chip", "euc_audio")` edge, and the licence-owner's (delegated) with the AUD-14 filing; record `reviews/done-sweep/AUD-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### AUD-04 Agent surface and capture
 
@@ -360,6 +364,21 @@ computed on the game thread like every other voice's. Effects take no chip chann
 music: each renders on its own chip.
 
 **Built (review).** As above. Tests as listed.
+
+### AUD-14 Original fixture data in the chip sequencer tests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Scope.** The test fixture's wave table in `tests::tune()` (`euc_audio_chip/src/sequencer.rs`:1096
+to 1099) is a third-party game's data (all 32 nibbles of a published disassembly's first wave
+sample), which came in with an earlier side game's import (e865b081), before AUD-03. Replace it with
+an original or computed waveform, keeping what the tests assert. Add a provenance comment to
+`NOTE_TABLE` (`sequencer.rs`:35 to 37): equal-tempered pitch registers, 2048 − 131072/f, C2 to B2.
+Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/batch3-ruling-b.md` B5).
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (chip synth, `euc_audio_chip`).
 
 ## Module rules for implementers
 

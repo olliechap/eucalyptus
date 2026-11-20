@@ -99,6 +99,17 @@ the repository). Quotas per token from `mcp.quota_*`.
 
 **Review.** `--read-only` and today's grant-all default keep working for a person's own session.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A3; a fix on this
+WP, XS, not a new WP):
+- `euc_agent_surface/src/token.rs`:318 to 324: `Authority::present` sets `window_calls`,
+  `capture_bytes` and `session_us` to 0 on every presentation, and `McpServer::initialize`
+  (`euc_engine_mcp/src/mcp.rs`:221 to 232) presents the token on every `initialize`. So in
+  `--token-key` mode a client that sends `initialize` again with the same token starts its quotas
+  from zero, against "Quotas per token" and the spec's "quotas and rate limits per token"
+  (`engine-mcp.md`:117). Keep a token's usage when the same `token_id` is presented again (or keep
+  usage per token id), or refuse a second `initialize`; add a test such as
+  `re_presenting_a_token_keeps_its_quota_use`.
+
 ### MCP-03 Hash-chained, signed audit segments
 
 | Milestone | Size | Depends on | Status |

@@ -26,11 +26,11 @@
   `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
   `input.late_latch` live (INPUT-02, review).
 - `mouse.rs`: `MouseSensitivity` from `input.mouse.cm_per_360` and `input.mouse.dpi` (live),
-  and `LookLatch::set_sensitivity` (INPUT-04, review).
+  and `LookLatch::set_sensitivity` (INPUT-04, done).
 - `glyphs.rs`: `InputGlyphs` (glyphs by the player's last device family), `GlyphSet` art as data
-  with a required licence, and `glyph_label` (INPUT-08, review).
+  with a required licence, and `glyph_label` (INPUT-08, done).
 - `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
-  fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, review).
+  fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, done).
 - `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
   stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
@@ -95,7 +95,7 @@ debug overlay page with live action values.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** Look sensitivity in cm/360 with a DPI setting, raw mouse deltas, and the conversion player
 settings already has (`cm_from_degrees_per_count`).
@@ -105,6 +105,8 @@ settings already has (`cm_from_degrees_per_count`).
 **Done when.** `cargo test -p euc_input -p euc_settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No acceleration unless the player turns it on.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A10; record `reviews/done-sweep/INPUT-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-05 Aim assist framework
 
@@ -163,7 +165,7 @@ goldens, sensor-fused gravity, the ratcheting button.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** `HapticEffect` as an asset with an envelope per motor and platform fallbacks, and adaptive
 trigger effects where platforms expose them.
@@ -174,11 +176,13 @@ trigger effects where platforms expose them.
 
 **Review.** The vibration scale still stops everything at 0.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A5; record `reviews/done-sweep/INPUT-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### INPUT-08 Input glyphs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** A glyph lookup from action to the current device's button image, updating when the last
 device kind changes, for HUD prompts.
@@ -188,6 +192,13 @@ device kind changes, for HUD prompts.
 **Done when.** `cargo test -p euc_input -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** Glyph art is game or engine content with a licence recorded.
+
+- Person check (delegated, Decision Maker, 2026-11-20): glyph art is game or engine content with a
+  licence recorded: met. The engine ships no glyph art, and `GlyphSet` refuses a set without a
+  licence (`euc_input/src/glyphs.rs`, `validate`; `glyph_sets_need_a_licence_and_their_own_family`,
+  r2 L2995).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A6; record `reviews/done-sweep/INPUT-08.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-09 Netcode handshake and codec adapters
 

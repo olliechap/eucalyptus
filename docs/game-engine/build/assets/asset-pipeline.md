@@ -83,6 +83,21 @@ plus a random-bytes robustness test per importer (10,000 cases, no panic).
 
 **Review.** New dependencies wrapped here only.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-b.md` B1; a fix on this
+WP, S, not a new WP):
+- `euc_asset_pipeline/src/obj_import.rs`:104 to 120: in the `f` arm, `face` grows with no bound and
+  the whole fan goes into `corners` before `MAX_OBJ_CORNERS` is checked, about 50 bytes allocated per
+  input byte, so a file under `MAX_OBJ_BYTES` can ask for tens of GiB and abort the cook or editor.
+  Refuse the line once `face.len()` or `corners.len() + 3 * (face.len() - 2)` would pass the cap,
+  before pushing.
+- :135 to 141: each `mtllib` line re-reads the file and `read_mtl` appends every material again (and
+  pushes another `references` entry, and in the cook another `read_files` entry), with no cap on the
+  material count. Read each distinct `mtllib` path once and cap the material count.
+- Tests: a face whose fan would pass the cap is refused before it is built (through an internal cap
+  parameter, so the test stays small), and a repeated `mtllib` loads its materials once.
+- Both break the Change's "Size limits checked before allocation". APIPE-03 and anything else that
+  depends on APIPE-02 stays blocked until this is fixed.
+
 ### APIPE-03 Importer robustness runs
 
 | Milestone | Size | Depends on | Status |
@@ -135,7 +150,7 @@ WP, M1, S, not a new WP):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** FBX characters import with their textures and blend shapes, which character rendering's
 blendshapes (CHAR-04) need.
@@ -149,6 +164,8 @@ quantisation tolerance; `fbx_textures_become_assets`.
 **Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Worker protocol stays versioned; old caches miss rather than misread.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B2; record `reviews/done-sweep/APIPE-05.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-06 BC6H for HDR textures
 
@@ -605,7 +622,7 @@ cooks stay in their modules.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Goal.** An image that carries data rather than colour (a collision or cost map, a mask, a
 lookup table) reaches the game with every texel exactly as authored, in dev and packaged builds,
@@ -651,6 +668,8 @@ channel cooks under `pc-client` to identical bytes); `data_image_has_one_level`;
 
 **Review.** No existing usage changes its cooked bytes; the renderer's texture upload accepts the
 format (it already uploads RGBA8). Every `match` on `TextureUsage` in the workspace handles `Data`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B10; record `reviews/done-sweep/APIPE-16.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-17 Sprite sheet importer (Aseprite)
 
@@ -1319,6 +1338,25 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 (`reviews/done-sweep/batch1-ruling-b.md` B11).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (meshlets), APIPE-07.
+
+### APIPE-24 Decoded-image budget per scene and a bounded worker read
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | APIPE-05 | todo |
+
+**Goal.** A total decoded-pixel budget per scene for the FBX and glTF importers, and a cap on the
+bytes the parent reads from the FBX worker, so a scene over either fails as an error. Since APIPE-05
+turned `ignore_embedded` off (`fbx_import.rs`:162) the worker decodes every embedded image, each up
+to `MAX_IMAGE_PIXELS`, sends them all back on stdout, and the parent reads the whole output with
+`wait_with_output` (:84) before `SceneIr::decode` (:96), so a small FBX embedding many highly
+compressible large images can exhaust the parent's memory. The in-process glTF path has the same gap
+through `decode_embedded_image` (`gltf_import.rs`:754). Off the P3b → P4 gate. Filed by the APIPE-05
+done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
+
+**Tests.** One test per importer with a scene over the budget, refused as an error.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
 
 ## Module rules for implementers
 
