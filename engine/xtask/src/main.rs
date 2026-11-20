@@ -266,8 +266,8 @@ fn miri_installed() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// Whether the change since `base` touches `euc_memory` or the Miri pin, so the Miri step may
-/// not be skipped (MEM-10 review, R4). Uncommitted changes count. When git cannot tell, it must
+/// Whether the change since `base` touches `euc_memory`, `euc_kernel` (whose scoped jobs erase a
+/// lifetime, KERN-03) or the Miri pin, so the Miri step may not be skipped (MEM-10 review, R4). Uncommitted changes count. When git cannot tell, it must
 /// run.
 fn miri_required(base: &str) -> bool {
     let git = |args: &[&str]| {
@@ -286,10 +286,10 @@ fn miri_required(base: &str) -> bool {
     let Some(files) = git(&["diff", "--name-only", fork]) else {
         return true;
     };
-    if files
-        .lines()
-        .any(|f| f.starts_with("engine/crates/core/euc_memory/"))
-    {
+    if files.lines().any(|f| {
+        f.starts_with("engine/crates/core/euc_memory/")
+            || f.starts_with("engine/crates/core/euc_kernel/src/")
+    }) {
         return true;
     }
     git(&["diff", fork, "--", "xtask/src/main.rs"]).is_none_or(|diff| {
@@ -305,9 +305,11 @@ fn miri_install_hint() -> String {
 }
 
 /// Runs `euc_memory`'s library tests under Miri on [`MIRI_TOOLCHAIN`], the only check that sees
-/// the global allocator's header arithmetic go wrong. With that Miri missing it fails when the
-/// change since `--base` (default `origin/main`) touches `euc_memory` or the pin, and otherwise
-/// says it did not run; `ci` records that as a skipped step.
+/// the global allocator's header arithmetic go wrong, and then `euc_kernel`'s scoped-job tests
+/// (every test in `scope.rs`, and `scopes_work_in_every_mode`), whose jobs borrow the caller's
+/// stack through an erased lifetime (KERN-03). With that Miri missing it fails when the change since `--base`
+/// (default `origin/main`) touches `euc_memory`, `euc_kernel` or the pin, and otherwise says it
+/// did not run; `ci` records that as a skipped step.
 fn miri(args: Vec<String>) {
     let mut base = "origin/main".to_string();
     let mut args = args.into_iter();
@@ -323,7 +325,7 @@ fn miri(args: Vec<String>) {
     if !miri_installed() {
         if miri_required(&base) {
             eprintln!(
-                "miri: this change touches euc_memory or the Miri pin, so Miri on {MIRI_TOOLCHAIN} must run, and it is not installed"
+                "miri: this change touches euc_memory, euc_kernel or the Miri pin, so Miri on {MIRI_TOOLCHAIN} must run, and it is not installed"
             );
             eprintln!("({})", miri_install_hint());
             std::process::exit(1);
@@ -337,6 +339,23 @@ fn miri(args: Vec<String>) {
         .is_ok_and(|status| status.success());
     if !ok {
         eprintln!("ci: euc_memory failed under Miri");
+        std::process::exit(1);
+    }
+    let ok = miri_cargo(&[
+        "miri",
+        "test",
+        "-p",
+        "euc_kernel",
+        "--lib",
+        "--",
+        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode.
+        "scope::",
+        "scopes_work_in_every_mode",
+    ])
+    .status()
+    .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_kernel's scoped jobs failed under Miri");
         std::process::exit(1);
     }
 }
@@ -434,7 +453,7 @@ fn ci(args: Vec<String>) {
         {
             if miri_required(&base) {
                 println!(
-                    "this change touches euc_memory or the Miri pin, and Miri on {MIRI_TOOLCHAIN} is not installed"
+                    "this change touches euc_memory, euc_kernel or the Miri pin, and Miri on {MIRI_TOOLCHAIN} is not installed"
                 );
                 println!("({})", miri_install_hint());
                 return StepOutcome::failed(

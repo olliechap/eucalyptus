@@ -85,7 +85,7 @@ transmission waits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | CHAR-02 | review |
+| P3a | M | CHAR-02 | done |
 
 **Goal.** Eye (refraction approximation, iris parallax, wet highlight) and teeth shading models.
 
@@ -117,17 +117,19 @@ skin-only frame bit-identical (`registering_eyes_and_teeth_leaves_skin_frames_id
 face golden is `lit_face_with_eyes_and_teeth_matches_each_models_twin`: a head in skin with two
 eyes and teeth, every pixel against its model's CPU twin, with half the albedo's 8-bit sRGB step
 either side as slack (lavapipe's decode is off by up to half a step at dark bytes).
-Also `an_eye_writes_its_iris_pupil_and_mask`, `the_iris_shifts_towards_the_viewer` (fails with
-parallax off) and `a_character_has_one_shading_model`. Limits: the iris plane is taken as the
+Also `an_eye_writes_its_iris_pupil_and_mask`, `the_iris_shifts_as_the_refracted_ray_predicts`
+(CHAR-15) and `a_character_has_one_shading_model`. Limits: the iris plane is taken as the
 cornea's normal in lighting; no sclera transmission, iris caustics or eye AO; area and indirect
 light shade both as the standard dielectric; ECS characters get eyes and teeth only through the
 handle (`CharacterSkin` covers skin alone).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A9, with its Tests text naming the successor test; record `reviews/done-sweep/CHAR-03.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### CHAR-04 Blendshapes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | APIPE-05, GEOM-04 | review |
+| P3a | M | APIPE-05, GEOM-04 | done |
 
 **Goal.** Morph targets from the cook apply in the skinning pass with per-character weights from
 animation (faces, correctives).
@@ -138,11 +140,13 @@ animation (faces, correctives).
 
 **Review.** Characters without morphs pay nothing.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A4 (sample, passed); record `reviews/done-sweep/CHAR-04.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
+
 ### CHAR-05 LOD chain and unseen skinning skip
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GEOM-04 | review |
+| P3a | M | GEOM-04 | done |
 
 **Goal.** `CharacterLodChain` picks a LOD by screen size per the module spec's table, and characters
 no view sees are not skinned.
@@ -154,6 +158,8 @@ no view sees are not skinned.
 **Review.** A character seen only by a shadow view is still skinned.
 
 **Implementer notes.** The module spec's table is by camera distance; "by screen size" is read as that distance scaled by the main view's field of view against a 60° reference (`REFERENCE_FOV_Y_DEG`), so the table's metres hold at 60° and a scope picks a nearer column. That reading is the implementer's; a person may prefer projected size against a per-asset radius. The renderer gained `PrepareContext::views` and geometry `Skinning::set_skipped` and `Skinning::skinned`. Only the hero path exists, so every LOD draws the character's own mesh; the pick shows in `Characters::lod`, the stats and the `lod` debug view. ECS characters have no tier field yet. The test shows a shadow-only caster still skinned and drawn in the shadow view.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A7 (sample, passed); record `reviews/done-sweep/CHAR-05.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### CHAR-06 Dual-quaternion skinning and the agent surface
 

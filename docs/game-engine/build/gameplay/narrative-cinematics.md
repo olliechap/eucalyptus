@@ -97,7 +97,7 @@ dirty queue that evaluates gates and emits effects as events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-01 | review |
+| P3a | M | NARR-01 | done |
 
 **Goal.** Spoken lines with speakers, barks with cooldowns, and `SubtitleLine` events the UI shows,
 with sound events posted through ids (no mixer dependency).
@@ -107,6 +107,8 @@ with sound events posted through ids (no mixer dependency).
 **Done when.** `cargo test -p euc_narrative`; `cargo run -p xtask -- ci`.
 
 **Review.** Uses `euc_audio_types` ids only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A6; record `reviews/done-sweep/NARR-04.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### NARR-05 Sequencer tracks and spline cameras
 

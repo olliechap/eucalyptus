@@ -119,7 +119,7 @@ streams.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-02 | review |
+| P3a | M | AUD-02 | done |
 
 **Goal.** `euc_audio_world` (L3) syncs listener and emitters from the ECS and implements
 `AcousticQuery` over physics' `SceneQuery`, so occlusion uses real geometry.
@@ -131,6 +131,8 @@ streams.
 **Done when.** `cargo test -p euc_audio_world`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Raycasts are batched and gathered outside the mixer.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A6, with AUD-16 filed for the review's follow-ups; record `reviews/done-sweep/AUD-05.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### AUD-06 Finish the competitive cue bar
 
@@ -207,7 +209,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-16 | review |
+| P3c | M | KERN-16 | done |
 
 **Goal.** A game that never plays Opus can build without libopus and CMake, while every game that
 does not opt out keeps Opus exactly as today. The codec, the mixer, the cook and the client each
@@ -312,6 +314,8 @@ minimal binary that opens a headless 2D client, with and without `opus`, and the
 Implementation status quotes it. `engine/ci/pre-merge.ron` is a protected area: qa-lead approves
 the new step.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B4, with the licence owner's sign-off (delegated) for the Opus dependencies and the qa-lead's for the `engine/ci/pre-merge.ron` steps cited from `reviews/aud12-pr250-review.md`:145 and :211; record `reviews/done-sweep/AUD-12.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
+
 ### AUD-13 Chip sound effects, panned 2D play and placed code-made sounds
 
 | Milestone | Size | Depends on | Status |
@@ -411,6 +415,44 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 **Tests.** `a_streamed_header_with_an_absurd_rate_is_refused`, `rings_count_against_the_audio_budget`.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (streaming).
+
+### AUD-16 Acoustic ray budget, `bench_occlusion` and the adapter's notes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | AUD-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the AUD-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A6) for
+`reviews/aud05-pr185-review.md`'s follow-ups.
+- Round-robin casting under a 64-ray budget, halved the next frame when the job passes 0.40 ms
+  (module spec :188, :570).
+- `bench_occlusion` against the module spec's row (0.20 / 0.40 ms), with its baseline row
+  (qa-lead).
+- Re-cast past a triangle-mesh hit skipped inside the 2 cm skin, or document the limit.
+- Document that `AcousticRay::emitter: None` lets the emitter's own body occlude
+  (`euc_audio/src/cue.rs`:152), and that a game should limit `AudioWorld::filter` to
+  world-geometry layers (`euc_audio_world/src/lib.rs`:266).
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (occlusion).
+
+### AUD-17 Bounded whole decodes of encoded media
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ADB-03 done ruling (`reviews/done-sweep/batch8-ruling-b.md` B11, where it was proposed as
+AUD-16; renumbered because `reviews/done-sweep/batch8-ruling-a.md` A6 took that id). `euc_audio_codec::decode_media` (`lib.rs`:207 to
+:244) allocates `frames × channels` before decoding any packet, and an Opus packet can be 3 bytes for
+960 frames, so a crafted file can ask for about 2,560 times its size. The runtime reaches it through
+`euc_audio/src/rt.rs`:84 and `Content::sounds` → `into_pcm`.
+- Refuse a whole decode longer than a stated cap (longer media streams), and grow the output as
+  packets decode rather than allocating the declared length first.
+
+**Tests.** An `EAM1` Opus header of many 1-byte packets is refused or decoded within the cap,
+checked against `MAX_ALLOCATION`.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs).
 
 ## Module rules for implementers
 

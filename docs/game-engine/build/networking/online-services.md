@@ -247,7 +247,7 @@ now use `blocked()`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-03 | review |
+| P3b | M | ONLN-03 | done |
 
 **Goal.** Private sessions a party creates and joins; join tokens in the transport
 `ConnectToken`'s `user_data`, checked locally by a dedicated server, so a bad token is refused.
@@ -284,7 +284,7 @@ service.
 `--features tools`; `cargo run -p xtask -- proto --check`; `cargo run -p xtask -- ci`.
 
 **Review.** A key-handling and authentication change.
-Person check: the key derivation, the tag and the gate against reviews/onln04-expansion-review.md, or a delegated review. Token keys never leave the services.
+- Person check (delegated, Decision Maker, 2026-11-20): key derivation, tag and gate against reviews/onln04-expansion-review.md, met; reviews/onln04-pr311-review.md:36 and batch6-ruling-b B1; token keys never leave the services (r2 L11221).
 
 **Still open.**
 - Two join keys valid at once for rotation (the key id is in place), and the connect-token key's 24 h rotation, which needs transport's two-key acceptance.
@@ -299,6 +299,8 @@ fake and the service, and `MintLimits::mint`, the one mint function); `session.p
 the binary's key-file and session flags. The SDK's read call is `OnlineClient::session`. With
 the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 300 s lifetime
 (the review's 107 assumed the default burst of 400).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B1, with the Review line's Person check met (delegated) and ONLN-23 filed (B1a); record `reviews/done-sweep/ONLN-04.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### ONLN-05 Fleet allocation
 
@@ -334,7 +336,7 @@ the cluster is down, with the log in the Built note; the ruling's mutations (R10
 **Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
 local cluster until the per-source cap is in. The PR gets its own key-handling review against R1.
 
-**Built.** Provisional on: ONLN-04, ONLN-15 and ONLN-16 (`review`) and PKG-03 (`review`). The
+**Built.** Provisional on: ONLN-15 and ONLN-16 (`review`) and PKG-03 (`review`). The
 module spec's Implementation status describes the code; this note gives what the review needs.
 
 - **Key delivery (R1).** The allocation carries exactly the three annotations; the server reads
@@ -853,7 +855,6 @@ settings by key, which is what lets any of them be live.
   map from SDK methods to telemetry names has no wildcard. Both are appended values of closed
   lists; the registry golden `engine_events.json` is regenerated with them and nothing else
   in it changes.
-- Provisional on: ONLN-04, ONLN-06 (review).
 
 Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated review,
 2026-11-13), which records the person check on new crates.
@@ -1136,6 +1137,26 @@ the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
 **Tests.** A symlink swapped in after the check is refused; an oversized key file is refused.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (dev sign-in keys).
+
+### ONLN-23 JoinGate: no disconnect for a connection replaced in its own poll
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | ONLN-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ONLN-04 done ruling (`reviews/done-sweep/batch6-ruling-b.md` B1a). `JoinGate::admit_events`
+documents (`euc_online/src/join.rs`:343) that disconnects are passed on only for connections the game
+saw connect. When one account connects twice in the same poll, the older connection is admitted and
+then replaced: it is removed from `events.connected` (:372), so the game never sees it connect, but
+it is put in `closing` (:370), so its later disconnect reaches the game (:405). Nothing leaks and
+nothing is admitted wrongly; the code and its doc disagree.
+- Put the replaced connection in `closing` only when it was admitted in an earlier poll.
+
+**Tests.** Two good tokens for one account in one poll: the game sees one connect and no disconnect
+for the replaced connection (`the_gate_keeps_the_newest_connection_per_account` covers only the
+two-poll case).
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (join tokens).
 
 ## Module rules for implementers
 

@@ -317,7 +317,7 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, PHYS-08 | review |
+| P3b | M | ACHT-01, PHYS-08 | done |
 
 **Goal.** Sampled line-of-sight checks on rewound views for hits and aim.
 
@@ -361,6 +361,8 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
 - **Setting.** `anticheat.los_max_per_tick` (16, 1 to 1024) declared in
   `anti-cheat.settings.ron` and read by `AntiCheatSettings`; ACHT-10 made it live with the
   server loop.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B6, with the security sign-off (delegated) for the `euc_anticheat` paths; record `reviews/done-sweep/ACHT-05.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### ACHT-06 Signed build attestation
 
