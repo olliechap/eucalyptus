@@ -1026,9 +1026,6 @@ Spawns and teleports place a pawn by a downward probe and never rely on depenetr
 sheet (PHYS-29's D17 and Amendment 5). Nothing may key on a height field's contact `subshape2`:
 it is the triangle at and above `CORE_EXACT_GAP` and 0 below it (#466's F4).
 
-PR B's merge requires K1, H12 and J8 of `reviews/phys32-pr480-review.md` (ruled into R51 of
-`reviews/phys25-prb-measurement-plan-review.md`).
-
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
 | Milestone | Size | Depends on | Status |
