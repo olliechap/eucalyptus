@@ -55,7 +55,7 @@ then a CPU FFT cascade. First, because vehicles' boats depend on it. Gate: deter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WTHR-02 | review |
+| P4 | L | WTHR-02 | done |
 
 **Goal.** A game can draw a physically based sky from the time of day and the weather: the
 Hillaire 2020 atmosphere with its transmittance, multi-scattering and sky-view LUTs, an
@@ -222,12 +222,12 @@ Still open:
   pollution (`r.env.light_pollution` waits for lighting's per-cell scalar), a star catalogue
   cook, sky light capture (ENV-04), and `env_aerial_perspective()` for translucent materials.
 - No GPU timing budget was measured: lavapipe only.
-- Person check: approve the thirteen new goldens in
-  `engine/crates/rendering/euc_env_render/tests/goldens/` (`sky_sun_m18` to `sky_sun_p90`,
-  `sky_night_stars`); they were recorded on lavapipe and hold for that GPU class only.
-- Person check: run `cargo test -p euc_env_render` on real GPU hardware (the goldens are skipped
-  there; the CPU comparisons run) and look at the sky across a day in a game.
-- Person check: confirm the opt-in default and the weather-to-haze mapping above.
+- Person check (delegated, Decision Maker, 2026-11-20): goldens met, each anchored by FLIP ≤ 0.05 to the CPU reference at every elevation.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): cargo test -p euc_env_render on a real GPU, and the GPU timing budget.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): the sky across a day in a game, by eye.
+- Person check (delegated, Decision Maker, 2026-11-20): the opt-in default: met; the weather-to-haze mapping is a placeholder that ENV-05 and ENV-06 replace (reviews/done-sweep/batch9-ruling-b.md B4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B4 (doubled sample, passed), with the goldens approved (delegated), the real-GPU run and timing carried to VER-20, the look across a day carried to VER-23, and the haze and star-dimming placeholders added to ENV-05's and ENV-06's scopes; record `reviews/done-sweep/ENV-03.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### ENV-04 Sky light capture
 
@@ -245,7 +245,7 @@ Still open:
 |---|---|---|---|
 | P4 | L | ENV-03 | todo |
 
-**Scope.** Froxel fog on lighting's clusters, dust from weather. Gate: leaking test, budgets.
+**Scope.** Froxel fog on lighting's clusters, dust from weather. Replace ENV-03's humidity and fog haze placeholder. Gate: leaking test, budgets.
 
 **Spec.** Task slicing step 4.
 
@@ -255,7 +255,7 @@ Still open:
 |---|---|---|---|
 | P4 | L | ENV-03, WTHR-04 | todo |
 
-**Scope.** One or two cloud layers with coverage from weather, then cloud shadows. Gate: goldens,
+**Scope.** One or two cloud layers with coverage from weather, then cloud shadows. Replace ENV-03's `1 − cloud_cover` star dimming. Gate: goldens,
 temporal stability.
 
 **Spec.** Task slicing step 5.
@@ -310,6 +310,21 @@ cloud layer.
 **Scope.** Spectral sky, storm-scale clouds, shoreline waves, rivers at gameplay level.
 
 **Spec.** Evolution path v3.
+
+### ENV-12 GPU wind from a following `WindField`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WTHR-05, ENV-01 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WTHR-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A8). The GPU `WindTexture`
+takes a following field's prevailing wind and per-region speed and gust factors, so VFX and foliage
+see the weather's wind; today it uploads the P2 parameters.
+
+**Tests.** The texture matches `WindField::sample` of a following field within the bound
+`wind_volume_texture_matches_cpu` uses.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (wind).
 
 ## Module rules for implementers
 

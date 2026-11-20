@@ -133,7 +133,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | VFX-04 | review |
+| P3a | L | VFX-04 | done |
 
 **Goal.** Ribbon and beam renderers (tracers, trails) and mesh particles (shell casings, debris).
 
@@ -162,11 +162,13 @@ use rather than every Particle material for every stage (an interface request to
 Particles count against their category's budget as sprites do: a renderer changes how particles
 draw, not how many there are.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B9; record `reviews/done-sweep/VFX-06.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
+
 ### VFX-07 Lit particles and flipbooks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-07, REND-07, LGT-14 | review |
+| P3a | M | MAT-07, REND-07, LGT-14 | done |
 
 **Goal.** Particles lit by the clustered lights and sky, and flipbook animation with frame blending.
 Every sprite draws through the material system's particle domain, so an effect names a
@@ -233,11 +235,13 @@ blends, since a nearer particle can hide a farther one's blend; tests 23 to 25 l
 `tests/runs.rs`; `spawn_event_starts_same_frame` needs a device now, for the material runtime, and
 returns early without one.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B5 (doubled sample, passed), with the architect's sign-off (delegated) for its `layers.ron` edge; record `reviews/done-sweep/VFX-07.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
+
 ### VFX-08 Decals and the decal pool
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MAT-07 | review |
+| P3a | L | MAT-07 | done |
 
 **Goal.** Projected deferred decals (bullet holes, scorch, blood if the game wants it) with a pool
 that recycles the oldest within a budget.
@@ -247,6 +251,8 @@ that recycles the oldest within a budget.
 **Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Decals never write normals on surfaces that opt out.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B10; record `reviews/done-sweep/VFX-08.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### VFX-09 Impact table and weapon effects
 
@@ -610,7 +616,7 @@ the live count; the example rain's count follows the rain rate.
 **Review.** `euc_vfx` has no edge to `euc_weather` or `euc_env_render` (`check-deps`). The same
 seed gives the same particles at 60 and 144 fps with wind on. No game content in the examples.
 
-**Built (review).** As above. Provisional on: WTHR-05 (review). Choices made
+**Built (review).** As above. Choices made
 here, for a person to confirm:
 - **Split.** The outline was size L with two interfaces; collision is VFX-20.
 - **No crate edge.** The module spec says the weather reaches VFX as data through the

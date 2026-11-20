@@ -39,7 +39,7 @@ Settings: 12 keys, 5 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-01 | review |
+| P4 | M | WPART-01 | done |
 
 **Goal.** Both crates exist. A float source tile cooks to a quantised `HeightfieldTile` whose
 shared edge samples decode to the same bits as its neighbours', the tile round-trips through its
@@ -311,13 +311,11 @@ confirm:
   0.3 ms) and over the targets (30 ns, 0.15 ms).
 
 Still open:
-- Person check: approve `verify/baselines/reference/euc_terrain.json`, the baseline rows for
-  `bench_sample` and `bench_sample_batch` that `budgets-sync --write` made when the crate
-  appeared; `verify/baselines` is a protected path.
-- Person check: run both benches on the reference machine and record their samples; the targets
-  were not met on the build container.
-- Person check: the `MTRT` version 1 layout and the edge rules (the module spec asks for human
-  review of tile and payload format changes).
+- Person check (delegated, Decision Maker, 2026-11-20): baseline met, rows equal the spec's budget rows (reviews/done-sweep/batch9-ruling-b.md B1).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): bench_sample and bench_sample_batch medians on the reference machine against 30 ns / 0.15 ms targets.
+- Person check (delegated, Decision Maker, 2026-11-20): the MTRT version 1 layout, the edge rules and the Built paragraph's choices: met, reviews/done-sweep/batch9-ruling-b.md B1.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B1, with its release bench logged (`ci-logs/done-sweep/extra-b9.log`), the architect's and qa-lead's sign-offs (delegated) for its `layers.ron` rows and baseline rows, and the reference-machine benches carried to VER-20; record `reviews/done-sweep/TERR-01.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### TERR-02 Terrain cell payloads
 
@@ -1347,6 +1345,23 @@ deformation with persistent tyre tracks.
 foliage from time and weather.
 
 **Spec.** Evolution path v3.
+
+### TERR-15 Lit golden views of terrain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MAT-10 | todo |
+
+**Goal.** Off the P3b → P4 gate; it serves the P4 → P5 gate's crack-free golden views. Filed by the
+MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6). A lit test scene, and golden views of the CDLOD terrain across levels,
+painted layers, and textured layers with normal and surface maps. They are committed to `goldens`
+in a commit of their own, which qa-lead (delegable) approves. TERR-04's and TERR-05's golden checks
+ask for the same scene, so their rulers can carry theirs here.
+
+Still open:
+- Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
 
 ## Module rules for implementers
 

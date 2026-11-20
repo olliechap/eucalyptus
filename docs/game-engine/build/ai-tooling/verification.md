@@ -811,6 +811,12 @@ Still open:
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
 - Person check: LGT-04: `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
+- Person check: MAT-10: run cargo test -p euc_terrain_render --test gpu on real GPU hardware; here it ran on lavapipe only. The tests compare numbers, and no golden image was added.
+- Person check: MAT-10: measure terrain.draw on the reference GPU with eight textured layers in view against its budget; a software adapter cannot.
+- Person check: ECS-11: record bench_changed_since on the reference runner and approve its baseline.
+- Person check: WPART-12: run bench_sphere_query on the reference machine and record its baseline in verify/baselines/reference/euc_world.json (a protected path). If it misses the 4 µs target there, the next steps are a tighter node test (content bounds) and smaller entries.
+- Person check: TERR-01: bench_sample and bench_sample_batch medians on the reference machine against 30 ns / 0.15 ms targets.
+- Person check: ENV-03: cargo test -p euc_env_render on a real GPU, and the GPU timing budget.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -864,6 +870,8 @@ failure has a WP.
 Still open:
 - Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
 - Person check: DIAG-06: the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
+- Person check: MAT-10: confirm the share formula (TERRAIN_CONTRAST_POWER 8, TERRAIN_HEIGHT_POWER 16) by eye on real content, in a game whose terrain has painted layers with layer maps and contrast.
+- Person check: ENV-03: the sky across a day in a game, by eye.
 
 ## Module rules for implementers
 

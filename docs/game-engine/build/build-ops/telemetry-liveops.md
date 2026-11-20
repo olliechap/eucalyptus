@@ -107,7 +107,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-01, ONLN-02 | review |
+| P3b | M | TRAN-01, ONLN-02 | done |
 
 **Goal.** A playtest shows how its links, prediction and online calls behaved: a client reports
 its own connection under the player's consent, a dedicated server reports all its links together
@@ -175,6 +175,8 @@ kept across a consent withdrawal, totals in place of deltas, a saturating reconn
 connections, `kicked` reported, the five-connection floor removed, a floor-rank percentile, the
 wait reported for every action, the region unchecked, `perf_hz` ignored, the server's cadence
 removed, timeouts counted wrongly, the handshake not measured, and a `kind` off its list.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B7 and B11 (full read), with the qa-lead's sign-off (delegated) for its two pre-merge steps; record `reviews/done-sweep/TELE-04.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### TELE-05 Live content delivery
 
@@ -635,7 +637,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-10 | review |
+| P3b | S | TELE-10 | done |
 
 **Goal.** Lowering consent removes at once what the spool holds that the new level does not cover,
 so nothing spooled before a withdrawal is sent after the player consents again. Rules and tests:
@@ -678,6 +680,8 @@ function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
 
 Still open: none for the engine. The person-only review of this consent change was ruled under
 Ollie's delegation in reviews/tele15-expansion-review.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B4 (sample, passed); record `reviews/done-sweep/TELE-15.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### TELE-16 Event schema evolution
 

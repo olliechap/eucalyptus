@@ -213,7 +213,7 @@ one function reports every approximation's tested error bound.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MATH-01, WPART-01 | review |
+| P4 | M | MATH-01, WPART-01 | done |
 
 **Goal.** A world position packs into 54 or 78 bits relative to a streaming cell and unpacks to
 within half a step, with the same bits on every platform; and a test flies a 100 km world and
@@ -341,8 +341,9 @@ off by at most 0.061 mm on an axis (half an ulp of an `f32` between 1,024 and 2,
   over `CellId::bounds`); the first replication WP that sends a `QuantizedWorldPos` adds it.
 
 Still open:
-- Person check: approve the golden wire bits in `encoded_bits_are_pinned` (a quantiser's bit
-  layout is a wire format, module spec "Human review required").
+- Person check (delegated, Decision Maker, 2026-11-20): golden wire bits met, each value recomputed from the documented layout (reviews/done-sweep/batch9-ruling-b.md B9). A later change still needs a person or delegate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B9 and B13 (full read), with the golden wire bits approved (delegated); record `reviews/done-sweep/MATH-06.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### MATH-07 Fixed-point types
 

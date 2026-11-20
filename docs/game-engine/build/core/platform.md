@@ -146,7 +146,7 @@ hang report with every thread's last zone.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-01 | review |
+| M1 | M | PLAT-01 | done |
 
 **Goal.** Raw input carries committed text and IME composition events, and a window can turn text
 input on and off and place the IME candidate box.
@@ -167,6 +167,8 @@ event points into by id.
 **Done when.** `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Review.** The ring's no-coalescing rule for key events applies to text.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B1, with the architect's sign-off (delegated) for its `euc_platform` change; record `reviews/done-sweep/PLAT-04.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### PLAT-05 Raw input thread and raw mouse on every OS
 

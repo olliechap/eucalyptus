@@ -54,6 +54,7 @@ pub use server::{
 };
 pub use states::{AppStateKind, AppStates};
 
+use std::any::Any;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -108,6 +109,12 @@ pub struct JobStats {
 /// What a profiler sees of the job system. Every method does nothing by default, so an
 /// implementation overrides only what it records. Install one with [`JobSystem::set_profiler`];
 /// with none installed each job costs one relaxed atomic load.
+///
+/// A hook should not panic. The pool calls the job, wait and park hooks in the middle of its own
+/// bookkeeping, so it catches a panic in any of them and carries on: the panic hook has printed
+/// the message by then, and the job still runs, its waiters still hear of it and the worker
+/// lives. A panic in `frame_mark`, `zone_begin` or `zone_end` reaches the caller of
+/// [`JobSystem::frame_mark`] or [`JobSystem::zone`] as usual.
 pub trait ProfilerHooks: Send + Sync + 'static {
     /// A job starts on this thread (a worker, or a thread that helps while it waits).
     fn job_begin(&self, _name: &'static str, _priority: TaskPriority) {}
@@ -168,14 +175,31 @@ impl Profiler {
     }
 }
 
-/// Calls `wait_end` when a wait ends, including by a panic.
+/// Calls one profiler hook and stops a panic in it here. A hook is a caller's code behind a safe
+/// trait, and the pool calls it where an unwind would drop a job unrun, end a worker or leave a
+/// wait early (see the SAFETY comment in `Scope::spawn`).
+fn hook(call: impl FnOnce()) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(call)) {
+        discard(payload);
+    }
+}
+
+/// Drops a panic payload where nothing may unwind. A payload's own `Drop` can panic; that
+/// second payload is leaked instead of dropped.
+fn discard(payload: Box<dyn Any + Send>) {
+    if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
+        std::mem::forget(second);
+    }
+}
+
+/// Calls `wait_end` when a wait ends, including by a panic. Neither hook can unwind out of it.
 struct WaitSpan(Option<Arc<dyn ProfilerHooks>>);
 
 impl WaitSpan {
     fn begin(shared: &Shared) -> Self {
         let hooks = shared.profiler.get();
         if let Some(hooks) = &hooks {
-            hooks.wait_begin();
+            hook(|| hooks.wait_begin());
         }
         Self(hooks)
     }
@@ -183,8 +207,9 @@ impl WaitSpan {
 
 impl Drop for WaitSpan {
     fn drop(&mut self) {
-        if let Some(hooks) = &self.0 {
-            hooks.wait_end();
+        // The hooks move into the call, so dropping the last reference to them is guarded too.
+        if let Some(hooks) = self.0.take() {
+            hook(move || hooks.wait_end());
         }
     }
 }
@@ -275,22 +300,28 @@ struct Job {
 }
 
 impl Job {
+    /// Runs the job and tells its waiters. It never unwinds and never drops the job unrun,
+    /// whatever the job or a profiler hook does: scoped jobs rely on both (see the SAFETY
+    /// comment in `Scope::spawn`), and a worker that unwound out of here would end.
     fn run(self, shared: &Shared) {
         let name = self.completion.name;
+        let priority = self.priority;
         let hooks = shared.profiler.get();
         if let Some(hooks) = &hooks {
-            hooks.job_begin(name, self.priority);
+            hook(|| hooks.job_begin(name, priority));
         }
         let status = match catch_unwind(AssertUnwindSafe(self.run)) {
             Ok(()) => Status::Done,
-            Err(_) => {
+            Err(payload) => {
                 shared.panicked.fetch_add(1, Ordering::Relaxed);
+                discard(payload);
                 Status::Panicked
             }
         };
-        // Before `finish`, so a waiter that returns has seen the job end.
-        if let Some(hooks) = &hooks {
-            hooks.job_end(name);
+        // Before `finish`, so a waiter that returns has seen the job end. The hooks move into
+        // the call, so dropping the last reference to them is guarded too.
+        if let Some(hooks) = hooks {
+            hook(move || hooks.job_end(name));
         }
         shared.completed.fetch_add(1, Ordering::Relaxed);
         self.completion.finish(status);
@@ -576,16 +607,17 @@ fn worker_loop(shared: &Shared) {
                 if queue.shutdown {
                     return;
                 }
+                // A panic in either hook must not end the worker: queued jobs need it.
                 let hooks = shared.profiler.get();
                 if let Some(hooks) = &hooks {
-                    hooks.park();
+                    hook(|| hooks.park());
                 }
                 queue = shared
                     .work
                     .wait(queue)
                     .unwrap_or_else(PoisonError::into_inner);
-                if let Some(hooks) = &hooks {
-                    hooks.unpark();
+                if let Some(hooks) = hooks {
+                    hook(move || hooks.unpark());
                 }
             }
         }

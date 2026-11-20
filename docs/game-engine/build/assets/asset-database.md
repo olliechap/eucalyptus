@@ -75,7 +75,7 @@ record provenance for bytes they write.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** A missing or failed mesh, texture, material or sound resolves to a built-in placeholder (a
 magenta checker, a unit box, a click) in dev builds, with a logged warning, and fails in release
@@ -86,6 +86,8 @@ cooks.
 **Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Placeholders are generated in code, not committed files.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B11, with AUD-17 filed for the Opus whole decode it found outside ADB-03; record `reviews/done-sweep/ADB-03.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### ADB-04 Generated `CREDITS.md`
 
