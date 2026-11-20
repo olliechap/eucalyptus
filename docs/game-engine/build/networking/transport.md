@@ -643,7 +643,7 @@ tests are unchanged.
 - The handshake limiter now keys IPv6 by /64 (TRAN-14, review); bans still match the exact address.
 - Online services' per-account and per-server token mint limits (ONLN-04).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-13 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-13 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-14 Handshake limiter keys IPv6 by /64
 
@@ -680,7 +680,7 @@ one burst of 40), `ipv6_sources_in_two_64s_are_limited_apart` and
 - Bans keyed like the limiter (IPv4-mapped as IPv4, IPv6 by /64), so a banned IPv6 host cannot step aside by changing its interface id; it changes who a ban hits, so it is a handshake change for a person.
 - Servers behind an IPv6-only translator (SIIT-DC, NAT46) see every IPv4 client inside `64:ff9b::/96` or an operator prefix; key those by their last 4 bytes when the fleet runs that way (ONLN-05).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-14 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-14 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-15 Each datagram stamped with its own receive time
 
@@ -784,7 +784,7 @@ stamps and 64.000 ms with the poll's `now`. A fourth test, `an_endpoint_keeps_st
 runs the fallback through a whole endpoint. No golden moved, and `hot_path_alloc` and
 `batched_io_alloc` (now through `recv_stamped`) count 0.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-16 The real-UDP loopback demo keeps every input under load
 
@@ -846,7 +846,7 @@ the test naming the cause found.
 - Checked: 200 runs of both demo tests in a row under the load above, and 292 runs in a row
   while `cargo test --workspace` ran beside them (exit 0). No run failed.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-17 Shed a connected flooder before decrypt
 
@@ -1409,7 +1409,7 @@ explain the build-dependent result on main: the scene is deterministic, so a thr
 make one binary fail and another pass. The stale-artefact hypothesis now fits better, and
 NETC-27 stays open under the ruling's conditions (its build spec).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-22 Bitwise deltas from two encodings
 
@@ -1551,7 +1551,7 @@ bench's untimed 120-tick warm-up, and the other calls returned early. The shares
 working tick hold. The totals compare between the two trees only because both stopped at the
 same tick, and they are not the timed ticks.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-23 The recorder's append within its mean on both machines
 

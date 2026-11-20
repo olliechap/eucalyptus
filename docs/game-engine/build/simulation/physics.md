@@ -315,7 +315,7 @@ Still open:
 - `bench_rewind_rays_16` and `bench_rewind_rays` miss their rows on the cloud VM; PHYS-19 owns both
   rows and the reference-machine run, so PHYS-08 carries no person check of its own.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-18 Subset step for prediction
 
@@ -358,7 +358,7 @@ Still open:
   owns solving only listed islands.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-18 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-18 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-19 Rewind view cost
 
@@ -741,7 +741,7 @@ now on the P3b → P4 gate and `gate.net_soak` stays red until it lands.
 commits, each building on its own (`ci-logs/phys21-22-commits-check.log`), so either change can
 be reverted alone.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-22 Capsule-capsule push normals at oblique offsets
 
@@ -800,7 +800,7 @@ cylinder (PHYS-23) and against a tall box or hull at a near touch (PHYS-24) are 
 against capsules, triangles, meshes, cuboid floors and scaled hulls are exact. No existing pin
 moved: the workspace's tests pass unchanged. Evidence for the PR: `ci-logs/phys21-22-*`.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F3, and `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F3, and `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-23 Capsule against a level upright cylinder
 
@@ -927,7 +927,7 @@ fixed-input regression tests; no PR has to change them.
   and the 2 zeroings kept in `character.rs` are the credit rule's fixed-input regression
   tests, not PHYS-24 evidence.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F2 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F2 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
@@ -1236,7 +1236,7 @@ recheck before merge.
   1788 µs), so the cost is on single shapes (the hull shift or the enumerator's entry path).
   PHYS-25 PR B's benches must show where it goes, since the mover multiplies queries.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F1 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F1 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-30 A single shape's core query down to the exact gap
 
@@ -1385,7 +1385,7 @@ fault token and is not in this WP (R33).
 
 **Done when.** `cargo test -p euc_physics`; the pin tests unchanged; `cargo run -p xtask -- ci`.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` D9 to D11 and Addendum 1, F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` D9 to D11 and Addendum 1, F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-33 Callers that use a query normal as a gradient
 

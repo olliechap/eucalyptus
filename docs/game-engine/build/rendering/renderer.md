@@ -569,7 +569,7 @@ sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct dra
 `two_sided_materials_draw_their_back_faces_through_culling` (geometry) and
 `two_sided_default_translucent_boxes_draw_their_far_faces_first` (a thick box seen across a corner against the CPU twin, each far face lit by its own normal).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-17 Render interpolation of ticked transforms
 
@@ -1561,7 +1561,7 @@ the adapter allows ahead of a normal one. Every frame fails while it is queued, 
 removed the normal stream draws, which the old code dropped. The RHI test device cannot fail one
 `write_texture` on demand, so the band retry has no test of its own.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-27 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-27 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### REND-28 Motion vectors across a tick-interpolation snap

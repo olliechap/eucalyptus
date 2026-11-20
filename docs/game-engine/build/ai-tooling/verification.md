@@ -618,7 +618,7 @@ Still open:
   `reviews/ver12-pr314-review.md`, which checks the four values against step 4
   (`reviews/done-sweep/layer0-ruling.md` S5).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the VER-12 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the VER-12 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### VER-13 Net soak: desync over every replicated component, and a run-level unfired-shot fault

@@ -174,7 +174,7 @@ with the blob 43.5 ms, a 23.1% cut larger than the spread; a cold launch took 27
 gives a meaningful gain on this driver, so `driver_cache` and its `unsafe` call stay. One vendor
 has been measured.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the RHI-05 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the RHI-05 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-19 Pipeline cache crash-loop guard
 

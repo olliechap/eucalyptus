@@ -82,7 +82,7 @@ engine crate.
 `reviews/mem01-04-protected-review.md` (PR #62; follow-up MEM-10 for the Miri job and the boundary
 tests).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MEM-01 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MEM-01 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MEM-02 Aligned allocation for engine crates
 
@@ -112,7 +112,7 @@ impl AlignedBlock {
 **Protected-area review.** Signed off by delegated review, 2026-10-30,
 `reviews/mem01-04-protected-review.md` (`AlignedBlock`, PR #46, commit `422ff003`).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md` S8 (signed off in `reviews/mem01-04-protected-review.md`), on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md` S8 (signed off in `reviews/mem01-04-protected-review.md`), on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MEM-03 Virtual-memory frame arenas
 

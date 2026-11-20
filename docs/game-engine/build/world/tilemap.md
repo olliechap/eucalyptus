@@ -328,7 +328,7 @@ tracking, a snapshot round trip.
   - changed-chunk tracking across marks, with re-reveals changing nothing;
   - a RON snapshot round trip, plus refused wrong-size and repeated chunks.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TILE-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TILE-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-09 Arc and cone overlap queries
 

@@ -430,7 +430,7 @@ limit, which applies only to frames that name a window, never forces a batch to 
 128 KiB cut-off was dropped. `frame_content_size_reads_the_header` pins this at 300,000 bytes. 300 session starts (about 33 KB of JSON) go as roughly a
 tenth of that.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TELE-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TELE-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TELE-10 Consent and region checks at ingest
 

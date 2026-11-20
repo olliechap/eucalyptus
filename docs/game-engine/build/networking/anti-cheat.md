@@ -390,7 +390,7 @@ layer and side checks, and `xtask check-server` passes, so no shared or server c
 client crate. Still to do: packaging writing `integrity.ron` from `PackageManifest` and the
 server image carrying the accepted manifests (PKG-13). ACHT-10 carries the bytes.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ACHT-06 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ACHT-06 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ACHT-07 Feature rows and the model walker
 

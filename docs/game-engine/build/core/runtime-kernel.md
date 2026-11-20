@@ -637,7 +637,7 @@ public API is unchanged (`cargo public-api` diff or a read of `lib.rs`); the new
 clippy's artifacts and adds minutes, not a full rebuild. `engine/ci/pre-merge.ron` is a protected
 area: qa-lead approves the new step.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-17 Headless shots, canvas restore and GPU frame time
 
@@ -717,7 +717,7 @@ CPU copies are freed on `remove_texture` and not duplicated per update; the gaug
 when timing is off. The renderer spec states that the canvas keeps a CPU copy of each live texture
 (RAM equal to the textures' size) so it survives a device loss.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-17 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-17 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-18 2D clients without the 3D importers
 

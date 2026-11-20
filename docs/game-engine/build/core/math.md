@@ -382,7 +382,7 @@ tested `y >= 0.0` on the negative x axis, so `(-0.0, -1.0)` gave π where IEEE a
 `from_angle(π)` reads back as -π, because f32 π lies just past π, so the round-trip test compares
 angles round the circle.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-10 Poisson-disc sampling
 
@@ -417,7 +417,7 @@ max }` for a grid over `MAX_POISSON_CELLS` (2²⁴). Bounds with no area, `max_t
 eight seeds; same seed, same bits, with the count and first three points pinned; no empty `2r`
 disc on a 0.1 probe grid; and each error and empty case.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-10 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-10 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### MATH-11 One quaternion slerp

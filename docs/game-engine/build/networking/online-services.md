@@ -519,7 +519,7 @@ comes from OS entropy. Beacon addresses are canonicalised, IPv4-mapped to IPv4, 
 reports peers. A failed send is a lost ping and never an error. An RTT includes up to one poll
 period, so the owner polls every few milliseconds while a measurement runs. No new crate or edge.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-06 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-06 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-07 Co-op sessions
 
@@ -638,7 +638,7 @@ nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review
 reqwest or ureq; `cargo tree -p euc_client -e normal --target all -i rcgen` finds nothing; no
 `thread::spawn` in `euc_online/src`; `xtask check-server` passes.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-11 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-11 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-12 Sanction holds across deletion
 
