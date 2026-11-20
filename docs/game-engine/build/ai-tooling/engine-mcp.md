@@ -1143,6 +1143,30 @@ and session time may then overrun by one call for each call running at the same 
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
 
+### MCP-30 A server-wide child budget across HTTP sessions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-04, MCP-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
+Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
+registry for each MCP session (`Maker::make`), and it allows 32 of those. Over HTTP the bound is
+32 × (8 live, plus 4 warm pools of `pool_size` idle children, plus one UDP session of up to 33
+children): bounded, but not the "8 on one server" that the `MAX_SESSIONS` doc
+(`euc_engine_mcp/src/sessions.rs`) and the module spec say. Process children, live, idle and UDP,
+count against one budget shared by every registry `Maker` builds, or the `MAX_SESSIONS` doc and
+the module spec's sentence say plainly that the cap is per HTTP session. Either way they say which.
+
+**Tests.** With two registries from one `Maker`, opening process sessions in both stops at the
+server-wide budget (if the budget is built). `a_replayed_log_runs_only_session_tools`' behavioural
+half asserts that the refused call's error names the missing permission: today the planted call is
+refused by its schema too (`replay_calls` adds `"session"`, and `tasks_create` takes no extra
+properties), so the test passes under `Grants::all()`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
+alongside MCP-04's M2 by its reviewer.
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.
