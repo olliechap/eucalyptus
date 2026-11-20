@@ -203,7 +203,7 @@ Not built: arena overrun canaries (module spec, Still to do); MEM-14 builds them
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-04, DIAG-03 | review |
+| M1 | M | MEM-04, DIAG-03 | done |
 
 **Goal.** One in N allocations records a short callsite so leaks can be diffed, and agents read
 reports through `mem.*` tools via diagnostics' adapter.
@@ -226,6 +226,8 @@ diagnostics. The ratification covers #114's one `layers.ron` edge, which follow-
 Those three PRs were signed off by delegated review on 2026-10-30,
 `reviews/mem01-04-protected-review.md` (#109 and #111 with follow-ups MEM-12 and a build-ops ship
 feature-graph check, BUILD-16; #114 as is).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A3, with the architect's sign-off (delegated) for its `euc_memory` paths and MEM-16 filed; record `reviews/done-sweep/MEM-05.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### MEM-09 Pressure correctness
 
@@ -641,6 +643,22 @@ area: the change needs the `architect` role's sign-off.
 **Tests.** The Miri step runs the `virtual.rs` tests and the two frame-arena tests.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (virtual memory).
+
+### MEM-16 Leak sampler paths under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | MEM-12 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MEM-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A3). The leak sampler's unsafe
+paths are reachable at any non-zero sample rate and are not under Miri.
+- A `cfg(miri)` `capture` that returns 0.
+- A lib test at rate 1 that allocates, reallocs (small, large, crossing) and frees through
+  `EucAllocator` on two threads, with `set_sample_rate(0)` mid-run, run by the Miri step.
+
+**Review.** `euc_memory` is protected: architect sign-off.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (leak sampler).
 
 ## Module rules for implementers
 

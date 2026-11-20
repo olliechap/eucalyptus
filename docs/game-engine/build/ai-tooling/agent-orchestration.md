@@ -444,6 +444,26 @@ Off the P3b → P4 gate. Filed by the AGENT-03 done ruling
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (provenance
 trailers, AGENT-03).
 
+### AGENT-18 Gate evasion paths and hostile sources
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | AGENT-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the AGENT-05 ruling (`reviews/done-sweep/batch7-ruling-b.md` B3).
+- Unsafe or public API in a file that does not end in `.rs` is not scanned; such a file can be
+  reached through `#[path = "x.txt"] mod x;`, `include!` or `include_str!`. Gate any change to a
+  file a changed `.rs` file names that way.
+- A change to `agents/protected-areas.ron` or `agents/people.ron` raises no gate, because neither
+  file is in the gate map. Add both to the map (the Decision Maker ruled this addition wanted).
+- `syn::parse_file` and the recursive `walk_unsafe` overflow the stack on deeply nested balanced
+  delimiters, and whole files are read with no size cap; both abort the process computing gates.
+  Cap the nesting depth and the file size before parsing, and fall back to the line scan.
+
+**Review.** The gate map is a protected file: its change is a separate commit, reviewed.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (approval gates).
+
 ## Module rules for implementers
 
 1. No engine or tooling crate calls, routes or hosts a model, and no provider credential is in the

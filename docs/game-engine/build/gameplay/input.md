@@ -114,7 +114,7 @@ settings already has (`cm_from_degrees_per_count`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | INPUT-01 | review |
+| P3a | M | INPUT-01 | done |
 
 **Goal.** A controller aim assist pipeline (slowdown, magnetism, target selection through a game
 callback) whose output is the frame's `AimAssistDelta`, with audit hooks for the server.
@@ -136,7 +136,12 @@ the tick's inputs, settings, held and chosen target net ids and the delta; `audi
 recomputes it from the server's own targets with the server's `max_tier`, within one 10-bit codec
 step. These choices came from the decision agent while the owner was away; the tier strengths are
 fairness defaults for a person to review. Not yet: calling the pipeline from a kernel phase, the
-`input_aim_assist_trace` tool and the benchmark.
+`input_aim_assist_trace` tool and the benchmark (INPUT-17).
+
+Still open:
+- Carried to INPUT-17 (delegated review, Decision Maker, 2026-11-20): the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A10, with INPUT-17 filed and the tier-strength review carried to it; record `reviews/done-sweep/INPUT-05.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### INPUT-06 Gyro and flick stick
 
@@ -399,6 +404,23 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 **Tests.** Empty, duplicate and NUL-containing names are refused; the pinned hash test still passes.
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (schemas).
+
+### INPUT-17 Run aim assist each tick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | INPUT-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the INPUT-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A10): the pipeline and audit
+hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outside `assist.rs`.
+- A kernel phase that fills `InputFrame::aim_assist` from `aim_assist` with the frame's look.
+- The `input_aim_assist_trace` tool.
+- `bench_aim_assist` against the module spec's 8 µs / 20 µs row.
+
+Still open:
+- Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+
+**Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
 
 ## Module rules for implementers
 
