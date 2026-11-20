@@ -787,9 +787,17 @@ struct Track {
 /// it only reads the server's components and the clients' correction reports. Per
 /// client: its least gap to any other pawn, and every tick its push total moved, classed by how
 /// the overlap arose: at spawn (the first 5 frames), at a discontinuity of either pawn (the last
-/// 2 ticks), carried (the pair already inside depenetration's reach, the 2 cm skin, at the
+/// 2 ticks), carried (the pair already inside depenetration's reach, the skin, at the
 /// previous frame), or by both moving in
 /// the same tick.
+/// The pawn's diameter and skin, from the movement parameters the soak's pawns run: the trace's
+/// gaps are between capsule surfaces (axis distance less a diameter), and "carried" means within
+/// depenetration's reach, the skin.
+fn pawn_sizes() -> (f64, f64) {
+    let shape = euc_gameplay::MovementParams::default().shape(false);
+    (2.0 * f64::from(shape.radius), f64::from(shape.skin))
+}
+
 struct PushTrace {
     on: bool,
     prev: Vec<Option<[f64; 3]>>,
@@ -833,7 +841,8 @@ impl PushTrace {
                 .get::<WorldTransform>(e)
                 .map(|a| [a.position.0.x, a.position.0.y, a.position.0.z])
         };
-        let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]) - 0.7;
+        let (diameter, skin) = pawn_sizes();
+        let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]) - diameter;
         let cur: Vec<_> = pawns.iter().map(|&e| pos(e)).collect();
         let motion: Vec<_> = pawns
             .iter()
@@ -870,7 +879,7 @@ impl PushTrace {
                 } else if recent(i) || recent(j) {
                     "discontinuity"
                 } else if let (Some(a), Some(b)) = (self.prev[i], self.prev[j])
-                    && flat(a, b) < 0.02
+                    && flat(a, b) < skin
                 {
                     "carried"
                 } else {
@@ -902,7 +911,7 @@ impl PushTrace {
         let gap = others
             .iter()
             .filter_map(|&e| at(world, e))
-            .map(|q| (p.x - q.x).hypot(p.z - q.z) - 0.7)
+            .map(|q| (p.x - q.x).hypot(p.z - q.z) - pawn_sizes().0)
             .fold(f64::INFINITY, f64::min);
         self.drawn_nearest[i].push((frame, gap));
     }

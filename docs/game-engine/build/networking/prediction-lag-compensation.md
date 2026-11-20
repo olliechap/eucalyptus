@@ -3518,7 +3518,8 @@ PR B's measurement review, R111; `ci-logs/phys25-prb/script-old-mover-off-1a73e2
 soak's largest corrections, 1.29 to 1.48 m with the old script, are within 0.5 m of
 `netcode.snap_distance_m`. Options to measure: extrapolating the proxies to the predicted tick,
 softening pawn-pawn contact on the client, or leaving remote pawns out of the owned pawn's
-prediction; each against prediction parity and anti-cheat's attribution (PHYS-36's policy).
+prediction; each against prediction parity and anti-cheat's attribution (the per-pair pawn
+policy WP filed with PHYS-25 PR B).
 Whether PHYS-25 PR B's mover changes the figures is reported with PR B.
 
 **Done when.** A plan ruling first. Then the gate soak and the real-socket soak with the largest
