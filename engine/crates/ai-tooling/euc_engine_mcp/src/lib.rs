@@ -106,7 +106,8 @@ pub use net_session::{
 };
 pub use net_udp::EXIT_WALL;
 pub use process::{
-    replay_calls, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY, MAX_UDP_SESSIONS,
+    replay_calls, replay_grants, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY,
+    MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
@@ -166,10 +167,22 @@ pub fn process_registry(
     grants: Grants,
     processes: ProcessConfig,
 ) -> Result<Registry, RegistryError> {
+    process_registry_at(root, grants, processes, std::time::Instant::now)
+}
+
+/// [`process_registry`] that reads the time for wall-time limits from `now`, so a test can move
+/// it.
+#[doc(hidden)]
+pub fn process_registry_at(
+    root: &Path,
+    grants: Grants,
+    processes: ProcessConfig,
+    now: fn() -> std::time::Instant,
+) -> Result<Registry, RegistryError> {
     let audit = AuditLog::for_project(root).with_settings(load_audit_settings(root));
     let registry = Registry::new(grants).with_audit(audit);
     with_resources(
-        with_surfaces(registry, root, Sessions::sandbox(), Some(processes))?,
+        with_surfaces_at(registry, root, Sessions::sandbox(), Some(processes), now)?,
         root,
     )
 }
@@ -195,6 +208,16 @@ fn with_surfaces(
     sessions: SharedSessions,
     processes: Option<ProcessConfig>,
 ) -> Result<Registry, RegistryError> {
+    with_surfaces_at(registry, root, sessions, processes, std::time::Instant::now)
+}
+
+fn with_surfaces_at(
+    registry: Registry,
+    root: &Path,
+    sessions: SharedSessions,
+    processes: Option<ProcessConfig>,
+    now: fn() -> std::time::Instant,
+) -> Result<Registry, RegistryError> {
     if !sessions.has_catalogue() {
         // Session settings are checked against the project's catalogue (MCP-22); a project
         // without one has no settings to set.
@@ -203,8 +226,11 @@ fn with_surfaces(
             .unwrap_or_else(|_| euc_reflect::settings::Catalogue::new(Vec::new()));
         sessions.set_catalogue(catalogue);
     }
-    let mut registry =
-        registry.with_router(process::SessionRouter::new(sessions.clone(), processes));
+    let mut registry = registry.with_router(process::SessionRouter::new(
+        sessions.clone(),
+        processes,
+        now,
+    ));
     registry.register(EngineSurface::new(root))?;
     registry.register(asset_surface(root))?;
     registry.register(IoSurface::new(root))?;

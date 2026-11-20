@@ -187,7 +187,9 @@ warm pool for fast starts, `run_until` and input injection, and call-log replay.
 **Read first.** Module spec Sessions and task slicing step 8; `sessions.rs`; the kernel's headless
 `App`.
 
-**Tests.** `process_session_survives_game_panic`, `replayed_call_log_gives_same_hash`, `pool_reuses_warm_process`.
+**Tests.** `process_session_survives_game_panic`, `replayed_call_log_gives_same_hash`, `pool_reuses_warm_process`,
+`process_sessions_share_the_session_cap`, `an_idle_expired_process_session_is_swept`, `warm_pools_are_capped`,
+`a_plugin_outside_the_project_is_refused`, `a_replayed_log_runs_only_session_tools`.
 
 **Settings.** `mcp.session_pool_size`, `mcp.session_default_wall_s`, `mcp.session_default_memory_mb`,
 `mcp.deterministic_workers` live.
