@@ -118,6 +118,19 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 
 **Review.** Mutating tools need `asset.write`.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-b.md` B3; a fix on this
+WP, M1, S, not a new WP):
+- A read tool must not change the project: `asset_validate` is `asset.read` but opens the folder
+  with the writing `AssetDb::open` (`agent_surface/mod.rs`:351), which can rewrite a `.meta`
+  (`euc_asset_db/src/db.rs`:242) and writes the index cache (:258). Use `AssetDb::open_read_only`
+  (`db.rs`:184), and add a contract test: under `Grants::only([AssetRead])`, `asset_validate` over
+  a folder with two sidecars sharing an id leaves both `.meta` files byte-identical and writes no
+  `index.bin`.
+- `cook_respects_memory_cap` sleeps 20 ms (`cook_tests.rs`:1068, rule 11), and `waits >= 1`
+  (:1080) holds only if the threads overlap. Hold a permit on the test thread, observe the second
+  acquirer blocked through a `Barrier` or channel handshake, drop the permit, and assert
+  `waits == 1`, with no sleep.
+
 ### APIPE-05 FBX textures and morph targets
 
 | Milestone | Size | Depends on | Status |
