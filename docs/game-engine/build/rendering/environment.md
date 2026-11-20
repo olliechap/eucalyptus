@@ -29,7 +29,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** The `r.env.*` keys that the analytic sky and height fog can honour are read and live, and
 the wind volume uploads as a GPU texture for VFX and foliage.
@@ -39,6 +39,8 @@ the wind volume uploads as a GPU texture for VFX and foliage.
 **Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Keys for unbuilt features stay without `live`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B11; record `reviews/done-sweep/ENV-01.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### ENV-02 Water surface queries
 

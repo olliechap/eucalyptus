@@ -151,7 +151,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-06, PHYS-03 | review |
+| P3a | M | GAME-06, PHYS-03 | done |
 
 **Goal.** `euc_gameplay_weapons` with a weapon data asset, fire modes, hitscan traces through the
 query snapshot, ammo and reload, and fire events for VFX and audio.
@@ -161,6 +161,8 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 **Done when.** `cargo test -p euc_gameplay_weapons`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Weapons for the slice are game data; the engine ships a neutral example.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B5 (doubled sample, read in full), with the architect's `layers.ron` sign-off (delegated); record `reviews/done-sweep/GAME-07.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### GAME-08 Recoil and spread
 
@@ -1254,7 +1256,7 @@ and VER-04 checking every case's eye. Mutations caught: `eye_of` without the cro
 aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
 presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
 The NETC-06 Review and GAME-13 Goal (pawn; its fire claims are GAME-38) now require the server to use `aim_of` on replicated pawn state
-and `PawnEye` to be replicated. Provisional on: GAME-07 (review), GAME-12 (review), VER-04 (review).
+and `PawnEye` to be replicated. Provisional on: VER-04 (review).
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye
 
@@ -1285,7 +1287,7 @@ sees over the same wall) and `a_perceiver_that_is_not_a_pawn_keeps_its_eye`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-24, REND-17 | review |
+| P3b | M | GAME-24, REND-17 | done |
 
 **Scope.** With `CameraPresentation::Frame`, the rigs frame the pawn where the renderer draws it:
 `frame_rig` takes the pawn's position, its eye (`eye_of` at both ticks) and `AimStance` blends
@@ -1387,6 +1389,8 @@ G5, G10, G11).
 - **Follow-up.** A discontinuity on a remote, interpolated pawn is not marked: NETC-26.
 - Provisional on: GAME-24 (review).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B10; record `reviews/done-sweep/GAME-28.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
 ### GAME-29 Engine-driven frame presentation for windowed clients
 
 | Milestone | Size | Depends on | Status |
@@ -1470,7 +1474,6 @@ G11).
 - **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
   That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
   gameplay harness world and an agent session world instead.
-- Provisional on: GAME-24, GAME-28 (review).
 - **Still open.**
   - KERN-07's person check carries here: in the studio, Play a game in Standalone; Pause
     stops its fixed ticks while the window keeps drawing and responding, Step advances
@@ -1537,7 +1540,7 @@ section stores the minter state. Bump the save version, with a migration that ma
 **Spec.** Gameplay-framework "Save/load in a streamed world"; `reviews/ecs09-design-decision.md` 7
 and 10.6.
 
-**Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 and ECS-18 (review).
+**Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 (review).
 
 ### GAME-32 Sight-blocking volumes
 

@@ -194,7 +194,7 @@ fix above, the recommended ones too: the sleeps became a channel and ci's Miri s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-03 | review |
+| M1 | M | KERN-03 | done |
 
 **Goal.** A job system can run jobs in one fixed order, single-threaded or not, or in a seeded random
 legal order to flush out order bugs.
@@ -217,6 +217,8 @@ reads them (KERN-05).
 **Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** Shuffle uses `euc_math::HashRng` or `Rng`, never `thread_rng`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A6, with the architect's sign-off (delegated) for the peer edge `("euc_kernel", "euc_math")`; record `reviews/done-sweep/KERN-04.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### KERN-05 Read kernel settings at boot
 
@@ -941,7 +943,7 @@ fills a 320 × 180 image by eight-row bands.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | KERN-21 | review |
+| P3c | XS | KERN-21 | done |
 
 **Scope.** A CPU-drawn frame is often several per-pixel arrays (colour, depth, a kind, a shade
 flag). `parallel_chunks_mut` splits one slice; splitting four in step needed a struct of all four
@@ -961,6 +963,8 @@ buffers of different lengths, or lengths that are not whole rows.
 
 Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 `parallel_rows_rejects_buffers_of_different_lengths`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A8 (read as Class C); record `reviews/done-sweep/KERN-22.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ## Module rules for implementers
 
