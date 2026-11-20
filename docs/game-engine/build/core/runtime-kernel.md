@@ -139,6 +139,12 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 `scope_propagates_panic_after_joining`, `nested_scopes_do_not_deadlock` (depth 4 on 2 workers),
 `join_returns_both`.
 
+**Fix (done-sweep finding A1, review).** A panicking `ProfilerHooks` method could unwind out of
+`scope` while borrowed jobs ran, or drop a job unrun. The pool now catches a panic in the job, wait
+and park hooks, `Job::run` never unwinds or drops a job unrun, and a drop guard in `scope` finishes
+the wait on any unwind. Tests: `scope_survives_a_panicking_profiler`,
+`scope_guard_finishes_the_wait_on_an_unwind`. The two `scope` tests that slept use a channel instead.
+
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
 **Review.** Claude reads every `unsafe` line (lifetime erasure). Every block has `// SAFETY:` and a test.

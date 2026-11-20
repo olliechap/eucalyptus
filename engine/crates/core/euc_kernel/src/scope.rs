@@ -6,6 +6,11 @@
 //! the job runs. The waiting thread runs queued jobs meanwhile, so a scope inside a job cannot
 //! starve a small pool. A panic in any job is kept and resumed in the caller after every job has
 //! finished.
+//!
+//! "Does not return" covers unwinding. The wait calls the installed [`crate::ProfilerHooks`],
+//! which are a caller's code and may panic, so two things hold the scope: the pool stops a
+//! hook's panic where it happens, and a drop guard in [`JobSystem::scope`] finishes the wait on
+//! any unwind that still gets out.
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -17,7 +22,7 @@ use std::time::Duration;
 
 use euc_memory::MemTag;
 
-use crate::{lock, JobDesc, JobSystem, TaskPriority, WaitSpan};
+use crate::{discard, lock, JobDesc, JobSystem, TaskPriority, WaitSpan};
 
 /// The job `parallel_for` and `parallel_chunks_mut` spawn.
 const PARALLEL_DESC: JobDesc = JobDesc {
@@ -54,7 +59,15 @@ impl<'scope> Scope<'scope, '_> {
         let job = move || {
             if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
                 shared.panicked.fetch_add(1, Ordering::Relaxed);
-                lock(&state.panic).get_or_insert(payload);
+                let mut first = lock(&state.panic);
+                if first.is_none() {
+                    *first = Some(payload);
+                } else {
+                    // Outside the lock, and where the payload's own drop cannot unwind past the
+                    // count below.
+                    drop(first);
+                    discard(payload);
+                }
             }
             // `f` has run and been dropped, with everything it borrowed. Only owned values are
             // used from here on, so the scope may return as soon as the count reaches zero.
@@ -69,9 +82,21 @@ impl<'scope> Scope<'scope, '_> {
         // SAFETY: only the trait object's lifetime changes, which leaves its layout alone. The
         // job may borrow data that lives for `'scope`, and `JobSystem::scope` does not return,
         // even by unwinding, until `pending` is back to zero. `pending` went up above, before
-        // the job could run, and the job lowers it only after `f` has run and been dropped. The
-        // pool cannot drop the job unrun meanwhile: it is borrowed for `'scope`, so it is not
-        // dropped, and a queued job is always run (a dropping pool drains its queue first).
+        // the job could run, and the job lowers it only after `f` has run and been dropped.
+        //
+        // Unwinding: `scope` catches a panic in its closure, and each job catches its own. The
+        // other code a caller can make panic in there is the installed `ProfilerHooks`, a safe
+        // trait: `wait_begin` and `wait_end` around the scope's wait, `job_begin` and `job_end`
+        // around every job the waiting thread or a worker runs, and `park` and `unpark` on the
+        // workers. The pool calls each through `crate::hook`, which stops the panic there, and
+        // drops the hooks and a job's panic payload the same way. Should anything still unwind
+        // out of the wait, `scope`'s `WaitForJobs` guard finishes the wait before the unwind
+        // leaves `scope`'s frame, and a panic inside the guard then is a double panic, which
+        // aborts.
+        //
+        // The pool cannot drop the job unrun meanwhile: it is borrowed for `'scope`, so it is
+        // not dropped; a queued job is always run (a dropping pool drains its queue first); and
+        // `Job::run` runs the job even when `job_begin` panics.
         let job: Box<dyn FnOnce() + Send + 'static> = unsafe { std::mem::transmute(job) };
         self.jobs.submit(desc, job);
     }
@@ -90,6 +115,12 @@ impl JobSystem {
             state: Arc::default(),
             scope: PhantomData,
             env: PhantomData,
+        };
+        // From here on no path leaves this frame, by return or by unwinding, with a job
+        // pending.
+        let _wait = WaitForJobs {
+            jobs: self,
+            state: Arc::clone(&scope.state),
         };
         let result = catch_unwind(AssertUnwindSafe(|| f(&scope)));
         self.wait_scope(&scope.state);
@@ -219,12 +250,19 @@ impl JobSystem {
         });
     }
 
-    /// Blocks until `state` has no pending jobs, running queued jobs meanwhile.
+    /// Blocks until `state` has no pending jobs, running queued jobs meanwhile. The profiler
+    /// sees it as a wait.
     fn wait_scope(&self, state: &ScopeState) {
         if *lock(&state.pending) == 0 {
             return;
         }
         let _span = WaitSpan::begin(&self.shared);
+        self.finish_scope(state);
+    }
+
+    /// The wait itself, with no profiler span. It still runs queued jobs: with no workers (the
+    /// shuffle mode) nothing else would, and `Job::run` does not unwind.
+    fn finish_scope(&self, state: &ScopeState) {
         loop {
             let ran = self.shared.help();
             let pending = lock(&state.pending);
@@ -236,6 +274,20 @@ impl JobSystem {
                 let _ = state.done.wait_timeout(pending, Duration::from_micros(200));
             }
         }
+    }
+}
+
+/// Finishes a scope's wait when dropped, so [`JobSystem::scope`] cannot be left, even by an
+/// unwind out of its wait, while a job that borrows from its caller is pending. After a wait that
+/// returned it finds nothing pending and does nothing.
+struct WaitForJobs<'a> {
+    jobs: &'a JobSystem,
+    state: Arc<ScopeState>,
+}
+
+impl Drop for WaitForJobs<'_> {
+    fn drop(&mut self) {
+        self.jobs.finish_scope(&self.state);
     }
 }
 
@@ -294,8 +346,9 @@ row_buffers_tuple!(A, B, C, D);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::JobMode;
+    use crate::{JobMode, ProfilerHooks};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::mpsc;
 
     fn desc() -> JobDesc {
         JobDesc {
@@ -328,7 +381,6 @@ mod tests {
         jobs.scope(|scope| {
             for _ in 0..32 {
                 scope.spawn(desc(), || {
-                    std::thread::sleep(Duration::from_millis(1));
                     finished.fetch_add(1, Ordering::SeqCst);
                 });
             }
@@ -346,11 +398,17 @@ mod tests {
     fn scope_propagates_panic_after_joining() {
         let jobs = JobSystem::new(2);
         let slow_finished = AtomicBool::new(false);
+        let slow_finished = &slow_finished;
+        // The slow job cannot finish until the other is about to panic.
+        let (release_tx, release_rx) = mpsc::channel::<()>();
         let result = catch_unwind(AssertUnwindSafe(|| {
             jobs.scope(|scope| {
-                scope.spawn(desc(), || panic!("scoped boom"));
-                scope.spawn(desc(), || {
-                    std::thread::sleep(Duration::from_millis(20));
+                scope.spawn(desc(), move || {
+                    release_tx.send(()).unwrap();
+                    panic!("scoped boom");
+                });
+                scope.spawn(desc(), move || {
+                    release_rx.recv().unwrap();
                     slow_finished.store(true, Ordering::SeqCst);
                 });
             })
@@ -362,6 +420,135 @@ mod tests {
         assert_eq!(jobs.stats().panicked, 1);
         // The pool still works.
         assert_eq!(jobs.join(|| 1, || 2), (1, 2));
+    }
+
+    /// Counts the pool's calls to each hook around a job, a wait and a park, and panics in
+    /// every one of them.
+    #[derive(Default)]
+    struct Panicking {
+        job_begins: AtomicUsize,
+        job_ends: AtomicUsize,
+        wait_begins: AtomicUsize,
+        wait_ends: AtomicUsize,
+    }
+
+    impl ProfilerHooks for Panicking {
+        fn job_begin(&self, _name: &'static str, _priority: TaskPriority) {
+            self.job_begins.fetch_add(1, Ordering::SeqCst);
+            panic!("job_begin hook");
+        }
+        fn job_end(&self, _name: &'static str) {
+            self.job_ends.fetch_add(1, Ordering::SeqCst);
+            panic!("job_end hook");
+        }
+        fn wait_begin(&self) {
+            self.wait_begins.fetch_add(1, Ordering::SeqCst);
+            panic!("wait_begin hook");
+        }
+        fn wait_end(&self) {
+            self.wait_ends.fetch_add(1, Ordering::SeqCst);
+            panic!("wait_end hook");
+        }
+        fn park(&self) {
+            panic!("park hook");
+        }
+        fn unpark(&self) {
+            panic!("unpark hook");
+        }
+    }
+
+    #[test]
+    fn scope_survives_a_panicking_profiler() {
+        // Declared before the pool, so it outlives the worker even when an assert below fails.
+        let mut value = 0u32;
+        let jobs = JobSystem::new(1);
+        let hooks = Arc::new(Panicking::default());
+        jobs.set_profiler(hooks.clone());
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let value = &mut value;
+            jobs.scope(|scope| {
+                // The one worker takes this job and holds it, and its borrow of `value`, until
+                // it is released.
+                scope.spawn(desc(), move || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    *value = 7;
+                });
+                started_rx.recv().unwrap();
+                // The worker is busy, so this job stays queued until the scope's wait runs it
+                // on this thread, which is after `wait_begin` has panicked. Nothing else
+                // releases the first job, so a scope that left its wait at that panic would
+                // come back with `value` unwritten and still borrowed.
+                scope.spawn(desc(), move || release_tx.send(()).unwrap());
+            });
+        }));
+        // The scope came back only after the write, and by returning: no hook's panic got out.
+        assert_eq!(value, 7);
+        assert!(result.is_ok());
+        assert_eq!(hooks.wait_begins.load(Ordering::SeqCst), 1);
+        assert_eq!(hooks.wait_ends.load(Ordering::SeqCst), 1);
+        assert_eq!(hooks.job_begins.load(Ordering::SeqCst), 2);
+        assert_eq!(hooks.job_ends.load(Ordering::SeqCst), 2);
+        // A hook's panic is not a job's.
+        assert_eq!(jobs.stats().panicked, 0);
+
+        // The pool still runs jobs, and its worker is alive: nothing here helps the queue, so
+        // only the worker can run this one.
+        let (name_tx, name_rx) = mpsc::channel();
+        jobs.spawn(desc(), move || {
+            let name = std::thread::current().name().map(str::to_string);
+            name_tx.send(name).unwrap();
+        });
+        assert_eq!(name_rx.recv().unwrap().as_deref(), Some("euc-worker-0"));
+        assert_eq!(jobs.join(|| 1, || 2), (1, 2));
+        // A job's own panic still reaches the scope's caller through the hooks' panics.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            jobs.scope(|scope| scope.spawn(desc(), || panic!("scoped boom")));
+        }));
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"scoped boom")
+        );
+    }
+
+    #[test]
+    fn scope_guard_finishes_the_wait_on_an_unwind() {
+        let jobs = JobSystem::new(1);
+        // A scope with one job pending, built by hand so that the unwind below can start in
+        // its wait.
+        let state = Arc::<ScopeState>::default();
+        *lock(&state.pending) = 1;
+        let wrote = Arc::new(AtomicBool::new(false));
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        jobs.spawn(desc(), {
+            let (state, wrote) = (Arc::clone(&state), Arc::clone(&wrote));
+            move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                wrote.store(true, Ordering::SeqCst);
+                *lock(&state.pending) -= 1;
+                state.done.notify_all();
+            }
+        });
+        started_rx.recv().unwrap();
+        // Queued behind the busy worker: only the guard's wait can run it.
+        jobs.spawn(desc(), move || release_tx.send(()).unwrap());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let _wait = WaitForJobs {
+                jobs: &jobs,
+                state: Arc::clone(&state),
+            };
+            panic!("the wait unwound");
+        }));
+        // The unwind left the guard's frame only after the pending job had finished.
+        assert!(wrote.load(Ordering::SeqCst));
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<&str>(),
+            Some(&"the wait unwound")
+        );
     }
 
     #[test]
