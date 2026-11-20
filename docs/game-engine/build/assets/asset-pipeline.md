@@ -1377,6 +1377,21 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked textures).
 
+### APIPE-26 Release-cook test that pins the collider wiring in `write_release`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | KERN-18 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the KERN-18 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A6) for
+`reviews/genericity-pr264-review.md`'s follow-up, which no WP and no test covers: the collider
+fingerprint `build_id_fields` adds in a release cook.
+
+**Tests.** A release cook with and without a cooked collider gives build ids that differ only by
+the collider fingerprint.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
