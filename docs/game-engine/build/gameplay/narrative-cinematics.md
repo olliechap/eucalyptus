@@ -66,7 +66,7 @@ and a headless test that a yes/no answers through the new path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REFL-02 | review |
+| P3a | L | REFL-02 | done |
 
 **Goal.** `Mission`, `Objective` and `QuestGraph` assets with a cook and cycle check; a journal with a
 dirty queue that evaluates gates and emits effects as events.
@@ -76,6 +76,8 @@ dirty queue that evaluates gates and emits effects as events.
 **Done when.** `cargo test -p euc_narrative`; `cargo run -p xtask -- ci`.
 
 **Review.** No dependency on `euc_script` or `euc_audio` (module spec rule).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A9; record `reviews/done-sweep/NARR-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### NARR-03 Journal saves and checkpoints
 

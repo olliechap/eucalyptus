@@ -499,7 +499,7 @@ or the tick count.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-03 | review |
+| P4 | M | WTHR-03 | done |
 
 **Goal.** Weather travels and can be authored: fronts move across the grid and overwrite the regions
 under them with falloff, and a ranked override stack lets a match, a mission or a cinematic replace
@@ -583,7 +583,7 @@ impl WeatherGrid {
 **Review.** `sample` reads nothing outside the grid; fronts and overrides are kept in order in
 `Vec`s, not hashed.
 
-**Built (review).** As the text. Provisional on: WTHR-01, WTHR-03 (review).
+**Built (review).** As the text.
 - **Fronts live in the grid, not as ECS entities.** The spec's sketch makes `WeatherFront` a
   component. `WeatherGrid::sample` has to see fronts, the snapshot (WTHR-06) has to list them,
   and there are at most 32, so the grid owns them in spawn order and hands out a `FrontId`.
@@ -612,7 +612,9 @@ impl WeatherGrid {
   (`the_highest_rank_override_wins`); a front never dropped after it leaves
   (`a_front_crosses_…`); holds ignored (`a_holding_override_…`).
 - **Still open.** Fronts are not spawned from climate statistics ("front frequencies" in the
-  spec's climate profile): scripts, tools and games spawn them. `bench_fronts` is not written.
+  spec's climate profile): scripts, tools and games spawn them. `bench_fronts` is not written (WTHR-12).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B9; record `reviews/done-sweep/WTHR-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### WTHR-05 Wind from the weather state
 
@@ -688,7 +690,7 @@ The stub's seven unit tests in `lib.rs` are unchanged and still pass.
 **Review.** `sample` takes `&self` and reads no clock; nothing in the wind is replicated state of
 its own.
 
-**Built (review).** As the text. Provisional on: WTHR-01, WTHR-03, WTHR-04 (review).
+**Built (review).** As the text.
 - **Purity with a turning wind.** A prevailing wind that changes direction cannot carry one gust
   pattern (the pattern's travel would be an integral over history). Each epoch has its own
   steady flow and pattern, and the turn is a cross-fade of two flows; the sample is a closed

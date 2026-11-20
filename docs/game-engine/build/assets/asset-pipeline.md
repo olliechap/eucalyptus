@@ -896,7 +896,7 @@ row rule (`clip * directions + direction`), which REND-22's own tests pin on its
 sheet quad mirrors the frame inside its rectangle, so with an anchor off the frame's centre the
 feet move by `frame width − 2 · anchor x`; a game that mirrors such a sheet places the quad at
 the mirrored anchor, and a `quad_flipped` on `SpriteSheet` is a possible follow-up. No golden
-changed. Provisional on: REND-22 (review).
+changed.
 
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 

@@ -59,7 +59,7 @@ core framework has no genre code (RFC-002 "when touched" item).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REFL-02 | review |
+| M1 | M | REFL-02 | done |
 
 **Goal.** Hierarchical gameplay tags and attributes (base, modifiers, current) with aggregation, the
 base for damage, effects and abilities.
@@ -72,6 +72,8 @@ queries.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Deterministic aggregation order.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A7; record `reviews/done-sweep/GAME-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GAME-03 Settings and agent surface
 

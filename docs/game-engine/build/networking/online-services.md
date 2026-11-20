@@ -159,7 +159,7 @@ exactly `Login` is refused or unrouted before decode; it must keep passing as se
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-02 | review |
+| P3b | L | ONLN-02 | done |
 
 **Goal.** Parties, invites, presence and block lists on the services and the SDK, where a block
 stops invites, joins and presence both ways and the blocked player cannot tell a block from an
@@ -238,6 +238,10 @@ one `MemoryStore`, so deletion cascades in the same critical section. Expiry is 
 call (reads never see an expired invite, presence or idle member) and `sweep` deletes; the
 binary sweeps every `SWEEP_S`. The ONLN-02 timing tests that called `create_party` repeatedly
 now use `blocked()`.
+
+- Person check (delegated, Decision Maker, 2026-11-20): export and deletion reviewed, met; delete cascades into social under one lock and leaves inviters' views unchanged, export holds the caller's social record and never who blocked them; contract runners r2 L4614, L11263.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B1, with the export and deletion Person check made by the delegate; record `reviews/done-sweep/ONLN-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-04 Private sessions and join tokens
 
@@ -882,7 +886,7 @@ refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
-**Built.** Provisional on: ONLN-03 (`review`) and ONLN-15 (`review`): it changes ONLN-15's
+**Built.** Provisional on: ONLN-15 (`review`): it changes ONLN-15's
 `RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
 
 - **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:

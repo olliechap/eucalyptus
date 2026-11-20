@@ -94,7 +94,7 @@ The test-scene goldens are replaced by `shared_scene_vis_ids_name_the_drawn_inst
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GEOM-02 | review |
+| P3a | M | GEOM-02 | done |
 
 **Goal.** Objects that leave cover appear the same frame: draw last frame's visible set, build the
 HZB, then test the rest against it.
@@ -104,6 +104,8 @@ HZB, then test the rest against it.
 **Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
 
 **Review.** No double draws (counts in `CullStatsReader`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B5 (sample, passed); its GPU test binary (`tests/culling.rs`, L2775) ran 2.35 s in r2, so an adapter was present; record `reviews/done-sweep/GEOM-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GEOM-04 Compute skinning
 
@@ -412,7 +414,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | GEOM-02 | review |
+| P4 | XL | GEOM-02 | done |
 
 **Goal.** A triangle mesh becomes a `ClusterMesh`: clusters at every level of detail with the
 error and bounds that let each cluster decide on its own whether it is drawn, such that any
@@ -595,13 +597,13 @@ Differences from the text and limits:
 - A mesh with many small sections has a root or more a section and never simplifies across
   them.
 
-Provisional on: GEOM-02 (while it is at `review`).
-
 Still open:
-- Person check: approve the `euc_geometry_format` and `euc_geometry_build` rows and their peer
-  edge in `engine/layers.ron`, a protected file.
-- Person check: build a real scanned or authored mesh of a million triangles or more and look
+- Person check (delegated, Decision Maker, 2026-11-20): the `euc_geometry_format` and `euc_geometry_build` rows and
+  their edge in `engine/layers.ron`, met (`reviews/done-sweep/batch5-ruling-b.md` B8).
+- Carried to GEOM-08 (delegated review, Decision Maker, 2026-11-20): build a real scanned or authored mesh of a million triangles or more and look
   at its cuts; every test mesh here is a generated torus or sheet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B8, with the architect's sign-off (delegated) for the `euc_geometry_format` and `euc_geometry_build` rows and their edge in `engine/layers.ron`, and the million-triangle Person check carried to GEOM-08; record `reviews/done-sweep/GEOM-06.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GEOM-07 Page streaming
 
@@ -622,6 +624,9 @@ Still open:
 **Scope.** Persistent-thread DAG traversal with cluster culling and two-pass occlusion.
 
 **Spec.** Task slicing step 7.
+
+Still open:
+- Person check: GEOM-06: build a real scanned or authored mesh of a million triangles or more and look at its cuts; every test mesh here is a generated torus or sheet.
 
 ### GEOM-09 Masked, WPO and per-cell culling
 
@@ -911,7 +916,7 @@ Choices made here, for a person to confirm:
   attributes as `f32`, 96 bytes a cluster), so every mesh would warn until page packing and
   vertex compression land. The report carries the number.
 
-Provisional on: GEOM-06 (review), APIPE-09 (review).
+Provisional on: APIPE-09 (review).
 
 Still open:
 - Person check: the quality gate at 2.5 m (FLIP mean 0.0169 against the spec's 0.01 when the

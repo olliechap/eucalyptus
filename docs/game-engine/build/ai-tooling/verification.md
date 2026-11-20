@@ -842,6 +842,24 @@ done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
 in this repository).
 
+### VER-23 Display-machine runs for carried checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** A person on a machine with a display (and the studio where a check names it) runs each
+check carried here, records the game, the studio commit and the OS against it, and files a WP for
+any failure. Off the P3b → P4 gate unless a person puts it on. Filed by the KERN-07 done ruling
+(`reviews/done-sweep/batch5-ruling-a.md` A3); a WP marked done with a display check its acceptance
+does not rest on carries the check here, word for word, prefixed with its origin WP id.
+
+**Done when.** Every Person check below is recorded with its game, studio commit and OS, and each
+failure has a WP.
+
+Still open:
+- Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,

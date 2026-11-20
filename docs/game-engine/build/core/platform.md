@@ -119,12 +119,9 @@ Still open:
   --test crash`: an access violation and a panic in a child process each write one report that
   diagnostics' reader accepts, and the child still dies of the crash. A Windows run before then
   passes without testing a crash. Record the machine and the result here.
-- Person check: a person reviews the signal path in `src/crash.rs`, as the platform spec's Human
-  review required asks for the crash handler. From the handler's entry to the re-raise there is no
-  allocation, lock or `fmt`, and only async-signal-safe calls. Every buffer and the alternate stack
-  are made at install, and the default action is restored before the signal is raised again. A
-  delegated reviewer's review can give it, as Ollie accepted for TRAN-01's wire format. Record the
-  reviewer and the verdict here.
+- Person check (delegated, Decision Maker, 2026-11-20): signal path reviewed for async-signal-safety, met: no
+  allocation, no lock, no allocating format; glibc backtrace warmed at install is the one documented
+  exception; the concurrent-crash wait (batch5-ruling-b B3a) is a must-fix in the same WP.
 
 ### PLAT-03 Hang watchdog
 
