@@ -666,6 +666,28 @@ call, each failing clippy.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (determinism lints).
 
+### BUILD-23 A changed manifest always reaches the manifest cross-check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BUILD-21 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BUILD-08 and BUILD-21 fix review (`reviews/sweep-fixes-pr527-review.md` W4).
+`xtask/src/manifest.rs` never returns an error, so a dependency shape it misreads is caught only
+by `the_workspace_manifests_read_as_cargo_reads_them`, and `ci --affected` runs that test only
+when xtask itself is reached.
+- Under `--affected`, any changed `Cargo.toml` also selects `xtask`, or selects everything.
+- The cross-check calls `cargo metadata --no-deps --offline`, as the test at
+  `xtask/src/layers.rs`:173 does, so it needs no network.
+- Shapes the reader still misses, each caught by the cross-check if a member ever uses one: a
+  rename inherited from `[workspace.dependencies]`, a multi-line inline table, the top-level
+  `dependencies.x = …` and `[target.x]` with `dependencies = { … }` forms, and an escaped quote
+  before a `#` inside a string.
+
+**Tests.** A changed member `Cargo.toml` under `--affected` selects `xtask`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
