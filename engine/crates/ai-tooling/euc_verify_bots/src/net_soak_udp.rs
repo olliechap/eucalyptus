@@ -65,8 +65,10 @@ pub const CHILD_MEMORY_MB: u64 = 4096;
 /// The longest run over UDP: each child keeps its lists for an hour at most
 /// (`records::MAX_ROWS`), so a longer run would stop counting without a word (#465 F4f).
 pub const MAX_UDP_SECONDS: u64 = 3600;
-/// The WP each known-red row waits on (C13). The unfired row's, NETC-25, came off with its
-/// PR 2: three 2-minute UDP runs and the 10-minute run met the late-claim bar.
+/// The WP each known-red row waits on (C13). The unfired row's NETC-25 came off with its PR 2,
+/// and the #509 fix re-review (R7) put a label back: one valid 10-minute run of three at 1%
+/// failed on shots lost beside a stall's backlog under the flood cap, after NETC-25's late path.
+pub const KNOWN_RED_UNFIRED: &str = "NETC-43";
 pub const KNOWN_RED_MOVEMENT_REVIEW: &str = "PHYS-25";
 
 /// A flood of junk datagrams at the session's own server (C19).
@@ -1621,7 +1623,7 @@ pub fn judge(report: &mut UdpSoakReport) {
                     "{} shots had no verdict with no late input beside them",
                     u.unexplained
                 ),
-                None,
+                Some(KNOWN_RED_UNFIRED),
             );
         }
         if u.strict_judged
@@ -1635,7 +1637,7 @@ pub fn judge(report: &mut UdpSoakReport) {
                     "{} of {} shots had no verdict from the server: {why}",
                     u.unfired, u.shots
                 ),
-                None,
+                Some(KNOWN_RED_UNFIRED),
             );
         }
         let least = |f: &dyn Fn(&UdpClientRow) -> f64| {
@@ -1964,8 +1966,9 @@ mod tests {
             );
             assert!(!report.passed);
         }
-        // Shots with no verdict the shot paths cannot account for fail, and are no longer
-        // known red (NETC-25 PR 2).
+        // Shots with no verdict the shot paths cannot account for fail, known red on UDP
+        // (the #509 fix re-review, R7), whether the late-claim bar or the unexplained count
+        // fails.
         let mut report = green();
         report.unfired_shots.unfired = 2;
         report.unfired_shots.explained = 2;
@@ -1973,7 +1976,19 @@ mod tests {
         judge(&mut report);
         assert!(!report.passed);
         assert_eq!(report.failures[0].criterion, "unfired_shots");
-        assert_eq!(report.failures[0].known_red, None);
+        assert_eq!(report.failures[0].known_red, Some(KNOWN_RED_UNFIRED));
+        let mut report = green();
+        report.unfired_shots.unfired = 2;
+        report.unfired_shots.unexplained = 2;
+        report.clients[0].verdicts_heard = 48;
+        judge(&mut report);
+        assert!(!report.passed);
+        let unexplained = report
+            .failures
+            .iter()
+            .find(|f| f.detail.contains("no late input beside them"))
+            .expect("the unexplained count fails");
+        assert_eq!(unexplained.known_red, Some(KNOWN_RED_UNFIRED));
         // The known-red rows are failures too, only named.
         let mut report = green();
         report.anticheat.review = 2;

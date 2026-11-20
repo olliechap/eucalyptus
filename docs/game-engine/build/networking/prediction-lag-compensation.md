@@ -2800,8 +2800,9 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   each firing every tick with 15% of frames synthesised and every claim late, the book costs 44 µs
   a tick on average; with every client hostile (every frame synthesised and two late frames of 4
   forged claims a tick, so every queue sits at its cap and lets 8 claims go a tick), 200 µs at one
-  shot a tick and 554 µs at 5 shots a tick (records at their cap), with nothing allocated. The single worst ticks (up to a few ms)
-  are the shared host's.
+  shot a tick and 554 µs at 5 shots a tick (records at their cap), with nothing allocated. The single worst ticks (531 µs to 3.4 ms) are not explained:
+  nothing yet shows whether they are the host's or the book's (a follow-up, the #509 fix
+  re-review's R3: rerun naming the worst ticks' indices, as VER-17 does).
 - **Lifecycle.** A client's book is cleared when it leaves, when its pawn changes (respawn or a
   new owner), when a recorded weapon goes, on a resync-sized timing report and when late claims
   are switched off; each clear first classifies and counts the queued claims.
@@ -2862,7 +2863,8 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
     At 0.1% none (base 12, 10 and 8), with 12, 10 and 8 late verdicts. At 0% none, as at base,
     and nothing late.
   - **UDP, 2 minutes at seeds 1 to 3 and 10 minutes at seed 1, at 1% and 0%.** All eight pass;
-    `known_red: "NETC-25"` comes off the unfired row (C11). At 1% the 2-minute runs leave 0, 1
+    `known_red: "NETC-25"` comes off the unfired row (C11), and goes back on as NETC-43 after
+    the fix runs below. At 1% the 2-minute runs leave 0, 1
     and 0 unheard (base 4, 8 and 4) and the 10-minute run 1 (base 31), each a phantom. At 0%
     the 2-minute runs leave none (base 1, 0 and 0) and the 10-minute run one phantom (base 2,
     both margin drift); the seed-1 prediction failure the floor brought does not occur.
@@ -2885,6 +2887,19 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
 - **Follow-up** (Q10). The netcode side of the take (`ServerInputs::late_claims`' per-connection
   `Vec`, appended by `drain_late_claims`) grows once per connection and is in no allocation
   check; it joins one when the plugin has one.
+- **The fix runs at 1% (the #509 fix re-review, R5 to R8).** At the fix head the three
+  loopback 10-minute runs pass with the same anti-cheat rows as above and no late claim
+  expired, unmatched or duplicate. Of three UDP 10-minute runs at seed 1, runs 2 and 3 pass
+  and run 1 fails on a host that reads quiet (steal 0.52%, probe max 36.6 ms), so it counts
+  (TRAN-23). In one window (ticks 11451 to 11472) clients 1 and 6 sent frames 36 to 43 ms
+  late, 84 synthesised ticks were flood-capped, 9 clients snapped to states older than their
+  history (predicted ticks 11465 to 11467), and 9 shots got no verdict, 3 of them with no
+  synthesised frame within 5 ticks. None of these was touched by the late-claim book: their
+  clients sent no claim-carrying late frame in the window, and the book writes no weapon
+  state. They are routed: client 10's shot 523 (the fire offset, an on-time mismatch) to
+  NETC-39; clients 6 and 7's shot 519 (no claim sent after a snap) to NETC-28's follow-up; the
+  stall's backlog under the flood cap to NETC-43, which the UDP unfired row's `known_red`
+  names. The loopback row stays unlabelled.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
@@ -2971,6 +2986,21 @@ unchanged.
 **Review.** Plan and conditions: `reviews/netc28-plan-review.md` (delegated review,
 2026-11-16). Every pin in its Class A list is unchanged. The #465 review's P1, cross-checking
 `compared` against replication's own routed count, is filed as VER-19.
+
+**Follow-up (the #509 fix re-review, R8; P2-24).** A seed-1 UDP prediction failure on a host
+that reads quiet: NETC-25 PR 2's fix run 1 at 1% loss
+(`ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.log`, steal 0.52%, probe max 36.6 ms).
+Clients 4, 6, 7, 10, 11, 12, 13, 14 and 15 snapped to 2 or 4 states older than their history,
+first at predicted ticks 11465 to 11467, after a stall in which clients 1 and 6 sent frames 36
+to 43 ms late (ticks 11451 to 11455) and 84 synthesised ticks were flood-capped. It first came
+with the physics floor and has recurred without it. Beside it, a concrete bug: **after a snap,
+a shot the client fires on a re-simulated tick sends no claim.** `predict_fire` pushes a
+`ShotClaim` to `ClaimOutbox` only when `first_time_predicted`, so a shot that the correction
+moves onto a tick already predicted is never claimed, and a snap to an older weapon state
+replays the shot counter, so the client claims an old shot's number again. In that run client 6
+(snap at 11465, 4 states back) sent byte 5 (shot 517) again at 11466 and no claim for shot 519
+(fired at 11472 on both sides); client 7 (snap at 11467) sent no claim for its shot 519 either.
+Both shots got no verdict. Neither `predict_fire` nor `claim.rs` changed in NETC-25.
 
 ### NETC-29 The history window against the lead bound
 
@@ -3289,8 +3319,16 @@ trigger. Stale aim is reported beside it.
 - Whatever the choice, keep the server authoritative and deterministic, keep ACHT-01's rate
   check, and keep the wire and the capture format unchanged unless a reviewer agrees otherwise.
 
+- A test case from NETC-25 PR 2's fix run 1 (the #509 fix re-review, R8): after a synthesised
+  run the server's fire cooldown is anchored to its late shot, so a later shot fired on a real
+  frame lands on another tick and its on-time claim is unmatched. Client 10's frames 11452 to
+  11458 never arrived; the server fired shot 522 at 11456 (the client at 11452) and shot 523 at
+  11468 (the client at 11464, its claim on time in real frame 11464). This is run-start
+  lateness carried past R; it is not to be fixed by widening L3.
+
 **Done when.** The phantom row is 0 in the scripted soak, or the decision records why it is not;
-`cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+the fire-offset case above gets its verdict; `cargo test -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review; the anti-cheat review covers fire timing.
 
@@ -3329,3 +3367,35 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+### NETC-43 A stall's backlog against the flood cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
+tick it missed; the server decodes at most 4 messages a client a tick
+(`MAX_MESSAGES_PER_TICK`) and drops the rest undecoded, and a message carries claims only in
+its newest three frames (`CLAIM_REDUNDANCY`). So a stall's backlog loses frames and claims that
+arrived in time, and their ticks run synthesised. Filed by the #509 fix re-review (R8,
+`reviews/netc25-pr509-review.md`). The UDP soak's `unfired_shots` row carries
+`known_red: "NETC-43"` until this WP or a ruling takes it off.
+
+**What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
+(UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
+0%, and 0 in the other 20. One unheard shot with its claim inside h came beside a capped tick
+(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).
+
+**Scope.**
+- The flood cap stays as it is: it is a security control (ACHT-04), and any change to it goes to
+  anti-cheat's review first.
+- Client side only: either send a stall's backlog as one message, or carry unacked claims deeper
+  than `CLAIM_REDUNDANCY`. Measure each against the wire budget and the capped-tick counts.
+- Server-side reading of a flooded message is out of scope: it is the decode the cap bounds.
+
+**Done when.** A plan ruling; then a scripted stall over UDP with no claim lost to the cap, the
+unfired row's label removed if three UDP runs and the 10-minute run meet the bar, and
+`cargo run -p xtask -- ci`.
+
+**Review.** Networking code and anti-cheat get a person's review.

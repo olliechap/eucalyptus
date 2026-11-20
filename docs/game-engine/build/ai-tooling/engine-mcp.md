@@ -875,8 +875,9 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   tick time, late ticks and client kernel drops reported (C11). Unfired shots under the strict
   rule carried `known_red: "NETC-25"` until NETC-25 PR 2 (the late-claim bar), and anti-cheat Review findings that are all movement carry
   `known_red: "PHYS-25"`, counted by kind over every finding rather than read from the first
-  64 kept (#465 F5). A known-red row still fails (C13): since NETC-25 PR 2 that is only the
-  movement row, and the unfired row is judged by the late-claim bar with no label. The server's IO and endpoint counters over the
+  64 kept (#465 F5). A known-red row still fails (C13). The unfired row is judged by the
+  late-claim bar and, over UDP, carries `known_red: "NETC-43"` (a stall's backlog against the
+  flood cap; the #509 fix re-review, R7); the loopback soak's unfired row has no label. The server's IO and endpoint counters over the
   window (inbox full, source and unconfirmed budgets, datagrams received, malformed and
   foreign) are reported beside the kernel drops and the flood (#465 F6). The host probe (C8) sleeps 1 ms in a loop on a
   thread of its own and records the overshoot, and the driver samples the host's steal time and
