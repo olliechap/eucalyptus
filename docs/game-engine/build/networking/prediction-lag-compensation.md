@@ -2948,8 +2948,9 @@ the same way.
 - A skip has no side effects: it comes before `compared`, before the `ServerStateTick` label
   and before a predicted despawn's overrule, and writes nothing.
 - A skipped state's values are kept and compared, whole, with the first state inside the
-  history. Snapshot-stream states carry every component each time, but an event-stream
-  predicted component is sent only on a change.
+  history. Snapshot-stream states carry every component each time, so that state supersedes
+  them; keeping was for an event-stream predicted component, sent only on a change, which
+  NETC-31 refuses at registration.
 - `before_history` and `snaps` in `ReconcileReport`/`PredictionStats` and `netcode_prediction`;
   one `warn` line a snap streak, at most one a second in predicted ticks. The capture record
   layout does not change.
@@ -2977,7 +2978,8 @@ the same way.
 `a_resync_mid_session_skips_the_states_in_flight` (two resyncs, the second standing for a
 reconnect), `two_latency_spikes_each_recover`,
 `the_first_state_of_the_history_is_compared_and_the_one_before_is_skipped` (the boundary and
-a skip's lack of side effects), `a_value_in_a_skipped_state_is_not_lost`,
+a skip's lack of side effects), `a_value_in_a_skipped_state_is_not_lost` (replaced by NETC-31
+with `a_change_in_a_skipped_state_arrives_with_the_next_state`),
 `kept_values_are_released` and
 `a_despawn_overrule_from_before_the_history_waits_for_the_history`. The soak's row:
 `the_prediction_row_judges_skips_against_the_history_start_and_a_floor` and
@@ -3066,36 +3068,73 @@ with the `prediction` row green and no start-up `ahead` snaps.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-28 | todo |
+| P3b | S | NETC-28 | review |
 
 **Goal.** Nothing stops a game from putting a predicted component on the event stream, and
-reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. P4,
-because no engine or gameplay predicted component is on the event stream today
-(`euc_gameplay_net`'s are all on the snapshot stream); it moves up if a production one is.
+reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. Moved
+from P4 to P3b, off the P3b → P4 gate, by the delegated ruling
+(`reviews/wp-done-and-netc31-ruling.md`, E6): games' components live in their own repositories,
+so the old trigger ("it moves up if a production one is") cannot be watched from here, the hole
+is silent data loss in a public API, and a narrowing gets dearer with every game that adopts the
+wrong shape.
 
 **What can go wrong.** A snapshot-stream state carries every predicted component of the
 entity at its tick. An event-stream component is sent only when it changes, so the newest
 value the client holds can be from an older tick than the entity's newest state. The reconciler
 compares an entity whole at one tick:
 - **Lost.** A change the client drops, or one in a state it skips and does not keep, is never
-  sent again. NETC-28 keeps a skipped state's values for this reason.
+  sent again. An event-stream value that lands with a newer snapshot state is cleared unread,
+  and the sink owns a routed component, so the client keeps the stale value silently.
 - **Wrongly corrected.** An older value compared with the history at a newer tick mismatches
   when the prediction changed it in between, and the rollback writes the old value back. A
   value NETC-28 keeps is compared, whole, with the first state inside the history, so it can be
   compared at a tick after its own.
 
-**Options (Open; a person chooses).**
+**Options.**
 1. Refuse a predicted component on the event stream when the plugin registers it.
 2. Compare each component at its own tick: keep the tick each value was sent at and look up
    that tick's slot for it.
 
-**Tests.** Whichever is chosen: the event-stream `Badge` of `tests/prediction.rs` is refused at
-registration, or a change to it in a skipped state and a prediction that changes it later are
-both compared at their own ticks with no wrong correction.
+**Chosen: option 1, at compile time** (delegated review, 2026-11-20, E1 to E5). Option 2 is not
+built; a game that needs it files an engine improvement, and the new WP answers E7's three
+points (confirmed values re-applied across a late rollback, the policy for an event older than
+the ring, the capture's per-component tick) before code.
 
-**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+**Built (review).**
+- `Prediction::register<T>` holds an inline `const` assertion that `T::DESC.stream` is
+  `StreamKind::Snapshot`, naming NETC-31 and the fix; `interpolate` reaches it through
+  `register`. The signature is unchanged (`-> &mut Self`): no `Result`, no runtime path.
+- `#[derive(PredictedComponent)]` refuses `#[replicated(stream = event)]` with a spanned
+  `compile_error!` on the `event` token, so a derived type fails at `cargo check` (the const
+  assertion is post-monomorphisation and is the catch-all for a hand-written impl).
+- No runtime change: `reconcile`, rollback, the sink, the capture layout and every pin are as
+  they were. NETC-28's kept values stay; on the snapshot stream the first state inside the
+  history supersedes them. The comment at the skip says so.
+- What a game sees: for a derived type, "`X` derives `PredictedComponent` but is on the event
+  stream; a predicted component must be on the snapshot stream (NETC-31): write
+  `#[replicated(stream = snapshot)]`, or leave `stream` out"; for a hand-written impl, an
+  E0080 const-evaluation error at `register` with the same rule and fix. The fix is one line:
+  `stream = event` becomes `stream = snapshot` (or is removed).
 
-**Review.** The choice between the options is a person's decision.
+**Tests.**
+- `compile_fail` doctests: (a) a derived type on `stream = event` (`euc_netcode` crate docs);
+  (b) a derived `Replicated` on `stream = event` with a hand-written `PredictedComponent`
+  through `Prediction::register` and (c) the same through `Prediction::interpolate`, both
+  `compile_fail,E0080`. The derive's message is checked word for word in
+  `euc_netcode_macros`'s `a_predicted_component_on_the_event_stream_is_refused`, beside
+  `the_snapshot_stream_and_the_default_are_accepted`.
+- The event-stream `Badge` of `tests/prediction.rs` is gone: it is doctest (b). Its test
+  `a_value_in_a_skipped_state_is_not_lost` needed an event-stream value and is replaced by
+  `a_change_in_a_skipped_state_arrives_with_the_next_state`: a snapshot-stream `Rank` changed in a
+  skipped state reaches the client with the first state inside the history, and once the client
+  has the new value it never goes back to the old one. No other NETC-28 test changed.
+- Every engine predicted component registers unchanged; `euc_gameplay_net`'s six are on the
+  snapshot stream.
+- Mutation: the assertion removed; doctest (b) then compiles and fails as a `compile_fail`
+  test (logged in the PR).
+
+**Done when.** `cargo test -p euc_netcode -p euc_netcode_macros -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.
 
 ### NETC-32 The verdict reaches the shooter
 

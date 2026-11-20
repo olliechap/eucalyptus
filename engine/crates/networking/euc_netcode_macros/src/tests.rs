@@ -400,3 +400,37 @@ fn rules_are_checked_against_the_field() {
     });
     assert!(e.contains("goes on a field"), "{e}");
 }
+
+#[test]
+fn a_predicted_component_on_the_event_stream_is_refused() {
+    let e = err(parse_quote! {
+        #[replicated(priority = 1.0, stream = event)]
+        #[predicted]
+        struct Badge(u8);
+    });
+    assert_eq!(
+        e,
+        "`Badge` derives `PredictedComponent` but is on the event stream; a predicted component \
+         must be on the snapshot stream (NETC-31): write `#[replicated(stream = snapshot)]`, or \
+         leave `stream` out"
+    );
+}
+
+#[test]
+fn the_snapshot_stream_and_the_default_are_accepted() {
+    out(parse_quote! {
+        #[replicated(stream = snapshot)]
+        #[predicted]
+        struct A(u8);
+    });
+    out(parse_quote! {
+        #[replicated(priority = 2.0)]
+        #[predicted]
+        struct B(u8);
+    });
+    out(parse_quote! {
+        #[replicated]
+        #[predicted]
+        struct C(u8);
+    });
+}

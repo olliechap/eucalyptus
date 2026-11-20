@@ -201,6 +201,45 @@ fn is_skipped(attrs: &[Attribute]) -> bool {
         })
 }
 
+/// Refuses `#[replicated(stream = event)]` on a predicted type (NETC-31): reconciliation compares
+/// an entity's predicted components whole at one tick, which only the snapshot stream delivers.
+/// `Prediction::register` refuses the same at compile time for a hand-written impl; this is the
+/// early error, reported by `cargo check`.
+fn snapshot_stream(input: &DeriveInput) -> Result<()> {
+    let lists = input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("replicated"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::List(list) => Some(list.tokens.clone()),
+            _ => None,
+        });
+    for tokens in lists {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        for (i, tree) in trees.iter().enumerate() {
+            let at_key =
+                i == 0 || matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == ',');
+            let is_stream = matches!(tree, TokenTree::Ident(id) if id == "stream");
+            let eq = matches!(trees.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+            if let (true, true, true, Some(TokenTree::Ident(value))) =
+                (at_key, is_stream, eq, trees.get(i + 2))
+                && value == "event"
+            {
+                return Err(Error::new(
+                    value.span(),
+                    format!(
+                        "`{}` derives `PredictedComponent` but is on the event stream; a predicted \
+                         component must be on the snapshot stream (NETC-31): write \
+                         `#[replicated(stream = snapshot)]`, or leave `stream` out",
+                        input.ident
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The type's `#[predicted]`: whether it has `pose`.
 fn type_attr(input: &DeriveInput) -> Result<bool> {
     let mut found: Option<&Attribute> = None;
@@ -427,6 +466,7 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
 }
 
 fn expand(input: &DeriveInput) -> Result<TokenStream> {
+    snapshot_stream(input)?;
     let pose = type_attr(input)?;
     let matches = match &input.data {
         Data::Struct(data) => {
