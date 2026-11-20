@@ -139,31 +139,6 @@ pub struct UdpSoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub flood: Option<Flood>,
-    /// NETC-43's evidence scenario (I9), never the gate: every client process stopped for this
-    /// many milliseconds every [`STALL_EVERY_S`] s from [`STALL_FIRST_S`] s in, so each catches
-    /// up after it as a host hitch makes it. Linux only (SIGSTOP and SIGCONT).
-    pub stall_ms: Option<u32>,
-}
-
-/// The scripted stall's period and first time into the measured window, in seconds.
-pub const STALL_EVERY_S: u64 = 20;
-pub const STALL_FIRST_S: u64 = 10;
-
-/// Stops then continues `pids` for `ms` milliseconds (NETC-43's stall scenario). Returns
-/// whether every signal went.
-fn stall(pids: &[u32], ms: u32) -> bool {
-    let signal = |sig: &str| {
-        pids.iter().all(|pid| {
-            std::process::Command::new("kill")
-                .args([sig, &pid.to_string()])
-                .status()
-                .is_ok_and(|s| s.success())
-        })
-    };
-    let stopped = signal("-STOP");
-    std::thread::sleep(Duration::from_millis(u64::from(ms)));
-    // Always continue, even after a failed stop.
-    signal("-CONT") && stopped
 }
 
 impl UdpSoakConfig {
@@ -177,7 +152,6 @@ impl UdpSoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             flood: None,
-            stall_ms: None,
         }
     }
 
@@ -445,8 +419,6 @@ pub struct UdpSoakReport {
     pub flood: Option<FloodRow>,
     /// Peak resident memory summed over the children, sampled each second.
     pub children_peak_rss_mb: u64,
-    /// Scripted stalls run (NETC-43's evidence scenario, `UdpSoakConfig::stall_ms`).
-    pub stalls: u32,
     /// The server's tick time and late ticks: wall time, never judged.
     pub server_tick_p99_us: u32,
     pub server_late_ticks: u64,
@@ -1138,19 +1110,7 @@ fn measure(
     let mut rss_peak = 0u64;
     let mut last_poll = Instant::now();
     let mut stopped = None;
-    let mut next_stall = Duration::from_secs(STALL_FIRST_S);
     while measured_from.elapsed() < run_for {
-        if let Some(ms) = config.stall_ms
-            && measured_from.elapsed() >= next_stall
-        {
-            next_stall += Duration::from_secs(STALL_EVERY_S);
-            let clients = &pids[1..pids.len() - 1];
-            if stall(clients, ms) {
-                report.stalls += 1;
-            } else {
-                return Err("the scripted stall could not signal the clients".into());
-            }
-        }
         if let Some(why) = stop.why() {
             stopped = Some(why);
             break;
