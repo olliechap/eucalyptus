@@ -100,7 +100,7 @@ mod tests {
         test determinism::determinism ... ok\n";
     const DIVERGED: &str = "running 1 test\n\
         euc_ecs headless world (seed 7): diverged at tick 1 between 1 and 4 workers in Pos \
-        (entities 0), written by headless.integrate, fixture.nondeterministic\n\
+        (entities 0), written by integrate, fixture.nondeterministic\n\
         test determinism::determinism ... FAILED\n";
 
     fn out(passed: bool, stdout: &str) -> RunOutput {

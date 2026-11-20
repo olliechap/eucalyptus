@@ -2,19 +2,27 @@
 //! same state hash from the same seed (ECS-01).
 //!
 //! The world holds 1,000 moving entities in a box. Each tick one system integrates position by
-//! velocity, and another despawns the entities that left the box and spawns replacements
-//! through deferred commands, so structural changes are part of every run.
+//! velocity, a second counts the moving entities, and a third despawns the entities that left
+//! the box and spawns replacements through deferred commands, so structural changes are part
+//! of every run. All three are function systems, and the first two share a wave.
 //!
 //! `determinism` (ignored by default; `xtask ci` runs it) steps two runs in lockstep through
 //! verification's determinism checker and names the first tick where they differ (VER-01).
+//! The first run is serial: the deterministic executor on the calling thread. The second runs
+//! the same schedule on the parallel executor with a job pool of N threads, so the wave's two
+//! systems run at once. The test fails if the second run's plan has no wave of two systems.
 
 // The older entity lists stay covered until they are removed (ECS-02 deprecates them).
 #![allow(deprecated)]
 
 use std::sync::{Arc, Mutex};
 
-use euc_ecs::{Component, Entity, Resource, SystemDesc, World, WorldDesc};
-use euc_kernel::{App, AppDesc, AppMode, FramePhase};
+#[cfg(feature = "determinism-fixture")]
+use euc_ecs::SystemDesc;
+use euc_ecs::{
+    Commands, Component, Entity, ExecutorMode, Query, ResMut, Resource, World, WorldDesc,
+};
+use euc_kernel::{App, AppDesc, AppMode, FramePhase, JobSystem};
 use euc_math::{Rng, StreamId};
 use serde::{Deserialize, Serialize};
 
@@ -54,34 +62,43 @@ fn spawn(world: &mut World, (pos, vel): (Pos, Vel)) {
     world.insert(entity, vel).unwrap();
 }
 
-fn integrate(world: &mut World) {
+/// What `census` counts each tick. It shares the first wave with `integrate`.
+#[derive(Default)]
+struct Census {
+    runs: u64,
+    moving: u64,
+}
+impl Resource for Census {}
+
+fn integrate(mut bodies: Query<(&mut Pos, &Vel)>) {
     let dt = 1.0 / TICK_HZ as f32;
-    for entity in world.entities_with_both::<Pos, Vel>() {
-        let vel = *world.get::<Vel>(entity).unwrap();
-        let pos = world.get_mut::<Pos>(entity).unwrap();
+    for (pos, vel) in bodies.iter_mut() {
         pos.0 += vel.0 * dt;
         pos.1 += vel.1 * dt;
     }
 }
 
-fn respawn_outside(world: &mut World) {
-    let outside: Vec<Entity> = world
-        .entities_with::<Pos>()
-        .into_iter()
-        .filter(|entity| {
-            let pos = world.get::<Pos>(*entity).unwrap();
-            pos.0.abs() > HALF_BOX_M || pos.1.abs() > HALF_BOX_M
-        })
-        .collect();
-    for entity in outside {
-        // Structural changes go through the deferred command path, never inside iteration.
-        world.defer(move |world| {
-            world.despawn(entity).unwrap();
-            let spawner = world.resource_mut::<Spawner>().unwrap();
-            spawner.respawned += 1;
-            let next = spawner.next();
-            spawn(world, next);
-        });
+/// Reads `Vel` only, so it can run at the same time as `integrate`, which writes `Pos`.
+fn census(bodies: Query<&Vel>, mut census: ResMut<Census>) {
+    census.runs += 1;
+    census.moving += bodies
+        .iter()
+        .filter(|vel| vel.0 != 0.0 || vel.1 != 0.0)
+        .count() as u64;
+}
+
+fn respawn_outside(bodies: Query<(Entity, &Pos)>, mut commands: Commands) {
+    for (entity, pos) in bodies.iter() {
+        if pos.0.abs() > HALF_BOX_M || pos.1.abs() > HALF_BOX_M {
+            // Structural changes go through the deferred command path, never inside iteration.
+            commands.push(move |world| {
+                world.despawn(entity).unwrap();
+                let spawner = world.resource_mut::<Spawner>().unwrap();
+                spawner.respawned += 1;
+                let next = spawner.next();
+                spawn(world, next);
+            });
+        }
     }
 }
 
@@ -100,7 +117,7 @@ fn add_fixture(world: &mut World) {
             reads: &[],
             writes: &["Pos"],
         },
-        move |world| {
+        move |world: &mut World| {
             if std::mem::take(&mut first) {
                 let entity = world.entities_with::<Pos>()[0];
                 world.get_mut::<Pos>(entity).unwrap().0 += 0.001 * (run + 1) as f32;
@@ -123,23 +140,10 @@ fn world(seed: u64) -> World {
         spawn(&mut world, next);
     }
     world.insert_resource(spawner);
-    world.add_system_with(
-        SystemDesc {
-            name: "headless.integrate",
-            reads: &["Vel"],
-            writes: &["Pos"],
-        },
-        integrate,
-    );
-    world.add_system_after(
-        "headless.integrate",
-        SystemDesc {
-            name: "headless.respawn",
-            reads: &["Pos"],
-            writes: &[],
-        },
-        respawn_outside,
-    );
+    world.insert_resource(Census::default());
+    world.add_fn_system(integrate).unwrap();
+    world.add_fn_system(census).unwrap();
+    world.add_fn_system(respawn_outside).unwrap();
     #[cfg(feature = "determinism-fixture")]
     add_fixture(&mut world);
     world
@@ -152,6 +156,9 @@ struct Headless {
 }
 
 impl Headless {
+    /// With `workers` of 0 or 1 the world runs its schedule serially on the calling thread
+    /// (the deterministic executor). With more it runs the same schedule on the parallel
+    /// executor, each wave's systems at once on a pool of `workers` threads.
     fn new(seed: u64, workers: usize) -> Self {
         let mut app = App::new(AppDesc {
             mode: AppMode::Headless,
@@ -160,7 +167,12 @@ impl Headless {
             ..AppDesc::default()
         })
         .unwrap();
-        let world = Arc::new(Mutex::new(world(seed)));
+        let mut world = world(seed);
+        if workers > 1 {
+            world.set_executor(ExecutorMode::Parallel);
+            world.set_job_system(Arc::new(JobSystem::new(workers)));
+        }
+        let world = Arc::new(Mutex::new(world));
         let ticked = Arc::clone(&world);
         app.frame_loop_mut()
             .add_phase_callback(FramePhase::Tick, 0, "headless.world", move |_| {
@@ -194,6 +206,10 @@ fn headless_world_runs_ten_thousand_ticks() {
     assert_eq!(world.alive_count(), ENTITIES);
     // Entities left the box and were replaced, so structural changes were exercised.
     assert!(world.resource::<Spawner>().unwrap().respawned > 100);
+    assert_eq!(world.resource::<Census>().unwrap().runs, 10_000);
+    // The older entity lists agree with the queries the systems use.
+    assert_eq!(world.entities_with::<Pos>().len(), ENTITIES);
+    assert_eq!(world.entities_with_both::<Pos, Vel>().len(), ENTITIES);
 }
 
 #[test]
@@ -208,6 +224,7 @@ fn different_seed_different_hash() {
 
 mod determinism {
     use super::*;
+    use euc_ecs::IntoSystem;
     use euc_verify::determinism::{
         check_determinism, DeterminismCheck, SimRun, SimSource, SimState,
     };
@@ -241,16 +258,45 @@ mod determinism {
                 writes: Vec<String>,
             }
             let json = self.world.lock().unwrap().system_graph_json();
-            serde_json::from_str::<Graph>(&json)
+            let mut writers: Vec<(String, Vec<String>)> = serde_json::from_str::<Graph>(&json)
                 .map(|graph| {
                     let systems = graph.systems.into_iter();
                     systems.map(|system| (system.name, system.writes)).collect()
                 })
-                .unwrap_or_default()
+                .unwrap_or_default();
+            // The graph lists a function system with no writes, because its access comes
+            // from its parameters. Ask the functions themselves.
+            for (name, writes) in function_system_writes() {
+                match writers.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, known)) => *known = writes,
+                    None => writers.push((name, writes)),
+                }
+            }
+            writers
         }
     }
 
-    struct Source;
+    /// What each of the world's function systems writes, components and resources, by the
+    /// short names snapshots use.
+    fn function_system_writes() -> Vec<(String, Vec<String>)> {
+        fn of<M>(system: impl IntoSystem<M>) -> (String, Vec<String>) {
+            let system = system.into_system();
+            let short = |name: &str| name.rsplit("::").next().unwrap_or(name).to_string();
+            let writes = system.access().map_or_else(Vec::new, |access| {
+                let names = access.writes().chain(access.resource_writes());
+                names.map(short).collect()
+            });
+            (system.name().to_string(), writes)
+        }
+        vec![of(integrate), of(census), of(respawn_outside)]
+    }
+
+    /// Starts the runs, and keeps each run's worker count and world so the test can look at
+    /// the schedule the run really used.
+    #[derive(Default)]
+    struct Source {
+        started: Mutex<Vec<(usize, Arc<Mutex<World>>)>>,
+    }
 
     impl SimSource for Source {
         fn name(&self) -> String {
@@ -258,22 +304,54 @@ mod determinism {
         }
 
         fn start(&self, workers: usize) -> Result<Box<dyn SimRun>, VerifyError> {
-            Ok(Box::new(Headless::new(7, workers)))
+            let run = Headless::new(7, workers);
+            self.started
+                .lock()
+                .unwrap()
+                .push((workers, Arc::clone(&run.world)));
+            Ok(Box::new(run))
         }
     }
 
-    /// Two runs in lockstep for `verify.determinism_smoke_ticks` ticks; a divergence names its
-    /// tick and components. `xtask ci` runs this in its determinism step.
+    /// Two runs in lockstep for `verify.determinism_smoke_ticks` ticks, one serial and one on
+    /// the parallel executor with N threads; a divergence names its tick and components.
+    /// `xtask ci` runs this in its determinism step.
     #[test]
     #[ignore = "run by `xtask ci`'s determinism step"]
     fn determinism() {
         let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let settings = VerifySettings::load(&project);
         let check = DeterminismCheck::smoke(&settings);
-        let report = check_determinism(&Source, &check).unwrap();
+        let source = Source::default();
+        let report = check_determinism(&source, &check).unwrap();
         println!("{}", report.summary());
         assert!(report.passed(), "{}", report.summary());
         assert_eq!(report.ticks_run, settings.determinism_smoke_ticks);
+
+        // The comparison means something only if the second run really ran systems at once:
+        // more than one worker, the parallel executor, and a wave of two or more systems.
+        let started = source.started.lock().unwrap();
+        let workers: Vec<usize> = started.iter().map(|(workers, _)| *workers).collect();
+        assert_eq!(workers.len(), 2, "one run per worker count: {workers:?}");
+        assert_eq!(workers[0], 1, "the first run is the serial one");
+        assert!(workers[1] > 1, "the second run has {} worker", workers[1]);
+        let serial = started[0].1.lock().unwrap();
+        let parallel = started[1].1.lock().unwrap();
+        assert_eq!(serial.executor(), ExecutorMode::Deterministic);
+        assert_eq!(parallel.executor(), ExecutorMode::Parallel);
+        let widest = parallel.last_plan().iter().map(Vec::len).max().unwrap_or(0);
+        assert!(
+            widest >= 2,
+            "the {}-worker run had no wave of two or more systems, so nothing ran at once: {:?}",
+            workers[1],
+            parallel.last_plan()
+        );
+        assert_eq!(parallel.last_plan()[0], ["integrate", "census"]);
+        println!(
+            "second run: parallel executor, {} threads, waves {:?}",
+            workers[1],
+            parallel.last_plan()
+        );
     }
 }
 

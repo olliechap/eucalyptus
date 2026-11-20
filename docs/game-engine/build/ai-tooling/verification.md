@@ -63,6 +63,17 @@ feature) makes the step fail with a divergence report.
 
 **Review.** Under 60 s on a laptop; no wall-clock in the hashed state.
 
+**Built.** `xtask determinism` runs `determinism::determinism` in `euc_ecs/tests/headless.rs` in
+release mode. The world's three systems are function systems, and `integrate` and `census` share
+a wave. The first run is serial (the deterministic executor, one worker). The second sets
+`ExecutorMode::Parallel` and a job pool of four threads, so the wave's systems run at once. The
+test asserts the worker counts, both executors and that the second run's `last_plan()` starts with
+the wave `integrate`, `census`, so the step fails if the parallel path is dropped. A divergence
+names the function systems that write the component. Until the done sweep's fix
+(`reviews/done-sweep/batch8-ruling-a.md` A3) the second run had no job system and only legacy
+systems, so both runs were serial. Both runs still share one process and binary; VER-14 owns the
+run built differently.
+
 ### VER-02 Flake quarantine and finding retention
 
 | Milestone | Size | Depends on | Status |
