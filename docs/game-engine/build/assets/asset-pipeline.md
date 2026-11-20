@@ -120,7 +120,7 @@ no allocation over 64 MiB per input.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `cook.max_memory_gb`, `cook.execution` and `cook.verify_sample_pct` take effect, and agents
 run cooks and read cache stats through `asset.cook`, `asset.cache_stats` and `asset.validate` tools.
@@ -143,6 +143,8 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 - `cook_respects_memory_cap` no longer sleeps: the test thread holds a permit, waits until the
   gate has counted the second step's wait (the count is raised under the gate's lock just before
   the step blocks), lets go, and asserts `waits == 1` and a peak of 60.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/sweep-fixes-pr527-review.md` W1 and W2 ("Per WP after the merge"), which closes `reviews/done-sweep/batch1-ruling-b.md` B3, with APIPE-27 filed (W3); record `reviews/done-sweep/APIPE-04.md`; merged in #527 (82bd446b), with its logs `ci-logs/sweep-fixes-ci-62cda49.log`, `ci-logs/sweep-fixes-debug-on-62cda49.log`, `ci-logs/sweep-fixes-rhi-extra-62cda49.log`, `ci-logs/sweep-fixes-targeted-0769299.log`, `ci-logs/sweep-fixes-targeted-73324c8.log`, `ci-logs/sweep-fixes-apipe04-mutations.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### APIPE-05 FBX textures and morph targets
 
@@ -513,8 +515,6 @@ Differences from the text and choices:
   must be `'static`; the result order is the input order for any worker count.
 - No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.
 
-Provisional on: APIPE-04 (while it is at `review`).
-
 Still open:
 - Person check: approve the `euc_ddc` row in `engine/layers.ron`, a protected file.
 - Person check: review the cache key composition (`StepRunner::key`), the determinism harness and
@@ -675,7 +675,7 @@ format (it already uploads RGBA8). Every `match` on `TextureUsage` in the worksp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-22 | review |
+| P3c | M | REND-22 | done |
 
 **Goal.** A sprite sheet description (`.sheet.json`) exported from Aseprite, with its PNG, imports
 and cooks into an engine-owned sprite sheet: a regridded RGBA8 texture laid out as REND-22's
@@ -908,6 +908,8 @@ Before, these were collected whole before any check, and a 16 MiB description co
 256 MiB in one allocation. `long_lists_in_a_description_stay_within_the_allocation_bound`
 (`tests/robustness.rs`) fills a description to the 16 MiB limit with each such list in turn and
 holds the largest single allocation under 16 MiB.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combined-pr529-review.md` X3 ("Per WP after the merge"), which closes `reviews/done-sweep/batch7-ruling-a.md`'s item, with the qa-lead sign-off (delegated) for `engine/ci/pre-merge.ron` standing; record `reviews/done-sweep/APIPE-17.md`; merged in #529 (6d5dfd04), with its logs `ci-logs/sweep-batch-ci-79bd5c7c.log`, `ci-logs/sweep-batch-dbg-79bd5c7c.log`, `ci-logs/sweep-batch-targeted-7856e19f.log`, `ci-logs/sweep-batch-targeted-3c0fb178.log`, `ci-logs/sweep-batch-targeted-6dd66f74.log`, `ci-logs/sweep-batch-mutations-7856e19f.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 
@@ -1187,7 +1189,7 @@ a sheet is; the table check exists once; non-sheet cache keys are unchanged; no 
   follow-up): the PNG still cooks on its own beside the sheet's copy. `MSPR` could instead
   reference the cooked pixel texture; that is a v3 decision for this follow-up.
 
-Provisional on: REND-24, APIPE-17, APIPE-21 (while they are at `review`).
+Provisional on: REND-24, APIPE-21 (while they are at `review`).
 
 ### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
 
@@ -1319,7 +1321,7 @@ tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New te
 and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
-Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
+Provisional on: KERN-18, REND-24 (while they are at `review`).
 
 ### APIPE-22 Object-store shared cache
 

@@ -116,7 +116,7 @@ attribute layout (Slang later, with MAT-09).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** An `Emitter` component attaches an effect to an entity or bone, stops when its owner dies,
 and gameplay spawns effects with ECS events; pooling keeps spawn latency inside a frame.
@@ -128,6 +128,8 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 **Review.** Gameplay never waits on the GPU.
 
 **Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-19. Done-sweep fixes: a `SpawnVfx` whose effect is not loaded is dropped alone, logged and counted in `VfxStats::spawn_errors`, and the run's other events still spawn (`drain` returns the count spawned; before, its `?` returned at the first such event and lost the rest); `sync_ecs` keeps its query and its two lists in `VfxWorld` and clears them each call, so a warmed call allocates nothing (`a_warmed_sync_ecs_does_not_allocate`: 0 allocations over 100 calls with 50 emitters); and `euc_client` calls `reserve_instances(8_000)`, the spawn-requests-per-frame hard limit, when it builds the feature. Run buffers are sized for the effects loaded at that call (none at client start) and grow on a slot's first use.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combined-pr529-review.md` X4 to X8 ("Per WP after the merge"), which closes `reviews/done-sweep/conformance-ruling-2.md` C12 to C14, with X8's module spec wording in this change and X6 filed as VFX-21; record `reviews/done-sweep/VFX-05.md`; merged in #529 (6d5dfd04), with its logs `ci-logs/sweep-batch-ci-79bd5c7c.log`, `ci-logs/sweep-batch-dbg-79bd5c7c.log`, `ci-logs/sweep-batch-targeted-7856e19f.log`, `ci-logs/sweep-batch-targeted-3c0fb178.log`, `ci-logs/sweep-batch-targeted-6dd66f74.log`, `ci-logs/sweep-batch-mutations-7856e19f.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### VFX-06 Ribbons, beams and mesh particles
 

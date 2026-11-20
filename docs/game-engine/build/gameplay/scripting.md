@@ -36,7 +36,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Game crates load as `GamePlugin`s through `register`/`unregister`, and a full swap
 (fingerprint, snapshot by type path, unload, load, restore) takes under 2 s on a small game crate.
@@ -58,6 +58,8 @@ Tests: `a_first_load_that_registers_then_panics_leaves_no_code_behind`,
 `a_rollback_whose_register_panics_leaves_no_plugin_and_none_of_its_code`. SCRIPT-13 carries the
 plugin-loading hardening items and SCRIPT-14 the library lifetime guards the fix's review found
 (`reviews/script01-pr521-review.md`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/script01-pr521-review.md` S1 to S12, which closes `reviews/done-sweep/batch3-ruling-a.md` A1, with SCRIPT-14 filed; record `reviews/done-sweep/SCRIPT-01.md`; merged in #521 (8ed6074f), with its logs `ci-logs/script01-pr521-ci-f61bde43.log`, `ci-logs/script01-pr521-dbg-f61bde43.log`, `ci-logs/script01-pr521-bite-f61bde43.log`, `ci-logs/script01-post521-targeted-8ed6074f.log` and main's full ci after it, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### SCRIPT-02 Migrations on reload
 
