@@ -541,8 +541,7 @@ Differences from the text and limits:
 Still open:
 - Person check: look at scRGB and HDR10 output on a real HDR display against the SDR picture,
   and confirm the highlight expansion (its power of 4) or ask for a display-referred curve.
-- Person check: confirm the bounds of the HDR tests, which are lavapipe measurements with a
-  margin.
+- Person check (delegated, Decision Maker, 2026-11-20): the bounds of the HDR tests: met, euc_post/tests/gpu.rs:2069 to :2165 at be3f0f3a (scRGB within 0.03 + 6%, HDR10 within 0.02 of the PQ signal, the bake within 0.01 sRGB); each bound fails a wrong paper white, peak, curve, matrix or expansion (reviews/done-sweep/batch8-ruling-b.md B8). A change to the expansion re-opens it; loosening needs a person.
 
 ### POST-09 Post volumes and cinematic overrides
 

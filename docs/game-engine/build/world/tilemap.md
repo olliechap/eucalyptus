@@ -263,7 +263,7 @@ tests. The spec calls these kinematic queries; nothing here is a rigid-body engi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | TILE-06 | review |
+| P3c | M | TILE-06 | done |
 
 **Scope.** `CollisionWorld`'s `move_circle`, `raycast`, `line_of_sight` and `path_cost` scan
 every blocker, and `path_cost` runs once per cell during a search, so a map with hundreds of
@@ -275,7 +275,7 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
 
 **Spec.** The tilemap spec's collision section; `collision.rs`.
 
-**Built (review).** Provisional on: TILE-06 (review).
+**Built (review).**
 - **Buckets, not chunks.** The index uses square buckets of `INDEX_BUCKET_CELLS` (8) cells
   rather than the collision chunks: a map loaded with `CollisionWorld::single` is one chunk, so
   indexing by chunk would not help the common 2D case. A blocker is listed in every bucket its
@@ -298,6 +298,8 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
   every cell of a 128 × 128 map with 500 blockers: 1.4 ms median optimised here, against a
   2 ms target and 10 ms hard limit in the spec's new Performance budgets table, with the
   baseline from `budgets-sync --write`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A5, with its qa-lead baseline approval cited from `reviews/tile07-pr347-review.md`:17; record `reviews/done-sweep/TILE-07.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### TILE-08 Exploration masks
 

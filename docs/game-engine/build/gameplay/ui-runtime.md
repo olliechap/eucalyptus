@@ -140,7 +140,7 @@ turns with the player with a round mask.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | UI-03, REFL-02 | review |
+| P3a | L | UI-03, REFL-02 | done |
 
 **Goal.** `.mui` templates (tree, classes, bindings) loaded as assets, and bindings from ECS
 components and resources to widget properties.
@@ -156,6 +156,8 @@ only one reflected type has. A game's UI loader calls `UiTemplate::check(&world)
 has its registrations, in development builds and in tests: it names an unknown or ambiguous type.
 At runtime such a row reads nothing and counts in `ExtractStats::unresolved`, and rows resolve
 again when the world or its reflected registrations change.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B2, with the architect's sign-off (delegated) for its `euc_ecs` change; record `reviews/done-sweep/UI-07.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### UI-08 Transitions and HDR output
 
