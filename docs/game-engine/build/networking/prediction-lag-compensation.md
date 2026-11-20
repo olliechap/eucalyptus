@@ -2796,11 +2796,11 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   `overflow`. A steady tick allocates nothing beyond each verdict's event (`tests/late_alloc.rs`).
   The queue is matched against each tick's new records only; a claim is tried against every
   record once, when it arrives. Release, one 4-core cloud host, 150 clients
-  (`ci-logs/netc25-pr2/late-alloc-release-<head>.log`): each firing every tick with 15% of frames
-  synthesised and every claim late, the book costs 33 µs a tick on average; with every client
-  hostile (every frame synthesised and two late frames of 4 forged claims a tick, so every queue
-  sits at its cap and lets 8 claims go a tick), 254 µs at one shot a tick and 536 µs at 5 shots a
-  tick (records at their cap), with nothing allocated. The single worst ticks (up to a few ms)
+  (`ci-logs/netc25-pr2/late-alloc-release-b94bf489.log`; this book's code is unchanged since):
+  each firing every tick with 15% of frames synthesised and every claim late, the book costs 44 µs
+  a tick on average; with every client hostile (every frame synthesised and two late frames of 4
+  forged claims a tick, so every queue sits at its cap and lets 8 claims go a tick), 200 µs at one
+  shot a tick and 554 µs at 5 shots a tick (records at their cap), with nothing allocated. The single worst ticks (up to a few ms)
   are the shared host's.
 - **Lifecycle.** A client's book is cleared when it leaves, when its pawn changes (respawn or a
   new owner), when a recorded weapon goes, on a resync-sized timing report and when late claims
