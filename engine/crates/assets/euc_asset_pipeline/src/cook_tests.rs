@@ -1053,31 +1053,31 @@ fn release_cook_refuses_missing() {
 #[cfg(feature = "mesh")]
 #[test]
 fn cook_respects_memory_cap() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
-    let gate = Arc::new(crate::MemoryGate::new(100));
-    let running = Arc::new(AtomicU64::new(0));
-    let most = Arc::new(AtomicU64::new(0));
-    let threads: Vec<_> = (0..4)
-        .map(|_| {
-            let (gate, running, most) = (gate.clone(), running.clone(), most.clone());
-            std::thread::spawn(move || {
-                let _permit = gate.acquire(60);
-                let now = running.fetch_add(60, Ordering::SeqCst) + 60;
-                most.fetch_max(now, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(20));
-                running.fetch_sub(60, Ordering::SeqCst);
-            })
-        })
-        .collect();
-    for t in threads {
-        t.join().unwrap();
-    }
-    // Two 60-byte steps never ran together under a 100-byte cap: each waited its turn.
-    assert_eq!(most.load(Ordering::SeqCst), 60);
+    let gate = crate::MemoryGate::new(100);
+    // This thread holds 60 of the 100 bytes, so a second 60-byte step has to wait for it.
+    let permit = gate.acquire(60);
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| {
+            let _permit = gate.acquire(60);
+            // It got in only once the first step had let go: its own 60 bytes are all that
+            // is held, so the peak never passed 60.
+            gate.stats()
+        });
+        // The gate counts a wait under its lock just before the step blocks, and the step
+        // cannot get in while `permit` is held, so this ends when it is waiting, however the
+        // threads are scheduled.
+        while gate.stats().waits == 0 {
+            std::thread::yield_now();
+        }
+        assert!(!second.is_finished());
+        drop(permit);
+        let stats = second.join().unwrap();
+        assert_eq!((stats.peak, stats.waits), (60, 1));
+    });
+    // Two 60-byte steps never ran together under a 100-byte cap: the second waited its turn.
     let stats = gate.stats();
     assert_eq!(stats.peak, 60);
-    assert!(stats.waits >= 1, "{stats:?}");
+    assert_eq!(stats.waits, 1, "{stats:?}");
     // A step larger than the cap still runs, alone.
     drop(gate.acquire(150));
     assert_eq!(gate.stats().peak, 150);
