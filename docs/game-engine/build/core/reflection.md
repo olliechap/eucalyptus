@@ -314,7 +314,7 @@ tests for field-id reuse; optional generated codecs for replication.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** Move the settings files reader and writer (`load_catalogue`, `LoadedCatalogue`,
 `load_values`, `save_value`, `config_dir`, `games`, `MODULES_DIR`, `SETTINGS_SUFFIX`, `GAMES_DIR`,
@@ -331,6 +331,8 @@ stays in `euc_knowledge`.
 
 **Spec.** [Reflection](../../modules/core/reflection.md), Interface requests;
 [settings](../../settings.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A5; record `reviews/done-sweep/REFL-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REFL-10 Session values
 

@@ -50,7 +50,7 @@ has 3 begin/end pairs).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** One crash report format (JSON) in one folder per session, written by diagnostics and read by
 telemetry and the studio, replacing the text file and telemetry's own writer.
@@ -72,6 +72,13 @@ pub fn by_session(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<Cra
 `cargo run -p xtask -- ci`.
 
 **Review.** `write_crash_report` becomes a thin wrapper; nothing else writes crash files.
+
+Note from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md` A4):
+`euc_diagnostics/src/crash.rs`:3 ("Nothing else writes or parses crash files") went stale when
+PLAT-02 added the async-signal-safe writer in `euc_platform/src/crash.rs`; correct it in the next
+change to that file.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A4; record `reviews/done-sweep/DIAG-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### DIAG-03 `math.*` and `mem.*` adapters
 

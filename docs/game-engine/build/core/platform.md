@@ -41,7 +41,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | — | review |
+| M0 | M | — | done |
 
 **Goal.** `euc_platform` builds without `winit` or `gilrs` when its `window` and `gamepads` features
 are off, and the sim and network crates turn them off.
@@ -68,14 +68,16 @@ default features.
 **Settings.** None.
 
 **Done when.**
-- `cargo tree -p euc_transport -e normal -i winit` and `-i gilrs` print nothing.
-- `cargo tree -p euc_ecs -e normal`, `-p euc_physics`, `-p euc_nav` show none of `winit`, `gilrs`,
-  `wgpu`, `cpal`.
+- `cargo run -p xtask -- check-server` passes: `euc_transport`, `euc_ecs`, `euc_physics` and
+  `euc_nav` are `shared` crates, so it holds each free of `winit`, `gilrs`, `wgpu` and `cpal` on
+  every target (the `cargo tree -i` form exits 101 when the package is absent).
 - `cargo build --workspace` and `cargo test --workspace` still work.
 - `cargo run -p xtask -- ci`.
 
 **Review.** No `#[cfg(feature)]` that hides a whole subsystem a client needs; features gate only the
 external dependency boundary (RFC-002 R7). The client and studio behave exactly as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A1; record `reviews/done-sweep/PLAT-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"; `cargo build -p euc_platform --no-default-features` in `ci-logs/done-sweep/extra-b2a.log`, exit 0). Every dependency is `done`.
 
 ### PLAT-02 In-process crash handler
 

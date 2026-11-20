@@ -35,8 +35,8 @@
   proposal waits on a reference-VM run (TRAN-11, review). The send and receive hot path
   allocates nothing after warm-up, through free lists of datagrams, bodies and payloads
   (TRAN-12, review). The used-token cache refuses new connections with `ServerFull` when it is
-  full of unexpired ids and never evicts one (TRAN-13, review). The handshake limiter keys an
-  IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address (TRAN-14, review).
+  full of unexpired ids and never evicts one (TRAN-13, done). The handshake limiter keys an
+  IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address (TRAN-14, done).
 - Every MNP datagram starts with a byte in `0x80`–`0xBF`; anything else is counted as foreign and
   dropped before parsing. An engine wire revision sits next to the protocol id in all associated
   data (TRAN-10, done).
@@ -640,7 +640,7 @@ tests are unchanged.
 
 **Still open.**
 - Per-connection packet keys, so a token used on two servers or across a restart never repeats a key and nonce (spec, Risks; a wire and crypto change for a person).
-- The handshake limiter now keys IPv6 by /64 (TRAN-14, review); bans still match the exact address.
+- The handshake limiter now keys IPv6 by /64 (TRAN-14, done); bans still match the exact address.
 - Online services' per-account and per-server token mint limits (ONLN-04).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-13 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.

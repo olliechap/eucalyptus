@@ -17,7 +17,7 @@
   hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
   materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
-  glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
+  glTF occlusion maps on UV set 0 or 1 (MAT-02, done), run-time removal of materials and
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 10 of 11 settings live.
 - Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
@@ -60,7 +60,7 @@ cast cut-out shadows.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** glTF occlusion textures and UV set 1 are used: the G-buffer gains a material AO channel
 that lighting multiplies with GTAO.
@@ -70,11 +70,16 @@ that lighting multiplies with GTAO.
 **Change.** A G-buffer layout change is a module spec change first (update the layout table in the
 same PR, flagged for a person's review).
 
-**Tests.** `gltf_occlusion_reaches_gbuffer`; lighting golden with material AO.
+**Tests.** `gltf_occlusion_reaches_gbuffer`; `material_occlusion_darkens_indirect_light_with_gtao`, a
+numeric ratio check accepted in place of a lighting golden with material AO (`reviews/done-sweep/batch2-ruling-b.md` B3).
 
 **Done when.** `cargo test -p euc_materials -p euc_renderer -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** G-buffer size and bandwidth recorded in the PR.
+
+- Person check (delegated, Decision Maker, 2026-11-20): G-buffer layout table in materials-shaders.md:34-38 approved: no new target, still 32 B a pixel; occlusion in albedo alpha.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B3; record `reviews/done-sweep/MAT-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MAT-04 Run-time removal and per-entity overrides
 

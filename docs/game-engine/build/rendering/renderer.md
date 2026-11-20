@@ -37,7 +37,7 @@
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
   A feature that creates `vis.ids` produces the ids instead, and the renderer classifies them;
   geometry's culling does, with culled instances and meshlets (GEOM-13, review).
-- Two-sided default materials (REND-16, review): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
+- Two-sided default materials (REND-16, done): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
 - Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the
   32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,

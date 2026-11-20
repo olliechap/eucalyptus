@@ -13,7 +13,7 @@
 - `WindField`: base direction and speed, a height profile, deterministic gusts and turbulence;
   `sample` and `sample_batch` are pure functions of position, altitude and game time;
   `WindProfile` from versioned RON; `set_gust_boost`.
-- `WorldClock`, `SeasonCalendar` and `WeatherPlugin` (WTHR-01, review): game time that moves only
+- `WorldClock`, `SeasonCalendar` and `WeatherPlugin` (WTHR-01, done): game time that moves only
   on the fixed tick by the nominal tick length, a derived calendar, and the kernel plugin.
 - `celestial` and `CelestialState` (WTHR-02, review): sun and moon directions, moon phase and
   sidereal angle from the clock and a latitude, longitude and tilt, in deterministic maths,

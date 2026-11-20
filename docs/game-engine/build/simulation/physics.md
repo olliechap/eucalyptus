@@ -28,11 +28,11 @@
 - A `RewindBuffer` of hit-relevant collider poses for `physics.rewind_ticks` ticks, with removed
   hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
   first viewed; never touches the live world. About 0.98 MB at 16 clients; the rewind ray rows are
-  missed on a cloud VM, and PHYS-19 owns them (PHYS-08, review).
+  missed on a cloud VM, and PHYS-19 owns them (PHYS-08, done).
 - `step_subset` steps only listed dynamic bodies, holding reachable and awake unlisted ones (closed
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
-  sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, review).
+  sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
 - **Missing:** regions and seams, moving a live world's origin,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent

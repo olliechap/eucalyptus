@@ -15,7 +15,7 @@
 |---|---|
 | Group | gameplay |
 | Layer | L4 Gameplay |
-| Crate(s) | `euc_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `euc_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility) |
+| Crate(s) | `euc_ui_core` (layout, text shaping, styling, reactive core; shared with the editor), `euc_ui` (game runtime: widgets, HUD, rendering feature, localisation, accessibility). `euc_ui` depends on `euc_ui_core`, a same-layer edge listed in `engine/layers.ron`'s peers (UI-03). |
 | Depends on | [renderer](../rendering/renderer.md) (`RenderFeature`, `View`), [rhi](../rendering/rhi.md) (via renderer), [materials-shaders](../rendering/materials-shaders.md) (`MaterialDomain::Ui`), [input](input.md), core/* ([ecs](../core/ecs.md), [reflection](../core/reflection.md), [platform](../core/platform.md) text/IME events, [math](../core/math.md), [memory](../core/memory.md), [diagnostics](../core/diagnostics.md)), assets/* ([asset-database](../assets/asset-database.md), [asset-pipeline](../assets/asset-pipeline.md) font/atlas processors, [io-streaming](../assets/io-streaming.md)) |
 | Used by | Game crates, [player-settings](player-settings.md) (its Settings screen is drawn with these widgets; a same-layer edge listed in `xtask`'s peers), [narrative-cinematics](narrative-cinematics.md) (subtitles, phone UI, choices), [scripting](scripting.md) (reads UI's `#[script_api]` items from the type registry; no crate edge), editor-shell (studio) (shares `euc_ui_core`), world-editor (studio) (UI designer viewport) |
 | Phase first needed | P1 (stub), v1 by P2, v2 by P5, v3 by P7 |
