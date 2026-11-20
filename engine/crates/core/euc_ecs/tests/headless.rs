@@ -22,7 +22,7 @@ use euc_ecs::SystemDesc;
 use euc_ecs::{
     Commands, Component, Entity, ExecutorMode, Query, ResMut, Resource, World, WorldDesc,
 };
-use euc_kernel::{App, AppDesc, AppMode, FramePhase, JobSystem};
+use euc_kernel::{App, AppDesc, AppMode, FramePhase, JobSystem, ProfilerHooks, TaskPriority};
 use euc_math::{Rng, StreamId};
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +153,24 @@ fn world(seed: u64) -> World {
 struct Headless {
     app: App,
     world: Arc<Mutex<World>>,
+    /// The jobs the run's pool started, by name; empty for a serial run.
+    jobs: Arc<JobCounts>,
+}
+
+/// Counts the jobs a pool starts, by name, so a test can see which systems really ran on it.
+#[derive(Default)]
+struct JobCounts(Mutex<std::collections::BTreeMap<&'static str, u64>>);
+
+impl JobCounts {
+    fn of(&self, name: &str) -> u64 {
+        self.0.lock().unwrap().get(name).copied().unwrap_or(0)
+    }
+}
+
+impl ProfilerHooks for JobCounts {
+    fn job_begin(&self, name: &'static str, _priority: TaskPriority) {
+        *self.0.lock().unwrap().entry(name).or_default() += 1;
+    }
 }
 
 impl Headless {
@@ -168,9 +186,12 @@ impl Headless {
         })
         .unwrap();
         let mut world = world(seed);
+        let jobs = Arc::new(JobCounts::default());
         if workers > 1 {
             world.set_executor(ExecutorMode::Parallel);
-            world.set_job_system(Arc::new(JobSystem::new(workers)));
+            let pool = JobSystem::new(workers);
+            pool.set_profiler(jobs.clone());
+            world.set_job_system(Arc::new(pool));
         }
         let world = Arc::new(Mutex::new(world));
         let ticked = Arc::clone(&world);
@@ -178,7 +199,7 @@ impl Headless {
             .add_phase_callback(FramePhase::Tick, 0, "headless.world", move |_| {
                 ticked.lock().unwrap().run_fixed_ticks(1);
             });
-        Self { app, world }
+        Self { app, world, jobs }
     }
 
     fn run(&mut self, ticks: u32) {
@@ -291,11 +312,14 @@ mod determinism {
         vec![of(integrate), of(census), of(respawn_outside)]
     }
 
-    /// Starts the runs, and keeps each run's worker count and world so the test can look at
-    /// the schedule the run really used.
+    /// What [`Source`] keeps of a run: its worker count, its world and its pool's job counts.
+    type Started = (usize, Arc<Mutex<World>>, Arc<JobCounts>);
+
+    /// Starts the runs, and keeps each run's worker count, world and job counts so the test
+    /// can look at the schedule the run really used and the jobs its pool really ran.
     #[derive(Default)]
     struct Source {
-        started: Mutex<Vec<(usize, Arc<Mutex<World>>)>>,
+        started: Mutex<Vec<Started>>,
     }
 
     impl SimSource for Source {
@@ -305,10 +329,11 @@ mod determinism {
 
         fn start(&self, workers: usize) -> Result<Box<dyn SimRun>, VerifyError> {
             let run = Headless::new(7, workers);
-            self.started
-                .lock()
-                .unwrap()
-                .push((workers, Arc::clone(&run.world)));
+            self.started.lock().unwrap().push((
+                workers,
+                Arc::clone(&run.world),
+                Arc::clone(&run.jobs),
+            ));
             Ok(Box::new(run))
         }
     }
@@ -329,9 +354,10 @@ mod determinism {
         assert_eq!(report.ticks_run, settings.determinism_smoke_ticks);
 
         // The comparison means something only if the second run really ran systems at once:
-        // more than one worker, the parallel executor, and a wave of two or more systems.
+        // more than one worker, the parallel executor, a wave of two or more systems, and that
+        // wave's systems run as jobs on the run's pool.
         let started = source.started.lock().unwrap();
-        let workers: Vec<usize> = started.iter().map(|(workers, _)| *workers).collect();
+        let workers: Vec<usize> = started.iter().map(|(workers, ..)| *workers).collect();
         assert_eq!(workers.len(), 2, "one run per worker count: {workers:?}");
         assert_eq!(workers[0], 1, "the first run is the serial one");
         assert!(workers[1] > 1, "the second run has {} worker", workers[1]);
@@ -347,6 +373,18 @@ mod determinism {
             parallel.last_plan()
         );
         assert_eq!(parallel.last_plan()[0], ["integrate", "census"]);
+        // Without the pool the parallel executor runs each wave on the calling thread, one
+        // system after another, and both runs are serial again (the done sweep's A3).
+        let ticks = report.ticks_run;
+        for system in ["integrate", "census"] {
+            assert_eq!(started[0].2.of(system), 0, "the serial run has no pool");
+            assert_eq!(
+                started[1].2.of(system),
+                ticks,
+                "`{system}` ran as a job on the {}-thread pool once a tick",
+                workers[1]
+            );
+        }
         println!(
             "second run: parallel executor, {} threads, waves {:?}",
             workers[1],

@@ -48,7 +48,18 @@ fn judge(real: &RunOutput, fixture: &RunOutput) -> Result<String, String> {
     };
     let caught = summary(&fixture.stdout).filter(|line| line.contains(": diverged at tick "));
     match (fixture.passed, caught) {
-        (false, Some(line)) => Ok(format!("{held}\nfixture caught: {line}")),
+        (false, Some(line)) => {
+            // The test's line on how the second run was scheduled, shown so the log says what
+            // was compared.
+            let schedule = real
+                .stdout
+                .lines()
+                .find(|line| line.starts_with("second run: "));
+            Ok(match schedule {
+                Some(schedule) => format!("{held}\n{schedule}\nfixture caught: {line}"),
+                None => format!("{held}\nfixture caught: {line}"),
+            })
+        }
         (true, _) => Err(
             "the determinism-fixture run held, so the checker no longer catches a divergence"
                 .into(),
@@ -126,6 +137,19 @@ mod tests {
             "{verdict}"
         );
         assert!(verdict.contains("fixture caught: "), "{verdict}");
+    }
+
+    #[test]
+    fn the_second_runs_schedule_is_shown() {
+        let held =
+            format!("{HELD}second run: parallel executor, 4 threads, waves [[\"a\", \"b\"]]\n");
+        let verdict = judge(&out(true, &held), &out(false, DIVERGED)).unwrap();
+        let lines: Vec<&str> = verdict.lines().collect();
+        assert_eq!(lines.len(), 3, "{verdict}");
+        assert!(
+            lines[1].starts_with("second run: parallel executor, 4 threads"),
+            "{verdict}"
+        );
     }
 
     #[test]
