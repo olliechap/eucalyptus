@@ -1535,3 +1535,138 @@ fn the_games_root_package_is_sorted_into_the_lock_by_its_new_name() {
         moved_last
     );
 }
+
+/// `git mktree` in `dir` from `entries` (`mode type id\tname` lines): a tree git's own commands
+/// would never build, such as one with an entry named `..`.
+fn mktree(dir: &Path, entries: &[String]) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("git")
+        .args(["mktree", "--missing"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = entries.join("\n");
+    input.push('\n');
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "git mktree: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Gives starter `dir` a second commit whose `src` tree also holds `..` → `..` → `escaped.rs`,
+/// listed as `src/../../escaped.rs`. Returns the commit.
+fn crafted_starter_commit(dir: &Path) -> String {
+    let blob = |text: &str| {
+        let path = dir.join("blob.tmp");
+        fs::write(&path, text).unwrap();
+        let id = git(dir, &["hash-object", "-w", "blob.tmp"]);
+        fs::remove_file(&path).unwrap();
+        id
+    };
+    let escaped = blob("// written outside the game's folder\n");
+    let inner = mktree(dir, &[format!("100644 blob {escaped}\tescaped.rs")]);
+    let outer = mktree(dir, &[format!("040000 tree {inner}\t..")]);
+    let mut src = vec![format!("040000 tree {outer}\t..")];
+    for line in git(dir, &["ls-tree", "HEAD:src"]).lines() {
+        src.push(line.to_string());
+    }
+    let src = mktree(dir, &src);
+    let mut root: Vec<String> = git(dir, &["ls-tree", "HEAD"])
+        .lines()
+        .filter(|line| !line.ends_with("\tsrc"))
+        .map(str::to_string)
+        .collect();
+    root.push(format!("040000 tree {src}\tsrc"));
+    let root = mktree(dir, &root);
+    let commit = git(dir, &["commit-tree", &root, "-p", "HEAD", "-m", "crafted"]);
+    git(dir, &["update-ref", "refs/heads/crafted", &commit]);
+    commit
+}
+
+#[test]
+fn a_starter_path_that_leaves_the_games_folder_is_refused_with_nothing_written() {
+    let root = temp_project("starter_escape");
+    let engine_rev = commit_all(&root);
+    let (starter, _) = starter_fixture(&root, &engine_rev);
+    let crafted = crafted_starter_commit(&starter);
+    assert!(git(&starter, &["ls-tree", "-r", "--name-only", &crafted])
+        .lines()
+        .any(|path| path == "src/../../escaped.rs"));
+    let game = with_starter(&root, &starter, &crafted, &engine_rev);
+    let answers = answers_for_template(&game.data, STARTER, "Kite Field");
+    let folder = root.join(game.plan(&answers).unwrap().folder);
+    let escaped = folder.join("src/../../escaped.rs");
+    // Fetched: git's object checks refuse the tree.
+    let err = game.create(&answers, "test").unwrap_err().to_string();
+    assert!(err.contains("could not be fetched"), "{err}");
+    assert!(!folder.exists() && !escaped.exists(), "{err}");
+    // Already in the cache by some other way: the starter's own check refuses the path.
+    let cache = root.join(TEMPLATE_CACHE).join(format!("{STARTER}.git"));
+    fs::create_dir_all(&cache).unwrap();
+    git(&cache, &["init", "-q", "--bare"]);
+    git(
+        &cache,
+        &["fetch", "-q", "--no-tags", &file_url(&starter), "crafted"],
+    );
+    let err = game.create(&answers, "test").unwrap_err().to_string();
+    assert!(
+        err.contains("\"src/../../escaped.rs\"") && err.contains("outside the game's folder"),
+        "{err}"
+    );
+    assert!(!folder.exists() && !escaped.exists(), "{err}");
+    let _ = fs::remove_dir_all(&starter);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_starter_file_with_a_name_past_ascii_is_copied() {
+    let root = temp_project("starter_unicode");
+    let engine_rev = commit_all(&root);
+    let (starter, _) = starter_fixture(&root, &engine_rev);
+    fs::write(starter.join("content/café.txt"), "crème\n").unwrap();
+    git(&starter, &["add", "-A"]);
+    git(&starter, &["commit", "-q", "-m", "unicode"]);
+    let rev = git(&starter, &["rev-parse", "HEAD"]);
+    let game = with_starter(&root, &starter, &rev, &engine_rev);
+    let answers = answers_for_template(&game.data, STARTER, "Kite Field");
+    let made = game.create(&answers, "test").unwrap();
+    let copied = root.join(&made.plan.folder).join("content/café.txt");
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "crème\n");
+    let _ = fs::remove_dir_all(&starter);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn starter_paths_must_stay_in_the_folder() {
+    for good in [
+        "Cargo.toml",
+        "src/lib.rs",
+        "content/a b/c.png",
+        "src/.gitkeep",
+        "src/x.github",
+    ] {
+        assert!(templates::safe_starter_path(good), "{good}");
+    }
+    for bad in [
+        "",
+        "/etc/passwd",
+        "src/../evil",
+        "src/./lib.rs",
+        "src//lib.rs",
+        "src/",
+        "..",
+        ".git/hooks/pre-commit",
+        "src/.GIT/config",
+        "src\\..\\evil",
+        "C:/evil",
+    ] {
+        assert!(!templates::safe_starter_path(bad), "{bad:?}");
+    }
+}
