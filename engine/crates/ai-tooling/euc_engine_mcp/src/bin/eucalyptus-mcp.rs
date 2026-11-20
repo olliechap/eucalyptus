@@ -11,9 +11,9 @@ use euc_agent_surface::{
 };
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
-    engine_registry, http_bind, load_audit_settings, process_registry, replay_calls, replay_grants,
-    serve_registry, DevIssuer, HttpServer, McpServer, ProcessConfig, StudioWatch, TokenSettings,
-    HTTP_PATH,
+    engine_registry, http_bind, http_session_idle_s, load_audit_settings, process_registry,
+    replay_calls, replay_grants, serve_registry, DevIssuer, HttpAuth, HttpServer, McpServer,
+    ProcessConfig, StudioWatch, TokenSettings, HTTP_PATH,
 };
 
 // Counts every allocation by tag, so `mem_report` and `mem_leak_diff` see the server's memory.
@@ -26,8 +26,9 @@ eucalyptus-mcp: the Eucalyptus engine's tools for agents
 Usage:
   eucalyptus-mcp serve [--root DIR] [--read-only] [TOKEN]   Serve MCP over stdio. Harnesses run this.
       [--http [ADDR]]                                       Serve streamable HTTP at ADDR/mcp instead
-                                                            (default: mcp.http_bind). Loopback only
-                                                            unless TOKEN is required.
+                                                            (default: mcp.http_bind). Loopback only,
+                                                            unless every client presents its own
+                                                            token (--token-key with no --token).
   eucalyptus-mcp tools [--root DIR] [--read-only] [TOKEN]   List the tools.
   eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
   eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
@@ -45,6 +46,18 @@ TOKEN runs every call under a capability token:
   --token-key HEX [--token TOKEN]   Check tokens from the issuer with this public key. Without
                                     --token, the client sends one in initialize _meta as
                                     eucalyptus/token.
+
+Over HTTP:
+  No TOKEN, --task, or --token-key with --token: no client presents anything, so anyone who can
+  reach the port has the server's grants. Loopback only; never forward the port.
+  --token-key with no --token: every client sends its own token as `Authorization: Bearer` on
+  initialize. For use from another machine, run this way, preferably on loopback behind a
+  tunnel you set up (SSH or WireGuard).
+  This server has no TLS. On an address other than loopback, the client's token and every
+  session id cross the network in clear: anyone on the path can take the token and use it,
+  against any server that trusts its key, until it expires (mcp.token_ttl_s). Bind beyond
+  loopback only on a network you trust, with a short token lifetime. Anyone who can reach the
+  port can also stall the server, which answers one request at a time.
 
 --root is the project folder (default: the current folder).
 --read-only hides tools that change the project, such as tasks_update, and every
@@ -247,9 +260,17 @@ impl Maker {
         })
     }
 
-    /// Whether registries need a capability token.
-    fn token_required(&self) -> bool {
-        !matches!(self.mode, TokenMode::Open)
+    /// Who presents a token when the registries are served over HTTP. Only a server that
+    /// checks tokens and holds none itself has each client present its own; in every other
+    /// mode no client presents anything, so the server must stay on loopback.
+    fn http_auth(&self) -> HttpAuth {
+        match &self.mode {
+            TokenMode::Key {
+                verifier,
+                token: None,
+            } => HttpAuth::ClientToken(verifier.clone()),
+            TokenMode::Open | TokenMode::Task { .. } | TokenMode::Key { .. } => HttpAuth::Local,
+        }
     }
 
     /// A served registry, with a token verifier and token when the arguments ask for one.
@@ -316,8 +337,8 @@ fn serve(
             "--http needs an address: pass --http 127.0.0.1:PORT or set mcp.http_bind in config/engine-mcp.ron",
         )?;
         let maker = Maker::new(root, grants, auth)?;
-        let token_required = maker.token_required();
-        let mut server = HttpServer::bind(&bind, token_required, move || maker.make())?;
+        let mut server = HttpServer::bind(&bind, maker.http_auth(), move || maker.make())?
+            .with_session_idle_s(http_session_idle_s(root));
         let addr = server.local_addr().map_err(|err| err.to_string())?;
         eprintln!(
             "eucalyptus-mcp: serving {} over HTTP at http://{addr}{HTTP_PATH}",
@@ -461,6 +482,7 @@ fn tidy(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_engine_mcp::check_bind;
 
     fn maker(task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
         let auth = TokenArgs {
@@ -472,6 +494,51 @@ mod tests {
         // A folder with no project: nothing is read from it or written to it.
         let root = std::env::temp_dir().join(format!("euc_mcp_maker_{}", std::process::id()));
         Maker::new(&root, Grants::all(), &auth).unwrap()
+    }
+
+    /// M1: only `--token-key` with no `--token` has each client present its own token, so only
+    /// it may bind an address that is not loopback. The allowed case is checked here and not by
+    /// starting the binary, so no test listens on every interface.
+    #[test]
+    fn only_client_tokens_may_bind_beyond_loopback() {
+        let issuer = DevIssuer::generate().unwrap();
+        let key: String = issuer
+            .verifier()
+            .key()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (token, _) = issuer
+            .issue("MCP-04", "test", Grants::all(), TokenSettings::default())
+            .unwrap();
+        let local = [
+            ("no flags", maker(None, None, None)),
+            ("--task", maker(Some("MCP-04"), None, None)),
+            (
+                "--token-key with --token",
+                maker(None, Some(&key), Some(&token)),
+            ),
+        ];
+        for (mode, maker) in &local {
+            let auth = maker.http_auth();
+            assert!(matches!(auth, HttpAuth::Local), "{mode}");
+            for open in ["0.0.0.0:0", "[::]:0"] {
+                let refused = check_bind(open, &auth).unwrap_err();
+                assert!(refused.contains("token of its own"), "{mode}: {refused}");
+            }
+            assert!(check_bind("127.0.0.1:0", &auth).is_ok(), "{mode}");
+        }
+        let clients = maker(None, Some(&key), None);
+        let auth = clients.http_auth();
+        assert!(
+            matches!(&auth, HttpAuth::ClientToken(verifier) if verifier.key() == issuer.verifier().key())
+        );
+        for bind in ["0.0.0.0:0", "[::]:0", "127.0.0.1:0"] {
+            assert!(check_bind(bind, &auth).is_ok(), "{bind}");
+        }
+        // That server's registries check tokens and hold none: nothing is presented for a client.
+        let registry = clients.make().unwrap();
+        assert!(registry.needs_token() && registry.token().is_none());
     }
 
     /// MCP-27: `--task` issues its token once, and every registry of the run runs under it.

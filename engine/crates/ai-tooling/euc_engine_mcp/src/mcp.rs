@@ -60,6 +60,10 @@ pub struct McpServer {
     protocol: &'static str,
     /// `initialize` has been answered, so notifications may be sent.
     initialized: bool,
+    /// A second `initialize` is refused: the transport made this connection for one client.
+    single_initialize: bool,
+    /// `initialize` presents the token in its `_meta`, when the registry needs one.
+    meta_token: bool,
 }
 
 impl McpServer {
@@ -74,7 +78,24 @@ impl McpServer {
             client: "unknown".into(),
             protocol: PROTOCOL_VERSIONS[0],
             initialized: false,
+            single_initialize: false,
+            meta_token: true,
         }
+    }
+
+    /// Refuses every `initialize` after the first. A transport that binds a connection to the
+    /// client that opened it, as HTTP binds a session to its token, sets this so the client
+    /// cannot start over inside it.
+    pub fn single_initialize(mut self) -> Self {
+        self.single_initialize = true;
+        self
+    }
+
+    /// Ignores a token in `initialize` `_meta`: the transport carries the client's token itself
+    /// and has already checked it, so nothing in a message body may replace it.
+    pub fn without_meta_token(mut self) -> Self {
+        self.meta_token = false;
+        self
     }
 
     pub fn registry(&self) -> &Registry {
@@ -201,6 +222,10 @@ impl McpServer {
         let id = id?;
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
+            "initialize" if self.initialized && self.single_initialize => Err((
+                -32600,
+                "this session is already initialized; start a new one to initialize again".into(),
+            )),
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.tools_list()),
@@ -222,9 +247,10 @@ impl McpServer {
         if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
             self.client = client_name(name);
         }
-        if let Some(token) = params
-            .pointer("/_meta/eucalyptus~1token")
-            .and_then(Value::as_str)
+        if self.meta_token
+            && let Some(token) = params
+                .pointer("/_meta/eucalyptus~1token")
+                .and_then(Value::as_str)
             && self.registry.needs_token()
             && let Err(error) = self.registry.present_token(token)
         {

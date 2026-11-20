@@ -1218,6 +1218,7 @@ dependencies = [
 name = "euc_engine_mcp"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "ed25519-dalek",
  "euc_agent_surface",
  "euc_agents",

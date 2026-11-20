@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 
+use euc_agent_surface::Grants;
+use euc_engine_mcp::{DevIssuer, TokenSettings};
 use serde_json::{json, Value};
 
 struct Reply {
@@ -251,17 +253,142 @@ fn a_harness_session_over_http() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// M1: in every mode where no client presents a token of its own, the binary refuses an address
+/// other machines can reach. Each run exits before it binds. The one mode that may bind there,
+/// `--token-key` with no `--token`, is checked by the binary's own
+/// `only_client_tokens_may_bind_beyond_loopback`, so no test listens on every interface.
 #[test]
 fn non_loopback_without_token_refused() {
     let root = temp_root("open");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_eucalyptus-mcp"));
-    command
-        .args(["serve", "--http", "0.0.0.0:0", "--root"])
-        .arg(&root)
-        .stdin(Stdio::null());
-    let (status, stderr) = refused_output(command);
-    assert!(!status.success());
-    assert!(stderr.contains("needs a token"), "{stderr}");
+    let issuer = DevIssuer::generate().unwrap();
+    let key = key_hex(&issuer);
+    let (token, _) = issuer
+        .issue("MCP-04", "test", Grants::all(), TokenSettings::default())
+        .unwrap();
+    let modes: [(&str, Vec<&str>); 3] = [
+        ("no flags", vec![]),
+        ("--task", vec!["--task", "MCP-04"]),
+        (
+            "--token-key with --token",
+            vec!["--token-key", &key, "--token", &token],
+        ),
+    ];
+    for (mode, flags) in modes {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_eucalyptus-mcp"));
+        command
+            .args(["serve", "--http", "0.0.0.0:0", "--root"])
+            .arg(&root)
+            .args(flags)
+            .stdin(Stdio::null());
+        let (status, stderr) = refused_output(command);
+        assert!(!status.success(), "{mode}");
+        assert!(stderr.contains("token of its own"), "{mode}: {stderr}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+fn key_hex(issuer: &DevIssuer) -> String {
+    issuer
+        .verifier()
+        .key()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn initialize(name: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": name, "version": "1" }
+    }})
+}
+
+/// `--token-key` with no `--token`: each client presents its own token, here on loopback.
+#[test]
+fn each_client_presents_its_own_token() {
+    let root = temp_root("clients");
+    let issuer = DevIssuer::generate().unwrap();
+    let (mut child, addr) = start(&root, &["--token-key", &key_hex(&issuer)]);
+    let (token, claims) = issuer
+        .issue("MCP-04", "test", Grants::all(), TokenSettings::default())
+        .unwrap();
+    let stranger = DevIssuer::generate().unwrap();
+    let (foreign, _) = stranger
+        .issue("MCP-04", "test", Grants::all(), TokenSettings::default())
+        .unwrap();
+
+    let none = request(&addr, "POST", &[], Some(&initialize("nobody")));
+    assert_eq!(none.status, 401);
+    assert_eq!(none.header("www-authenticate"), Some("Bearer"));
+    let wrong = request(
+        &addr,
+        "POST",
+        &[("Authorization", &format!("Bearer {foreign}"))],
+        Some(&initialize("stranger")),
+    );
+    assert_eq!(wrong.status, 401);
+    assert_eq!(wrong.body, none.body, "one answer for every cause");
+
+    let bearer = format!("Bearer {token}");
+    let opened = request(
+        &addr,
+        "POST",
+        &[("Authorization", &bearer)],
+        Some(&initialize("holder")),
+    );
+    assert_eq!(opened.status, 200);
+    let session = opened.header("mcp-session-id").unwrap().to_string();
+    let created = request(
+        &addr,
+        "POST",
+        &[("Mcp-Session-Id", &session)],
+        Some(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "tasks_create", "arguments": { "title": "Under my own token" }
+            }}),
+        ),
+    )
+    .body
+    .unwrap();
+    assert_eq!(created["result"]["isError"], false, "{created}");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // The call ran under the client's token, not one of the server's.
+    let entries = euc_agent_surface::AuditLog::for_project(&root).tail(8);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].token, Some(claims.id_hex()));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// MCP-27: `--task` issues one token for the run, and every HTTP session runs under it.
+#[test]
+fn a_task_run_has_one_token_across_sessions() {
+    let root = temp_root("task");
+    let (mut child, addr) = start(&root, &["--task", "MCP-27"]);
+    for name in ["first", "second"] {
+        let opened = request(&addr, "POST", &[], Some(&initialize(name)));
+        assert_eq!(opened.status, 200);
+        let session = opened.header("mcp-session-id").unwrap().to_string();
+        let created = request(
+            &addr,
+            "POST",
+            &[("Mcp-Session-Id", &session)],
+            Some(
+                &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "tasks_create", "arguments": { "title": name }
+                }}),
+            ),
+        )
+        .body
+        .unwrap();
+        assert_eq!(created["result"]["isError"], false, "{created}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let entries = euc_agent_surface::AuditLog::for_project(&root).tail(8);
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].token.is_some());
+    assert_eq!(entries[0].token, entries[1].token, "one token for the task");
     std::fs::remove_dir_all(&root).unwrap();
 }
 
