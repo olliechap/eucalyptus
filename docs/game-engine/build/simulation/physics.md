@@ -1043,6 +1043,24 @@ Spawns and teleports place a pawn by a downward probe and never rely on depenetr
 sheet (PHYS-29's D17 and Amendment 5). Nothing may key on a height field's contact `subshape2`:
 it is the triangle at and above `CORE_EXACT_GAP` and 0 below it (#466's F4).
 
+**The soak's head-on pairs (VER-05, #508; R131 to R140 of
+`reviews/phys25-prb-measurement-plan-review.md`).** With the head-on pairs the loopback soak's
+seed 3 raises one movement `Review`: tick 17385, client 2, 2.100404 m/s against 2.1. It is this
+WP's wall pop. The client crouches along a steep wall, three moves in a row end inside its skin,
+and at 17385 the wish turns away, so the 0.0067 m pop adds to the move. No pawn pushed it
+(`ci-logs/phys25-prb/r125-loopback-seed3-246107c3-diag.log`). The gate runs seed 1 only, which
+passes, so the gate carries no tag. The UDP soak's traced rerun raises one `Review` of the same class:
+tick 10111, client 9, 2.100404 m/s. The client crouches along a steep wall (normal +z), the moves
+from 10102 to 10110 end inside its skin, and the 0.0116 m pop adds when the wish turns away; again
+no pawn push and real inputs (`r125-udp-9a647747-diag.log`). The first UDP run's tick 7816 Review,
+2.2312 m/s, was not traced (`r120-udp-new-00cd3772.log`). PR B's done-when gains an A/B on
+loopback seed 3: tick 17385 clean with the mover and present bit for bit under `phys25`. It also
+gains the class of every UDP movement `Review`, traced with the soak's review window. PR B also makes `MoveResult` and
+`CharacterMovement` report, read-only, the depenetration's static pushes with their steep flags and
+the raw character push. With those, a wall pop can be told from a pawn pressing the client into a
+wall without a diagnostic (R140). If PR B slips, that report becomes its own PHYS WP. The UDP
+gate's `known_red` label for movement `Review`s comes off when PR B lands.
+
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
 | Milestone | Size | Depends on | Status |
