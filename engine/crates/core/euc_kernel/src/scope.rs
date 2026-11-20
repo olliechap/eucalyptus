@@ -60,6 +60,8 @@ impl<'scope> Scope<'scope, '_> {
         // `f`'s borrows end when the count below reaches zero, which is before this closure
         // returns, so the closure must not hold them as plain references (see `MaybeDangling`).
         let f = MaybeDangling::new(f);
+        #[cfg(test)]
+        let name = desc.name;
         let job = move || {
             let f = f.into_inner();
             if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
@@ -81,6 +83,10 @@ impl<'scope> Scope<'scope, '_> {
             if *pending == 0 {
                 state.done.notify_all();
             }
+            drop(pending);
+            // A test can hold the job here, in the tail the scope no longer waits for.
+            #[cfg(test)]
+            tests::after_count_lowered(name);
         };
         let job: Box<dyn FnOnce() + Send + 'scope> = Box::new(job);
         #[allow(unsafe_code)]
@@ -418,6 +424,61 @@ mod tests {
             priority: TaskPriority::Normal,
             tag: MemTag::Kernel,
         }
+    }
+
+    /// The name of the one scoped job `after_count_lowered` holds.
+    const HELD_JOB: &str = "euc.kernel.scope_test.held";
+
+    /// Set by `scope_job_tail_outlives_its_borrows`: where the held job reports that it has
+    /// lowered its scope's count, and where it then waits to be let go.
+    static HOLD: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+
+    /// Called by every scoped job in this crate's tests after it has lowered its scope's count
+    /// and before it returns. It holds the job named `HELD_JOB`, once, and no other.
+    pub(super) fn after_count_lowered(name: &'static str) {
+        if name != HELD_JOB {
+            return;
+        }
+        let Some((lowered, resume)) = lock(&HOLD).take() else {
+            return;
+        };
+        lowered.send(()).unwrap();
+        resume.recv().unwrap();
+    }
+
+    #[test]
+    fn scope_job_tail_outlives_its_borrows() {
+        // What Miri checks here, on every run: a scoped job is still returning after its scope
+        // has come back, and the data it borrowed is freed in that window. Nothing the job's
+        // closure borrowed may still be an argument of a call in progress then. Without
+        // `MaybeDangling`, Miri reports the `drop(data)` below as undefined behaviour; outside
+        // Miri the test only shows that the scope does not wait for the job's tail.
+        let (lowered_tx, lowered) = mpsc::channel::<()>();
+        let (resume, resume_rx) = mpsc::channel::<()>();
+        *lock(&HOLD) = Some((lowered_tx, resume_rx));
+        let jobs = JobSystem::new(1);
+        let data = Box::new(41u64);
+        let borrowed: &u64 = &data;
+        let (read_tx, read) = mpsc::channel::<u64>();
+        jobs.scope(|scope| {
+            scope.spawn(
+                JobDesc {
+                    name: HELD_JOB,
+                    ..desc()
+                },
+                move || read_tx.send(*borrowed + 1).unwrap(),
+            );
+            // Not a wait, so this thread cannot run the job itself: the worker has, by the
+            // time this returns.
+            assert_eq!(read.recv().unwrap(), 42);
+        });
+        // The scope is back, and the job is held just after lowering the count.
+        lowered.recv().unwrap();
+        drop(data);
+        resume.send(()).unwrap();
+        // The pool joins its worker, so the job's tail has run by the end of the test.
+        drop(jobs);
+        assert!(lock(&HOLD).is_none());
     }
 
     #[test]

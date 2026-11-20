@@ -163,8 +163,11 @@ Miri then found a second fault, there since KERN-03 was built and the one `std::
 the pool's job held the scoped closure as a plain value, so the closure's borrows were still
 arguments of a running call after the job lowered the count, while the caller could already free
 them. The job now holds the closure in a `MaybeDangling` (a `MaybeUninit`), takes it out, runs it and
-drops it before it touches the count. `parallel_for_visits_every_index_once` fails under Miri
-without it (`ci-logs/kern03-unwind-miri-a6e65d1.log`).
+drops it before it touches the count. Miri caught it in `parallel_for_visits_every_index_once`
+(`ci-logs/kern03-unwind-miri-a6e65d1.log`), but only on some schedules: an earlier Miri run of the
+same code had passed. `scope_job_tail_outlives_its_borrows` holds a job just after it lowers the
+count (a test-only seam in `Scope::spawn`) while the test frees what it borrowed, so Miri reports
+the fault on every run when the wrapper is removed.
 
 Follow-ups from that review, none of which holds this WP:
 - A `JobStats::hook_panics` counter, so a hook's caught panic is visible beyond the panic hook's
@@ -174,7 +177,8 @@ Follow-ups from that review, none of which holds this WP:
   `Profiler::set` drops the old hooks under its write lock (U6).
 - The Miri step names its `scope` tests by filter and does not check how many ran, and its
   must-run rule ignores `euc_kernel/Cargo.toml` and edits to the step's own test list (U8).
-- Miri runs one schedule; loom is not used (U7).
+- Miri runs one schedule in ci; run several seeds there. A Tree Borrows run. loom is not used
+  (U7, V6, V7).
 
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
