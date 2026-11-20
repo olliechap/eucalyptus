@@ -143,6 +143,10 @@ pub(crate) struct Search {
     f_limit: Option<f32>,
     end: Option<End>,
     pub(crate) expanded: usize,
+    /// Scratch for snapping the start and goals to the mesh, kept between searches.
+    cand: Vec<u16>,
+    /// The goal list's buffer while the goals are not a list, kept for the next search.
+    spare_goals: Vec<(PolyRef, Vec3)>,
 }
 
 impl Search {
@@ -177,6 +181,8 @@ impl Search {
             f_limit: None,
             end: None,
             expanded: 0,
+            cand: Vec::new(),
+            spare_goals: Vec::new(),
         }
     }
 
@@ -199,32 +205,36 @@ impl Search {
         self.end = Some(End::Failed(PathFailure::NoStartPoly));
         self.expanded = 0;
         self.f_limit = None;
+        let cand = &mut self.cand;
         let (sp, spos) = mesh
-            .nearest_poly(layer, start, extents, filter)
+            .nearest_poly_with(layer, start, extents, filter, cand)
             .ok_or(PathFailure::NoStartPoly)?;
         let frame = spos;
-        let snap = |p: WorldPos, ext: Vec3| mesh.nearest_poly(layer, p, ext, filter);
+        let mut snap = |p: WorldPos, ext: Vec3| mesh.nearest_poly_with(layer, p, ext, filter, cand);
+        // The list's buffer is taken out while the goals are read and always put back, in
+        // `goals` or in `spare_goals`, so a search that fails keeps it too.
         let mut list = match std::mem::replace(&mut self.goals, Goals::Polys(Vec::new())) {
-            Goals::Polys(mut list) => {
-                list.clear();
-                list
-            }
-            Goals::Radius { .. } => Vec::new(),
+            Goals::Polys(list) => list,
+            Goals::Radius { .. } => std::mem::take(&mut self.spare_goals),
         };
+        list.clear();
         let goals = match goal {
             PathGoal::Point(p) => {
-                let (gp, gpos) = snap(*p, extents).ok_or(PathFailure::NoGoalPoly)?;
+                let Some((gp, gpos)) = snap(*p, extents) else {
+                    self.goals = Goals::Polys(list);
+                    return Err(PathFailure::NoGoalPoly);
+                };
                 list.push((gp, gpos.relative_to(frame)));
                 Goals::Polys(list)
             }
             PathGoal::AnyOf(points) => {
-                list.extend(
-                    points
-                        .iter()
-                        .filter_map(|p| snap(*p, extents))
-                        .map(|(r, p)| (r, p.relative_to(frame))),
-                );
+                for p in points.iter() {
+                    if let Some((r, p)) = snap(*p, extents) {
+                        list.push((r, p.relative_to(frame)));
+                    }
+                }
                 if list.is_empty() {
+                    self.goals = Goals::Polys(list);
                     return Err(PathFailure::NoGoalPoly);
                 }
                 Goals::Polys(list)
@@ -236,7 +246,9 @@ impl Search {
                     0.0
                 };
                 let ext = Vec3::new(extents.x.max(r), extents.y, extents.z.max(r));
-                snap(*center, ext).ok_or(PathFailure::NoGoalPoly)?;
+                let found = snap(*center, ext);
+                self.spare_goals = list;
+                found.ok_or(PathFailure::NoGoalPoly)?;
                 Goals::Radius {
                     center: center.relative_to(frame),
                     radius: r,

@@ -187,7 +187,9 @@ warm pool for fast starts, `run_until` and input injection, and call-log replay.
 **Read first.** Module spec Sessions and task slicing step 8; `sessions.rs`; the kernel's headless
 `App`.
 
-**Tests.** `process_session_survives_game_panic`, `replayed_call_log_gives_same_hash`, `pool_reuses_warm_process`.
+**Tests.** `process_session_survives_game_panic`, `replayed_call_log_gives_same_hash`, `pool_reuses_warm_process`,
+`process_sessions_share_the_session_cap`, `an_idle_expired_process_session_is_swept`, `warm_pools_are_capped`,
+`a_plugin_outside_the_project_is_refused`, `a_replayed_log_runs_only_session_tools`.
 
 **Settings.** `mcp.session_pool_size`, `mcp.session_default_wall_s`, `mcp.session_default_memory_mb`,
 `mcp.deterministic_workers` live.
@@ -1085,6 +1087,30 @@ Still open:
 timed-out calls with no frame running leave the queue bounded.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sync lane).
+
+### MCP-30 A server-wide child budget across HTTP sessions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-04, MCP-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
+Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
+registry for each MCP session (`Maker::make`), and it allows 32 of those. Over HTTP the bound is
+32 × (8 live, plus 4 warm pools of `pool_size` idle children, plus one UDP session of up to 33
+children): bounded, but not the "8 on one server" that the `MAX_SESSIONS` doc
+(`euc_engine_mcp/src/sessions.rs`) and the module spec say. Process children, live, idle and UDP,
+count against one budget shared by every registry `Maker` builds, or the `MAX_SESSIONS` doc and
+the module spec's sentence say plainly that the cap is per HTTP session. Either way they say which.
+
+**Tests.** With two registries from one `Maker`, opening process sessions in both stops at the
+server-wide budget (if the budget is built). `a_replayed_log_runs_only_session_tools`' behavioural
+half asserts that the refused call's error names the missing permission: today the planted call is
+refused by its schema too (`replay_calls` adds `"session"`, and `tasks_create` takes no extra
+properties), so the test passes under `Grants::all()`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
+alongside MCP-04's M2 by its reviewer.
 
 ## Module rules for implementers
 

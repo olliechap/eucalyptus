@@ -157,11 +157,13 @@ to check. Until games register their own components, sessions have `Name`, `Tran
 `Velocity`, and a `motion` system that moves transforms by their velocity.
 
 `session_open` with `"mode": "process"` runs the world in a child `eucalyptus-session` process,
-and `"plugin": "path/to/libgame.so"` loads a game's plugin library into it. A game that panics,
+and `"plugin": "path/to/libgame.so"` loads a game's plugin library into it; the library must be
+inside the project folder. A game that panics,
 runs past `wall_s` or grows past `memory_mb` ends that session only, and the server keeps going.
 Warm children (`mcp.session_pool_size`) make these sessions quick to open. Save a session's
 `session_call_log` result to a file and `eucalyptus-mcp replay FILE` runs it again and checks the
-state hash matches.
+state hash matches. A replay may only open a session and read and change its world, whatever
+tools the file names.
 
 Settings come from the `.settings.ron` file beside each module spec
 ([settings.md](game-engine/settings.md)). `settings_set` refuses a setting the engine does not
