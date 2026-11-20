@@ -1,6 +1,7 @@
 //! `harness:soak` (VER-05): the players stand in pairs inside a walled yard. Each one aims at
-//! the nearest player it draws, walks into its partner and pushes, backs off, jumps, strafes,
-//! sprints, fires a hitscan rifle and reloads, on a 600-tick loop the pair shares. The server
+//! the nearest player it draws, its partner at the start, walks head-on into it and pushes,
+//! backs off, jumps, strafes, sprints, fires a hitscan rifle and reloads, on a 600-tick loop the
+//! pair shares. The server
 //! runs anti-cheat's server plugin with every engine validator; every client runs the
 //! integrity plugin (`DevNull` on a dev server).
 //!
@@ -92,15 +93,27 @@ pub fn moves(buttons: &[&str]) -> bool {
     buttons.iter().any(|b| b.starts_with("move_"))
 }
 
-/// Pair `i / 2` along x: one player at z = 5 facing +Z, its partner 8 m further on facing back.
+/// Pair `i / 2` along x, 3.2 m apart: one player at z = 5 facing +Z, its partner
+/// [`PARTNER_M`] further on facing back.
+///
+/// The pairs make the soak's pushes on purpose (PHYS-25 PR B, R98 and R109 of
+/// `reviews/phys25-prb-measurement-plan-review.md`): a partner is nearer than any other player,
+/// so each player aims at its partner and the script's first 90 ticks walk the pair head-on into
+/// each other. Every pawn moves against the others' poses from the tick before, so a pair
+/// closing in one tick overlaps by design, whatever the controller, and each pushes the other.
+/// No pair starts overlapped: partners stand 1.7 m apart at the skins.
 pub fn place(i: usize) -> (WorldPos, f32) {
     let x = -16.0 + 3.2 * (i / 2) as f64;
     if i.is_multiple_of(2) {
         (wp(x, 0.0, 5.0), std::f32::consts::PI)
     } else {
-        (wp(x, 0.0, 13.0), 0.0)
+        (wp(x, 0.0, 5.0 + PARTNER_M), 0.0)
     }
 }
+
+/// How far a player's partner starts from it, metres: under the 3.2 m between pairs, so each
+/// player's nearest is its partner.
+pub const PARTNER_M: f64 = 2.4;
 
 /// A client's look: at the chest of the nearest other player as this client draws it.
 pub fn aim(world: &mut World, _i: usize) -> Option<(f32, f32)> {

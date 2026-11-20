@@ -796,8 +796,17 @@ struct PushTrace {
     pushed: Vec<Option<[f64; 3]>>,
     least: Vec<(f64, usize, u64)>,
     events: Vec<Vec<(u64, usize, &'static str, f64)>>,
-    /// Each client's largest correction, metres, and the frame it came.
-    largest: Vec<(f32, u64)>,
+    /// Each client's largest correction, metres, the frame it came, and the script's buttons
+    /// over the 30 frames before it.
+    largest: Vec<(f32, u64, Vec<&'static str>)>,
+    /// Frames on which the server ran each client on a synthesised input frame (its own was
+    /// late or lost).
+    synth: Vec<Vec<u64>>,
+    /// Each client's nearest other pawn on every frame: (frame, gap at the skins' centres, who).
+    nearest: Vec<Vec<(u64, f64, usize)>>,
+    /// The same as each client draws it: its predicted pawn against the others' poses in its
+    /// world (frame, gap).
+    drawn_nearest: Vec<Vec<(u64, f64)>>,
 }
 
 impl PushTrace {
@@ -808,7 +817,10 @@ impl PushTrace {
             pushed: vec![None; n],
             least: vec![(f64::INFINITY, 0, 0); n],
             events: vec![Vec::new(); n],
-            largest: vec![(0.0, 0); n],
+            largest: vec![(0.0, 0, Vec::new()); n],
+            synth: vec![Vec::new(); n],
+            nearest: vec![Vec::new(); n],
+            drawn_nearest: vec![Vec::new(); n],
         }
     }
 
@@ -840,6 +852,7 @@ impl PushTrace {
                     }
                 }
             }
+            self.nearest[i].push((frame, near.0, near.1));
             if near.0 < self.least[i].0 {
                 self.least[i] = (near.0, near.1, frame);
             }
@@ -863,16 +876,51 @@ impl PushTrace {
                 } else {
                     "same tick"
                 };
-                self.events[i].push((m.tick, j, how, near.0));
+                self.events[i].push((frame, j, how, near.0));
             }
             self.pushed[i] = Some(total);
         }
         self.prev = cur;
     }
 
+    fn observe_client(&mut self, i: usize, frame: u64, world: &mut World) {
+        if !self.on {
+            return;
+        }
+        let at = |w: &World, e: Entity| w.get::<WorldTransform>(e).map(|t| t.position.0);
+        let own: Vec<Entity> = world
+            .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+            .iter(world)
+            .collect();
+        let others: Vec<Entity> = world
+            .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
+            .iter(world)
+            .collect();
+        let Some(p) = own.first().and_then(|&e| at(world, e)) else {
+            return;
+        };
+        let gap = others
+            .iter()
+            .filter_map(|&e| at(world, e))
+            .map(|q| (p.x - q.x).hypot(p.z - q.z) - 0.7)
+            .fold(f64::INFINITY, f64::min);
+        self.drawn_nearest[i].push((frame, gap));
+    }
+
+    fn synthesized(&mut self, i: usize, frame: u64) {
+        if self.on {
+            self.synth[i].push(frame);
+        }
+    }
+
     fn correction(&mut self, i: usize, frame: u64, moved: f32) {
         if self.on && moved > self.largest[i].0 {
-            self.largest[i] = (moved, frame);
+            let mut buttons: Vec<&'static str> = (frame.saturating_sub(30)..=frame)
+                .flat_map(|f| soak::script(i, f).iter().copied())
+                .collect();
+            buttons.sort_unstable();
+            buttons.dedup();
+            self.largest[i] = (moved, frame, buttons);
         }
     }
 
@@ -892,13 +940,26 @@ impl PushTrace {
                 ev.first()
             );
         }
-        for (i, &(m, f)) in self.largest.iter().enumerate() {
+        for (i, (m, f, buttons)) in self.largest.iter().enumerate() {
+            let (m, f) = (*m, *f);
             let near: Vec<_> = self.events[i]
                 .iter()
                 .filter(|e| e.0 + 30 >= f && e.0 <= f + 30)
                 .collect();
+            let synth: Vec<_> = self.synth[i]
+                .iter()
+                .filter(|&&s| s + 30 >= f && s <= f)
+                .collect();
+            let closest = self.nearest[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let drawn = self.drawn_nearest[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
             println!(
-                "correction trace: client {i}: largest {m:.3} m at frame {f}; its pushes within 30 ticks {near:?}"
+                "correction trace: client {i}: largest {m:.3} m at frame {f}; its pushes within 30 frames {near:?}; its buttons over the 30 frames before {buttons:?}; synthesised input frames in them {synth:?}; its closest pawn in them on the server (frame, gap m, client) {closest:?}, as the client draws it (frame, gap m) {drawn:?}"
             );
         }
     }
@@ -1318,6 +1379,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 if conns[i].is_none() || !synced || own.is_none() {
                     row.unstable_ticks += 1;
                 }
+                push_trace.observe_client(i, frame, &mut lock(&scene.clients[i].world));
                 let now = counters_light(&scene, i);
                 if now.corrected > t.last.corrected {
                     row.corrections += 1;
@@ -1355,6 +1417,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 {
                     t.synthesized_seen = stats.synthesized;
                     t.synthesized_at.push_back(server_tick);
+                    push_trace.synthesized(i, frame);
                     if t.synthesized_at.len() > 64 {
                         t.synthesized_at.pop_front();
                     }
