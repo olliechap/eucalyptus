@@ -692,6 +692,25 @@ when xtask itself is reached.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 
+### BUILD-24 Test-only features never reach a shipped game build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the Decision Maker's ruling on PR #538
+(`reviews/plat02-plat05-pr538-review.md` Q6, Q13). `xtask check-test-hooks` refuses test-only cargo
+features (such as `euc_platform`'s `test-crash-gate` and `test-net`) in the workspace's normal
+build, but nothing checks a game's own build: a game crate could turn one on and ship it.
+- Add the check where a game build is made, in xtask or the packaging step: resolve the features of
+  the build being packaged and refuse any test-only feature, naming the crate that turned it on.
+- Keep the list of test-only features in one place, read by both checks.
+
+**Tests.** A fixture game crate that turns on a test-only feature is refused; one that does not
+passes.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
