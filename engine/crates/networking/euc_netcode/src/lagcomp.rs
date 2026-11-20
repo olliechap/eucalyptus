@@ -191,11 +191,12 @@ pub const LATE_DELAY_BUCKETS: usize = 17;
 /// What became of a connection's late claims (NETC-25 PR 2): claims from frames that arrived
 /// after their tick ran synthesised. Each claim lands in exactly one of `matched`, `expired`,
 /// `unmatched`, `duplicate`; `overflow` also counts the claims a full queue let go (each also
-/// classified as if expired). A matched claim's verdict is judged against the values the server
+/// classified as below). A matched claim's verdict is judged against the values the server
 /// stored at the shot's tick; it never changes damage.
 ///
-/// Anti-cheat's accounting (the delegated review's Resolution, 2026-11-19): a late claim counts
-/// where its on-time twin would, or worse. A matched verdict that disagrees (`ServerOnly`, any
+/// Anti-cheat's accounting (the delegated review's Resolution, 2026-11-19, with its amendment of
+/// 2026-11-20 for `expired` and `duplicate`): a late claim counts where its on-time twin would,
+/// or worse. A matched verdict that disagrees (`ServerOnly`, any
 /// `Rejected`) goes into [`VerdictCounts`] as on time; one that agrees (`Confirmed`, `Adjusted`,
 /// `Miss`) goes only into `agreed` here, so it never improves agreement. Unmatched late claims
 /// go into [`VerdictCounts::unmatched`] too.
@@ -207,11 +208,15 @@ pub struct LateClaimCounts {
     pub agreed: u64,
     /// Of `matched`: `Rejected(FireRate)`, on a shot that overdrew its weapon's bucket.
     pub fire_rate: u64,
-    /// Past the window, naming a shot the server fired with no claim: the shot stays unclaimed.
+    /// No verdict, naming a shot fired with no claim inside the claim's own match window (one a
+    /// record was made for): counted once per shot, and the shot stays unclaimed.
     pub expired: u64,
-    /// Naming no shot the server fired: also in [`VerdictCounts::unmatched`].
+    /// Every other claim with no verdict (a shot never fired, one already claimed or already
+    /// counted `expired`, one outside the window): also in [`VerdictCounts::unmatched`], as on
+    /// time.
     pub unmatched: u64,
-    /// Naming a shot already claimed, on time or late: no verdict.
+    /// A second copy of a frame the input buffer flagged `repeat` (different claims for a tick
+    /// already handed over): no verdict.
     pub duplicate: u64,
     /// Let go by a full queue, oldest first (each also classified as above).
     pub overflow: u64,

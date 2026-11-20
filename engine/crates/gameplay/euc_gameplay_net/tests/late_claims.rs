@@ -7,10 +7,11 @@
 //!   same run again (it is deterministic) with that claim put into the server's inputs on the
 //!   shot's own tick. Verdict, trace, rewind, claim and weapon are equal; the damage the target
 //!   takes is identical in the two runs, and to the held-back run with late claims switched off.
-//! - **Late on purpose (L11).** A client predicting fire at twice the weapon's rate sends claims
-//!   for shots the server never fires. Held back in half of its frames, so those claims arrive
-//!   late, it gets an ACHT-01 unmatched share no lower than the same client on time: a late
-//!   claim that matches nothing counts as one on time does.
+//! - **Cheats (L11, the #509 review's Q2).** Every claim's class is counted by a model of the
+//!   amended Resolution over what the server took and fired, independent of the book, and the
+//!   compensator's classes and ACHT-01's `unmatched` must equal it exactly: a client predicting
+//!   fire at twice the weapon's rate with half its frames held back, a targeted cheat whose late
+//!   frames name its own unclaimed and claimed shots, and a resync inside the window.
 //! - **0% loss (L11).** With nothing late, nothing is queued, matched or counted, and every
 //!   verdict and damage event is the same as with late claims switched off.
 

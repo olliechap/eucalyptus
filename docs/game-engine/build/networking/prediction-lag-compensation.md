@@ -2783,19 +2783,38 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   wire; until then the soak's heard tick stays the proxy.
 - **Anti-cheat.** A late verdict that agrees (Confirmed, Adjusted, Miss) never enters an
   agreement measure (`LateClaimCounts::agreed`); one that disagrees counts as on time. A late
-  claim on an overdrawn shot is `Rejected(FireRate)`. A claim with no verdict is classified once
-  by a ring of the client's last `2h + 1` ticks of fired shots: a shot fired with no claim
-  (`expired`), a shot already claimed (`duplicate`), or none (`unmatched`, which also counts in
-  ACHT-01's `unmatched`). Late rows the line-of-sight sampler cannot view are counted per
+  claim on an overdrawn shot is `Rejected(FireRate)`. A claim with no verdict is classified once,
+  by a ring of the client's last `2h + 1` ticks of fired shots, as the amendment below says:
+  `expired` only for a shot fired with no claim in the claim's own match window, once per shot;
+  `duplicate` only for the buffer's repeat copies; every other claim `unmatched`, which also
+  counts in ACHT-01's `unmatched`. Every clear classifies the queue first. The soak reports give
+  the server's classes per run. Late rows the line-of-sight sampler cannot view are counted per
   connection. Filed: ACHT-14 (a selective-withholding signal) and ACHT-15 (line-of-sight sampling
   for shots with no claim).
 - **Bounds and cost.** Per client `4h` queued claims, `4(h + 1)` records and `4(2h + 1)` fired
   shots, allocated when the client is first seen; a full queue lets its oldest go, counted
   `overflow`. A steady tick allocates nothing beyond each verdict's event (`tests/late_alloc.rs`).
-  150 clients, each firing every tick with 15% of frames synthesised and every claim late, cost
-  the book 34 µs a tick on average and 121 µs at worst (release, one 4-core cloud host).
+  The queue is matched against each tick's new records only; a claim is tried against every
+  record once, when it arrives. Release, one 4-core cloud host, 150 clients
+  (`ci-logs/netc25-pr2/late-alloc-release-<head>.log`): each firing every tick with 15% of frames
+  synthesised and every claim late, the book costs 33 µs a tick on average; with every client
+  hostile (every frame synthesised and two late frames of 4 forged claims a tick, so every queue
+  sits at its cap and lets 8 claims go a tick), 254 µs at one shot a tick and 536 µs at 5 shots a
+  tick (records at their cap), with nothing allocated. The single worst ticks (up to a few ms)
+  are the shared host's.
 - **Lifecycle.** A client's book is cleared when it leaves, when its pawn changes (respawn or a
-  new owner), when a recorded weapon goes and on a resync-sized timing report.
+  new owner), when a recorded weapon goes, on a resync-sized timing report and when late claims
+  are switched off; each clear first classifies and counts the queued claims.
+- **Resolution amendment (delegated review, 2026-11-20): late-claim classes**
+  (`reviews/netc25-pr509-review.md`, Q1). This replaces (d) and (e) of the 2026-11-19 Resolution
+  (`reviews/netc25-plan-review.md`); every other clause stands.
+  - (d) **Expired** means: a claim with no verdict that names a shot fired with no claim in its
+    own match window, [T, min(T+h, R)]. It is counted `expired` once per fired shot. Any other
+    claim with no verdict is `unmatched`.
+  - (e) **Duplicate** means only a second copy of a frame that the input buffer flags as a
+    repeat. A claim for a shot already claimed or already accounted for is `unmatched`, as on
+    time.
+  - Claims dropped by any clear are classified first.
 - **Unchanged** (L13, L16): the flood cap, the catch-up order, the window, the wire and its
   message versions, the handshake, crypto, `layers.ron`, `pre-merge.ron`, the capture format,
   and the `=` pins.
@@ -2803,17 +2822,30 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   scene with a target that takes damage, the shooter's uplink held back `k` ticks for every `k`
   to past `h`, every late verdict at delays 1 to 16 equals the same claim put in on time
   (verdict, trace, rewind, claim, weapon), and the damage events are identical with the claim on
-  time and with late claims off. The late-on-purpose cheat: a client predicting fire at twice the
-  weapon's rate, held back in half its frames, gets an ACHT-01 unmatched share no lower than on
-  time. At 0% loss nothing is queued, matched or counted and every verdict and damage event is
+  time and with late claims off. The cheat tests (Q2) count every claim's class with a model of
+  the amended rules over what the server took (each tick's real or synthesised frame, on-time
+  claims, late frames handed over, the resync count), its `WeaponFired` events and its on-time
+  verdicts, never the book or its counters, and require the compensator's classes and ACHT-01's
+  `unmatched` to equal the model's exactly: the withholding cheat (a client predicting fire at
+  twice the weapon's rate, half its frames held back; every forged late claim is unmatched or
+  judged, none `expired` or `duplicate`); a targeted cheat whose late frames name its own
+  unclaimed shots four times past `h` and its claimed shots inside it (one `expired` per shot,
+  nothing `duplicate`); and a resync inside `h` with forged claims queued. Against the book as
+  first reviewed (1063f893) all three fail (`mutations/old-accounting-1063f893.log`). At 0% loss nothing is queued, matched or counted and every verdict and damage event is
   as with late claims off. Unit tests for the wrong shot, the shot byte's wrap, forged and
   replayed claims, expiry at and past `h`, the queue's cap, a claimed shot, a real tick inside a
-  run and past the first real tick, and each lifecycle clear.
+  run and past the first real tick, an unclaimed shot taking one `expired`, each lifecycle clear
+  (respawn, resync, leave, weapon despawn, a live pawn given to another connection, a
+  reconnect) and its counting of the queue. In `euc_netcode`,
+  `late_claims_are_handed_over_for_synthesised_ticks_only` covers the buffer's hand-over.
 - **Mutations** (P2-20 and L12, each turning a named test red; logs in
   `ci-logs/netc25-pr2/mutations/`): `h` = 0; `h` unbounded; accepting a shot claimed on time;
   matching without the shot number; a late claim that applies damage; a queue with no cap; late
   unmatched claims counted nowhere; the window widened with no `R`; judging by re-trace; no
-  FireRate path for late claims; `h` from the send interval.
+  FireRate path for late claims; `h` from the send interval. After the #509 review
+  (`mut2.py`, at d4ece5ed): late unmatched claims counted nowhere again; `expired` not taking the
+  shot; `duplicate` for a claimed shot; a clear without counting; the buffer handing over real
+  ticks' claims; the buffer never flagging a repeat. Each turns a named test red.
 - **The grader** (P2-26 (4)). Both soak forms are strict (`SoakConfig::strict_unfired`): a shot
   with no verdict fails the run unless the shot paths account for it
   (`ShotPaths::late_claim_failure`): a phantom (NETC-39's row, reported), or a claim that never
@@ -2837,7 +2869,10 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
   - **P2-24.** At 0% over UDP no shot whose client fired it stayed unheard, so no IO receive time
     had to be set against a take. The 2-minute seed-3 run judged 6 claims late, one 11 ticks
     after its frame, beside 32 margin-drift and 19 flood-cap synthesised ticks with no loss
-    (NETC-36's and NETC-37's ground).
+    (NETC-36's and NETC-37's ground). The base run had no flood-cap ticks; the cap and its logic
+    are unchanged (the buffer's diff only bounds the trace of `Flooded` events), so this is
+    taken to be the host, and the one late verdict's IO receive time against its take is named
+    with the other UDP rows (the #509 review, Q9).
   - **Latency.** Verdict p50, p99 and largest equal to base in every loopback pair (10, 12 and
     12 or 13 ticks); over UDP p50 and p99 within a tick of base, and the largest within a tick
     but for the seed-3 0% run's 22 (base 14), in the run whose one claim came 11 ticks late in a
@@ -2845,7 +2880,11 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
 - **The target at connect** (P2-23). Every client's input-buffer target sits at the 3-tick clamp
   for its first 400 takes (6.7 s), then falls 1/8 tick a second; from 60 s after connect its p99
   is 0.66 at 0% loss and 1.47 at 1% on loopback. The window's p99 of 3.0, at base and head alike,
-  is that warm-up's. Filed as NETC-40.
+  is that warm-up's. Filed as NETC-40. Over UDP the steady-state p99 is 2.13 to 2.99 at 0%, as at
+  base, so it is not only the warm-up there (Q8, in NETC-40's scope).
+- **Follow-up** (Q10). The netcode side of the take (`ServerInputs::late_claims`' per-connection
+  `Vec`, appended by `drain_late_claims`) grows once per connection and is in no allocation
+  check; it joins one when the plugin has one.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
@@ -3278,7 +3317,11 @@ target's p99 is 3.0 at base and head alike, so the overall p99 C12 named is the 
   first margins), and what a client loses if it starts lower: late frames in its first seconds,
   each a synthesised tick.
 - Decide with data: start from the first measured margins, or fall faster while nothing is late.
-  Keep the 3-tick clamp and the steady-state behaviour unchanged.
+  Keep the 3-tick clamp unchanged.
+- Over UDP at 0% loss the steady-state p99 (from 60 s after connect) is 2.13 to 2.99 ticks, at
+  base and head alike, against 0.66 on loopback (the #509 review, Q8). Say what holds it there
+  (the IO thread's receive times against the take, host stalls, or the margins' spread) and
+  whether it should move.
 
 **Done when.** The soak's `target_clamp_longest_ticks` is at most 120 (2 s) at 0% and 1% loss on
 loopback, with no rise in late frames or unheard shots over the first 60 s;
