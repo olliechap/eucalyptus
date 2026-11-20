@@ -109,7 +109,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | UI-03 | review |
+| P3a | M | UI-03 | done |
 
 **Goal.** Inherited properties (font, colour), box shadows, `em` units.
 
@@ -118,6 +118,8 @@ dependency, so the editor can use it later (editor-shell v2).
 **Done when.** `cargo test -p euc_ui_core -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** Restyle cost stays local to changed subtrees.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B6; record `reviews/done-sweep/UI-05.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### UI-06 World-space markers and the rotating minimap
 

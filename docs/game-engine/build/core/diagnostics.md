@@ -142,7 +142,7 @@ timeline as CPU zones.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-04 | review |
+| P3a | M | DIAG-04 | done |
 
 **Goal.** An in-game overlay (toggled by a key) shows frame, memory, jobs and net pages from metrics,
 drawn with `euc_ui` by the client.
@@ -162,12 +162,9 @@ drawn with `euc_ui` by the client.
 **Notes (implementer).** The client draws the overlay into the game's own UI tree (`Client::update_ui` or `Client::overlay_ui`), since the client has no font of its own; a game with no UI tree shows none. `ClientDesc::new` starts it hidden so screenshot goldens do not change, and the key works from the start. The manual check in a windowed game has not been done here (the cloud session has no display); `overlay_draws_frame_page_rows` checks the panel's rows, glyphs and sparklines on the CPU, and a CPU render of the frame page is on the dashboard.
 
 Still open:
-- Person check: the manual check from Done when, in a windowed game that has a UI tree, on a machine
-  with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default)
-  cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game,
-  and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame`
-  shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the
-  game and the OS here.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B9, with the display check carried to VER-23; record `reviews/done-sweep/DIAG-06.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### DIAG-07 Capture sessions
 

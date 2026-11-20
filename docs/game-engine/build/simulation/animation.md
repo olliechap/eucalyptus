@@ -82,7 +82,7 @@ in and out, sections and notifies, started by gameplay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ANIM-05 | review |
+| P3a | M | ANIM-05 | done |
 
 **Goal.** Aim offsets (2D additive blend by pitch and yaw), look-at for heads and hand IK that keeps
 the off hand on a weapon socket.
@@ -94,6 +94,8 @@ the off hand on a weapon socket.
 **Review.** IK raycasts stay outside the job.
 
 **Implementer notes.** None of the three raycasts: they read the pose, the skeleton and a model-space target, so they can run inside the job. `AimOffset` takes poses directly (one per point), measured from its (0, 0) pose rather than from rest; a graph node and a clip-sampling constructor are left for when a game authors aim clips. `LookAt` limits a cone around the animated facing, not separate yaw and pitch limits. Nothing drives them from ECS yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A5 (sample, passed); record `reviews/done-sweep/ANIM-04.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### ANIM-05 Sockets and the retarget map
 

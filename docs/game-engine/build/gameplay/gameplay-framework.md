@@ -187,7 +187,7 @@ sweeps on animation notifies (the slice's melee weapon).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | review |
+| P3a | M | GAME-02 | done |
 
 **Goal.** Interactables (doors, switches, pickups) with focus, prompts and use requests, enough for
 the slice's ammo and health pickups.
@@ -197,6 +197,8 @@ the slice's ammo and health pickups.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Inventory proper is GAME-17.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A8; record `reviews/done-sweep/GAME-10.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-11 Missions: objectives, fail and retry
 

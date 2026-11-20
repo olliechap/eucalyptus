@@ -192,7 +192,7 @@ rollback; locked cvars stay locked.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PKG-01 | review |
+| P3b | L | PKG-01, PLAT-02, PKG-03 | review |
 
 **Goal.** A crash from a shipped Linux client or dedicated server reads as function names. The
 packer publishes each binary's symbol table to a static store keyed by the binary's own GNU

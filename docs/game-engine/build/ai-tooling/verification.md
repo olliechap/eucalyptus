@@ -863,6 +863,7 @@ failure has a WP.
 
 Still open:
 - Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
+- Person check: DIAG-06: the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
 
 ## Module rules for implementers
 

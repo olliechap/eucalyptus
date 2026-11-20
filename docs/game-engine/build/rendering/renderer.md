@@ -737,7 +737,7 @@ with an insertion point. Provisional on: KERN-17 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-18 | review |
+| P3c | L | REND-18 | done |
 
 **Goal.** A canvas quad draws with alpha, additive or multiply blending; overlapping shadows and
 other stamps darken once through ink layers; the canvas takes a multiply-and-add grade before its
@@ -951,13 +951,15 @@ RHI tests `existing_blend_modes_keep_their_pipeline_keys` and
 `multiply_blending_scales_the_destination` and `max_blending_keeps_the_larger`, and the RHI spec's
 sentence. The canvas work follows: `CanvasBlend` (`canvas/blend.rs`), ink layers (`canvas/ink.rs`),
 the grade and the soft disc, which goes through `add_texture` so `reupload_all` restores it. No
-golden changed. Provisional on: REND-18 (review).
+golden changed.
 
 The `euc_rhi` protected-area sign-off on 700dcbc6 was given in
 `reviews/rend19-pr260-review.md` (delegated RHI review).
 
 Follow-up (after REND-21): `rotated_stamps_keep_their_corners` pins that a stamp's coverage keeps
 its pivot, flip and turn (the review's R4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B2, with the architect's sign-off for `euc_rhi` cited from `reviews/rend19-pr260-review.md`:11 and :187; record `reviews/done-sweep/REND-19.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### REND-20 Canvas lighting: ambient, 2D lights and emissive masks
 

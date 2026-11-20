@@ -217,7 +217,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | REND-07 | review |
+| P3a | M | REND-07 | done |
 
 **Goal.** Lighting publishes its froxel light lists and packed lights, the sun's cascades and the
 probe volume, per view, through the renderer's forward-lighting contract (group 2 bindings 2..=9 of
@@ -276,6 +276,8 @@ the golden's shadow control (and test 13) run sun-only, since beside the design'
 the 20-lux sun is a few percent of the light and the slat's shadow cannot show as a 5% ratio. The
 golden's equality runs on the design's scene unchanged: every compared pixel is within the tight
 bound.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B4 (sample, passed its conformance read against the v2 design); record `reviews/done-sweep/LGT-14.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### LGT-16 Froxel lighting volume
 

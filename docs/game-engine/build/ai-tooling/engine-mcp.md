@@ -43,7 +43,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-02 | review |
+| M1 | L | REFL-02 | done |
 
 **Goal.** A module declares a tool as an annotated function; the macro generates its `ToolDesc`
 (schema from the argument type's `Reflect` info, description from the doc comment, the permission
@@ -72,6 +72,8 @@ the problem.
 
 **Review.** Tool names and schemas the ported tools expose are unchanged (existing contract and
 stdio tests pass untouched).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A4, with the architect's sign-off (delegated) for its `engine/layers.ron` row and edges; record `reviews/done-sweep/MCP-01.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### MCP-02 Capability tokens and quotas
 
