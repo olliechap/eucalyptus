@@ -111,6 +111,19 @@ it segfault; the parent checks the report file); `panic_writes_report`.
 **Review.** A person reviews the signal path (module spec). No allocation, lock or formatting in the
 handler.
 
+**Built (two threads crashing together).** The first thread into the signal handler owns the
+report. A thread that crashes while it writes waits in the handler, up to
+`CONCURRENT_CRASH_WAIT_MS` (5 s), for the owner's raise to end the process, then ends it itself; a
+second fault on the owner raises at once. The wait uses `clock_gettime(CLOCK_MONOTONIC)` and
+`nanosleep` only. Tests in `tests/crash.rs`, driven through the `test-crash-gate` feature (dev
+builds only, refused in a normal build by `xtask check-test-hooks`) with no timing dependence:
+`a_second_crashing_thread_waits_for_the_first_threads_report`,
+`a_stuck_first_thread_cannot_hang_the_process` and
+`a_fault_inside_the_handler_ends_the_process_at_once`; in `src/crash.rs`,
+`the_first_thread_in_owns_the_report_and_only_it_is_nested` and
+`the_wait_deadline_counts_whole_milliseconds`. Checked for the macOS target with `cargo check`
+only; the macOS tests have never run.
+
 Still open:
 - The Windows half of Steps is agent work to build first: the vectored exception handler, a stack on
   Windows, and Windows cases in `tests/crash.rs`, which is `cfg(unix)` today (platform spec, Still
@@ -788,6 +801,21 @@ build id, by file name only, so frames inside a game plugin or a system library 
 Runtime shared libraries in a shipping pack are neither published nor stripped by the packer
 today (TELE-06 PR review); this WP's packaging side publishes and strips them as it does the
 executable.
+
+**Spec.** Module spec, crash handling.
+
+### PLAT-20 Crash reports for stack overflows on every thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-02 | todo |
+
+**Scope.** The crash hook registers its 64 KiB alternate signal stack only for the thread that
+installs it. Other threads rely on the smaller alternate stacks Rust's standard library gives the
+threads it spawns, and a thread made by foreign code has none, so a stack overflow there ends the
+process with no report (reviews/done-sweep/batch5-ruling-b.md, P11 N1). Give every thread the
+engine starts an alternate stack big enough for the handler, say what a foreign thread gets, and
+test an overflow on a thread that did not install the hook. Off the P3b to P4 gate.
 
 **Spec.** Module spec, crash handling.
 
