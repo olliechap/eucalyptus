@@ -177,8 +177,8 @@ Follow-ups from that review, none of which holds this WP:
   `Profiler::set` drops the old hooks under its write lock (U6).
 - The Miri step names its `scope` tests by filter and does not check how many ran, and its
   must-run rule ignores `euc_kernel/Cargo.toml` and edits to the step's own test list (U8).
-- Miri runs one schedule in ci; run several seeds there. A Tree Borrows run. loom is not used
-  (U7, V6, V7).
+- Miri runs one schedule in ci; run three seeds of the kernel's `scope` tests there (about 100 s
+  each on four cores, so about 5 minutes more). A Tree Borrows run. loom is not used (U7, V6, V7).
 
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
