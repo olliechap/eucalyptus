@@ -1089,8 +1089,9 @@ of the ledger's lock. `eucalyptus-mcp`'s `Maker` makes one ledger for the run an
 registry, and in `--task` mode issues the run's token once, in `Maker::new`. Tests:
 `registries_sharing_a_ledger_share_a_tokens_quota` (`euc_agent_surface`),
 `two_sessions_with_one_token_share_the_minute_quota` and `delete_then_initialize_keeps_quota_use`
-(`http.rs`), `a_task_run_has_one_token` (the binary) and `a_task_run_has_one_token_across_sessions`
-(`tests/http.rs`). Plan and ruling: `plans/mcp04-mcp27-plan.md`,
+(`http.rs`), `a_task_run_has_one_token` and `a_runs_registries_share_one_ledger` (the binary:
+two registries from one `Maker`, in `--token-key` and in `--task` mode, share a token's minute) and
+`a_task_run_has_one_token_across_sessions` (`tests/http.rs`). Plan and ruling: `plans/mcp04-mcp27-plan.md`,
 `reviews/mcp04-mcp27-plan-review.md` (P8).
 
 Still open:

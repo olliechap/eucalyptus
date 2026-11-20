@@ -482,18 +482,110 @@ fn tidy(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use euc_agent_surface::Quotas;
     use euc_engine_mcp::check_bind;
 
     fn maker(task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
+        // A folder with no project: nothing is read from it or written to it.
+        let root = std::env::temp_dir().join(format!("euc_mcp_maker_{}", std::process::id()));
+        maker_at(&root, task, key, token)
+    }
+
+    fn maker_at(root: &Path, task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
         let auth = TokenArgs {
             task: task.map(str::to_string),
             grant: None,
             key: key.map(str::to_string),
             token: token.map(str::to_string),
         };
-        // A folder with no project: nothing is read from it or written to it.
-        let root = std::env::temp_dir().join(format!("euc_mcp_maker_{}", std::process::id()));
-        Maker::new(&root, Grants::all(), &auth).unwrap()
+        Maker::new(root, Grants::all(), &auth).unwrap()
+    }
+
+    fn hex(key: [u8; 32]) -> String {
+        key.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The time the quota test's registries read: fixed, so no minute ends during the test.
+    static QUOTA_NOW_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn quota_now() -> u64 {
+        QUOTA_NOW_MS.load(Ordering::SeqCst)
+    }
+
+    /// Calls `engine_status` in each registry in turn until one is refused for the minute's
+    /// quota, and returns how many calls were let through.
+    fn calls_before_the_quota(registries: &mut [Registry]) -> usize {
+        for n in 0..1000 {
+            let registry = &mut registries[n % registries.len()];
+            let result = registry.call(
+                "engine_status",
+                &serde_json::json!({}),
+                &CallContext::new("t"),
+            );
+            if let Err(error) = result
+                && error.code() == "quota_exceeded"
+            {
+                assert!(
+                    error.to_string().contains("mcp.quota_calls_per_min"),
+                    "{error}"
+                );
+                return n;
+            }
+        }
+        panic!("no call was refused");
+    }
+
+    /// MCP-27: every registry a run makes counts against one ledger, so a client cannot get a
+    /// token's quota again by opening another session.
+    #[test]
+    fn a_runs_registries_share_one_ledger() {
+        #[allow(clippy::disallowed_methods)]
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        // A little after now, so the tokens issued below are already valid at that time.
+        QUOTA_NOW_MS.store(now_ms + 2000, Ordering::SeqCst);
+
+        // --token-key: two clients' registries, each given the same token of one call a minute.
+        let issuer = DevIssuer::generate().unwrap();
+        let settings = TokenSettings {
+            quotas: Quotas {
+                calls_per_min: 1,
+                ..Quotas::default()
+            },
+            ..TokenSettings::default()
+        };
+        let (token, _) = issuer
+            .issue("MCP-27", "test", Grants::all(), settings)
+            .unwrap();
+        let clients = maker(None, Some(&hex(issuer.verifier().key())), None);
+        let mut registries: Vec<Registry> = (0..2)
+            .map(|_| {
+                let mut registry = clients.make().unwrap().with_clock(quota_now);
+                registry.present_token(&token).unwrap();
+                registry
+            })
+            .collect();
+        assert_eq!(calls_before_the_quota(&mut registries), 1);
+
+        // --task: the run's own token, with the least quota the setting allows (10 a minute).
+        let root = std::env::temp_dir().join(format!("euc_mcp_maker_quota_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/engine-mcp.ron"),
+            r#"{"mcp.quota_calls_per_min": 10}"#,
+        )
+        .unwrap();
+        let task = maker_at(&root, Some("MCP-27"), None, None);
+        let mut registries: Vec<Registry> = (0..2)
+            .map(|_| task.make().unwrap().with_clock(quota_now))
+            .collect();
+        assert_eq!(calls_before_the_quota(&mut registries), 10);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// M1: only `--token-key` with no `--token` has each client present its own token, so only
