@@ -127,7 +127,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 **Review.** Gameplay never waits on the GPU.
 
-**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-19.
+**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-19. Done-sweep fixes: a `SpawnVfx` whose effect is not loaded is dropped alone, logged and counted in `VfxStats::spawn_errors`, and the run's other events still spawn (`drain` returns the count spawned; before, its `?` returned at the first such event and lost the rest); `sync_ecs` keeps its query and its two lists in `VfxWorld` and clears them each call, so a warmed call allocates nothing (`a_warmed_sync_ecs_does_not_allocate`: 0 allocations over 100 calls with 50 emitters); and `euc_client` calls `reserve_instances(8_000)`, the spawn-requests-per-frame hard limit, when it builds the feature. Run buffers are sized for the effects loaded at that call (none at client start) and grow on a slot's first use.
 
 ### VFX-06 Ribbons, beams and mesh particles
 
@@ -1114,6 +1114,20 @@ determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
 `retiring_keeps_the_survivors_in_spawn_order` (N3). Follow-ups: an `euc_vfx_canvas` row in
 `server::LEAN` (N5); the floor rule in `euc_math`, shared by the camera, sprites and particles, a
 per-kind draw scale, and age offsets for spawns within one emitter step (N6).
+
+### VFX-21 Measure the reserved instance pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VFX-05 | todo |
+
+**Scope.** Since VFX-05 the client reserves `VFX_SPAWNS_PER_FRAME_LIMIT` (8,000) instance slots
+when it builds the feature (`euc_client` `features.rs`). `plan_step`, `rank`, `apply_params`,
+`sync_ecs`'s follow loop and `stats` each walk every slot, so an idle frame now costs in
+proportion to 8,000 rather than to the high-water mark. Add a bench of an idle frame and of a
+40-effect frame with 8,000 reserved slots, measured against the 0.35 ms CPU-per-frame target
+(module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
+P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
 
 ## Module rules for implementers
 

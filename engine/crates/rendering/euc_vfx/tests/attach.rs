@@ -328,7 +328,7 @@ fn draining_a_warmed_pool_adds_no_slots() {
     }
     // Events become readable after the run they were sent in.
     world.run_label(ScheduleLabel::Frame);
-    let spawned = vfx.drain(&world).unwrap();
+    let spawned = vfx.drain(&world);
     assert_eq!(spawned, 4000);
     assert_eq!(vfx.slot_count(), slots);
     let attach = VfxAttach::World {
@@ -339,6 +339,29 @@ fn draining_a_warmed_pool_adds_no_slots() {
         SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(0)).at,
         attach
     );
+}
+
+/// One event naming an effect that is not loaded is dropped and counted. The events around
+/// it, from any sender, still spawn.
+#[test]
+fn an_unknown_system_drops_only_its_event() {
+    let (mut vfx, system) = setup();
+    let mut world = World::new(WorldDesc::default());
+    world.send_event(SpawnVfx::new(system, at(1.0, 0.0, 0.0), VfxSeed(1)));
+    world.send_event(SpawnVfx::new(
+        VfxSystemId(system.0 + 100),
+        at(2.0, 0.0, 0.0),
+        VfxSeed(2),
+    ));
+    world.send_event(SpawnVfx::new(system, at(3.0, 0.0, 0.0), VfxSeed(3)));
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.drain(&world), 2);
+    let stats = vfx.stats();
+    assert_eq!((stats.running, stats.spawn_errors), (2, 1));
+    // Nothing is left to drain, and the count stands.
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.drain(&world), 0);
+    assert_eq!(vfx.stats().spawn_errors, 1);
 }
 
 #[test]
