@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::resources::Resources;
-use crate::token::Authority;
+use crate::token::{Authority, TokenLedger};
 use crate::{
     validate, AgentSurface, Args, AuditEntry, AuditLog, CallContext, Grants, Outcome, Permission,
     TokenClaims, TokenError, TokenVerifier, ToolDesc, ToolError, ToolOutput,
@@ -54,6 +54,8 @@ pub struct Registry {
     audit: Option<AuditLog>,
     /// Set when calls need a capability token.
     authority: Option<Authority>,
+    /// Where token quota use is counted: this registry's own unless one is shared with it.
+    ledger: TokenLedger,
     /// Unix milliseconds, for token expiry and quotas.
     clock: fn() -> u64,
     router: Option<Box<dyn CallRouter>>,
@@ -96,6 +98,7 @@ impl Registry {
             grants,
             audit: None,
             authority: None,
+            ledger: TokenLedger::new(),
             clock: crate::audit::unix_ms,
             router: None,
             resources: None,
@@ -112,7 +115,18 @@ impl Registry {
     /// ([`Registry::present_token`]). A call then needs the scope in both the grants and the
     /// token, and the token's quotas apply.
     pub fn with_token_verifier(mut self, verifier: TokenVerifier) -> Self {
-        self.authority = Some(Authority::new(verifier));
+        self.authority = Some(Authority::new(verifier, self.ledger.clone()));
+        self
+    }
+
+    /// Counts token quota use in `ledger` instead of a ledger of this registry's own, so the
+    /// registries a server makes for its connections count a token's use once between them.
+    /// It may be called before or after [`Registry::with_token_verifier`].
+    pub fn with_token_ledger(mut self, ledger: TokenLedger) -> Self {
+        if let Some(authority) = self.authority.as_mut() {
+            authority.usage = ledger.clone();
+        }
+        self.ledger = ledger;
         self
     }
 
