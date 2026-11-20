@@ -8,7 +8,7 @@
 //! not. Everything the signal path touches is made at install: the report's fixed head, the file
 //! names, a scratch buffer and the alternate signal stack. In the handler it only copies bytes,
 //! writes digits by hand, and calls async-signal-safe functions (`open`, `write`, `close`,
-//! `clock_gettime`, `nanosleep`, `prctl`, `sigaction`, `raise`), plus two calls POSIX does not
+//! `clock_gettime`, `nanosleep`, `prctl`, `signal`, `raise`), plus two calls POSIX does not
 //! list as async-signal-safe: glibc's `backtrace`, warmed up at install so it has loaded what it
 //! needs, and `pthread_self`, which on glibc, musl and macOS only reads the thread register and
 //! takes no lock. Then it puts the default action back and raises the signal again, so the
@@ -597,7 +597,9 @@ mod unix {
 
     /// Whole milliseconds in `seconds` and `nanoseconds`.
     pub(super) fn timespec_ms(seconds: u64, nanoseconds: u64) -> u64 {
-        seconds * 1000 + nanoseconds / 1_000_000
+        seconds
+            .saturating_mul(1000)
+            .saturating_add(nanoseconds / 1_000_000)
     }
 
     /// Sleeps until `wait_ms` have passed. The owner's raise normally ends the process under

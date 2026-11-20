@@ -100,13 +100,15 @@ impl CrashHook {
 ```
 
 **Steps.** Panic hook first; then signal handlers (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`)
-with an alternate stack on Unix and a vectored exception handler on Windows. Pre-allocate every
-buffer at install.
+with an alternate stack on Unix. Pre-allocate every buffer at install. The Windows half (a vectored
+exception handler) is PLAT-21.
 
 **Tests.** `crash_in_child_writes_report` (spawn the test binary as a child with an env var that makes
 it segfault; the parent checks the report file); `panic_writes_report`.
 
-**Done when.** Tests pass on Linux here and on Windows on Ollie's machine; `cargo run -p xtask -- ci`.
+**Done when.** Tests pass on Linux here; `cargo run -p xtask -- ci`. The Windows half and its person
+check on Ollie's machine moved to PLAT-21 (Decision Maker ruling on PR #538,
+`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20).
 
 **Review.** A person reviews the signal path (module spec). No allocation, lock or formatting in the
 handler.
@@ -121,20 +123,14 @@ builds only, refused in a normal build by `xtask check-test-hooks`) with no timi
 `a_stuck_first_thread_cannot_hang_the_process` and
 `a_fault_inside_the_handler_ends_the_process_at_once`; in `src/crash.rs`,
 `the_first_thread_in_owns_the_report_and_only_it_is_nested` and
-`the_wait_deadline_counts_whole_milliseconds`. Checked for the macOS target with `cargo check`
-only; the macOS tests have never run.
+`the_wait_deadline_counts_whole_milliseconds`. Every crash child in `tests/crash.rs` is waited for
+at most 30 s, so a handler that never ends the process fails the test instead of hanging ci.
+Checked for the macOS target with `cargo check` only; the macOS tests have never run.
 
-Still open:
-- The Windows half of Steps is agent work to build first: the vectored exception handler, a stack on
-  Windows, and Windows cases in `tests/crash.rs`, which is `cfg(unix)` today (platform spec, Still
-  to do). On Windows only the panic hook installs now, with an empty stack.
-- Person check: once that is built, on Ollie's Windows machine, run `cargo test -p euc_platform
-  --test crash`: an access violation and a panic in a child process each write one report that
-  diagnostics' reader accepts, and the child still dies of the crash. A Windows run before then
-  passes without testing a crash. Record the machine and the result here.
 - Person check (delegated, Decision Maker, 2026-11-20): signal path reviewed for async-signal-safety, met: no
   allocation, no lock, no allocating format; glibc backtrace warmed at install is the one documented
-  exception; the concurrent-crash wait (batch5-ruling-b B3a) is a must-fix in the same WP.
+  exception; the concurrent-crash wait (batch5-ruling-b B3a) is a must-fix in the same WP; fixed in
+  #538.
 
 ### PLAT-03 Hang watchdog
 
@@ -816,6 +812,31 @@ threads it spawns, and a thread made by foreign code has none, so a stack overfl
 process with no report (reviews/done-sweep/batch5-ruling-b.md, P11 N1). Give every thread the
 engine starts an alternate stack big enough for the handler, say what a foreign thread gets, and
 test an overflow on a thread that did not install the hook. Off the P3b to P4 gate.
+
+**Spec.** Module spec, crash handling.
+
+### PLAT-21 Crash handler on Windows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | M | PLAT-02 | todo |
+
+**Goal.** PLAT-02's Windows half, split out by the Decision Maker's ruling on PR #538
+(`reviews/plat02-plat05-pr538-review.md` Q13, 2026-11-20). An access violation or abort on Windows
+writes diagnostics' `CrashReport` with a stack, without allocating in the handler, as the signal
+path does on Unix. On Windows only the panic hook installs today, with an empty stack.
+
+**Steps.** A vectored exception handler, a stack for it, buffers made at install, and the same
+two-threads rule as the signal path (the first thread in owns the report; another waits, bounded,
+then ends the process). Windows cases in `tests/crash.rs`, which is `cfg(unix)` today.
+
+**Done when.** `cargo run -p xtask -- ci`. Person check: on Ollie's Windows machine, run
+`cargo test -p euc_platform --test crash`: an access violation and a panic in a child process each
+write one report that diagnostics' reader accepts, and the child still dies of the crash. A Windows
+run before the handler is built passes without testing a crash. Record the machine and the result
+here.
+
+**Review.** A person reviews the exception path: no allocation, lock or formatting in the handler.
 
 **Spec.** Module spec, crash handling.
 

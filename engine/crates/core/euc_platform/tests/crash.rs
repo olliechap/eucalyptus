@@ -21,13 +21,10 @@ fn temp(name: &str) -> PathBuf {
 }
 
 /// Runs `child` in a child process with the handler installed in `dir`.
+/// Runs `child` and waits for it, at most 30 s, so a handler that never ends the process fails
+/// the test instead of hanging it.
 fn run_child(child: &str, dir: &Path) -> std::process::ExitStatus {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", child, "--nocapture", "--test-threads", "1"])
-        .env(CHILD_ENV, child)
-        .env(DIR_ENV, dir)
-        .status()
-        .unwrap()
+    run_child_bounded(child, dir)
 }
 
 /// In the child: install, then run `crash`. In the parent (no env var), do nothing.
@@ -231,8 +228,9 @@ fn panic_writes_report() {
 
 // ---------- two threads crashing together (batch5-ruling-b B3a) ----------
 
-/// Runs `child` as [`run_child`] does, but gives up on a child that does not end: it is killed
-/// and the test fails. The poll is a hang guard only; the asserts are on what the child left.
+/// Runs `child` in a copy of this test binary and gives up on it if it does not end within 30 s:
+/// it is killed and the test fails. The poll is a hang guard only; the asserts are on what the
+/// child left.
 fn run_child_bounded(child: &str, dir: &Path) -> std::process::ExitStatus {
     let mut process = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", child, "--nocapture", "--test-threads", "1"])
