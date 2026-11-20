@@ -69,9 +69,25 @@ Codex starts servers with a 10 second timeout by default, so its snippet raises
 A client that prefers MCP's streamable HTTP, or several clients sharing one server, can use
 `eucalyptus-mcp serve --http 127.0.0.1:7860` (or set `mcp.http_bind` in
 `config/engine-mcp.ron` and pass `--http` alone). The endpoint is `http://127.0.0.1:7860/mcp`,
-and each client that initializes gets its own session. The server listens only on loopback
-unless it requires a capability token (`--task` or `--token-key`), and it has no TLS: reach it
-from another machine through a tunnel you set up.
+and each client that initializes gets its own session, which ends when no request has used it
+for `mcp.http_session_idle_s` (an hour); the client then gets 404 and initializes again.
+
+Who may reach an HTTP server depends on how it is started:
+
+- **No token flags, `--task`, or `--token-key` with `--token`.** No client presents anything, so
+  anyone who can reach the port has the server's grants. The server listens only on loopback and
+  answers only requests made to this machine. Never forward the port.
+- **`--token-key HEX` with no `--token`.** Every client sends its own capability token as
+  `Authorization: Bearer TOKEN` on `initialize` (a token in `_meta` is ignored over HTTP), gets
+  401 without a valid one, and holds at most four sessions. This is the only mode that may
+  listen beyond loopback. For use from another machine, run this way, preferably on loopback
+  behind a tunnel you set up (SSH or WireGuard).
+
+The server has no TLS. On an address other than loopback, the client's token and every session
+id cross the network in clear: anyone on the path can take the token and use it, against any
+server that trusts its key, until it expires (`mcp.token_ttl_s`). Bind beyond loopback only on a
+network you trust, with a short token lifetime. The server answers one request at a time, so
+anyone who can reach the port can also stall it.
 
 ## What agents can do
 
@@ -318,7 +334,10 @@ the task with those scopes (default: everything the server grants), and refuses 
 expires (`mcp.token_ttl_s`, an hour) or uses up a quota: `mcp.quota_calls_per_min` calls a
 minute, `mcp.quota_capture_mb` of images, and `mcp.quota_session_cpu_s` of session time. A token
 from another issuer works with `--token-key HEX --token TOKEN`, or without `--token` when the
-client sends it in `initialize`'s `_meta` as `eucalyptus/token`. A refusal is a tool error that
+client sends it: over stdio in `initialize`'s `_meta` as `eucalyptus/token`, over HTTP as
+`Authorization: Bearer TOKEN`. Over HTTP a token's quotas are one count across every session
+that uses it, and ending a session gives nothing back; the count lives in memory, so it starts
+again when the server restarts. A refusal is a tool error that
 says why, and one audit line with the token's id. `--read-only` still applies on top of a token.
 
 ## The audit log
