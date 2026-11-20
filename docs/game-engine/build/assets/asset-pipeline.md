@@ -118,6 +118,19 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 
 **Review.** Mutating tools need `asset.write`.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-b.md` B3; a fix on this
+WP, M1, S, not a new WP):
+- A read tool must not change the project: `asset_validate` is `asset.read` but opens the folder
+  with the writing `AssetDb::open` (`agent_surface/mod.rs`:351), which can rewrite a `.meta`
+  (`euc_asset_db/src/db.rs`:242) and writes the index cache (:258). Use `AssetDb::open_read_only`
+  (`db.rs`:184), and add a contract test: under `Grants::only([AssetRead])`, `asset_validate` over
+  a folder with two sidecars sharing an id leaves both `.meta` files byte-identical and writes no
+  `index.bin`.
+- `cook_respects_memory_cap` sleeps 20 ms (`cook_tests.rs`:1068, rule 11), and `waits >= 1`
+  (:1080) holds only if the threads overlap. Hold a permit on the test thread, observe the second
+  acquirer blocked through a `Barrier` or channel handshake, drop the permit, and assert
+  `waits == 1`, with no sleep.
+
 ### APIPE-05 FBX textures and morph targets
 
 | Milestone | Size | Depends on | Status |
@@ -157,7 +170,7 @@ recorded in the test); format golden.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Cooked meshes carry meshlets (≤ 64 vertices, ≤ 124 triangles) with bounds and normal cones,
 for geometry's cluster culling (GEOM-02).
@@ -170,6 +183,8 @@ for geometry's cluster culling (GEOM-02).
 **Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Cache key includes the meshlet settings.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B11; record `reviews/done-sweep/APIPE-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-08 Audio encoding
 
@@ -1287,6 +1302,23 @@ worker; credentials from the environment of CI and farm workers only, never from
 Gate: the write-policy tests of APIPE-09 against a loopback server, and the remote lookup budget.
 
 **Spec.** Task slicing step 11; [Derived-data cache](../../modules/assets/asset-pipeline.md#derived-data-cache).
+
+### APIPE-23 `build_meshlets` validates its indices
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Scope.** `pub fn build_meshlets(mesh: &MeshIr)` (`mesh.rs`, around line 89) passes
+`mesh.indices` to `meshopt::build_meshlets` without `mesh.validate()`, and meshopt's safe
+wrapper does not check that indices are below the vertex count before its C call, so a safe call
+with an out-of-range index reads past `positions`. Every in-tree caller validates first
+(`encode_cooked_mesh`), so nothing reaches it today. Return an empty `Meshlets` when
+`mesh.validate()` fails, or make the function `pub(crate)`, with a test that passes an
+out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
+(`reviews/done-sweep/batch1-ruling-b.md` B11).
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (meshlets), APIPE-07.
 
 ## Module rules for implementers
 

@@ -44,7 +44,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** The action map produces one `InputFrame` per fixed tick per player, stored on an
 `InputFrameComponent`, with press and release edges past three spilling into the next frame, so
@@ -58,6 +58,8 @@ event streams), recording of frames equals recording of raw events replayed.
 **Done when.** `cargo test -p euc_input -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Gameplay can read the frame without the device feature.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A11; record `reviews/done-sweep/INPUT-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-02 Late latch and latency markers
 

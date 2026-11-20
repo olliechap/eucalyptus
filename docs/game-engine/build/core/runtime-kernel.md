@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** An `App` knows whether it may present (window, GPU, audio), and a server or test app refuses
 a plugin that needs presentation, so a dedicated server cannot pick one up by accident.
@@ -67,11 +67,13 @@ pub enum KernelError { /* existing */ PresentationInHeadless { plugin: &'static 
 
 **Review.** No new dependency in `euc_kernel`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A7; record `reviews/done-sweep/KERN-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### KERN-02 `ProfilerHooks` trait
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** The kernel calls an installed profiler on job begin and end, wait begin and end, park and
 unpark, and frame boundaries, at zero cost when none is installed.
@@ -101,6 +103,8 @@ impl JobSystem { pub fn set_profiler(&self, hooks: std::sync::Arc<dyn ProfilerHo
 **Settings.** None. **Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** The no-hooks path is one relaxed atomic load or less per job.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A6; record `reviews/done-sweep/KERN-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-03 Borrow-safe `scope` and `join`
 
@@ -138,6 +142,28 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
 **Review.** Claude reads every `unsafe` line (lifetime erasure). Every block has `// SAFETY:` and a test.
+
+Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-a.md` A1 to A3; a fix on
+this WP, M1, S, not a new WP):
+- `JobSystem::scope` must not unwind while `pending > 0`: `scope.rs`:94 catches a panic from `f`
+  but not from the wait at :95, which calls the safe `ProfilerHooks` (`wait_begin`, and
+  `job_begin` and `job_end` in `Job::run`, outside its `catch_unwind`). A panicking hook can unwind
+  out of `scope` while a borrowed job still runs: a use-after-free from safe code, against the
+  SAFETY comment (`scope.rs`:69 to 74) and module invariant 4. If the wait unwinds, block on
+  `state.done` with no helping and no hooks until `pending == 0`, then resume the panic.
+- `Job::run` never drops a job unrun, and a hook's panic does not escape it (for example
+  `job_begin` and `job_end` under `catch_unwind`), so a scope's count reaches zero and workers
+  survive.
+- A test such as `scope_survives_a_panicking_profiler`: a profiler panics in `wait_begin`,
+  `job_begin` and `job_end`; on one worker a scope job writes to a stack value after a channel
+  signal; the scope neither returns nor unwinds before that write, and the pool still runs jobs
+  afterwards.
+- The SAFETY comment names the hooks.
+- The Done when's 20 runs of `cargo test -p euc_kernel`, logged at the fix's head.
+- Recommended: replace the sleeps at `scope.rs`:331 and :353 with a channel (rule 11); add the
+  `scope` tests to ci's Miri step and drop the module spec's stale "Miri is not published for
+  toolchain 1.99.0, so it has no Miri run" (ci runs Miri on nightly-2026-11-01 now; module
+  invariant 9).
 
 ### KERN-04 Deterministic and shuffle job modes
 
@@ -856,7 +882,7 @@ spec's screenshot comparisons.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | review |
+| P3c | XS | KERN-03 | review |
 
 **Scope.** `JobSystem::scope` already lets jobs borrow stack data, but game code that wants to
 split rows of a CPU-drawn frame over the pool has no helper or example. Add

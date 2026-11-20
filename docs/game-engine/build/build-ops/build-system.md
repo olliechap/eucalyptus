@@ -46,7 +46,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** Every workspace crate says which side it belongs to and whether it ships, so checks can
 reason about server builds without a hand-kept list.
@@ -75,6 +75,8 @@ rejected, client → shared accepted.
 
 **Review.** Sides follow the module specs' crate lists; where a crate's side is unclear (for example
 `euc_input`, which has both a sim part and a device part), the PR lists it with the reason chosen.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B4, with the architect's sign-off (delegated) for `euc_memory/Cargo.toml` and `euc_rhi/Cargo.toml`; record `reviews/done-sweep/BUILD-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### BUILD-02 `xtask check-server`
 
@@ -583,6 +585,24 @@ approved adding exactly this one step when this WP brings it.
 success and on failure; the report names the debug setting.
 
 **Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
+
+### BUILD-21 The side check reads every dependency form
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** `deps_of` (`engine/xtask/src/sides.rs`, around line 212) reads dependency lines with
+`split_once('=')`, so a dotted key (`euc_x.workspace = true`) gives the name `euc_x.workspace`,
+and a `[dependencies.euc_x]` table is never entered: either form escapes the side check. No
+workspace edge uses those forms today (only external crates do, in `euc_memory`), and
+`check-server` still catches presentation crates through `cargo metadata`, but a shared crate's
+dotted edge to a tool or service crate would pass both checks. Read the sides' edges from the
+same `cargo metadata` resolve `check-server` uses, or parse both forms, with a fixture test for
+each. Off the P3b → P4 gate. Filed by the BUILD-01 done ruling
+(`reviews/done-sweep/batch1-ruling-b.md` B4).
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides), BUILD-01.
 
 ## Module rules for implementers
 

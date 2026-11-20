@@ -81,7 +81,7 @@ tests unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Fast projectiles (and hitscan with travel) sweep through the query snapshot in batches each
 tick with no tunnelling, results in input order, Morton-ordered internally.
@@ -96,7 +96,9 @@ with `Projectile { from: WorldPos, velocity: Vec3, radius: f32, dt: f32 }`.
 **Review.** No allocation in the batch path after warm-up.
 
 Still open:
-- `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine, against 0.5 ms (hard limit 1.0 ms). Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss.
+- Carried to PHYS-36 (delegated review, Decision Maker, 2026-11-20): `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine, against 0.5 ms (hard limit 1.0 ms). Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B10; record `reviews/done-sweep/PHYS-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-04 Collider cooking
 
@@ -1468,6 +1470,23 @@ mover's proof.
 
 **Done when.** Dense floors and row M meet R84(4)'s 2× of today's, measured as R76 says;
 `cargo run -p xtask -- ci`.
+
+### PHYS-36 Projectile sweep budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | — | todo |
+
+**Scope.** `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine against the
+module spec's row (2,000 sweeps in 0.5 ms, hard limit 1.0 ms), and the nightly `gate.perf`
+reports it as `HardLimitExceeded`; nothing owned it. Build the bench scene the row names (city
+statics plus dynamics; today's is 50 walls 40 m across), then bring 2,000 sweeps under the hard
+limit, by running the batch on kernel jobs as `batch_raycast` does or by culling better, or
+record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 done ruling
+(`reviews/done-sweep/batch1-ruling-b.md` B10), which carries PHYS-03's Still open line here.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
+budget row), PHYS-03.
 
 ## Module rules for implementers
 

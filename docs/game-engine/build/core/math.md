@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** One set of matrix and 4-vector types for the engine, so the renderer and others stop keeping
 their own.
@@ -70,6 +70,8 @@ matrices, tolerance 1e-4); `perspective_maps_near_to_one_far_to_zero` (reverse Z
 **Review.** Projection conventions match what the renderer uses today (compare against
 `euc_renderer/src/math.rs` numerically in a test).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A10; record `reviews/done-sweep/MATH-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-02 Strict mode at boot and the FP-environment check
 
 | Milestone | Size | Depends on | Status |
@@ -96,7 +98,7 @@ README §7.3's unsafe list: if the register read needs `unsafe`, put it behind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Seeded value, gradient (Perlin) and simplex noise in 2D and 3D, plus fBm and domain warp,
 with golden outputs, for terrain, VFX, weather and procedural generation.
@@ -121,6 +123,8 @@ impl Noise {
 
 **Review.** No allocation; permutation tables derived from the seed with `Rng`, not a fixed table
 copied from elsewhere.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B15; record `reviews/done-sweep/MATH-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-04 Splines with arc-length parameterisation
 

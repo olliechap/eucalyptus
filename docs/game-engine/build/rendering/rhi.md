@@ -86,7 +86,7 @@ timestamps are unsupported).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** One call creates a texture with all its mips from cooked BC blocks, with correct block row
 pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
@@ -99,6 +99,8 @@ pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** Sizes are checked before any copy.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B5, with the architect's sign-off (delegated) for `euc_rhi` `device.rs`, `gpu.rs`, `types.rs` and `tests/gpu.rs`; record `reviews/done-sweep/RHI-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-04 Move the studio's window path out of the RHI
 

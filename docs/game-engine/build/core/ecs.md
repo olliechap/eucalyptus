@@ -40,7 +40,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** A test proves a headless `World` on a kernel `App` runs 10,000 fixed ticks with no window,
 GPU or audio, and that two runs from the same seed give the same state hash.
@@ -75,6 +75,8 @@ the binary snapshot code in `lib.rs`.
 
 **Review.** The test must not read wall-clock time. The spawn path must go through deferred commands,
 not direct `spawn` inside iteration.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A8; record `reviews/done-sweep/ECS-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-02 Typed query engine
 

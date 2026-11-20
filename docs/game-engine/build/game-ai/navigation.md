@@ -77,7 +77,7 @@ checks this by lint); `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A `NavGeometrySource` trait lets physics colliders, cooked meshes and (later) terrain tiles
 feed `NavInput` without the builder knowing their types, so a level's nav bakes from what it collides
@@ -92,6 +92,8 @@ function in the game layer, whichever keeps layers clean).
 **Done when.** `cargo test -p euc_nav_build`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** `euc_nav_build` does not depend on physics unless the layer map allows it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B14; record `reviews/done-sweep/NAV-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### NAV-03 Settings and agent surface
 

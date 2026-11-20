@@ -120,7 +120,7 @@ world editor.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | — | review |
+| P3c | L | — | done |
 
 **Goal.** A 2D game moves circles through a grid world, casts rays and checks sight against it,
 and reads speed and path costs from it, without writing its own DDA: the cells come from an image
@@ -254,6 +254,8 @@ crate is shared, so the determinism lints apply); `cargo run -p xtask -- check-s
 **Review.** No game's class names (walk, slow, water) in the crate; queries do not allocate;
 unknown values and missing chunks fail closed; `move_circle` never ends inside a solid cell in the
 tests. The spec calls these kinematic queries; nothing here is a rigid-body engine.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B9; record `reviews/done-sweep/TILE-06.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-07 A spatial index for blockers
 

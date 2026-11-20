@@ -25,7 +25,7 @@
 
 **Done.** `WindField` in `euc_weather`: a base direction and speed, a height profile that rises with height (a 1/7 power law by default), and deterministic gusts and turbulence that move with the wind. `sample` and `sample_batch` are pure functions of position, altitude and game time. `WindProfile` loads from versioned RON. `set_gust_boost` adds a gust everywhere at once on top of the field's own, so a game or script can run a gust schedule that every reader of the field feels.
 
-`WorldClock` (WTHR-01, review): `game_seconds` since midnight of day 1 of year 0, a time scale clamped to `env.time_scale`'s range, and pause; hour, day of year (365-day years), year and season are derived. `SeasonCalendar` is a resource holding each season's start day, with northern (the default) and southern constructors; `WorldClock::season` takes it as an argument. `WeatherPlugin` installs both and advances the clock once a fixed tick, before netcode and gameplay, by the nominal tick length (`1 / tick_rate`), so a client whose kernel clock is nudged for clock sync agrees with its server about the game time of a tick. `env.time_scale` is live through `WeatherPlugin::from_settings`.
+`WorldClock` (WTHR-01, done): `game_seconds` since midnight of day 1 of year 0, a time scale clamped to `env.time_scale`'s range, and pause; hour, day of year (365-day years), year and season are derived. `SeasonCalendar` is a resource holding each season's start day, with northern (the default) and southern constructors; `WorldClock::season` takes it as an argument. `WeatherPlugin` installs both and advances the clock once a fixed tick, before netcode and gameplay, by the nominal tick length (`1 / tick_rate`), so a client whose kernel clock is nudged for clock sync agrees with its server about the game time of a tick. `env.time_scale` is live through `WeatherPlugin::from_settings`.
 
 The celestial model (WTHR-02, review): `celestial(clock, settings)` gives the sun's and moon's directions (world space, Y up, north −Z), azimuth and elevation, the moon's phase and lit share, the celestial pole and the sidereal angle, for a `CelestialSettings` resource (latitude, longitude, axial tilt, clock offset from UT). The sun follows the NOAA equations and the moon a low-order series with the observer's parallax removed, all through `euc_math::det::soft`, so results are bit-identical across platforms; against the checked-in golden table the sun is within 0.005° and the moon within 0.19°. A game year is one whole orbit, so every year is the same and the solstices keep their days; `celestial_at_julian_day` is the same model on real dates. The plugin keeps a `CelestialState` resource in step with the clock. `env.latitude_deg`, `env.longitude_deg` and `env.axial_tilt_deg` are live.
 
@@ -127,7 +127,7 @@ Update rates (all in fixed `Tick`, amortised with round-robin slices):
 ### Clock
 
 `WorldClock` holds `game_seconds: f64` (since the world epoch) and `time_scale`. Each tick:
-`game_seconds += tick_dt × time_scale` where `tick_dt` comes from the kernel's `TickClock`. Calendar
+`game_seconds += tick_dt × time_scale` where `tick_dt` is the nominal tick length, `1 / TickClock::tick_rate()` (not `TickClock::tick_dt()`, which carries the clock-sync nudge). Calendar
 values (hour, day of year) are derived, never stored, so there is one source of truth. In
 deterministic and networked modes the server is authoritative; clients run the same integration
 from the last snapshot, so drift is bounded by float error only (corrected at 1 Hz).
@@ -449,7 +449,7 @@ pub enum EnvError {
 | Module | Time-weather consumes | Time-weather provides |
 |---|---|---|
 | [ecs](../core/ecs.md) | `World`, `Resource`, `Events`, `Commands` | `WorldClock`, `WeatherGrid`, `WindField`, `SurfaceWetness`, `EnvironmentSnapshot`, `WeatherFront`, `LightningStrike` |
-| [runtime-kernel](../core/runtime-kernel.md) | `TickClock` (`tick_dt` only), `JobSystem` / `Scope` for clipmap rows | — |
+| [runtime-kernel](../core/runtime-kernel.md) | `TickClock` (`tick_rate` only), `JobSystem` / `Scope` for clipmap rows | — |
 | [math](../core/math.md) | `WorldPos`, `Vec3`, `Rng` (seeded), noise | — |
 | [reflection](../core/reflection.md) | `Reflect`, `CVar`, `SchemaExport` | Schemas for climate, preset, snapshot |
 | [memory](../core/memory.md) | `MemTag::register` for a child tag of `MemTag::World` | — |

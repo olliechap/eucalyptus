@@ -103,7 +103,7 @@ on the project mount) and the review of the PR that marked them
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A `.mpak`'s Merkle root is signed with ed25519 at cook time and checked at mount, so a
 tampered package refuses to mount.
@@ -120,6 +120,8 @@ keys are generated in the test, never committed.
 **Done when.** `cargo test -p euc_io -p euc_package`; `cargo run -p xtask -- ci`.
 
 **Review.** No secret material in the repository.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B7; record `reviews/done-sweep/IO-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### IO-04 IO agent surface and overlay data
 
