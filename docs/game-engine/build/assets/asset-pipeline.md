@@ -85,20 +85,23 @@ plus a random-bytes robustness test per importer (10,000 cases, no panic).
 
 **Review.** New dependencies wrapped here only.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-b.md` B1; a fix on this
-WP, S, not a new WP):
-- `euc_asset_pipeline/src/obj_import.rs`:104 to 120: in the `f` arm, `face` grows with no bound and
-  the whole fan goes into `corners` before `MAX_OBJ_CORNERS` is checked, about 50 bytes allocated per
-  input byte, so a file under `MAX_OBJ_BYTES` can ask for tens of GiB and abort the cook or editor.
-  Refuse the line once `face.len()` or `corners.len() + 3 * (face.len() - 2)` would pass the cap,
-  before pushing.
-- :135 to 141: each `mtllib` line re-reads the file and `read_mtl` appends every material again (and
-  pushes another `references` entry, and in the cook another `read_files` entry), with no cap on the
-  material count. Read each distinct `mtllib` path once and cap the material count.
-- Tests: a face whose fan would pass the cap is refused before it is built (through an internal cap
-  parameter, so the test stays small), and a repeated `mtllib` loads its materials once.
-- Both break the Change's "Size limits checked before allocation". APIPE-03 and anything else that
-  depends on APIPE-02 stays blocked until this is fixed.
+Fixed after the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B1, PR #531, and its review
+`reviews/combo-pr531-review.md` Z1 to Z3, this change):
+- An OBJ face is fanned as its corners are read and refused at the triangle that would pass
+  `MAX_OBJ_CORNERS`, so no fan is built first.
+- Each `mtllib` path is read once; at most `MAX_OBJ_MATERIALS` distinct paths may be named, and
+  materials and `map_Kd` textures are capped at the same number.
+- `g`, `o` and `usemtl` lines with no face after them replace the empty run instead of adding one.
+- At most `MAX_OBJ_WARNINGS` (64) warnings are kept; the rest are counted in one last entry (OBJ
+  importer version 3). The `map_Kd` reference check uses a set, not a scan.
+- Tests in `obj_import.rs`: `a_face_whose_fan_would_pass_the_cap_is_refused_before_it_is_built`,
+  `a_repeated_mtllib_loads_its_materials_once`, `a_missing_mtllib_is_asked_for_and_warned_about_once`,
+  `materials_and_textures_past_the_cap_are_refused`,
+  `group_and_material_lines_with_no_face_after_them_make_no_runs`,
+  `warnings_past_the_cap_are_counted_in_one_entry`, `distinct_mtllib_names_past_the_cap_are_refused`,
+  and `long_lines_allocate_nothing_in_proportion`, which bounds the largest single allocation of a
+  long face, two million `g` lines and a million `usemtl` lines at 64 KiB (it runs itself alone in a
+  child process, since the counting allocator sees every thread).
 
 ### APIPE-03 Importer robustness runs
 
@@ -115,6 +118,11 @@ no allocation over 64 MiB per input.
 **Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Seeds are fixed and printed on failure.
+
+Note (XS, off the P3b to P4 gate; `reviews/apipe02-pr532-review.md` T7): on a case-insensitive file
+system each spelling of one `.mtl` name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a
+file of up to `MAX_OBJ_BYTES`. Memory stays bounded, but the reading can take hours. Cap the total
+`.mtl` bytes read per OBJ import (for example at `MAX_OBJ_BYTES`).
 
 ### APIPE-04 Read the remaining cook settings and add the agent surface
 
