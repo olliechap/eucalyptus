@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** The cooked tile and height sampling (TERR-01, review): `HeightfieldTile` (129² or
+**Done.** The cooked tile and height sampling (TERR-01, done): `HeightfieldTile` (129² or
 513² quantised heights, octahedral normals, two RGBA8 weight planes for up to 8 layers, a hole bit
 and a dominant layer per quad), its `MTRT` payload writer and reader, the `Terrain` resource with
 `sample` and `sample_batch` over resident tiles, and the cook's `SourceSet` in `euc_terrain_cook`,

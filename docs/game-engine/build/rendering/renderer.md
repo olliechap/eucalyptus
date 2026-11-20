@@ -152,7 +152,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | XL | REND-03, GEOM-02, MAT-03, REND-13 | review |
+| P3a | XL | REND-03, GEOM-02, MAT-03, REND-13 | done |
 
 **Goal.** The `visbuffer` pipeline: geometry writes instance and triangle ids, a classify pass bins
 pixels by material, and each bin resolves into the G-buffer; `r.pipeline = visbuffer` stops falling
@@ -191,6 +191,8 @@ feature (`BuildContext::creates`) and the deferred raster draws; GEOM-13 replace
 producer contract, where such a feature draws the ids and this one classifies them. Follow-ups from the review
 (`reviews/rend06-pr222-review.md`): GEOM-13 (culled and meshlet clusters into the visibility
 buffer) and REND-16 (two-sided default materials on deferred).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B6 (doubled sample, passed), with the module spec's `material_slots` name corrected; the removed `visbuffer_turns_off_for_every_feature_when_another_makes_the_ids` is succeeded by `visbuffer_classifies_the_ids_another_feature_produces` and `a_feature_that_declares_the_ids_but_makes_none_leaves_the_raster_on` (`tests/visbuffer.rs`:248, :275); record `reviews/done-sweep/REND-06.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### REND-07 Translucency and the forward pass
 

@@ -443,11 +443,72 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
     Ok(out)
 }
 
-fn field_infos(fields: &[Field]) -> TokenStream {
+/// Whether `tokens` holds `Self`, a lifetime, or one of the holder's generic parameters. The
+/// type's description is a `static`, which can name none of them.
+fn names_outer_item(tokens: TokenStream, params: &[String]) -> bool {
+    tokens.into_iter().any(|token| match token {
+        proc_macro2::TokenTree::Ident(ident) => {
+            let ident = ident.to_string();
+            ident == "Self" || params.contains(&ident)
+        }
+        proc_macro2::TokenTree::Punct(punct) => punct.as_char() == '\'',
+        proc_macro2::TokenTree::Group(group) => names_outer_item(group.stream(), params),
+        proc_macro2::TokenTree::Literal(_) => false,
+    })
+}
+
+/// `tokens` with every `Self` replaced by `holder`.
+fn replace_self(tokens: TokenStream, holder: &syn::Ident) -> TokenStream {
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            proc_macro2::TokenTree::Ident(ident) if ident == "Self" => {
+                proc_macro2::TokenTree::Ident(syn::Ident::new(&holder.to_string(), ident.span()))
+            }
+            proc_macro2::TokenTree::Group(group) => {
+                let mut replaced = proc_macro2::Group::new(
+                    group.delimiter(),
+                    replace_self(group.stream(), holder),
+                );
+                replaced.set_span(group.span());
+                proc_macro2::TokenTree::Group(replaced)
+            }
+            other => other,
+        })
+        .collect()
+}
+
+/// The holder a field's type is recorded for: its name, whether it has any generic parameter
+/// (lifetimes included), and its type and const parameters by name.
+struct Holder<'a> {
+    ident: &'a syn::Ident,
+    generic: bool,
+    params: Vec<String>,
+}
+
+/// The `FieldInfo`s of the fields that are not skipped. Each records its type (REFL-05). In a
+/// holder with no generic parameter, `Self` stands for the holder and is recorded as it. A
+/// field whose type still names something the description's `static` cannot (a generic
+/// parameter, a lifetime, `Self` of a generic holder) is marked unrecorded instead.
+fn field_infos(fields: &[Field], holder: &Holder) -> TokenStream {
     let items = fields.iter().filter(|f| !f.skip).map(|field| {
         let name = &field.name;
         let ty = &field.ty;
         let type_name = quote!(#ty).to_string().replace(' ', "");
+        // The field's type itself, so nothing has to find it again from `type_name`, which
+        // is only how the source spelt it (REFL-05).
+        let recorded = if holder.generic {
+            quote!(#ty)
+        } else {
+            replace_self(quote!(#ty), holder.ident)
+        };
+        let type_info = if names_outer_item(recorded.clone(), &holder.params) {
+            quote!(.with_type_unrecorded())
+        } else {
+            quote_spanned! {ty.span()=>
+                .with_type_info(<#recorded as ::euc_reflect::Reflect>::type_info)
+            }
+        };
         let attrs = attr_tokens(&field.attrs);
         let hints = &field.hints;
         let optional = field.default;
@@ -458,6 +519,7 @@ fn field_infos(fields: &[Field]) -> TokenStream {
                 .with_hints(&[#(#hints),*])
                 .with_optional(#optional)
                 .with_doc(#doc)
+                #type_info
         }
     });
     quote!(&[#(#items),*])
@@ -556,6 +618,20 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let holder = Holder {
+        ident,
+        generic: !input.generics.params.is_empty(),
+        params: input
+            .generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                GenericParam::Type(param) => Some(param.ident.to_string()),
+                GenericParam::Const(param) => Some(param.ident.to_string()),
+                GenericParam::Lifetime(_) => None,
+            })
+            .collect(),
+    };
 
     let (kind, info_fields, info_variants, to_value, from_value) = match &input.data {
         Data::Struct(data) => {
@@ -571,7 +647,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let build = from_fields(&data.fields, &parsed);
             (
                 kind,
-                field_infos(&parsed),
+                field_infos(&parsed, &holder),
                 quote!(&[]),
                 quote! {
                     ::euc_reflect::Value::Struct {
@@ -593,7 +669,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 let v_ident = &variant.ident;
                 let v_name = variant_name(variant)?;
                 let parsed = fields(&variant.fields)?;
-                let v_fields = field_infos(&parsed);
+                let v_fields = field_infos(&parsed, &holder);
                 infos.push(quote!(::euc_reflect::VariantInfo::new(#v_name, #v_fields)));
                 let binding = |field: &Field| match &field.member {
                     syn::Member::Named(ident) => format_ident!("__{}", ident),

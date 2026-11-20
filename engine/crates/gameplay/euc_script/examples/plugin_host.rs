@@ -3,8 +3,14 @@
 //! one line per step for the test to read.
 //!
 //! `cargo run -p euc_script --example plugin_host -- V1 V2 BAD`
+//!
+//! With `--first-load LATE V1` it loads LATE first, a library whose `register` adds a component
+//! and a system and then panics. The load must be refused with none of the library's code left
+//! in the world: the world then runs, snapshots, takes V1 and drops after LATE has unloaded.
+//!
+//! `cargo run -p euc_script --example plugin_host -- --first-load LATE V1`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use euc_ecs::{World, WorldDesc};
 use euc_script::ScriptHost;
@@ -23,10 +29,52 @@ fn scores(world: &World) -> String {
     out.join(",")
 }
 
+/// A first load that is refused after the library registered a component and a system.
+fn first_load(late: &Path, v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    let kept = world.spawn();
+    match host.load_plugin(late, &mut world) {
+        Ok(r) => println!("late accepted v{}", r.version),
+        Err(err) => println!("late refused: {err}"),
+    }
+    println!("running {}", host.plugin().is_some());
+    let systems: Vec<&str> = world.system_names().collect();
+    println!("systems [{}]", systems.join(","));
+    let names: Vec<&str> = world.snapshot_names().collect();
+    println!("components [{}]", names.join(","));
+    // The refused library has unloaded. Anything of it left in the world would be called here.
+    for _ in 0..4 {
+        world.run_schedule();
+    }
+    println!(
+        "entities {} kept={}",
+        world.alive_count(),
+        world.is_alive(kept)
+    );
+    println!("scores [{}]", scores(&world));
+    world.despawn(kept).expect("despawn");
+    let r = host.load_plugin(v1, &mut world).expect("load v1");
+    println!("load {} v{}", r.name, r.version);
+    for _ in 0..4 {
+        world.run_schedule();
+    }
+    println!("scores {}", scores(&world));
+    host.unload_plugin(&mut world).expect("unload");
+    drop(world);
+    println!("dropped");
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+    if let [flag, late, v1] = paths.as_slice()
+        && flag.as_os_str() == "--first-load"
+    {
+        return first_load(late, v1);
+    }
     let [v1, v2, bad] = paths.as_slice() else {
-        eprintln!("usage: plugin_host V1 V2 BAD");
+        eprintln!("usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1");
         std::process::exit(2);
     };
     let mut host = ScriptHost::new();

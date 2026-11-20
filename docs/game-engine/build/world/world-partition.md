@@ -2085,7 +2085,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-01 | review |
+| P4 | M | WPART-01 | done |
 
 **Goal.** A `SpatialIndex` holds the world bounds of active entities in a loose quadtree on the
 cell grid and takes one insert, move or removal at a time. `SpatialQuery` answers the coarse
@@ -2289,11 +2289,10 @@ person to confirm:
   it the sort. The baseline file is unchanged.
 
 Still open:
-- Person check: run `bench_sphere_query` on the reference machine and record its baseline in
-  `verify/baselines/reference/euc_world.json` (a protected path). If it misses the 4 µs
-  target there, the next steps are a tighter node test (content bounds) and smaller entries.
-- Person check: confirm that the budget row means a filtered query (people and vehicles, about
-  80 results), or say what "dense city" should return.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): run bench_sphere_query on the reference machine and record its baseline in verify/baselines/reference/euc_world.json (a protected path). If it misses the 4 µs target there, the next steps are a tighter node test (content bounds) and smaller entries.
+- Person check (delegated, Decision Maker, 2026-11-20): the budget row is the filtered query (people and vehicles, about 80 of about 290 results): met, reviews/done-sweep/batch9-ruling-a.md A10.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A10 and A13 (full read), with its release bench logged (`ci-logs/done-sweep/extra-b9.log`:17 to :30), the reference baseline carried to VER-20 and the module spec's budget, `rstar` and v1 rows corrected; record `reviews/done-sweep/WPART-12.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### WPART-13 Persistence hooks
 
