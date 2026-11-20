@@ -3513,10 +3513,11 @@ VER-05's gate soak (100 ms round trip, 1% loss) every client's largest correctio
 signature on today's controller: no push and no synthesised input frame near it, and the client
 drawing its pawn at the skin (0.003 to 0.02 m) from a pawn the server had up to 0.54 m away;
 the largest is 0.888 m with the soak's old script and 1.522 m with its head-on pairs (PHYS-25
-PR B's measurement review, R111; `ci-logs/phys25-prb/script-old-mover-off-1a73e247.log` and
-`script-new-mover-off-1a73e247-dirty.log`, the push trace's correction lines). The real-socket
-soak's largest corrections, 1.29 to 1.48 m with the old script, are within 0.5 m of
-`netcode.snap_distance_m`. Options to measure: extrapolating the proxies to the predicted tick,
+PR B's measurement review, R111; `ci-logs/phys25-prb/script-old-mover-off-a68a28ac.log` and
+`script-new-mover-off-2bdb3700.log`, the push trace's correction lines). The real-socket
+soak's largest corrections, 1.29 to 1.48 m with the old script and 1.27 and 1.71 m in two runs
+with the head-on pairs (`script-udp-new-c8526fc1.log`, `script-udp-new-2bdb3700.log`), are
+within 0.75 m of `netcode.snap_distance_m`. Options to measure: extrapolating the proxies to the predicted tick,
 softening pawn-pawn contact on the client, or leaving remote pawns out of the owned pawn's
 prediction; each against prediction parity and anti-cheat's attribution (the per-pair pawn
 policy WP filed with PHYS-25 PR B).
