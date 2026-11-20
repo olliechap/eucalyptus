@@ -144,6 +144,7 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 and park hooks, `Job::run` never unwinds or drops a job unrun, and a drop guard in `scope` finishes
 the wait on any unwind. Tests: `scope_survives_a_panicking_profiler`,
 `scope_guard_finishes_the_wait_on_an_unwind`. The two `scope` tests that slept use a channel instead.
+`xtask miri` runs the `scope` tests under Miri after `euc_memory`'s.
 
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
