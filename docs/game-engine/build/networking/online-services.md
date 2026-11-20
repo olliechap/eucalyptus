@@ -18,7 +18,7 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
   server or client crate (ONLN-01, done).
-- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, review): a front that never blocks,
+- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, done): a front that never blocks,
   a non-blocking driver and a connector for the blocking steps, run as `Background` kernel jobs,
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, review): tonic with gRPC-Web, an in-memory
@@ -472,7 +472,7 @@ marks ONLN-05 done.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-01 | review |
+| P3b | S | ONLN-01 | done |
 
 **Goal.** A UDP echo beacon per region, and a client pinger that measures each region and picks the
 best one (What to build items 3 and 16; the budget row of 5 samples before queueing).
@@ -518,6 +518,8 @@ to end.
 comes from OS entropy. Beacon addresses are canonicalised, IPv4-mapped to IPv4, as platform
 reports peers. A failed send is a lost ping and never an error. An RTT includes up to one poll
 period, so the owner polls every few milliseconds while a measurement runs. No new crate or edge.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-06 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-07 Co-op sessions
 
@@ -569,7 +571,7 @@ across a server mesh.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-01, TELE-03 | review |
+| P3b | L | ONLN-01, TELE-03 | done |
 
 **Goal.** The real `OnlineTransport`: unary gRPC-Web calls (`application/grpc-web+proto`) over
 HTTP/1.1 on `std::net::TcpStream`, plain only to a loopback address and through `euc_tls` otherwise
@@ -635,6 +637,8 @@ nothing (5,427,195 runs in 601 s, nightly-2026-10-01, cargo-fuzz 0.13.2). Review
 -e normal,dev --target all` holds none of tokio, async-std, smol, hyper, h2, tower, tonic, http,
 reqwest or ureq; `cargo tree -p euc_client -e normal --target all -i rcgen` finds nothing; no
 `thread::spawn` in `euc_online/src`; `xtask check-server` passes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the ONLN-11 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-12 Sanction holds across deletion
 

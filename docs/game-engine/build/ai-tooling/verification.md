@@ -67,7 +67,7 @@ feature) makes the step fail with a divergence report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A test that fails then passes on retry `verify.quarantine_after` times within
 `verify.quarantine_window_days` is quarantined with a finding and a task, and repro bundles older
@@ -84,6 +84,8 @@ than `verify.repro_retention_days` are deleted.
 
 **Review.** Quarantine needs a task and is visible in every report; a change cannot quarantine its
 own failing test (invariant 1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A4, with the architect's sign-off (delegated) for the `("euc_verify", "euc_agents")` peer edge; record `reviews/done-sweep/VER-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VER-03 `euc_verify_bots`: scripted and explorer bots
 
@@ -464,7 +466,7 @@ textures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** `budgets-sync` reads each budget row's target as the number that carries the hard
 limit's unit, scales `k` and `M` on counts, and never turns a count into a time. A target it
@@ -613,8 +615,12 @@ row's baseline changes; `--check` prints five hard-limit notes and the two `euc_
 notes.
 
 Still open:
-- Person check: qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
-  against step 4.
+- Person check (delegated, Decision Maker, 2026-11-20): qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
+  against step 4: met, the qa-lead (delegated) approval of baselines commit 4c48d81 in
+  `reviews/ver12-pr314-review.md`, which checks the four values against step 4
+  (`reviews/done-sweep/layer0-ruling.md` S5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the VER-12 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### VER-13 Net soak: desync over every replicated component, and a run-level unfired-shot fault
@@ -739,6 +745,99 @@ does not is host preemption. Filed by TRAN-23's plan ruling (ruling 4 and T23).
 
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`; the indices print in
 `bench_replay_append`'s output without changing what it asserts.
+
+### VER-18 The net soaks on the gate host: the host-rule values and the tick-time verdict
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
+P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
+MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
+`session_cpu_share`), or record why their defaults stand. The recorded runs on the shared 4-core
+VM do not settle them (the probe's worst overshoot reached 82 ms against a 100 ms bar, and
+NETC-25 PR 1 recorded host stalls of 23 to 45 ms), and no nightly host exists yet. The same WP
+gives VER-05's report-only server tick time its verdict, the person check on reference hardware
+with MCP-23's real-UDP run and TRAN-19, since it needs the same host. That verdict is VER-05's
+own and does not hold MCP-23 at review. Person check: a person sets the four values, and
+approves the tick-time verdict, from these runs. It is done when the four values are set, or
+the reason their defaults stand is recorded, and VER-05's tick-time verdict is recorded. It adds
+no row to the P3b → P4 gate, but must be closed before P3b is called complete. Filed by the
+MCP-23 done ruling (`reviews/wp-done-and-netc31-ruling.md`, D3).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
+settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
+build spec.
+
+### VER-19 The prediction row cross-checked against replication's routed count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Scope.** The net soaks grade the `prediction` row only from the reconciler's own counters, so
+its floor guards against a reconciler that compares nothing but not against a counter that is
+wrong. The soaks read replication's per-client count of owned-entity values routed to the
+prediction sink, an independent source, and fail the row when `ReconcileReport::compared`
+disagrees with it beyond a bound the WP states. It is done when the row fails on a seeded
+miscount and `cargo run -p xtask -- ci` passes. Off the P3b → P4 gate. Filed by the NETC-28 done
+ruling (`reviews/wp-done-and-netc31-ruling.md`, D7), from P1 of `reviews/netc28-pr465-review.md`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
+prediction module spec (reconciliation), NETC-28 in the prediction build spec.
+
+### VER-20 Reference-machine runs for carried checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Run each check carried here on the reference machine the verification spec names,
+record the numbers against their budget rows, and file a WP for any miss. Off the P3b → P4 gate
+unless a person puts it on. Filed by the done ruling (`reviews/done-sweep/layer0-ruling.md` S7);
+a WP marked done with a reference-machine check its acceptance does not rest on carries the check
+here, word for word, prefixed with its origin WP id.
+
+**Done when.** Every Person check below is recorded with its numbers, and each miss has a WP.
+
+Still open:
+- Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
+
+### VER-21 GPU tests fail when an adapter is required
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
+passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
+shared `device()` helpers panic on `NoAdapter` instead of returning, and print the adapter's
+name once when they find one; `xtask ci` sets the variable when a Vulkan ICD is installed. A
+skipped GPU run then fails loudly, and a log names its adapter. Off the P3b → P4 gate. Filed by
+the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md` B1).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
+`tests/gpu.rs`.
+
+### VER-22 Third-party content audit of an earlier side game's imports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
+of that side game, and check each byte that survives on main (tables, sequences, drum values, names,
+strings, maps, palettes, test fixtures) against being a third party's content; replace what is, and
+record the result. Two traces have been found so far, each by a done ruling: a game's opening text in
+a narrative test (NARR-15) and a game's wave table in a chip sequencer test (AUD-14); the second was
+data, which a text search does not find. The chip sequencer's drum values were not compared. No
+game's content, text or assets may be in the engine (AGENTS.md). Off the P3b → P4 gate. Filed by the
+done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's note on it).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
+in this repository).
 
 ## Module rules for implementers
 

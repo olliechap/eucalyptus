@@ -17,11 +17,11 @@
   CPU clock with frame numbers (`Device::timed_pass`, `take_resolved_passes`; RHI-02, review).
 - `Device::create_texture_with_levels` makes a texture with every mip from cooked bytes, BC blocks
   included, checking each level's size first; `Format::block_size` is (width, height, bytes)
-  (RHI-03, review).
+  (RHI-03, done).
 - No UI code (RHI-04, review): `gpu.rs` and the `egui` feature moved to the studio
   (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
-- The on-disk pipeline cache (RHI-05, review): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
+- The on-disk pipeline cache (RHI-05, done): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
   at `rhi.pso_cache_path`, versioned, checksummed and written atomically; a crash marker skips
   the blob once after a launch that died holding it (RHI-19, review).
 - The upload staging ring (RHI-06, review): every upload (`write_buffer`, `write_buffer_with`,
@@ -44,7 +44,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** The setting changes the swapchain's present mode, falling back to what the surface offers.
 
@@ -60,6 +60,8 @@ reconfigures on change. `low_latency` maps to mailbox where offered (vendor mode
 **Done when.** `cargo test -p euc_rhi -p euc_client`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No panic when the surface lacks the mode.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B4, with the architect's sign-off (delegated) for `euc_rhi/src/swapchain.rs`; record `reviews/done-sweep/RHI-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-02 Per-pass GPU timings with frame numbers
 
@@ -82,11 +84,22 @@ timestamps are unsupported).
 
 **Review.** No allocation per pass in steady state beyond the returned `Vec`.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B2; a fix on
+this WP, XS, not a new WP):
+- `euc_rhi/tests/gpu.rs`:671, in `resolved_passes_are_ordered_and_on_frame`, sleeps 5 ms in a
+  loop of up to 100 tries after `wait_idle` (rule 11), and the assert at :675 depends on the
+  readback landing within about 500 ms of wall time. After `wait_idle`, poll without sleeping
+  (`wait_idle()` or `poll()` in a bounded loop, or a blocking readback wait), then assert the six
+  passes. The architect's sign-off (delegated) for `tests/gpu.rs` is withheld until the sleep
+  goes; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
+- Not blocking: `PassTimer.pending` grows without bound, each entry holding a readback-ring slice,
+  if nobody calls `take_resolved_passes`; today only tests and CTS call `timed_pass`.
+
 ### RHI-03 Block-compressed texture upload
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** One call creates a texture with all its mips from cooked BC blocks, with correct block row
 pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
@@ -99,6 +112,8 @@ pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** Sizes are checked before any copy.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B5, with the architect's sign-off (delegated) for `euc_rhi` `device.rs`, `gpu.rs`, `types.rs` and `tests/gpu.rs`; record `reviews/done-sweep/RHI-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-04 Move the studio's window path out of the RHI
 
@@ -128,7 +143,7 @@ dependencies. Anything the moved code needs from the RHI becomes public API with
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Compiled pipelines persist at `rhi.pso_cache_path`, keyed by content hash, adapter and
 driver version, so the second launch creates no shaders (P3: zero runtime shader compiles).
@@ -173,6 +188,8 @@ own cache warm: 10 launches without the blob had a median compile of 56.6 ms (sp
 with the blob 43.5 ms, a 23.1% cut larger than the spread; a cold launch took 270.6 ms. The blob
 gives a meaningful gain on this driver, so `driver_cache` and its `unsafe` call stay. One vendor
 has been measured.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the RHI-05 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-19 Pipeline cache crash-loop guard
 

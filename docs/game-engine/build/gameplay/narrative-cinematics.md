@@ -12,7 +12,7 @@
 
 - Camera `Sequence` (shots, blends, cuts, checkpoints) and `Sequencer`; `CameraBeat`.
 - `dialogue`: `Dialogue` lines with breaks and ends, `{PLAYER}`-style fills, `TextBox` that types,
-  scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, review).
+  scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, done).
 - `conversation`: `DialogueGraph` lines, choices and events, `DialogueRunner` with subtitles, voice
   ids and barks with cooldowns (NARR-04, review).
 - `quest`: `QuestSource` RON cooked to `QuestGraph` with a cycle check and the `.mqst` file;
@@ -37,7 +37,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A `Dialogue` can end in a question: a yes/no or a short list of options, with a default and
 a cancel answer; the text box holds open, a menu cursor picks, and the answer comes back to the
@@ -59,6 +59,8 @@ and a headless test that a yes/no answers through the new path.
 **Done when.** `cargo test -p euc_narrative -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** No game text in the engine; tests use generated lines.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A9; record `reviews/done-sweep/NARR-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### NARR-02 Missions, objectives and the journal
 
@@ -279,6 +281,22 @@ world.
   drop `euc_narrative`'s direct `euc_transport` edge (N5).
 
 **Spec.** Data formats and schemas, the NARR-07 Resolution.
+
+### NARR-15 Neutral text in the token-fill test
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Scope.** The test `names_in_braces_are_filled_and_unknown_ones_stay`
+(`euc_narrative/src/dialogue.rs`:553 to 557) fills `{PLAYER}` with a game's default player name
+and copies that game's opening text, which module rule 1 and AGENTS.md keep out of the engine,
+tests included. Replace the fixture with neutral generated text (for example `"{PLAYER} waits by
+{NOBODY}'s {"` filled with `"Player 1"`), keeping the test's assertion of filled and unfilled
+tokens. The text predates NARR-01 (it came with an earlier side game's import). Off the gate.
+Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
+
+**Spec.** [narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) (dialogue).
 
 ## Module rules for implementers
 

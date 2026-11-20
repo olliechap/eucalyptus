@@ -18,7 +18,7 @@
   they are session settings, and the settings check refuses a live session setting.
 - `Skinning`, `SkinningFeature`: one compute pass (`geo.skin`) skins every registered skinned
   instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`,
-  live), with posed bounding spheres; character rendering draws from it (GEOM-04, review).
+  live), with posed bounding spheres; character rendering draws from it (GEOM-04, done).
 - Meshlets: `Meshlets` registers a geometry's finest-LOD meshlets (`MeshletBounds`, from
   `build_meshlets` or from cooked triangle groups through `order_by_meshlets`);
   `CullingFeature::with_meshlets` culls them per main view (frustum, normal cone, previous-frame
@@ -104,7 +104,7 @@ HZB, then test the rest against it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** One compute pass skins every visible skinned instance into a shared buffer with refit
 bounds, selected by `geo.skinning_method`, so many characters cost one dispatch. Character
@@ -119,6 +119,11 @@ rendering's own skinning pass (`char.skin`) moves onto this path.
 **Done when.** `cargo test -p euc_geometry -p euc_char_render`; `cargo run -p xtask -- ci`.
 
 **Review.** One skinning implementation remains, not two.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): the crowd benchmark row (hard limit) of Tests: `bench_crowd_skinning` on a GPU with timestamps against the row; on lavapipe it records nothing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B8 and B13, with the architect's sign-off (delegated) for the `layers.ron` row; record `reviews/done-sweep/GEOM-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GEOM-05 The impostor baker
 

@@ -15,8 +15,8 @@
   `PixelRect`. A 2D game drew every map, its neighbours and borders with it. `TileMap` and
   `MapLayer` stack layers in a stable draw order with parallax, and `visible` splits them into
   `DrawPass::Below` and `Above` by order and the game's above flag; `tile.animate` is read
-  (TILE-01, review).
-- `src/collision.rs` (TILE-06, review): `CellClasses`, `CellGrid` (from an image channel or a tile
+  (TILE-01, done).
+- `src/collision.rs` (TILE-06, done): `CellClasses`, `CellGrid` (from an image channel or a tile
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
   (TILE-07, review). The crate depends on `euc_math`.
@@ -32,7 +32,7 @@ move earlier.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A map holds several tile layers with a draw order, and a tile set can mark tiles that draw
 over sprites, so a game draws "tiles below sprites, sprites, tiles above sprites" without redrawing
@@ -72,6 +72,8 @@ game's: the engine never names "grass".
 check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No game names in the engine crate; draw order is stable for equal `order`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A10; record `reviews/done-sweep/TILE-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-02 Object layers
 
@@ -120,7 +122,7 @@ world editor.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | — | review |
+| P3c | L | — | done |
 
 **Goal.** A 2D game moves circles through a grid world, casts rays and checks sight against it,
 and reads speed and path costs from it, without writing its own DDA: the cells come from an image
@@ -255,6 +257,8 @@ crate is shared, so the determinism lints apply); `cargo run -p xtask -- check-s
 unknown values and missing chunks fail closed; `move_circle` never ends inside a solid cell in the
 tests. The spec calls these kinematic queries; nothing here is a rigid-body engine.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B9; record `reviews/done-sweep/TILE-06.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### TILE-07 A spatial index for blockers
 
 | Milestone | Size | Depends on | Status |
@@ -299,7 +303,7 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** Fog of war and "seen" maps are common across genres and each 2D game writes its own.
 Add `ExploreMask`: a chunked grid of 0..=255 values at a chosen cell size, `reveal_circle(center,
@@ -327,6 +331,8 @@ tracking, a snapshot round trip.
   - a wall column: face seen, behind it not, and seen without sight;
   - changed-chunk tracking across marks, with re-reveals changing nothing;
   - a RON snapshot round trip, plus refused wrong-size and repeated chunks.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TILE-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-09 Arc and cone overlap queries
 

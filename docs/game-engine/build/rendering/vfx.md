@@ -82,7 +82,7 @@ read budgets).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** `euc_vfx_graph`: emitters, stages, modules, user parameters, the RON format, with `.mvfx`
 version 1 converting into it.
@@ -92,6 +92,8 @@ version 1 converting into it.
 **Done when.** `cargo test -p euc_vfx_graph -p euc_vfx`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** New crate in `LAYERS` at L3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B7, with the architect's sign-off (delegated) for the `layers.ron` row and edge; record `reviews/done-sweep/VFX-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VFX-04 Graph compiler
 

@@ -143,6 +143,10 @@ flowchart LR
 4. Disocclusion (depth/velocity mismatch) resets per-pixel history; history length is stored for
    the sharpener and for agents' debug views.
 5. Anti-flicker: luminance-weighted blend (Karis 2014) to suppress fireflies.
+6. Thin-feature locks with motion-divergence release: a pixel where a thin feature was seen keeps
+   its history unclipped (a lock), and the lock records the motion it was set with and ends when
+   the pixel's motion diverges from it by more than 0.5 output px, so a moving thin object leaves
+   no trail (`reviews/post03-taau-quality.md`; POST-03).
 
 ### Dynamic resolution
 

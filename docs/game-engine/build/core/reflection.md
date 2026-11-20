@@ -27,7 +27,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Every reflected type can describe itself (kind, fields, field types, attributes) without a
 value, so the editor, agents, saves and replication can enumerate fields.
@@ -56,12 +56,14 @@ pub struct TypeRegistry { /* BTreeMap<&'static str, &'static TypeInfo> */ }
 impl TypeRegistry { pub fn register<T: Reflect>(&mut self); pub fn get(&self, name: &str) -> Option<&'static TypeInfo>; pub fn iter(&self) -> impl Iterator<Item = &'static TypeInfo>; }
 ```
 
-**Tests.** `registry_lists_registered_types_in_name_order`, `primitive_type_info`,
+**Tests.** `registry_lists_registered_types_in_path_order` (renamed from `…_in_name_order` by ECS-22, which keys the registry by `TypeInfo::path`), `primitive_type_info`,
 `duplicate_registration_is_idempotent`.
 
 **Done when.** `cargo test -p euc_reflect`; `cargo build --workspace`; `cargo run -p xtask -- ci`.
 
 **Review.** Ordering by name (`BTreeMap`), so dumps are stable across links (task slicing step 2 gate).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A9; record `reviews/done-sweep/REFL-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REFL-02 `#[derive(Reflect)]`
 
@@ -312,7 +314,7 @@ tests for field-id reuse; optional generated codecs for replication.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** Move the settings files reader and writer (`load_catalogue`, `LoadedCatalogue`,
 `load_values`, `save_value`, `config_dir`, `games`, `MODULES_DIR`, `SETTINGS_SUFFIX`, `GAMES_DIR`,
@@ -329,6 +331,8 @@ stays in `euc_knowledge`.
 
 **Spec.** [Reflection](../../modules/core/reflection.md), Interface requests;
 [settings](../../settings.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A5; record `reviews/done-sweep/REFL-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REFL-10 Session values
 

@@ -324,6 +324,28 @@ away from the rings must match its mask and albedo, which a chamber without the 
 say "over the hemisphere" (N8). N4 (a per-device sRGB table) is not done: the portable interval
 stays.
 
+### CHAR-16 Normal maps in the character draw
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-05 | todo |
+
+**Scope.** Character rendering's draw samples a character material's normal map through the
+skinned tangent frame REND-05 built, so a skinned character shows its normal-mapped detail. Tests
+include a character golden with a normal map, which is the golden REND-05's Tests asked for and
+could not make because no character draw used normal maps. Filed by the done ruling
+(`reviews/done-sweep/layer0-ruling.md`, question 3, REND-05).
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (the draw), the
+renderer build spec's REND-05.
+
+Still open:
+- Person check: approval into `goldens` (a protected area; `qa-lead` owns it) of the character
+  golden with a normal map that Tests asks for. The golden does not exist yet and cannot until
+  character rendering's draw uses normal maps; making it is agent work, and approving it is this
+  check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
+  approval naming the golden.
+
 ## Module rules for implementers
 
 1. Characters go through the standard material and lighting paths; no private lighting.

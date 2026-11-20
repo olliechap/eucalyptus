@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** One set of matrix and 4-vector types for the engine, so the renderer and others stop keeping
 their own.
@@ -70,11 +70,13 @@ matrices, tolerance 1e-4); `perspective_maps_near_to_one_far_to_zero` (reverse Z
 **Review.** Projection conventions match what the renderer uses today (compare against
 `euc_renderer/src/math.rs` numerically in a test).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A10; record `reviews/done-sweep/MATH-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-02 Strict mode at boot and the FP-environment check
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `math.strict` is read when an app starts, and a debug assertion catches a changed floating
 point environment (flush-to-zero, rounding mode) on the sim thread.
@@ -92,11 +94,16 @@ MXCSR on x86-64 and FPCR on aarch64 via `core::arch`; release builds are a no-op
 README §7.3's unsafe list: if the register read needs `unsafe`, put it behind
 `euc_platform` instead and say so in the PR.
 
+Note from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md` A2): the
+aarch64 path (FPCR) has no register test; only x86-64's MXCSR cases are tested.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A2; record `reviews/done-sweep/MATH-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-03 Noise
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Seeded value, gradient (Perlin) and simplex noise in 2D and 3D, plus fBm and domain warp,
 with golden outputs, for terrain, VFX, weather and procedural generation.
@@ -121,6 +128,8 @@ impl Noise {
 
 **Review.** No allocation; permutation tables derived from the seed with `Rng`, not a fixed table
 copied from elsewhere.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B15; record `reviews/done-sweep/MATH-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-04 Splines with arc-length parameterisation
 
@@ -357,7 +366,7 @@ generation; auto-tuned quantisation from replication telemetry.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** `Vec2` has only `new`, `dot`, `length`, `normalize_or_zero`, `lerp`, `+`, `-` and
 `* f32`, so every top-down game writes its own extension trait first (a 2D game asked on
@@ -382,11 +391,13 @@ tested `y >= 0.0` on the negative x axis, so `(-0.0, -1.0)` gave π where IEEE a
 `from_angle(π)` reads back as -π, because f32 π lies just past π, so the round-trip test compares
 angles round the circle.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-10 Poisson-disc sampling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** The math spec lists Poisson-disc sampling (Bridson 2007) under distributions, but it is
 not built, so a game placing trees or points of interest apart writes rejection sampling over an
@@ -414,6 +425,8 @@ max }` for a grid over `MAX_POISSON_CELLS` (2²⁴). Bounds with no area, `max_t
 `accept` that takes nothing give `Ok` with no points. Tests cover spacing, bounds and a mask over
 eight seeds; same seed, same bits, with the count and first three points pinned; no empty `2r`
 disc on a 0.1 probe grid; and each error and empty case.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-10 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### MATH-11 One quaternion slerp

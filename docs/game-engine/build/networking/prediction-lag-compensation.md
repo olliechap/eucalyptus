@@ -2969,7 +2969,8 @@ unchanged.
 `before_history` above 0 at start on at least one client.
 
 **Review.** Plan and conditions: `reviews/netc28-plan-review.md` (delegated review,
-2026-11-16). Every pin in its Class A list is unchanged.
+2026-11-16). Every pin in its Class A list is unchanged. The #465 review's P1, cross-checking
+`compared` against replication's own routed count, is filed as VER-19.
 
 ### NETC-29 The history window against the lead bound
 

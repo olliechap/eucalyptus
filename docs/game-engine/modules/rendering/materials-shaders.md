@@ -31,7 +31,7 @@
 - Each placed instance has a 256-byte block in one parameter buffer (`mat.param_buffer_mb`) and a group 3 bind group with its textures and samplers.
 - A standard metallic-roughness material has opaque, masked and translucent variants. `PbrMaterialData` (glTF factors, textures, alpha mode and double-sided) converts to an instance of it.
 - `MaterialFeature` draws opaque and masked instances into the renderer's G-buffer at `MaterialResolve`, for static and skinned meshes.
-- The G-buffer carries a material occlusion channel in the albedo target's alpha, which was unused before (MAT-02, review; a G-buffer layout change for a person's review). No target, size or bandwidth changes: 32 bytes a pixel of colour targets plus depth, as before.
+- The G-buffer carries a material occlusion channel in the albedo target's alpha, which was unused before (MAT-02, done; the G-buffer layout change was approved by delegated person check, Decision Maker, 2026-11-20). No target, size or bandwidth changes: 32 bytes a pixel of colour targets plus depth, as before.
 
   | Target | Format | Content |
   |---|---|---|

@@ -46,7 +46,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Games and tools can install one global allocator that charges every allocation to the
 current `MemTag` and frees it against the tag that made it, on a fast backend.
@@ -82,11 +82,13 @@ engine crate.
 `reviews/mem01-04-protected-review.md` (PR #62; follow-up MEM-10 for the Miri job and the boundary
 tests).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MEM-01 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MEM-02 Aligned allocation for engine crates
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Other crates (ECS chunks first) can allocate tagged, over-aligned blocks.
 
@@ -109,6 +111,8 @@ impl AlignedBlock {
 
 **Protected-area review.** Signed off by delegated review, 2026-10-30,
 `reviews/mem01-04-protected-review.md` (`AlignedBlock`, PR #46, commit `422ff003`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md` S8 (signed off in `reviews/mem01-04-protected-review.md`), on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MEM-03 Virtual-memory frame arenas
 

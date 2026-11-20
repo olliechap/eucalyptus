@@ -46,7 +46,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** Every workspace crate says which side it belongs to and whether it ships, so checks can
 reason about server builds without a hand-kept list.
@@ -75,6 +75,8 @@ rejected, client → shared accepted.
 
 **Review.** Sides follow the module specs' crate lists; where a crate's side is unclear (for example
 `euc_input`, which has both a sim part and a device part), the PR lists it with the reason chosen.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B4, with the architect's sign-off (delegated) for `euc_memory/Cargo.toml` and `euc_rhi/Cargo.toml`; record `reviews/done-sweep/BUILD-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### BUILD-02 `xtask check-server`
 
@@ -259,6 +261,19 @@ before; `cargo run -p xtask -- check-settings`.
 
 **Review.** The GitHub workflow calls `xtask ci` rather than repeating its steps.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B1; a fix on
+this WP, S, not a new WP):
+- `xtask/src/affected.rs`:50 to 54 reads a dependency's rename as the first quoted string after
+  the text `package` anywhere on the line, so `euc_package = { workspace = true, features =
+  ["tools"] }` (`euc_engine_mcp/Cargo.toml`:49) becomes `tools` and the edge euc_engine_mcp to
+  euc_package is lost: `ci --affected` skips `euc_engine_mcp` when `euc_package` changes. The same
+  parse misses dotted keys (`x.workspace = true`) and `[dependencies.x]` tables. Read `package =
+  "…"` only as a key of the inline table, or take the edges from `cargo metadata`, with fixture
+  tests for `features = [..]` on a name containing "package", a dotted key and the table form.
+  Plain `ci`, the merge gate, is unaffected.
+- Signed off (delegated, qa-lead): `engine/ci/pre-merge.ron` as created in 865d76bc, which lists
+  the old hard-coded steps in the old order and weakens no gate.
+
 ### BUILD-09 Hot builds and codegen hooks
 
 | Milestone | Size | Depends on | Status |
@@ -328,7 +343,7 @@ imports.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | review |
+| P3c | XS | — | done |
 
 **Goal.** A person or agent starting a game in its own repository finds one page that says how to
 depend on the engine, and an old toolchain fails with a message that names the version.
@@ -373,6 +388,8 @@ studio's repository).
 
 **Review.** No token, secret or real credential text in the page, even as an example value; the
 page states what is true today and marks the private-repository steps as temporary.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the BUILD-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### BUILD-16 Ship feature-graph check
 
@@ -581,6 +598,24 @@ approved adding exactly this one step when this WP brings it.
 success and on failure; the report names the debug setting.
 
 **Done when.** `cargo test -p xtask -p euc_build`; `cargo run -p xtask -- ci`.
+
+### BUILD-21 The side check reads every dependency form
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** `deps_of` (`engine/xtask/src/sides.rs`, around line 212) reads dependency lines with
+`split_once('=')`, so a dotted key (`euc_x.workspace = true`) gives the name `euc_x.workspace`,
+and a `[dependencies.euc_x]` table is never entered: either form escapes the side check. No
+workspace edge uses those forms today (only external crates do, in `euc_memory`), and
+`check-server` still catches presentation crates through `cargo metadata`, but a shared crate's
+dotted edge to a tool or service crate would pass both checks. Read the sides' edges from the
+same `cargo metadata` resolve `check-server` uses, or parse both forms, with a fixture test for
+each. Off the P3b → P4 gate. Filed by the BUILD-01 done ruling
+(`reviews/done-sweep/batch1-ruling-b.md` B4).
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides), BUILD-01.
 
 ## Module rules for implementers
 

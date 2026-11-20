@@ -13,7 +13,7 @@
 - `WindField`: base direction and speed, a height profile, deterministic gusts and turbulence;
   `sample` and `sample_batch` are pure functions of position, altitude and game time;
   `WindProfile` from versioned RON; `set_gust_boost`.
-- `WorldClock`, `SeasonCalendar` and `WeatherPlugin` (WTHR-01, review): game time that moves only
+- `WorldClock`, `SeasonCalendar` and `WeatherPlugin` (WTHR-01, done): game time that moves only
   on the fixed tick by the nominal tick length, a derived calendar, and the kernel plugin.
 - `celestial` and `CelestialState` (WTHR-02, review): sun and moon directions, moon phase and
   sidereal angle from the clock and a latitude, longitude and tilt, in deterministic maths,
@@ -41,7 +41,7 @@ P4's WPs are expanded one at a time as they are built; the rest are outlines.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** A world has game time: a `WorldClock` resource that moves only on the fixed tick, a
 calendar derived from it, and a kernel plugin that servers and clients both install.
@@ -184,6 +184,8 @@ stores a calendar value; `euc_weather` gains no dependency above L0 beyond what 
 - **Still open.** `env.latitude_deg`, `env.longitude_deg` and `env.axial_tilt_deg` wait for
   WTHR-02. Scripted holds (spec item 1) are `paused`; an override stack for the clock is not
   built and no WP names one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B16; record `reviews/done-sweep/WTHR-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### WTHR-02 Sun and moon
 

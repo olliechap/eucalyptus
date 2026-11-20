@@ -13,7 +13,7 @@
 - `euc_nav` (5,557 lines, 13 tests): tiles with BV-trees, `NavMesh` queries (`nearest_poly`,
   `find_path` with funnel, `raycast`, `random_point`, `may_reach`, `area_at`), `PathRequests` with
   priorities and budgets, `Crowd` with ORCA and LOD, links, debug lines, `.mnav` format.
-- Grid paths (NAV-14, review): `grid.rs` has `find_grid_path`, A* over 2D cells with costs from a
+- Grid paths (NAV-14, done): `grid.rs` has `find_grid_path`, A* over 2D cells with costs from a
   closure and an expansion budget, and `smooth_grid_path` over the caller's sight test.
 - `euc_nav_build` (3,469 lines, 12 tests): rasterise, regions, contours, poly mesh, detail mesh,
   auto links, `TileCache` with obstacles, test maps.
@@ -22,7 +22,7 @@
 - Determinism hazards (RFC-002): `HashMap`/`HashSet` in `crowd.rs`, `mesh.rs`, `path.rs`,
   `query.rs` and `euc_nav_build/src/polymesh.rs`; `Instant::now` in `requests.rs` for the time budget.
 - Geometry sources: `NavGeometrySource`, `NavInput::gather` and `PhysicsSource` over physics
-  colliders, behind the default `physics` feature (NAV-02, review).
+  colliders, behind the default `physics` feature (NAV-02, done).
   `HeightGrid` is a source over a plain grid of heights with an area per quad, which terrain's
   nav export fills (TERR-11, review).
 - Settings and agent surface (NAV-03, review): `NavSettings::from_values` reads the build, query and
@@ -52,7 +52,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | — | review |
+| M0 | S | — | done |
 
 **Goal.** Navigation gives the same paths, crowd steps and bakes on every run and machine, so bots
 in a deterministic replay do the same thing.
@@ -73,11 +73,13 @@ checks this by lint); `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change other than order; path costs identical on the test maps.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B5; record `reviews/done-sweep/NAV-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### NAV-02 Geometry sources for the builder
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A `NavGeometrySource` trait lets physics colliders, cooked meshes and (later) terrain tiles
 feed `NavInput` without the builder knowing their types, so a level's nav bakes from what it collides
@@ -92,6 +94,8 @@ function in the game layer, whichever keeps layers clean).
 **Done when.** `cargo test -p euc_nav_build`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** `euc_nav_build` does not depend on physics unless the layer map allows it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B14; record `reviews/done-sweep/NAV-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### NAV-03 Settings and agent surface
 
@@ -444,7 +448,7 @@ bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | — | review |
+| P3c | M | — | done |
 
 **Goal.** A 2D game asks for a path across a grid of cells with per-cell costs and gets a
 deterministic, bounded answer it can follow, smoothed by its own line-of-sight test, without a
@@ -519,6 +523,8 @@ only.
 
 **Review.** No hash containers; the heap's order is total; the search allocates once per query,
 not per expansion step beyond the heap and map growth.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A7; record `reviews/done-sweep/NAV-14.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ## Module rules for implementers
 
