@@ -279,6 +279,8 @@ flowchart TB
 | L5 Product and services | Online backend, builds, packaging, live ops | networking/online-services, build-ops/* |
 | L6 Tooling | Editor GUI and AI-native development tools; never linked into shipping runtime | editor/*, ai-tooling/* |
 
+L0 also holds leaf crates owned by higher modules (formats and codecs, the cookers that write them, the derived-data cache, TLS and the agent surface), each depending on no `euc_*` crate except named L0 peers, so the L1 cook can write data that L2+ runtimes read and any layer can use them. `engine/layers.ron` lists them with their owning specs; for example `euc_compress` (io-streaming), `euc_audio_codec` (audio), and `euc_physics_format` and `euc_physics_cook` (physics).
+
 Runtime configurations are assembled from these crates:
 
 | Binary | Includes | Excludes |
@@ -321,7 +323,7 @@ engine/
 │   │              euc_lighting + euc_lighting_bake,
 │   │              euc_env_render + euc_env_water, euc_env_render_cook,
 │   │              euc_post + euc_post_ml, euc_vfx + euc_vfx_graph)
-│   ├── simulation/(euc_physics + euc_physics_cook, euc_physics_simd, euc_vehicles,
+│   ├── simulation/(euc_physics + euc_physics_format + euc_physics_cook, euc_physics_simd, euc_vehicles,
 │   │              euc_destruction + euc_destruction_cook, euc_animation)
 │   ├── audio/    (euc_audio, euc_audio_types, euc_audio_world)
 │   ├── game-ai/  (euc_nav + euc_nav_build, euc_behavior + euc_behavior_intent,

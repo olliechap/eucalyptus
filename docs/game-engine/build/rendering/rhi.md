@@ -464,7 +464,7 @@ device; async recovery for the web; the studio's and headless sessions' reuse of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** A conformance suite written against the public API only, so the native backends (P4) have a
 target. Give the implementer only the API and the module spec, not the backend source.
@@ -502,6 +502,8 @@ messages and error counts, a destroyed buffer's `buffer_desc`, colour formats' `
 pass order across submits, `frame_us` rounding, sprite vertex layout, and the swapchain beyond
 `SwapchainDesc` (it needs a window). Lavapipe has every optional cap, so no test returns early
 here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C9 to C12, with the `euc_rhi` sign-off (delegated) for RHI-09's own paths (not `start_readback`'s pre-existing add or the in-place read hazards, filed as RHI-27); conformance record `reviews/done-sweep/RHI-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-10 Vulkan backend: device, queues and memory
 
@@ -1037,6 +1039,33 @@ submits. The renderer graph's per-frame `read_timestamps_async` moves to it. Tes
 read sees the work recorded before it and not after; a frame's GPU timings add no submit.
 
 **Spec.** What to build item 11; Upload staging ring (in-stream slices).
+
+### RHI-27 Readback range and in-place read guards
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Readback refuses a range that overflows, and an in-place read cannot lose a submit or
+another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by the RHI-09 done ruling
+(`reviews/done-sweep/conformance-ruling-1.md` C10 and C11).
+- `start_readback` (`euc_rhi/src/device.rs`:1955) checks `offset + size` unchecked (it predates the
+  WPs); use `offset.checked_add(size).is_none_or(|end| end > raw.size())`. `offset = u64::MAX - 3,
+  size = 8` and `offset = 4, size = u64::MAX - 3` wrap past the check today.
+- The readback ring's `round_up` (`readback.rs`:119) is checked, or shown unreachable above
+  `max_buffer_size`.
+- Record which buffers have an outstanding in-place read. A command that writes one is skipped as
+  `EncoderState`, as a bad buffer copy is, or refused at submit; either way the rest of the submit
+  runs. Today wgpu refuses the whole submit.
+- A second in-place read of the same buffer is refused with a validation error. Today its `map_async`
+  fails, and dropping its `Readback` untaken unmaps the buffer and cancels the first read.
+
+**Tests.** `readback_ranges_that_overflow_are_refused` (both pairs above, on `read_buffer` and
+`read_buffer_async`, giving `RhiError::Validation`),
+`a_write_during_an_in_place_read_is_skipped_and_the_submit_runs` and
+`a_second_in_place_read_is_refused_and_the_first_lands`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
 ## Module rules for implementers
 

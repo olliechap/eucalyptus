@@ -116,7 +116,7 @@ return errors by node and pin, report permutation counts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** Each material compiles a resolve shader that reads the visibility buffer's ids,
 reconstructs attributes and derivatives, and writes the G-buffer, for REND-06's bins.
@@ -145,6 +145,12 @@ reference's implicit-LOD derivatives may be taken once per 2 × 2 quad, which ev
 the derivative test checks its ceilings at each quad's top-left pixel, where coarse and fine
 derivatives are the forward difference, and at every pixel that the reference's LOD lies within
 the resolve's range over its quad.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C13 to C16; conformance record `reviews/done-sweep/MAT-03.md` against `reviews/mat03-visbuffer-resolve.md` and section 1 of `reviews/mat03-mat07-mirrored-decisions.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+`VisCluster::to_words` keeps the visible list's 28-bit slot (slots stay below `r.max_instances`
+≤ 16,000,000); a `debug_assert!` on the slot and triangle ranges, as `encode_vis_id` has, is to be
+added when `vis.rs` is next changed (`reviews/done-sweep/conformance-ruling-1.md` C14).
 
 ### MAT-06 Prewarm gate on the 3D slice
 
