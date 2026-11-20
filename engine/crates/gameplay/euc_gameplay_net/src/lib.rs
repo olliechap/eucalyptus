@@ -103,8 +103,8 @@ pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };
 pub use weapon::{
-    make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,
-    NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects, PredictedFireCancelled,
-    LedgerRecord, PredictedShot, PredictionKey, ResimFirstShot, BLOOM_RANGE, FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET,
-    MAX_WEAPON_SLOT, RECOIL_RANGE,
+    make_networked_weapon, HitClaim, HitClaims, KeyState, LedgerRecord, NetLoadout, NetWeapon,
+    NetWeaponBinding, NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects,
+    PredictedFireCancelled, PredictedShot, PredictionKey, ResimFirstShot, BLOOM_RANGE,
+    FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET, MAX_WEAPON_SLOT, RECOIL_RANGE,
 };

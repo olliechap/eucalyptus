@@ -456,7 +456,10 @@ impl Resource for HitClaims {}
 /// tick rate accepted, 512 ticks is 8.5 s, so every replay is covered unless no state of the
 /// weapon arrived for over 7.5 s; past that a replayed claim is counted unmatched, as before.
 pub const LEDGER_TICKS: u64 = 512;
-const _: () = assert!(LEDGER_TICKS * 1000 / 60 >= 1000 + 7500, "H11: the replay window");
+const _: () = assert!(
+    LEDGER_TICKS * 1000 / 60 >= 1000 + 7500,
+    "H11: the replay window"
+);
 
 /// The ticks [`NetWeapon::fired`] remembers. The client's prediction history must fit in it
 /// ([`GameplayNetPlugin::check_prediction`](crate::GameplayNetPlugin::check_prediction)).
@@ -1709,7 +1712,10 @@ mod tests {
         }
         let mut l = PredictedEffects::default();
         l.shots.push(key(a, 10, 5, 1, KeyState::Rejected));
-        assert!(l.claim_allowed(a, 14, 5), "a rejected key leaves its number free");
+        assert!(
+            l.claim_allowed(a, 14, 5),
+            "a rejected key leaves its number free"
+        );
         assert_eq!(l.claims_suppressed, 0);
     }
 

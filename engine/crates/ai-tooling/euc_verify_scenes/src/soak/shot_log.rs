@@ -562,16 +562,17 @@ impl ClientSendRecorder {
     fn ledger(&mut self, netcode: &NetcodeClient) {
         let log = &mut self.log;
         netcode.inspect(|_, world, _| {
-            let Some(record) = world
-                .resource_mut::<PredictedEffects>()
-                .map(|l| {
-                    log.claims_suppressed = l.claims_suppressed;
-                    l.take_record()
-                })
-            else {
+            let Some(record) = world.resource_mut::<PredictedEffects>().map(|l| {
+                log.claims_suppressed = l.claims_suppressed;
+                l.take_record()
+            }) else {
                 return;
             };
-            let slot0 = |w: Entity| world.get::<NetWeaponBinding>(w).is_some_and(|b| b.slot == 0);
+            let slot0 = |w: Entity| {
+                world
+                    .get::<NetWeaponBinding>(w)
+                    .is_some_and(|b| b.slot == 0)
+            };
             for s in record.resim_first.iter().filter(|s| slot0(s.weapon)) {
                 for n in 0..s.shots {
                     push_capped(&mut log.resim_first, (s.tick, s.shot_seq.wrapping_add(n)));

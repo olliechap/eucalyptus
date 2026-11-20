@@ -262,7 +262,10 @@ fn a_corrected_misprediction_still_claims() {
         .server_fired
         .get(&n)
         .unwrap_or_else(|| panic!("the server never fired shot {n}"));
-    assert!(fired >= at + 30, "shot {n} fired at {fired}, stretched at {at}");
+    assert!(
+        fired >= at + 30,
+        "shot {n} fired at {fired}, stretched at {at}"
+    );
     let ticks: Vec<u64> = ran
         .claims()
         .into_iter()

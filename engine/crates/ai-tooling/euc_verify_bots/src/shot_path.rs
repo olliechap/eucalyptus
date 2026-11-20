@@ -1604,9 +1604,15 @@ mod tests {
         assert_eq!((g.resim_first, g.rows.resim_first), (1, 1));
         assert_eq!((g.rows.unexplained, g.rows.total()), (0, 1));
         assert_eq!(g.listed[0].row, "resim_first");
-        assert_eq!(g.late_claims.claim_never_received, 0, "outside the late-claim bar");
+        assert_eq!(
+            g.late_claims.claim_never_received, 0,
+            "outside the late-claim bar"
+        );
         assert_eq!(g.late_claim_failure(1, false), None);
-        assert!(g.late_claim_failure(1, true).is_some(), "0 on loopback at 0%");
+        assert!(
+            g.late_claim_failure(1, true).is_some(),
+            "0 on loopback at 0%"
+        );
         // The correction too long before, or after the shot: unexplained.
         for at in [90, 112, 120] {
             c.corrections = vec![at];
