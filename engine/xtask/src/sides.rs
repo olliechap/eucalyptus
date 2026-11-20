@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::layers::{package_name, read, workspace_members};
+use crate::manifest::DepKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
@@ -194,40 +195,24 @@ fn crate_side(manifest: &str) -> Result<CrateSide, String> {
     Ok(CrateSide { side, ships })
 }
 
-/// Keys of `[dependencies]` and `[target.*.dependencies]`, optional ones included.
-/// Dev and build dependencies never reach a shipped binary, so they are not checked.
+/// The packages in `[dependencies]` and `[target.*.dependencies]`, optional ones included, in
+/// any form Cargo reads ([`crate::manifest`]). Dev and build dependencies never reach a shipped
+/// binary, so they are not checked.
 fn normal_deps(manifest: &str) -> Vec<String> {
-    deps_of(manifest, &["dependencies"])
+    crate::manifest::dependencies(manifest)
+        .into_iter()
+        .filter(|dep| dep.kind == DepKind::Normal)
+        .map(|dep| dep.package)
+        .collect()
 }
 
 /// Normal, dev and build dependencies: the edges the service rule checks.
 fn all_deps(manifest: &str) -> Vec<String> {
-    deps_of(
-        manifest,
-        &["dependencies", "dev-dependencies", "build-dependencies"],
-    )
-}
-
-fn deps_of(manifest: &str, kinds: &[&str]) -> Vec<String> {
-    let mut deps = Vec::new();
-    let mut in_deps = false;
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            let table = trimmed.trim_matches(['[', ']']);
-            in_deps = kinds.iter().any(|kind| {
-                table == *kind
-                    || (table.starts_with("target.") && table.ends_with(&format!(".{kind}")))
-            });
-            continue;
-        }
-        if !in_deps || trimmed.starts_with('#') || trimmed.is_empty() {
-            continue;
-        }
-        if let Some((name, _)) = trimmed.split_once('=') {
-            deps.push(name.trim().to_string());
-        }
-    }
+    let mut deps: Vec<String> = crate::manifest::dependencies(manifest)
+        .into_iter()
+        .map(|dep| dep.package)
+        .collect();
+    deps.dedup();
     deps
 }
 
@@ -307,6 +292,36 @@ mod tests {
             manifest("euc_tool", Some("tool"), &["euc_render", "euc_sim"]),
         ]);
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn every_dependency_form_is_checked() {
+        // BUILD-21: a dotted key, a table of its own and a rename each reach the check.
+        let tool = manifest("euc_tool", Some("tool"), &[]);
+        let forms = [
+            "[dependencies]\neuc_tool.workspace = true\n",
+            "[dependencies.euc_tool]\nworkspace = true\n",
+            "[target.'cfg(unix)'.dependencies.euc_tool]\nworkspace = true\n",
+            "[dependencies]\nhelper = { package = \"euc_tool\", path = \"../tool\" }\n",
+            "[dependencies.helper]\npackage = \"euc_tool\"\npath = \"../tool\"\n",
+        ];
+        for form in forms {
+            let shared = format!(
+                "[package]\nname = \"euc_shared\"\n\n[package.metadata.euc]\nside = \"shared\"\nships = true\n\n{form}"
+            );
+            let errors = check(&[tool.clone(), ("euc_shared".to_string(), shared)]);
+            assert_eq!(errors.len(), 1, "{form}: {errors:?}");
+            assert!(
+                errors[0].contains("euc_shared is shared but depends on euc_tool"),
+                "{form}: {errors:?}"
+            );
+        }
+        // The same forms as dev-dependencies stay out of it.
+        let shared = "[package]\nname = \"euc_shared\"\n\n[package.metadata.euc]\nside = \"shared\"\nships = true\n\n[dev-dependencies]\neuc_tool.workspace = true\n\n[dev-dependencies.helper]\npackage = \"euc_tool\"\n";
+        assert_eq!(
+            check(&[tool, ("euc_shared".to_string(), shared.to_string())]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

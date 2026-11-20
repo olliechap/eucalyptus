@@ -29,6 +29,12 @@ use euc_ui::{UiFeature, UiFrameHandle};
 #[cfg(feature = "world")]
 use euc_vfx::{Vfx, VfxFeature};
 
+/// The most effects a game may spawn in one frame: the hard limit of "Spawn requests per
+/// frame" in the VFX spec's budget table. The client sizes the effect pool for it once, at
+/// start.
+#[cfg(feature = "world")]
+const VFX_SPAWNS_PER_FRAME_LIMIT: u32 = 8_000;
+
 /// What a 2D client (built without the `world` feature) says when asked for the 3D pipelines or
 /// features.
 pub const NO_WORLD: &str = "this client was built without the `world` feature of euc_client; \
@@ -241,6 +247,10 @@ impl WorldFeatures {
             .map_err(err)?;
         let vfx_feature = VfxFeature::new(runtime.clone());
         let vfx = vfx_feature.vfx();
+        // The pool for the hard limit of spawns in one frame (VFX-05), so a burst of effects
+        // allocates no slot. Each slot's run buffer is sized for the effects loaded at the
+        // time of the call, which here is none: it grows on a slot's first use and is kept.
+        vfx.reserve_instances(VFX_SPAWNS_PER_FRAME_LIMIT);
         renderer.add_feature(Box::new(vfx_feature)).map_err(err)?;
         // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
         let post_feature = PostFeature::new();

@@ -969,7 +969,7 @@ its pivot, flip and turn (the review's R4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-19 | review |
+| P3c | L | REND-19 | done |
 
 **Goal.** A canvas frame can be lit: a light buffer at canvas resolution holds an ambient colour,
 point lights and emissive masks, and multiplies the lit quads; HUD quads draw unlit after it.
@@ -1085,6 +1085,8 @@ Beyond the tests above: `light_never_brightens_past_full` (on an 8-bit and an `R
 output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` and
 `lights_snap_to_pixel_centres`. No golden changed. Provisional on: REND-19 (review).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B12; record `reviews/done-sweep/REND-20.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
 ### REND-21 Palette-animated canvas textures
 
 | Milestone | Size | Depends on | Status |
@@ -1193,7 +1195,7 @@ insets the UVs inside `src`, which keeps a turned quad on its own texels, as
 `indexed_quads_blend_like_rgba` (GPU: every blend, tinted, on the canvas's background and
 premultiplied over a world, equals the same RGBA quad) and `palettes_survive_device_loss`
 (`euc_client`: an updated palette's pixels before the loss, then the same capture after it). No
-golden changed. Provisional on: REND-20 (review).
+golden changed.
 
 Follow-up (the review's R1 and R2): `indexed_src_past_the_texture_reads_the_edge` pins the
 shader's clamp, so a `src` reaching past its texture reads the edge texel on both paths;
@@ -1459,8 +1461,6 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 `a_packed_sheet_draws_each_frame_from_its_own_rectangle`, `a_frame_table_is_checked`,
 `with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
 `a_grid_is_bounded_before_it_is_built` (review R1).
-
-Provisional on: APIPE-17 (while it is at `review`).
 
 ### REND-23 Overlay insertion point
 

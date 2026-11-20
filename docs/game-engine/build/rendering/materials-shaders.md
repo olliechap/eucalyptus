@@ -403,8 +403,7 @@ implicit derivative. The cook's manifest equals the runtime's with a stage regis
 layers draw exactly as TERR-05 drew them. `MaterialOutput` gained a field, so every material
 module's text and hash changed: a PSO payload cooked before this WP is cooked again.
 
-**Built (review).** As above. Provisional on: MAT-07 (review), TERR-05 (review), TERR-04
-(review). Choices the module specs leave open or that differ from their text, made here and for
+**Built (review).** As above. Provisional on: TERR-05 (review). Choices the module specs leave open or that differ from their text, made here and for
 a person to confirm:
 - **One terrain material shades every layer.** Terrain's spec gives each `TerrainLayer` a
   material reference; materials' spec calls the standard terrain material "terrain layer

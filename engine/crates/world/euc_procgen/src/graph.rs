@@ -150,14 +150,26 @@ impl ProcGraph {
     /// joins nodes that exist, exposed parameters have unique names and plain values, and a
     /// node parameter that stands for an exposed parameter names one that exists. Pin names,
     /// pin types, cycles and parameter types need the node types and are the compiler's.
+    ///
+    /// The error is the same however the file lists nodes, edges and parameters. The checks
+    /// run in this order and the first failure is returned: a repeated stable id (the lowest
+    /// one); an edge to a node that is not there (the first by `(from, to)`, its source end
+    /// before its target end); a repeated exposed parameter name (the lowest); an exposed
+    /// parameter whose default is not a value (the first by name); node parameters by stable id, then by name. The [`EdgeId`] in
+    /// an error is the edge's index in `edges` as listed.
     pub fn check(&self) -> Result<(), ProcError> {
-        let mut ids = BTreeSet::new();
-        for node in &self.nodes {
-            if !ids.insert(node.stable_id) {
-                return Err(ProcError::DuplicateNode(node.stable_id));
-            }
+        let mut nodes: Vec<&NodeInstance> = self.nodes.iter().collect();
+        nodes.sort_by_key(|node| node.stable_id);
+        if let Some(pair) = nodes
+            .windows(2)
+            .find(|pair| pair[0].stable_id == pair[1].stable_id)
+        {
+            return Err(ProcError::DuplicateNode(pair[0].stable_id));
         }
-        for (index, edge) in self.edges.iter().enumerate() {
+        let ids: BTreeSet<NodeStableId> = nodes.iter().map(|node| node.stable_id).collect();
+        let mut edges: Vec<(&Edge, usize)> = self.edges.iter().zip(0..).collect();
+        edges.sort();
+        for (edge, index) in edges {
             for end in [&edge.from, &edge.to] {
                 if !ids.contains(&end.node) {
                     return Err(ProcError::DanglingEdge {
@@ -167,11 +179,15 @@ impl ProcGraph {
                 }
             }
         }
-        let mut exposed = BTreeSet::new();
-        for param in &self.params {
-            if !exposed.insert(param.name.as_str()) {
-                return Err(ProcError::DuplicateParam(param.name.clone()));
-            }
+        let mut params: Vec<&ExposedParam> = self.params.iter().collect();
+        params.sort_by(|a, b| a.name.cmp(&b.name));
+        // Every repeated name before any default, so which copy is listed first never decides
+        // the error.
+        if let Some(pair) = params.windows(2).find(|pair| pair[0].name == pair[1].name) {
+            return Err(ProcError::DuplicateParam(pair[0].name.clone()));
+        }
+        let exposed: BTreeSet<&str> = params.iter().map(|param| param.name.as_str()).collect();
+        for param in params {
             if contains_exposed(&param.default) {
                 return Err(ProcError::Param {
                     name: param.name.clone(),
@@ -179,7 +195,7 @@ impl ProcGraph {
                 });
             }
         }
-        for node in &self.nodes {
+        for node in nodes {
             for (name, value) in node.params.iter() {
                 check_exposed_refs(name, value, &exposed)?;
             }
