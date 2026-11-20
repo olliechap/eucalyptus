@@ -67,7 +67,7 @@ feature) makes the step fail with a divergence report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A test that fails then passes on retry `verify.quarantine_after` times within
 `verify.quarantine_window_days` is quarantined with a finding and a task, and repro bundles older
@@ -84,6 +84,8 @@ than `verify.repro_retention_days` are deleted.
 
 **Review.** Quarantine needs a task and is visible in every report; a change cannot quarantine its
 own failing test (invariant 1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A4, with the architect's sign-off (delegated) for the `("euc_verify", "euc_agents")` peer edge; record `reviews/done-sweep/VER-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VER-03 `euc_verify_bots`: scripted and explorer bots
 
@@ -818,6 +820,24 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
 `tests/gpu.rs`.
+
+### VER-22 Third-party content audit of an earlier side game's imports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
+of that side game, and check each byte that survives on main (tables, sequences, drum values, names,
+strings, maps, palettes, test fixtures) against being a third party's content; replace what is, and
+record the result. Two traces have been found so far, each by a done ruling: a game's opening text in
+a narrative test (NARR-15) and a game's wave table in a chip sequencer test (AUD-14); the second was
+data, which a text search does not find. The chip sequencer's drum values were not compared. No
+game's content, text or assets may be in the engine (AGENTS.md). Off the P3b → P4 gate. Filed by the
+done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's note on it).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
+in this repository).
 
 ## Module rules for implementers
 

@@ -14,7 +14,7 @@
   states, notes, `approve_task_assets`, `done_by`), `approval.rs`, `harness.rs` (`HARNESSES`,
   `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
   `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 done).
-  `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
+  `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 done; kind `feature`, as
   the board has no `code` kind); `--allow-review` counts dependencies merged at `review`, and
   `--accept-order` lists the `review` WPs to mark `done` (AGENT-15 review). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
   from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 done). `workspace.rs` (`Workspace`
@@ -140,7 +140,7 @@ runs; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** A person can file a board task for any ready WP in one step, with the WP's handoff prompt
 as the task's brief, so a harness started from the studio works from the build spec.
@@ -148,7 +148,7 @@ as the task's brief, so a harness started from the studio works from the build s
 **Read first.** [Build specs README](../README.md) "Handing a WP to a model"; `engine/xtask/src/plan.rs`
 (`plan --json`); `tasks.rs` `Task` fields; `launch.rs` `task_prompt`.
 
-**Change.** `xtask plan --file <ID>` writes a task (kind `code`, labels `wp` and `wp:<ID>`, the
+**Change.** `xtask plan --file <ID>` writes a task (kind `feature`, labels `wp` and `wp:<ID>`, the
 prompt from the README with the id filled in) through `TaskStore`; it refuses a WP that is not ready
 or already has an open task. The studio's Tasks page action is SHELL's, not this WP's.
 
@@ -157,6 +157,8 @@ or already has an open task. The studio's Tasks page action is SHELL's, not this
 **Done when.** `cargo test -p xtask -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Review.** Filing never changes a WP's status; the implementer does that on its branch.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A8; record `reviews/done-sweep/AGENT-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### AGENT-05 Approval gate engine
 

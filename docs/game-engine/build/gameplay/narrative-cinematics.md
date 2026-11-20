@@ -286,7 +286,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | todo |
+| P3b | XS | — | todo |
 
 **Scope.** The test `names_in_braces_are_filled_and_unknown_ones_stay`
 (`euc_narrative/src/dialogue.rs`:553 to 557) fills `{PLAYER}` with a game's default player name

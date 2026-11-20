@@ -19,7 +19,7 @@
   collider, contact and query lines to `DebugDraw`; `physics_stats`, `physics_raycast`,
   `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
   Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
-  (PHYS-02, review).
+  (PHYS-02, done).
 - Body-state snapshots with a filter (all, moving, or listed bodies) and the versioned binary
   `MPSN` format, read without panics; filtered restore leaves other bodies alone. Bit-exact for
   kinematic bodies and bodies out of contact; awake bodies in contact drift about a millimetre,
@@ -63,7 +63,7 @@ contract tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Triangle-mesh colliders carry a material per triangle, and hits report it, so one level mesh
 has concrete, metal and glass for footsteps and impacts.
@@ -76,6 +76,8 @@ tests unchanged.
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** Meshes without per-triangle data keep one material at no extra cost.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A7 (sample, passed); record `reviews/done-sweep/PHYS-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-03 Batched projectile sweeps
 
