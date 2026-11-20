@@ -1141,7 +1141,14 @@ the serving thread, with a cap on open connections per peer. This changes the se
 model: `TokenLedger` already raises the per-minute count in one hold of its lock, and image bytes
 and session time may then overrun by one call for each call running at the same moment.
 
-**Tests.** 32 trickling connections do not delay a valid client's request beyond one read.
+`serve` also returns on the first `accept` error. On macOS and the BSDs a peer that resets its
+connection before it is accepted makes `accept` return `ECONNABORTED`, so a client with no token
+can stop a `--token-key` server bound beyond loopback (`reviews/mcp04-mcp27-pr530-review.md` S6).
+`serve` continues on errors that belong to one connection (`ConnectionAborted`,
+`ConnectionReset`) and stops only on the listener's own errors.
+
+**Tests.** 32 trickling connections do not delay a valid client's request beyond one read. With a
+fake listener, a connection error leaves `serve` serving and a listener error stops it.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
 
