@@ -159,6 +159,13 @@ fails no test. Tests: `scope_survives_a_panicking_profiler`,
 `scope` tests that slept use a channel instead. `xtask miri` runs the `scope` tests under Miri after
 `euc_memory`'s.
 
+Miri then found a second fault, there since KERN-03 was built and the one `std::thread::scope` had:
+the pool's job held the scoped closure as a plain value, so the closure's borrows were still
+arguments of a running call after the job lowered the count, while the caller could already free
+them. The job now holds the closure in a `MaybeDangling` (a `MaybeUninit`), takes it out, runs it and
+drops it before it touches the count. `parallel_for_visits_every_index_once` fails under Miri
+without it (`ci-logs/kern03-unwind-miri-a6e65d1.log`).
+
 Follow-ups from that review, none of which holds this WP:
 - A `JobStats::hook_panics` counter, so a hook's caught panic is visible beyond the panic hook's
   print (U3). Whether the pool then removes a profiler that panicked is a person's decision.

@@ -14,6 +14,7 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Range;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering;
@@ -56,7 +57,11 @@ impl<'scope> Scope<'scope, '_> {
         *lock(&self.state.pending) += 1;
         let state = Arc::clone(&self.state);
         let shared = Arc::clone(&self.jobs.shared);
+        // `f`'s borrows end when the count below reaches zero, which is before this closure
+        // returns, so the closure must not hold them as plain references (see `MaybeDangling`).
+        let f = MaybeDangling::new(f);
         let job = move || {
+            let f = f.into_inner();
             if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
                 shared.panicked.fetch_add(1, Ordering::Relaxed);
                 let mut first = lock(&state.panic);
@@ -95,6 +100,11 @@ impl<'scope> Scope<'scope, '_> {
         // panic, which aborts. On the normal path the guard finds nothing pending and returns;
         // it cannot unwind on either path, because `finish_scope` only takes `lock`, which
         // recovers a poisoned mutex, and calls `help`, which runs jobs through `Job::run`.
+        //
+        // The job's own tail, after the count is lowered, runs while the caller may already be
+        // freeing what `f` borrowed. It touches only owned values, and it holds `f` in a
+        // `MaybeDangling`, so no reference of `f`'s is an argument of a call still in progress
+        // then. Miri found that one (`xtask miri` runs this file's tests).
         //
         // The pool cannot drop the job unrun meanwhile: it is borrowed for `'scope`, so it is
         // not dropped; a queued job is always run (a dropping pool drains its queue first); and
@@ -286,6 +296,45 @@ impl JobSystem {
                 // Short timeout: new queued work does not signal this condvar.
                 let _ = state.done.wait_timeout(pending, Duration::from_micros(200));
             }
+        }
+    }
+}
+
+/// Holds a scoped job's closure inside the job the pool runs, as `std::thread::scope` holds its
+/// own. The pool's job outlives the borrows of the closure it wraps: it lowers the scope's count
+/// and only then returns, and the scope's caller may free what the closure borrowed in between.
+/// A reference a function was passed, directly or in a field of a value it was passed, must stay
+/// valid until that function returns, so the job cannot hold the closure as a plain value. Inside
+/// a `MaybeUninit` the compiler assumes nothing about the closure's references; the job takes
+/// the closure out, runs it and drops it before it touches the count.
+struct MaybeDangling<T>(MaybeUninit<T>);
+
+impl<T> MaybeDangling<T> {
+    fn new(value: T) -> Self {
+        Self(MaybeUninit::new(value))
+    }
+
+    fn into_inner(self) -> T {
+        let this = ManuallyDrop::new(self);
+        #[allow(unsafe_code)]
+        // SAFETY: `new` initialised the value, and it is read once: `self` is consumed, and
+        // `ManuallyDrop` keeps `Drop` below from reading it again.
+        unsafe {
+            this.0.assume_init_read()
+        }
+    }
+}
+
+impl<T> Drop for MaybeDangling<T> {
+    /// Drops the closure of a job that never ran. The pool runs every job, so this is for
+    /// completeness: a value in a `MaybeUninit` is otherwise leaked.
+    fn drop(&mut self) {
+        #[allow(unsafe_code)]
+        // SAFETY: `new` initialised the value, and `into_inner` did not take it, or this would
+        // not run. A job dropped unrun is dropped while its scope still waits (the count it
+        // raised never came down), so what the closure borrows is still alive.
+        unsafe {
+            self.0.assume_init_drop();
         }
     }
 }
