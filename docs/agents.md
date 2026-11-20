@@ -76,7 +76,9 @@ Who may reach an HTTP server depends on how it is started:
 
 - **No token flags, `--task`, or `--token-key` with `--token`.** No client presents anything, so
   anyone who can reach the port has the server's grants. The server listens only on loopback and
-  answers only requests made to this machine. Never forward the port.
+  answers only requests made to this machine. Never forward the port. A `--task` server holds one
+  token for the run, so once `mcp.token_ttl_s` (an hour) has passed every call is refused:
+  restart it, or use `--token-key` for longer runs.
 - **`--token-key HEX` with no `--token`.** Every client sends its own capability token as
   `Authorization: Bearer TOKEN` on `initialize` (a token in `_meta` is ignored over HTTP), gets
   401 without a valid one, and holds at most four sessions. This is the only mode that may

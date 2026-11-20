@@ -1792,4 +1792,23 @@ mod tests {
             assert_eq!(harness.server.session_count(), 0);
         }
     }
+
+    /// A token that passes the check but expires before its registry takes it gets no use:
+    /// presenting checks only the signature, so the session is made, but the next request
+    /// finds it ended with its token (404), and no call could run in it meanwhile.
+    #[test]
+    fn a_token_that_expires_while_its_session_is_made_gets_no_use() {
+        let issuer = DevIssuer::generate().unwrap();
+        let verifier = issuer.verifier();
+        // Valid from 1,000 s to 4,600 s; the factory takes the clock past the end.
+        let token = token(&issuer, 1);
+        let mut harness = Harness::new(HttpAuth::ClientToken(verifier.clone()), move || {
+            advance_s(4_601 - now() / 1000);
+            Registry::new(Grants::all()).with_token_verifier(verifier.clone())
+        });
+        let session = harness.initialize(Some(&token)).session();
+        let reply = harness.post(&[("Mcp-Session-Id", &session)], &call());
+        assert_eq!(reply.status, 404, "{}", reply.body);
+        assert_eq!(harness.server.session_count(), 0);
+    }
 }
