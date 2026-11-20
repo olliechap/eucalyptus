@@ -736,6 +736,110 @@ fn panicking_register_keeps_the_old_plugin_running() {
     assert_eq!(fresh_host.plugin(), None);
 }
 
+/// A game whose `register` adds its component and system and then panics, from its
+/// `fail_from`th call on (counting from 0).
+struct LateGame {
+    calls: std::sync::atomic::AtomicU32,
+    fail_from: u32,
+}
+
+impl GamePlugin for LateGame {
+    fn name(&self) -> &'static str {
+        "late_game"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn register(&self, world: &mut World) {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        world.register_reflected::<Late>("Late");
+        world.add_system("late.hit", |world: &mut World| {
+            let mut hits = world.query::<&mut Hit>();
+            for hit in hits.iter_mut(world) {
+                hit.0 += 100;
+            }
+        });
+        assert!(call < self.fail_from, "register failed late");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Late(i32);
+impl Component for Late {}
+
+fn late_game(fail_from: u32) -> Box<dyn GamePlugin> {
+    Box::new(LateGame {
+        calls: std::sync::atomic::AtomicU32::new(0),
+        fail_from,
+    })
+}
+
+/// A world with the host's own `Hit` component, as a world setup builds it.
+fn world_with_hit() -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflected::<Hit>("Hit");
+    world
+}
+
+#[test]
+fn a_first_register_that_panics_late_leaves_none_of_its_code_in_the_world() {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(world_with_hit);
+    let mut world = world_with_hit();
+    let e = world.spawn();
+    world.insert(e, Hit(5)).unwrap();
+    let err = host.add_plugin(late_game(0), &mut world).unwrap_err();
+    assert!(err.to_string().contains("register panicked"), "{err}");
+    assert_eq!(host.plugin(), None);
+    assert!(host.modules().next().is_none());
+    // What `register` added before it panicked is gone; a loaded library unloads after this.
+    assert_eq!(world.system_names().count(), 0);
+    assert_eq!(world.snapshot_names().collect::<Vec<_>>(), ["Hit"]);
+    world.run_schedule();
+    assert_eq!(
+        world.get::<Hit>(e),
+        Some(&Hit(5)),
+        "state kept, no system ran"
+    );
+    // The world takes a good plugin afterwards, once.
+    host.add_plugin(game(1, 1, false), &mut world).unwrap();
+    world.run_schedule();
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(6)));
+}
+
+#[test]
+fn a_rollback_whose_register_panics_leaves_no_plugin_and_none_of_its_code() {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(world_with_hit);
+    let mut world = world_with_hit();
+    // Registers once, and panics late when the rollback registers it again.
+    host.add_plugin(late_game(1), &mut world).unwrap();
+    let e = world.spawn();
+    world.insert(e, Hit(5)).unwrap();
+    world.insert(e, Late(1)).unwrap();
+    let err = host.add_plugin(game(2, 10, true), &mut world).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("static_game register panicked"), "{text}");
+    assert!(text.contains("late_game register panicked"), "{text}");
+    assert!(text.contains("none runs now"), "{text}");
+    assert_eq!(host.plugin(), None);
+    assert!(host.modules().next().is_none());
+    assert_eq!(host.loaded_version(), None);
+    assert_eq!(world.system_names().count(), 0);
+    assert_eq!(world.snapshot_names().collect::<Vec<_>>(), ["Hit"]);
+    world.run_schedule();
+    assert_eq!(
+        world.get::<Hit>(e),
+        Some(&Hit(5)),
+        "state kept, no system ran"
+    );
+    // With no plugin running, the next one is a first load again.
+    host.add_plugin(game(3, 1, false), &mut world).unwrap();
+    assert_eq!(host.plugin(), Some(("static_game", 3)));
+    world.run_schedule();
+    assert_eq!(world.get::<Hit>(e), Some(&Hit(6)));
+}
+
 // Each version lives in its own module, as a moved type does: the pin keeps one path, so the
 // swap migrates the column instead of dropping it (ECS-22).
 mod score_v1 {

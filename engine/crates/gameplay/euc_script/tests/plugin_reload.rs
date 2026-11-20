@@ -1,7 +1,8 @@
 //! The full-swap hot reload on a real plugin library: the fixture game crate is built three
 //! times (`EUC_FIXTURE_VERSION` 1, 2 and `panic`) next to the example host, in one cargo
 //! command each so host and plugin share one build of every dependency, then the host loads
-//! version 1, swaps to 2 and is refused 3.
+//! version 1, swaps to 2 and is refused 3. A fourth build (`late-panic`) registers and then
+//! panics; the host loads it first and must be left with none of its code.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,8 +43,69 @@ fn build(version: &str, out: &Path) {
     std::fs::copy(target().join(name), out).unwrap();
 }
 
+/// Both tests build the fixture into one target directory under different versions, so they
+/// take turns.
+static BUILDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn host_exe() -> PathBuf {
+    target()
+        .join("examples")
+        .join(format!("plugin_host{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[test]
+fn a_first_load_that_registers_then_panics_leaves_no_code_behind() {
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("euc_plugin_first_load_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let suffix = std::env::consts::DLL_SUFFIX;
+    let libs: Vec<PathBuf> = ["late-panic", "1"]
+        .iter()
+        .map(|v| {
+            let out = dir.join(format!("fixture_{v}{suffix}"));
+            build(v, &out);
+            out
+        })
+        .collect();
+    let output = Command::new(host_exe())
+        .arg("--first-load")
+        .args(&libs)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Without the fix the host calls into the unloaded library and dies here.
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("late refused: "), "{}", lines[0]);
+    assert!(lines[0].contains("register panicked"), "{}", lines[0]);
+    assert_eq!(lines[1], "running false");
+    assert_eq!(
+        lines[2], "systems []",
+        "the refused library's system is gone"
+    );
+    assert_eq!(lines[3], "components []", "and so is its component codec");
+    assert_eq!(
+        lines[4], "entities 1 kept=true",
+        "the world's own entity is restored and the fixture's system seeded none"
+    );
+    assert_eq!(lines[5], "scores []");
+    assert_eq!(
+        lines[6], "load fixture v1",
+        "the world takes a good library"
+    );
+    assert_eq!(lines[7], "scores 3,3,3");
+    assert_eq!(lines[8], "dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn full_swap_keeps_state_and_refuses_a_bad_library() {
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("euc_plugin_reload_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let suffix = std::env::consts::DLL_SUFFIX;
@@ -55,10 +117,7 @@ fn full_swap_keeps_state_and_refuses_a_bad_library() {
             out
         })
         .collect();
-    let host = target()
-        .join("examples")
-        .join(format!("plugin_host{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(host).args(&libs).output().unwrap();
+    let output = Command::new(host_exe()).args(&libs).output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
