@@ -14,12 +14,15 @@
 //! - **Matching.** A claim `(T, c)` matches a record `r` only with the same slot and shot byte,
 //!   `r.run_start ≤ T ≤ r.tick ≤ T + h` (so `r.tick` is at most the first real tick after `T`),
 //!   and `r` unmatched. The oldest candidate wins. Matching is by event: a newly queued claim
-//!   against the records, and a new record against the queue, so a tick with nothing new does no
-//!   work; each side is at most a few dozen entries, scanned in order.
-//! - **Accounting** (the Resolution of 2026-11-19): a claim with no verdict is classified once
-//!   by a ring of the client's recently fired shots: a shot the server fired with no claim
-//!   (`expired`), a shot already claimed (`duplicate`), or none (`unmatched`, which also counts
-//!   in ACHT-01's `unmatched`). See [`euc_netcode::LateClaimCounts`].
+//!   against every record, and the tick's new records against the queue, so a tick with nothing
+//!   new does no work; each side is at most a few dozen entries, scanned in order.
+//! - **Accounting** (the Resolution of 2026-11-19 as amended on 2026-11-20): a claim with no
+//!   verdict is classified once, by a ring of the client's recently fired shots. `expired` only
+//!   when it names a shot fired with no claim inside its own match window (a shot a record was
+//!   made for, `run_start ≤ T ≤ tick ≤ T + h`), once per shot; `duplicate` only for the input
+//!   buffer's repeat copies of a frame; every other claim is `unmatched`, which also counts in
+//!   ACHT-01's `unmatched`, as on time. Claims dropped by any clear are classified first. See
+//!   [`euc_netcode::LateClaimCounts`].
 //! - **Bounds.** Per client: `4·h` queued claims, `4·(h + 1)` records and `4·(2h + 1)` fired
 //!   shots, all allocated when the client is first seen; a full queue lets its oldest go,
 //!   classified and counted `overflow`.
@@ -85,6 +88,30 @@ struct Fired {
     slot: u8,
     shot: u8,
     claimed: bool,
+    /// The run start of the record made for it: `Some` when the shot was fired with no claim on
+    /// an eligible tick, so a late claim could have matched it.
+    record_run: Option<u64>,
+    /// A late claim with no verdict was counted `expired` against it: it takes no second.
+    expired: bool,
+}
+
+/// Claims classified by a clear, counted at the next `settle` (where the compensator is).
+#[derive(Clone, Copy, Debug, Default)]
+struct Dropped {
+    expired: u32,
+    unmatched: u32,
+}
+
+impl Dropped {
+    fn count(&mut self, lag: &mut LagCompensator, conn: ConnectionId) {
+        for _ in 0..self.expired {
+            lag.note_late_claim(conn, LateClaimFate::Expired, false);
+        }
+        for _ in 0..self.unmatched {
+            lag.note_late_claim(conn, LateClaimFate::Unmatched, false);
+        }
+        *self = Self::default();
+    }
 }
 
 #[derive(Debug)]
@@ -103,6 +130,8 @@ struct ClientBook {
     new_records: usize,
     fired: Vec<Fired>,
     fired_next: usize,
+    /// Queued claims a clear classified, not yet counted.
+    dropped: Dropped,
 }
 
 impl ClientBook {
@@ -120,10 +149,26 @@ impl ClientBook {
             new_records: 0,
             fired: Vec::with_capacity(per * (2 * h + 1)),
             fired_next: 0,
+            dropped: Dropped::default(),
         }
     }
 
+    /// Classifies every queued claim before a clear lets it go (the amendment: claims dropped by
+    /// any clear are classified first).
+    fn classify_queue(&mut self) {
+        let queue = std::mem::take(&mut self.queue);
+        for q in &queue {
+            match self.classify(&q.claim, q.tick, q.h) {
+                LateClaimFate::Expired => self.dropped.expired += 1,
+                _ => self.dropped.unmatched += 1,
+            }
+        }
+        self.queue = queue;
+        self.queue.clear();
+    }
+
     fn clear(&mut self) {
+        self.classify_queue();
         self.run = None;
         self.eligible = None;
         self.queue.clear();
@@ -133,12 +178,21 @@ impl ClientBook {
         self.fired_next = 0;
     }
 
-    fn note_fired(&mut self, tick: u64, slot: u8, shot_seq: u32, claimed: bool) {
+    fn note_fired(
+        &mut self,
+        tick: u64,
+        slot: u8,
+        shot_seq: u32,
+        claimed: bool,
+        record_run: Option<u64>,
+    ) {
         let entry = Fired {
             tick,
             slot,
             shot: shot_seq as u8,
             claimed,
+            record_run,
+            expired: false,
         };
         if self.fired.len() < self.fired.capacity() {
             self.fired.push(entry);
@@ -159,30 +213,39 @@ impl ClientBook {
         }
     }
 
-    /// A claim that got no verdict: what its on-time twin would count as.
-    fn classify(&self, claim: &ShotClaim, tick: u64, h: u64) -> LateClaimFate {
-        let named = |f: &&Fired| f.slot == claim.slot && f.shot == claim.shot;
-        let fired = self.fired.iter().filter(named);
-        if fired
-            .clone()
-            .any(|f| !f.claimed && f.tick >= tick && f.tick <= tick.saturating_add(h))
-        {
-            LateClaimFate::Expired
-        } else if fired
-            .clone()
-            .any(|f| f.claimed && f.tick.saturating_add(h) >= tick && f.tick <= tick + h)
-        {
-            LateClaimFate::Duplicate
-        } else {
-            LateClaimFate::Unmatched
+    /// A claim that got no verdict (the amendment's (d)): `Expired` when it names a shot fired
+    /// with no claim in its own match window that no claim was counted `expired` against yet,
+    /// which it then takes; otherwise `Unmatched`, as on time. Never `Duplicate`: that is only the
+    /// buffer's repeat copies, counted where they arrive.
+    fn classify(&mut self, claim: &ShotClaim, tick: u64, h: u64) -> LateClaimFate {
+        let found = self
+            .fired
+            .iter_mut()
+            .filter(|f| {
+                f.slot == claim.slot
+                    && f.shot == claim.shot
+                    && !f.claimed
+                    && !f.expired
+                    && f.record_run.is_some_and(|run| run <= tick)
+                    && tick <= f.tick
+                    && f.tick <= tick.saturating_add(h)
+            })
+            .min_by_key(|f| f.tick);
+        match found {
+            Some(f) => {
+                f.expired = true;
+                LateClaimFate::Expired
+            }
+            None => LateClaimFate::Unmatched,
         }
     }
 
-    /// The oldest unmatched record `(T, claim)` may match.
-    fn candidate(&self, claim: &ShotClaim, tick: u64, h: u64) -> Option<usize> {
+    /// The oldest unmatched record from `from` on that `(T, claim)` may match.
+    fn candidate(&self, claim: &ShotClaim, tick: u64, h: u64, from: usize) -> Option<usize> {
         self.records
             .iter()
             .enumerate()
+            .skip(from)
             .filter(|(_, r)| {
                 r.slot == claim.slot
                     && r.shot_seq as u8 == claim.shot
@@ -205,6 +268,8 @@ pub(crate) struct LateClaimBook {
     owned: Vec<(ConnectionId, Entity)>,
     /// How many verdicts the last `settle` sent.
     sent_last: usize,
+    /// Classified claims of books dropped since the last settle, to count there.
+    dropped: Vec<(ConnectionId, Dropped)>,
 }
 
 /// Where the server keeps the book between ticks: taking it out and putting it back moves the
@@ -253,6 +318,12 @@ impl LateClaimBook {
     ) {
         // No plugin take, or a window of 0: late claims are off, and nothing is kept.
         let Some(inputs) = inputs.filter(|i| i.late_claim_ticks > 0) else {
+            for (&conn, book) in &mut self.clients {
+                book.classify_queue();
+                if book.dropped.expired + book.dropped.unmatched > 0 {
+                    self.dropped.push((conn, book.dropped));
+                }
+            }
             self.clients.clear();
             return;
         };
@@ -264,8 +335,20 @@ impl LateClaimBook {
                 .iter()
                 .filter_map(|&p| crate::weapon::client_owner(world, p).map(|c| (c, p))),
         );
-        self.clients
-            .retain(|c, _| owned.iter().any(|(o, _)| o == c) && inputs.timing.contains_key(c));
+        let dropped = &mut self.dropped;
+        self.clients.retain(|c, book| {
+            let keep = owned.iter().any(|(o, _)| o == c) && inputs.timing.contains_key(c);
+            if !keep {
+                // A client that leaves or no longer owns a pawn: its queue is classified now,
+                // and counted at the next settle.
+                book.classify_queue();
+                let d = book.dropped;
+                if d.expired + d.unmatched > 0 {
+                    dropped.push((*c, d));
+                }
+            }
+            keep
+        });
         for &(conn, pawn) in &owned {
             let resyncs = inputs.stats.get(&conn).map_or(0, |s| s.resync_reports);
             let book = self
@@ -304,11 +387,9 @@ impl LateClaimBook {
         let Some(book) = self.clients.get_mut(&conn) else {
             return;
         };
-        book.note_fired(tick, slot, shot_seq, claimed);
-        if claimed {
-            return;
-        }
-        let (Some(run_start), Some(kind)) = (book.eligible, kind) else {
+        let record_run = book.eligible.filter(|_| !claimed && kind.is_some());
+        book.note_fired(tick, slot, shot_seq, claimed, record_run);
+        let (Some(run_start), Some(kind)) = (record_run, kind) else {
             return;
         };
         if book.records.len() >= book.records.capacity() {
@@ -350,14 +431,20 @@ impl LateClaimBook {
         let Some(lag) = world.resource_mut::<LagCompensator>() else {
             return;
         };
+        for (conn, mut d) in self.dropped.drain(..) {
+            d.count(lag, conn);
+        }
         let mut judged = std::mem::take(&mut self.judged);
         judged.clear();
         for (&conn, book) in &mut self.clients {
-            // New records against the queued claims, oldest claim first.
+            book.dropped.count(lag, conn);
+            // The tick's new records against the queued claims, oldest claim first: older
+            // records were tried when each claim was queued.
+            let from = book.new_records;
             let mut i = 0;
             while i < book.queue.len() {
                 let q = book.queue[i];
-                match book.candidate(&q.claim, q.tick, q.h) {
+                match book.candidate(&q.claim, q.tick, q.h, from) {
                     Some(r) => {
                         let record = book.records.remove(r);
                         book.queue.remove(i);
@@ -385,7 +472,7 @@ impl LateClaimBook {
                         lag.note_late_claim(conn, fate, false);
                         continue;
                     }
-                    if let Some(r) = book.candidate(claim, late.tick, h) {
+                    if let Some(r) = book.candidate(claim, late.tick, h, 0) {
                         let record = book.records.remove(r);
                         if r < book.new_records {
                             book.new_records -= 1;
@@ -490,6 +577,9 @@ pub struct LateClaimProbe {
     pawns: Vec<Entity>,
     tick: u64,
     sent: usize,
+    /// Shots each client fires a tick, and forged late claims each hands over a tick.
+    shots: u32,
+    forged: usize,
 }
 
 #[cfg(feature = "tools")]
@@ -529,7 +619,18 @@ impl LateClaimProbe {
             pawns,
             tick: 1,
             sent: 0,
+            shots: 1,
+            forged: 0,
         }
+    }
+
+    /// The worst case (L7, the review's Q3): each client fires `shots` shots a tick, and hands
+    /// over late frames for the previous two ticks with `forged` claims each that never match
+    /// (slot 1, on which nothing fires), so its queue sits full and lets its oldest go every
+    /// tick.
+    pub fn worst_case(&mut self, shots: u32, forged: usize) {
+        self.shots = shots.max(1);
+        self.forged = forged.min(MAX_CLAIMS_PER_FRAME);
     }
 
     /// Sets up the next tick, outside any count: client `i`'s frame is synthesised when
@@ -546,9 +647,28 @@ impl LateClaimProbe {
             out.clear();
             if let Some(at) = late(i) {
                 let mut claims = euc_netcode::FrameClaims::default();
-                claims.push(probe_claim(at as u8));
+                claims.push(probe_claim((at * u64::from(self.shots)) as u8));
                 out.push(euc_netcode::LateClaims {
                     tick: at,
+                    claims,
+                    repeat: false,
+                });
+            }
+            // Two forged late frames a tick (the previous two ticks'), so more arrive than
+            // expire and the queue reaches its cap.
+            for back in 1..=2 {
+                if self.forged == 0 || t <= back {
+                    break;
+                }
+                let mut claims = euc_netcode::FrameClaims::default();
+                for k in 0..self.forged {
+                    claims.push(ShotClaim {
+                        slot: 1,
+                        ..probe_claim(k as u8)
+                    });
+                }
+                out.push(euc_netcode::LateClaims {
+                    tick: t - back,
                     claims,
                     repeat: false,
                 });
@@ -566,7 +686,10 @@ impl LateClaimProbe {
         for &(conn, _, weapon) in &self.clients {
             let real = self.inputs.timing.get(&conn).is_some_and(|t| t.real);
             let kind = (!real).then_some(Kind::Traced(probe_stored()));
-            self.book.fired(conn, t, (weapon, 0, t as u32), real, kind);
+            for k in 0..self.shots {
+                let seq = (t * u64::from(self.shots)) as u32 + k;
+                self.book.fired(conn, t, (weapon, 0, seq), real, kind);
+            }
         }
         self.book.settle(&mut self.world, Some(&self.inputs), t);
         self.sent = self.book.sent_last;
@@ -822,11 +945,11 @@ mod tests {
         f.tick(true, &[(5, true, None)], &[]);
         let v = f.tick(true, &[], &[(100, &[claim(5)], false)]);
         assert!(v.is_empty(), "{v:?}");
-        // Shot 5 was claimed on time: the late copy is a duplicate, not a second verdict.
+        // Shot 5 was claimed on time: the late claim naming it is unmatched, as on time.
         f.idle(H);
         let (verdicts, late) = f.counts();
-        assert_eq!((late.matched, late.duplicate, late.unmatched), (0, 1, 0));
-        assert_eq!(verdicts.unclaimed, 1);
+        assert_eq!((late.matched, late.duplicate, late.unmatched), (0, 0, 1));
+        assert_eq!((verdicts.unclaimed, verdicts.unmatched), (1, 1));
     }
 
     #[test]
@@ -840,8 +963,10 @@ mod tests {
         let v = f.tick(true, &[], &[(100, &[claim(7)], false)]);
         assert!(v.is_empty(), "{v:?}");
         f.idle(H);
-        let (_, late) = f.counts();
-        assert_eq!((late.matched, late.expired), (0, 1));
+        // Not `expired`: the shot is outside the claim's own match window (the amendment's (d)).
+        let (verdicts, late) = f.counts();
+        assert_eq!((late.matched, late.expired, late.unmatched), (0, 0, 1));
+        assert_eq!(verdicts.unmatched, 1);
     }
 
     #[test]
@@ -852,8 +977,9 @@ mod tests {
         let v = f.tick(true, &[], &[(100, &[claim(5)], false)]);
         assert!(v.is_empty(), "{v:?}");
         f.idle(H);
-        let (_, late) = f.counts();
-        assert_eq!((late.matched, late.duplicate), (0, 1));
+        let (verdicts, late) = f.counts();
+        assert_eq!((late.matched, late.duplicate, late.unmatched), (0, 0, 1));
+        assert_eq!(verdicts.unmatched, 1);
     }
 
     #[test]
@@ -910,8 +1036,11 @@ mod tests {
         let third = f.tick(true, &[], &[(102, &[claim(5)], false)]);
         assert_eq!((first.len(), second.len(), third.len()), (1, 0, 0));
         f.idle(H);
-        let (_, late) = f.counts();
-        assert_eq!((late.matched, late.duplicate), (1, 2));
+        // The buffer's repeat copy is the one `duplicate`; the replay names a shot already
+        // claimed, so it is unmatched, as on time.
+        let (verdicts, late) = f.counts();
+        assert_eq!((late.matched, late.duplicate, late.unmatched), (1, 1, 1));
+        assert_eq!(verdicts.unmatched, 1);
     }
 
     #[test]
@@ -1007,6 +1136,128 @@ mod tests {
             let v = f.tick(true, &[], &[(100, &[claim(5)], false)]);
             assert!(v.is_empty(), "case {i}: {v:?}");
         }
+    }
+
+    #[test]
+    fn an_unclaimed_shot_is_expired_against_one_claim_only() {
+        // Shot 5 fired with no claim at 100 (synthesised); three claims naming it arrive past h.
+        // One is `expired`, the shot is then used up, and the others are unmatched (Q1).
+        let mut f = Fx::new();
+        f.tick(false, &[(5, false, Some(hit()))], &[]);
+        f.idle(H);
+        f.tick(true, &[], &[(100, &[claim(5), claim(5)], false)]);
+        f.tick(true, &[], &[(100, &[claim(5)], false)]);
+        let (verdicts, late) = f.counts();
+        assert_eq!((late.expired, late.unmatched), (1, 2));
+        assert_eq!(verdicts.unmatched, 2);
+    }
+
+    #[test]
+    fn a_queued_claim_expires_against_its_shot_once() {
+        // Shot 5 at 100 is matched by the first claim; a second claim naming it, queued in the
+        // window, finds no record and expires unmatched: the shot was claimed.
+        let mut f = Fx::new();
+        f.tick(false, &[(5, false, Some(hit()))], &[]);
+        let v = f.tick(true, &[], &[(100, &[claim(5), claim(5)], false)]);
+        assert_eq!(v.len(), 1);
+        f.idle(H);
+        let (_, late) = f.counts();
+        assert_eq!((late.matched, late.expired, late.unmatched), (1, 0, 1));
+    }
+
+    #[test]
+    fn a_clear_counts_the_queued_claims_first() {
+        // Forged claims queued, then each clear: every one is counted, unmatched, as on time.
+        let cases: [fn(&mut Fx); 3] = [
+            |f| f.inputs.stats.get_mut(&C).unwrap().resync_reports += 1,
+            |f| {
+                let pawn = f.world.spawn();
+                f.world.insert(pawn, Owner(C)).unwrap();
+                f.pawn = pawn;
+            },
+            |f| f.world.despawn(f.weapon).unwrap(),
+        ];
+        for (i, case) in cases.iter().enumerate() {
+            let mut f = Fx::new();
+            // A live record keeps the weapon checked.
+            f.tick(false, &[(1, false, Some(hit()))], &[]);
+            f.tick(false, &[], &[(100, &[claim(9), claim(8)], false)]);
+            assert_eq!(f.book.clients[&C].queue.len(), 2, "case {i}");
+            case(&mut f);
+            f.tick(true, &[], &[]);
+            let (verdicts, late) = f.counts();
+            assert_eq!((late.unmatched, verdicts.unmatched), (2, 2), "case {i}: {late:?}");
+            // Nothing is counted twice afterwards.
+            f.idle(H + 1);
+            assert_eq!(f.counts().1.unmatched, 2, "case {i}");
+        }
+    }
+
+    /// Ticks the book with the pawn owned by `to`, with timing for `C` when `c_here`.
+    fn hand_over(f: &mut Fx, to: ConnectionId, c_here: bool) {
+        f.world.insert(f.pawn, Owner(to)).unwrap();
+        f.inputs.timing.insert(
+            to,
+            TakenTiming {
+                tick: f.tick,
+                real: true,
+                ..TakenTiming::default()
+            },
+        );
+        f.inputs.stats.entry(to).or_default();
+        if !c_here {
+            f.inputs.timing.remove(&C);
+        }
+        let pawns = [f.pawn];
+        let t = f.tick;
+        f.book.begin(&f.world, Some(&f.inputs), &pawns, t);
+        f.book.settle(&mut f.world, Some(&f.inputs), t);
+        f.tick += 1;
+    }
+
+    #[test]
+    fn a_pawn_given_to_another_connection_takes_no_book_with_it() {
+        // L8: an ownership change of a live pawn. The old owner's queued claims are counted,
+        // and the new owner's late claim for the old owner's shot is not matched.
+        const D: ConnectionId = ConnectionId(2);
+        let mut f = Fx::new();
+        f.tick(false, &[(5, false, Some(hit()))], &[]);
+        f.tick(false, &[], &[(100, &[claim(9)], false)]);
+        hand_over(&mut f, D, true);
+        assert!(!f.book.clients.contains_key(&C));
+        let lag = f.world.resource::<LagCompensator>().unwrap();
+        assert_eq!(lag.stats().late_claims.unmatched, 1);
+        let out = f.inputs.late_claims.entry(D).or_default();
+        out.clear();
+        let mut c = FrameClaims::default();
+        c.push(claim(5));
+        out.push(LateClaims {
+            tick: 100,
+            claims: c,
+            repeat: false,
+        });
+        let pawns = [f.pawn];
+        let t = f.tick;
+        f.book.begin(&f.world, Some(&f.inputs), &pawns, t);
+        f.book.settle(&mut f.world, Some(&f.inputs), t);
+        f.world.run_schedule();
+        assert!(f.world.read_events::<HitResolved>().is_empty());
+    }
+
+    #[test]
+    fn a_reconnect_starts_a_new_book() {
+        // L8: the client reconnects as a new connection that takes over its pawn; the old
+        // connection is gone. Its queued claim is counted; nothing carries over.
+        const D: ConnectionId = ConnectionId(3);
+        let mut f = Fx::new();
+        f.tick(false, &[(5, false, Some(hit()))], &[]);
+        f.tick(false, &[], &[(100, &[claim(9)], false)]);
+        hand_over(&mut f, D, false);
+        assert!(!f.book.clients.contains_key(&C));
+        assert!(f.book.clients[&D].records.is_empty());
+        assert!(f.book.clients[&D].queue.is_empty());
+        let s = f.world.resource::<LagCompensator>().unwrap().stats();
+        assert_eq!((s.late_claims.unmatched, s.verdicts.unmatched), (1, 1));
     }
 
     #[test]

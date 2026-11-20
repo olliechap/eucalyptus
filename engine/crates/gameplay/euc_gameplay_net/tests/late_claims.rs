@@ -375,13 +375,231 @@ fn spray(t: u64) -> &'static [&'static str] {
     }
 }
 
-/// The share of claims that matched no shot the server fired (ACHT-01's signal).
-fn unmatched_share(v: &VerdictCounts) -> f64 {
-    v.unmatched as f64 / (v.claims() + v.unmatched).max(1) as f64
+/// What the server's inputs and events showed on one tick, for client 0, recorded outside the
+/// code under test: whether the frame was taken real, the buffer's resync count, the on-time
+/// claims' shot bytes, and the late claims handed over (their tick, shot bytes and `repeat`).
+#[derive(Debug, Default)]
+struct TickIn {
+    tick: u64,
+    real: bool,
+    resyncs: u64,
+    ontime: usize,
+    late: Vec<(u64, Vec<u8>, bool)>,
 }
 
-fn cheat_run(held: fn(u64) -> bool, k: u64) -> Ran {
-    let scene = Scene::with_conditioners(
+/// The run as seen from outside the book: each tick's inputs, the shots the server fired by
+/// tick (`WeaponFired`), and the shots an on-time claim got a verdict for (`HitResolved` with
+/// `late_by_ticks` 0).
+#[derive(Debug, Default)]
+struct Obs {
+    ticks: Vec<TickIn>,
+    fired: BTreeMap<u64, Vec<u32>>,
+    ontime_verdicts: BTreeSet<u32>,
+    /// The tick the test bumped the resync count on, if it did.
+    resynced: Option<u64>,
+}
+
+/// A cheat's forged late frames for the tick: (the frame's tick, its claims' shot bytes), handed
+/// to the server as the buffer hands a late frame's claims over.
+type Forge = fn(u64, &Obs) -> Vec<(u64, Vec<u8>)>;
+
+/// The amended Resolution's classes, counted independently (Q2): a model of the rules over the
+/// recorded inputs and events, with no use of the book or the compensator's counters.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Expected {
+    matched: u64,
+    expired: u64,
+    late_unmatched: u64,
+    duplicate: u64,
+    ontime_unmatched: u64,
+    /// Late claims whose on-time twin would be unmatched (no shot with that byte fired on their
+    /// own tick), and of those, how many the model counts `unmatched`, matched under the
+    /// run-start rule (a shot fired after `T`, up to the first real tick), and `expired`.
+    forged: u64,
+    forged_unmatched: u64,
+    forged_matched: u64,
+    forged_expired: u64,
+    /// Queued claims a clear classified.
+    cleared: u64,
+}
+
+fn expect(obs: &Obs, h: u64) -> Expected {
+    #[derive(Clone, Copy)]
+    struct Shot {
+        tick: u64,
+        byte: u8,
+        claimed: bool,
+        record_run: Option<u64>,
+        expired: bool,
+    }
+    #[derive(Clone, Copy)]
+    struct Rec {
+        tick: u64,
+        run_start: u64,
+        seq: u32,
+    }
+    let mut e = Expected::default();
+    let mut shots: Vec<Shot> = Vec::new();
+    let mut recs: Vec<Rec> = Vec::new();
+    // Queued: (tick, byte, forged).
+    let mut queue: Vec<(u64, u8, bool)> = Vec::new();
+    let mut run: Option<u64> = None;
+    let mut resyncs: Option<u64> = None;
+    let forged_at = |t: u64, b: u8| {
+        !obs.fired
+            .get(&t)
+            .is_some_and(|v| v.iter().any(|&s| s as u8 == b))
+    };
+    fn classify(shots: &mut [Shot], t: u64, b: u8, h: u64) -> bool {
+        let found = shots
+            .iter_mut()
+            .filter(|s| {
+                s.byte == b
+                    && !s.claimed
+                    && !s.expired
+                    && s.record_run.is_some_and(|r| r <= t)
+                    && t <= s.tick
+                    && s.tick <= t + h
+            })
+            .min_by_key(|s| s.tick);
+        match found {
+            Some(s) => {
+                s.expired = true;
+                true
+            }
+            None => false,
+        }
+    }
+    let count = |e: &mut Expected, expired: bool, forged: bool| {
+        if expired {
+            e.expired += 1;
+        } else {
+            e.late_unmatched += 1;
+        }
+        if forged {
+            if expired {
+                e.forged_expired += 1;
+            } else {
+                e.forged_unmatched += 1;
+            }
+        }
+    };
+    let candidate = |recs: &[Rec], from: usize, t: u64, b: u8| {
+        recs.iter()
+            .enumerate()
+            .skip(from)
+            .filter(|(_, r)| {
+                r.seq as u8 == b && r.run_start <= t && t <= r.tick && r.tick <= t + h
+            })
+            .min_by_key(|(i, r)| (r.tick, *i))
+            .map(|(i, _)| i)
+    };
+    for ti in &obs.ticks {
+        let t = ti.tick;
+        // A resync clears the book: its queue is classified first.
+        if resyncs.is_some_and(|r| r != ti.resyncs) {
+            for (qt, b, forged) in queue.drain(..) {
+                let x = classify(&mut shots, qt, b, h);
+                count(&mut e, x, forged);
+                e.cleared += 1;
+            }
+            shots.clear();
+            recs.clear();
+            run = None;
+        }
+        resyncs = Some(ti.resyncs);
+        let eligible = if ti.real { run } else { Some(run.unwrap_or(t)) };
+        let from = recs.len();
+        for &seq in obs.fired.get(&t).map_or(&[][..], Vec::as_slice) {
+            let claimed = obs.ontime_verdicts.contains(&seq);
+            let record_run = eligible.filter(|_| !claimed);
+            shots.push(Shot {
+                tick: t,
+                byte: seq as u8,
+                claimed,
+                record_run,
+                expired: false,
+            });
+            if let Some(run_start) = record_run {
+                recs.push(Rec {
+                    tick: t,
+                    run_start,
+                    seq,
+                });
+            }
+        }
+        let matched = |shots: &mut Vec<Shot>, r: Rec| {
+            if let Some(s) = shots
+                .iter_mut()
+                .find(|s| s.tick == r.tick && s.byte == r.seq as u8)
+            {
+                s.claimed = true;
+            }
+        };
+        let mut i = 0;
+        while i < queue.len() {
+            let (qt, b, forged) = queue[i];
+            if let Some(r) = candidate(&recs, from, qt, b) {
+                let r = recs.remove(r);
+                matched(&mut shots, r);
+                queue.remove(i);
+                e.matched += 1;
+                if forged {
+                    e.forged_matched += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        e.ontime_unmatched += ti.ontime as u64;
+        for (lt, bytes, repeat) in &ti.late {
+            for &b in bytes {
+                let forged = forged_at(*lt, b);
+                if forged {
+                    e.forged += 1;
+                }
+                if *repeat {
+                    e.duplicate += 1;
+                } else if t > lt + h {
+                    let x = classify(&mut shots, *lt, b, h);
+                    count(&mut e, x, forged);
+                } else if let Some(r) = candidate(&recs, 0, *lt, b) {
+                    let r = recs.remove(r);
+                    matched(&mut shots, r);
+                    e.matched += 1;
+                    if forged {
+                        e.forged_matched += 1;
+                    }
+                } else {
+                    queue.push((*lt, b, forged));
+                }
+            }
+        }
+        let mut i = 0;
+        while i < queue.len() {
+            let (qt, b, forged) = queue[i];
+            if t >= qt + h {
+                queue.remove(i);
+                let x = classify(&mut shots, qt, b, h);
+                count(&mut e, x, forged);
+            } else {
+                i += 1;
+            }
+        }
+        recs.retain(|r| t < r.tick + h);
+        run = eligible.filter(|_| !ti.real);
+    }
+    // On time, a claim with no verdict is unmatched.
+    let ontime_verdicts = obs.ontime_verdicts.len() as u64;
+    e.ontime_unmatched = e.ontime_unmatched.saturating_sub(ontime_verdicts);
+    e
+}
+
+/// The cheat's run: client 0 fires at twice its weapon's rate, so most of its claims name shots
+/// the server never fires; its uplink is held back by `k` ticks where `held(frame)`; `forge`
+/// adds forged late frames; `resync_at` bumps the buffer's resync count on that server tick.
+fn cheat_run(held: fn(u64) -> bool, k: u64, forge: Option<Forge>, resync_at: Option<u64>) -> (Ran, Obs) {
+    let mut scene = Scene::with_conditioners(
         1,
         |_| clean(11),
         false,
@@ -392,24 +610,231 @@ fn cheat_run(held: fn(u64) -> bool, k: u64) -> Ran {
             ..Setup::pawn()
         },
     );
-    drive(scene, 900, k, held)
+    let obs = Arc::new(std::sync::Mutex::new(Obs::default()));
+    let world = Arc::clone(&scene.server_world);
+    let seen = Arc::clone(&obs);
+    // Observed and forged from the first frame after the client owns its pawn.
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on_hook = Arc::clone(&on);
+    scene.server.frame_loop_mut().add_phase_callback(
+        FramePhase::Tick,
+        NETCODE_TICK_ORDER + 2,
+        "test.late_claims.observe",
+        move |_| {
+            if !on_hook.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let mut w = world.lock().unwrap();
+            let Some(inputs) = w.resource_mut::<ServerInputs>() else {
+                return;
+            };
+            let tick = inputs.tick;
+            let Some((&conn, timing)) = inputs.timing.iter().next() else {
+                return;
+            };
+            let real = timing.real && timing.tick == tick;
+            let mut o = seen.lock().unwrap();
+            if let Some(forge) = forge {
+                for (at, bytes) in forge(tick, &o) {
+                    let mut claims = FrameClaims::default();
+                    for b in bytes {
+                        claims.push(ShotClaim {
+                            slot: 0,
+                            shot: b,
+                            target: None,
+                            zone: 0,
+                            origin_cm: [0, 0, 150],
+                        });
+                    }
+                    inputs
+                        .late_claims
+                        .entry(conn)
+                        .or_default()
+                        .push(euc_netcode::LateClaims {
+                            tick: at,
+                            claims,
+                            repeat: false,
+                        });
+                }
+            }
+            // The first tick from `resync_at` on that follows a tick with late claims handed
+            // over, so some are queued when it comes.
+            let after_late = o.ticks.last().is_some_and(|t| !t.late.is_empty());
+            if o.resynced.is_none()
+                && resync_at.is_some_and(|r| tick >= r)
+                && after_late
+                && let Some(st) = inputs.stats.get_mut(&conn)
+            {
+                st.resync_reports += 1;
+                o.resynced = Some(tick);
+            }
+            let resyncs = inputs.stats.get(&conn).map_or(0, |s| s.resync_reports);
+            let ontime = inputs.claims.get(&conn).map_or(0, |c| c.as_slice().len());
+            let late = inputs
+                .late_claims
+                .get(&conn)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .map(|l| {
+                    (
+                        l.tick,
+                        l.claims.as_slice().iter().map(|c| c.shot).collect(),
+                        l.repeat,
+                    )
+                })
+                .collect();
+            o.ticks.push(TickIn {
+                tick,
+                real,
+                resyncs,
+                ontime,
+                late,
+            });
+        },
+    );
+    scene.connect_and_own();
+    on.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut fired = BTreeMap::new();
+    let mut verdicts = Vec::new();
+    for frame in 0..900 {
+        if k > 0 {
+            hold_back(&scene, held(frame), k);
+        }
+        scene.frame();
+        let w = scene.server_world.lock().unwrap();
+        let tick = w.resource::<ServerInputs>().map_or(0, |i| i.tick);
+        let mut o = obs.lock().unwrap();
+        for f in w.read_events::<WeaponFired>() {
+            fired.entry((f.weapon.to_bits(), f.shot_seq)).or_insert(tick);
+            o.fired.entry(tick).or_default().push(f.shot_seq);
+        }
+        for v in w.read_events::<HitResolved>() {
+            if v.late_by_ticks == 0 {
+                o.ontime_verdicts.insert(v.shot_seq);
+            }
+            verdicts.push((tick, v));
+        }
+    }
+    let conn = scene.conn(0).unwrap();
+    let w = scene.server_world.lock().unwrap();
+    let stats = w
+        .resource::<LagCompensator>()
+        .unwrap()
+        .connection_stats(conn)
+        .unwrap();
+    let ran = Ran {
+        verdicts,
+        fired,
+        damage: Vec::new(),
+        counts: (stats.verdicts, stats.late_claims),
+    };
+    drop(w);
+    let obs = std::mem::take(&mut *obs.lock().unwrap());
+    (ran, obs)
+}
+
+/// The compensator's counts equal the independent model's, class by class.
+fn assert_counts_as_modelled(name: &str, ran: &Ran, e: &Expected) {
+    let (v, l) = ran.counts;
+    println!("{name}: model {e:?}\n  verdicts {v:?}\n  late {l:?}");
+    assert_eq!(
+        (l.matched, l.expired, l.unmatched, l.duplicate),
+        (e.matched, e.expired, e.late_unmatched, e.duplicate),
+        "{name}: late classes"
+    );
+    assert_eq!(
+        v.unmatched,
+        e.ontime_unmatched + e.late_unmatched,
+        "{name}: ACHT-01's unmatched"
+    );
 }
 
 #[test]
 fn withholding_the_frames_with_extra_claims_gains_nothing_against_acht_01() {
-    let on_time = cheat_run(|_| false, 0);
+    let (on_time, obs_on) = cheat_run(|_| false, 0, None, None);
     // Half its frames held back by 6 ticks, in runs of 4: those claims all arrive late.
-    let withheld = cheat_run(|f| f % 8 < 4, 6);
-    let (a, b) = (on_time.counts.0, withheld.counts.0);
-    let late = withheld.counts.1;
-    println!("on time {a:?}\nwithheld {b:?}\nlate {late:?}");
-    assert!(a.unmatched > 0, "{a:?}");
-    assert!(late.unmatched > 0, "no late claim was unmatched: {late:?}");
-    let (sa, sb) = (unmatched_share(&a), unmatched_share(&b));
-    assert!(
-        sb >= sa * 0.95,
-        "withheld share {sb:.3} below on time {sa:.3}"
-    );
+    let (withheld, obs_w) = cheat_run(|f| f % 8 < 4, 6, None, None);
+    let (eo, ew) = (expect(&obs_on, H), expect(&obs_w, H));
+    assert_counts_as_modelled("on time", &on_time, &eo);
+    assert_counts_as_modelled("withheld", &withheld, &ew);
+    assert!(eo.ontime_unmatched > 0, "{eo:?}");
+    assert!(ew.forged > 0, "no forged claim arrived late: {ew:?}");
+    // Every forged late claim is unmatched, or matched under the run-start rule (judged, never
+    // neutral by a class of its own); none is `expired` or `duplicate`.
+    assert_eq!(ew.forged, ew.forged_unmatched + ew.forged_matched, "{ew:?}");
+    assert_eq!(ew.forged_expired, 0, "{ew:?}");
     // No late verdict improved agreement: every agreeing one is in `late.agreed` only.
+    let late = withheld.counts.1;
     assert!(late.agreed <= late.matched);
+}
+
+/// Forged late frames past the window naming the client's own unclaimed shots, four times each,
+/// and frames inside the window naming shots already claimed on time.
+fn targeted(tick: u64, obs: &Obs) -> Vec<(u64, Vec<u8>)> {
+    let mut out = Vec::new();
+    // A synthesised tick h + 2 back, and an unclaimed shot fired from it to h after: one claim
+    // for it would be `expired`; four, sent past the window.
+    let back = tick.saturating_sub(H + 2);
+    let synth = obs.ticks.iter().any(|t| t.tick == back && !t.real);
+    if synth {
+        let unclaimed = (back..=back + H)
+            .flat_map(|t| obs.fired.get(&t).into_iter().flatten())
+            .find(|s| !obs.ontime_verdicts.contains(s));
+        if let Some(&s) = unclaimed {
+            out.push((back, vec![s as u8; 4]));
+        }
+    }
+    // A synthesised tick 3 back: claims naming every shot claimed on time within h of it.
+    let near = tick.saturating_sub(3);
+    if obs.ticks.iter().any(|t| t.tick == near && !t.real) {
+        let claimed: Vec<u8> = (near.saturating_sub(H)..=near + H)
+            .flat_map(|t| obs.fired.get(&t).into_iter().flatten())
+            .filter(|s| obs.ontime_verdicts.contains(s))
+            .map(|&s| s as u8)
+            .take(4)
+            .collect();
+        if !claimed.is_empty() {
+            out.push((near, claimed));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_cheat_naming_its_own_shots_in_late_frames_gains_nothing() {
+    let (ran, obs) = cheat_run(|f| f % 8 < 4, 6, Some(targeted), None);
+    let e = expect(&obs, H);
+    assert_counts_as_modelled("targeted", &ran, &e);
+    let l = ran.counts.1;
+    // Each unclaimed shot takes one `expired` at most; nothing is `duplicate`.
+    assert!(e.expired > 0 && e.late_unmatched > 3 * e.expired, "{e:?}");
+    assert_eq!(l.duplicate, 0, "{l:?}");
+}
+
+/// Forged claims for a synthesised tick, inside the window, naming no shot.
+fn forged_inside(tick: u64, obs: &Obs) -> Vec<(u64, Vec<u8>)> {
+    let at = tick.saturating_sub(2);
+    if obs.ticks.iter().any(|t| t.tick == at && !t.real) && tick % 7 == 0 {
+        vec![(at, vec![0xEE, 0xEF])]
+    } else {
+        Vec::new()
+    }
+}
+
+#[test]
+fn a_resync_inside_the_window_counts_the_queued_claims() {
+    // Forged claims queue, then the buffer counts a resync: the book is cleared, and every
+    // queued claim is counted, unmatched, before it goes.
+    let resync = 230;
+    let (ran, obs) = cheat_run(|f| f % 8 < 4, 6, Some(forged_inside), Some(resync));
+    let e = expect(&obs, H);
+    assert!(obs.resynced.is_some(), "the resync was not made");
+    assert_counts_as_modelled("resync", &ran, &e);
+    let changed = obs
+        .ticks
+        .windows(2)
+        .filter(|w| w[0].resyncs != w[1].resyncs)
+        .count();
+    assert!(changed >= 1, "no resync was seen");
+    assert!(e.cleared > 0, "no claim was queued at the resync: {e:?}");
 }

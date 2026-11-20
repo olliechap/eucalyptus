@@ -1566,3 +1566,69 @@ fn a_frame_recovered_past_the_newest_three_runs_real_with_no_claim() {
     assert!(newest.contains(&104) && newest.contains(&108));
     assert!(!(105..=107).any(|t| newest.contains(&t)));
 }
+
+/// A message of `frames`, each frame's claims the shot bytes `claims` gives for its tick.
+fn message_with_claims(
+    frames: &[InputFrame],
+    claims: impl Fn(u64) -> Vec<u8>,
+    schema: &InputSchema,
+) -> Vec<u8> {
+    let mut history = InputHistory::new(64);
+    for f in frames {
+        history.push(f.clone()).unwrap();
+    }
+    for f in frames {
+        let mut c = FrameClaims::default();
+        for shot in claims(f.tick) {
+            c.push(ShotClaim {
+                slot: 0,
+                shot,
+                target: None,
+                zone: 0,
+                origin_cm: [0, 0, 150],
+            });
+        }
+        history.set_claims(f.tick, c);
+    }
+    let mut out = Vec::new();
+    InputSender::new(frames.len() as u8)
+        .encode(&history, &TransportStats::default(), schema, &mut out)
+        .unwrap();
+    out
+}
+
+/// NETC-25 PR 2 (the #509 review's Q5): the buffer hands over a late frame's claims only for a
+/// tick that ran synthesised, once for the transport's identical copies, and flags a copy with
+/// different claims `repeat`.
+#[test]
+fn late_claims_are_handed_over_for_synthesised_ticks_only() {
+    let schema = typical_schema();
+    let mut b = buffer(&schema);
+    let frames: Vec<InputFrame> = (10..=12).map(|t| play_frame(t, &schema)).collect();
+    // Tick 10 runs real, 11 synthesised.
+    b.receive(&message(&frames[..1], &schema), 9.5, 10);
+    assert!(matches!(b.take(10).unwrap(), TakenInput::Real(_)));
+    assert!(matches!(b.take(11).unwrap(), TakenInput::Synthesized(_)));
+    // A message carrying 10, 11 and 12, each with a claim, arrives after 11's take.
+    let msg = message_with_claims(&frames, |t| vec![t as u8], &schema);
+    b.receive(&msg, 11.5, 12);
+    let mut out = Vec::new();
+    b.drain_late_claims(&mut out);
+    let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
+    assert_eq!(got, vec![(11, false)], "only the synthesised tick's claims");
+    assert_eq!(out[0].claims.as_slice()[0].shot, 11);
+    // The same message again (the transport's redundancy): nothing more.
+    b.receive(&msg, 11.6, 12);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    assert!(out.is_empty(), "{out:?}");
+    // A copy of 10 and 11 with different claims for 11, on the next tick:
+    // handed over, flagged `repeat`.
+    assert!(matches!(b.take(12).unwrap(), TakenInput::Real(_)));
+    let other = message_with_claims(&frames[..2], |t| vec![t as u8, 99], &schema);
+    b.receive(&other, 12.5, 13);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
+    assert_eq!(got, vec![(11, true)]);
+}

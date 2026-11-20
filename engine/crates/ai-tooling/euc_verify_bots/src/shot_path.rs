@@ -384,6 +384,47 @@ pub struct LateClaimBar {
     pub late_verdicts: Vec<(u64, u64)>,
     pub late_verdict_max_ticks: u64,
     pub h: u64,
+    /// The server's late-claim classes over the run, summed over the clients (the review's Q1,
+    /// step 4): every late claim is in exactly one of matched, expired, unmatched and duplicate;
+    /// `agreed` and `fire_rate` are of `matched`, and `overflow` of the others.
+    pub classes: LateClaimClasses,
+}
+
+/// [`euc_netcode::LateClaimCounts`] as the soak reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LateClaimClasses {
+    pub matched: u64,
+    pub agreed: u64,
+    pub fire_rate: u64,
+    pub expired: u64,
+    pub unmatched: u64,
+    pub duplicate: u64,
+    pub overflow: u64,
+}
+
+impl LateClaimClasses {
+    fn from_log(v: &[u64]) -> Self {
+        let at = |i: usize| v.get(i).copied().unwrap_or(0);
+        Self {
+            matched: at(0),
+            agreed: at(1),
+            fire_rate: at(2),
+            expired: at(3),
+            unmatched: at(4),
+            duplicate: at(5),
+            overflow: at(6),
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.matched += o.matched;
+        self.agreed += o.agreed;
+        self.fire_rate += o.fire_rate;
+        self.expired += o.expired;
+        self.unmatched += o.unmatched;
+        self.duplicate += o.duplicate;
+        self.overflow += o.overflow;
+    }
 }
 
 impl ShotPaths {
@@ -431,6 +472,7 @@ impl LateClaimBar {
         self.late_verdicts = d.into_iter().collect();
         self.late_verdict_max_ticks = self.late_verdict_max_ticks.max(o.late_verdict_max_ticks);
         self.h = self.h.max(o.h);
+        self.classes.merge(&o.classes);
     }
 
     /// Late verdicts in all.
@@ -619,6 +661,11 @@ impl ShotPaths {
             l.late_verdict_count(),
             l.late_verdicts,
             l.late_verdict_max_ticks,
+        );
+        let c = &l.classes;
+        out += &format!(
+            "  late-claim classes at the server (reported): matched {} (agreed {}, fire rate {}), expired {}, unmatched {} (also in ACHT-01's unmatched), duplicate {}, let go by a full queue {}\n",
+            c.matched, c.agreed, c.fire_rate, c.expired, c.unmatched, c.duplicate, c.overflow,
         );
         let a = &self.stale_aim;
         out += &format!(
@@ -943,6 +990,7 @@ pub fn grade(
     out.phantoms = phantoms.len() as u64;
     let h = server.late_claim_ticks;
     out.late_claims.h = h;
+    out.late_claims.classes = LateClaimClasses::from_log(&server.late_claim_counts);
     let late_arrival: BTreeMap<u64, u64> = server.late_claim_arrivals.iter().copied().collect();
     let mut delays: BTreeMap<u64, u64> = BTreeMap::new();
     for &(_, d) in &server.late_verdicts {

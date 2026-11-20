@@ -88,6 +88,10 @@ wire_struct! {
         pub late_verdicts: Vec<(u32, u32)>,
         /// The late-claim window `h`, in ticks.
         pub late_claim_ticks: u64,
+        /// The server's late-claim classes for the client over the run (the review's Q1, step 4):
+        /// matched, agreed, fire_rate, expired, unmatched, duplicate, overflow
+        /// (`euc_netcode::LateClaimCounts`).
+        pub late_claim_counts: Vec<u64>,
         /// The arrival margin's 5th percentile and median in ticks, and the buffer's target,
         /// jitter and late bump at the end.
         pub margin_p5_ticks: f32,
@@ -260,6 +264,22 @@ impl ServerShotRecorder {
                 push_capped(&mut log.unclaimed, (u.shot_seq, u32::from(u.server_hit)));
             }
             log.late_claim_ticks = inputs.late_claim_ticks;
+            if let Some(l) = world
+                .resource::<LagCompensator>()
+                .and_then(|lag| lag.connection_stats(conn))
+                .map(|s| s.late_claims)
+            {
+                log.late_claim_counts.clear();
+                log.late_claim_counts.extend([
+                    l.matched,
+                    l.agreed,
+                    l.fire_rate,
+                    l.expired,
+                    l.unmatched,
+                    l.duplicate,
+                    l.overflow,
+                ]);
+            }
             for v in late_verdicts
                 .iter()
                 .filter(|v| v.shooter == conn && Some(v.weapon) == c.weapon)
@@ -557,6 +577,7 @@ mod tests {
             late_claim_arrivals: vec![(1005, 1007)],
             late_verdicts: vec![(8, 2)],
             late_claim_ticks: 16,
+            late_claim_counts: vec![3, 2, 0, 1, 1, 0, 0],
             margin_p5_ticks: 0.5,
             margin_p50_ticks: 1.0,
             target_p50_ticks: 0.625,
