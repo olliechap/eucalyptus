@@ -259,52 +259,36 @@ fn non_loopback_without_token_refused() {
         .args(["serve", "--http", "0.0.0.0:0", "--root"])
         .arg(&root)
         .stdin(Stdio::null());
-    let out = refused_output(command);
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let (status, stderr) = refused_output(command);
+    assert!(!status.success());
     assert!(stderr.contains("needs a token"), "{stderr}");
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// Runs `command` to completion, killing it and failing if it has not exited within 30 s: a
-/// binary that should refuse to start but serves instead must fail the test, not hang it.
-fn refused_output(mut command: std::process::Command) -> std::process::Output {
-    use std::io::Read;
+/// Runs `command`, which should refuse to start, and returns its exit status and what it wrote
+/// to stderr. Its stderr is read a line at a time until it closes: a binary that serves instead
+/// says so on a line of its own, and is then killed and the test failed, so nothing here waits
+/// on a clock.
+fn refused_output(mut command: Command) -> (std::process::ExitStatus, String) {
     let mut child = command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // 600 polls 50 ms apart: about 30 s.
-    let mut polls = 0;
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut text = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if stderr.read_line(&mut line).unwrap() == 0 {
+            break;
         }
-        polls += 1;
-        if polls > 600 {
+        if line.contains("over HTTP at http://") {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the binary did not refuse within 30 s; does it serve without a token?");
+            panic!("the binary serves where it should refuse: {line}");
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    child
-        .stdout
-        .take()
-        .unwrap()
-        .read_to_end(&mut stdout)
-        .unwrap();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
-        .unwrap();
-    std::process::Output {
-        status,
-        stdout,
-        stderr,
+        text.push_str(&line);
     }
+    (child.wait().unwrap(), text)
 }
