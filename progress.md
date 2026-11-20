@@ -460,7 +460,7 @@ Roadmap: P1 S · P2 **v1** generated-asset provenance · P3 ↑ · P4 ↑ genera
 - Queries, BM25 search, validation rules run on save, import, cook and ship; budget profiles by type and path.
 - Marking a task done approves its asset batch under the person's name.
 - Placeholder texture, scene and sound for missing or broken content in development, with a warning; packaged cooks refuse missing references (ADB-03, done).
-- An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, done); a read-only open for queries writes nothing (AGENT-14, review), and the `asset.read` tools use it (APIPE-27, review).
+- An on-disk index cache, so an open rereads only changed `.meta` files (ADB-01, done); a read-only open for queries writes nothing (AGENT-14, review), and the `asset.read` tools use it (APIPE-27, done).
 - Agent tools for records, queries, search, dependencies, dependents and provenance, and `asset_record_write`, which records an agent provenance entry for bytes an agent wrote and never approves (ADB-02, done).
 - The runtime registry `.mreg`: cooks write `content.mreg` beside the package (id, type, flags, package, id redirects; checked on open), and a packaged game's `Content` resolves and reads assets by id through it (ADB-05, review).
 
