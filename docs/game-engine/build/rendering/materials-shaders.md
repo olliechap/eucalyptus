@@ -189,7 +189,7 @@ is its review item.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
 domains, which VFX's decals and lit particles use.
@@ -215,6 +215,8 @@ Nodes `material.vertex_color` and `material.particle_data`; settings
 decal golden's camera is closer than the design's, which covered too few pixels at 64 × 64, and
 `decals_apply_after_the_resolve` centres its decal on Bender for the same reason; no tolerance
 changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-4.md` N6 to N8, with MAT-19 filed; conformance record `reviews/done-sweep/MAT-07.md` against `reviews/mat07-decal-particle-domains.md`, `reviews/mat07-addendum-after-mat03.md` and `reviews/mat03-mat07-mirrored-decisions.md` §2, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MAT-08 Bindless parameters
 
@@ -598,6 +600,32 @@ Three new unit tests:
 They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 parallel runs (`fixed-200-parallel.log`). Before it, 2 of 100 parallel runs and 1 of 50 default runs failed. Mesa 25.2.8 (lavapipe on LLVM 20.1), Ubuntu 24.04.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MAT-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+### MAT-19 Decal uploads survive a failed write
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MAT-07 | todo |
+
+**Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
+written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
+(`euc_materials/src/runtime.rs`:1740) and returns early on a failed `write_buffer(..)?` (:1766), so
+the unwritten slots keep stale records until they change again. On growth the new `DecalGpu` is
+created with `origin` already set (:1724 to :1730), so a failure mid-loop leaves every other slot's
+record in the new buffer zero and those decals vanish. `set` and `set_fade` push to `dirty` without
+deduplication (`decal.rs`:242, :251). Off the P3b → P4 gate. Filed by the MAT-07 done ruling
+(`reviews/done-sweep/conformance-ruling-4.md` N6, N7).
+- Put unwritten slots back into `table.dirty` on error, or take them only after success.
+- Keep a "needs full upload" flag, cleared only after a full upload succeeds, instead of setting
+  `DecalGpu::origin` at creation.
+- Replace the dirty `Vec` with a per-slot dirty bit.
+
+**Tests.** Factor the upload loop over a writer closure and test it with a writer that fails on the
+k-th range: `a_failed_decal_upload_retries_every_unwritten_slot`, for the incremental and the growth
+path; `decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` calls on 10 decals with no frame
+leave at most 10 entries).
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
 
 ## Module rules for implementers
 

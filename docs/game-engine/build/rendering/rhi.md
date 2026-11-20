@@ -337,6 +337,17 @@ scope keeps it out of the player's document. Before `done`: measure one `Rendere
 10,000 instances dirty a frame and 1,000 small `write_buffer` calls, on lavapipe and one real GPU,
 on `main` and on this change.
 
+Accepted test changes (delegated review, Decision Maker, 2026-11-20, `reviews/done-sweep/conformance-ruling-4.md` N10): the design's setups for
+`ring_wraps_after_retire` and `ring_grows_when_full_and_reports` were inconsistent with their own
+numbers. The first now checks both the stated clock (two chunks) and a two-frame lag (the design's
+three chunks, 12 MiB). The second uses 2 MiB slices and keeps every assertion the design names. No
+bound changed.
+
+Protected-area review: the `euc_rhi` sign-off (architect, delegated, `reviews/done-sweep/conformance-ruling-4.md` N14) is given for RHI-06's
+code as on main (35cb3e03, 9774941b); it does not cover RHI-28's findings or code an
+investigation of the measurement below produces. The measurement is an acceptance condition and
+blocks done (N13).
+
 Still open:
 - Person check: the measurement the Built paragraph asks for before `done`. Measure the CPU time of
   one `Renderer::render` with 10,000 instances dirty each frame and 1,000 small `write_buffer` calls
@@ -1066,6 +1077,30 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 `a_second_in_place_read_is_refused_and_the_first_lands`.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+### RHI-28 Staging failure paths and size arithmetic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | RHI-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the RHI-06 conformance ruling (`reviews/done-sweep/conformance-ruling-4.md` N11, N12).
+- A fill that fails or panics never uploads bytes it did not write: the destination range gets zeros,
+  or the copy is made harmless, and the failure is reported. Today `StagingRing::stage` records the
+  copy (`euc_rhi/src/staging.rs`:1187) before the fill, so a `get_mapped_range_mut` error (:1227 to
+  :1231) or a panicking fill caught by the job runner uploads whatever the chunk range last held.
+- Every size and offset a caller passes to `write_buffer_with`, `StagingRing::alloc`, `write`,
+  `write_texture` and `copy_from_staging` is checked with `checked_add` and `checked_mul`, and an
+  overflow is a validation error, not a panic: `checked_write` (`device.rs`:1159 to :1160),
+  `round_up` (`staging.rs`:266) and `copy_from_staging` (`command.rs`:1523) compute unchecked today.
+- `write_buffer_with` checks `alive()` as `write_buffer` does.
+
+**Tests.** `a_panicking_fill_uploads_no_stale_bytes` (both backings, under `catch_unwind`: write a
+known pattern, recycle the chunk, panic in a second fill to the same destination, submit, read back
+no bytes of the first pattern); `absurd_sizes_are_errors_not_panics` (`u64::MAX` sizes and offsets on
+each entry point). A concurrent destroy test may be added if it is cheap (N12).
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (staging).
 
 ## Module rules for implementers
 
