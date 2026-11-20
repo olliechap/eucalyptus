@@ -3418,7 +3418,9 @@ a token bucket (I3, I4) are withdrawn; no clock is read in netcode.
 - Mutations, each red with its log kept (`ci-logs/netc43/mutations/`): the count fixed at
   `redundancy`; claims only on the newest 3; the oldest 12 kept; a driver back to one frame per
   tick.
-- Evidence: a scripted 40 ms stall over UDP (`net-soak --stall MS`), before and after.
+- Evidence: a scripted 40 ms stall over UDP, before and after (`ci-logs/netc43/stall40-*`). The
+  stall signals the client processes, so its patch stays out of the tree: only the launcher
+  starts processes (MCP-23 C4, L3); it is kept as `ci-logs/netc43/stall-scenario-8ec9b352.patch`.
 
 **Done when.** The tests above; the UDP gate runs under G3, with the unfired row's label taken
 off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged;
