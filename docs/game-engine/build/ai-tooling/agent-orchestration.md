@@ -181,6 +181,12 @@ output if available, else a syntactic scan of changed files with `syn` (state wh
 **Tests.** A labelled corpus of 40 small diffs in `tests/fixtures/gates/` (written by the test, not
 copied from elsewhere): zero missed gates, false positives listed.
 
+**Fixed after the done sweep (batch7-ruling-b B3).** The move to done works the gates out again
+and refuses a diff that changed after review; a task whose worktree is gone is refused too
+(`Task::gates_workspace`). `Task` gained that public field, so the studio's two `Task { .. }`
+literals (`euc_editor/src/collab.rs` and `euc_editor/src/people.rs`) need
+`gates_workspace: false` when the studio's engine pin moves past this change.
+
 **Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Review.** The engine only reports gates; approving them stays a person's action.
