@@ -677,12 +677,12 @@ mod tests {
     /// A frame with every field changed from the frame before it.
     fn wide_frame(tick: u64, schema: &InputSchema) -> InputFrame {
         let mut f = InputFrame::new(tick, 16);
-        f.buttons = if tick % 2 == 0 {
+        f.buttons = if tick.is_multiple_of(2) {
             0xAAAA_AAAA_AAAA_AAAA
         } else {
             0x5555_5555_5555_5555
         };
-        let s = if tick % 2 == 0 { 1.0 } else { -1.0 };
+        let s = if tick.is_multiple_of(2) { 1.0 } else { -1.0 };
         for (i, a) in f.axes.iter_mut().enumerate() {
             *a = s * (0.97 - i as f32 * 0.013);
         }
@@ -735,7 +735,7 @@ mod tests {
         let mut out = Vec::new();
         let dropped = write_within(&frames, &mut extras, &schema, &mut out, limit).unwrap();
         assert!(out.len() <= limit, "{}", out.len());
-        assert!(dropped > 0 && dropped % 4 == 0, "{dropped}");
+        assert!(dropped > 0 && dropped.is_multiple_of(4), "{dropped}");
         let kept = carried(&out, &schema);
         let gave_up = (dropped / 4) as usize;
         for (i, (_, c)) in kept.iter().enumerate() {
