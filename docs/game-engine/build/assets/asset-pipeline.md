@@ -1388,6 +1388,46 @@ the collider fingerprint.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
 
+### APIPE-27 The asset database's read tools open read-only
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ADB-02, APIPE-04 | todo |
+
+**Goal.** **On the P3b → P4 gate.** Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W3). `asset_get`,
+`asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents` and `asset_provenance`
+all need only `Permission::AssetRead`, and all open the database through `fn db`
+(`euc_asset_pipeline/src/agent_surface/asset_db.rs`:142), which calls the writing
+`AssetDb::open`. So a read grant can still rewrite a `.meta` and write `index.bin`: the defect
+APIPE-04 was held for, in six more tools. ADB-02 stays done; this WP carries the defect.
+
+**Change.** `fn db` uses `AssetDb::open_read_only`; `asset_record_write` (`AssetWrite`) keeps the
+writing open.
+
+**Tests.** One contract test over all six tools, as `validate_changes_nothing_in_the_project`
+is for `asset_validate`: with only the `AssetRead` grant, every file in the project is
+byte-identical afterwards and neither `index.bin` nor `.eucalyptus` appeared. It fails with the
+writing open put back.
+
+**Spec.** [asset-database.md](../../modules/assets/asset-database.md#agent-surface).
+
+### APIPE-28 `asset_validate` reports the database's problems
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
+- `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
+  one, is not indexed and not reported. Add the problems to the tool's output.
+- `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, mtime) of
+  the project root, so a stray temporary file also fails it.
+
+**Tests.** A sidecar with a newer `format` appears in `asset_validate`'s output; the contract
+test fails when the tool leaves any new file under the project root.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

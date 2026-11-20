@@ -1067,6 +1067,12 @@ fn cook_respects_memory_cap() {
         // cannot get in while `permit` is held, so this ends when it is waiting, however the
         // threads are scheduled.
         while gate.stats().waits == 0 {
+            // A gate that lets the step in early never counts a wait: fail here, not hang.
+            assert!(
+                !second.is_finished(),
+                "the second 60-byte step got in while 60 of 100 were held: {:?}",
+                gate.stats()
+            );
             std::thread::yield_now();
         }
         assert!(!second.is_finished());
