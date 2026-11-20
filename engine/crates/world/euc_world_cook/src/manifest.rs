@@ -95,13 +95,17 @@ impl ManifestBuilder {
     }
 
     /// Grows `cell`'s height range to include `min_y..=max_y` (metres). A cell nobody gives a
-    /// height has the range `0..=0`.
+    /// height has the range `0..=0`. A height of -0.0 counts as +0.0: `f32::min` and `f32::max`
+    /// may return either zero when both meet, and the manifest has one encoding for every
+    /// value, so only +0.0 is ever kept or written.
     pub fn include_height(&mut self, cell: CellId, min_y: f32, max_y: f32) -> &mut Self {
         let entry = self.cells.entry(cell).or_default();
         if !(min_y.is_finite() && max_y.is_finite()) {
             entry.bad_height = true;
             return self;
         }
+        // Adding +0.0 turns -0.0 into +0.0 and leaves every other finite value as it is.
+        let (min_y, max_y) = (min_y + 0.0, max_y + 0.0);
         let (lo, hi) = (min_y.min(max_y), min_y.max(max_y));
         entry.height = Some(match entry.height {
             Some((a, b)) => (a.min(lo), b.max(hi)),

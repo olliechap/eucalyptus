@@ -1,6 +1,7 @@
 //! A game crate for the hot reload tests. `EUC_FIXTURE_VERSION` at build time picks what it
 //! does: `1` scores 1 a tick and keeps a `Spin`, `2` scores 10 a tick and drops `Spin`,
-//! `panic` panics in `register`, and `crash` scores 1 a tick and panics in its system when a
+//! `panic` panics in `register`, `late-panic` panics in `register` after it has added its
+//! component and its system, and `crash` scores 1 a tick and panics in its system when a
 //! score reaches 5, as a game with a bug does mid-run (engine MCP's process session tests).
 
 use euc_ecs::{Component, World};
@@ -72,6 +73,10 @@ impl GamePlugin for Fixture {
                 );
             }
         });
+        assert!(
+            VERSION != "late-panic",
+            "the fixture fails after registering"
+        );
     }
 }
 

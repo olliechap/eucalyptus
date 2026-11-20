@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
-    engine_registry, http_bind, load_audit_settings, process_registry, replay_calls,
+    engine_registry, http_bind, load_audit_settings, process_registry, replay_calls, replay_grants,
     serve_registry, DevIssuer, HttpServer, McpServer, ProcessConfig, StudioWatch, TokenSettings,
     HTTP_PATH,
 };
@@ -118,7 +118,8 @@ fn catalogue(root: &Path, out: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Replays a call log saved from `session_call_log`.
+/// Replays a call log saved from `session_call_log`, under [`replay_grants`] alone: the log is a
+/// file from anywhere, and it names the tools to run.
 fn replay(root: &Path, plugin: Option<PathBuf>, file: Option<&String>) -> Result<(), String> {
     let file = file.ok_or("replay needs a file holding a session_call_log result")?;
     let text = fs::read_to_string(file).map_err(|err| format!("{file}: {err}"))?;
@@ -129,15 +130,15 @@ fn replay(root: &Path, plugin: Option<PathBuf>, file: Option<&String>) -> Result
         Some(plugin) => {
             let processes = ProcessConfig::for_server(root)
                 .ok_or("--plugin needs eucalyptus-session, built beside eucalyptus-mcp")?;
-            let registry =
-                process_registry(root, Grants::all(), processes).map_err(|err| err.to_string())?;
+            let registry = process_registry(root, replay_grants(&log), processes)
+                .map_err(|err| err.to_string())?;
             (
                 registry,
                 serde_json::json!({ "mode": "process", "plugin": plugin }),
             )
         }
         None => (
-            engine_registry(root, Grants::all()).map_err(|err| err.to_string())?,
+            engine_registry(root, replay_grants(&log)).map_err(|err| err.to_string())?,
             serde_json::json!({}),
         ),
     };

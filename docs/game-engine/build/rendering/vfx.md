@@ -168,7 +168,7 @@ draw, not how many there are.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-07, REND-07, LGT-14 | review |
+| P3a | M | MAT-07, REND-07, LGT-14 | done |
 
 **Goal.** Particles lit by the clustered lights and sky, and flipbook animation with frame blending.
 Every sprite draws through the material system's particle domain, so an effect names a
@@ -234,6 +234,8 @@ golden's camera); the flipbook control counts pixels whose nearest cover
 blends, since a nearer particle can hide a farther one's blend; tests 23 to 25 live in
 `tests/runs.rs`; `spawn_event_starts_same_frame` needs a device now, for the material runtime, and
 returns early without one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B5 (doubled sample, passed), with the architect's sign-off (delegated) for its `layers.ron` edge; record `reviews/done-sweep/VFX-07.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### VFX-08 Decals and the decal pool
 

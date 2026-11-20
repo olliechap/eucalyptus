@@ -53,7 +53,7 @@ event wake-up, as the frame everything else plugs into.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-01, REFL-02 | review |
+| P3a | M | BEH-01, REFL-02 | done |
 
 **Goal.** Typed blackboards with cooked layouts and offsets, change bits for observers, and squad
 blackboards.
@@ -63,6 +63,8 @@ blackboards.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** No hash iteration order reaches behaviour.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A8 and A11 (full read); record `reviews/done-sweep/BEH-02.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### BEH-03 Behaviour tree runtime
 
@@ -99,7 +101,7 @@ gameplay's AI controller, so an arena bot moves and fires exactly as a player do
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-01, PHYS-03 | review |
+| P3a | L | BEH-01, PHYS-03 | done |
 
 **Goal.** Sight with batched raycasts, hearing from `Stimulus` events (gameplay loudness), awareness
 and memory, and an information-hiding view so bots only act on what they could perceive.
@@ -111,7 +113,9 @@ and memory, and an information-hiding view so bots only act on what they could p
 **Review.** Bots never read another entity's state except through perception.
 
 Still open:
-- `bench_perceive` measures about 0.93 ms on the 4-vCPU CI machine, over the 0.35 ms target and the 0.5 ms hard limit; batching rays across observers is the next step. Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss.
+- `bench_perceive` measures about 0.93 ms on the 4-vCPU CI machine, over the 0.35 ms target and the 0.5 ms hard limit; batching rays across observers is the next step. Since its baseline landed (reviews/budgets-pr305-review.md), the nightly perf gate reports the miss (BEH-20).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A9 and A12 (full read), with BEH-20 filed for the perceive budget; record `reviews/done-sweep/BEH-05.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### BEH-06 Cover and environment queries
 
@@ -404,6 +408,31 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### BEH-20 Perception within its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | BEH-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BEH-05 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A9, A12): `bench_perceive`
+measures about 0.93 ms, over the 0.5 ms hard limit, and `perceive` allocates every tick against the
+spec's 0 allocations row and invariant 3.
+- Scan only `Perception` and `Perceivable` entities, not every entity in the world.
+- A sorted or indexed memory lookup in place of the linear `last_known` search, and no clone and
+  write-back of each observer's `PerceptionMemory`.
+- Batch rays across observers.
+- Reuse `perceive`'s per-tick buffers (the observers × targets `sensed` matrix and the `Vec`s).
+
+**Tests.** A counting-allocator test that a warm `perceive` allocates nothing; the information-hiding
+property test unchanged.
+
+**Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: `bench_perceive` under 0.5 ms on the reference runner.
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception).
 
 ## Module rules for implementers
 
