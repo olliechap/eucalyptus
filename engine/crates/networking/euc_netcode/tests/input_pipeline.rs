@@ -1617,6 +1617,12 @@ fn late_claims_are_handed_over_for_synthesised_ticks_only() {
     let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
     assert_eq!(got, vec![(11, false)], "only the synthesised tick's claims");
     assert_eq!(out[0].claims.as_slice()[0].shot, 11);
+    // A late copy of the real tick 10 alone, with a claim: never handed over (10 ran real).
+    let ten = message_with_claims(&frames[..1], |t| vec![t as u8], &schema);
+    b.receive(&ten, 11.55, 12);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    assert!(out.is_empty(), "a real tick's claims were handed over: {out:?}");
     // The same message again (the transport's redundancy): nothing more.
     b.receive(&msg, 11.6, 12);
     out.clear();
