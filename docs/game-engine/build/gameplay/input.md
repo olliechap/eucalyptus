@@ -65,7 +65,7 @@ event streams), recording of frames equals recording of raw events replayed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-06, INPUT-01 | review |
+| M1 | M | KERN-06, INPUT-01 | done |
 
 **Goal.** View angles are re-sampled in the kernel's late-latch slot just before render, and input
 events carry the latency markers KERN-06 measures.
@@ -75,6 +75,8 @@ events carry the latency markers KERN-06 measures.
 **Done when.** `cargo test -p euc_input -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** Late latch changes only the view, never simulation input.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B3; record `reviews/done-sweep/INPUT-02.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### INPUT-03 Agent surface and debug overlay
 

@@ -431,7 +431,7 @@ source, so a game on the engine by git is checked too (a git fixture line in the
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | MCP-17 | review |
+| P3c | S | MCP-17 | done |
 
 **Goal.** The engine commits `engine/Cargo.lock`, `xtask ci` fails when a change leaves the lock
 different from the committed one, and a game made by `games_create` starts from the crates.io
@@ -529,7 +529,8 @@ cargo-deny pass on it. The `.gitignore` line, `CONTRIBUTING.md`, `docs/games.md`
 spec and MCP-17's Built paragraph, the README text and comment in `scaffold.rs`, the
 `euc_knowledge` fixture's own `.gitignore` for the no-lock case, and the agent-orchestration
 Open question are as Change and Steps say. `euc_agents` is unchanged.
-Provisional on: MCP-17 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B5, on the logged `games_create` run (`ci-logs/done-sweep/build17-games-create-384b00c8.log`: a Cargo.lock and 0 differing versions); the qa-lead's sign-off for the `lockfile` step and the licence owner's for the committed lock cited from `reviews/build17-pr259-review.md`:134 and :135; record `reviews/done-sweep/BUILD-17.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### BUILD-18 Async-runtime check per shipping triple
 

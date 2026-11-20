@@ -29,7 +29,7 @@ players (GAME-04), so a bot can never do what a player cannot.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ECS-03 | review |
+| P3a | M | ECS-03 | done |
 
 **Goal.** `Brain` components with LOD intervals and phase offsets, a decide budget per tick and
 event wake-up, as the frame everything else plugs into.
@@ -46,6 +46,8 @@ event wake-up, as the frame everything else plugs into.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** Deterministic: same seed, same think order.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A8 (doubled sample, passed); record `reviews/done-sweep/BEH-01.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### BEH-02 Blackboard
 

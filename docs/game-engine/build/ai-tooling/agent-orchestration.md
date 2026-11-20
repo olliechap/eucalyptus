@@ -228,7 +228,7 @@ anything by itself.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AGENT-01 | review |
+| P3a | M | AGENT-01 | done |
 
 **Goal.** The studio shows a plan as a graph of its leaves with the validator's problems, and a
 person accepts or edits it before its leaves are filed.
@@ -237,14 +237,19 @@ person accepts or edits it before its leaves are filed.
 
 **Tests.** Plan view model tests in `euc_agents`; studio page snapshot per the editor-shell pattern.
 
-**Done when.** `cargo test -p euc_agents -p euc_editor`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Built (review).** `plan_review.rs`: `plan_view`, `PlanEdit` and `edit_plan`, `accept_plan`
 (a person only, nothing filed while the validator finds a problem), tested in
 `tests/plan_review.rs`. `euc_editor` moved to the studio's repository, so the page and its snapshot
 are the studio's; it draws `PlanView` as it comes.
 
+**Studio half.** The plan page and its snapshot are the studio's, filed there as a studio WP; name it
+here once it exists.
+
 **Review.** Accepting a plan files tasks; it never starts a harness by itself.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A10, with its Done when corrected to the engine half and a Studio-half line added; record `reviews/done-sweep/AGENT-07.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### AGENT-08 Scheduler with crate leases
 

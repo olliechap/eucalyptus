@@ -30,7 +30,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-02 | review |
+| M1 | S | KERN-02 | done |
 
 **Goal.** Installing diagnostics' profiler on a `JobSystem` shows every job, wait and frame in Tracy
 and in `trace.json`.
@@ -45,6 +45,8 @@ has 3 begin/end pairs).
 **Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Tracy types stay inside this crate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A9 (doubled sample, passed); record `reviews/done-sweep/DIAG-01.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### DIAG-02 `CrashReport` schema and folder
 
