@@ -55,6 +55,22 @@ pub trait PieSimulation {
     /// Runs one fixed tick. An error ends the run: the game says bye with it and exits with 1.
     fn step(&mut self) -> Result<PieStep, String>;
 
+    /// Runs the `n` ticks one pass of the loop owes, as one pass (NETC-43, I12): a networked
+    /// simulation should run them as one frame, as the kernel's frame loop runs a slow frame's
+    /// ticks, so its client sends one input message for them rather than one a tick. By
+    /// default, [`Self::step`] `n` times, stopping at a finish; a report from any tick reports.
+    fn step_pass(&mut self, n: u32) -> Result<PieStep, String> {
+        let mut out = PieStep::Continue;
+        for _ in 0..n {
+            match self.step()? {
+                PieStep::Continue => {}
+                PieStep::Report => out = PieStep::Report,
+                finished @ PieStep::Finished(_) => return Ok(finished),
+            }
+        }
+        Ok(out)
+    }
+
     /// The game's own facts for the status line, as one JSON object, such as the round and
     /// where the player is. `None` sends none.
     fn detail(&self) -> Option<String> {
@@ -71,6 +87,10 @@ impl<S: PieSimulation + ?Sized> PieSimulation for Box<S> {
         (**self).step()
     }
 
+    fn step_pass(&mut self, n: u32) -> Result<PieStep, String> {
+        (**self).step_pass(n)
+    }
+
     fn detail(&self) -> Option<String> {
         (**self).detail()
     }
@@ -84,6 +104,11 @@ impl PieSimulation for App {
 
     fn step(&mut self) -> Result<PieStep, String> {
         self.step_ticks(1);
+        Ok(PieStep::Continue)
+    }
+
+    fn step_pass(&mut self, n: u32) -> Result<PieStep, String> {
+        self.step_ticks(n);
         Ok(PieStep::Continue)
     }
 }
@@ -346,14 +371,12 @@ impl PieGame {
             };
             let stepping = gate.pending_steps() > 0;
             let ran = gate.allow(due, MAX_TICKS_PER_PASS);
-            for _ in 0..ran {
-                match simulation.step()? {
-                    PieStep::Continue => {}
-                    PieStep::Report => report = true,
-                    PieStep::Finished(reason) => {
-                        status(&*simulation, &gate);
-                        return Ok(reason);
-                    }
+            match run_pass(simulation, ran)? {
+                PieStep::Continue => {}
+                PieStep::Report => report = true,
+                PieStep::Finished(reason) => {
+                    status(&*simulation, &gate);
+                    return Ok(reason);
                 }
             }
             // Report after a step finishes, on request, on a change, and four times a second.
@@ -370,6 +393,15 @@ impl PieGame {
             }
         }
     }
+}
+
+/// One pass of Simulate's loop: the `ran` ticks the gate allowed, as one
+/// [`PieSimulation::step_pass`] (NETC-43, I12).
+fn run_pass<S: PieSimulation + ?Sized>(simulation: &mut S, ran: u32) -> Result<PieStep, String> {
+    if ran == 0 {
+        return Ok(PieStep::Continue);
+    }
+    simulation.step_pass(ran)
 }
 
 /// For a window that does not take pause and step: answers `status` and ends the process when
@@ -545,6 +577,43 @@ mod tests {
         fn detail(&self) -> Option<String> {
             Some(format!("{{\"ticks\":{}}}", self.ticks))
         }
+    }
+
+    /// Records each pass it is given.
+    #[derive(Default)]
+    struct Passes(Vec<u32>);
+
+    impl PieSimulation for Passes {
+        fn tick(&self) -> u64 {
+            self.0.iter().map(|&n| u64::from(n)).sum()
+        }
+
+        fn step(&mut self) -> Result<PieStep, String> {
+            self.0.push(1);
+            Ok(PieStep::Continue)
+        }
+
+        fn step_pass(&mut self, n: u32) -> Result<PieStep, String> {
+            self.0.push(n);
+            Ok(PieStep::Continue)
+        }
+    }
+
+    /// NETC-43 (I12, I13): a pass that owes k ticks hands them over as one pass; the default
+    /// still steps tick by tick and stops at a finish.
+    #[test]
+    fn a_pass_owing_k_ticks_runs_them_as_one() {
+        let mut sim = Passes::default();
+        for k in [0, 1, 5, MAX_TICKS_PER_PASS] {
+            run_pass(&mut sim, k).unwrap();
+        }
+        assert_eq!(sim.0, vec![1, 5, MAX_TICKS_PER_PASS]);
+        let mut counter = Counter { ticks: 0, last: 3 };
+        assert_eq!(
+            counter.step_pass(5).unwrap(),
+            PieStep::Finished("counted".into())
+        );
+        assert_eq!(counter.ticks, 3);
     }
 
     #[test]
