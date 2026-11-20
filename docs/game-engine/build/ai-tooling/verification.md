@@ -63,6 +63,19 @@ feature) makes the step fail with a divergence report.
 
 **Review.** Under 60 s on a laptop; no wall-clock in the hashed state.
 
+**Built.** `xtask determinism` runs `determinism::determinism` in `euc_ecs/tests/headless.rs` in
+release mode. The world's three systems are function systems, and `integrate` and `census` share
+a wave. The first run is serial (the deterministic executor, one worker). The second sets
+`ExecutorMode::Parallel` and a job pool of N threads (N is the machine's core count, at least 2),
+so the wave's systems run at once. The test asserts the worker counts, both executors, that the
+second run's `last_plan()` starts with the wave `integrate`, `census`, and, through a counting
+profiler on the pool, that each of those two ran as a job on it once a tick, so the step fails if
+the parallel executor or its pool is dropped. The step prints the second run's schedule. A divergence
+names the function systems that write the component. Until the done sweep's fix
+(`reviews/done-sweep/batch8-ruling-a.md` A3) the second run had no job system and only legacy
+systems, so both runs were serial. Both runs still share one process and binary; VER-14 owns the
+run built differently.
+
 ### VER-02 Flake quarantine and finding retention
 
 | Milestone | Size | Depends on | Status |
@@ -851,6 +864,23 @@ done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
 in this repository).
+
+### VER-24 Determinism step: a seeded wave-order run
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-01 | todo |
+
+**Goal.** The determinism step catches by construction what it now catches only by chance:
+systems in one wave that share state the schedule cannot see (atomics, interior mutability,
+globals), whose result depends on the order their threads run in. Add a run whose pool uses
+`JobMode::Shuffle` with a fixed seed, so a wave's jobs start in an order that differs from the
+serial one and is the same on every machine, and compare it with the serial run like the N-thread
+run. Off the P3b → P4 gate. Filed by the VER-01 fix review (`reviews/ver01-pr533-review.md`,
+ruling 1).
+
+**Done when.** The step runs the shuffled run; a mutation whose result depends on which of a
+wave's two systems starts first fails it on every run; `cargo run -p xtask -- ci`.
 
 ### VER-23 Display-machine runs for carried checks
 
