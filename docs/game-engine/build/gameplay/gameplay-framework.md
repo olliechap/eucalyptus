@@ -140,10 +140,10 @@ health, with death, downed and kill events, hit zones mapped from physics collid
 **Review.** One pipeline for players, bots and environment damage.
 
 Still open:
-- `tests/damage.rs`:281 `effects_and_damage_share_the_tick` pushes hand-built
-  `DamageSource::Effect` requests, and its comment says effects send their damage as requests;
-  its rename (for example `effect_source_requests_take_resistance`) and comment fix is a
-  comment-only change of its own. Effects through the pipeline are GAME-46.
+- Optional: rename `tests/damage.rs`:281 `effects_and_damage_share_the_tick`, which pushes
+  hand-built `DamageSource::Effect` requests (for example to
+  `effect_source_requests_take_resistance`). Its comment was corrected by the done sweep's fix PR
+  (#529). Effects through the pipeline are GAME-46.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B3 (sample, failed on the module spec's claims), with the module spec corrected in this change, GAME-46 filed for effects through the pipeline, and the test name and comment at `tests/damage.rs`:281 left to a comment-only fix; record `reviews/done-sweep/GAME-06.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 

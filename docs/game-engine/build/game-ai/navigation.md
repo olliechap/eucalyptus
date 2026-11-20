@@ -416,7 +416,7 @@ long-path budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | NAV-05 | review |
+| P3a | S | NAV-05 | done |
 
 **Goal.** A path cost query for many short questions, such as behaviour's position queries. It
 stops at a node limit and a cost limit, reports how many nodes it expanded, and returns the cost or
@@ -429,6 +429,8 @@ counting allocator).
 **Done when.** `cargo test -p euc_nav`; `cargo run -p xtask -- ci`.
 
 **Review.** No allocation per query beyond a reused scratch.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/mcp06-nav12-pr528-review.md` Y1 to Y16, which closes `reviews/done-sweep/batch9-ruling-a.md` A5, with A5's architect sign-off (delegated) for the `layers.ron` edge `("euc_behavior", "euc_nav")`; record `reviews/done-sweep/NAV-12.md`; merged in #528 (adc5c164), with its logs `ci-logs/mcp06-nav12-pr1-ci-0befb514.log`, `ci-logs/mcp06-nav12-pr1-dbg-0befb514.log`, `ci-logs/mcp06-nav12-pr1-targeted-cfd60ea1.log` and main's full ci at the merge, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### NAV-13 Move the `nav_*` agent surface into `euc_nav`
 

@@ -207,6 +207,9 @@ pub struct VfxStats {
     /// importance ends its effect and is counted here too, as is an occluding event at a world
     /// position with no owner, which nothing could stop.
     pub occluder_errors: u64,
+    /// `SpawnVfx` events dropped since start because their effect is not loaded. Each was
+    /// logged; the other events of the run still spawned.
+    pub spawn_errors: u64,
     /// Occluding effects running with no particles because the heap had no room for them: their
     /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).
     pub unpainted_occluders: u32,
@@ -394,6 +397,8 @@ pub struct VfxWorld {
     pub(crate) param_errors: u64,
     /// Occluding spawns refused where no caller could be told (VFX-11).
     pub(crate) occluder_errors: u64,
+    /// `SpawnVfx` events dropped because `spawn_posed` refused them (an unknown effect).
+    pub(crate) spawn_errors: u64,
     /// `(effect, parameter)` pairs already logged by `param_event_error`.
     pub(crate) param_logged: std::collections::BTreeSet<(u32, u32)>,
     pub(crate) slots: Vec<Slot>,
@@ -415,6 +420,9 @@ pub struct VfxWorld {
     page_limit: u32,
     /// The instance of each `Emitter` entity, by `Entity::to_bits`.
     pub(crate) emitters: std::collections::BTreeMap<u64, crate::attach::EmitterLink>,
+    /// `sync_ecs`'s query and scratch lists, kept between calls so a frame with no new
+    /// `Emitter` allocates nothing (VFX invariant 6).
+    pub(crate) sync_scratch: crate::attach::SyncScratch,
     pub(crate) orphaned_stopped: u64,
     pub(crate) missing_transform: u64,
 }
@@ -443,6 +451,7 @@ impl VfxWorld {
             user_entry: Vec::new(),
             param_errors: 0,
             occluder_errors: 0,
+            spawn_errors: 0,
             param_logged: Default::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
@@ -460,6 +469,7 @@ impl VfxWorld {
             heap_generation: 0,
             page_limit: u32::MAX,
             emitters: std::collections::BTreeMap::new(),
+            sync_scratch: Default::default(),
             orphaned_stopped: 0,
             missing_transform: 0,
         }
@@ -952,6 +962,7 @@ impl VfxWorld {
             param_rows: self.param_rows(),
             param_errors: self.param_errors,
             occluder_errors: self.occluder_errors,
+            spawn_errors: self.spawn_errors,
             unpainted_occluders: self
                 .slots
                 .iter()

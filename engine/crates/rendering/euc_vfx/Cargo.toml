@@ -41,6 +41,8 @@ tracing = { workspace = true }
 [dev-dependencies]
 # The sun's cascades for the lit particle tests (VFX-07).
 euc_lighting = { workspace = true }
+# Counts allocations for the `sync_ecs` test (VFX-05).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -348,7 +348,8 @@ impl AssetSurface {
                 ))
             }
         };
-        let db = AssetDb::open(&content, DbSettings::default()).map_err(fail)?;
+        // A read tool: the read-only open writes neither a `.meta` nor the index cache.
+        let db = AssetDb::open_read_only(&content, DbSettings::default()).map_err(fail)?;
         let report = db.check(trigger, None);
         let results: Vec<Value> = report
             .results
@@ -736,6 +737,51 @@ mod tests {
         ] {
             assert!(run(&mut writers, bad.0, bad.1).is_err());
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_changes_nothing_in_the_project() {
+        use euc_agent_surface::{Grants, Registry};
+        use euc_asset_db::{types, ImporterMeta, MetaFile, CACHE_PATH};
+        let root = std::env::temp_dir().join(format!("euc_asset_ro_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let content = root.join("content");
+        fs::create_dir_all(&content).unwrap();
+        // Two sidecars that claim one id: a writing open gives the second a new id in its
+        // `.meta`, and any writing open leaves an index cache.
+        let meta = MetaFile::new(
+            AssetId::new_v7(),
+            types::TEXTURE,
+            ImporterMeta {
+                name: "png".into(),
+                version: 1,
+                ..Default::default()
+            },
+        );
+        for name in ["one.png", "two.png"] {
+            fs::write(
+                content.join(name),
+                encode_png(1, 1, &[1, 2, 3, 255]).unwrap(),
+            )
+            .unwrap();
+            meta.write(&content.join(format!("{name}.meta"))).unwrap();
+        }
+        let metas =
+            || ["one.png.meta", "two.png.meta"].map(|name| fs::read(content.join(name)).unwrap());
+        let before = metas();
+        let mut readers = Registry::new(Grants::only([Permission::AssetRead]));
+        readers.register(AssetSurface::new(&root)).unwrap();
+        let checked = readers
+            .call("asset_validate", &json!({}), &CallContext::new("test"))
+            .unwrap()
+            .value;
+        // It saw both files, and settled their clash in memory only: both sidecars are as
+        // they were, and no index cache or `.eucalyptus` folder appeared.
+        assert_eq!(checked["assets"], 2, "{checked}");
+        assert_eq!(metas(), before);
+        assert!(!content.join(CACHE_PATH).exists());
+        assert!(!content.join(".eucalyptus").exists());
         let _ = fs::remove_dir_all(&root);
     }
 

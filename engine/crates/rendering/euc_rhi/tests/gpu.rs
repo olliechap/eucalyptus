@@ -51,6 +51,10 @@ fn adapters_report_caps_as_json() {
     assert!(!probe().is_empty());
 }
 
+/// How many times a test waits for the GPU to go idle before it gives up on a readback. Each
+/// wait blocks until the queue is empty, so this counts steps, not time.
+const READBACK_ROUNDS: usize = 8;
+
 #[test]
 fn buffers_upload_and_read_back() {
     let Some(device) = device() else { return };
@@ -67,12 +71,18 @@ fn buffers_upload_and_read_back() {
     );
 
     let mut readback = device.read_buffer_async(buffer, 8, 4).unwrap();
-    let bytes = loop {
+    let mut bytes = None;
+    for _ in 0..READBACK_ROUNDS {
         device.poll();
         if let Some(result) = readback.try_take() {
-            break result.unwrap();
+            bytes = Some(result.unwrap());
+            break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // Blocks until the GPU has finished, which is what the readback waits for.
+        device.wait_idle().unwrap();
+    }
+    let Some(bytes) = bytes else {
+        panic!("the readback did not land after {READBACK_ROUNDS} waits for idle")
     };
     assert_eq!(bytes, 7u32.to_le_bytes());
 }
@@ -661,17 +671,24 @@ fn resolved_passes_are_ordered_and_on_frame() {
         }
         device.end_frame(frame);
     }
-    device.wait_idle().unwrap();
     let mut passes = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..READBACK_ROUNDS {
+        // Blocks until the GPU has finished what is queued; the readback's copy and its map
+        // each take a round.
+        device.wait_idle().unwrap();
         passes.extend(device.take_resolved_passes());
         if passes.len() >= 6 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
     let finished = device.cpu_clock_ns();
     let names: Vec<_> = passes.iter().map(|p| (p.frame, p.name)).collect();
+    assert_eq!(
+        passes.len(),
+        6,
+        "{} of 6 passes resolved after {READBACK_ROUNDS} waits for idle: {names:?}",
+        passes.len()
+    );
     assert_eq!(
         names,
         [
@@ -734,16 +751,18 @@ fn timed_passes_become_gpu_spans_on_the_profiler_timeline() {
         encoder.end_render_pass();
     });
     device.end_frame(7);
-    device.wait_idle().unwrap();
     let mut recorded = 0;
-    for _ in 0..100 {
+    for _ in 0..READBACK_ROUNDS {
+        device.wait_idle().unwrap();
         recorded += device.record_gpu_spans(&profiler);
         if recorded > 0 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(recorded, 1);
+    assert_eq!(
+        recorded, 1,
+        "{recorded} of 1 timed pass became a span after {READBACK_ROUNDS} waits for idle"
+    );
     let trace: serde_json::Value = serde_json::from_str(&profiler.trace_json()).unwrap();
     let span = trace["traceEvents"]
         .as_array()

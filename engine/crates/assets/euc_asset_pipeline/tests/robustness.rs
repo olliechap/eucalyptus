@@ -454,6 +454,110 @@ fn many_wide_tags_stay_within_the_allocation_bound() {
     assert!(largest <= MAX_ALLOCATION, "{largest} bytes at once");
 }
 
+/// A description just under the 16 MiB limit whose `meta` holds `body`, padded with spaces.
+/// It has one frame, so only the list under test is long.
+fn sheet_with_meta(body: &str, fill: impl Fn(&mut String, usize)) -> String {
+    const LIMIT: usize = 16 << 20;
+    let mut json = String::with_capacity(LIMIT);
+    json.push_str(
+        r#"{ "frames": [{"frame":{"x":0,"y":0,"w":1,"h":1},"sourceSize":{"w":1,"h":1}}], "meta": { "app": "https://www.aseprite.org/", "image": "hero.png", "#,
+    );
+    let (head, tail) = body.split_once("...").expect("where the list goes");
+    json.push_str(head);
+    let room = LIMIT - json.len() - tail.len() - 4;
+    fill(&mut json, room);
+    json.push_str(tail);
+    json.push_str(" } }");
+    assert!(
+        json.len() <= LIMIT && json.len() > LIMIT - 64,
+        "{}",
+        json.len()
+    );
+    json
+}
+
+/// `item` repeated, comma separated, to fill `room` bytes.
+fn repeated(item: &'static str) -> impl Fn(&mut String, usize) {
+    move |json, room| {
+        for i in 0..(room + 1) / (item.len() + 1) {
+            if i > 0 {
+                json.push(',');
+            }
+            json.push_str(item);
+        }
+    }
+}
+
+/// Lists the description sizes by its own text are refused as they are read: a file inside
+/// the 16 MiB limit cannot make a vector grow past the allocation bound. Each case fills the
+/// file with the smallest items the list accepts, which is the most a file can hold.
+#[test]
+fn long_lists_in_a_description_stay_within_the_allocation_bound() {
+    let cases: [(&str, &str, &'static str, &str); 7] = [
+        (
+            "a repeat that is a long array",
+            r#""frameTags": [{"name":"t","from":0,"to":0,"repeat":[...]}]"#,
+            "0",
+            "repeat is not a count",
+        ),
+        (
+            "a repeat that is a long array of arrays",
+            r#""frameTags": [{"name":"t","from":0,"to":0,"repeat":[...]}]"#,
+            "[]",
+            "repeat is not a count",
+        ),
+        (
+            "a repeat that is a long object",
+            r#""frameTags": [{"name":"t","from":0,"to":0,"repeat":{"a":[...]}}]"#,
+            "{}",
+            "repeat is not a count",
+        ),
+        (
+            "many tags in array form",
+            r#""frameTags": [...]"#,
+            r#"["",0,0]"#,
+            "runs list more than 131072 frames",
+        ),
+        (
+            "many tags in object form",
+            r#""frameTags": [...]"#,
+            r#"{"name":"","from":0,"to":0}"#,
+            "runs list more than 131072 frames",
+        ),
+        (
+            "many slices",
+            r#""slices": [...]"#,
+            r#"["",[]]"#,
+            "more than 65536 slices",
+        ),
+        (
+            "many keys in one slice",
+            r#""slices": [{"name":"anchor","keys":[...]}]"#,
+            "[[0,0,0,0]]",
+            "more than 65536 keys in a slice",
+        ),
+    ];
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    for (what, body, item, want) in cases {
+        let json = sheet_with_meta(body, repeated(item));
+        GLOBAL.reset_largest();
+        let result =
+            import_sprite_sheet("chars/hero.sheet.json", json.as_bytes(), None, &mut |_| {
+                // A `repeat` is judged with its clip, after the image; the lists never get
+                // that far.
+                assert!(want.contains("repeat"), "{what}: the image was read");
+                Ok(png_fixture())
+            });
+        let largest = GLOBAL.largest_allocation();
+        let error = result.expect_err(what).to_string();
+        assert!(error.contains(want), "{what}: {error}");
+        assert!(largest <= MAX_ALLOCATION, "{what}: {largest} bytes at once");
+        // Nothing near the size of the file is asked for either: the lists stop at their
+        // limits, long before the file's 16 MiB of items.
+        assert!(largest <= 16 << 20, "{what}: {largest} bytes at once");
+    }
+}
+
 #[test]
 fn the_fixtures_import() {
     assert!(import_gltf_scene("props/tri.gltf", &gltf_fixture(), &mut no_files).is_ok());
