@@ -107,13 +107,8 @@ fn migrations() -> MigrationSet {
     ];
     let mut set = MigrationSet::new();
     for (type_path, from, apply, writes) in steps {
-        set.add(Migration {
-            type_path,
-            from,
-            apply,
-            writes,
-        })
-        .unwrap();
+        set.add(Migration::new(type_path, from, apply).writes(writes))
+            .unwrap();
     }
     set
 }
@@ -261,12 +256,7 @@ fn a_missing_step_is_an_error_not_a_guess() {
     let bytes = stored(&[("fixture::Door", 1)], &v1);
     let mut only_first = MigrationSet::new();
     only_first
-        .add(Migration {
-            type_path: "fixture::Door",
-            from: 1,
-            apply: door_1_to_2,
-            writes: &[],
-        })
+        .add(Migration::new("fixture::Door", 1, door_1_to_2))
         .unwrap();
     assert_eq!(
         decode_versioned(&bytes, Door::type_info(), &registry(), &only_first)
@@ -361,21 +351,11 @@ fn the_set_refuses_a_second_step_from_the_same_version() {
     let mut set = migrations();
     assert_eq!(set.len(), 3);
     assert!(!set.is_empty());
-    let again = Migration {
-        type_path: "fixture::Door",
-        from: 1,
-        apply: door_1_to_2,
-        writes: &[],
-    };
+    let again = Migration::new("fixture::Door", 1, door_1_to_2);
     assert_eq!(format!("{again:?}"), "Migration(fixture::Door 1 -> 2)");
     assert!(matches!(set.add(again), Err(ReflectError::Migration(_))));
     for from in [0, u16::MAX] {
-        let bad = Migration {
-            type_path: "fixture::Door",
-            from,
-            apply: door_1_to_2,
-            writes: &[],
-        };
+        let bad = Migration::new("fixture::Door", from, door_1_to_2);
         assert!(set.add(bad).is_err());
     }
     assert_eq!(set.len(), 3);
@@ -401,20 +381,10 @@ fn the_check_finds_a_version_bump_without_its_migration() {
     // A step for a type that is not registered, and one past a type's version.
     let mut stray = migrations();
     stray
-        .add(Migration {
-            type_path: "fixture::Gone",
-            from: 1,
-            apply: lock_1_to_2,
-            writes: &[],
-        })
+        .add(Migration::new("fixture::Gone", 1, lock_1_to_2))
         .unwrap();
     stray
-        .add(Migration {
-            type_path: "fixture::Plain",
-            from: 1,
-            apply: lock_1_to_2,
-            writes: &[],
-        })
+        .add(Migration::new("fixture::Plain", 1, lock_1_to_2))
         .unwrap();
     assert_eq!(
         stray.check(&registry),
