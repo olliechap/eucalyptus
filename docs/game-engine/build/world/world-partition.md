@@ -239,7 +239,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-01 | review |
+| P4 | L | WPART-01 | done |
 
 **Goal.** A world has one cooked manifest (`.mwm`) that lists every cell with content: its
 payloads by asset id with their sizes, the assets it depends on, its data layers, height range
@@ -376,11 +376,10 @@ spec's sketch of the format, each chosen here:
   asset they came from.
 
 Still open:
-- Person check: the manifest format (module spec, Human review required: format changes
-  invalidate cooks).
-- Person check: run the `world_manifest` fuzz target for its nightly hour
-  (`cargo fuzz run world_manifest fuzz/seeds/world_manifest` on the pinned nightly). Here it
-  was only type-checked on stable; the seeded tests above cover the same paths.
+- Person check (delegated, Decision Maker, 2026-11-20): the manifest format, version 1: met, reviews/done-sweep/batch9-ruling-a.md A7.
+- Person check (delegated, Decision Maker, 2026-11-20): the world_manifest fuzz hour on nightly-2026-10-01: met, ci-logs/done-sweep/wpart02-fuzz-hour.log:42 to :45 (596,374,355 runs in 3,601 s, exit 0, no crash artefacts).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/mcp06-nav12-pr528-review.md` Y1 to Y16, which closes `reviews/done-sweep/batch9-ruling-a.md` A14, with A7's and A15's person checks made (delegated); record `reviews/done-sweep/WPART-02.md`; merged in #528 (adc5c164), with its logs `ci-logs/mcp06-nav12-pr1-ci-0befb514.log`, `ci-logs/mcp06-nav12-pr1-dbg-0befb514.log`, `ci-logs/mcp06-nav12-pr1-targeted-cfd60ea1.log` and main's full ci at the merge, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### WPART-03 Cell state machine on fake IO
 
