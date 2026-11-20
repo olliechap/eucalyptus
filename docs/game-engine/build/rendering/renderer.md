@@ -122,7 +122,7 @@ deferred and canvas goldens unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** Skinned meshes carry tangents, skinned with the normal, so character normal maps use the
 mesh frame instead of screen derivatives.
@@ -145,6 +145,8 @@ Still open:
   character rendering's draw uses normal maps; making it is agent work, and approving it is this
   check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
   approval naming the golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B5, with its goldens check already carried to CHAR-16; record `reviews/done-sweep/REND-05.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### REND-06 Visibility buffer and material binning
 
