@@ -820,7 +820,7 @@ fn a_cheat_naming_its_own_shots_in_late_frames_gains_nothing() {
 /// Forged claims for a synthesised tick, inside the window, naming no shot.
 fn forged_inside(tick: u64, obs: &Obs) -> Vec<(u64, Vec<u8>)> {
     let at = tick.saturating_sub(2);
-    if obs.ticks.iter().any(|t| t.tick == at && !t.real) && tick % 7 == 0 {
+    if obs.ticks.iter().any(|t| t.tick == at && !t.real) && tick.is_multiple_of(7) {
         vec![(at, vec![0xEE, 0xEF])]
     } else {
         Vec::new()
