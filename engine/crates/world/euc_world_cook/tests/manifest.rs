@@ -486,3 +486,37 @@ fn the_fuzz_seed_is_current() {
         ManifestBuilder::new(GridDesc::default()).finish().unwrap()
     );
 }
+
+/// A height of -0.0 is written as +0.0. `f32::min` and `f32::max` may return either zero when
+/// both meet, so without that the same content could cook to different bytes.
+#[test]
+fn a_cell_with_both_zeros_cooks_to_the_same_bytes() {
+    let c = cell(0, 3, 5);
+    let with = |heights: &[(f32, f32)]| {
+        let mut steps = vec![Step::Payload(c, payload(ENTITIES, None, 9, 100))];
+        steps.extend(heights.iter().map(|&(lo, hi)| Step::Height(c, lo, hi)));
+        build(GridDesc::default(), &steps).unwrap()
+    };
+    let plain = with(&[(0.0, 0.0)]);
+    assert_eq!(with(&[]), plain, "a cell nobody gives a height is 0..=0");
+    for heights in [
+        &[(-0.0, 0.0)][..],
+        &[(0.0, -0.0)],
+        &[(-0.0, -0.0)],
+        &[(-0.0, -0.0), (0.0, 0.0)],
+        &[(0.0, 0.0), (-0.0, -0.0)],
+        &[(-0.0, 0.0), (0.0, -0.0)],
+        &[(0.0, -0.0), (-0.0, 0.0)],
+    ] {
+        assert_eq!(with(heights), plain, "{heights:?}");
+    }
+    // The zero is normalised at either end of a range that has another end.
+    assert_eq!(with(&[(-0.0, 4.0)]), with(&[(0.0, 4.0)]));
+    assert_eq!(with(&[(-4.0, -0.0)]), with(&[(-4.0, 0.0)]));
+    assert_eq!(
+        with(&[(-4.0, -0.0), (0.0, 4.0)]),
+        with(&[(0.0, 4.0), (-4.0, -0.0)])
+    );
+    let manifest = WorldManifest::open(plain.as_slice()).unwrap();
+    assert_eq!(manifest.cell_count(), 1);
+}

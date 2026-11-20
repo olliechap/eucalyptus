@@ -536,7 +536,7 @@ static changes in the window.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-07 | review |
+| P3b | S | PHYS-07 | done |
 
 **Goal.** Body-state snapshots meet the rollback row (2,000 bodies in 0.1 ms, 0.2 ms hard): read
 `MPSN` in one pass, write without cloning `BodyStates`, `_into` variants that reuse the caller's
@@ -571,9 +571,13 @@ writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`.
 
 Still open:
-- Person check: `bench_snapshot_restore` (in-memory) on the reference machine against 0.1 ms /
-  0.2 ms, the check PHYS-07 left; or the owner accepts the miss (0.136 to 0.143 ms on a cloud VM)
-  as a budget change, as PHYS-07's text allows.
+- Person check: met by the owner's acceptance of the miss (0.136 to 0.143 ms on a cloud VM against
+  the 0.1 ms row, under the 0.2 ms hard limit; Ollie, 2026-11-20, message
+  cmsg_01LTfZgig7JEGHXLqUk7Vi148m3GMitgUTSLg7wArGHcEW, and reviews/done-sweep/batch10-ruling-b.md
+  B13). The row is unchanged.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): run bench_snapshot_restore (in-memory) on the reference machine against 0.1 ms / 0.2 ms. A result over 0.2 ms reopens PHYS-17 as a defect; a result over 0.1 ms goes to a person as a budget question.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B13, with the rollback budget miss accepted by the owner and the reference-machine run carried to VER-20; record `reviews/done-sweep/PHYS-17.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### PHYS-06 Regions, seams and origin moves
 

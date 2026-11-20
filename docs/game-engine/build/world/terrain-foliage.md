@@ -517,7 +517,7 @@ integration test.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-01, REND-06 | review |
+| P4 | L | TERR-01, REND-06 | done |
 
 **Goal.** A renderer with the terrain feature draws the resident tiles of a `Terrain`: one
 instanced draw per view of patches whose level of detail follows distance, blended between
@@ -680,7 +680,7 @@ the distance is not taken again from the coarser vertex. Nothing in `prepare` or
 allocates once the scratch buffers have grown, except the pass closure the graph requires
 and the seven-entry binding list it owns.
 
-**Built (review).** As above. Provisional on: TERR-01 (review), REND-06 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **A client crate, not a `client` feature**, for the reason in step 1; it follows
@@ -717,16 +717,12 @@ confirm:
   slot), which keeps origin changes and tile changes out of the bookkeeping.
 
 Still open:
-- Person check: measure `terrain.draw` on the reference GPU against the budget (0.6 ms, hard
-  limit 1.0 ms) and the CPU cost of `prepare` and `build` against 0.2 ms; a software adapter
-  cannot.
-- Person check: golden views. The gate's "crack-free golden views" is met here by the crack
-  proof on the CPU and the no-empty-pixel GPU test; image goldens need a scene with lighting
-  and a person's approval (`goldens` is a protected area), and are better taken once TERR-05
-  draws layers.
-- Person check: look at the blend between levels in motion (`drive_300`, `fly_500` do not
-  exist yet): popping is a matter of the eye, not of a test.
-- Person check: approve the `layers.ron` rows for `euc_terrain_render` (protected path).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): measure terrain.draw on the reference GPU against the budget (0.6 ms, hard limit 1.0 ms) and the CPU cost of prepare and build against 0.2 ms; a software adapter cannot.
+- Carried to TERR-15 (delegated review, Decision Maker, 2026-11-20): golden views of the CDLOD terrain across levels (goldens is a protected area). The gate's "crack-free golden views" is met here by the crack proof on the CPU and the no-empty-pixel GPU test.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): look at the blend between levels in motion; popping is a matter of the eye, not of a test.
+- Person check (delegated, Decision Maker, 2026-11-20): the `layers.ron` rows for `euc_terrain_render`: met, reviews/done-sweep/batch10-ruling-b.md B2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B2 (sample, passed), with the architect's `layers.ron` sign-off (delegated), TERR-16 filed, and its checks carried to VER-20, TERR-15 and VER-23; record `reviews/done-sweep/TERR-04.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### TERR-05 Material layers and weight maps
 
@@ -822,7 +818,7 @@ ci` pass, with the GPU tests run on an adapter.
 world lacks draws without it and without reading past the table. The pool's memory: the two
 weight arrays add 133 KB a slot.
 
-**Built (review).** As above. Provisional on: TERR-04 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **A layer's surface is a colour and a roughness.** The spec's `TerrainLayer` has a material
@@ -865,7 +861,7 @@ budgets and miss ratio in `drive_300`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-01, MATH-04 | review |
+| P4 | L | TERR-01, MATH-04 | done |
 
 **Goal.** A `SplineRoad` cooks into the world: the source tiles under it are flattened to its
 banked surface and painted, roads that meet get a junction, each cell gets its chunk of the road
@@ -1052,7 +1048,7 @@ pass.
 conform test fails if the flat margin beyond the road's edge is removed or the bank's sign is
 flipped. Road meshes hold no vertex inside a junction's radius.
 
-**Built (review).** As above. Provisional on: TERR-01 (review), MATH-04 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **Flat margin.** The ground is kept on the road's surface for 1.5 samples beyond the road's
@@ -1090,10 +1086,10 @@ confirm:
 - The payload kind's name and registration with world partition are TERR-02's.
 
 Still open:
-- Person check: the `MTRD` version 1 layout (the module spec asks for human review of payload
-  format changes), with navigation's lane graph build (NAV) as its first reader.
-- Person check: look at a cooked road in a viewport once TERR-04 draws terrain; no test here
-  judges how the paint edge, the shoulder or a junction pad look.
+- Person check (delegated, Decision Maker, 2026-11-20): the `MTRD` version 1 layout: met, reviews/done-sweep/batch10-ruling-b.md B8; non-finite floats are TERR-17.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B8, with the MTRD v1 layout check made (delegated), TERR-17 filed, and the viewport look carried to VER-23; record `reviews/done-sweep/TERR-07.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### TERR-08 Persistent foliage
 
@@ -1360,8 +1356,41 @@ ask for the same scene, so their rulers can carry theirs here.
 
 Still open:
 - Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
+- Person check: TERR-04: golden views of the CDLOD terrain across levels (goldens is a protected area).
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
+
+### TERR-16 TerrainFeature re-mirrors a replaced Terrain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TERR-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the TERR-04 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B2). `TerrainFeature::sync`
+skips when `seen_revision == terrain.revision()`, and `revision` is a counter per `Terrain`
+instance, so a replaced `Terrain` resource whose revision count happens to be equal is never
+mirrored. Key on an instance id plus the revision.
+- Also: a `pool_slots` above 65535, set before `register`, makes `place_window` index out of
+  bounds; refuse it.
+
+**Tests.** Replace the `Terrain` resource with another of equal revision: the feature mirrors the
+new one.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (rendering).
+
+### TERR-17 MTRD decode refuses non-finite floats
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TERR-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the TERR-07 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B8). `RoadCellData::decode`
+lets a NaN `radius_m`, `s_m` or point through its `<= 0.0` and `< 0.0` checks, and `s_end` may be
+infinite. Refuse non-finite floats.
+
+**Tests.** A road payload with each float set to NaN or infinity in turn is refused.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (roads).
 
 ## Module rules for implementers
 

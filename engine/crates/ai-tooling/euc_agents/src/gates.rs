@@ -186,17 +186,59 @@ pub fn required_gates(change: &ChangeSet, protected: &ProtectedAreas) -> Vec<App
 }
 
 /// The gates of task `id`'s workspace diff against the project's protected-area map, or `None`
-/// when the task has no workspace.
+/// when the task has no workspace. A workspace that is there but does not open, or whose diff
+/// cannot be read, is an error: a task never shows "no gates" because its gates could not be
+/// worked out.
 pub fn review_gates(
     project: &std::path::Path,
     id: u64,
-) -> Option<Result<Vec<ApprovalGate>, String>> {
-    let workspace = crate::Workspace::open(project, &id.to_string()).ok()?;
-    Some((|| {
-        let change = workspace.change_set().map_err(|e| e.to_string())?;
-        let protected = ProtectedAreas::load(project)?;
-        Ok(required_gates(&change, &protected))
-    })())
+) -> Result<Option<Vec<ApprovalGate>>, String> {
+    let workspace = match crate::Workspace::open(project, &id.to_string()) {
+        Ok(workspace) => workspace,
+        Err(crate::WorkspaceError::Missing(_)) => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "task {id}'s workspace is there but does not open, so its approval gates cannot \
+                 be worked out: {err}"
+            ));
+        }
+    };
+    let change = workspace.change_set().map_err(|err| {
+        format!(
+            "task {id}'s diff cannot be read, so its approval gates cannot be worked out: {err}"
+        )
+    })?;
+    let protected = ProtectedAreas::load(project)?;
+    Ok(Some(required_gates(&change, &protected)))
+}
+
+/// Why a task whose review showed `shown` cannot move to done when its diff now needs `now`,
+/// or `None` when they are the same gates with the same paths and evidence.
+pub fn gates_changed(id: u64, shown: &[ApprovalGate], now: &[ApprovalGate]) -> Option<String> {
+    if shown == now {
+        return None;
+    }
+    let ids = |gates: &[ApprovalGate]| {
+        if gates.is_empty() {
+            "none".to_string()
+        } else {
+            gates
+                .iter()
+                .map(|g| g.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let (was, is) = (ids(shown), ids(now));
+    let what = if was == is {
+        format!("the same gates ({is}) with different paths or evidence")
+    } else {
+        format!("the review showed {was}, and the diff now needs {is}")
+    };
+    Some(format!(
+        "task {id}'s diff changed after its approval gates were worked out: {what}. Move it back \
+         to in progress and to review again, so a person approves the gates of the diff as it is"
+    ))
 }
 
 /// One line for the task's history naming the gates, or `None` when there are none.

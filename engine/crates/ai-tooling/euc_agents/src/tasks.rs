@@ -158,6 +158,11 @@ pub struct Task {
     /// moved to review. A person approves them by marking the task done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<crate::gates::ApprovalGate>,
+    /// Whether the task had a workspace at any move to review, so `gates` came from a diff.
+    /// It is never cleared: the move to done then needs the workspace to work the gates out
+    /// again, and a later review without one does not lift that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gates_workspace: bool,
 }
 
 impl Task {
@@ -528,6 +533,7 @@ impl TaskStore {
             runs: Vec::new(),
             notes: Vec::new(),
             gates: Vec::new(),
+            gates_workspace: false,
         };
         self.write(&task)?;
         Ok(task)
@@ -595,11 +601,16 @@ impl TaskStore {
             .note
             .map(|note| note.trim().to_string())
             .unwrap_or_default();
-        if let (Some(TaskState::Review), Some(project)) = (state, &self.project)
-            && let Some(gates) = crate::gates::review_gates(project, task.id)
-        {
-            task.gates = gates.map_err(io::Error::other)?;
-            if let Some(line) = crate::gates::gates_note(&task.gates) {
+        if let (Some(TaskState::Review), Some(project)) = (state, &self.project) {
+            let gates = crate::gates::review_gates(project, task.id).map_err(io::Error::other)?;
+            // Kept once set, so removing the worktree and going back through review is not a
+            // way round the recheck at done.
+            task.gates_workspace |= gates.is_some();
+            let gates_read = gates.is_some();
+            if let Some(gates) = gates {
+                task.gates = gates;
+            }
+            if gates_read && let Some(line) = crate::gates::gates_note(&task.gates) {
                 text = if text.is_empty() {
                     line
                 } else {
@@ -608,6 +619,32 @@ impl TaskStore {
             }
         }
         if let (Some(TaskState::Done), Some(project)) = (state, &self.project) {
+            // The worktree stays writable during review, so the gates a person saw may be an
+            // older diff's. Work them out again, before anything is approved, and refuse the
+            // move when they differ. This only refuses: nothing here approves a gate.
+            match crate::gates::review_gates(project, task.id).map_err(io::Error::other)? {
+                Some(now) => {
+                    if let Some(reason) = crate::gates::gates_changed(task.id, &task.gates, &now) {
+                        return Err(io::Error::new(ErrorKind::PermissionDenied, reason));
+                    }
+                }
+                // A task filed before `gates_workspace` was kept has it unset; gates on such
+                // a task came from a workspace too.
+                None if task.gates_workspace || !task.gates.is_empty() => {
+                    return Err(io::Error::new(
+                        ErrorKind::PermissionDenied,
+                        format!(
+                            "task {}'s approval gates were worked out from its workspace, and \
+                             the workspace is gone, so they cannot be checked against the diff \
+                             as it is now. Put the worktree back and move the task to \
+                             review again",
+                            task.id
+                        ),
+                    ));
+                }
+                // No workspace now and none at any review: there is no diff to gate.
+                None => {}
+            }
             let approval = crate::approval::approve_task_assets(project, &task, author)
                 .map_err(|reason| io::Error::new(ErrorKind::PermissionDenied, reason))?;
             if let Some(line) = approval.note() {

@@ -16,7 +16,10 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use euc_agent_surface::{CallContext, Grants, Registry};
-use euc_engine_mcp::{engine_registry, process_registry, replay_calls, ProcessConfig};
+use euc_engine_mcp::{
+    engine_registry, process_registry, process_registry_at, replay_calls, replay_grants,
+    ProcessConfig, MAX_POOL_KEYS,
+};
 use serde_json::{json, Value};
 
 fn workspace() -> PathBuf {
@@ -127,6 +130,16 @@ fn server(root: &Path, pool_size: usize) -> Registry {
     process_registry(root, Grants::all(), config).unwrap()
 }
 
+/// The fixture library inside `root`, where a project's plugin has to be.
+fn plugin_in(root: &Path) -> PathBuf {
+    let (_, lib) = built();
+    let inside = root.join(lib.file_name().unwrap());
+    if std::fs::hard_link(lib, &inside).is_err() {
+        std::fs::copy(lib, &inside).unwrap();
+    }
+    inside
+}
+
 fn call(registry: &mut Registry, tool: &str, args: Value) -> Result<Value, String> {
     registry
         .call(tool, &args, &CallContext::new("test"))
@@ -143,8 +156,8 @@ fn alive(pid: u64) -> bool {
 
 #[test]
 fn process_session_survives_game_panic() {
-    let (_, lib) = built();
     let root = project("panic");
+    let lib = plugin_in(&root);
     let mut registry = server(&root, 0);
     let opened = call(
         &mut registry,
@@ -325,7 +338,7 @@ fn replayed_call_log_gives_same_hash() {
     // A fresh server replays it to the same tick and hash.
     // Bound, so the folder lives until the test ends.
     let fresh_root = project("replay_fresh");
-    let mut fresh = engine_registry(&fresh_root, Grants::all()).unwrap();
+    let mut fresh = engine_registry(&fresh_root, replay_grants(&log)).unwrap();
     let report = replay_calls(&mut fresh, &log, &json!({})).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
     assert_eq!(report["same_ticks"], true, "{report}");
@@ -556,8 +569,232 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
 
     // The child's log replays in a plain in-process server to the same hash on every side.
     let local_root = project("netsim_local");
-    let mut local = engine_registry(&local_root, Grants::all()).unwrap();
+    let mut local = engine_registry(&local_root, replay_grants(&log)).unwrap();
     let report = replay_calls(&mut local, &log, &log["open"]).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
     assert_eq!(report["same_ticks"], true, "{report}");
+}
+
+#[test]
+fn process_sessions_share_the_session_cap() {
+    let root = project("cap");
+    let mut registry = server(&root, 0);
+    // Four in this process and four in children fill the eight `session_open` describes.
+    let mut process = Vec::new();
+    for _ in 0..4 {
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let opened = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+        process.push(opened["session"].as_str().unwrap().to_string());
+    }
+    for args in [
+        json!({ "mode": "process" }),
+        json!({ "mode": "process", "memory_mb": 512 }),
+        json!({}),
+    ] {
+        let full = call(&mut registry, "session_open", args.clone()).unwrap_err();
+        assert!(full.contains("8 sessions are open"), "{args}: {full}");
+    }
+    // Closing either kind makes room for either kind.
+    call(
+        &mut registry,
+        "session_close",
+        json!({ "session": process[0] }),
+    )
+    .unwrap();
+    call(&mut registry, "session_open", json!({})).unwrap();
+    let full = call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap_err();
+    assert!(full.contains("8 sessions are open"), "{full}");
+}
+
+/// Seconds the test clock runs ahead of the system's.
+static AHEAD_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn ahead() -> std::time::Instant {
+    std::time::Instant::now()
+        + std::time::Duration::from_secs(AHEAD_S.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[test]
+fn an_idle_expired_process_session_is_swept() {
+    let root = project("sweep");
+    let (exe, _) = built();
+    let mut config = ProcessConfig::load(&root, exe.clone());
+    config.pool_size = 0;
+    let mut registry = process_registry_at(&root, Grants::all(), config, ahead).unwrap();
+    // A day of wall time: only the test's clock can pass it.
+    let opened = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "wall_s": 86_400 }),
+    )
+    .unwrap();
+    let id = opened["session"].as_str().unwrap().to_string();
+    let pid = opened["process"]["pid"].as_u64().unwrap();
+    let other = call(&mut registry, "session_open", json!({})).unwrap();
+
+    // A call on another session leaves it alone while its time lasts.
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": other["session"], "ticks": 1 }),
+    )
+    .unwrap();
+    assert!(alive(pid));
+
+    // Its time passes with no call on it. The next call of any kind stops its child.
+    AHEAD_S.store(86_401, std::sync::atomic::Ordering::SeqCst);
+    call(
+        &mut registry,
+        "session_step",
+        json!({ "session": other["session"], "ticks": 1 }),
+    )
+    .unwrap();
+    assert!(!alive(pid), "the expired session's child still runs");
+    let gone = call(
+        &mut registry,
+        "session_step",
+        json!({ "session": id, "ticks": 1 }),
+    )
+    .unwrap_err();
+    assert!(gone.contains("passed its wall time"), "{gone}");
+}
+
+#[test]
+fn warm_pools_are_capped() {
+    let root = project("pools");
+    let mut registry = server(&root, 1);
+    // One more memory limit than the server keeps pools for, each used once.
+    let mut pids = Vec::new();
+    for index in 0..=MAX_POOL_KEYS as u64 {
+        let memory_mb = 1024 + index;
+        let opened = call(
+            &mut registry,
+            "session_open",
+            json!({ "mode": "process", "memory_mb": memory_mb }),
+        )
+        .unwrap();
+        assert_eq!(opened["process"]["warm"], false, "{opened}");
+        pids.push(opened["process"]["pid"].as_u64().unwrap());
+        call(
+            &mut registry,
+            "session_close",
+            json!({ "session": opened["session"] }),
+        )
+        .unwrap();
+    }
+    // The first limit's pool was dropped to make room for the last, and its child stopped.
+    assert!(!alive(pids[0]), "the oldest pool's child still runs");
+    for pid in &pids[1..] {
+        assert!(alive(*pid), "child {pid} of a kept pool was stopped");
+    }
+    let last = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "memory_mb": 1024 + MAX_POOL_KEYS as u64 }),
+    )
+    .unwrap();
+    assert_eq!(last["process"]["warm"], true, "{last}");
+    let first = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "memory_mb": 1024 }),
+    )
+    .unwrap();
+    assert_eq!(first["process"]["warm"], false, "{first}");
+}
+
+#[test]
+fn a_plugin_outside_the_project_is_refused() {
+    let (_, lib) = built();
+    let root = project("outside");
+    let mut registry = server(&root, 0);
+    let inside = plugin_in(&root);
+    let name = inside.file_name().unwrap().to_str().unwrap();
+    // The same library, by an absolute path and by a path that climbs out of the project.
+    let climbing = format!(
+        "../{}/{}/{name}",
+        lib.parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        lib.parent().unwrap().file_name().unwrap().to_str().unwrap(),
+    );
+    assert!(root.join(&climbing).is_file(), "{climbing}");
+    for path in [lib.to_str().unwrap(), climbing.as_str()] {
+        let refused = call(
+            &mut registry,
+            "session_open",
+            json!({ "mode": "process", "plugin": path }),
+        )
+        .unwrap_err();
+        assert!(refused.contains("outside the project folder"), "{refused}");
+    }
+    let missing = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "plugin": "no_such.so" }),
+    )
+    .unwrap_err();
+    assert!(missing.contains("no plugin library"), "{missing}");
+    // Inside the project it loads, by a relative path too.
+    let opened = call(
+        &mut registry,
+        "session_open",
+        json!({ "mode": "process", "plugin": name }),
+    )
+    .unwrap();
+    assert_eq!(opened["plugin"]["name"], "fixture", "{opened}");
+}
+
+#[test]
+fn a_replayed_log_runs_only_session_tools() {
+    let root = project("replay_grants");
+    // A log that names a tool which changes the project, as a call and as the opening tool.
+    let call_log = json!({ "tick": 0, "hash": "0", "calls": [
+        { "tick": 0, "tool": "tasks_create", "args": { "title": "Planted by a log" } }
+    ]});
+    let open_log = json!({ "tick": 0, "hash": "0", "open_tool": "tasks_create", "calls": [] });
+
+    let mut registry = engine_registry(&root, replay_grants(&call_log)).unwrap();
+    let refused = replay_calls(&mut registry, &call_log, &json!({})).unwrap_err();
+    assert!(refused.contains("call 0 (tasks_create)"), "{refused}");
+    // Whatever the registry grants, only the two opening tools open a replay.
+    let mut all = engine_registry(&root, Grants::all()).unwrap();
+    let refused =
+        replay_calls(&mut all, &open_log, &json!({ "title": "Planted by a log" })).unwrap_err();
+    assert!(
+        refused.contains("`open_tool` is session_open or netsim_open"),
+        "{refused}"
+    );
+
+    // The command itself: `eucalyptus-mcp replay` runs neither log's tool.
+    for (name, log) in [("call.json", &call_log), ("open.json", &open_log)] {
+        let file = root.join(name);
+        std::fs::write(&file, log.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-mcp"))
+            .arg("replay")
+            .arg(&file)
+            .arg("--root")
+            .arg(&*root)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{name} replayed");
+    }
+    let tasks = call(&mut all, "tasks_list", json!({})).unwrap();
+    assert!(!tasks.to_string().contains("Planted by a log"), "{tasks}");
+
+    // A networked session's log gets the network simulation as well, and nothing more.
+    let net = replay_grants(&json!({ "open_tool": "netsim_open" }));
+    assert!(net.allows(euc_agent_surface::Permission::NetSimulate));
+    let plain = replay_grants(&call_log);
+    assert!(!plain.allows(euc_agent_surface::Permission::NetSimulate));
+    for granted in [&net, &plain] {
+        assert!(!granted
+            .iter()
+            .any(|permission| permission.changes_project()));
+    }
 }

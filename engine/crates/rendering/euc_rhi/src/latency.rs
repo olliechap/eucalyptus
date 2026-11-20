@@ -166,7 +166,7 @@ impl State {
         // Each frame still on the GPU starts when the one before it finishes.
         let mut free = self.last_done_ns.unwrap_or(presented);
         for &(_, _, presented) in &self.in_flight {
-            free = free.max(presented) + gpu;
+            free = free.max(presented).saturating_add(gpu);
         }
         Some(free)
     }
@@ -227,7 +227,7 @@ impl FallbackLatency {
 impl FramePacingHook for FallbackLatency {
     fn sleep(&self, _frame: u64) {
         let start = self.clock.now_ns();
-        let deadline = start + MAX_SLEEP_NS;
+        let deadline = start.saturating_add(MAX_SLEEP_NS);
         let mut timed_out = false;
         // Wait for the queue: at most `max_queued` frames still on the GPU.
         loop {
@@ -253,9 +253,10 @@ impl FramePacingHook for FallbackLatency {
                 state.predicted_free(),
                 state.cpu_ns,
             ) {
-                (true, Some(free), Some(cpu)) => {
-                    Some(free.saturating_sub(cpu + PACING_MARGIN_NS).min(deadline))
-                }
+                (true, Some(free), Some(cpu)) => Some(
+                    free.saturating_sub(cpu.saturating_add(PACING_MARGIN_NS))
+                        .min(deadline),
+                ),
                 _ => None,
             }
         };
@@ -565,5 +566,45 @@ mod tests {
         assert_eq!(report.timeouts, 1);
         assert!(clock.now_ns() >= MAX_SLEEP_NS && clock.now_ns() < MAX_SLEEP_NS + MS);
         assert_eq!(provider.take_gpu_done(), []);
+    }
+
+    /// A GPU with five submissions that finishes none.
+    struct Stuck;
+    impl GpuProgress for Stuck {
+        fn submitted(&self) -> u64 {
+            5
+        }
+        fn completed(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn times_at_the_end_of_the_clock_saturate() {
+        // The deadline: a sleep that starts ten nanoseconds before the clock's end.
+        let clock = Arc::new(FakeClock(AtomicU64::new(u64::MAX - 10)));
+        let provider = FallbackLatency::new(Arc::new(Stuck), clock.clone());
+        provider.set_enabled(true);
+        for frame in 1..=3 {
+            provider.marker(frame, LatencyPoint::Present, clock.now_ns());
+        }
+        provider.sleep(4);
+        assert_eq!(provider.report().timeouts, 1);
+        assert_eq!(clock.now_ns(), u64::MAX);
+
+        // The prediction: a frame presented at the clock's end, and a CPU estimate as large.
+        let clock = Arc::new(FakeClock::default());
+        let provider = FallbackLatency::new(Arc::new(Stuck), clock.clone());
+        provider.set_enabled(true);
+        {
+            let mut state = provider.state();
+            state.in_flight.push_back((1, 1, u64::MAX - 5));
+            state.gpu_ns = Some(10);
+            state.cpu_ns = Some(u64::MAX);
+            assert_eq!(state.predicted_free(), Some(u64::MAX));
+        }
+        provider.sleep(2);
+        assert_eq!(provider.report().timeouts, 0);
+        assert_eq!(clock.now_ns(), 0, "a start time of zero is already here");
     }
 }
