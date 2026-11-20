@@ -755,8 +755,10 @@ NETC-25 PR 1 recorded host stalls of 23 to 45 ms), and no nightly host exists ye
 gives VER-05's report-only server tick time its verdict, the person check on reference hardware
 with MCP-23's real-UDP run and TRAN-19, since it needs the same host. That verdict is VER-05's
 own and does not hold MCP-23 at review. Person check: a person sets the four values, and
-approves the tick-time verdict, from these runs. Filed by the MCP-23 done ruling
-(`reviews/wp-done-and-netc31-ruling.md`, D3).
+approves the tick-time verdict, from these runs. It is done when the four values are set, or
+the reason their defaults stand is recorded, and VER-05's tick-time verdict is recorded. It adds
+no row to the P3b → P4 gate, but must be closed before P3b is called complete. Filed by the
+MCP-23 done ruling (`reviews/wp-done-and-netc31-ruling.md`, D3).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
@@ -772,7 +774,8 @@ build spec.
 its floor guards against a reconciler that compares nothing but not against a counter that is
 wrong. The soaks read replication's per-client count of owned-entity values routed to the
 prediction sink, an independent source, and fail the row when `ReconcileReport::compared`
-disagrees with it beyond a bound the WP states. Off the P3b → P4 gate. Filed by the NETC-28 done
+disagrees with it beyond a bound the WP states. It is done when the row fails on a seeded
+miscount and `cargo run -p xtask -- ci` passes. Off the P3b → P4 gate. Filed by the NETC-28 done
 ruling (`reviews/wp-done-and-netc31-ruling.md`, D7), from P1 of `reviews/netc28-pr465-review.md`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
