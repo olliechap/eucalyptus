@@ -47,6 +47,9 @@ struct Args {
     spike: bool,
     /// Each link's loss in percent, when not the gate profile's 1% (NETC-25's 0% runs).
     loss_pct: Option<f32>,
+    /// NETC-43's evidence scenario over UDP: every client process stopped for this many
+    /// milliseconds, every 20 s from 10 s in. Not part of the gate.
+    stall_ms: Option<u32>,
 }
 
 fn parse_flood(value: &str) -> Result<Flood, String> {
@@ -76,6 +79,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         scratch: false,
         spike: false,
         loss_pct: None,
+        stall_ms: None,
     };
     while let Some(flag) = args.next() {
         if flag == "--scratch" {
@@ -106,6 +110,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seed" => parsed.seed = number()?,
             "--out" => parsed.out = Some(PathBuf::from(&value)),
             "--flood" => parsed.flood = Some(parse_flood(&value)?),
+            "--stall" => {
+                let ms = number()?;
+                if !(10..=200).contains(&ms) {
+                    return Err("--stall takes 10 to 200 milliseconds".into());
+                }
+                parsed.stall_ms = Some(ms as u32);
+            }
             "--loss" => {
                 let pct: f32 = value
                     .parse()
@@ -132,6 +143,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if parsed.transport == Transport::Loopback && (parsed.flood.is_some() || parsed.scratch) {
         return Err("--flood and --scratch are for --transport udp".into());
+    }
+    if parsed.transport == Transport::Loopback && parsed.stall_ms.is_some() {
+        return Err("--stall is for --transport udp: it stops the client processes".into());
+    }
+    if parsed.stall_ms.is_some() && parsed.seconds < 20 {
+        return Err("--stall needs at least 20 seconds: the first stall is 10 s in".into());
     }
     if parsed.transport == Transport::Udp && parsed.spike {
         return Err(
@@ -224,6 +241,7 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
     let gate = UdpSoakConfig::gate(args.clients, args.seconds, args.seed);
     let config = UdpSoakConfig {
         flood: args.flood,
+        stall_ms: args.stall_ms,
         loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
         ..gate
     };
