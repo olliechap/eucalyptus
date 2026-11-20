@@ -12,7 +12,8 @@
 //! - **`check-test-hooks`** reads the feature tree of the binaries that host sessions
 //!   (`eucalyptus-mcp`, `eucalyptus-session`, `net-soak`, `euc-verify`) as cargo resolves them
 //!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
-//!   `test-faults` is on anywhere in it or `euc_platform`'s `test-net` is (#440 F3, L7, #465 F7),
+//!   `test-faults` is on anywhere in it or `euc_platform`'s `test-net` or `test-crash-gate` is
+//!   (#440 F3, L7, #465 F7, PLAT-02),
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -86,10 +87,10 @@ fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
                 found.push(format!("{host}: {package} has {hook} in a normal build"));
             }
         }
-        if package == "euc_platform" && features.iter().any(|f| f == "test-net") {
-            found.push(format!(
-                "{host}: euc_platform has test-net in a normal build"
-            ));
+        for hook in ["test-net", "test-crash-gate"] {
+            if package == "euc_platform" && features.iter().any(|f| f == hook) {
+                found.push(format!("{host}: euc_platform has {hook} in a normal build"));
+            }
         }
         if host == "euc_verify_bots"
             && NO_TOOLS_IN_NET_SOAK.contains(&package.as_str())
@@ -121,7 +122,7 @@ pub fn check_test_hooks(workspace: &Path) -> Result<(), String> {
     }
     if found.is_empty() {
         println!(
-            "no test-hooks, test-faults or test-net in a session host's build; no tools below net-soak"
+            "no test-hooks, test-faults, test-net or test-crash-gate in a session host's build; no tools below net-soak"
         );
         Ok(())
     } else {
@@ -263,6 +264,12 @@ mod tests {
                 "euc_engine_mcp: euc_physics has test-faults in a normal build",
                 "euc_engine_mcp: euc_platform has test-net in a normal build",
             ]
+        );
+        // PLAT-02: so is the crash handler's test gate.
+        let gate = parse_tree("euc_platform v0.1.0 (/q)|gamepads,test-crash-gate\n");
+        assert_eq!(
+            problems("euc_verify", &gate),
+            ["euc_verify: euc_platform has test-crash-gate in a normal build"]
         );
         let clean = parse_tree("euc_verify_scenes v0.1.0 (/y)|\neuc_anticheat v0.1.0 (/w)|tools\n");
         assert!(problems("euc_verify_bots", &clean).is_empty());

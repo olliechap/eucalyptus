@@ -21,13 +21,10 @@ fn temp(name: &str) -> PathBuf {
 }
 
 /// Runs `child` in a child process with the handler installed in `dir`.
+/// Runs `child` and waits for it, at most 30 s, so a handler that never ends the process fails
+/// the test instead of hanging it.
 fn run_child(child: &str, dir: &Path) -> std::process::ExitStatus {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", child, "--nocapture", "--test-threads", "1"])
-        .env(CHILD_ENV, child)
-        .env(DIR_ENV, dir)
-        .status()
-        .unwrap()
+    run_child_bounded(child, dir)
 }
 
 /// In the child: install, then run `crash`. In the parent (no env var), do nothing.
@@ -226,6 +223,172 @@ fn panic_writes_report() {
     );
     assert!(report.message.contains("crash.rs"));
     assert_eq!(report.thread, "crashing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------- two threads crashing together (batch5-ruling-b B3a) ----------
+
+/// Runs `child` in a copy of this test binary and gives up on it if it does not end within 30 s:
+/// it is killed and the test fails. The poll is a hang guard only; the asserts are on what the
+/// child left.
+fn run_child_bounded(child: &str, dir: &Path) -> std::process::ExitStatus {
+    let mut process = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", child, "--nocapture", "--test-threads", "1"])
+        .env(CHILD_ENV, child)
+        .env(DIR_ENV, dir)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            return status;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(30) {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            panic!("{child} did not end within 30 s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A pipe's reading and writing ends.
+fn pipe() -> (i32, i32) {
+    let mut ends = [0i32; 2];
+    // SAFETY: `pipe` writes two descriptors into the array.
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+    (ends[0], ends[1])
+}
+
+/// Blocks for the handler's next "entered" byte.
+fn next_entry(fd: i32) -> u8 {
+    let mut byte = 0u8;
+    // SAFETY: one byte into a live local.
+    let n = unsafe { libc::read(fd, (&raw mut byte).cast(), 1) };
+    assert_eq!(n, 1, "the handler's entered byte");
+    byte
+}
+
+/// Starts a named thread that raises `signal`.
+fn crash_on_a_thread(name: &str, signal: i32) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            // SAFETY: raising a signal is how the test crashes on purpose.
+            unsafe { libc::raise(signal) };
+        })
+        .unwrap()
+}
+
+/// In the child: `first` crashes and is held in the handler before it builds its report; only
+/// once it is in does `second` crash; and only once `second` has lost and slept a turn of its
+/// wait is `first` let go, when `release` is set. A `second` that raises without waiting never
+/// reports that sleep, so it ends the process before `first` is let go. Each step waits on a byte the handler writes, so nothing here
+/// depends on timing. A child that sees the wrong byte exits instead of dying of a signal.
+fn two_threads_crash(wait_ms: u64, release: bool) {
+    let (entered, entered_w) = pipe();
+    let (hold, release_w) = pipe();
+    euc_platform::set_crash_test_gate(euc_platform::CrashTestGate {
+        entered_fd: entered_w,
+        hold_fd: hold,
+        nested_signal: 0,
+        wait_ms,
+    });
+    let first = crash_on_a_thread("first", libc::SIGSEGV);
+    if next_entry(entered) != b'W' {
+        eprintln!("the first thread in did not win");
+        std::process::exit(3);
+    }
+    let _second = crash_on_a_thread("second", libc::SIGBUS);
+    if next_entry(entered) != b'L' {
+        eprintln!("the second thread in did not lose");
+        std::process::exit(4);
+    }
+    if next_entry(entered) != b'S' {
+        eprintln!("the second thread did not wait");
+        std::process::exit(5);
+    }
+    if release {
+        // SAFETY: one byte from a live local.
+        unsafe { libc::write(release_w, (&raw const release).cast(), 1) };
+    }
+    // The process ends under this join: of `first`'s raise, or of `second`'s after its wait.
+    let _ = first.join();
+}
+
+#[test]
+fn child_two_threads_crash_together() {
+    // A minute's wait: the only way this child ends is `first` finishing its report.
+    as_child("child_two_threads_crash_together", || {
+        two_threads_crash(60_000, true)
+    });
+}
+
+#[test]
+fn a_second_crashing_thread_waits_for_the_first_threads_report() {
+    let dir = temp("two_threads");
+    let status = run_child_bounded("child_two_threads_crash_together", &dir);
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGSEGV),
+        "the child died of the first thread's signal: {status}"
+    );
+    // Exactly one report, whole (it parses), and the first thread's.
+    let report = only_report(&dir);
+    assert_eq!(report.kind, CrashKind::Signal(libc::SIGSEGV));
+    assert_eq!(report.thread, "first");
+    assert_eq!(report.build_id, "00000000000000b1");
+    assert!(report.message.starts_with("SIGSEGV"));
+    assert!(report.time_unix_ms > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn child_first_thread_is_stuck() {
+    as_child("child_first_thread_is_stuck", || {
+        two_threads_crash(50, false)
+    });
+}
+
+#[test]
+fn a_stuck_first_thread_cannot_hang_the_process() {
+    let dir = temp("stuck");
+    // `first` is never let go, so the child can end only when `second`'s wait runs out.
+    let status = run_child_bounded("child_first_thread_is_stuck", &dir);
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGBUS),
+        "the waiting thread ended the process with its own signal: {status}"
+    );
+    let reports = euc_diagnostics::find_crash_reports(&dir).unwrap();
+    assert!(reports.is_empty(), "the stuck thread wrote nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn child_faults_again_while_reporting() {
+    as_child("child_faults_again_while_reporting", || {
+        // The writing thread raises SIGFPE once its report is built. A waiter would wait a
+        // minute; the parent gives the child 30 s.
+        euc_platform::set_crash_test_gate(euc_platform::CrashTestGate {
+            entered_fd: -1,
+            hold_fd: -1,
+            nested_signal: libc::SIGFPE,
+            wait_ms: 60_000,
+        });
+        let _ = crash_on_a_thread("first", libc::SIGSEGV).join();
+    });
+}
+
+#[test]
+fn a_fault_inside_the_handler_ends_the_process_at_once() {
+    let dir = temp("nested");
+    let status = run_child_bounded("child_faults_again_while_reporting", &dir);
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGFPE),
+        "the nested fault's signal, without waiting: {status}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
