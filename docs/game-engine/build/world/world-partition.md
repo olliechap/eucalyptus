@@ -52,7 +52,7 @@ Settings: 24 keys, 10 live (WPART-14). Each WP makes the keys it reads live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-03, MATH-01 | review |
+| P4 | M | ECS-03, MATH-01 | done |
 
 **Goal.** Both crates exist. A `GridDesc` describes a world's grid, a `CellId` names a cell in a
 `u64`, a cell has world bounds and loose bounds, and `GridDesc::assign` puts every object in
@@ -221,7 +221,7 @@ no key is live until a WP reads it from a game's resolved values.
 and `cell_range` cannot panic or overflow on any `f64`. The property test fails if `assign`
 drops the centre check or picks a level one too low.
 
-**Built (review).** As above. Provisional on: ECS-03 (review), MATH-01 (review).
+**Built (review).** As above.
 Three choices the module spec leaves open, made here and for a person to confirm:
 - A slab-0 cell, and the world, span ±2^20 m in height (`VERTICAL_HALF_EXTENT_M`) on every grid,
   so bounds stay finite and a small world still holds tall things.
@@ -231,9 +231,9 @@ Three choices the module spec leaves open, made here and for a person to confirm
   `validate` requires the side to be a power-of-two number of leaves.
 
 Still open:
-- Person check: approve `verify/baselines/reference/euc_world.json`, the empty baseline row for
-  `bench_sphere_query` that `budgets-sync --write` made when the crate appeared (the bench is
-  WPART-12's); `verify/baselines` is a protected path.
+- Person check (delegated, Decision Maker, 2026-11-20): the empty bench_sphere_query baseline row matches the module spec's budget row (4 µs, 10 µs), met; batch6-ruling-b B8.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B8, with the architect's sign-off (delegated) for its `engine/layers.ron` rows and peer edge and the qa-lead's for `verify/baselines/reference/euc_world.json`, and its baseline Person check met (delegated); record `reviews/done-sweep/WPART-01.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### WPART-02 Cell manifest format, writer and reader
 
@@ -359,7 +359,7 @@ world's bytes), `find_level_range_and_descendants_match_a_scan`,
 **Review.** No `HashMap` in the writer. No slice index in the reader that `open` has not
 bounded. The golden hash changes only on purpose.
 
-**Built (review).** As above. Provisional on: WPART-01 (review). Differences from the module
+**Built (review).** As above. Differences from the module
 spec's sketch of the format, each chosen here:
 - **No memory map yet.** `euc_io` has no mapping API, so the reader is generic over
   `AsRef<[u8]>` and decodes nothing up front; it reads a `Vec<u8>` now and a map later with no
@@ -2254,7 +2254,7 @@ property test fails if a walk tests a cell's own bounds in place of its loose bo
 cannot panic on any `f64` or overflow its stack on a 16-level grid. The bench city and its
 filter are a fair reading of "dense city".
 
-**Built (review).** As above. Provisional on: WPART-01 (review). Choices made here, for a
+**Built (review).** As above. Choices made here, for a
 person to confirm:
 - **In-house, not `rstar`.** The outline allowed wrapping `rstar` for v1. This is the pooled,
   incremental loose quadtree the module spec's v2 asks for, so no third-party crate is added

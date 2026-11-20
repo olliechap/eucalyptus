@@ -320,7 +320,7 @@ is reached, not only bounded (it asserts a floor on the worst error it saw, so a
 samples the easy middle of the frame fails). The golden bits are wire format: a change to them
 is a person's to approve.
 
-**Built (review).** As above. Provisional on: MATH-01 (review), WPART-01 (review).
+**Built (review).** As above.
 What the soak measured, over 272,396 points and 443 origin moves: the local `f32` round trip is
 off by at most 0.061 mm on an axis (half an ulp of an `f32` between 1,024 and 2,048), `U16` by
 0.977 mm and `U24` by 3.8 µm. Choices made here:

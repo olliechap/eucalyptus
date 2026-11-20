@@ -173,7 +173,7 @@ quantisation tolerance; `fbx_textures_become_assets`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | APIPE-01 | review |
+| P3a | M | APIPE-01 | done |
 
 **Goal.** HDR sources (sky, probes, emissive) cook to BC6H unsigned instead of RGBA16F, an 8x memory
 saving.
@@ -184,6 +184,8 @@ recorded in the test); format golden.
 **Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Encoder deterministic across runs (same bytes twice).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B8, with APIPE-25 filed; record `reviews/done-sweep/APIPE-06.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### APIPE-07 Meshlets
 
@@ -1359,6 +1361,21 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 **Tests.** One test per importer with a scene over the budget, refused as an error.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
+
+### APIPE-25 Checked sizes in cooked texture decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-06 done ruling (`reviews/done-sweep/batch7-ruling-b.md` B8). Cooked texture decode
+computes level sizes unchecked (`texture.rs`:65 and :208).
+- Use `checked_mul` in `level_bytes`, and cap width and height in `CookedTexture::decode` and
+  `level_rgba16f` at the RHI's largest texture size.
+
+**Tests.** A header of `u32::MAX` × `u32::MAX` with one empty mip is refused, not panicked on.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked textures).
 
 ## Module rules for implementers
 

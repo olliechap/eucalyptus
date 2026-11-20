@@ -142,7 +142,7 @@ animation (faces, correctives).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GEOM-04 | review |
+| P3a | M | GEOM-04 | done |
 
 **Goal.** `CharacterLodChain` picks a LOD by screen size per the module spec's table, and characters
 no view sees are not skinned.
@@ -154,6 +154,8 @@ no view sees are not skinned.
 **Review.** A character seen only by a shadow view is still skinned.
 
 **Implementer notes.** The module spec's table is by camera distance; "by screen size" is read as that distance scaled by the main view's field of view against a 60° reference (`REFERENCE_FOV_Y_DEG`), so the table's metres hold at 60° and a scope picks a nearer column. That reading is the implementer's; a person may prefer projected size against a per-asset radius. The renderer gained `PrepareContext::views` and geometry `Skinning::set_skipped` and `Skinning::skinned`. Only the hero path exists, so every LOD draws the character's own mesh; the pick shows in `Characters::lod`, the stats and the `lod` debug view. ECS characters have no tier field yet. The test shows a shadow-only caster still skinned and drawn in the shadow view.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A7 (sample, passed); record `reviews/done-sweep/CHAR-05.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### CHAR-06 Dual-quaternion skinning and the agent surface
 

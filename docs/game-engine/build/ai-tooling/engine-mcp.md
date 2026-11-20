@@ -43,7 +43,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | REFL-02 | review |
+| M1 | L | REFL-02 | done |
 
 **Goal.** A module declares a tool as an annotated function; the macro generates its `ToolDesc`
 (schema from the argument type's `Reflect` info, description from the doc comment, the permission
@@ -73,11 +73,13 @@ the problem.
 **Review.** Tool names and schemas the ported tools expose are unchanged (existing contract and
 stdio tests pass untouched).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A4, with the architect's sign-off (delegated) for its `engine/layers.ron` row and edges; record `reviews/done-sweep/MCP-01.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
+
 ### MCP-02 Capability tokens and quotas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A server started for a task grants only that task's permissions through a short-lived
 token, and calls over quota fail cleanly (EMCP-D4).
@@ -99,16 +101,12 @@ the repository). Quotas per token from `mcp.quota_*`.
 
 **Review.** `--read-only` and today's grant-all default keep working for a person's own session.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A3; a fix on this
-WP, XS, not a new WP):
-- `euc_agent_surface/src/token.rs`:318 to 324: `Authority::present` sets `window_calls`,
-  `capture_bytes` and `session_us` to 0 on every presentation, and `McpServer::initialize`
-  (`euc_engine_mcp/src/mcp.rs`:221 to 232) presents the token on every `initialize`. So in
-  `--token-key` mode a client that sends `initialize` again with the same token starts its quotas
-  from zero, against "Quotas per token" and the spec's "quotas and rate limits per token"
-  (`engine-mcp.md`:117). Keep a token's usage when the same `token_id` is presented again (or keep
-  usage per token id), or refuse a second `initialize`; add a test such as
-  `re_presenting_a_token_keeps_its_quota_use`.
+Fixed (`reviews/done-sweep/batch3-ruling-a.md` A3): #516 (7a71d826) keeps a token's quota use when the
+same `token_id` is presented again; `re_presenting_a_token_keeps_its_quota_use` and
+`mcp::tests::a_second_initialize_with_the_same_token_keeps_its_quota_use` test it
+(`reviews/mcp02-pr516-review.md`). Quota use shared across HTTP sessions is MCP-27.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A3's must-fix is fixed by #516 (7a71d826), signed off for token handling (security, agent surface, delegated) in `reviews/mcp02-pr516-review.md` ("Sign-off"), with the PR head's full ci `ci-logs/mcp02-pr516-ci-8faa4e76.log` ("ci ok"); its F4 HTTP gap is MCP-27, held on MCP-04; record `reviews/done-sweep/MCP-02.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### MCP-03 Hash-chained, signed audit segments
 
@@ -160,7 +158,7 @@ MCP-04's own review rules otherwise (`reviews/mcp02-pr516-review.md` F4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-09 | review |
+| M1 | M | KERN-09 | done |
 
 **Goal.** Tool calls that touch a live world run at the kernel's `AgentSync` phase within
 `mcp.sync_budget_us`, instead of on the server's thread or the studio's own frame code.
@@ -174,6 +172,8 @@ loom model of the queue if the queue is lock-free.
 **Done when.** `cargo test -p euc_engine_mcp -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** No handler touches a `World` outside the phase or a paused session (invariant 1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A5, with MCP-28 filed (A5a); record `reviews/done-sweep/MCP-05.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### MCP-06 Process sessions and warm pools
 
@@ -880,9 +880,12 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   missing kernel-drop count fails (#465 F4); bandwidth peaks over 60-tick windows, the wall-second
   peak reported; the server's kernel drops judged at 0 with no flooder and reported with one;
   tick time, late ticks and client kernel drops reported (C11). Unfired shots under the strict
-  rule carry `known_red: "NETC-25"`, and anti-cheat Review findings that are all movement carry
+  rule carried `known_red: "NETC-25"` until NETC-25 PR 2 (the late-claim bar), and anti-cheat Review findings that are all movement carry
   `known_red: "PHYS-25"`, counted by kind over every finding rather than read from the first
-  64 kept (#465 F5); both still fail (C13). The server's IO and endpoint counters over the
+  64 kept (#465 F5). A known-red row still fails (C13). The unfired row is judged by the
+  late-claim bar and, over UDP, carries `known_red: "NETC-43"` (a stall's backlog against the
+  flood cap; the #509 fix re-review, R7), the first of the row's three owners with NETC-44 and
+  NETC-45; the loopback soak's unfired row has no label. The server's IO and endpoint counters over the
   window (inbox full, source and unconfirmed budgets, datagrams received, malformed and
   foreign) are reported beside the kernel drops and the flood (#465 F6). The host probe (C8) sleeps 1 ms in a loop on a
   thread of its own and records the overshoot, and the driver samples the host's steal time and
@@ -1059,6 +1062,29 @@ Still open:
   The spec does not ask for persisted usage; whether it should is a person's decision, not a defect.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (capability tokens).
+
+### MCP-28 Sync lane: a call that started reports its outcome; abandoned calls do not pile up
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-05 done ruling (`reviews/done-sweep/batch6-ruling-a.md` A5a).
+- A call can run after its caller was told it timed out. `SyncTicket::wait`
+  (`euc_engine_mcp/src/sync_lane.rs`:197 to :214) says a timed-out call "never runs late", which holds
+  only for a call not yet started: `drain` checks `wanted` (:131) and then runs the call, so a
+  timeout after that check, or a slow call straddling it, applies the call while its caller is told
+  the world did not reach `AgentSync`. An agent that retries a mutating call can apply it twice.
+  Fix: a compare-exchange claim on one state word shared by drainer and waiter; a waiter that loses
+  the race waits for the result. Correct the :197 doc line.
+- Abandoned entries stay in the `VecDeque` (:43, :167) until a drain pops them, so with no frame
+  running the queue grows with every timed-out call. Prune withdrawn entries on submit, or cap the
+  queue.
+
+**Tests.** A call that blocks across its caller's timeout reports its real outcome and runs once;
+timed-out calls with no frame running leave the queue bounded.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sync lane).
 
 ## Module rules for implementers
 

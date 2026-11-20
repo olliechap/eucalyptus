@@ -720,7 +720,7 @@ fallback: it lights the same on every tier (rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | VFX-04 | review |
+| P3b | L | VFX-04 | done |
 
 **Goal.** An effect's settable user parameters (`ParamDecl` in `.mvfx` v2) take values per spawn
 (`SpawnVfx`), per `Emitter` and on a running instance, on the fused and the shared kernel alike,
@@ -928,6 +928,8 @@ pub const EXAMPLE_VOLUME_EFFECT: &str; // `volume.example`, declares `volume_ext
   place.
 - The fused kernel's prelude gains the user block: a compiler change touching shared shader code
   (module spec, Human review required), signed off by the PR's reviewer.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B7, with the human review its Review line asks for cited from `reviews/vfx18-pr275-review.md`:8 and :42; record `reviews/done-sweep/VFX-18.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### VFX-19 CPU particles on the canvas
 

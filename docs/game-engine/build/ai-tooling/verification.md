@@ -303,7 +303,11 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   (the same soak over real UDP processes; its `gate.net_soak_udp` must be green too), TRAN-21, NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec), and TRAN-27
   (honest inputs lost when the kernel's receive buffer overruns behind a flood, filed by
-  TRAN-19's review).
+  TRAN-19's review), and NETC-43, NETC-44 and NETC-45 (a stall's backlog against the flood cap,
+  claims for shots fired on a re-simulated tick, and many clients snapping too old at once: the
+  causes of NETC-25 PR 2's failed UDP fix run, filed by the gate ruling on #509). A known-red
+  row is a failure, never a pass, and the UDP gate passes when a session's first three valid
+  10-minute runs at 1% loss all pass (the same ruling, G3).
 - **Not built.**
   - The real-network run: `gate.net_soak` is the deterministic half of the gate;
     `gate.net_soak_udp` (MCP-23) is the half over real sockets on one host's loopback.
@@ -859,6 +863,7 @@ failure has a WP.
 
 Still open:
 - Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
+- Person check: DIAG-06: the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
 
 ## Module rules for implementers
 

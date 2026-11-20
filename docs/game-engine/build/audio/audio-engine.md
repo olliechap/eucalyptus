@@ -207,7 +207,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-16 | review |
+| P3c | M | KERN-16 | done |
 
 **Goal.** A game that never plays Opus can build without libopus and CMake, while every game that
 does not opt out keeps Opus exactly as today. The codec, the mixer, the cook and the client each
@@ -311,6 +311,8 @@ for it rather than relying on feature unification. The PR records the stripped r
 minimal binary that opens a headless 2D client, with and without `opus`, and the audio spec's
 Implementation status quotes it. `engine/ci/pre-merge.ron` is a protected area: qa-lead approves
 the new step.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B4, with the licence owner's sign-off (delegated) for the Opus dependencies and the qa-lead's for the `engine/ci/pre-merge.ron` steps cited from `reviews/aud12-pr250-review.md`:145 and :211; record `reviews/done-sweep/AUD-12.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### AUD-13 Chip sound effects, panned 2D play and placed code-made sounds
 

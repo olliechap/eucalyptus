@@ -276,7 +276,7 @@ overflow or return NaN on any input. The edge property test fails if the cook dr
 rule or rounds a shared sample to the tile's own step. `euc_terrain` has no dependency on a
 renderer, window or audio crate (`xtask check-server`).
 
-**Built (review).** As above. Provisional on: WPART-01 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **Triangles, not bilinear.** The spec says `sample` is bilinear and also that it matches the

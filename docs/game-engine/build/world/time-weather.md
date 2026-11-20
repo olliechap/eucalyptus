@@ -191,7 +191,7 @@ stores a calendar value; `euc_weather` gains no dependency above L0 beyond what 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-01 | review |
+| P4 | M | WTHR-01 | done |
 
 **Goal.** The world has a sky that follows its clock: sun and moon directions, the moon's phase and
 the turn of the stars, for a latitude, longitude and axial tilt, the same bits on every machine.
@@ -325,11 +325,14 @@ table's header matches how the test reads it.
   (`test_lunar_table`); the hour angle without the equation of time (`test_solar_table`,
   `test_lunar_table`); `tick_weather` not refreshing the sky (`the_plugin_keeps_…`).
 - **Still open.**
-  - Person check: the NOAA constants in `celestial.rs` against the golden table's header and
-    the NOAA calculator, once (module spec, "Human review required"); the table then gates
-    them.
+  - Person check (delegated, Decision Maker, 2026-11-20): the NOAA constants in `celestial.rs` against the golden
+    table's header and the NOAA calculator, met term by term except the disclosed 23.44° tilt
+    setting in place of NOAA's corrected obliquity (at most 0.0048° against the 0.05° budget);
+    `reviews/done-sweep/wthr02-noaa-check.md` and batch7-ruling-a A9.
   - `bench_celestial` is not written; the budget row has a baseline entry and no samples.
   - Environment rendering does not read `CelestialState` yet; that is its WP.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A9, with its NOAA Person check made by the delegate (`reviews/done-sweep/wthr02-noaa-check.md`); record `reviews/done-sweep/WTHR-02.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### WTHR-03 Weather grid and Markov states
 
@@ -730,7 +733,7 @@ its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04 | review |
+| P4 | S | WTHR-04, WTHR-02, WTHR-05 | review |
 
 **Goal.** The ground remembers the weather: per region, how wet, puddled, snowy and muddy it is,
 building up under rain and snow and drying under sun, wind and warmth.
@@ -807,7 +810,7 @@ impl SurfaceWetness {
 
 **Review.** `step` is pure; no clipmap, no shelter payload and no terrain dependency arrived early.
 
-**Built (review).** As the text. Provisional on: WTHR-01 to WTHR-05 (review).
+**Built (review).** As the text. Provisional on: WTHR-05 (review).
 - **Wetness is integrated state, not a pure function of the snapshot.** ENV-D4 and the spec's
   networking section say wetness is not sent because it is a function of replicated state. It
   is a function of the weather's history, so a client that joins late, or a server restored

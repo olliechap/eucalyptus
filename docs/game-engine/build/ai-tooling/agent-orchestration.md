@@ -228,7 +228,7 @@ anything by itself.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AGENT-01 | review |
+| P3a | M | AGENT-01 | done |
 
 **Goal.** The studio shows a plan as a graph of its leaves with the validator's problems, and a
 person accepts or edits it before its leaves are filed.
@@ -237,14 +237,19 @@ person accepts or edits it before its leaves are filed.
 
 **Tests.** Plan view model tests in `euc_agents`; studio page snapshot per the editor-shell pattern.
 
-**Done when.** `cargo test -p euc_agents -p euc_editor`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Built (review).** `plan_review.rs`: `plan_view`, `PlanEdit` and `edit_plan`, `accept_plan`
 (a person only, nothing filed while the validator finds a problem), tested in
 `tests/plan_review.rs`. `euc_editor` moved to the studio's repository, so the page and its snapshot
 are the studio's; it draws `PlanView` as it comes.
 
+**Studio half.** The plan page and its snapshot are the studio's, filed there as a studio WP; name it
+here once it exists.
+
 **Review.** Accepting a plan files tasks; it never starts a harness by itself.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A10, with its Done when corrected to the engine half and a Studio-half line added; record `reviews/done-sweep/AGENT-07.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### AGENT-08 Scheduler with crate leases
 
@@ -438,6 +443,26 @@ Off the P3b → P4 gate. Filed by the AGENT-03 done ruling
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (provenance
 trailers, AGENT-03).
+
+### AGENT-18 Gate evasion paths and hostile sources
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | AGENT-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the AGENT-05 ruling (`reviews/done-sweep/batch7-ruling-b.md` B3).
+- Unsafe or public API in a file that does not end in `.rs` is not scanned; such a file can be
+  reached through `#[path = "x.txt"] mod x;`, `include!` or `include_str!`. Gate any change to a
+  file a changed `.rs` file names that way.
+- A change to `agents/protected-areas.ron` or `agents/people.ron` raises no gate, because neither
+  file is in the gate map. Add both to the map (the Decision Maker ruled this addition wanted).
+- `syn::parse_file` and the recursive `walk_unsafe` overflow the stack on deeply nested balanced
+  delimiters, and whole files are read with no size cap; both abort the process computing gates.
+  Cap the nesting depth and the file size before parsing, and fall back to the line scan.
+
+**Review.** The gate map is a protected file: its change is a separate commit, reviewed.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (approval gates).
 
 ## Module rules for implementers
 

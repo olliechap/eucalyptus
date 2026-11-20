@@ -109,7 +109,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | UI-03 | review |
+| P3a | M | UI-03 | done |
 
 **Goal.** Inherited properties (font, colour), box shadows, `em` units.
 
@@ -118,6 +118,8 @@ dependency, so the editor can use it later (editor-shell v2).
 **Done when.** `cargo test -p euc_ui_core -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** Restyle cost stays local to changed subtrees.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B6; record `reviews/done-sweep/UI-05.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### UI-06 World-space markers and the rotating minimap
 
@@ -209,7 +211,7 @@ party and its private session on `FakeOnline` reach the browser and its Join com
 `join_session`. The golden helpers now take the frame size from the tree. Not built: a list of
 sessions beyond the party's own (the services have no listing call until matchmaking, ONLN-08),
 a search text field on the screen (the model filters by `search`), invites and kick on the screen,
-and the `.mui` template form. Provisional on: ONLN-04 (review).
+and the `.mui` template form.
 
 ### UI-10 Distance-field glyphs
 
