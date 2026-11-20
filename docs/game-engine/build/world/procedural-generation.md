@@ -301,7 +301,9 @@ machine), against the 20 ms target. Choices:
   what `procgen.graph_validate` will list. Both run the same code. The order is defined and does not
   depend on how the file lists nodes, edges or exposed parameters. A structure error
   (`ProcGraph::check`) is reported alone: a repeated stable id (the lowest), an edge to a missing
-  node (first by `(from, to)`), exposed parameters by name, then node parameters by stable id.
+  node (first by `(from, to)`), a repeated exposed parameter name (the lowest, before any default
+  is looked at), an exposed parameter whose default is not a value (first by name), then node
+  parameters by stable id.
   Otherwise the errors come in groups: options (the resolution, then exposed parameters by name),
   unknown node types, node parameters, halos, edges, open required inputs, mode (an offline-only
   graph compiled for a game, then offline-only nodes in a runtime graph), then a cycle. Nodes go

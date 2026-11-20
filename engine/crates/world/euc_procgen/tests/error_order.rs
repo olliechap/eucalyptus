@@ -379,6 +379,39 @@ fn a_structure_error_does_not_depend_on_the_listing() {
                 ],
                 ..base.clone()
             },
+            "two exposed parameters are named `m`",
+        ),
+        (
+            "a repeated name whose copies differ, one with an exposed default",
+            ProcGraph {
+                params: vec![
+                    ExposedParam {
+                        default: ParamValue::Exposed("x".into()),
+                        ..exposed("a")
+                    },
+                    exposed("a"),
+                ],
+                ..base.clone()
+            },
+            "two exposed parameters are named `a`",
+        ),
+        (
+            "an exposed default with no repeated name",
+            ProcGraph {
+                params: vec![
+                    exposed("z"),
+                    ExposedParam {
+                        default: ParamValue::Exposed("m".into()),
+                        ..exposed("k")
+                    },
+                    ExposedParam {
+                        default: ParamValue::Exposed("m".into()),
+                        ..exposed("q")
+                    },
+                    exposed("m"),
+                ],
+                ..base.clone()
+            },
             "parameter `k`: an exposed parameter's default must be a value",
         ),
         (
