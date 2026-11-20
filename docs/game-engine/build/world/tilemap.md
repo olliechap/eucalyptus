@@ -299,7 +299,7 @@ unchanged; a randomised comparison against the linear scan on a seeded map; a bu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** Fog of war and "seen" maps are common across genres and each 2D game writes its own.
 Add `ExploreMask`: a chunked grid of 0..=255 values at a chosen cell size, `reveal_circle(center,
@@ -327,6 +327,8 @@ tracking, a snapshot round trip.
   - a wall column: face seen, behind it not, and seen without sight;
   - changed-chunk tracking across marks, with re-reveals changing nothing;
   - a RON snapshot round trip, plus refused wrong-size and repeated chunks.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TILE-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-09 Arc and cone overlap queries
 

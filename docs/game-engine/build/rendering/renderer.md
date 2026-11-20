@@ -138,7 +138,7 @@ vertices carry the tangent for when it does.
 **Review.** Old skinned mesh data without tangents still loads.
 
 Still open:
-- Person check: approval into `goldens` (a protected area; `qa-lead` owns it) of the character
+- Carried to CHAR-16 (delegated review, Decision Maker, 2026-11-20): approval into `goldens` (a protected area; `qa-lead` owns it) of the character
   golden with a normal map that Tests asks for. The golden does not exist yet and cannot until
   character rendering's draw uses normal maps; making it is agent work, and approving it is this
   check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
@@ -546,7 +546,7 @@ Follow-up WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | REND-13 | review |
+| P3a | S | REND-13 | done |
 
 **Scope.** The deferred G-buffer pipelines and the default translucent pipelines honour
 `MATERIAL_FLAG_TWO_SIDED` on default materials, as the visibility buffer's id raster and
@@ -568,6 +568,8 @@ first with front-face-culled pipelines (`renderer.translucent.*.back`). Tests:
 sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct draws),
 `two_sided_materials_draw_their_back_faces_through_culling` (geometry) and
 `two_sided_default_translucent_boxes_draw_their_far_faces_first` (a thick box seen across a corner against the CPU twin, each far face lit by its own normal).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-17 Render interpolation of ticked transforms
 
@@ -1517,7 +1519,7 @@ Tests:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-|| P3c | S | — | review |
+|| P3c | S | — | done |
 
 **Scope.** A game that draws its whole frame on the CPU calls `Canvas2d::update_texture` every
 frame with a fresh `Vec`, which the canvas keeps as its device-loss copy. Add a streaming
@@ -1558,6 +1560,8 @@ work still runs, and `upload` returns the first error. `canvas.rs`'s
 the adapter allows ahead of a normal one. Every frame fails while it is queued, and once it is
 removed the normal stream draws, which the old code dropped. The RHI test device cannot fail one
 `write_texture` on demand, so the band retry has no test of its own.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-27 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### REND-28 Motion vectors across a tick-interpolation snap

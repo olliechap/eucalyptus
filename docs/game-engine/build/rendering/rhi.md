@@ -128,7 +128,7 @@ dependencies. Anything the moved code needs from the RHI becomes public API with
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Compiled pipelines persist at `rhi.pso_cache_path`, keyed by content hash, adapter and
 driver version, so the second launch creates no shaders (P3: zero runtime shader compiles).
@@ -173,6 +173,8 @@ own cache warm: 10 launches without the blob had a median compile of 56.6 ms (sp
 with the blob 43.5 ms, a 23.1% cut larger than the spread; a cold launch took 270.6 ms. The blob
 gives a meaningful gain on this driver, so `driver_cache` and its `unsafe` call stay. One vendor
 has been measured.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the RHI-05 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-19 Pipeline cache crash-loop guard
 

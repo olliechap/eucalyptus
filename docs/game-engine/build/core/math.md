@@ -357,7 +357,7 @@ generation; auto-tuned quantisation from replication telemetry.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** `Vec2` has only `new`, `dot`, `length`, `normalize_or_zero`, `lerp`, `+`, `-` and
 `* f32`, so every top-down game writes its own extension trait first (a 2D game asked on
@@ -382,11 +382,13 @@ tested `y >= 0.0` on the negative x axis, so `(-0.0, -1.0)` gave π where IEEE a
 `from_angle(π)` reads back as -π, because f32 π lies just past π, so the round-trip test compares
 angles round the circle.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-10 Poisson-disc sampling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** The math spec lists Poisson-disc sampling (Bridson 2007) under distributions, but it is
 not built, so a game placing trees or points of interest apart writes rejection sampling over an
@@ -414,6 +416,8 @@ max }` for a grid over `MAX_POISSON_CELLS` (2²⁴). Bounds with no area, `max_t
 `accept` that takes nothing give `Ok` with no points. Tests cover spacing, bounds and a mask over
 eight seeds; same seed, same bits, with the count and first three points pinned; no empty `2r`
 disc on a 0.1 probe grid; and each error and empty case.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MATH-10 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 
 ### MATH-11 One quaternion slerp

@@ -210,7 +210,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PHYS-07 | review |
+| P3b | L | PHYS-07 | done |
 
 **Goal.** A `RewindBuffer` keeps the poses of hit-relevant colliders for up to 250 ms, and removed hit-relevant cover with its removal tick, so the server checks hit claims against where targets and cover were (lag compensation), without touching the live world.
 
@@ -315,11 +315,13 @@ Still open:
 - `bench_rewind_rays_16` and `bench_rewind_rays` miss their rows on the cloud VM; PHYS-19 owns both
   rows and the reference-machine run, so PHYS-08 carries no person check of its own.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-08 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### PHYS-18 Subset step for prediction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-07 | review |
+| P3b | M | PHYS-07 | done |
 
 **Goal.** `PhysicsWorld::step_subset` steps one tick in which only the listed dynamic bodies move,
 against statics and kinematic proxies, so client prediction re-simulates its predicted bodies.
@@ -354,7 +356,9 @@ against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 
 Still open:
 - The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10
   owns solving only listed islands.
-- Person check: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-18 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-19 Rewind view cost
 
@@ -547,8 +551,12 @@ state, which this WP leaves alone). The rest of the changed-state cost is mostly
 world mass-property update, which is backend work for PHYS-09. Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
-`snapshot_filtered_into_reuses_its_buffers`. Still open: the person check on the reference machine
-that PHYS-07 left.
+`snapshot_filtered_into_reuses_its_buffers`.
+
+Still open:
+- Person check: `bench_snapshot_restore` (in-memory) on the reference machine against 0.1 ms /
+  0.2 ms, the check PHYS-07 left; or the owner accepts the miss (0.136 to 0.143 ms on a cloud VM)
+  as a budget change, as PHYS-07's text allows.
 
 ### PHYS-06 Regions, seams and origin moves
 
@@ -645,7 +653,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** A character controller never ends a step inside static geometry when a position
 outside it exists. `Ctx::depenetrate` takes the first contact under its threshold, at most four
@@ -733,11 +741,13 @@ now on the P3b → P4 gate and `gate.net_soak` stays red until it lands.
 commits, each building on its own (`ci-logs/phys21-22-commits-check.log`), so either change can
 be reverted alone.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### PHYS-22 Capsule-capsule push normals at oblique offsets
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** A character's push out of another character points along their horizontal centre
 offset. ACHT-12's build found that two upright capsules at an offset that is neither along an
@@ -790,6 +800,8 @@ cylinder (PHYS-23) and against a tall box or hull at a near touch (PHYS-24) are 
 against capsules, triangles, meshes, cuboid floors and scaled hulls are exact. No existing pin
 moved: the workspace's tests pass unchanged. Evidence for the PR: `ci-logs/phys21-22-*`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F3, and `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### PHYS-23 Capsule against a level upright cylinder
 
 | Milestone | Size | Depends on | Status |
@@ -812,7 +824,7 @@ whose axis lies inside the capsule is not exact on either path and is PHYS-26.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-22 | review |
+| P3b | M | PHYS-22 | done |
 
 **Goal.** A capsule touching a flat static face within a few millimetres gets the face's normal
 and its true depth. parry's general path gives 14 of 1,080 cases against a tall cuboid and 68 of
@@ -914,6 +926,8 @@ fixed-input regression tests; no PR has to change them.
   contact query; it does not show PHYS-25's mechanism is fixed, which PR B still owns. The 3
   and the 2 zeroings kept in `character.rs` are the credit rule's fixed-input regression
   tests, not PHYS-24 evidence.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F2 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-25 A move ends outside the skin of what it slid past
 
@@ -1120,7 +1134,7 @@ scope.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-24 | review |
+| P3b | M | PHYS-24 | done |
 
 **Goal.** A capsule's contact with a triangle mesh, a height field or a compound is as exact
 anywhere on it as near its local origin. PHYS-24 clips every cuboid and queries every hull in
@@ -1222,6 +1236,8 @@ recheck before merge.
   1788 µs), so the cost is on single shapes (the hull shift or the enumerator's entry path).
   PHYS-25 PR B's benches must show where it goes, since the mover multiplies queries.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` Addendum 1, F1 and F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### PHYS-30 A single shape's core query down to the exact gap
 
 | Milestone | Size | Depends on | Status |
@@ -1305,7 +1321,7 @@ the PR.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-29 | review |
+| P3b | S | PHYS-29 | done |
 
 **Goal.** A caller that uses a contact's normal as the gradient of its gap, and its gap as a
 bound, gets both with a per-query proof of their error. The default query finds the closest
@@ -1361,13 +1377,15 @@ gradient in closed form:
   query's own certificate function; the per-query U bar does not trip on it); of the double-double
   path off, `upper` for `upper_dd`, the polish discarded and the 2·shift/L term dropped, the first
   and third are caught, `upper` is sound on its own (the double-double U only tightens, within the
-  bars), and the shift term is covered by the shift's own bar, |e| at most half its bound;
+  bars), and the shift term's use is pinned by K1 (PHYS-25 PR B);
 - cost: time per query in each mode and class, single-threaded, release build (R31(d)).
 
 **Pins.** None move. A change to the default mode would be a Class B change behind its own
 fault token and is not in this WP (R33).
 
 **Done when.** `cargo test -p euc_physics`; the pin tests unchanged; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/wp-done-and-netc31-ruling.md` D9 to D11 and Addendum 1, F5, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-33 Callers that use a query normal as a gradient
 

@@ -537,7 +537,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Seen.** In full CI on commit `2fa9ce1d` (tree `763f32db`), all 7 tests in
 `euc_materials/tests/pso_cook.rs` passed. The process then aborted with
@@ -585,6 +585,8 @@ Three new unit tests:
 - `a_handle_on_another_thread_keeps_the_worker_without_deadlock`
 
 They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 parallel runs (`fixed-200-parallel.log`). Before it, 2 of 100 parallel runs and 1 of 50 default runs failed. Mesa 25.2.8 (lavapipe on LLVM 20.1), Ubuntu 24.04.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MAT-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ## Module rules for implementers
 

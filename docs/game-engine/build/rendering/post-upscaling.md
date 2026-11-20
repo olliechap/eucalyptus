@@ -106,18 +106,21 @@ on lower GPUs.
 **Review.** Competitive rules (67% floor) still enforced.
 
 Still open:
-- Person check: approve the TAAU thresholds. These are the test bounds in
-  `taau_quality_at_67_percent`, `taau_quality_at_50_percent` and
-  `taau_does_not_trail_a_moving_thin_wire` (the lavapipe measurements plus about 30%, inside the
-  spec's 0.08 FLIP at 67%), the 0.10 FLIP bound at 50% proposed in the spec's test table, and the
-  competitive profile's changed rules hash. Whoever approves the bounds also records whether the
-  spec's "TAAU details" list gains the thin-feature lock as step 6. Under Ollie's delegation a
-  delegated reviewer can give this approval, because nothing here is relaxed: the test bounds are
-  new and tighter than the spec's ceiling, the 50% bound is new, and the rules-hash change tightens
-  the competitive floor. Loosening any of these later, or any existing gate, baseline or test bound,
-  needs a person (`agents/protected-areas.ron`: "Relaxing a gate needs a person"; verification spec,
-  Baselines: "human approval for any relaxation"). Record the approval, or the bounds to use
-  instead, here.
+- Person check (delegated, Decision Maker, 2026-11-20): approved (`reviews/done-sweep/layer0-ruling.md`,
+  question 3). On main, `euc_post/tests/gpu.rs`:
+  - At 67% the bounds are 0.020 (thin wires, measured 0.0142) and 0.035 (pan, measured 0.0269).
+  - At 50% they are 0.036 (0.0270) and 0.047 (0.0350).
+  - Each TAAU result must also beat bilinear by 20%, and the thin-wire test holds the spec's
+    ghosting bound.
+  - Every bound is new and below the spec's ceilings: 0.08 at 67%, and 0.10 at 50%, which is
+    accepted as proposed in the spec's test table.
+  - The competitive profile adds `r.post.scale` and `r.post.drs_min_scale` in 0.67 to 1.0
+    (`profile.rs`:71 to 72). That tightens the floor, so the rules hash changes by design.
+  - The "TAAU details" list gains step 6, "thin-feature locks with motion-divergence release", as
+    `post03-taau-quality.md` asked. It describes built and tested behaviour, and no Open section
+    changes.
+
+  Loosening any of these needs a person.
 
 ### POST-04 Reduced-motion profile
 
@@ -545,7 +548,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | POST-07, POST-08 | review |
 
 **Goal.** The look changes with where the camera is and which camera it is: post volumes blend
 their settings in as a camera enters them, and a camera carries its own overrides (a
@@ -780,6 +783,24 @@ render scale. The lock history is kept at native too, and the reactive mask ends
 none. Native thin wires 0.0157 FLIP and 0.00067 flicker, pan 0.0207, moving wire 0.0070 with
 0.54% ghosted pixels, all on lavapipe; the temporal-stability test, a reactive-mask rig and the
 native moving-wire and pan checks are in `tests/gpu.rs`.
+
+### POST-15 Post's profile rules below `euc_post`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Scope.** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's competitive
+profile rules), so every client links `euc_post`, including a 2D client built without the
+`world` feature, which otherwise has no use for it. Move `PostProfileRules` and the profile
+rules' types, which are pure data, below `euc_post` (or behind a gated edge), so `euc_settings`
+no longer links `euc_post` and a no-world client can drop it. The rules hash and the competitive
+floor do not change. Off the P3b → P4 gate. Filed from the KERN-16 review's out-of-scope finding
+(`reviews/kern16-pr242-review.md`, sections 4 and the recheck) by the done ruling
+(`reviews/done-sweep/layer0-ruling.md` S4).
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (competitive profile),
+the player-settings module spec (session locks), KERN-16 in the runtime-kernel build spec.
 
 ## Module rules for implementers
 
