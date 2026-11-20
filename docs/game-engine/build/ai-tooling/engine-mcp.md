@@ -1066,7 +1066,7 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-04 | todo |
+| P3b | S | MCP-04 | review |
 
 **Goal.** A token's quota use is one ledger however many HTTP sessions present it. Today
 `HttpServer` builds a fresh registry, so a fresh `Authority` and an empty usage map, for every
