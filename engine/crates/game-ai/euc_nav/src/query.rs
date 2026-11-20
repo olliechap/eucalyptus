@@ -91,8 +91,20 @@ impl NavMesh {
         extents: Vec3,
         filter: &QueryFilter,
     ) -> Option<(PolyRef, WorldPos)> {
+        self.nearest_poly_with(layer, pos, extents, filter, &mut Vec::new())
+    }
+
+    /// [`NavMesh::nearest_poly`] with the candidate list held by the caller, so a caller that
+    /// keeps `cand` between calls allocates nothing once it has grown.
+    pub(crate) fn nearest_poly_with(
+        &self,
+        layer: NavLayer,
+        pos: WorldPos,
+        extents: Vec3,
+        filter: &QueryFilter,
+        cand: &mut Vec<u16>,
+    ) -> Option<(PolyRef, WorldPos)> {
         let mut best: Option<(f32, PolyRef, WorldPos)> = None;
-        let mut cand = Vec::new();
         for (slot, generation, tile) in self.tiles_in(layer) {
             let p = tile.local(pos);
             let (lo, hi) = tile.bounds();
@@ -106,9 +118,9 @@ impl NavMesh {
                 continue;
             }
             cand.clear();
-            tile.query_bv(p - extents, p + extents, &mut cand);
+            tile.query_bv(p - extents, p + extents, cand);
             cand.sort_unstable();
-            for &i in &cand {
+            for &i in cand.iter() {
                 let poly = &tile.polys[usize::from(i)];
                 if !filter.passes(poly.area) {
                     continue;

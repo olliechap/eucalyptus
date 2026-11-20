@@ -35,7 +35,8 @@ use euc_kernel::SessionKernel;
 
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
-const MAX_SESSIONS: usize = 8;
+/// Sessions open at once on one server, in this process and in children together.
+pub(crate) const MAX_SESSIONS: usize = 8;
 /// Most live entities a session's world holds; `ecs_spawn` refuses past it.
 const MAX_ENTITIES: usize = 10_000;
 pub(crate) use euc_agent_surface::session::{session_arg, MAX_STEP};
@@ -385,6 +386,11 @@ impl SessionStore {
     /// Whether `id` names a session open in this process, plain or networked.
     pub(crate) fn is_open(&self, id: &str) -> bool {
         lock_store(self).is_open(id)
+    }
+
+    /// Plain (not networked) sessions open in this process.
+    pub(crate) fn plain_count(&self) -> usize {
+        lock_store(self).open.len()
     }
 
     /// Networked sessions open in this process.
