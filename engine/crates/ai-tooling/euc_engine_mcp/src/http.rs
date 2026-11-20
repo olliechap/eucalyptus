@@ -35,9 +35,10 @@
 //!
 //! A request's head is read through a limit (8 KiB a line, 64 KiB in all: 431), and its body
 //! only once the head has been accepted: 64 KiB for a request with no session, 8 MiB inside
-//! one (413). One deadline of 30 s covers reading the request and writing the reply (408), with
-//! 2 s more for a reply that says the request ran out of time. At most 32 sessions are open
-//! (503); one idle for `mcp.http_session_idle_s` is ended.
+//! one (413). Reading the request must end within 30 s of the connection (408), and writing the
+//! reply within 30 s of the reply being ready, so a client that sends or takes a byte at a
+//! time is dropped, while the time a call takes is never charged to the client. At most 32
+//! sessions are open (503); one idle for `mcp.http_session_idle_s` is ended.
 //!
 //! # What this server does not do
 //!
@@ -93,9 +94,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a connection has, from accept, to send its request and take its reply.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How far past [`REQUEST_DEADLINE`] a reply may still be written, so a client whose request
-/// ran out of time can be told so (408).
-const REPLY_GRACE: Duration = Duration::from_secs(2);
+/// How long a client has to take its reply, counted from when the reply is ready, so the time
+/// the server spent on the request is not the client's.
+const REPLY_DEADLINE: Duration = Duration::from_secs(30);
 
 /// `mcp.http_session_idle_s` when the project does not set it.
 pub const DEFAULT_SESSION_IDLE_S: u64 = 3600;
@@ -325,39 +326,60 @@ impl Conn for TcpConn {
     }
 }
 
-/// Holds every read and write on a connection to [`REQUEST_DEADLINE`] in all and
-/// [`IO_TIMEOUT`] each, so a client that sends or takes a byte at a time cannot hold the
-/// server past the deadline. Writes get [`REPLY_GRACE`] more.
-struct Deadline<'a, C: Conn>(&'a mut C);
+/// Holds the reads on a connection to [`REQUEST_DEADLINE`] from the connection, and the
+/// writes to [`REPLY_DEADLINE`] from when the reply is ready, with [`IO_TIMEOUT`] for each, so a
+/// client that sends or takes a byte at a time cannot hold the server past either.
+struct Deadline<'a, C: Conn> {
+    conn: &'a mut C,
+    /// When the reply was ready, on the connection's clock.
+    reply_ready: Option<Duration>,
+}
 
-impl<C: Conn> Deadline<'_, C> {
+impl<'a, C: Conn> Deadline<'a, C> {
+    fn new(conn: &'a mut C) -> Self {
+        Self {
+            conn,
+            reply_ready: None,
+        }
+    }
+
+    /// Starts the reply's own deadline.
+    fn reply_is_ready(&mut self) {
+        self.reply_ready = Some(self.conn.elapsed());
+    }
+
+    fn arm_write(&mut self) -> io::Result<()> {
+        let ready = self.reply_ready.unwrap_or_else(|| self.conn.elapsed());
+        self.arm(ready + REPLY_DEADLINE)
+    }
+
     fn arm(&mut self, deadline: Duration) -> io::Result<()> {
         let left = deadline
-            .checked_sub(self.0.elapsed())
+            .checked_sub(self.conn.elapsed())
             .filter(|left| !left.is_zero())
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::TimedOut, "the request deadline passed")
             })?;
-        self.0.set_timeout(left.min(IO_TIMEOUT))
+        self.conn.set_timeout(left.min(IO_TIMEOUT))
     }
 }
 
 impl<C: Conn> Read for Deadline<'_, C> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.arm(REQUEST_DEADLINE)?;
-        self.0.read(buf)
+        self.conn.read(buf)
     }
 }
 
 impl<C: Conn> Write for Deadline<'_, C> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.arm(REQUEST_DEADLINE + REPLY_GRACE)?;
-        self.0.write(buf)
+        self.arm_write()?;
+        self.conn.write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.arm(REQUEST_DEADLINE + REPLY_GRACE)?;
-        self.0.flush()
+        self.arm_write()?;
+        self.conn.flush()
     }
 }
 
@@ -573,10 +595,12 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
         Ok(())
     }
 
-    /// Reads one request from `conn` and writes its reply, all within the deadline.
+    /// Reads one request from `conn` within the request deadline, and writes its reply within
+    /// the reply deadline, which starts when the reply is ready.
     fn exchange(&mut self, conn: &mut impl Conn) {
-        let mut reader = BufReader::new(Deadline(conn));
+        let mut reader = BufReader::new(Deadline::new(conn));
         let response = self.answer(&mut reader);
+        reader.get_mut().reply_is_ready();
         // A client that went away, or will not take its reply, is not the server's failure.
         let _ = write_response(reader.get_mut(), &response);
     }
@@ -851,6 +875,9 @@ mod tests {
     thread_local! {
         /// The test's clock, in Unix milliseconds. Each test runs on its own thread.
         static NOW_MS: Cell<u64> = const { Cell::new(2_000_000) };
+        /// The time the server has spent handling requests, which every connection's clock
+        /// sees, as a socket's would.
+        static WORK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
 
     fn now() -> u64 {
@@ -874,12 +901,15 @@ mod tests {
         }
 
         fn tools(&self) -> Vec<ToolDesc> {
-            vec![ToolDesc::new(
-                "probe_read",
-                "Read",
-                "Reads.",
-                Permission::CatalogueRead,
-            )]
+            vec![
+                ToolDesc::new("probe_read", "Read", "Reads.", Permission::CatalogueRead),
+                ToolDesc::new(
+                    "probe_slow",
+                    "Read slowly",
+                    "Reads for 40 s of the connection's time.",
+                    Permission::CatalogueRead,
+                ),
+            ]
         }
 
         fn call(
@@ -888,6 +918,9 @@ mod tests {
             _: Args<'_>,
             _: &CallContext,
         ) -> Result<ToolOutput, ToolError> {
+            if tool == "probe_slow" {
+                WORK.with(|work| work.set(work.get() + Duration::from_secs(40)));
+            }
             Ok(ToolOutput::new(json!({ "tool": tool })))
         }
     }
@@ -898,6 +931,8 @@ mod tests {
         input: VecDeque<Vec<u8>>,
         output: Vec<u8>,
         elapsed: Duration,
+        /// The server's work when the connection was made.
+        work_at_start: Duration,
         /// Time each read and each write takes.
         slow: Duration,
         /// The most bytes one write takes.
@@ -914,6 +949,7 @@ mod tests {
                 input: chunks.into_iter().collect(),
                 output: Vec::new(),
                 elapsed: Duration::ZERO,
+                work_at_start: WORK.with(Cell::get),
                 slow: Duration::ZERO,
                 write_chunk: usize::MAX,
                 reads: 0,
@@ -979,7 +1015,7 @@ mod tests {
 
     impl Conn for Fake {
         fn elapsed(&self) -> Duration {
-            self.elapsed
+            self.elapsed + (WORK.with(Cell::get) - self.work_at_start)
         }
 
         fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
@@ -1656,14 +1692,45 @@ mod tests {
         let mut conn = Fake::new([request.clone()]);
         assert_eq!(harness.exchange(&mut conn).status, 200);
 
-        // A client that takes its reply a byte a second is dropped at the deadline too: one
-        // second for its request, then a write a second until the deadline and its grace.
+        // A client that takes its reply a byte a second is dropped too: one second for its
+        // request, then a write a second until 30 s after the reply was ready.
         let mut conn = Fake::new([request]);
         conn.slow = Duration::from_secs(1);
         conn.write_chunk = 1;
         harness.server.exchange(&mut conn);
-        assert_eq!(conn.writes, 31);
-        assert_eq!(conn.output.len(), 31, "the reply was cut off");
+        assert_eq!(conn.writes, 30);
+        assert_eq!(conn.output.len(), 30, "the reply was cut off");
+    }
+
+    /// The time a call takes is the server's, not the client's: a reply that is ready 40 s
+    /// after the connection is still written whole, and a slow reader of it still meets the
+    /// reply's own deadline.
+    #[test]
+    fn a_slow_call_still_gets_its_reply() {
+        let mut harness = Harness::local();
+        let session = harness.initialize(None).session();
+        let slow = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "probe_slow"
+        }});
+        let body = slow.to_string();
+        let mut request = head("POST", &[("Mcp-Session-Id", &session)], body.len());
+        request.extend_from_slice(body.as_bytes());
+
+        let mut conn = Fake::new([request.clone()]);
+        conn.write_chunk = 64;
+        let reply = harness.exchange(&mut conn);
+        assert!(conn.elapsed() >= Duration::from_secs(40));
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["result"]["isError"], false, "{}", reply.body);
+        assert!(reply.body.contains("probe_slow"), "{}", reply.body);
+
+        // A reader that takes a byte a second still gets 30 s, from when the reply was ready.
+        let mut conn = Fake::new([request]);
+        conn.slow = Duration::from_secs(1);
+        conn.write_chunk = 1;
+        harness.server.exchange(&mut conn);
+        assert_eq!(conn.writes, 30);
+        assert_eq!(conn.output.len(), 30, "the reply was cut off");
     }
 
     #[test]

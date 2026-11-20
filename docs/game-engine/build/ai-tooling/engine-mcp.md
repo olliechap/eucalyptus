@@ -153,8 +153,9 @@ whose clients each present their own may bind beyond loopback:
 
 A request is decided on its head before any body is read; sessions are bound to their token,
 capped at 32 and at 4 a token, and ended when idle or when the token expires; request reads are
-bounded and under one deadline (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
-`reviews/mcp04-mcp27-plan-review.md`).
+bounded and under a deadline from the connection, and the reply has its own deadline from when it
+is ready (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
+`reviews/mcp04-mcp27-plan-review.md`, `reviews/mcp04-mcp27-pr530-review.md` S5).
 
 **Tests.** The stdio reference flow (`tests/stdio.rs`) repeated over HTTP;
 `non_loopback_without_token_refused` (each mode, in `http.rs` and through the binary),
@@ -167,7 +168,7 @@ bounded and under one deadline (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to
 `a_registry_that_does_not_check_the_token_is_never_served`, `idle_sessions_are_evicted`,
 `a_session_ends_when_its_token_expires`, `idle_setting_is_read`,
 `an_endless_header_line_is_refused_early`, `a_trickling_request_meets_the_deadline`,
-`a_foreign_host_is_refused_in_local_mode`.
+`a_slow_call_still_gets_its_reply`, `a_foreign_host_is_refused_in_local_mode`.
 
 **Settings.** `mcp.http_bind` and `mcp.http_session_idle_s` live.
 
