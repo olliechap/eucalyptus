@@ -139,12 +139,35 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 `scope_propagates_panic_after_joining`, `nested_scopes_do_not_deadlock` (depth 4 on 2 workers),
 `join_returns_both`.
 
-**Fix (done-sweep finding A1, review).** A panicking `ProfilerHooks` method could unwind out of
-`scope` while borrowed jobs ran, or drop a job unrun. The pool now catches a panic in the job, wait
-and park hooks, `Job::run` never unwinds or drops a job unrun, and a drop guard in `scope` finishes
-the wait on any unwind. Tests: `scope_survives_a_panicking_profiler`,
-`scope_guard_finishes_the_wait_on_an_unwind`. The two `scope` tests that slept use a channel instead.
-`xtask miri` runs the `scope` tests under Miri after `euc_memory`'s.
+**Fix (done-sweep finding A1, review; reviewed in `reviews/kern03-pr513-review.md`).** A panicking
+`ProfilerHooks` method could unwind out of `scope` while borrowed jobs ran, or drop a job unrun. The
+pool now catches a panic in the job, wait and park hooks, `Job::run` never unwinds or drops a job
+unrun, and a drop guard in `scope` finishes the wait on any unwind; with nothing pending the guard
+returns at once and runs nothing. It differs from the ruling's wording in two ways, both accepted
+in the review (U3, U4):
+- A hook's panic is caught and dropped where it happens, not resumed in the caller after the wait:
+  `wait_end` runs in a `Drop`, and a profiler's panic is not the waiting caller's. The panic hook
+  prints it; nothing counts it yet.
+- The guard keeps running queued jobs while a job is pending, instead of only blocking on the
+  condvar: the shuffle mode has no workers, so a guard that did not help would hang there.
+
+No hook can make `scope`'s wait unwind any more, so the guard in `scope` is defence in depth:
+`scope_guard_finishes_the_wait_on_an_unwind` drives the guard itself, and removing it from `scope`
+fails no test. Tests: `scope_survives_a_panicking_profiler`,
+`scope_guard_finishes_the_wait_on_an_unwind`, `scope_guard_runs_nothing_when_nothing_is_pending`,
+`a_panicking_job_hook_still_runs_the_job`, `a_panicking_park_hook_leaves_the_worker_alive`. The two
+`scope` tests that slept use a channel instead. `xtask miri` runs the `scope` tests under Miri after
+`euc_memory`'s.
+
+Follow-ups from that review, none of which holds this WP:
+- A `JobStats::hook_panics` counter, so a hook's caught panic is visible beyond the panic hook's
+  print (U3). Whether the pool then removes a profiler that panicked is a person's decision.
+- No test makes `scope`'s own wait unwind, so removing the guard from `scope` fails none (U4).
+- `scope` hangs, rather than unwinds, if `submit` panics after the count went up (U6); and
+  `Profiler::set` drops the old hooks under its write lock (U6).
+- The Miri step names its `scope` tests by filter and does not check how many ran, and its
+  must-run rule ignores `euc_kernel/Cargo.toml` and edits to the step's own test list (U8).
+- Miri runs one schedule; loom is not used (U7).
 
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 

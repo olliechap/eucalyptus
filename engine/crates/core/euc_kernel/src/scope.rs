@@ -91,8 +91,10 @@ impl<'scope> Scope<'scope, '_> {
         // workers. The pool calls each through `crate::hook`, which stops the panic there, and
         // drops the hooks and a job's panic payload the same way. Should anything still unwind
         // out of the wait, `scope`'s `WaitForJobs` guard finishes the wait before the unwind
-        // leaves `scope`'s frame, and a panic inside the guard then is a double panic, which
-        // aborts.
+        // leaves `scope`'s frame, and a panic that got out of the guard then would be a double
+        // panic, which aborts. On the normal path the guard finds nothing pending and returns;
+        // it cannot unwind on either path, because `finish_scope` only takes `lock`, which
+        // recovers a poisoned mutex, and calls `help`, which runs jobs through `Job::run`.
         //
         // The pool cannot drop the job unrun meanwhile: it is borrowed for `'scope`, so it is
         // not dropped; a queued job is always run (a dropping pool drains its queue first); and
@@ -126,7 +128,14 @@ impl JobSystem {
         self.wait_scope(&scope.state);
         let job_panic = lock(&scope.state.panic).take();
         match (result, job_panic) {
-            (Err(payload), _) | (Ok(_), Some(payload)) => resume_unwind(payload),
+            (Err(payload), job_panic) => {
+                // `f`'s panic wins; a job's goes where its drop cannot start a second unwind.
+                if let Some(job_panic) = job_panic {
+                    discard(job_panic);
+                }
+                resume_unwind(payload)
+            }
+            (Ok(_), Some(payload)) => resume_unwind(payload),
             (Ok(value), None) => value,
         }
     }
@@ -260,10 +269,14 @@ impl JobSystem {
         self.finish_scope(state);
     }
 
-    /// The wait itself, with no profiler span. It still runs queued jobs: with no workers (the
-    /// shuffle mode) nothing else would, and `Job::run` does not unwind.
+    /// The wait itself, with no profiler span. With nothing pending it returns at once and runs
+    /// nothing. While a job is pending it runs queued jobs: with no workers (the shuffle mode)
+    /// nothing else would. It cannot unwind: `help` and `lock` do not.
     fn finish_scope(&self, state: &ScopeState) {
         loop {
+            if *lock(&state.pending) == 0 {
+                return;
+            }
             let ran = self.shared.help();
             let pending = lock(&state.pending);
             if *pending == 0 {
@@ -534,8 +547,12 @@ mod tests {
             }
         });
         started_rx.recv().unwrap();
-        // Queued behind the busy worker: only the guard's wait can run it.
-        jobs.spawn(desc(), move || release_tx.send(()).unwrap());
+        // Queued behind the busy worker: only the guard's wait can run it. It panics too, so
+        // the guard runs a panicking job in the middle of an unwind.
+        let queued = jobs.spawn(desc(), move || {
+            release_tx.send(()).unwrap();
+            panic!("queued job");
+        });
         let result = catch_unwind(AssertUnwindSafe(|| {
             let _wait = WaitForJobs {
                 jobs: &jobs,
@@ -545,10 +562,125 @@ mod tests {
         }));
         // The unwind left the guard's frame only after the pending job had finished.
         assert!(wrote.load(Ordering::SeqCst));
+        assert!(queued.panicked());
         assert_eq!(
             result.unwrap_err().downcast_ref::<&str>(),
             Some(&"the wait unwound")
         );
+    }
+
+    #[test]
+    fn scope_guard_runs_nothing_when_nothing_is_pending() {
+        // The shuffle mode has no workers: a queued job runs only on a thread that waits or
+        // helps, so the flag shows whether a scope with nothing pending ran somebody's job.
+        let jobs = JobSystem::with_mode(0, JobMode::Shuffle { seed: 7 });
+        let ran = Arc::new(AtomicBool::new(false));
+        jobs.spawn(desc(), {
+            let ran = Arc::clone(&ran);
+            move || ran.store(true, Ordering::SeqCst)
+        });
+        jobs.scope(|_| ());
+        assert!(!ran.load(Ordering::SeqCst));
+        assert_eq!(jobs.join(|| 1, || 2), (1, 2));
+        // `join`'s wait may run it, as any wait may; an empty scope after it still runs nothing.
+        let later = Arc::new(AtomicBool::new(false));
+        jobs.spawn(desc(), {
+            let later = Arc::clone(&later);
+            move || later.store(true, Ordering::SeqCst)
+        });
+        jobs.scope(|_| ());
+        assert!(!later.load(Ordering::SeqCst));
+        // A job nobody waits for runs when the pool drops.
+        drop(jobs);
+        assert!(ran.load(Ordering::SeqCst));
+        assert!(later.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_panicking_job_hook_still_runs_the_job() {
+        // No workers: `spawn` runs the job, and both hooks, on this thread before it returns.
+        let jobs = JobSystem::new(0);
+        let hooks = Arc::new(Panicking::default());
+        jobs.set_profiler(hooks.clone());
+        let ran = Arc::new(AtomicBool::new(false));
+        let spawned = catch_unwind(AssertUnwindSafe(|| {
+            let ran = Arc::clone(&ran);
+            jobs.spawn(desc(), move || ran.store(true, Ordering::SeqCst))
+        }));
+        // Neither hook's panic came out of `spawn`, and the job ran and told its waiters.
+        let handle = spawned.expect("a hook's panic stays in the pool");
+        assert!(ran.load(Ordering::SeqCst));
+        assert!(handle.is_done());
+        assert!(!handle.panicked());
+        assert_eq!(hooks.job_begins.load(Ordering::SeqCst), 1);
+        assert_eq!(hooks.job_ends.load(Ordering::SeqCst), 1);
+        assert_eq!(jobs.stats().completed, 1);
+        assert_eq!(jobs.stats().panicked, 0);
+    }
+
+    /// What `ParkPanics` saw, in order.
+    #[derive(Debug, PartialEq)]
+    enum WorkerEvent {
+        Parked,
+        Ran(Option<String>),
+        Ended,
+    }
+
+    /// Reports that its thread ended, from the thread's own teardown.
+    struct ThreadEnd(mpsc::Sender<WorkerEvent>);
+
+    impl Drop for ThreadEnd {
+        fn drop(&mut self) {
+            let _ = self.0.send(WorkerEvent::Ended);
+        }
+    }
+
+    thread_local! {
+        static THREAD_END: std::cell::RefCell<Option<ThreadEnd>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Panics in `park` and `unpark`, after reporting each park. A worker that parks reports
+    /// its own end too.
+    struct ParkPanics(mpsc::Sender<WorkerEvent>);
+
+    impl ProfilerHooks for ParkPanics {
+        fn park(&self) {
+            THREAD_END.with(|end| {
+                end.borrow_mut()
+                    .get_or_insert_with(|| ThreadEnd(self.0.clone()));
+            });
+            let _ = self.0.send(WorkerEvent::Parked);
+            panic!("park hook");
+        }
+        fn unpark(&self) {
+            panic!("unpark hook");
+        }
+    }
+
+    #[test]
+    fn a_panicking_park_hook_leaves_the_worker_alive() {
+        let (events_tx, events) = mpsc::channel();
+        let jobs = JobSystem::new(1);
+        jobs.set_profiler(Arc::new(ParkPanics(events_tx.clone())));
+        // A first job wakes the worker, so its next park is one the profiler sees.
+        jobs.spawn(desc(), || {}).wait();
+        assert_eq!(events.recv().unwrap(), WorkerEvent::Parked);
+        // Nothing here helps the queue, so only the worker can run this job: it has to come
+        // through the panic in `park` and, on waking, the one in `unpark`. A worker that either
+        // panic ended reports `Ended` instead.
+        jobs.spawn(desc(), move || {
+            let name = std::thread::current().name().map(str::to_string);
+            let _ = events_tx.send(WorkerEvent::Ran(name));
+        });
+        let next = loop {
+            match events.recv().unwrap() {
+                // A spurious wake parks again.
+                WorkerEvent::Parked => {}
+                other => break other,
+            }
+        };
+        assert_eq!(next, WorkerEvent::Ran(Some("euc-worker-0".into())));
     }
 
     #[test]

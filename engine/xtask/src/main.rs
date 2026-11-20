@@ -306,8 +306,8 @@ fn miri_install_hint() -> String {
 
 /// Runs `euc_memory`'s library tests under Miri on [`MIRI_TOOLCHAIN`], the only check that sees
 /// the global allocator's header arithmetic go wrong, and then `euc_kernel`'s scoped-job tests
-/// (every library test with `scope` in its name), whose jobs borrow the caller's stack through
-/// an erased lifetime (KERN-03). With that Miri missing it fails when the change since `--base`
+/// (every test in `scope.rs`, and `scopes_work_in_every_mode`), whose jobs borrow the caller's
+/// stack through an erased lifetime (KERN-03). With that Miri missing it fails when the change since `--base`
 /// (default `origin/main`) touches `euc_memory`, `euc_kernel` or the pin, and otherwise says it
 /// did not run; `ci` records that as a skipped step.
 fn miri(args: Vec<String>) {
@@ -341,9 +341,19 @@ fn miri(args: Vec<String>) {
         eprintln!("ci: euc_memory failed under Miri");
         std::process::exit(1);
     }
-    let ok = miri_cargo(&["miri", "test", "-p", "euc_kernel", "--lib", "--", "scope"])
-        .status()
-        .is_ok_and(|status| status.success());
+    let ok = miri_cargo(&[
+        "miri",
+        "test",
+        "-p",
+        "euc_kernel",
+        "--lib",
+        "--",
+        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode.
+        "scope::",
+        "scopes_work_in_every_mode",
+    ])
+    .status()
+    .is_ok_and(|status| status.success());
     if !ok {
         eprintln!("ci: euc_kernel's scoped jobs failed under Miri");
         std::process::exit(1);
