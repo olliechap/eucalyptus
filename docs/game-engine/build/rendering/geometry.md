@@ -674,7 +674,7 @@ ones for destruction.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REND-06, GEOM-02, GEOM-03, GEOM-04 | review |
+| P3a | L | REND-06, GEOM-02, GEOM-03, GEOM-04 | done |
 
 **Goal.** Under the `visbuffer` pipeline the id raster draws what culling keeps, at the LOD it
 picked, once per instance, instead of every instance at LOD 0, so the pipeline's GPU and CPU cost
@@ -749,6 +749,12 @@ caps the regions (`with_record_cap`) and checks the clamped draws. Meshlet insta
 one appears a frame late until two-pass occlusion for meshlets. The bench times `prepare` and
 `build`, not the passes' recording.
 
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): run bench_geometry_cpu on the reference machine and record its samples (0.15 ms target, 0.3 ms hard limit).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B3 (sample, passed), with the qa-lead's `bench_geometry_cpu` baseline sign-off (delegated), GEOM-18 filed, and the reference bench carried to VER-20; record `reviews/done-sweep/GEOM-13.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
+
 ### GEOM-17 Meshlet cull past one dispatch
 
 | Milestone | Size | Depends on | Status |
@@ -765,6 +771,22 @@ P3b → P4 gate. Filed by the GEOM-02 done ruling (`reviews/done-sweep/batch4-ru
 **Tests.** An item count past 65,535 × 64 (CPU-side, or with the limit lowered).
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (meshlets).
+
+### GEOM-18 Bound the visbuffer cluster records
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-13 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GEOM-13 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B3), like GEOM-17. The
+record space is 3 × capacity × 16 B, where capacity is each instance's largest LOD record count
+summed over all instances. That passes the 128 MiB binding limit at about 2.8M records (GEOM-15's
+forest under the visbuffer); `ensure` then fails and the renderer's unculled LOD0 raster takes
+over. Bound the capacity, or size it by group.
+
+**Tests.** A scene past the bound keeps culling, with the records within the binding limit.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (visibility buffer).
 
 ## Module rules for implementers
 
@@ -1054,7 +1076,7 @@ lists.
 three species: 29,754 are drawn in 9 indirect draws where the cull used to write 29,754.
 Batched and unbatched forests draw the same image and instance ids byte for byte. Every
 existing culling, debug, meshlet and visibility-buffer test passes with batching on.
-Provisional on: GEOM-13 (review). Choices made here, for a person to confirm:
+Choices made here, for a person to confirm:
 - **Batching after the cull rather than in it.** The cull still writes one entry per instance;
   four passes regroup the lists. That leaves the cull, the late pass, the debug lists and
   frozen views as they were, and one batcher serves all of them. A cull that wrote straight into

@@ -1407,7 +1407,7 @@ the collider fingerprint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ADB-02, APIPE-04 | review |
+| P3b | S | ADB-02, APIPE-04 | done |
 
 **Goal.** **On the P3b → P4 gate.** Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W3). `asset_get`,
 `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents` and `asset_provenance`
@@ -1432,6 +1432,8 @@ write nothing; `asset_record_write` keeps its writing open. `the_read_tools_chan
 one id, calls each of the six tools in turn and, after each, compares every file and folder
 under the project root (path, size, modification time) with the state before; it fails on
 `asset_get` with the writing open put back.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): the Decision Maker's own read of #534's diff (one read-only open, with `asset_record_write` still writing; the snapshot test cannot pass vacuously; mutations a and b1 to b6 each fail), quoted in `reviews/done-sweep/APIPE-27.md`; merged in #534 (da44e716), with its logs `ci-logs/apipe27-ci-6fc5cb1.log` ("ci ok", no skips), `ci-logs/apipe27-debug-on-6fc5cb1.log`, `ci-logs/apipe27-targeted-427a2dc.log` and `ci-logs/apipe27-mutations.log`. Every dependency is `done`.
 
 ### APIPE-28 `asset_validate` reports the database's problems
 

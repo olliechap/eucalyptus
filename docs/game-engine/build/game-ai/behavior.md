@@ -70,7 +70,7 @@ blackboards.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-02 | review |
+| P3a | L | BEH-02 | done |
 
 **Goal.** A cooker from RON to a flat binary tree, an interpreter that resumes running nodes, observer
 aborts, and a task registry games extend.
@@ -81,6 +81,8 @@ the cooked loader.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** Tasks are data plus registered Rust functions; no game names in the engine.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B9; record `reviews/done-sweep/BEH-03.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### BEH-04 Actions through gameplay
 
