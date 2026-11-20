@@ -89,9 +89,10 @@ this WP, XS, not a new WP):
 - Fixed, at review: `resolved_passes_are_ordered_and_on_frame` slept 5 ms in a loop of up to 100
   tries (rule 11), so its assert depended on wall time. It now calls `wait_idle`, which blocks
   until the GPU has finished, and takes the resolved passes, for at most eight rounds and with no
-  sleep; on the software adapter the six passes land after the first wait. The same change went
-  to `timed_passes_become_gpu_spans_on_the_profiler_timeline` (DIAG-05's test) and to the 1 ms
-  sleep in `buffers_upload_and_read_back`'s poll loop, so `tests/gpu.rs` has no sleep left. The
+  sleep; a test that runs out of rounds fails with a message that names the bound. The same
+  change went to `timed_passes_become_gpu_spans_on_the_profiler_timeline` (DIAG-05's test) and
+  to `buffers_upload_and_read_back`'s poll loop, which slept 1 ms a turn with no bound, so
+  `tests/gpu.rs` has no sleep and no unbounded wait left. The
   architect's sign-off for `tests/gpu.rs` was withheld until the sleep went, and is the
   reviewer's to give; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
 - Not blocking: `PassTimer.pending` grows without bound, each entry holding a readback-ring slice,
@@ -1103,6 +1104,22 @@ no bytes of the first pattern); `absurd_sizes_are_errors_not_panics` (`u64::MAX`
 each entry point). A concurrent destroy test may be added if it is cheap (N12).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (staging).
+
+### RHI-29 Bound the CTS readback waits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | RHI-02 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the RHI-02 fix review (`reviews/sweep-fixes-pr527-review.md` W9). The CTS readback and
+timestamp helpers spin on `yield_now` with no bound (`euc_rhi/tests/cts/readback.rs`:9 to :17 and
+:320; `tests/cts/timestamps.rs`:208 and :363). They do not sleep, but each hangs if a readback
+never lands. Bound them by rounds, as `READBACK_ROUNDS` does in `tests/gpu.rs`, with a failure
+message that names the bound.
+
+**Tests.** The CTS suite still passes on the software adapter.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
 
 ## Module rules for implementers
 
