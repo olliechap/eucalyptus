@@ -338,7 +338,7 @@ both meanings of `needed`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-05 | review |
+| M1 | S | MEM-05 | done |
 
 **Scope.** Remove a sampled block's sample before the backend realloc and reinsert it at the new
 address (or the old one on failure), with a test that reallocs a sampled block, so another thread
@@ -362,6 +362,8 @@ libcrypt) and asserts at least one load was real. `home()` takes its shift from
 a guard's `Drop`; an insert with the rate at 0, read under the lock, is dropped; the `skip`
 comment names three frames. On 32-bit ARM outside Apple `capture` is the empty walk. That
 target's build is not checked here, because mimalloc's C build needs a cross compiler.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A7, with the `euc_memory` sign-off cited from `reviews/m1-batch-pr350-review.md`:223; record `reviews/done-sweep/MEM-12.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### MEM-06 Per-cell arenas and scoped pressure
 

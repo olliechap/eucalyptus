@@ -41,7 +41,7 @@ network. Settings: 14 keys, none live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-01, ECS-09 | review |
+| P3b | M | TRAN-01, ECS-09 | done |
 
 **Goal.** Three crates join the workspace and `layers.ron`:
 - `euc_replication` (L3);
@@ -283,7 +283,9 @@ was checked to fail with the error its comment names. Three additions the API ab
 - `NetEntity` derives `NetCodec` (its 32 bits), so an RPC can carry one, as the spec's
   `RequestReload` does.
 
-Provisional on: TRAN-01, REFL-04, REFL-02 and ECS-09 (review).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A4, with the architect's `layers.ron` sign-off cited from `reviews/repl01-pr288-review.md`:231 to :257; record `reviews/done-sweep/REPL-01.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
+
 
 ### REPL-02 Registry and `#[replicated]`
 
@@ -475,7 +477,7 @@ steps do not list:
   needed; without it `cargo test -p euc_replication_macros` alone did not build.
 - `ConditionId`'s field is `pub(crate)`, so the registry's tests can build a `Custom` condition.
 
-Provisional on: REPL-01 and ECS-09 (review).
+Provisional on: ECS-09 (review).
 
 ### REPL-03 Full-state replication (the oracle)
 
@@ -877,7 +879,7 @@ the erased functions and the client decoders. Additions the steps do not list:
   `encode_errors` every tick and logged once; an entity that moves to such a class is despawned
   on clients and loses its `NetId`.
 
-Provisional on: REPL-02, REPL-01 and ECS-09 (review).
+Provisional on: REPL-02 and ECS-09 (review).
 
 ### REPL-04 Baselines and deltas
 
