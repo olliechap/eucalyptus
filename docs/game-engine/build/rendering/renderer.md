@@ -1620,6 +1620,9 @@ Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C
   deferred path clones `resources` per group (`deferred.rs`:731 to :744, :1691 to :1705).
 - Per-view lists (`translucency.rs`'s sort and run lists and the list bytes, :376, :377, :410, :428,
   :477) reuse buffers kept on the feature.
+- `MaterialRuntime::update_decals`' per-frame map and vectors (`by_id`, `runs` and the per-range
+  bytes, `euc_materials/src/runtime.rs`:1784) reuse scratch kept on the runtime
+  (`reviews/done-sweep/conformance-ruling-4.md` N7).
 
 **Tests.** `bench_frame_steady_state` as the spec names it: a counting allocator over 100 warmed
 frames of the deferred pipeline with translucent instances, and a hard limit of 0.

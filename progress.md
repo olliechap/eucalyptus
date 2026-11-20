@@ -619,7 +619,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Material occlusion in the G-buffer's albedo alpha, from glTF occlusion maps on UV set 0 or 1; meshes carry a second UV set; lighting multiplies it with GTAO (MAT-02, done).
 - Run-time removal of materials and instances, and per-entity tint and emissive overrides in the GPU scene (MAT-04, review).
 - Visibility-buffer resolve: each Surface material compiles a resolve variant from the same graph walk, with analytic derivatives (MAT-03, done).
-- Decal domain (deferred box decals writing selected G-buffer channels) and particle domain (caller vertex stages, lit or unlit, soft) (MAT-07, review).
+- Decal domain (deferred box decals writing selected G-buffer channels) and particle domain (caller vertex stages, lit or unlit, soft) (MAT-07, done).
 - Terrain domain: a Terrain material shades one layer of the ground; the terrain feature's stage blends a point's layers by weight, contrast and height into the G-buffer; `standard.terrain`, layer map nodes, a fallback while compiling, its own permutation budget (MAT-10, review).
 - Translucent domain: forward pipelines in four draw bins, back faces first for two-sided materials, lighting and blend options in the header rather than permutations, registered with the renderer's translucency pass, counted in the Surface budget (REND-07, done).
 
@@ -663,7 +663,7 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - The `light_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (LGT-13, review).
 - A path-traced reference behind the `reference` feature: a CPU BVH, a compute tracer and its CPU oracle with emissive surfaces, sky and sun, passing the white and closed furnace tests and converging as samples grow (LGT-03, done).
 - Contact shadows for the sun and shadow-mapped lamps, traced in the resolve; screen-space reflections with a denoiser and a fallback to the probes or the sky; both toggled by settings and fixed with capped steps in competitive modes. The reference gains GGX materials and point lights, and goldens compare both effects with it by FLIP (LGT-04, done).
-- Rectangle and disc area lights shaded by LTC with a table fitted to the engine's own BRDF, and emissive-mesh lights: an instance's glowing triangles become area lights posed by the GPU scene, which GI and probe bakes do not count twice. Both toggle by settings; the reference gains area lights, and goldens compare them with it by FLIP (LGT-05, review).
+- Rectangle and disc area lights shaded by LTC with a table fitted to the engine's own BRDF, and emissive-mesh lights: an instance's glowing triangles become area lights posed by the GPU scene, which GI and probe bakes do not count twice. Both toggle by settings; the reference gains area lights, and goldens compare them with it by FLIP (LGT-05, done).
 - The forward light for translucent passes: the directional lights and sky published to the renderer's `ForwardLight` every frame, and translucent instances cast no shadows (REND-07, done).
 - Forward lighting for translucent surfaces (local lights, sun cascades, probes): lighting fills the renderer's forward-lighting contract per view, and a translucent pane at full opacity matches the opaque resolve (LGT-14, review).
 
