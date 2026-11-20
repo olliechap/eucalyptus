@@ -862,7 +862,7 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   missing kernel-drop count fails (#465 F4); bandwidth peaks over 60-tick windows, the wall-second
   peak reported; the server's kernel drops judged at 0 with no flooder and reported with one;
   tick time, late ticks and client kernel drops reported (C11). Unfired shots under the strict
-  rule carry `known_red: "NETC-25"`, and anti-cheat Review findings that are all movement carry
+  rule carried `known_red: "NETC-25"` until NETC-25 PR 2 (the late-claim bar), and anti-cheat Review findings that are all movement carry
   `known_red: "PHYS-25"`, counted by kind over every finding rather than read from the first
   64 kept (#465 F5); both still fail (C13). The server's IO and endpoint counters over the
   window (inbox full, source and unconfirmed budgets, datagrams received, malformed and

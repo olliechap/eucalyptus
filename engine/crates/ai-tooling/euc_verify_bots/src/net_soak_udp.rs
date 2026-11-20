@@ -65,8 +65,8 @@ pub const CHILD_MEMORY_MB: u64 = 4096;
 /// The longest run over UDP: each child keeps its lists for an hour at most
 /// (`records::MAX_ROWS`), so a longer run would stop counting without a word (#465 F4f).
 pub const MAX_UDP_SECONDS: u64 = 3600;
-/// The WP each known-red row waits on (C13).
-pub const KNOWN_RED_UNFIRED: &str = "NETC-25";
+/// The WP each known-red row waits on (C13). The unfired row's, NETC-25, came off with its
+/// PR 2: three 2-minute UDP runs and the 10-minute run met the late-claim bar.
 pub const KNOWN_RED_MOVEMENT_REVIEW: &str = "PHYS-25";
 
 /// A flood of junk datagrams at the session's own server (C19).
@@ -1635,7 +1635,7 @@ pub fn judge(report: &mut UdpSoakReport) {
                     "{} of {} shots had no verdict from the server: {why}",
                     u.unfired, u.shots
                 ),
-                Some(KNOWN_RED_UNFIRED),
+                None,
             );
         }
         let least = |f: &dyn Fn(&UdpClientRow) -> f64| {
@@ -1964,14 +1964,17 @@ mod tests {
             );
             assert!(!report.passed);
         }
-        // The known-red rows are failures too, only named.
+        // Shots with no verdict the shot paths cannot account for fail, and are no longer
+        // known red (NETC-25 PR 2).
         let mut report = green();
         report.unfired_shots.unfired = 2;
         report.unfired_shots.explained = 2;
         report.clients[0].verdicts_heard = 48;
         judge(&mut report);
         assert!(!report.passed);
-        assert_eq!(report.failures[0].known_red, Some(KNOWN_RED_UNFIRED));
+        assert_eq!(report.failures[0].criterion, "unfired_shots");
+        assert_eq!(report.failures[0].known_red, None);
+        // The known-red rows are failures too, only named.
         let mut report = green();
         report.anticheat.review = 2;
         report.anticheat.first = vec!["tick 5 client 1 Movement \"push\"".into(); 2];

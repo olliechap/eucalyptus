@@ -2581,7 +2581,7 @@ REND-17's follow-up). NETC-21 was named and deliberately not filed; the number i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-19, VER-05 | doing |
+| P3b | M | NETC-19, VER-05 | review |
 
 **Goal.** The shooter hears the server's verdict on a shot within the transport's RTT, plus the
 server's input-buffer target, plus 1 tick, for 99% of shots. The P3b to P4 gate depends on this
@@ -2757,6 +2757,95 @@ conditions C1 to C14; plan revision 2 accepted). Three PRs become two:
     and fires; the client takes that shot only on correction, one tick later and with no claim,
     and the soak counts it among the client's shots. PR 2 has to answer margin drift over UDP at
     0% loss as well as single loss at 1%.
+
+**PR 2: late claims, verdict only** (plan revision 3 and its ruling, L1 to L16, in
+`reviews/netc25-plan-review.md`; "PR 2 interim" and P2-15 to P2-26 in
+`reviews/netc25-pr506-review.md`, delegated review, 2026-11-19). NETC-34 is folded in.
+- **The loss floor was measured and rejected.** Its first form raised the input-buffer target to
+  cover one lost message while the link was losing any (head c12e79ab, kept as
+  `ci-logs/netc25-pr2/kept-branches/`). Against the base at cb980f5c, at 1% loss on loopback over
+  10 minutes at seeds 1 to 3, it cut the unheard shots from 43, 37 and 28 to 8, 12 and 11 and the
+  late frames from 611, 612 and 594 to 133, 144 and 148, but it held the target up on 85% of
+  ticks and raised the median input lead from 4.98 to 5.96 ticks, and it still left shots unheard
+  that a single lost message cost. At 0% over UDP it brought a seed-1 prediction failure the base
+  does not have (2 minutes). Late claims cost no latency and close the single-loss class, so the
+  floor is removed and its numbers are kept (`summary-interim.md`).
+- **What changes.** A frame that reaches the server after its tick ran synthesised is never
+  applied, as before. The input buffer hands its hit claims over (`LateClaims`: one entry per
+  synthesised tick; a repeat copy is handed over only when its claims differ, flagged `repeat`).
+  The server keeps them for `h` ticks, the rewind window (`netcode.max_rewind_ms`, 16 at 60 Hz),
+  and matches each by slot and shot number to a shot it fired with no claim on that synthesised
+  run or the first real tick after it (`run_start ≤ T ≤ r.tick ≤ min(T + h, R)`, oldest first).
+  The claim is judged against the values the server stored at the shot's tick: no re-trace, no
+  new aim, and damage, health and every replicated component are never touched. The verdict goes
+  out as `HitResolved` with `late_by_ticks` (from the claim's frame tick, 1 to `h`); `hit_json`
+  and the MCP surface are unchanged. No verdict reaches a client before NETC-32 puts it on the
+  wire; until then the soak's heard tick stays the proxy.
+- **Anti-cheat.** A late verdict that agrees (Confirmed, Adjusted, Miss) never enters an
+  agreement measure (`LateClaimCounts::agreed`); one that disagrees counts as on time. A late
+  claim on an overdrawn shot is `Rejected(FireRate)`. A claim with no verdict is classified once
+  by a ring of the client's last `2h + 1` ticks of fired shots: a shot fired with no claim
+  (`expired`), a shot already claimed (`duplicate`), or none (`unmatched`, which also counts in
+  ACHT-01's `unmatched`). Late rows the line-of-sight sampler cannot view are counted per
+  connection. Filed: ACHT-14 (a selective-withholding signal) and ACHT-15 (line-of-sight sampling
+  for shots with no claim).
+- **Bounds and cost.** Per client `4h` queued claims, `4(h + 1)` records and `4(2h + 1)` fired
+  shots, allocated when the client is first seen; a full queue lets its oldest go, counted
+  `overflow`. A steady tick allocates nothing beyond each verdict's event (`tests/late_alloc.rs`).
+  150 clients, each firing every tick with 15% of frames synthesised and every claim late, cost
+  the book 34 µs a tick on average and 121 µs at worst (release, one 4-core cloud host).
+- **Lifecycle.** A client's book is cleared when it leaves, when its pawn changes (respawn or a
+  new owner), when a recorded weapon goes and on a resync-sized timing report.
+- **Unchanged** (L13, L16): the flood cap, the catch-up order, the window, the wire and its
+  message versions, the handshake, crypto, `layers.ron`, `pre-merge.ron`, the capture format,
+  and the `=` pins.
+- **Tests.** The delay-equivalence property (`tests/late_claims.rs`): on the hit-registration
+  scene with a target that takes damage, the shooter's uplink held back `k` ticks for every `k`
+  to past `h`, every late verdict at delays 1 to 16 equals the same claim put in on time
+  (verdict, trace, rewind, claim, weapon), and the damage events are identical with the claim on
+  time and with late claims off. The late-on-purpose cheat: a client predicting fire at twice the
+  weapon's rate, held back in half its frames, gets an ACHT-01 unmatched share no lower than on
+  time. At 0% loss nothing is queued, matched or counted and every verdict and damage event is
+  as with late claims off. Unit tests for the wrong shot, the shot byte's wrap, forged and
+  replayed claims, expiry at and past `h`, the queue's cap, a claimed shot, a real tick inside a
+  run and past the first real tick, and each lifecycle clear.
+- **Mutations** (P2-20 and L12, each turning a named test red; logs in
+  `ci-logs/netc25-pr2/mutations/`): `h` = 0; `h` unbounded; accepting a shot claimed on time;
+  matching without the shot number; a late claim that applies damage; a queue with no cap; late
+  unmatched claims counted nowhere; the window widened with no `R`; judging by re-trace; no
+  FireRate path for late claims; `h` from the send interval.
+- **The grader** (P2-26 (4)). Both soak forms are strict (`SoakConfig::strict_unfired`): a shot
+  with no verdict fails the run unless the shot paths account for it
+  (`ShotPaths::late_claim_failure`): a phantom (NETC-39's row, reported), or a claim that never
+  reached the server within `h` (never received, only past the newest three, or expired by
+  delay, judged on UDP by the IO receive times); no shot whose claim reached the server within
+  `h` may stay unheard; on loopback at 0% loss nothing may. The report adds the late-claim bar,
+  the late verdicts by delay, and the target's first 60 s, steady p99 and clamp runs (P2-23).
+- **Measured** (head 5d275f05 against the base cb980f5c, one 4-core cloud host; logs, JSON and
+  the table in `ci-logs/netc25-pr2/`, `summary-final.md`). The grader passes every run but one,
+  and that one fails only on the base's own movement finding (ACHT-12, identical at base).
+  - **Loopback, 10 minutes, 16 clients, seeds 1 to 3.** At 1% loss 7, 2 and 3 shots stay unheard
+    (base 43, 37 and 28), every one a phantom; 36, 35 and 26 claims got late verdicts, all one
+    tick after their frame; none unheard with its claim in the window, none in the remainder.
+    At 0.1% none (base 12, 10 and 8), with 12, 10 and 8 late verdicts. At 0% none, as at base,
+    and nothing late.
+  - **UDP, 2 minutes at seeds 1 to 3 and 10 minutes at seed 1, at 1% and 0%.** All eight pass;
+    `known_red: "NETC-25"` comes off the unfired row (C11). At 1% the 2-minute runs leave 0, 1
+    and 0 unheard (base 4, 8 and 4) and the 10-minute run 1 (base 31), each a phantom. At 0%
+    the 2-minute runs leave none (base 1, 0 and 0) and the 10-minute run one phantom (base 2,
+    both margin drift); the seed-1 prediction failure the floor brought does not occur.
+  - **P2-24.** At 0% over UDP no shot whose client fired it stayed unheard, so no IO receive time
+    had to be set against a take. The 2-minute seed-3 run judged 6 claims late, one 11 ticks
+    after its frame, beside 32 margin-drift and 19 flood-cap synthesised ticks with no loss
+    (NETC-36's and NETC-37's ground).
+  - **Latency.** Verdict p50, p99 and largest equal to base in every loopback pair (10, 12 and
+    12 or 13 ticks); over UDP p50 and p99 within a tick of base, and the largest within a tick
+    but for the seed-3 0% run's 22 (base 14), in the run whose one claim came 11 ticks late in a
+    host stall. The input lead's median is 4.96 to 4.98 ticks, as at base.
+- **The target at connect** (P2-23). Every client's input-buffer target sits at the 3-tick clamp
+  for its first 400 takes (6.7 s), then falls 1/8 tick a second; from 60 s after connect its p99
+  is 0.66 at 0% loss and 1.47 at 1% on loopback. The window's p99 of 3.0, at base and head alike,
+  is that warm-up's. Filed as NETC-40.
 
 ### NETC-28 A snap to a too-old server state never recovers
 
