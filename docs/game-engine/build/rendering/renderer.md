@@ -192,7 +192,7 @@ buffer) and REND-16 (two-sided default materials on deferred).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REND-13 | review |
+| P3a | L | REND-13 | done |
 
 **Goal.** A forward pass at the translucent insertion point draws translucent materials sorted back to
 front after lighting, so glass and the translucent domain draw, plus a small euc_lighting change:
@@ -220,6 +220,15 @@ sun and sky only, unshadowed; no fog, motion or reactive mask; translucent insta
 shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials'
 `tests/translucent.rs`, and lighting's `forward_light_follows_the_lighting_sun_and_sky`,
 `forward_brdf_matches_brdf_cos` and `translucent_casters_leave_shadow_maps_unchanged`.
+
+Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.md` C2 to C5):
+- `translucent_sorted_back_to_front` puts its cameras at z = 0.8 and −2.8, not 2.0 and −4.0. This was not reported in #156. The floor, threshold and tolerance are the design's.
+- `two_sided_translucent_draws_back_faces_first` turns its cube 45° about y.
+- `translucent_options_add_no_permutations` compares counts with the plain translucent material's.
+- The feature-order test in `tests/deferred.rs` lists `renderer.translucency`.
+- `order_is_far_to_near_with_id_ties` takes its ids from a GPU scene, so it runs only with an adapter.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-3.md` C1 to C7, with REND-30 filed; conformance record `reviews/done-sweep/REND-07.md` against `reviews/rend07-translucency-forward.md` and `reviews/rend07-scope-decisions.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-08 Debug views, graph dump and agent surface
 
@@ -508,6 +517,8 @@ of the determinant.
 
 **Review.** Renderer spec Implementation status and the renderer row in `progress.md`. Decided in
 `reviews/mat03-mat07-mirrored-decisions.md` item 3.
+
+**Done.** Marked by the owner: set in c66a4bc1 (#156), whose body named the change and offered its revert, and merged by the owner. No review of the merged code (#155) is recorded. Its tests pass on main a22556d5 (`reviews/done-sweep/conformance-ruling-3.md` C8).
 
 ### REND-14 Translucency queue
 
@@ -1591,6 +1602,27 @@ snaps the same way. Test: a sprite at constant speed is drawn evenly spaced at 2
 tick, and alpha 1 draws today's pixels.
 
 **Spec.** Renderer spec, Implementation status (REND-17); the 2D canvas sections.
+
+### REND-30 Frame arenas for render recording
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MEM-03 | todo |
+
+**Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
+renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
+Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C6).
+- Transient bind-group entries and labels come from the frame's arena or reused scratch. Today the
+  translucency executor clones `entries` (`translucency.rs`:548), builds a `vec!` in
+  `BindGroupDesc::sequential` (:536) and a `String` label (:546) per pipeline per run, and the
+  deferred path clones `resources` per group (`deferred.rs`:731 to :744, :1691 to :1705).
+- Per-view lists (`translucency.rs`'s sort and run lists and the list bytes, :376, :377, :410, :428,
+  :477) reuse buffers kept on the feature.
+
+**Tests.** `bench_frame_steady_state` as the spec names it: a counting allocator over 100 warmed
+frames of the deferred pipeline with translucent instances, and a hard limit of 0.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
 
 ## Module rules for implementers
 
