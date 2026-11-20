@@ -10,6 +10,7 @@
 //! server's anti-cheat handle once [`setup`]'s server plugins have run.
 
 pub mod records;
+pub mod review_trace;
 pub mod shot_log;
 
 use std::cell::{Cell, RefCell};
