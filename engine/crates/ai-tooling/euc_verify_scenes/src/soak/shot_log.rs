@@ -475,7 +475,7 @@ impl ClientSendRecorder {
     pub fn begin(&mut self, netcode: &NetcodeClient, link: Option<LinkStats>) {
         netcode.set_send_record(true);
         netcode.inspect(|_, world, _| {
-            if let Some(mut l) = world.resource_mut::<PredictedEffects>() {
+            if let Some(l) = world.resource_mut::<PredictedEffects>() {
                 l.record = true;
             }
         });
@@ -564,7 +564,7 @@ impl ClientSendRecorder {
         netcode.inspect(|_, world, _| {
             let Some(record) = world
                 .resource_mut::<PredictedEffects>()
-                .map(|mut l| {
+                .map(|l| {
                     log.claims_suppressed = l.claims_suppressed;
                     l.take_record()
                 })

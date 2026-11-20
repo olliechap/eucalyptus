@@ -1625,7 +1625,6 @@ mod tests {
         let server = ServerShotLog {
             fires: vec![(22, 500), (23, 516)],
             claims: vec![(500, claim_key(0, 22)), (523, claim_key(0, 23))],
-            synthesized: vec![516],
             messages: 1000,
             late_claim_ticks: 16,
             ..ServerShotLog::default()

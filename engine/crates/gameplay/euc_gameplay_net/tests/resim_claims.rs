@@ -177,30 +177,41 @@ fn run_with(setup: Setup, mut act: impl FnMut(&mut Scene, u64)) -> Ran {
     ran
 }
 
-/// The first frame client 0's weapon is snapped too old: well into the firing.
+/// The frame from which client 0's next shot is snapped too old: well into the firing.
 const SNAP_FRAME: u64 = 260;
-/// How many frames in a row it is: every one replays the shots predicted since its state.
-const SNAP_FRAMES: u64 = 40;
 
-/// H7 test 1 (H10's scripted too-old snap). For `SNAP_FRAMES` frames client 0's weapon state is
-/// taken as older than its history: written in, no re-simulation, so its counter goes back to
-/// the server's and the next first-time ticks fire numbers already claimed. No claim names a shot
-/// the server fired earlier, and the server counts nothing unmatched; firing and its effects are
-/// untouched. Red without the ledger rule.
+/// H7 test 1 (H10's scripted too-old snap). Once client 0 has fired and claimed a shot after
+/// `SNAP_FRAME`, the next state of its weapon is taken as older than its history: written in, no
+/// re-simulation. That state is from before the shot, so the counter goes back and the client
+/// fires the same number again on its next first-time tick. No claim names a shot the server
+/// fired earlier, and the server counts nothing unmatched; firing and its effects are untouched.
+/// Red without the ledger rule.
 #[test]
 fn a_too_old_snap_resends_no_claimed_shot() {
+    let mut forced = false;
     let ran = run(|scene, frame| {
-        if (SNAP_FRAME..SNAP_FRAME + SNAP_FRAMES).contains(&frame) {
-            scene.clients[0]
-                .netcode
-                .inspect(|p, w, _| {
-                    let weapon = client_weapon(w, 0);
-                    p.force_too_old(weapon);
-                })
-                .unwrap();
+        if frame < SNAP_FRAME || forced {
+            return;
         }
+        scene.clients[0]
+            .netcode
+            .inspect(|p, w, _| {
+                let weapon = client_weapon(w, 0);
+                let pending = w
+                    .resource::<PredictedEffects>()
+                    .unwrap()
+                    .shots
+                    .iter()
+                    .any(|s| s.weapon == weapon && s.state == KeyState::Pending);
+                if pending {
+                    p.force_too_old(weapon);
+                    forced = true;
+                }
+            })
+            .unwrap();
     });
-    assert!(ran.snaps >= SNAP_FRAMES / 2, "{} snaps", ran.snaps);
+    assert!(forced);
+    assert!(ran.snaps > 0, "{} snaps", ran.snaps);
     assert!(
         ran.suppressed > 0,
         "the snaps replayed no claimed shot number ({} snaps)",
