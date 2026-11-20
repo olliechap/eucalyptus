@@ -243,7 +243,7 @@ DXIL and MetalLib targets. Check Slang's licence before adding it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MAT-07 | review |
+| P4 | L | MAT-07, TERR-04, TERR-05 | review |
 
 **Goal.** The ground is drawn by a material. A Terrain-domain graph says how one layer of a
 world's terrain looks at one point; the terrain render feature blends the layers that have weight
@@ -440,20 +440,16 @@ a person to confirm:
   count and budget; `mat_permutation_report`'s schema does not carry them yet.
 
 Still open:
-- Person check: run `cargo test -p euc_terrain_render --test gpu` on real GPU hardware; here it
-  ran on lavapipe only. The tests compare numbers, and no golden image was added.
-- Person check: golden views of textured terrain under lighting (`goldens` is a protected
-  area), with TERR-04's and TERR-05's.
-- Person check: approve the `layers.ron` peer edge `("euc_terrain_render", "euc_materials")`
-  (protected path).
-- Person check: confirm one terrain material for all layers as v1, and the share formula
-  (`TERRAIN_CONTRAST_POWER` 8, `TERRAIN_HEIGHT_POWER` 16), by eye on real content.
-- Person check: measure `terrain.draw` on the reference GPU with eight textured layers in view
-  against its budget; a software adapter cannot.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): run cargo test -p euc_terrain_render --test gpu on real GPU hardware; here it ran on lavapipe only. The tests compare numbers, and no golden image was added.
+- Carried to TERR-15 (delegated review, Decision Maker, 2026-11-20): golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
+- Person check (delegated, Decision Maker, 2026-11-20): the layers.ron peer edge ("euc_terrain_render", "euc_materials"): met, reviews/done-sweep/batch8-ruling-b.md B6.
+- Person check (delegated, Decision Maker, 2026-11-20): one terrain material for all layers as v1: met, reviews/done-sweep/batch8-ruling-b.md B6 item 4 (a); a material for each layer is MAT-20.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): confirm the share formula (TERRAIN_CONTRAST_POWER 8, TERRAIN_HEIGHT_POWER 16) by eye on real content, in a game whose terrain has painted layers with layer maps and contrast.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): measure terrain.draw on the reference GPU with eight textured layers in view against its budget; a software adapter cannot.
 - Compressed layer maps (BC7, BC5), maps from texture assets, and a layer's maps by asset
-  reference on `TerrainLayer`; a material for each layer; wetness and snow in the terrain
-  domain (ENV-09); the virtual texture (TERR-06) composing these materials into pages; triplanar
-  projection on steep ground; a terrain entry in `mat_permutation_report`.
+  reference on `TerrainLayer`; a material for each layer; triplanar projection on steep ground;
+  a terrain entry in `mat_permutation_report` (MAT-20). Wetness and snow in the terrain domain
+  are ENV-09's; the virtual texture composing these materials into pages is TERR-06's.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
 
@@ -626,6 +622,25 @@ path; `decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` calls on 10 
 leave at most 10 entries).
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
+
+### MAT-20 Terrain layer maps from assets and a material per layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MAT-10, MAT-08, MAT-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6) for MAT-10's unowned Still-open
+items. The per-layer material needs MAT-08 (bindless) and MAT-09 (module linking); the rest needs
+only MAT-10.
+- Compressed layer maps (BC7, BC5).
+- Layer maps from texture assets, by asset reference on `TerrainLayer`.
+- A material for each layer.
+- Triplanar projection on steep ground.
+- A terrain entry in `mat_permutation_report`'s schema.
+
+Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (terrain domain).
 
 ## Module rules for implementers
 

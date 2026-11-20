@@ -276,7 +276,7 @@ overflow or return NaN on any input. The edge property test fails if the cook dr
 rule or rounds a shared sample to the tile's own step. `euc_terrain` has no dependency on a
 renderer, window or audio crate (`xtask check-server`).
 
-**Built (review).** As above. Provisional on: WPART-01 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **Triangles, not bilinear.** The spec says `sample` is bilinear and also that it matches the
@@ -1347,6 +1347,23 @@ deformation with persistent tyre tracks.
 foliage from time and weather.
 
 **Spec.** Evolution path v3.
+
+### TERR-15 Lit golden views of terrain
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MAT-10 | todo |
+
+**Goal.** Off the P3b → P4 gate; it serves the P4 → P5 gate's crack-free golden views. Filed by the
+MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6). A lit test scene, and golden views of the CDLOD terrain across levels,
+painted layers, and textured layers with normal and surface maps. They are committed to `goldens`
+in a commit of their own, which qa-lead (delegable) approves. TERR-04's and TERR-05's golden checks
+ask for the same scene, so their rulers can carry theirs here.
+
+Still open:
+- Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
+
+**Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
 
 ## Module rules for implementers
 

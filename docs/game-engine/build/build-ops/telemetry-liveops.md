@@ -192,7 +192,7 @@ rollback; locked cvars stay locked.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PKG-01 | review |
+| P3b | L | PKG-01, PLAT-02, PKG-03 | review |
 
 **Goal.** A crash from a shipped Linux client or dedicated server reads as function names. The
 packer publishes each binary's symbol table to a static store keyed by the binary's own GNU
@@ -635,7 +635,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-10 | review |
+| P3b | S | TELE-10 | done |
 
 **Goal.** Lowering consent removes at once what the spool holds that the new level does not cover,
 so nothing spooled before a withdrawal is sent after the player consents again. Rules and tests:
@@ -678,6 +678,8 @@ function in `upload.rs`, written with `Consent`'s methods (`allows_every_class`,
 
 Still open: none for the engine. The person-only review of this consent change was ruled under
 Ollie's delegation in reviews/tele15-expansion-review.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B4 (sample, passed); record `reviews/done-sweep/TELE-15.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### TELE-16 Event schema evolution
 

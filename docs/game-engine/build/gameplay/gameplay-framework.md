@@ -111,7 +111,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | review |
+| P3a | M | GAME-02 | done |
 
 **Goal.** Instant, duration and periodic effects that apply attribute modifiers and tags, stack by
 rule, and expire on the tick.
@@ -121,6 +121,8 @@ rule, and expire on the tick.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Effects are data.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B7 (sample, passed); record `reviews/done-sweep/GAME-05.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-06 Damage pipeline and hit zones
 
@@ -185,7 +187,7 @@ sweeps on animation notifies (the slice's melee weapon).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-02 | review |
+| P3a | M | GAME-02 | done |
 
 **Goal.** Interactables (doors, switches, pickups) with focus, prompts and use requests, enough for
 the slice's ammo and health pickups.
@@ -195,6 +197,8 @@ the slice's ammo and health pickups.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Inventory proper is GAME-17.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A8; record `reviews/done-sweep/GAME-10.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-11 Missions: objectives, fail and retry
 
@@ -306,7 +310,7 @@ lag at 60 and 240 frames a second agrees to 1e-5; `present_cameras` does nothing
 frame time of 0, NaN, infinity or -1 holds the lag; a cut still snaps. Not built: camera shake
 (GAME-30), and interpolating the pawn between ticks (GAME-28, on REND-17), so between ticks the camera
 turns at the frame rate but follows the pawn at the tick rate; the engine calling `present_cameras`
-for windowed clients is GAME-29. Provisional on: GAME-12 (review), INPUT-02 (review).
+for windowed clients is GAME-29.
 
 ### GAME-13 Networked pawn: `euc_gameplay_net`, wire mirrors and predicted movement
 
@@ -1371,7 +1375,7 @@ G5, G10, G11).
     before it, as raw `aim_blend` and `side` passed through `aim_t` and `smooth`, which
     samples the eased curve at sub-tick times.
 - **Follow-up.** A discontinuity on a remote, interpolated pawn is not marked: NETC-26.
-- Provisional on: GAME-24, REND-17 (review).
+- Provisional on: GAME-24 (review).
 
 ### GAME-29 Engine-driven frame presentation for windowed clients
 
@@ -1456,7 +1460,7 @@ G11).
 - **Deviation.** G8 asks for a test that the determinism double run's world has no `Frame`.
   That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
   gameplay harness world and an agent session world instead.
-- Provisional on: GAME-24, GAME-28, REND-17, KERN-07 (review).
+- Provisional on: GAME-24, GAME-28 (review).
 - **Still open.**
   - KERN-07's person check carries here: in the studio, Play a game in Standalone; Pause
     stops its fixed ticks while the window keeps drawing and responding, Step advances
@@ -1558,7 +1562,7 @@ In the bot test, the bot first sees its target at tick 78, the 38th tick of the 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | TILE-06, NAV-14 | review |
+| P3c | L | TILE-06, NAV-14 | done |
 
 **Goal.** A 2D game seen from above gets free movement in world metres (x right, y down) without
 writing its own: a walker that accelerates, brakes, slows on slow ground and faces one of eight
@@ -1831,7 +1835,6 @@ rules (wanted levels, spawns, chase directors) stay out; y-down throughout. A pl
 `move_body` in `lib.rs`. Sim trig is `euc_math::det` only; the camera alone uses platform `exp`, on
 the frame clock. `tests.rs` covers each step rule, the guards, the follower's planning, smoothing
 and early re-plan limit, and `ticks_repeat_exactly` against bits recorded in strict mode.
-Provisional on: TILE-06 (review), NAV-14 (review).
 
 **Follow-ups.** `move_body` and the follower's sight sweep stop splitting at 1024 pieces, so a move
 longer than 1024 × 16 radii in one tick can still reach `move_circle`'s debug assert (release
@@ -1839,6 +1842,8 @@ truncates it and reports it blocked): clamp the delta there and document it, or 
 Add cheap asserts for three guards no test pins yet: fallback ties go to the earlier neighbour in
 STEPS order, grip and drag clamp at zero when `rate × dt > 1`, and the walker's wish is clamped to
 length 1.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B9, with the architect's sign-off for its `engine/layers.ron` row cited from `reviews/game33-expansion-review.md`; record `reviews/done-sweep/GAME-33.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-34 Top-down movement over any collision
 

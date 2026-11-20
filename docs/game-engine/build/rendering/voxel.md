@@ -74,7 +74,7 @@ rectangle, so a map and its neighbours share one material and draw in fewer call
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | VOX-01 | review |
+| M1 | M | VOX-01 | done |
 
 **Goal.** Far areas use a coarser mesh (2x2 and 4x4 pixel blocks with the dominant height and an
 averaged texel), registered with the renderer's mesh LODs.
@@ -84,6 +84,8 @@ averaged texel), registered with the renderer's mesh LODs.
 **Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** After VOX-01 to VOX-03, a game that builds map meshes needs no meshing code of its own.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-b.md` B5 (sample, passed); record `reviews/done-sweep/VOX-03.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### VOX-04 Animated tiles in 3D and figure depth
 

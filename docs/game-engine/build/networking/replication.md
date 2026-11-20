@@ -475,7 +475,7 @@ steps do not list:
   needed; without it `cargo test -p euc_replication_macros` alone did not build.
 - `ConditionId`'s field is `pub(crate)`, so the registry's tests can build a `Custom` condition.
 
-Provisional on: REPL-01, REFL-04, REFL-02, TRAN-01 and ECS-09 (review).
+Provisional on: REPL-01 and ECS-09 (review).
 
 ### REPL-03 Full-state replication (the oracle)
 
@@ -877,7 +877,7 @@ the erased functions and the client decoders. Additions the steps do not list:
   `encode_errors` every tick and logged once; an entity that moves to such a class is despawned
   on clients and loses its `NetId`.
 
-Provisional on: REPL-02, REPL-01, ECS-09, REFL-04, REFL-02 and TRAN-01 (review).
+Provisional on: REPL-02, REPL-01 and ECS-09 (review).
 
 ### REPL-04 Baselines and deltas
 

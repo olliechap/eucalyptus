@@ -135,7 +135,7 @@ like players.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NAV-02 | review |
+| P3a | M | NAV-02 | done |
 
 **Goal.** Moving crates, vehicles parked mid-level and closed shutters carve the tile cache at run
 time with batched dirty regions and atomic tile swaps, and paths in flight repair their corridors.
@@ -145,6 +145,8 @@ time with batched dirty regions and atomic tile swaps, and paths in flight repai
 **Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
 
 **Review.** Rebuilds run on jobs; queries never see a half-built tile.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A11, with the navigation module spec's rebuild-budget lines corrected; record `reviews/done-sweep/NAV-05.md`, on `main` 022822a3 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### NAV-06 Lane graphs
 

@@ -311,6 +311,21 @@ cloud layer.
 
 **Spec.** Evolution path v3.
 
+### ENV-12 GPU wind from a following `WindField`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WTHR-05, ENV-01 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WTHR-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A8). The GPU `WindTexture`
+takes a following field's prevailing wind and per-region speed and gust factors, so VFX and foliage
+see the weather's wind; today it uploads the P2 parameters.
+
+**Tests.** The texture matches `WindField::sample` of a following field within the bound
+`wind_volume_texture_matches_cpu` uses.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (wind).
+
 ## Module rules for implementers
 
 1. `euc_env_water` builds for servers: no renderer or GPU dependency.
