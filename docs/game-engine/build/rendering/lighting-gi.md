@@ -18,17 +18,17 @@
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
-  materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, review).
+  materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, done).
 - Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
   (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
   `bench_city_night_signs` (LGT-05, review).
-- The forward light for translucent passes (REND-07, review): the directional lights and sky
+- The forward light for translucent passes (REND-07, done): the directional lights and sky
   published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
   and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
   probes (LGT-14, review).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, reflection captures and traced reflections, IES and tube lights, night-city
+  the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -87,7 +87,7 @@ truth for every later lighting WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | LGT-03 | done |
 
 **Goal.** Screen-space contact shadows for the sun and nearby lights, and screen-space reflections
 with probe fallback, for the slice's wet night scene.
@@ -100,11 +100,15 @@ with probe fallback, for the slice's wet night scene.
 
 **Built.** Contact shadows traced inline in `lighting.resolve` for the sun and the shadow-mapped local lights (`r.shadow.contact`, `contact_length_m`, `contact_steps`; `LightCommon::contact_shadows`), and `lighting.ssr` (`src/reflections.rs`, `SSR_WGSL`): a GGX visible-normal ray per pixel marched in screen space, last frame's HDR at hits, the probes or the sky elsewhere, denoised by the temporal pass with variance clipping into `lighting.reflections` (`r.gi.reflections` with a new `probes` option, `ssr_steps`, `ssr_max_roughness`). Four competitive rules fix both on and cap their steps at Medium. `view_pos` takes the TAA jitter into account; `brdf_cos` moved to `BRDF_WGSL`, which the reference kernel shares. The reference gains GGX materials and point lights on CPU and GPU. Goldens by FLIP against the reference in `tests/screen_space.rs`, five new reference tests, and the `bench_city_night_rain` benchmarks.
 
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-3.md` C9 to C13, with LGT-17 filed and the competitive budget carried to VER-20; conformance record `reviews/done-sweep/LGT-04.md` against `reviews/lgt04-contact-shadows-ssr.md` and `reviews/lgt04-test-deviations.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### LGT-05 Emissive and area lights
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | LGT-03, LGT-04 | done |
 
 **Goal.** Rectangle and disc area lights (LTC) and emissive meshes counted as lights in the clustered
 list, for floodlights and signage.
@@ -116,6 +120,8 @@ list, for floodlights and signage.
 **Built.** `AreaLight` (rectangle or disc, in nits, one- or two-sided) and `LightDesc::rect`, `disc`, `quad` and `triangle`, packed into the same 64-byte `GpuLight` with kinds 2 to 4; the froxel test adds a one-sided light's half-space, on the GPU and in `assign_lights`. `ltc.rs` is the CPU twin of `LTC_WGSL`: the edge integral with Hill's fit, horizon clipping, the disc's sphere-clipped form factor, and `area_radiance` over the LTC table that `ltc_fit` fits to `brdf_cos` (`examples/fit_ltc.rs` regenerates it). `r.light.area_shading` (`ltc`, or `point` on Low) and `r.light.emissive_meshes`. `EmitterMesh`, `LightingHandle::add_emitter` and `EmissiveMeshLight` turn an instance's emission into at most 32 quad and triangle parts each frame; the resolve writes `lighting.gi_source` without drawn parts' emission, and the history copy, SSGI, SSR and probe bakes read it. Cube shadows from the centre for shadowed rectangles and discs. The reference gains `RefArea` with next-event estimation and per-light MIS. Tests in `tests/area_lights.rs` (the FLIP goldens share LGT-04's rig, now `tests/common`), three new GPU tests, five new reference tests and the LTC unit tests; `bench_city_night_signs`.
 
 **Review.** CPU oracle updated with the GPU path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-4.md` N1 to N5, with LGT-18 filed and the LTC table regenerated byte-equal from `examples/fit_ltc.rs` (N4, `ci-logs/done-sweep/extra-c4-ltc.log`); conformance record `reviews/done-sweep/LGT-05.md` against `reviews/lgt05-area-emissive-lights.md` and `reviews/lgt05-ltc-accuracy.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### LGT-06 Virtual shadow maps
 
@@ -283,6 +289,52 @@ and fog read it in O(1), for weather-scale counts of lit particles, where VFX-07
 `fwd_direct` stops scaling. Size M/L in the design; recorded as L until a person sizes it.
 
 **Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+
+### LGT-17 Reflection captures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-07 | todo |
+
+**Scope.** Parallax-corrected cube-map captures, baked through `bake_probes`' cube renders and
+prefiltered into a GGX mip chain by roughness, placed as box volumes with blend margins. The
+resolve's specular ambient and SSR's miss fallback read the capture that covers the point, else the
+L2 SH probes, else the sky. Whether LGT-14's forward probe binding also takes captures is decided in
+this WP. LGT-04's design proposed this WP (then named LGT-14) and it was never filed. Off the
+P3b → P4 gate. Filed by the LGT-04 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C10).
+
+**Tests.** `ssr_falls_back_to_the_capture_offscreen` (LGT-04 test 3's scene with a capture: `R_off`
+matches the capture's prefiltered radiance, and is sharper than the L2 SH run by a stated measure);
+`capture_prefilter_matches_the_ggx_integral` (CPU against the GPU mip); a bake determinism test.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("What to build" 12).
+
+### LGT-18 Disc lights near their own plane
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | LGT-05 | todo |
+
+**Goal.** A disc light gives a finite result and no more than its true form factor (within a stated
+bound) at points near its plane, on the GPU and the CPU twin. The design's guard ("when
+`|n_l·(p − c)| < 1e-5` the disc gives 0") is in neither twin: WGSL `disc_integral` returns 0 only
+when `abs(l) < 1e-12` (`euc_lighting/src/shaders.rs`:600), and `ltc.rs`:188 does the same. A
+one-sided disc reaches the integral from in-plane points whose rounding comes out positive, the
+horizon test passes for quantised normals, and a two-sided disc skips the one-sided test. In float32
+the cubic's two small roots cancel against `shift`: in the plane the result reaches 8.1e-3 where the
+true form factor is at most 7e-7. The design's 1e-5 guard alone will not cure that band. Off the
+P3b → P4 gate. Filed by the LGT-05 done ruling (`reviews/done-sweep/conformance-ruling-4.md` N2, which has the numbers).
+- Add the design's guard to `area_integral`'s disc branch and `ltc::integral`.
+- Measure the f32 error band against an f64 twin.
+- If the band reaches past 1e-5 m, propose a guard scaled to `|c − p|` in the PR, for a person or
+  the delegate to approve: it changes a binding number.
+
+**Tests.** `disc_in_its_plane_gives_zero` (a rotated disc, points within 1e-5 m of its plane, exactly
+0 one- and two-sided); `disc_near_its_plane_tracks_f64` (offsets 1e-6 to 1e-2 m, finite and within
+measured × 1.3 of the f64 result); on the GPU, test 6's scene asserts every floor pixel is finite.
+N2's golden rule applies if a measured FLIP moves.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (area lights).
 
 ## Module rules for implementers
 

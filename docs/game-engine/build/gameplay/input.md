@@ -204,7 +204,7 @@ device kind changes, for HUD prompts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | INPUT-01 | review |
+| P3b | S | INPUT-01 | done |
 
 **Goal.** The `InputSchema` hash goes into the transport handshake's layout hash as a named
 schema, and a mismatch refuses the connection with `DisconnectReason::LayoutMismatch` before
@@ -289,8 +289,7 @@ The packet-log golden, the wire goldens and the determinism double run pass unto
 dependency in `euc_input`; netcode joins the two (NETC-02). "Codec adapters" is met by
 INPUT-01's `InputBitWriter`/`InputBitReader` impls; say so in the Built paragraph, with
 `Provisional on: INPUT-01` while it is at `review`.
-Person check: the handshake change against the review's sign-off conditions and the R6 tests,
-or a delegated review.
+- Person check (delegated, Decision Maker, 2026-11-20): the handshake change against the review's sign-off conditions and the R6 tests: met, `reviews/input09-pr318-review.md`:24 to :36 (signed off at 9edf1cc) and :90 to :92 (recheck at b366f55, the head merged as eb5352c7).
 
 **Built (2026-11-06).** As the steps say. The v1 hash a layout with no schemas keeps,
 `0x24f0_6995_8125_c2e3` in `no_schemas_keeps_the_v1_hash`, was taken from main's code before the
@@ -300,12 +299,12 @@ change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass un
 `0xFF`. "Codec adapters" is met by INPUT-01's `InputBitWriter`/`InputBitReader` impls for
 `euc_math`'s `BitWriter`/`BitReader`, which the loopback demo already sends frames through.
 
-Provisional on: INPUT-01 (review).
-
 **Still open.**
 - Per-schema hashes in the handshake, so a refusal can name the schema that differs (a wire and handshake change for a person).
 - Whether replication folds its `schema_hash` and `class_table_hash` into the layout as schemas (REPL's call).
-- `InputSchema::new` accepts empty, duplicate and NUL-containing names; NUL lets two schemas share a hash.
+- `InputSchema::new` accepts empty, duplicate and NUL-containing names; NUL lets two schemas share a hash (INPUT-16).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A4, with INPUT-16 filed; record `reviews/done-sweep/INPUT-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-10 Vehicle and mount controls
 
@@ -382,6 +381,22 @@ navigate, confirm and back bound to it is the game's data; the menu widget the f
 asked for is not added, since `euc_ui` draws menus.
 
 Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
+
+### INPUT-16 `InputSchema` name checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | INPUT-01 | todo |
+
+**Goal.** `InputSchema::new` refuses empty, duplicate and NUL-containing button and axis names. With
+NUL, buttons `["a\0", "b"]` and `["a", "\0b"]` hash alike while their indices mean different
+actions, so the handshake would let them connect. Only a game's own names can do this. The pinned
+hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-09 done ruling
+(`reviews/done-sweep/batch4-ruling-a.md` A4).
+
+**Tests.** Empty, duplicate and NUL-containing names are refused; the pinned hash test still passes.
+
+**Spec.** [input.md](../../modules/gameplay/input.md) (schemas).
 
 ## Module rules for implementers
 

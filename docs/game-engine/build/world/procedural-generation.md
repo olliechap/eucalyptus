@@ -29,7 +29,7 @@ it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | review |
+| P4 | M | REFL-02 | done |
 
 **Goal.** Both crates exist with the types every later WP builds on, and a graph can be saved to and
 loaded from a `.procgraph.ron` file with a content hash that caches can key on.
@@ -160,7 +160,7 @@ check-deps`; `cargo run -p xtask -- ci`.
 layout and listing order and nothing else; a stream depends on the seed, the node's stable id and
 the tile only.
 
-**Built (review).** Provisional on: REFL-02 (review). Both crates, as the API block says. Differences
+**Built (review).** Both crates, as the API block says. Differences
 from the module spec's sketch, and the choices made:
 
 - **Parameters are `Params`, not a `ReflectValue`.** A node's parameters are an ordered map of name
@@ -192,8 +192,10 @@ from the module spec's sketch, and the choices made:
   the target and hard limit and no samples; the bench comes with the compiler (PROC-02).
 
 Still open:
-- Person check: qa-lead, or its delegated reviewer, approves the new
-  `verify/baselines/reference/euc_procgen.json` (a protected path).
+- Person check (delegated, Decision Maker, 2026-11-20): baseline rows match the module spec budget table, met
+  (`reviews/done-sweep/batch5-ruling-b.md` B7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B7, with the architect's sign-off (delegated) for the `euc_procgen` and `euc_procgen_nodes_offline` rows and their peer edge in `engine/layers.ron`, and the qa-lead's (delegated) for `verify/baselines/reference/euc_procgen.json`; record `reviews/done-sweep/PROC-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PROC-02 Graph compiler
 

@@ -99,7 +99,7 @@ version 1 converting into it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | VFX-03 | review |
+| P3a | L | VFX-03 | done |
 
 **Goal.** Modules emit WGSL snippets fused per stage into one kernel per effect with a packed
 attribute layout (Slang later, with MAT-09).
@@ -109,6 +109,8 @@ attribute layout (Slang later, with MAT-09).
 **Done when.** `cargo test -p euc_vfx_graph -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Compile errors name the module and parameter. Once cooked VFX lands, put source loading and the compiler behind an `euc_vfx` `tools` feature, so a shipping client loads only cooked effects (rule 7: no runtime shader compilation in shipping builds); `euc_vfx_graph` keeps `ships = true` until then (layer-map review, VFX-03 condition 8).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B10; its GPU test binary (`tests/fused.rs`, L8889) ran 19.31 s in r2, so an adapter was present, with the Review line's `tools`-feature obligation copied into the vfx module spec; record `reviews/done-sweep/VFX-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VFX-05 Attachment, emitters and events
 
@@ -125,7 +127,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 **Review.** Gameplay never waits on the GPU.
 
-**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-16, which the animation build spec does not list yet.
+**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-19.
 
 ### VFX-06 Ribbons, beams and mesh particles
 
@@ -608,7 +610,7 @@ the live count; the example rain's count follows the rain rate.
 **Review.** `euc_vfx` has no edge to `euc_weather` or `euc_env_render` (`check-deps`). The same
 seed gives the same particles at 60 and 144 fps with wind on. No game content in the examples.
 
-**Built (review).** As above. Provisional on: WTHR-05 (review), VFX-04 (review). Choices made
+**Built (review).** As above. Provisional on: WTHR-05 (review). Choices made
 here, for a person to confirm:
 - **Split.** The outline was size L with two interfaces; collision is VFX-20.
 - **No crate edge.** The module spec says the weather reaches VFX as data through the

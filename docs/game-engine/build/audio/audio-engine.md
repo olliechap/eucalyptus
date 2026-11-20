@@ -93,7 +93,7 @@ which records the mix to WAV in headless runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Media can be ADPCM (decoded in the mixer, cheap), and a codec-agnostic `StreamDecoder`
 path (kernel jobs, ring at least 200 ms ahead) streams music and long ambiences instead of keeping
@@ -107,6 +107,13 @@ the allocation test still passes.
 **Done when.** `cargo test -p euc_audio`; `cargo run -p xtask -- ci`.
 
 **Review.** Decoders never run on the device thread except ADPCM.
+
+Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-2.md` C1): the codec
+comes from the media header; rings are allocated per stream at voice start on the game thread
+(capped by `snd.max_streams`), not set aside up front; `stream_min_lead_ms` is one minimum across
+streams.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-2.md` C1 to C7, with the licence-owner's confirmation (delegated) for the audio codecs, and AUD-15 filed; conformance record `reviews/done-sweep/AUD-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### AUD-05 World acoustics adapter
 
@@ -379,6 +386,31 @@ an original or computed waveform, keeping what the tests assert. Add a provenanc
 Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/batch3-ruling-b.md` B5).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (chip synth, `euc_audio_chip`).
+
+### AUD-15 Stream ring bounds and budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** A streamed voice's ring is bounded and counted. `StreamFeed::open` sizes the ring as
+`sample_rate × buffer_ms / 1000` frames (`euc_audio/src/stream.rs`:47 to :49), and `media_format`
+accepts any non-zero `u32` rate for PCM16 and ADPCM (`euc_audio_codec/src/lib.rs`:128), so a 20-byte
+header with rate `u32::MAX` asks for a 32 GiB ring when its voice opens. No in-tree loader reaches
+it (the client streams only Opus, checked to be 48 kHz); a game calling `load_media_streamed` with
+package bytes would. Rings are also outside `snd.memory_budget_mb`, although its help says it covers
+streaming buffers: about 8 MiB at the defaults, about 256 MiB at the settings' maxima. Off the
+P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformance-ruling-2.md` C2, C3).
+- `media_format` refuses rates outside `euc_audio_codec`'s `MIN_SOURCE_RATE..=MAX_SOURCE_RATE` (or
+  8 to 192 kHz).
+- Each ring's bytes are charged to `memory_budget_bytes` when its stream opens and returned when it
+  closes; a stream that does not fit stays virtual. `snd.memory_budget_mb`'s help then holds.
+- The `StreamDecoder` trait doc says: "`decode` must return the same frames however `out` is sized;
+  the soak's bit-identical guarantee depends on it" (C4).
+
+**Tests.** `a_streamed_header_with_an_absurd_rate_is_refused`, `rings_count_against_the_audio_budget`.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (streaming).
 
 ## Module rules for implementers
 

@@ -807,6 +807,9 @@ here, word for word, prefixed with its origin WP id.
 
 Still open:
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
+- Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
+- Person check: LGT-04: `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
 
 ### VER-21 GPU tests fail when an adapter is required
@@ -842,6 +845,24 @@ done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
 in this repository).
+
+### VER-23 Display-machine runs for carried checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** A person on a machine with a display (and the studio where a check names it) runs each
+check carried here, records the game, the studio commit and the OS against it, and files a WP for
+any failure. Off the P3b → P4 gate unless a person puts it on. Filed by the KERN-07 done ruling
+(`reviews/done-sweep/batch5-ruling-a.md` A3); a WP marked done with a display check its acceptance
+does not rest on carries the check here, word for word, prefixed with its origin WP id.
+
+**Done when.** Every Person check below is recorded with its game, studio commit and OS, and each
+failure has a WP.
+
+Still open:
+- Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
 
 ## Module rules for implementers
 

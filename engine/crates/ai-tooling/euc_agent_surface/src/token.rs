@@ -24,6 +24,7 @@
 //!
 //! [`Registry::with_token_verifier`]: crate::Registry::with_token_verifier
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
@@ -291,15 +292,24 @@ fn check_time(claims: &TokenClaims, now_s: u64) -> Result<(), TokenError> {
     Ok(())
 }
 
-/// A registry's view of its caller's token: the claims, and what the token has used.
-#[derive(Clone, Debug)]
-pub(crate) struct Authority {
-    pub verifier: TokenVerifier,
-    pub token: Result<TokenClaims, TokenError>,
+/// What one token has used so far.
+#[derive(Clone, Copy, Debug, Default)]
+struct Usage {
     window_start_ms: u64,
     window_calls: u32,
     capture_bytes: u64,
     session_us: u64,
+}
+
+/// A registry's view of its caller's token: the claims, and what each token has used.
+#[derive(Clone, Debug)]
+pub(crate) struct Authority {
+    pub verifier: TokenVerifier,
+    pub token: Result<TokenClaims, TokenError>,
+    /// Usage by token id. It outlives a presentation, so presenting a token again, or another
+    /// token in between, never gives back what the token has used. Only a token whose signature
+    /// checks gets an entry, so the issuer bounds the map.
+    usage: BTreeMap<[u8; 16], Usage>,
 }
 
 impl Authority {
@@ -307,19 +317,14 @@ impl Authority {
         Self {
             verifier,
             token: Err(TokenError::Missing),
-            window_start_ms: 0,
-            window_calls: 0,
-            capture_bytes: 0,
-            session_us: 0,
+            usage: BTreeMap::new(),
         }
     }
 
-    /// Takes `token` for every later call. Usage starts again from nothing.
+    /// Takes `token` for every later call. Quotas are per token id: a token presented again
+    /// carries on from what it has already used.
     pub fn present(&mut self, token: &str) -> Result<&TokenClaims, TokenError> {
         self.token = self.verifier.verify_signature(token);
-        self.window_calls = 0;
-        self.capture_bytes = 0;
-        self.session_us = 0;
         self.token.as_ref().map_err(Clone::clone)
     }
 
@@ -354,18 +359,19 @@ impl Authority {
             });
         }
         let quotas = claims.quotas;
-        if now_ms.saturating_sub(self.window_start_ms) >= 60_000 {
-            self.window_start_ms = now_ms;
-            self.window_calls = 0;
+        let usage = self.usage.entry(claims.token_id).or_default();
+        if now_ms.saturating_sub(usage.window_start_ms) >= 60_000 {
+            usage.window_start_ms = now_ms;
+            usage.window_calls = 0;
         }
-        if self.window_calls >= quotas.calls_per_min {
-            let left_ms = 60_000 - now_ms.saturating_sub(self.window_start_ms);
+        if usage.window_calls >= quotas.calls_per_min {
+            let left_ms = 60_000 - now_ms.saturating_sub(usage.window_start_ms);
             return Err(ToolError::QuotaExceeded {
                 quota: format!("mcp.quota_calls_per_min ({})", quotas.calls_per_min),
                 retry_after_s: Some(left_ms.div_ceil(1000)),
             });
         }
-        if self.capture_bytes >= u64::from(quotas.capture_mb) << 20
+        if usage.capture_bytes >= u64::from(quotas.capture_mb) << 20
             && permission == Permission::Capture
         {
             return Err(ToolError::QuotaExceeded {
@@ -373,30 +379,34 @@ impl Authority {
                 retry_after_s: None,
             });
         }
-        if is_session(permission) && self.session_us >= u64::from(quotas.session_cpu_s) * 1_000_000
+        if is_session(permission) && usage.session_us >= u64::from(quotas.session_cpu_s) * 1_000_000
         {
             return Err(ToolError::QuotaExceeded {
                 quota: format!("mcp.quota_session_cpu_s ({})", quotas.session_cpu_s),
                 retry_after_s: None,
             });
         }
-        self.window_calls += 1;
+        usage.window_calls += 1;
         Ok(())
     }
 
-    /// Counts what an admitted call used.
+    /// Counts what an admitted call used, against the token held now.
     pub fn record(
         &mut self,
         permission: Permission,
         duration_us: u64,
         output: Option<&ToolOutput>,
     ) {
+        let Ok(claims) = &self.token else {
+            return;
+        };
+        let usage = self.usage.entry(claims.token_id).or_default();
         if let Some(output) = output {
             let bytes: usize = output.images.iter().map(|image| image.bytes.len()).sum();
-            self.capture_bytes += bytes as u64;
+            usage.capture_bytes += bytes as u64;
         }
         if is_session(permission) {
-            self.session_us += duration_us;
+            usage.session_us += duration_us;
         }
     }
 }
