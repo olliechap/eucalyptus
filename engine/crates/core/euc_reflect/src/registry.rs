@@ -67,8 +67,13 @@ pub struct FieldInfo {
     pub doc: &'static str,
     /// The field's type itself, from the derive: `<FieldType as Reflect>::type_info`. Read it
     /// with [`FieldInfo::field_type`]. `None` for a field described by hand, and for a
-    /// derived field whose type names `Self` or a generic parameter of its holder.
+    /// derived field whose type names a generic parameter or a lifetime of its holder (which
+    /// is marked `type_unrecorded`).
     pub type_info: Option<fn() -> &'static TypeInfo>,
+    /// A derived field whose type the derive could not record, because it names a generic
+    /// parameter or a lifetime of its holder. The versioned encoding refuses such a field: it
+    /// cannot tell what the field holds, and it never guesses from `type_name`.
+    pub type_unrecorded: bool,
 }
 
 /// The fields a person reads. `type_info` is left out: a function pointer prints as an
@@ -110,12 +115,22 @@ impl FieldInfo {
             optional: false,
             doc: "",
             type_info: None,
+            type_unrecorded: false,
         }
     }
 
+    /// Marks a derived field whose type cannot be recorded (see `type_unrecorded`). The
+    /// derive calls this.
+    pub const fn with_type_unrecorded(mut self) -> Self {
+        self.type_unrecorded = true;
+        self
+    }
+
     /// Says which type the field has, as that type's `Reflect::type_info`. The derive calls
-    /// this; a function is stored, not the `TypeInfo`, so a type that holds itself through a
-    /// container still has a constant description.
+    /// this, and a `Reflect` impl written by hand should too
+    /// (`.with_type_info(<Lock as Reflect>::type_info)`): it is how a field gives the versioned
+    /// encoding its type. A function is stored, not the `TypeInfo`, so a type that holds itself
+    /// through a container still has a constant description.
     pub const fn with_type_info(mut self, type_info: fn() -> &'static TypeInfo) -> Self {
         self.type_info = Some(type_info);
         self

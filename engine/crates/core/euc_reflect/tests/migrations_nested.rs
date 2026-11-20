@@ -154,27 +154,15 @@ fn registry() -> TypeRegistry {
 
 fn migrations() -> MigrationSet {
     let mut set = MigrationSet::new();
-    set.add(Migration {
-        type_path: "nested::locks::Lock",
-        from: 1,
-        apply: lock_1_to_2,
-        writes: &[],
-    })
+    set.add(Migration::new("nested::locks::Lock", 1, lock_1_to_2))
+        .unwrap();
+    set.add(
+        Migration::new("nested::Vault", 1, vault_1_to_2)
+            .writes(&[("nested::Case", 1), ("nested::locks::Lock", 2)]),
+    )
     .unwrap();
-    set.add(Migration {
-        type_path: "nested::Vault",
-        from: 1,
-        apply: vault_1_to_2,
-        writes: &[("nested::Case", 1), ("nested::locks::Lock", 2)],
-    })
-    .unwrap();
-    set.add(Migration {
-        type_path: "nested::Crate",
-        from: 1,
-        apply: crate_1_to_2,
-        writes: &[],
-    })
-    .unwrap();
+    set.add(Migration::new("nested::Crate", 1, crate_1_to_2))
+        .unwrap();
     set
 }
 
@@ -340,13 +328,20 @@ fn by_hand(written: &'static str) -> &'static TypeInfo {
 }
 
 #[test]
-fn a_hand_written_field_resolves_by_its_last_segment() {
+fn a_hand_written_field_resolves_by_whole_trailing_segments() {
     let mut registry = TypeRegistry::new();
     registry.register::<locks::Lock>();
-    for written in ["nested::locks::Lock", "locks::Lock", "Lock"] {
+    let old = strukt("Chest", vec![("lock", old_lock(7))]);
+    let current = strukt("Chest", vec![("lock", new_lock("0007"))]);
+    for written in [
+        "nested::locks::Lock",
+        "locks::Lock",
+        "Lock",
+        "crate::locks::Lock",
+        "self::Lock",
+        "super::super::locks::Lock",
+    ] {
         let info = by_hand(written);
-        let old = strukt("Chest", vec![("lock", old_lock(7))]);
-        let current = strukt("Chest", vec![("lock", new_lock("0007"))]);
         assert_eq!(
             encode_versioned(info, &current, &registry).unwrap(),
             stored(
@@ -362,20 +357,54 @@ fn a_hand_written_field_resolves_by_its_last_segment() {
             "{written}"
         );
     }
-    // A name no registered type has is a field with nothing to migrate.
-    let info = by_hand("Vec<locks::Lock>");
-    let value = strukt("Chest", vec![("lock", Value::List(vec![]))]);
+    // A written path whose segments do not end a registered path names no registered type,
+    // even when its last segment is one's short name: `other::Lock` is not `locks::Lock`.
+    for written in [
+        "other::Lock",
+        "nested::other::Lock",
+        "ocks::Lock",
+        "Vec<locks::Lock>",
+    ] {
+        let info = by_hand(written);
+        assert_eq!(
+            encode_versioned(info, &current, &registry).unwrap(),
+            stored(&[("nested::Chest", 1)], &current),
+            "{written}"
+        );
+        let bytes = stored(&[("nested::Chest", 1)], &current);
+        assert_eq!(
+            decode_versioned(&bytes, info, &registry, &migrations()).unwrap(),
+            current,
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn a_hand_written_field_can_give_its_type_itself() {
+    // With the type given, the written name is not consulted: it may be anything, and a
+    // second registered `Lock` does not make it ambiguous.
+    let fields: &'static [FieldInfo] = Box::leak(Box::new([
+        FieldInfo::new("lock", "Lock").with_type_info(<locks::Lock as Reflect>::type_info)
+    ]));
+    let info: &'static TypeInfo = Box::leak(Box::new(
+        TypeInfo::leaf("Chest", TypeKind::Struct)
+            .with_path("nested::Chest")
+            .with_fields(fields),
+    ));
+    let old = strukt("Chest", vec![("lock", old_lock(7))]);
+    let bytes = stored(&[("nested::Chest", 1), ("nested::locks::Lock", 1)], &old);
     assert_eq!(
-        encode_versioned(info, &value, &registry).unwrap(),
-        stored(&[("nested::Chest", 1)], &value)
+        decode_versioned(&bytes, info, &registry(), &migrations()).unwrap(),
+        strukt("Chest", vec![("lock", new_lock("0007"))])
     );
 }
 
 #[test]
 fn a_hand_written_field_two_types_could_answer_to_is_an_error_both_ways() {
-    // Both locks are registered, so `Lock` and `shared::Lock` name neither one.
+    // Both locks are registered, so `Lock` names neither one.
     let registry = registry();
-    for written in ["Lock", "shared::Lock"] {
+    for written in ["Lock", "self::Lock"] {
         let info = by_hand(written);
         let value = strukt("Chest", vec![("lock", new_lock("1"))]);
         let error = encode_versioned(info, &value, &registry).unwrap_err();
@@ -388,10 +417,154 @@ fn a_hand_written_field_two_types_could_answer_to_is_an_error_both_ways() {
         let error = decode_versioned(&bytes, info, &registry, &migrations()).unwrap_err();
         assert_eq!(message(&error), text);
     }
-    // The exact path still names one type.
-    let info = by_hand("nested::locks::Lock");
-    let value = strukt("Chest", vec![("lock", new_lock("1"))]);
-    assert!(encode_versioned(info, &value, &registry).is_ok());
+    // One more segment, or the whole path, names one type.
+    for written in ["locks::Lock", "nested::locks::Lock"] {
+        let info = by_hand(written);
+        let value = strukt("Chest", vec![("lock", new_lock("1"))]);
+        assert_eq!(
+            encode_versioned(info, &value, &registry).unwrap(),
+            stored(&[("nested::Chest", 1), ("nested::locks::Lock", 2)], &value),
+            "{written}"
+        );
+    }
+}
+
+/// A newtype around a lock, and a holder of one.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(path = "nested::Sealed")]
+struct Sealed(locks::Lock, i32);
+
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(path = "nested::Yard")]
+struct Yard {
+    sealed: Sealed,
+}
+
+#[test]
+fn a_tuple_struct_is_walked_like_a_struct() {
+    let mut registry = registry();
+    registry.register::<Sealed>();
+    registry.register::<Yard>();
+    let old_sealed = strukt("Sealed", vec![("0", old_lock(9)), ("1", Value::I32(4))]);
+    let sealed = Sealed(
+        locks::Lock {
+            code: "0009".to_string(),
+        },
+        4,
+    );
+    // Writing lists the lock inside the tuple struct, as root and as a field.
+    assert_eq!(
+        encode_versioned(Sealed::type_info(), &sealed.to_value(), &registry).unwrap(),
+        stored(
+            &[("nested::Sealed", 1), ("nested::locks::Lock", 2)],
+            &sealed.to_value()
+        )
+    );
+    // As the root.
+    let bytes = stored(
+        &[("nested::Sealed", 1), ("nested::locks::Lock", 1)],
+        &old_sealed,
+    );
+    let value = decode_versioned(&bytes, Sealed::type_info(), &registry, &migrations()).unwrap();
+    assert_eq!(Sealed::from_value(&value).unwrap(), sealed);
+    // As a field of a struct.
+    let old_yard = strukt("Yard", vec![("sealed", old_sealed)]);
+    let bytes = stored(
+        &[
+            ("nested::Sealed", 1),
+            ("nested::Yard", 1),
+            ("nested::locks::Lock", 1),
+        ],
+        &old_yard,
+    );
+    let value = decode_versioned(&bytes, Yard::type_info(), &registry, &migrations()).unwrap();
+    assert_eq!(Yard::from_value(&value).unwrap(), Yard { sealed });
+}
+
+/// A generic holder: the derive cannot record what `inner` is.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(path = "nested::Holder")]
+struct Holder<T> {
+    count: i32,
+    inner: T,
+}
+
+/// A type that holds itself through a container, beside a lock.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(path = "nested::Tree")]
+struct Tree {
+    kids: Vec<Self>,
+    lock: locks::Lock,
+}
+
+#[test]
+fn a_generic_field_is_refused_both_ways_and_self_is_recorded() {
+    let mut registry = registry();
+    registry.register::<Holder<locks::Lock>>();
+    registry.register::<Tree>();
+    let info = Holder::<locks::Lock>::type_info();
+    // A field that names no parameter is recorded as usual; the generic one is marked.
+    let (count, inner) = (&info.fields[0], &info.fields[1]);
+    assert_eq!(count.field_type().map(|t| t.path), Some("i32"));
+    assert!(!count.type_unrecorded);
+    assert!(inner.type_unrecorded && inner.field_type().is_none());
+
+    let holder = Holder {
+        count: 1,
+        inner: locks::Lock {
+            code: "x".to_string(),
+        },
+    };
+    let error = encode_versioned(info, &holder.to_value(), &registry).unwrap_err();
+    let text = message(&error);
+    assert!(
+        text.contains("`inner`")
+            && text.contains("nested::Holder")
+            && text.contains("a generic field cannot be versioned"),
+        "{text}"
+    );
+    // Loading refuses it too: the old lock is not passed through unmigrated.
+    let old = strukt(
+        "Holder",
+        vec![("count", Value::I32(1)), ("inner", old_lock(3))],
+    );
+    for versions in [
+        &[("nested::Holder", 1)][..],
+        &[("nested::Holder", 1), ("nested::locks::Lock", 1)][..],
+    ] {
+        let error =
+            decode_versioned(&stored(versions, &old), info, &registry, &migrations()).unwrap_err();
+        assert_eq!(message(&error), text);
+    }
+
+    // `Self` in a type with no parameters is the type: `Vec<Self>` is recorded as the
+    // container it is, and the type still writes and loads.
+    let tree = Tree::type_info();
+    assert!(tree.fields.iter().all(|field| !field.type_unrecorded));
+    assert_eq!(
+        tree.fields[0].field_type().map(|t| t.kind),
+        Some(TypeKind::List)
+    );
+    let value = Tree {
+        kids: vec![],
+        lock: locks::Lock {
+            code: "0005".to_string(),
+        },
+    };
+    assert_eq!(
+        encode_versioned(tree, &value.to_value(), &registry).unwrap(),
+        stored(
+            &[("nested::Tree", 1), ("nested::locks::Lock", 2)],
+            &value.to_value()
+        )
+    );
+    let old = strukt(
+        "Tree",
+        vec![("kids", Value::List(vec![])), ("lock", old_lock(5))],
+    );
+    let bytes = stored(&[("nested::Tree", 1), ("nested::locks::Lock", 1)], &old);
+    let loaded = decode_versioned(&bytes, tree, &registry, &migrations()).unwrap();
+    assert_eq!(Tree::from_value(&loaded).unwrap(), value);
 }
 
 #[test]
@@ -438,12 +611,77 @@ fn a_listed_type_below_its_version_that_no_value_was_found_for_is_refused() {
 
 #[test]
 fn a_step_that_removes_the_only_value_of_an_old_type_is_refused() {
-    // The crate's step drops its lock. The file still lists the lock at version 1 and no
-    // lock is left to migrate, so the load is refused, not passed with a type unmigrated.
+    // The crate's step drops its lock and does not say so. The file still lists the lock at
+    // version 1 and no lock is left to migrate, so the load is refused, not passed with a
+    // type unmigrated.
     let old = strukt("Crate", vec![("lock", old_lock(5))]);
     let bytes = stored(&[("nested::Crate", 1), ("nested::locks::Lock", 1)], &old);
     let error =
         decode_versioned(&bytes, Crate::type_info(), &registry(), &migrations()).unwrap_err();
+    let text = message(&error);
+    assert!(
+        text.contains("no value of it was found") && text.contains("`drops`"),
+        "{text}"
+    );
+}
+
+/// The lock's step, and the crate's step declaring that it drops the lock.
+fn migrations_with_a_declared_drop() -> MigrationSet {
+    let mut set = MigrationSet::new();
+    set.add(Migration::new("nested::locks::Lock", 1, lock_1_to_2))
+        .unwrap();
+    set.add(Migration::new("nested::Crate", 1, crate_1_to_2).drops(&["nested::locks::Lock"]))
+        .unwrap();
+    set
+}
+
+#[test]
+fn a_step_that_says_it_drops_a_type_may_remove_its_only_value() {
+    let old = strukt("Crate", vec![("lock", old_lock(5))]);
+    let bytes = stored(&[("nested::Crate", 1), ("nested::locks::Lock", 1)], &old);
+    let value = decode_versioned(
+        &bytes,
+        Crate::type_info(),
+        &registry(),
+        &migrations_with_a_declared_drop(),
+    )
+    .unwrap();
+    assert_eq!(Crate::from_value(&value).unwrap(), Crate { count: 0 });
+    // The declaration excuses only the type it names.
+    let bytes = stored(
+        &[
+            ("nested::Crate", 1),
+            ("nested::Vault", 1),
+            ("nested::locks::Lock", 1),
+        ],
+        &old,
+    );
+    let error = decode_versioned(
+        &bytes,
+        Crate::type_info(),
+        &registry(),
+        &migrations_with_a_declared_drop(),
+    )
+    .unwrap_err();
+    assert!(message(&error).contains("nested::Vault"), "{error:?}");
+}
+
+#[test]
+fn a_declared_drop_counts_only_when_its_step_ran() {
+    // The crate is already at version 2, so its step does not run. A lock listed at version
+    // 1 with no value to migrate is refused although a registered step declares the drop.
+    let current = strukt("Crate", vec![("count", Value::I32(3))]);
+    let bytes = stored(
+        &[("nested::Crate", 2), ("nested::locks::Lock", 1)],
+        &current,
+    );
+    let error = decode_versioned(
+        &bytes,
+        Crate::type_info(),
+        &registry(),
+        &migrations_with_a_declared_drop(),
+    )
+    .unwrap_err();
     assert!(
         message(&error).contains("no value of it was found"),
         "{error:?}"

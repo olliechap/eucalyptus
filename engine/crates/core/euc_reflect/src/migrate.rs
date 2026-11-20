@@ -18,21 +18,27 @@
 //! body: `to_binary` of the value
 //! ```
 //!
-//! Nested types are found by walking struct fields. A derived field carries its type
-//! ([`FieldInfo::field_type`]), so the nested type is known however the source spelt it; it
-//! must be in the [`TypeRegistry`], and one that is not is an error. A field described by hand
-//! is looked up by its written name, and a name more than one registered type could answer to
-//! is an error too. No field with a versioned type is skipped silently, when writing or when
-//! loading. On load, a type the file lists at an older version must be met on the walk: a
-//! listed type whose value was never found to migrate fails the load.
+//! Nested types are found by walking the fields of structs and tuple structs. A derived field
+//! carries its type ([`FieldInfo::field_type`]), so the nested type is known however the
+//! source spelt it; it must be in the [`TypeRegistry`], and one that is not is an error. A
+//! derived field whose type names a generic parameter of its holder cannot be recorded and is
+//! an error. A field described by hand gives its type with [`FieldInfo::with_type_info`];
+//! without it, its written name is matched against the registered paths by whole trailing
+//! segments, and more than one match is an error. No field of a struct or tuple struct is
+//! skipped silently, when writing or when loading.
 //!
-//! A value inside a container (`Vec<T>`, `Option<T>`) or an enum variant is not reached by the
-//! walk, because their `TypeInfo` does not name the element type yet (ECS-21): a change to
-//! such a type is migrated by the type that holds the container.
+//! On load, a type the file lists at another version than the build's must be met on the
+//! walk, or be named in the `drops` of a step that ran. A listed type whose value was never
+//! found to migrate fails the load.
+//!
+//! A value inside a container (`Vec<T>`, `Option<T>`) or an enum variant is not reached by
+//! either walk: a container's `TypeInfo` does not name its element type yet, and the walks do
+//! not enter variant payloads. A change to such a type is migrated by the type that holds
+//! it. REFL-14 closes this; no save format with a versioned type inside a container or a
+//! variant should adopt this encoding before it does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::registry::{short_name, NameError};
 use crate::{
     from_binary, to_binary, FieldInfo, ReflectError, TypeInfo, TypeKind, TypeRegistry, Value,
 };
@@ -46,7 +52,22 @@ pub const VERSIONED_FORMAT: u8 = 1;
 ///
 /// Migrations are code, registered at startup, and reviewed by a person: they are the only
 /// place old data is reinterpreted.
+///
+/// Built with [`Migration::new`] and the `writes` and `drops` builders; `#[non_exhaustive]`,
+/// so a new field does not break the migrations games have written.
+///
+/// ```
+/// use euc_reflect::{Migration, ReflectError, Value};
+/// fn crate_1_to_2(_value: &mut Value) -> Result<(), ReflectError> {
+///     Ok(())
+/// }
+/// const STEP: Migration = Migration::new("game::Crate", 1, crate_1_to_2)
+///     .writes(&[("game::Label", 1)])
+///     .drops(&["game::Lock"]);
+/// assert_eq!((STEP.from, STEP.drops), (1, &["game::Lock"][..]));
+/// ```
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct Migration {
     /// The type's [`TypeInfo::path`].
     pub type_path: &'static str,
@@ -62,7 +83,54 @@ pub struct Migration {
     /// field that was there before the chain keeps the version the file gives its type, so a
     /// file that also holds an older value of the same type migrates each from the right
     /// version.
+    ///
+    /// Two limits, both because a created field is told by its name being new:
+    ///
+    /// - A step that replaces a value in place, under a field name that was already there,
+    ///   is read at the file's version of the type whenever the file lists that type. Give
+    ///   the replaced value a new field name, or write it in the layout the file's version
+    ///   has.
+    /// - A created field whose type is not named here is read at the file's version of its
+    ///   type, or at the current one when the file does not list it. Always name the types
+    ///   of the values a step creates: an unnamed one is read in the wrong layout once its
+    ///   type's version goes up.
     pub writes: &'static [(&'static str, u16)],
+    /// The types of nested values this step removes, by path. Loading refuses a file that
+    /// lists a type at an older version when no value of it was found to migrate, because a
+    /// value the walk could not reach looks the same as one that is gone. A step that drops
+    /// a field of a versioned type on purpose names the type here, and the load then accepts
+    /// that no value of it is left. Only a step that ran counts.
+    pub drops: &'static [&'static str],
+}
+
+impl Migration {
+    /// A step for the type at `type_path` from version `from` to `from + 1`, which creates
+    /// and drops no nested values.
+    pub const fn new(
+        type_path: &'static str,
+        from: u16,
+        apply: fn(&mut Value) -> Result<(), ReflectError>,
+    ) -> Self {
+        Self {
+            type_path,
+            from,
+            apply,
+            writes: &[],
+            drops: &[],
+        }
+    }
+
+    /// Names the nested values the step creates (see the `writes` field).
+    pub const fn writes(mut self, writes: &'static [(&'static str, u16)]) -> Self {
+        self.writes = writes;
+        self
+    }
+
+    /// Names the types of the nested values the step removes (see the `drops` field).
+    pub const fn drops(mut self, drops: &'static [&'static str]) -> Self {
+        self.drops = drops;
+        self
+    }
 }
 
 impl std::fmt::Debug for Migration {
@@ -168,17 +236,24 @@ impl MigrationSet {
         from: u16,
         value: &mut Value,
     ) -> Result<(), ReflectError> {
-        self.run_chain(info, from, value, &mut BTreeMap::new())
+        self.run_chain(
+            info,
+            from,
+            value,
+            &mut BTreeMap::new(),
+            &mut BTreeSet::new(),
+        )
     }
 
     /// [`Self::migrate`], noting in `written` the nested values the steps say they created
-    /// (the first step to name a type wins).
+    /// (the first step to name a type wins) and in `dropped` the types they say they removed.
     fn run_chain(
         &self,
         info: &TypeInfo,
         from: u16,
         value: &mut Value,
         written: &mut BTreeMap<&'static str, u16>,
+        dropped: &mut BTreeSet<&'static str>,
     ) -> Result<(), ReflectError> {
         if from > info.version {
             return Err(ReflectError::FutureVersion {
@@ -205,6 +280,7 @@ impl MigrationSet {
             for (path, version) in migration.writes {
                 written.entry(path).or_insert(*version);
             }
+            dropped.extend(migration.drops);
         }
         Ok(())
     }
@@ -215,17 +291,27 @@ impl MigrationSet {
 ///
 /// A derived field says which type it has ([`FieldInfo::field_type`]), so the type is found
 /// by identity however the source spelt it. Such a type must be registered: one that is not
-/// would be left out of [`MigrationSet::check`], so it is an error, not a skip.
+/// would be left out of [`MigrationSet::check`], so it is an error, not a skip. A derived
+/// field whose type the derive could not record (it names a generic parameter of its holder)
+/// is an error as well: nothing says what it holds, and it is never guessed from its name.
 ///
-/// A field described by hand has only its written `type_name`. That is looked up as a path,
-/// then by its last segment, so `locks::Lock` finds `game::locks::Lock`. A segment that more
-/// than one registered type has is an error: the field's type is one of them and nothing
-/// says which. A name no registered type has is a field with nothing to migrate.
+/// A field described by hand without [`FieldInfo::with_type_info`] has only its written
+/// `type_name`. That is matched against the registered paths by whole trailing segments, so
+/// `locks::Lock` finds `game::locks::Lock` and `other::Lock` does not. More than one match is
+/// an error: the field's type is one of them and nothing says which. No match is a field
+/// with nothing to migrate.
 fn field_type(
     holder: &TypeInfo,
     field: &FieldInfo,
     registry: &TypeRegistry,
 ) -> Result<Option<&'static TypeInfo>, ReflectError> {
+    if field.type_unrecorded {
+        return Err(ReflectError::Migration(format!(
+            "field `{}` of {} is written as `{}`, which names a generic parameter of its \
+             holder: a generic field cannot be versioned, because nothing records what it holds",
+            field.name, holder.path, field.type_name
+        )));
+    }
     if let Some(info) = field.field_type() {
         return match info.kind {
             TypeKind::Struct | TypeKind::TupleStruct | TypeKind::Enum => {
@@ -238,7 +324,7 @@ fn field_type(
                 }
                 Ok(Some(info))
             }
-            // Containers do not name their element type yet (ECS-21): see the module doc.
+            // Containers do not name their element type yet (REFL-14): see the module doc.
             TypeKind::Primitive
             | TypeKind::List
             | TypeKind::Map
@@ -246,21 +332,35 @@ fn field_type(
             | TypeKind::Opaque => Ok(None),
         };
     }
-    if let Some(info) = registry.get(field.type_name) {
-        return Ok(Some(info));
+    let mut written = field.type_name;
+    while let Some(rest) = ["crate::", "self::", "super::"]
+        .iter()
+        .find_map(|prefix| written.strip_prefix(prefix))
+    {
+        written = rest;
     }
-    match registry.resolve(short_name(field.type_name)) {
-        Ok(info) => Ok(Some(info)),
-        Err(NameError::Ambiguous { candidates, .. }) => Err(ReflectError::Migration(format!(
-            "field `{}` of {} is written as `{}`, which could be any of {}; its version \
-             cannot be recorded or migrated",
-            field.name,
-            holder.path,
-            field.type_name,
-            candidates.join(", ")
-        ))),
-        Err(_) => Ok(None),
+    // The registered paths that end with the written segments, whole segments only.
+    let mut matches = registry.iter().filter(|info| {
+        info.path
+            .strip_suffix(written)
+            .is_some_and(|before| before.is_empty() || before.ends_with("::"))
+    });
+    let Some(first) = matches.next() else {
+        return Ok(None);
+    };
+    let others: Vec<&str> = matches.map(|info| info.path).collect();
+    if others.is_empty() {
+        return Ok(Some(first));
     }
+    Err(ReflectError::Migration(format!(
+        "field `{}` of {} is written as `{}`, which could be any of {}, {}; its version \
+         cannot be recorded or migrated",
+        field.name,
+        holder.path,
+        field.type_name,
+        first.path,
+        others.join(", ")
+    )))
 }
 
 fn too_deep() -> ReflectError {
@@ -372,15 +472,20 @@ pub fn decode_versioned(
         registry,
         migrations,
         walked: BTreeSet::new(),
+        dropped: BTreeSet::new(),
     };
     walk.migrate_tree(info, root_version, &mut value, None, 0)?;
     // Every type the file lists at another version than this build's must have been met on
-    // the walk, where its chain ran. One that was not would load as it was stored.
+    // the walk, where its chain ran, or be one a step that ran says it dropped. Any other
+    // would load as it was stored.
     for (path, version) in &stored {
         let Some(listed) = registry.get(path) else {
             continue;
         };
-        if *version == listed.version || walk.walked.contains(listed.path) {
+        if *version == listed.version
+            || walk.walked.contains(listed.path)
+            || walk.dropped.contains(listed.path)
+        {
             continue;
         }
         if *version > listed.version {
@@ -392,7 +497,7 @@ pub fn decode_versioned(
         }
         return Err(ReflectError::Migration(format!(
             "{} is stored at version {version}, below this build's {}, and no value of it \
-             was found to migrate",
+             was found to migrate; a step that removes its values names it in `drops`",
             listed.path, listed.version
         )));
     }
@@ -407,6 +512,8 @@ struct Walk<'a> {
     migrations: &'a MigrationSet,
     /// The types a value of which the walk met and brought to the current version.
     walked: BTreeSet<&'static str>,
+    /// The types the steps that ran say they dropped.
+    dropped: BTreeSet<&'static str>,
 }
 
 impl Walk<'_> {
@@ -437,9 +544,11 @@ impl Walk<'_> {
             _ => BTreeSet::new(),
         };
         let mut written = BTreeMap::new();
-        self.migrations.run_chain(info, from, value, &mut written)?;
+        self.migrations
+            .run_chain(info, from, value, &mut written, &mut self.dropped)?;
         self.walked.insert(info.path);
-        if info.kind != TypeKind::Struct {
+        // A tuple struct's value is a struct too, with its fields named `0`, `1`, ...
+        if !matches!(info.kind, TypeKind::Struct | TypeKind::TupleStruct) {
             return Ok(());
         }
         let Value::Struct { fields, .. } = value else {
