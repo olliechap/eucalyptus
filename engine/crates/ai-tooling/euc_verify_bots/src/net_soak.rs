@@ -398,8 +398,11 @@ pub struct EndState {
     /// Clients whose players do not match the server's, with the worst distance in metres.
     pub mismatched: Vec<(usize, f64)>,
     pub max_distance_m: f64,
-    /// Players that pushed another at least once (their running push total moved).
+    /// Players another pushed at least once (their running push total moved).
     pub pushed_players: u64,
+    /// Ticks on which a player's push total moved, the least, median and most over the players.
+    /// Reported.
+    pub pushed_ticks: [u64; 3],
     pub confirmed_hits: u64,
     /// The furthest any player walked from its start, metres: bots that never move pass nothing.
     pub min_travel_m: f64,
@@ -670,8 +673,11 @@ impl SoakReport {
             self.anticheat.seats,
         );
         out += &format!(
-            "  players: {} pushed another, {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            "  players: {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
             self.end_state.pushed_players,
+            self.end_state.pushed_ticks[0],
+            self.end_state.pushed_ticks[1],
+            self.end_state.pushed_ticks[2],
             self.end_state.confirmed_hits,
             self.end_state.min_travel_m,
             self.end_state.max_distance_m,
@@ -773,6 +779,129 @@ struct Track {
     turn_rad: f32,
     pushed: Option<[f64; 3]>,
     pushed_ever: bool,
+    pushed_ticks: u64,
+}
+
+/// The per-client push trace (PHYS-25 PR B's R97 and R111 of
+/// `reviews/phys25-prb-measurement-plan-review.md`), printed when `EUC_SOAK_PUSH_TRACE` is set;
+/// it only reads the server's components and the clients' correction reports. Per
+/// client: its least gap to any other pawn, and every tick its push total moved, classed by how
+/// the overlap arose: at spawn (the first 5 frames), at a discontinuity of either pawn (the last
+/// 2 ticks), carried (the pair already inside depenetration's reach, the 2 cm skin, at the
+/// previous frame), or by both moving in
+/// the same tick.
+struct PushTrace {
+    on: bool,
+    prev: Vec<Option<[f64; 3]>>,
+    pushed: Vec<Option<[f64; 3]>>,
+    least: Vec<(f64, usize, u64)>,
+    events: Vec<Vec<(u64, usize, &'static str, f64)>>,
+    /// Each client's largest correction, metres, and the frame it came.
+    largest: Vec<(f32, u64)>,
+}
+
+impl PushTrace {
+    fn new(n: usize) -> Self {
+        Self {
+            on: std::env::var_os("EUC_SOAK_PUSH_TRACE").is_some(),
+            prev: vec![None; n],
+            pushed: vec![None; n],
+            least: vec![(f64::INFINITY, 0, 0); n],
+            events: vec![Vec::new(); n],
+            largest: vec![(0.0, 0); n],
+        }
+    }
+
+    fn observe(&mut self, server: &World, pawns: &[Entity], frame: u64) {
+        if !self.on {
+            return;
+        }
+        let pos = |e: Entity| {
+            server
+                .get::<WorldTransform>(e)
+                .map(|a| [a.position.0.x, a.position.0.y, a.position.0.z])
+        };
+        let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]) - 0.7;
+        let cur: Vec<_> = pawns.iter().map(|&e| pos(e)).collect();
+        let motion: Vec<_> = pawns
+            .iter()
+            .map(|&e| server.get::<euc_netcode::ServerMotion>(e).copied())
+            .collect();
+        for i in 0..pawns.len() {
+            let Some(p) = cur[i] else { continue };
+            let mut near = (f64::INFINITY, 0usize);
+            for (j, q) in cur.iter().enumerate() {
+                if let Some(q) = q
+                    && j != i
+                {
+                    let g = flat(p, *q);
+                    if g < near.0 {
+                        near = (g, j);
+                    }
+                }
+            }
+            if near.0 < self.least[i].0 {
+                self.least[i] = (near.0, near.1, frame);
+            }
+            let Some(m) = motion[i] else { continue };
+            let total = [m.pushed.x, m.pushed.y, m.pushed.z];
+            if self.pushed[i].is_some_and(|last| last != total) {
+                let j = near.1;
+                let recent = |k: usize| {
+                    motion[k]
+                        .and_then(|m| m.discontinuity_tick)
+                        .is_some_and(|d| m.tick.saturating_sub(d) <= 2)
+                };
+                let how = if frame < 5 {
+                    "spawn"
+                } else if recent(i) || recent(j) {
+                    "discontinuity"
+                } else if let (Some(a), Some(b)) = (self.prev[i], self.prev[j])
+                    && flat(a, b) < 0.02
+                {
+                    "carried"
+                } else {
+                    "same tick"
+                };
+                self.events[i].push((m.tick, j, how, near.0));
+            }
+            self.pushed[i] = Some(total);
+        }
+        self.prev = cur;
+    }
+
+    fn correction(&mut self, i: usize, frame: u64, moved: f32) {
+        if self.on && moved > self.largest[i].0 {
+            self.largest[i] = (moved, frame);
+        }
+    }
+
+    fn print(&self) {
+        if !self.on {
+            return;
+        }
+        for (i, ev) in self.events.iter().enumerate() {
+            let (g, j, f) = self.least[i];
+            let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+            for e in ev {
+                *by.entry(e.2).or_default() += 1;
+            }
+            println!(
+                "push trace: client {i}: pushed on {} ticks {by:?}; least gap {g:.4} m to client {j} at frame {f}; first {:?}",
+                ev.len(),
+                ev.first()
+            );
+        }
+        for (i, &(m, f)) in self.largest.iter().enumerate() {
+            let near: Vec<_> = self.events[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f + 30)
+                .collect();
+            println!(
+                "correction trace: client {i}: largest {m:.3} m at frame {f}; its pushes within 30 ticks {near:?}"
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1005,6 +1134,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     }
     // T0.
     let mut tracks: Vec<Track> = (0..n).map(|_| Track::default()).collect();
+    let mut push_trace = PushTrace::new(n);
     for (i, t) in tracks.iter_mut().enumerate() {
         t.t0 = counters(&scene, i);
         t.edge = t.t0;
@@ -1125,6 +1255,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
+        push_trace.observe(&lock(&scene.server_world), &scene.pawns, frame);
         shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns, None);
         for (i, t) in tracks.iter_mut().enumerate() {
             t.sends
@@ -1199,6 +1330,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         })
                         .unwrap_or((0.0, 0.0));
                     row.max_correction_m = row.max_correction_m.max(moved);
+                    push_trace.correction(i, frame, moved);
                     corrected_m.push(moved);
                     row.max_drawn_snap_m = row.max_drawn_snap_m.max(drawn);
                     if f64::from(drawn) > budgets.snap_m {
@@ -1368,6 +1500,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     let pushed = [motion.pushed.x, motion.pushed.y, motion.pushed.z];
                     if t.pushed.is_some_and(|last| last != pushed) {
                         t.pushed_ever = true;
+                        t.pushed_ticks += 1;
                     }
                     t.pushed = Some(pushed);
                 }
@@ -1578,6 +1711,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
     }
     report.end_state.pushed_players = tracks.iter().filter(|t| t.pushed_ever).count() as u64;
+    let mut ticks_pushed: Vec<u64> = tracks.iter().map(|t| t.pushed_ticks).collect();
+    ticks_pushed.sort_unstable();
+    if let (Some(&least), Some(&most)) = (ticks_pushed.first(), ticks_pushed.last()) {
+        report.end_state.pushed_ticks = [least, ticks_pushed[ticks_pushed.len() / 2], most];
+    }
+    push_trace.print();
     report.end_state.confirmed_hits = confirmed_hits;
     report.end_state.min_travel_m = tracks
         .iter()
