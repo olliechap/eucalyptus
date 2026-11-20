@@ -85,7 +85,7 @@ Notes from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | AGENT-01 | review |
+| M1 | M | AGENT-01 | done |
 
 **Goal.** Starting a task creates a git worktree on `agents/<task>`, and submitting it refuses a diff
 that touches a path outside the task's write set.
@@ -109,6 +109,8 @@ list of 20 path tricks (`..`, symlinks, case, renames out of the set) all reject
 **Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Review.** Never runs `git push` or touches the main worktree's index.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A8; record `reviews/done-sweep/AGENT-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### AGENT-03 Provenance trailers and `xtask provenance verify`
 

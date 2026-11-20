@@ -619,6 +619,27 @@ the P3b → P4 gate. Filed by the MEM-04 done ruling (`reviews/done-sweep/batch4
 
 **Spec.** [memory.md](../../modules/core/memory.md) (arenas).
 
+### MEM-15 Virtual range and virtual frame arena tests under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | MEM-03 | todo |
+
+**Goal.** Run the `VirtualRange` and virtual frame arena tests under Miri, now that MEM-06 gave
+`VirtualRange` a Miri backend; the exclusion's ground is stale. Off the P3b → P4 gate. Filed by the
+MEM-03 done-sweep ruling (`reviews/done-sweep/batch5-ruling-a.md` A4). `euc_memory` is a protected
+area: the change needs the `architect` role's sign-off.
+- Run `virtual.rs`'s tests under Miri except the two that need real address space
+  (`reserve_large_commit_small`'s 1 GiB, `dropping_a_range_unmaps_it`'s 256 TiB).
+- Un-ignore the two frame-arena tests with a small reserve under `cfg(miri)`.
+- Correct the stale comments at `virtual.rs`:394, `arena.rs`:390 and :419, the module spec's "the
+  `VirtualRange` tests … are left out" (`memory.md`:31), and `engine/ci/pre-merge.ron`:51 to :52.
+  The last is a qa-lead path, a comment only, and needs the qa-lead's sign-off when built.
+
+**Tests.** The Miri step runs the `virtual.rs` tests and the two frame-arena tests.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (virtual memory).
+
 ## Module rules for implementers
 
 1. A free charges the tag that made the allocation, whatever thread or current tag.

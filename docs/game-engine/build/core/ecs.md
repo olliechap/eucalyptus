@@ -152,7 +152,7 @@ change only).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-02 | review |
+| M1 | L | ECS-02 | done |
 
 **Goal.** A system is a plain function whose parameters declare its access, and the planner reads
 access from those parameters instead of hand-written `reads`/`writes` strings.
@@ -204,6 +204,8 @@ compiles (`cargo build --workspace`); `cargo run -p xtask -- ci`.
 
 **Review.** Access computed from types, not names typed by hand. No new public type from a
 third-party crate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A1; record `reviews/done-sweep/ECS-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-04 Run waves in parallel on kernel jobs
 

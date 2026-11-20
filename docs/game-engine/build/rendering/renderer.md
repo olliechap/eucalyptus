@@ -1194,7 +1194,7 @@ shader's clamp, so a `src` reaching past its texture reads the edge texel on bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | review |
+| P3c | M | REND-18 | done |
 
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
@@ -1286,7 +1286,9 @@ anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves
 `font8x8` is pinned at `=0.3.1` with no default features, and `deny.toml` bans it outside
 `euc_renderer`; the pre-merge `cargo deny` step now checks `bans` too, so `xtask ci` enforces
 the ban. `euc_package`'s notices take the MIT text from the crate's own `LICENSE` file. `new` also
-refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (review).
+refuses a non-finite `order.first`. No golden changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B4, with the licence owner's sign-off (delegated) for the `engine/deny.toml` font8x8 ban and the font8x8 crate, and the qa-lead's sign-off for `engine/ci/pre-merge.ron` cited from `reviews/rend22-pr257-review.md` ("Sign-off confirmation"); the `euc_rhi` change once listed with it is REND-19's; record `reviews/done-sweep/REND-22.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-24 Sprite sheets from a frame table
 
@@ -1448,7 +1450,7 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 `with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
 `a_grid_is_bounded_before_it_is_built` (review R1).
 
-Provisional on: REND-22, APIPE-17 (while they are at `review`).
+Provisional on: APIPE-17 (while it is at `review`).
 
 ### REND-23 Overlay insertion point
 

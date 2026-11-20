@@ -117,7 +117,7 @@ LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NAV-02 | review |
+| P3a | M | NAV-02 | done |
 
 **Goal.** Auto-generated and authored links for mantles, drops and ladders, door and gate states that
 open and close links, and traversal events that gameplay animates, so bots use the slice's level
@@ -128,6 +128,8 @@ like players.
 **Done when.** `cargo test -p euc_nav -p euc_nav_build`; `cargo run -p xtask -- ci`.
 
 **Review.** Link costs come from the agent profile, not constants.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A10; record `reviews/done-sweep/NAV-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### NAV-05 Dynamic obstacles and area marking
 
