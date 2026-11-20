@@ -328,16 +328,19 @@ pub struct StepCounts {
 }
 
 /// One input message a client sent, in a soak's send record (NETC-25): its newest frame's tick,
-/// its frame count, clock sync's estimate of the server's tick when it went out, and the hit
-/// claims it carried.
+/// its frame count, clock sync's estimate of the server's tick when it went out, the hit claims
+/// it carried and its newest frame's buttons. All but the estimate are read back from the
+/// encoded message, so they are what it carried.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SentInput {
     pub newest: u64,
     pub frames: u32,
     pub server_tick_estimate: f64,
-    /// The hit claims the message carried: (tick, claims) for each of its newest
-    /// [`crate::CLAIM_REDUNDANCY`] frames that has any, oldest first.
+    /// The hit claims the message carried: (tick, claims) for each frame that carried any
+    /// (only its newest [`crate::CLAIM_REDUNDANCY`] can), oldest first.
     pub claims: Vec<(u64, FrameClaims)>,
+    /// The newest frame's buttons.
+    pub buttons: u64,
 }
 
 struct ClientState {
@@ -723,20 +726,13 @@ impl EnginePlugin for NetcodeClientPlugin {
                             match c.send(st.input, &st.message) {
                                 Err(e) => tracing::warn!("netcode: input send failed: {e:?}"),
                                 Ok(_) => {
-                                    if let (Some(log), Some(newest)) =
-                                        (&mut st.sent_log, st.history.newest_tick())
-                                    {
-                                        log.push(SentInput {
-                                            newest,
-                                            frames: u32::try_from(frames).unwrap_or(u32::MAX),
-                                            server_tick_estimate: st.sync.server_tick_estimate(),
-                                            claims: (newest
-                                                .saturating_sub(crate::CLAIM_REDUNDANCY as u64 - 1)
-                                                ..=newest)
-                                                .map(|t| (t, st.history.claims(t)))
-                                                .filter(|(_, c)| !c.is_empty())
-                                                .collect(),
-                                        });
+                                    if let Some(log) = &mut st.sent_log {
+                                        log.push(sent_input(
+                                            &st.message,
+                                            &st.schema,
+                                            frames,
+                                            st.sync.server_tick_estimate(),
+                                        ));
                                     }
                                 }
                             }
@@ -764,6 +760,33 @@ impl EnginePlugin for NetcodeClientPlugin {
             },
         );
     }
+}
+
+/// A sent message's record, read back from its bytes (NETC-25, soak-only).
+fn sent_input(message: &[u8], schema: &InputSchema, frames: usize, estimate: f64) -> SentInput {
+    let mut sent = SentInput {
+        frames: u32::try_from(frames).unwrap_or(u32::MAX),
+        server_tick_estimate: estimate,
+        ..SentInput::default()
+    };
+    let mut first = true;
+    // Newest first; the record lists the claims oldest first.
+    let read = crate::input::read_message(message, schema, |frame, extra| {
+        if first {
+            sent.newest = frame.tick;
+            sent.buttons = frame.buttons;
+            first = false;
+        }
+        if !extra.claims.is_empty() {
+            sent.claims.push((frame.tick, extra.claims));
+        }
+        crate::input::Visit::Continue
+    });
+    if read.is_err() {
+        tracing::warn!("netcode: a sent input message did not read back");
+    }
+    sent.claims.reverse();
+    sent
 }
 
 /// A neutral frame for `tick`, keeping the buffers.
@@ -930,7 +953,18 @@ pub struct ServerInputs {
     /// While `trace_arrivals` is on: each client's arrivals since the previous take, in order,
     /// replaced at every take.
     pub arrivals: BTreeMap<ConnectionId, Vec<crate::InputTraceEvent>>,
+    /// The transport's poll time for this tick's frame, on the endpoint's clock in
+    /// microseconds: every input read before this tick's take was received by then (NETC-25).
+    pub poll_us: u64,
     pub host: Option<InputFrame>,
+    /// Each connected client's late claims handed over at this take (NETC-25 PR 2): claims from
+    /// frames that arrived after their tick ran synthesised, for gameplay to match to the shot
+    /// the server already fired, for its verdict only. Replaced at every take.
+    pub late_claims: BTreeMap<ConnectionId, Vec<crate::LateClaims>>,
+    /// How long, in ticks after its tick, a late claim may still be matched: the rewind window
+    /// (`netcode.max_rewind_ms` as [`crate::PredictionConfig::ring_ticks`]), 16 at 250 ms and
+    /// 60 Hz.
+    pub late_claim_ticks: u64,
 }
 
 impl euc_ecs::Resource for ServerInputs {}
@@ -962,6 +996,8 @@ struct ServerState {
     host_frame: InputFrame,
     poll_time: Arc<Mutex<NetInstant>>,
     tick_us: f64,
+    /// The late-claim window in ticks (NETC-25 PR 2): the rewind window.
+    late_claim_ticks: u64,
     /// Each connection's `(srtt_ms, rttvar_ms)` from its newest receive.
     rtt: BTreeMap<ConnectionId, (f32, f32)>,
     /// The last ticks' resolved hits, for `netcode_hit` (NETC-08): only with `tools`.
@@ -1086,6 +1122,7 @@ impl NetcodeServerPlugin {
             host_frame: InputFrame::new(0, axes),
             poll_time,
             tick_us: 1e6 / f64::from(hz),
+            late_claim_ticks: config.prediction.ring_ticks() as u64,
             rtt: BTreeMap::new(),
             #[cfg(feature = "tools")]
             hits: HitLog::new(),
@@ -1321,6 +1358,7 @@ impl EnginePlugin for NetcodeServerPlugin {
                     });
                     let arrival = tick as f64 - behind_us / st.tick_us;
                     if let Some(buffer) = st.buffers.get_mut(&msg.connection) {
+                        buffer.set_trace_received_us(msg.packet.received_at.as_micros());
                         buffer.receive(&msg.payload, arrival, tick);
                     }
                 }
@@ -1365,11 +1403,23 @@ impl EnginePlugin for NetcodeServerPlugin {
                 inputs
                     .timing
                     .retain(|conn, _| st.buffers.contains_key(conn));
-                inputs
-                    .arrivals
-                    .retain(|conn, _| st.buffers.contains_key(conn));
                 let trace = inputs.trace_arrivals;
+                if trace {
+                    inputs
+                        .arrivals
+                        .retain(|conn, _| st.buffers.contains_key(conn));
+                } else {
+                    inputs.arrivals.clear();
+                }
+                inputs.poll_us = st.poll_time.lock().map_or(0, |t| t.as_micros());
+                inputs.late_claim_ticks = st.late_claim_ticks;
+                inputs
+                    .late_claims
+                    .retain(|conn, _| st.buffers.contains_key(conn));
                 for (conn, buffer) in &mut st.buffers {
+                    let late = inputs.late_claims.entry(*conn).or_default();
+                    late.clear();
+                    buffer.drain_late_claims(late);
                     if trace {
                         let out = inputs.arrivals.entry(*conn).or_default();
                         out.clear();

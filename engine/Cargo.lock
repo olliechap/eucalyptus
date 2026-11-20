@@ -1353,6 +1353,7 @@ dependencies = [
  "euc_input",
  "euc_kernel",
  "euc_math",
+ "euc_memory",
  "euc_netcode",
  "euc_physics",
  "euc_platform",

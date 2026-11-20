@@ -156,6 +156,9 @@ pub(crate) enum Inputs<'a> {
         /// Each connection's hit claims with this tick's frame.
         claims: Option<&'a BTreeMap<ConnectionId, FrameClaims>>,
         host: Option<&'a InputFrame>,
+        /// The plugin's whole take, when it runs the systems: late claims and timing
+        /// (NETC-25 PR 2).
+        server: Option<&'a crate::ServerInputs>,
     },
 }
 
@@ -195,6 +198,16 @@ impl<'a> PredictionContext<'a> {
                 .and_then(|o| claims.get(&o.0))
                 .map_or(&[], FrameClaims::as_slice),
             _ => &[],
+        }
+    }
+
+    /// On the server, the plugin's take this tick (NETC-25 PR 2): each client's late claims,
+    /// the late-claim window and input timing. `None` on a client, and where the plugin does not
+    /// run the systems.
+    pub fn server_inputs(&self) -> Option<&'a crate::ServerInputs> {
+        match self.inputs {
+            Inputs::Server { server, .. } => server,
+            Inputs::Client(_) => None,
         }
     }
 

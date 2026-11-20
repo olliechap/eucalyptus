@@ -45,6 +45,7 @@ use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, Replicated};
 use euc_transport::NetCodec;
 
+use crate::late::{LateClaimBook, LateClaimSlot};
 use crate::mirror::on_grid;
 
 /// The highest weapon slot. Slot 7 of a key's slot byte is reserved for abilities and effects
@@ -653,6 +654,12 @@ fn step_weapons_with(
         .collect();
     weapons.sort_unstable_by_key(|e| e.to_bits());
     let mut step = WeaponStep::default();
+    // On the server, late claims (NETC-25 PR 2): each client-owned pawn's book.
+    let mut late = server.then(|| {
+        let mut book = LateClaimSlot::take(world);
+        book.begin(world, cx.server_inputs(), &pawns, cx.tick);
+        book
+    });
     // On the server, which of each pawn's claims this tick matched a shot.
     let mut matched: std::collections::BTreeMap<u64, [bool; MAX_CLAIMS_PER_FRAME]> =
         std::collections::BTreeMap::new();
@@ -728,11 +735,26 @@ fn step_weapons_with(
             if judge {
                 let traces = world.remove_resource::<HitscanTraces>().unwrap_or_default();
                 let used = matched.entry(pawn.to_bits()).or_default();
-                judge_claims(world, cx, (e, pawn, binding.slot), &traces.0, shot, used);
+                judge_claims(
+                    world,
+                    cx,
+                    (e, pawn, binding.slot),
+                    &traces.0,
+                    shot,
+                    used,
+                    late.as_deref_mut(),
+                );
             }
             if !overdrawn.is_empty() {
                 let used = matched.entry(pawn.to_bits()).or_default();
-                reject_overdrawn(world, cx, (e, pawn, binding.slot), &overdrawn, used);
+                reject_overdrawn(
+                    world,
+                    cx,
+                    (e, pawn, binding.slot),
+                    &overdrawn,
+                    used,
+                    late.as_deref_mut(),
+                );
             }
         } else {
             predict_fire(world, e, &w, def, &step, binding.slot, cx);
@@ -785,6 +807,10 @@ fn step_weapons_with(
     }
     if server {
         count_unmatched(world, cx, &pawns, &matched);
+    }
+    if let Some(mut late) = late {
+        late.settle(world, cx.server_inputs(), cx.tick);
+        LateClaimSlot::put(world, late);
     }
 }
 
@@ -839,6 +865,7 @@ fn reject_overdrawn(
     (weapon, pawn, slot): (Entity, Entity, u8),
     overdrawn: &[u32],
     used: &mut [bool; MAX_CLAIMS_PER_FRAME],
+    mut late: Option<&mut LateClaimBook>,
 ) {
     let Some(conn) = client_owner(world, pawn) else {
         return;
@@ -852,6 +879,11 @@ fn reject_overdrawn(
             .iter()
             .enumerate()
             .find(|(i, c)| !used[*i] && c.slot == slot && c.shot == seq as u8);
+        // A late claim on an overdrawn shot is `Rejected(FireRate)` too (NETC-25 PR 2).
+        if let Some(late) = late.as_deref_mut() {
+            let kind = Some(crate::late::Kind::Overdrawn);
+            late.fired(conn, cx.tick, (weapon, slot, seq), found.is_some(), kind);
+        }
         let Some((i, claim)) = found else {
             continue;
         };
@@ -865,6 +897,7 @@ fn reject_overdrawn(
             claim: *claim,
             verdict,
             rewind_ms: 0.0,
+            late_by_ticks: 0,
             trace: None,
         });
     }
@@ -1004,6 +1037,7 @@ fn judge_claims(
     traces: &[HitscanTrace],
     shot: Option<ShotView>,
     used: &mut [bool; MAX_CLAIMS_PER_FRAME],
+    mut late: Option<&mut LateClaimBook>,
 ) {
     let Some(conn) = client_owner(world, pawn) else {
         return;
@@ -1033,27 +1067,12 @@ fn judge_claims(
             .iter()
             .enumerate()
             .find(|(i, c)| !used[*i] && c.slot == slot && c.shot == t.shot_seq as u8);
-        let Some((i, claim)) = found else {
-            lag.note_unclaimed(conn);
-            continue;
-        };
-        used[i] = true;
         let server = claim_target(world, t.hit.and_then(|h| h.entity));
         // A shooter with no position cannot be checked: its claim's origin is refused.
         let origin_cm = claim_origin(world, pawn, t.origin).unwrap_or([MAX_ORIGIN_CM; 3]);
-        let verdict = if t.covered {
-            HitVerdict::Rejected(HitRejectReason::TargetInCover)
-        } else {
-            HitVerdict::judge(claim, server, origin_cm, check, tolerance)
-        };
-        lag.note_verdict(conn, &verdict, check);
-        let judged = matches!(
-            verdict,
-            HitVerdict::Confirmed { .. } | HitVerdict::Adjusted { .. }
-        );
-        let trace = match (judged, view_time, t.hit) {
+        // The trace a confirmed hit carries, where the trace hit an entity in a rewound view.
+        let hit_trace = match (view_time, t.hit) {
             (
-                true,
                 Some(view),
                 Some(euc_gameplay_weapons::ShotHit {
                     position,
@@ -1073,6 +1092,39 @@ fn judge_claims(
             }),
             _ => None,
         };
+        let Some((i, claim)) = found else {
+            lag.note_unclaimed_shot(conn, cx.tick, t.shot_seq, server.is_some());
+            // Everything the on-time verdict would read, for a late claim (NETC-25 PR 2).
+            if let Some(late) = late.as_deref_mut() {
+                let stored = crate::late::Stored {
+                    server,
+                    origin_cm,
+                    check,
+                    covered: t.covered,
+                    rewind_ms,
+                    tolerance_cm: tolerance,
+                    trace: hit_trace,
+                };
+                let kind = Some(crate::late::Kind::Traced(stored));
+                late.fired(conn, cx.tick, (weapon, slot, t.shot_seq), false, kind);
+            }
+            continue;
+        };
+        used[i] = true;
+        if let Some(late) = late.as_deref_mut() {
+            late.fired(conn, cx.tick, (weapon, slot, t.shot_seq), true, None);
+        }
+        let verdict = if t.covered {
+            HitVerdict::Rejected(HitRejectReason::TargetInCover)
+        } else {
+            HitVerdict::judge(claim, server, origin_cm, check, tolerance)
+        };
+        lag.note_verdict(conn, &verdict, check);
+        let judged = matches!(
+            verdict,
+            HitVerdict::Confirmed { .. } | HitVerdict::Adjusted { .. }
+        );
+        let trace = hit_trace.filter(|_| judged);
         world.send_event(HitResolved {
             shooter: conn,
             weapon,
@@ -1080,6 +1132,7 @@ fn judge_claims(
             claim: *claim,
             verdict,
             rewind_ms,
+            late_by_ticks: 0,
             trace,
         });
     }

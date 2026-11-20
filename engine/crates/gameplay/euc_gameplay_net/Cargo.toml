@@ -31,6 +31,7 @@ euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 
 [dev-dependencies]
+euc_memory = { workspace = true }
 # tests/anticheat.rs runs anti-cheat's ACHT-02 validators on a networked server (the soak). Test
 # only: euc_anticheat never depends on this crate, so no cycle forms, and it turns on no feature
 # of a normal dependency (reviews/acht02-plan-review.md, Q4).
@@ -47,6 +48,11 @@ euc_audio_types = { workspace = true }
 euc_gameplay_net = { path = ".", features = ["tools"] }
 # The pin proofs and PHYS-21's tests switch the depenetration and capsule-pair changes off.
 euc_physics = { workspace = true, features = ["test-faults"] }
+
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "late_alloc"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"
