@@ -338,6 +338,13 @@ impl EqsRun {
         if self.query.needs_target() && self.ctx.target.is_none() {
             return;
         }
+        // A definition built in code reaches here through `EqsLibrary::add` or
+        // `EqsScheduler::submit` without `from_ron`'s check. One that check refuses generates
+        // nothing, so the query ends empty: a ring or grid past the candidate cap, or a bad
+        // radius, never allocates or panics in the tick.
+        if self.query.validate().is_err() {
+            return;
+        }
         let around = |c: EqsContext| self.ctx.pos(c);
         match self.query.generator {
             EqsGenerator::Ring {
@@ -646,6 +653,8 @@ impl EqsLibrary {
         lib
     }
 
+    /// Adds `query` by its name. A definition [`EqsQueryDef::validate`] refuses is kept, and every
+    /// run of it ends empty.
     pub fn add(&mut self, query: EqsQueryDef) {
         self.queries.insert(query.name.clone(), Arc::new(query));
     }
@@ -710,6 +719,7 @@ impl EqsScheduler {
         }
     }
 
+    /// Starts `query`. One [`EqsQueryDef::validate`] refuses generates nothing and ends empty.
     pub fn submit(&mut self, query: Arc<EqsQueryDef>, ctx: EqsContexts) -> EqsTicket {
         self.next += 1;
         let t = EqsTicket(self.next);
