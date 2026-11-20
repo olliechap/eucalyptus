@@ -1015,24 +1015,24 @@ mod tests {
 
     #[test]
     fn a_second_initialize_with_the_same_token_keeps_its_quota_use() {
+        // The claims' times and the registry's clock are fixed, so no system clock is read.
         let issuer = crate::DevIssuer::generate().unwrap();
-        let settings = crate::TokenSettings {
+        let claims = euc_agent_surface::TokenClaims {
+            token_id: [7; 16],
+            task: "MCP-02".into(),
+            caller: "claude-code".into(),
+            scopes: Grants::only([Permission::Capture]),
             quotas: euc_agent_surface::Quotas {
                 calls_per_min: 1,
                 ..Default::default()
             },
-            ..Default::default()
+            issued_s: 1_000,
+            expires_s: 4_600,
         };
-        let (token, _) = issuer
-            .issue(
-                "MCP-02",
-                "claude-code",
-                Grants::only([Permission::Capture]),
-                settings,
-            )
-            .unwrap();
-        let mut registry =
-            Registry::new(Grants::read_only()).with_token_verifier(issuer.verifier());
+        let token = euc_agent_surface::issue(&claims, &issuer);
+        let mut registry = Registry::new(Grants::read_only())
+            .with_token_verifier(issuer.verifier())
+            .with_clock(|| 2_000_000);
         registry.register(Probe).unwrap();
         let mut server = McpServer::new(registry);
         let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
