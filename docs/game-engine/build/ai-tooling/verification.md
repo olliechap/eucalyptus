@@ -801,6 +801,23 @@ here, word for word, prefixed with its origin WP id.
 
 Still open:
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
+
+### VER-21 GPU tests fail when an adapter is required
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
+passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
+shared `device()` helpers panic on `NoAdapter` instead of returning, and print the adapter's
+name once when they find one; `xtask ci` sets the variable when a Vulkan ICD is installed. A
+skipped GPU run then fails loudly, and a log names its adapter. Off the P3b → P4 gate. Filed by
+the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md` B1).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
+`tests/gpu.rs`.
 
 ## Module rules for implementers
 

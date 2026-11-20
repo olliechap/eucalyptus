@@ -32,7 +32,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Opening a project reads a cached index and checks only `.meta` files whose size or mtime
 changed, instead of rebuilding from every sidecar.
@@ -48,6 +48,8 @@ body in the header; a bad or old cache is discarded and rebuilt).
 **Done when.** `cargo test -p euc_asset_db`; `cargo run -p xtask -- ci`.
 
 **Review.** The `.meta` files stay the source of truth; the cache is disposable.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-b.md` B6; record `reviews/done-sweep/ADB-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ADB-02 Asset database agent surface
 
