@@ -870,7 +870,8 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   thread of its own and records the overshoot, and the driver samples the host's steal time and
   the session's processes' CPU time from `/proc`: the run is inconclusive (first line
   `INCONCLUSIVE: host ...`, exit 2, never green) when the probe's p99 or max or the steal is
-  over `verify.soak_udp.*` and the session used under the set share of the host's CPU. Peak RSS
+  over `verify.soak_udp.*` and the session used under the set share of the host's CPU. Those four
+  values stay provisional until VER-18 sets them from runs on the gate host. Peak RSS
   is summed over the children each second. The flooder (C19) lives only in `net-soak`
   (`--flood RATE[:PAYLOAD]`, 1 to 100,000 datagrams a second of at most 1,200 bytes), sends only
   to its own session's server on 127.0.0.1 (`UdpSession::server_addr`, added for it) and stops

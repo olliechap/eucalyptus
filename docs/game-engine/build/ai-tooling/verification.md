@@ -740,6 +740,44 @@ does not is host preemption. Filed by TRAN-23's plan ruling (ruling 4 and T23).
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`; the indices print in
 `bench_replay_append`'s output without changing what it asserts.
 
+### VER-18 The net soaks on the gate host: the host-rule values and the tick-time verdict
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** Run the net soaks (VER-05's loopback and MCP-23's real-UDP run) on the host the
+P3b → P4 gate runs on, and from those runs set the four provisional host-rule settings of
+MCP-23's C8 (`verify.soak_udp.probe_p99_ms`, `probe_max_ms`, `steal_pct` and
+`session_cpu_share`), or record why their defaults stand. The recorded runs on the shared 4-core
+VM do not settle them (the probe's worst overshoot reached 82 ms against a 100 ms bar, and
+NETC-25 PR 1 recorded host stalls of 23 to 45 ms), and no nightly host exists yet. The same WP
+gives VER-05's report-only server tick time its verdict, the person check on reference hardware
+with MCP-23's real-UDP run and TRAN-19, since it needs the same host. That verdict is VER-05's
+own and does not hold MCP-23 at review. Person check: a person sets the four values, and
+approves the tick-time verdict, from these runs. Filed by the MCP-23 done ruling
+(`reviews/wp-done-and-netc31-ruling.md`, D3).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
+settings `verify.soak_udp.*` in `verification.settings.ron`, VER-05 and MCP-23 in the engine-mcp
+build spec.
+
+### VER-19 The prediction row cross-checked against replication's routed count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Scope.** The net soaks grade the `prediction` row only from the reconciler's own counters, so
+its floor guards against a reconciler that compares nothing but not against a counter that is
+wrong. The soaks read replication's per-client count of owned-entity values routed to the
+prediction sink, an independent source, and fail the row when `ReconcileReport::compared`
+disagrees with it beyond a bound the WP states. Off the P3b → P4 gate. Filed by the NETC-28 done
+ruling (`reviews/wp-done-and-netc31-ruling.md`, D7), from P1 of `reviews/netc28-pr465-review.md`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
+prediction module spec (reconciliation), NETC-28 in the prediction build spec.
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
