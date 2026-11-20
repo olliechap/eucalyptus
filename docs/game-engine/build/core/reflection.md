@@ -548,6 +548,9 @@ the P3b → P4 gate. Filed by the REFL-05 fix review (`reviews/refl05-pr523-revi
    records for values a step creates (review F7).
 4. `TypeRegistry::register_nested::<T>()`, which registers `T` and every type reachable through
    its fields, so an adopter does not register each nested type by hand (review F2).
+5. `drops` is judged per value. Today a `drops` declaration excuses its type for the whole
+   load, so once the walks reach containers and enum payloads it would also cover a value a step
+   moved into one instead of removing (review recheck).
 
 **Tests.** An old versioned value inside each of `Option`, `Vec`, an array and an enum variant
 loads migrated, and is listed when written; a step that replaces a value in place names its field
