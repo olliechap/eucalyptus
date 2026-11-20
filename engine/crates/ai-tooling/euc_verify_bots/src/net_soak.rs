@@ -782,7 +782,7 @@ struct Track {
     pushed_ticks: u64,
 }
 
-/// The per-client push trace (PHYS-25 PR B's R97 and R111 of
+/// The per-client push trace (PHYS-25 PR B's R97, R111 and R125 of
 /// `reviews/phys25-prb-measurement-plan-review.md`), printed when `EUC_SOAK_PUSH_TRACE` is set;
 /// it only reads the server's components and the clients' correction reports. Per
 /// client: its least gap to any other pawn, and every tick its push total moved, classed by how
@@ -815,6 +815,38 @@ struct PushTrace {
     /// The same as each client draws it: its predicted pawn against the others' poses in its
     /// world (frame, gap).
     drawn_nearest: Vec<Vec<(u64, f64)>>,
+    /// Each pawn's server state on every frame, for the window printed around each movement
+    /// `Review` (R125 of the measurement review).
+    rows: Vec<Vec<ReviewRow>>,
+    /// Each movement `Review` about a client: (client, the event's tick, its detail).
+    reviews: Vec<(usize, u64, String)>,
+}
+
+/// One pawn's server state after one frame, as the movement validator and the character
+/// controller left it.
+#[derive(Clone, Debug)]
+struct ReviewRow {
+    frame: u64,
+    /// The motion sample's tick, feet, `pushed` total, mode code and discontinuity stamp.
+    tick: u64,
+    feet: [f64; 3],
+    pushed: [f64; 3],
+    mode: u8,
+    discontinuity: Option<u64>,
+    /// The controller's mode, crouch, ground and horizontal speed after the step, and the
+    /// push out of other pawns it credited this step.
+    movement: String,
+    crouched: bool,
+    grounded: bool,
+    speed: f32,
+    pushed_out: [f32; 3],
+    /// The intent the server stepped: move axis, crouch, sprint, jump.
+    intent: ([f32; 2], bool, bool, bool),
+    /// Whether the input frame the server took for this tick was the client's own, and the
+    /// client's late and synthesised frame counts so far.
+    real_input: Option<bool>,
+    late: u64,
+    synthesized: u64,
 }
 
 impl PushTrace {
@@ -829,6 +861,126 @@ impl PushTrace {
             synth: vec![Vec::new(); n],
             nearest: vec![Vec::new(); n],
             drawn_nearest: vec![Vec::new(); n],
+            rows: vec![Vec::new(); n],
+            reviews: Vec::new(),
+        }
+    }
+
+    /// Records each pawn's row for the movement `Review` windows (R125).
+    fn observe_rows(
+        &mut self,
+        server: &World,
+        pawns: &[Entity],
+        conns: &[Option<euc_transport::ConnectionId>],
+        frame: u64,
+    ) {
+        if !self.on {
+            return;
+        }
+        let inputs = server.resource::<euc_netcode::ServerInputs>();
+        for (i, &e) in pawns.iter().enumerate() {
+            let Some(m) = server.get::<euc_netcode::ServerMotion>(e).copied() else {
+                continue;
+            };
+            let c = server.get::<euc_gameplay::CharacterMovement>(e);
+            let intent = server
+                .get::<euc_gameplay::PawnInput>(e)
+                .map(|p| p.0)
+                .unwrap_or_default();
+            let conn = conns.get(i).copied().flatten();
+            let stats = conn.and_then(|c| inputs.and_then(|x| x.stats.get(&c)));
+            self.rows[i].push(ReviewRow {
+                frame,
+                tick: m.tick,
+                feet: [m.feet.0.x, m.feet.0.y, m.feet.0.z],
+                pushed: [m.pushed.x, m.pushed.y, m.pushed.z],
+                mode: m.mode,
+                discontinuity: m.discontinuity_tick,
+                movement: c.map(|c| format!("{:?}", c.mode)).unwrap_or_default(),
+                crouched: c.is_some_and(|c| c.crouched),
+                grounded: c.is_some_and(|c| c.grounded),
+                speed: c.map_or(0.0, |c| c.velocity.x.hypot(c.velocity.z)),
+                pushed_out: c.map_or([0.0; 3], |c| {
+                    [c.pushed_out.x, c.pushed_out.y, c.pushed_out.z]
+                }),
+                intent: (
+                    [intent.move_axis.x, intent.move_axis.y],
+                    intent.crouch,
+                    intent.sprint,
+                    intent.jump,
+                ),
+                real_input: conn
+                    .and_then(|c| inputs.and_then(|x| x.timing.get(&c)))
+                    .map(|t| t.real),
+                late: stats.map_or(0, |s| s.late),
+                synthesized: stats.map_or(0, |s| s.synthesized),
+            });
+        }
+    }
+
+    /// A movement `Review` about `client` at `tick`, printed with its window at the end.
+    fn review(&mut self, client: usize, tick: u64, detail: String) {
+        if self.on {
+            self.reviews.push((client, tick, detail));
+        }
+    }
+
+    /// The window around each movement `Review`: the client's rows from 30 ticks before to 5
+    /// after, with its own speed as the validator measures it before the push cap (the feet's
+    /// horizontal motion less the `pushed` difference, over the ticks between samples), and
+    /// its nearest pawn.
+    fn print_reviews(&self) {
+        for (i, tick, detail) in &self.reviews {
+            let (i, tick) = (*i, *tick);
+            println!("review trace: client {i} at tick {tick}: {detail}");
+            let rows = &self.rows[i];
+            let mut prev: Option<&ReviewRow> = None;
+            for r in rows
+                .iter()
+                .filter(|r| r.tick + 31 >= tick && r.tick <= tick + 5)
+            {
+                let own = prev.filter(|p| r.tick > p.tick).map(|p| {
+                    let dt = (r.tick - p.tick) as f64 / f64::from(HZ);
+                    let dx = r.feet[0] - p.feet[0] - (r.pushed[0] - p.pushed[0]);
+                    let dz = r.feet[2] - p.feet[2] - (r.pushed[2] - p.pushed[2]);
+                    let feet = (r.feet[0] - p.feet[0]).hypot(r.feet[2] - p.feet[2]) / dt;
+                    let push = [
+                        r.pushed[0] - p.pushed[0],
+                        r.pushed[1] - p.pushed[1],
+                        r.pushed[2] - p.pushed[2],
+                    ];
+                    (feet, dx.hypot(dz) / dt, push)
+                });
+                let near = self.nearest[i]
+                    .iter()
+                    .find(|n| n.0 == r.frame)
+                    .map(|n| (n.1, n.2));
+                let synth = self.synth[i].contains(&r.frame);
+                println!(
+                    "  tick {} (frame {}): mode {} {} crouched {} grounded {} speed {:.4}; intent axis {:?} crouch {} sprint {} jump {}; feet {:?}; feet speed, own speed (m/s), pushed difference {:?}; pushed_out {:?}; discontinuity {:?}; input real {:?}, late {}, synthesised {}{}; nearest pawn (gap m, client) {:?}",
+                    r.tick,
+                    r.frame,
+                    r.mode,
+                    r.movement,
+                    r.crouched,
+                    r.grounded,
+                    r.speed,
+                    r.intent.0,
+                    r.intent.1,
+                    r.intent.2,
+                    r.intent.3,
+                    r.feet,
+                    own,
+                    r.pushed_out,
+                    r.discontinuity,
+                    r.real_input,
+                    r.late,
+                    r.synthesized,
+                    if synth { " (a synthesised frame this tick)" } else { "" },
+                    near,
+                );
+                prev = Some(r);
+            }
         }
     }
 
@@ -937,6 +1089,7 @@ impl PushTrace {
         if !self.on {
             return;
         }
+        self.print_reviews();
         for (i, ev) in self.events.iter().enumerate() {
             let (g, j, f) = self.least[i];
             let mut by: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1316,6 +1469,17 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     Severity::Review => report.anticheat.review += 1,
                     _ => report.anticheat.restrict += 1,
                 }
+                if event.severity >= Severity::Review
+                    && event.kind == euc_anticheat::ViolationKind::Movement
+                    && let SubjectId::Connection(c) = event.subject
+                    && let Some(i) = (0..n).find(|&i| scene.conn(i).is_some_and(|x| x.0 == c))
+                {
+                    push_trace.review(
+                        i,
+                        event.at_tick,
+                        format!("{:?} {:?} {:?}", event.kind, event.subject, event.detail),
+                    );
+                }
                 if event.severity >= Severity::Review && report.anticheat.first.len() < 8 {
                     report.anticheat.first.push(format!(
                         "tick {} {:?} {:?} {:?}",
@@ -1325,7 +1489,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
-        push_trace.observe(&lock(&scene.server_world), &scene.pawns, frame);
+        // The trace takes the world's lock only when it is on (R119).
+        if push_trace.on {
+            let server = lock(&scene.server_world);
+            push_trace.observe(&server, &scene.pawns, frame);
+            push_trace.observe_rows(&server, &scene.pawns, &conns, frame);
+        }
         shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns, None);
         for (i, t) in tracks.iter_mut().enumerate() {
             t.sends
@@ -1388,7 +1557,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 if conns[i].is_none() || !synced || own.is_none() {
                     row.unstable_ticks += 1;
                 }
-                push_trace.observe_client(i, frame, &mut lock(&scene.clients[i].world));
+                if push_trace.on {
+                    push_trace.observe_client(i, frame, &mut lock(&scene.clients[i].world));
+                }
                 let now = counters_light(&scene, i);
                 if now.corrected > t.last.corrected {
                     row.corrections += 1;
