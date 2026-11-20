@@ -3371,7 +3371,7 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | todo |
+| P3b | S | NETC-25 | review |
 
 **Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
 tick it missed; the server decodes at most 4 messages a client a tick
@@ -3387,20 +3387,46 @@ and NETC-45.
 **What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
 (UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
 0%, and 0 in the other 20. One unheard shot with its claim inside h came beside a capped tick
-(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).
+(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
+from drivers that step one frame per due tick back to back: the UDP session child
+(`euc_engine_mcp/src/net_udp.rs`) and PIE's Simulate loop (`euc_kernel/src/pie/game.rs`). The
+kernel's own frame loop runs up to `MAX_TICKS_PER_ADVANCE` (8) ticks in one frame, and netcode
+sends once a frame, so a hitch gives one message; but that message carried only `redundancy`
+frames, so a frame that ran more ticks lost the older ones and their claims. Frame-dt pacing and
+a token bucket (I3, I4) are withdrawn; no clock is read in netcode.
 
-**Scope.**
-- The flood cap stays as it is: it is a security control (ACHT-04), and any change to it goes to
-  anti-cheat's review first.
-- Client side only: either send a stall's backlog as one message, or carry unacked claims deeper
-  than `CLAIM_REDUNDANCY`. Measure each against the wire budget and the capped-tick counts.
-- Server-side reading of a flooded message is out of scope: it is the decode the cap bounds.
+**Scope** (I12).
+- **The drivers batch.** The UDP child and PIE run a catch-up of k due ticks as one frame of
+  k ticks, as the kernel's loop does, capped as each is today (the UDP child runs one frame per
+  up to 8 ticks, the kernel's cap).
+- **The sender** (`euc_netcode/src/input.rs`, `encode_since`) writes
+  `max(redundancy, ticks since its last send)` frames, the newest 12 at most, with claims on
+  every frame not sent before, and checks the 1200 B cap before writing, dropping the oldest
+  frames' claims first and counting them (`SentInput::claims_dropped`). In steady state the
+  message is byte-identical to before.
+- The flood cap stays as it is: it is a security control (ACHT-04). If honest clients still hit
+  it after this, anti-cheat's review opens on it.
 
-**Done when.** A plan ruling; then a scripted stall over UDP with no claim lost to the cap, the
-unfired row's label removed if three UDP runs and the 10-minute run meet the bar, and
+**Tests** (I13).
+- `euc_gameplay_net/tests/catch_up.rs`: a client frame of k ticks, for k from 4 to 8, sends one
+  message with every frame and claim of those ticks; the server floods nothing and synthesises
+  only late ticks. Red on main.
+- The drivers: the UDP child's catch-up is one pass and one client frame per 8 ticks; PIE's pass
+  owing k ticks runs them as one.
+- The sender: byte-identical in steady state; a backlog in one message with every claim; the
+  newest 12 past a long stall; the byte cap drops the oldest claims first.
+- Mutations, each red with its log kept (`ci-logs/netc43/mutations/`): the count fixed at
+  `redundancy`; claims only on the newest 3; the oldest 12 kept; a driver back to one frame per
+  tick.
+- Evidence: a scripted 40 ms stall over UDP (`net-soak --stall MS`), before and after.
+
+**Done when.** The tests above; the UDP gate runs under G3, with the unfired row's label taken
+off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged;
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+
 
 ### NETC-44 Claims for shots fired on a re-simulated tick
 
