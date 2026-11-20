@@ -3406,12 +3406,15 @@ unfired row's label removed if three UDP runs and the 10-minute run meet the bar
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-25 | todo |
+| P3b | S | NETC-25 | review |
 
-**Goal.** An honest client's shot that a correction moves onto a tick it has already predicted
-gets exactly one claim and one verdict, and a snap to an older weapon state re-sends no shot
-byte already claimed. Filed by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G4 and G5); on the P3b → P4 gate.
-Size S to M: a short plan goes to the delegated review before code.
+**Goal** (plan rulings H1 to H11, `reviews/netc25-pr509-review.md`). A snap to an older weapon
+state re-sends no claim for a shot number the client already fired and claimed, so an honest
+client's `unmatched` stays 0 after a snap (G5). A shot first fired in re-simulation gets no claim,
+by design (H1): the server already fired and traced it and the player never saw it; the client's
+ledger flags it and the soak reports it as its own row (H4). Nothing changes on the wire or on the
+server (H5, H6): no server count, no ACHT-01 threshold (H3). Filed by the gate ruling on #509
+(G4 and G5); on the P3b → P4 gate.
 
 **What was seen** (NETC-25 PR 2's fix run 1, `ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.json`,
 `shot_paths.listed`; `fix-package-6a8d63c8.md`, R6). `predict_fire` (`euc_gameplay_net/src/weapon.rs`)
@@ -3431,19 +3434,49 @@ sampling (ACHT-15's gap). A snap's one or two `unmatched` claims stay under ACHT
 bad link that snaps often builds a false share. ACHT-01's threshold is not tuned on data from
 before this fix.
 
-**Scope.**
-- The frame of the shot's tick has already been sent, so a claim made in re-simulation needs a
-  way to reach the server: a claim on the current frame that names its shot's tick (a wire
-  change), or server matching across ticks (anti-cheat surface). The plan chooses one, with its
-  wire and anti-cheat cost, and goes to the delegated review first.
-- A snap re-sends no byte the client has already claimed.
+**Scope** (H8 to H11; H2's watermark is withdrawn, since replication drops stale states and a
+snap always goes to the newest state).
+- **The ledger rule** (H9, `PredictedEffects::claim_allowed` in `euc_gameplay_net/src/weapon.rs`).
+  No first-time claim when the ledger holds a key of the same weapon, not `Rejected`, on another
+  tick, whose numbers (`shot_seq..shot_seq + shots`) cover the shot's. A rejected key leaves its
+  numbers free, so a corrected misprediction claims again on the server's tick. Held-back claims
+  count `claims_suppressed`.
+- **A counter reset** (H9). A server state whose counter is below a number the server confirmed
+  at or before its tick means the counter started again on that entity: those confirmed keys are
+  dropped, so the new shots claim.
+- **The window** (H11). Keys are kept `LEDGER_TICKS` (512, 8.5 s at 60 Hz), past the client's
+  lead (`netcode.max_lead_ms`, at most 1 s) plus any state age under 7.5 s; a const assertion
+  holds it.
+- **`resim_first`** (H1, H4, H11) is read only from the ledger's flag: a key first pushed in a
+  re-simulation, which plays no effect. Confirmed ones go into the soak's send record with the
+  weapon's corrections and `claims_suppressed`, client side only (H3).
+- **The grader** (`euc_verify_bots/src/shot_path.rs`). A `resim_first` shot within h ticks after
+  a recorded correction of its weapon is the `resim_first` row, outside the late-claim bar like a
+  phantom; one with no such correction is `unexplained` and fails the bar. Bar 0 on loopback at
+  0% loss. A first-time shot whose claim names another number stays a mismatch with its cause,
+  never `resim_first`. Claims re-sent for a number the server fired earlier are counted, bar 0.
+- **A test seam** (H10). `euc_netcode`'s `test-net` feature lets a test force a state down
+  reconcile's too-old branch; only `euc_gameplay_net`'s dev-dependencies enable it, and
+  `xtask check-test-hooks` keeps it out of every session host.
 
-**Tests.** A shot first fired in a re-simulated tick gets exactly one claim and one verdict; a
-snap to an older weapon state re-sends no claimed byte; after a snap an honest client has 0
-`unmatched`. Anti-cheat's person review sees the last.
+**Tests** (H7, H10).
+- `euc_gameplay_net/tests/resim_claims.rs`: a scripted too-old snap re-sends no claimed shot and
+  the server counts 0 `unmatched` (red without the rule); a corrected misprediction still claims
+  and is matched; a shot first fired in re-simulation gets no claim, is flagged, and counts
+  `unclaimed`, with `unmatched` 0.
+- Ledger unit tests (`weapon.rs`): pending and confirmed keys hold a number back, a rejected one
+  does not; a multi-shot key covers its range; the claim's own tick is excluded; a reset counter
+  frees the confirmed numbers.
+- Grader tests (`shot_path.rs`): `resim_first` only after a correction; a first-time mismatched
+  shot is never `resim_first`; a replayed claim is counted and a corrected one is not.
+- Mutations, each red with its log kept: the rule removed; `Rejected` keys counted; only the
+  key's first number checked; the current tick included; no reset handling.
+- UDP: the gate session follows G3, and in every run claims re-sent for a number the server
+  fired earlier are 0; `resim_first` is reported per run.
 
-**Done when.** The plan ruling; the tests above; `cargo test -p euc_netcode -p euc_gameplay_net`;
-`cargo run -p xtask -- ci`.
+**Done when.** The tests above; `cargo test -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`; a person confirms this Goal and Tests and the unheard bar's change
+(H4).
 
 **Review.** Networking code and anti-cheat get a person's review.
 

@@ -1,9 +1,10 @@
-//! NETC-44 (plan ruling H1 to H7): claims around corrections, on a networked session.
+//! NETC-44 (plan rulings H1 to H11): claims around corrections, on a networked session.
 //!
-//! - **A snap re-sends no claimed shot.** A snap to an older weapon state replays the shot
-//!   counter, so the next first-time ticks fire shot numbers the server already fired. The
-//!   client's watermark, the server's counter at the newest of the weapon's states, stops their
-//!   claims; a stale snap (a burst of old states after newer ones) cannot lower it.
+//! - **A too-old snap re-sends no claimed shot.** A state older than the client's history is
+//!   written in without re-simulating, so the shot counter replays numbers the client already
+//!   fired and claimed. The ledger rule (H9) stops those claims: a key of the weapon on another
+//!   tick, not rejected, already covers the number. The snap is scripted through reconcile's
+//!   `test-net` seam (H10).
 //! - **A corrected misprediction still claims.** A shot the client fired too early is fired again
 //!   by the server later, on a tick the client then predicts for the first time: its claim is
 //!   made and matched.
@@ -38,21 +39,6 @@ fn clean(seed: u64) -> NetConditioner {
         },
         seed,
     )
-}
-
-/// Client 0's downlink holding back what it sends now by about `ms` or more, past the
-/// datagrams after it (`None`: clean again).
-fn downlink(scene: &Scene, ms: Option<f32>) {
-    let mut c = clean(11);
-    if let Some(ms) = ms {
-        c.downstream.latency_ms = ms;
-        c.downstream.reorder_p = 1.0;
-    }
-    scene.clients[0]
-        ._endpoint
-        .lock()
-        .unwrap()
-        .set_conditioner(&c);
 }
 
 /// The server's slot-0 weapon of `pawn`.
@@ -191,34 +177,33 @@ fn run_with(setup: Setup, mut act: impl FnMut(&mut Scene, u64)) -> Ran {
     ran
 }
 
-/// The frame client 0's downlink spikes to 400 ms, for two frames: well into the firing.
-const SPIKE_FRAME: u64 = 260;
+/// The first frame client 0's weapon is snapped too old: well into the firing.
+const SNAP_FRAME: u64 = 260;
+/// How many frames in a row it is: every one replays the shots predicted since its state.
+const SNAP_FRAMES: u64 = 40;
 
-fn spiked() -> Ran {
-    run(|scene, frame| {
-        if frame == SPIKE_FRAME {
-            downlink(scene, Some(400.0));
-        } else if frame == SPIKE_FRAME + 2 {
-            downlink(scene, None);
-        }
-    })
-}
-
-/// H7 test 1. A 400 ms downlink spike delivers a burst of old states after newer ones: the
-/// client snaps to a weapon state older than shots the server already confirmed, and its
-/// counter replays. No claim names a shot the server fired earlier, and the server counts
-/// nothing unmatched; firing and its effects are untouched.
+/// H7 test 1 (H10's scripted too-old snap). For `SNAP_FRAMES` frames client 0's weapon state is
+/// taken as older than its history: written in, no re-simulation, so its counter goes back to
+/// the server's and the next first-time ticks fire numbers already claimed. No claim names a shot
+/// the server fired earlier, and the server counts nothing unmatched; firing and its effects are
+/// untouched. Red without the ledger rule.
 #[test]
-fn a_stale_snap_resends_no_claimed_shot() {
-    let ran = spiked();
-    eprintln!("DBG snaps {} suppressed {} replays {:?} counts {:?} corrections {:?}", ran.snaps, ran.suppressed, ran.replays(), ran.counts, ran.record.corrections);
-    eprintln!("DBG fired {:?}", ran.server_fired.iter().filter(|(s,_)| (19..28).contains(*s)).collect::<Vec<_>>());
-    eprintln!("DBG claims {:?}", ran.claims().iter().filter(|(t,_)| (480..560).contains(t)).collect::<Vec<_>>());
-    eprintln!("DBG ledger {:?}", ran.ledger.iter().filter(|s| (480..560).contains(&s.0)).collect::<Vec<_>>());
-    assert!(ran.snaps > 0, "the spike snapped the client");
+fn a_too_old_snap_resends_no_claimed_shot() {
+    let ran = run(|scene, frame| {
+        if (SNAP_FRAME..SNAP_FRAME + SNAP_FRAMES).contains(&frame) {
+            scene.clients[0]
+                .netcode
+                .inspect(|p, w, _| {
+                    let weapon = client_weapon(w, 0);
+                    p.force_too_old(weapon);
+                })
+                .unwrap();
+        }
+    });
+    assert!(ran.snaps >= SNAP_FRAMES / 2, "{} snaps", ran.snaps);
     assert!(
         ran.suppressed > 0,
-        "the snap replayed shot numbers the server had fired ({} snaps)",
+        "the snaps replayed no claimed shot number ({} snaps)",
         ran.snaps
     );
     assert_eq!(ran.replays(), Vec::<(u64, u8)>::new(), "replayed claims");
@@ -245,7 +230,7 @@ fn a_stale_snap_resends_no_claimed_shot() {
 fn a_corrected_misprediction_still_claims() {
     let mut stretched: Option<(u64, u32)> = None;
     let ran = run(|scene, frame| {
-        if frame < SPIKE_FRAME || stretched.is_some() {
+        if frame < SNAP_FRAME || stretched.is_some() {
             return;
         }
         let shooter = scene.pawns[0];
@@ -295,7 +280,7 @@ fn a_shot_first_fired_in_resimulation_gets_no_claim() {
     let mut cut: Option<(u64, u32)> = None;
     let mut base = VerdictCounts::default();
     let ran = run(|scene, frame| {
-        if frame < SPIKE_FRAME || cut.is_some() {
+        if frame < SNAP_FRAME || cut.is_some() {
             return;
         }
         let shooter = scene.pawns[0];
@@ -346,54 +331,4 @@ fn a_shot_first_fired_in_resimulation_gets_no_claim() {
     assert!(ran.counts.unclaimed > base.unclaimed, "{:?}", ran.counts);
     assert_eq!(ran.counts.unmatched, 0, "{:?}", ran.counts);
     assert_eq!(ran.replays().len(), 0, "{:?}", ran.replays());
-}
-
-/// Client 0's process stalls for `k` frames while the server and the other client run on, then
-/// catches up in one long frame, as after a host hitch.
-fn stall(scene: &mut Scene, k: u64) {
-    for _ in 0..k {
-        scene.server.step_frames(1, DT);
-        for c in scene.clients.iter_mut().skip(1) {
-            c.app.step_frames(1, DT);
-        }
-        scene.frames_run += 1;
-    }
-    scene.clients[0].app.step_frames(1, DT * k as f64);
-}
-
-#[test]
-fn dbg_stalls() {
-    for k in [2u64, 3, 4, 6, 8, 12] {
-        let ran = run(|scene, frame| {
-            if frame == SPIKE_FRAME {
-                stall(scene, k);
-            }
-        });
-        eprintln!(
-            "DBG k {k} snaps {} suppressed {} replays {:?} unmatched {} unclaimed {} corrections {:?}",
-            ran.snaps,
-            ran.suppressed,
-            ran.replays(),
-            ran.counts.unmatched,
-            ran.counts.unclaimed,
-            ran.record.corrections.iter().map(|c| c.1).collect::<Vec<_>>()
-        );
-    }
-}
-
-fn short_ring() -> euc_netcode::NetcodeConfig {
-    let mut c = euc_netcode::NetcodeConfig::default();
-    c.prediction.max_rewind_ms = 50;
-    c
-}
-
-#[test]
-fn dbg_short_ring() {
-    let setup = Setup { client_netcode: Some(short_ring), ..hitreg_setup() };
-    let ran = run_with(setup, |_, _| {});
-    eprintln!(
-        "DBG ring snaps {} suppressed {} replays {} {:?} unmatched {} unclaimed {} confirmed {}",
-        ran.snaps, ran.suppressed, ran.replays().len(), &ran.replays()[..ran.replays().len().min(8)],
-        ran.counts.unmatched, ran.counts.unclaimed, ran.counts.confirmed
-    );
 }

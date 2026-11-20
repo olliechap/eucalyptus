@@ -309,20 +309,18 @@ pub struct PredictedShot {
 /// [`NetWeapon::fired`] bit for its tick (or, past those bits, by the server's `shot_seq`). A key
 /// after it that a resimulation did not fire again is rejected; one it did stays pending.
 ///
-/// It also keeps each weapon's watermark (NETC-44, H2): the server's shot counter, the maximum
-/// over every state of the weapon received, so a snap to an older state never lowers it. A
-/// first-time claim for a shot number before it is not made: the server already fired that
-/// shot, so the claim could only be a replay at the wrong tick ([`Self::claims_suppressed`]).
+/// It also stops a claim being sent twice for one shot (NETC-44, H9): a too-old snap writes an
+/// older weapon state in without re-simulating, so the shot counter replays numbers the client
+/// already fired and claimed. No first-time claim is made for a number a key of the same weapon
+/// on another tick already covers, unless that key was rejected ([`Self::claim_allowed`]). The
+/// keys are kept [`LEDGER_TICKS`], far past any snap's depth.
 #[derive(Clone, Debug, Default)]
 pub struct PredictedEffects {
     pub shots: Vec<PredictedShot>,
     resim_from: Option<u64>,
     /// The newest server state each weapon's keys were decided against.
     decided: Vec<(Entity, ServerStateTick)>,
-    /// Each weapon's watermark: the server's `shot_seq` (the next shot's number) at the newest
-    /// state, by wrapping order, of all its states received.
-    watermark: Vec<(Entity, u32)>,
-    /// First-time claims not made because their shot was at or before the watermark.
+    /// First-time claims not made because another key already fired their shot number.
     pub claims_suppressed: u64,
     /// Whether the soak's record is kept ([`Self::take_record`]); off, nothing is listed.
     pub record: bool,
@@ -368,41 +366,37 @@ impl PredictedEffects {
         self.shots.iter().filter(|s| s.state == state).count()
     }
 
-    /// `weapon`'s watermark: the server's shot counter at the newest of its states received.
-    pub fn watermark(&self, weapon: Entity) -> Option<u32> {
-        self.watermark
-            .iter()
-            .find(|(e, _)| *e == weapon)
-            .map(|&(_, w)| w)
-    }
-
-    /// Whether a first-time claim of `weapon`'s shot `shot_seq` is made: not when the server's
-    /// state already counts the shot, which it then counts as suppressed.
-    pub fn claim_allowed(&mut self, weapon: Entity, shot_seq: u32) -> bool {
-        let fired = self.watermark(weapon).is_some_and(|w| seq_after(w, shot_seq));
-        // DBG: the ledger rule, a key of the weapon not rejected that already fired the number.
+    /// Whether a first-time claim of `weapon`'s shot `shot_seq`, fired on `tick`, is made: not
+    /// when a key of the weapon on another tick, not rejected, already fired that number (a
+    /// replay after a too-old snap), which counts it as suppressed. A key the server's state
+    /// rejected leaves its numbers free, so a mispredicted shot fired again on the server's tick
+    /// still claims. The one case it can cost a claim: a misprediction's key still undecided
+    /// when a too-old snap fires its number again, whose first claim the server already counted
+    /// unmatched.
+    pub fn claim_allowed(&mut self, weapon: Entity, tick: u64, shot_seq: u32) -> bool {
         let claimed = self.shots.iter().any(|s| {
             s.weapon == weapon
+                && s.tick != tick
                 && s.state != KeyState::Rejected
                 && shot_seq.wrapping_sub(s.shot_seq) < s.shots
         });
-        if fired || claimed {
+        if claimed {
             self.claims_suppressed += 1;
-            return false;
         }
-        true
+        !claimed
     }
 
-    /// Raises `weapon`'s watermark to `server_seq` when it is after it; never lowers it.
-    fn raise_watermark(&mut self, weapon: Entity, server_seq: u32) {
-        match self.watermark.iter_mut().find(|(e, _)| *e == weapon) {
-            Some((_, w)) => {
-                if seq_after(server_seq, *w) {
-                    *w = server_seq;
-                }
-            }
-            None => self.watermark.push((weapon, server_seq)),
-        }
+    /// Drops `weapon`'s confirmed keys at or before `tick` whose numbers reach `server_seq`, the
+    /// server's counter at `tick`: a counter below a number the server confirmed by then means it
+    /// started again on this entity (a respawn or reinit), so those keys no longer name its shots
+    /// and must not hold back the new ones' claims.
+    fn forget_reset(&mut self, weapon: Entity, tick: u64, server_seq: u32) {
+        self.shots.retain(|s| {
+            s.weapon != weapon
+                || s.state != KeyState::Confirmed
+                || s.tick > tick
+                || seq_after(server_seq, s.shot_seq.wrapping_add(s.shots).wrapping_sub(1))
+        });
     }
 
     /// The soak's record since the last take (with [`Self::record`] on).
@@ -455,7 +449,14 @@ impl Resource for HitClaims {}
 
 /// How long ledger entries and hit claims are kept, in ticks. A key still pending after this long
 /// (no server state of its weapon arrived) is rejected.
+///
+/// It is also the window [`PredictedEffects::claim_allowed`] covers (NETC-44, H11). A too-old
+/// snap replays the numbers fired between the state's tick and the client's: the client's lead
+/// (`netcode.max_lead_ms`, at most 1 s) plus the state's age when it arrived. At 60 Hz, the only
+/// tick rate accepted, 512 ticks is 8.5 s, so every replay is covered unless no state of the
+/// weapon arrived for over 7.5 s; past that a replayed claim is counted unmatched, as before.
 pub const LEDGER_TICKS: u64 = 512;
+const _: () = assert!(LEDGER_TICKS * 1000 / 60 >= 1000 + 7500, "H11: the replay window");
 
 /// The ticks [`NetWeapon::fired`] remembers. The client's prediction history must fit in it
 /// ([`GameplayNetPlugin::check_prediction`](crate::GameplayNetPlugin::check_prediction)).
@@ -509,7 +510,7 @@ fn decide_by_state(
         .map(|s| s.shots)
         .sum();
     let server_seq = net.shot_seq.wrapping_sub(later);
-    ledger.raise_watermark(weapon, server_seq);
+    ledger.forget_reset(weapon, st.tick, server_seq);
     if ledger.record
         && st.outcome != ServerStateOutcome::Matched
         && ledger.record_corrections.len() < RECORD_CAP
@@ -634,11 +635,6 @@ fn ledger_begin(world: &mut World, tick: u64, first_time: bool) {
         ledger.shots.retain(|s| s.tick + LEDGER_TICKS > tick);
         let live: Vec<Entity> = ledger.shots.iter().map(|s| s.weapon).collect();
         ledger.decided.retain(|(e, _)| live.contains(e));
-        // A weapon that is gone takes its watermark with it; a resync keeps it, since the
-        // server's counter only goes up.
-        ledger
-            .watermark
-            .retain(|(e, _)| world.get::<NetWeapon>(*e).is_some());
         if let Some(claims) = world.resource_mut::<HitClaims>() {
             claims.0.retain(|c| c.tick + LEDGER_TICKS > tick);
         }
@@ -1333,7 +1329,7 @@ fn predict_fire(
             };
             if hitscan
                 && let Some(origin_cm) = claim_origin(world, w.owner, origin)
-                && claim_allowed(world, e, shot.shot_seq)
+                && claim_allowed(world, e, cx.tick, shot.shot_seq)
             {
                 let target = claim_target(world, hit.and_then(|h| h.entity));
                 let claim = ShotClaim {
@@ -1383,11 +1379,12 @@ fn predict_fire(
     );
 }
 
-/// Whether a first-time claim of `weapon`'s shot is made (NETC-44, H2): yes without a ledger.
-fn claim_allowed(world: &mut World, weapon: Entity, shot_seq: u32) -> bool {
+/// Whether a first-time claim of `weapon`'s shot on `tick` is made (NETC-44, H9): yes without a
+/// ledger.
+fn claim_allowed(world: &mut World, weapon: Entity, tick: u64, shot_seq: u32) -> bool {
     world
         .resource_mut::<PredictedEffects>()
-        .is_none_or(|l| l.claim_allowed(weapon, shot_seq))
+        .is_none_or(|l| l.claim_allowed(weapon, tick, shot_seq))
 }
 
 /// Why [`make_networked_weapon`] refused a weapon.
@@ -1672,6 +1669,86 @@ mod tests {
         assert_eq!(net.recoil_pitch, 70.0, "out of range stays exact");
         assert!((net.recoil_yaw - 1.3).abs() < 0.004);
         assert_eq!(on_grid(&net).recoil_yaw, net.recoil_yaw);
+    }
+
+    /// A key of `weapon` on `tick` for shots `seq..seq + shots`, in `state`.
+    fn key(weapon: Entity, tick: u64, seq: u32, shots: u32, state: KeyState) -> PredictedShot {
+        PredictedShot {
+            key: PredictionKey::shot(tick, 0, 0),
+            weapon,
+            tick,
+            shot_seq: seq,
+            shots,
+            effects: 1,
+            state,
+            resim_first: false,
+            seen: true,
+            recorded: false,
+        }
+    }
+
+    fn two_weapons() -> (Entity, Entity) {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        (world.spawn(), world.spawn())
+    }
+
+    /// H9: a pending or confirmed key of the weapon on another tick holds its number back; a
+    /// rejected one, another weapon's, or one on the claim's own tick does not.
+    #[test]
+    fn a_fired_number_is_claimed_once() {
+        let (a, b) = two_weapons();
+        for state in [KeyState::Pending, KeyState::Confirmed] {
+            let mut l = PredictedEffects::default();
+            l.shots.push(key(a, 10, 5, 1, state));
+            assert!(!l.claim_allowed(a, 14, 5), "{state:?}");
+            assert_eq!(l.claims_suppressed, 1);
+            assert!(l.claim_allowed(a, 10, 5), "{state:?}: the key's own tick");
+            assert!(l.claim_allowed(a, 14, 6), "{state:?}: the next number");
+            assert!(l.claim_allowed(b, 14, 5), "{state:?}: another weapon");
+            assert_eq!(l.claims_suppressed, 1);
+        }
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 1, KeyState::Rejected));
+        assert!(l.claim_allowed(a, 14, 5), "a rejected key leaves its number free");
+        assert_eq!(l.claims_suppressed, 0);
+    }
+
+    /// H9: a key of several shots covers every number it fired, across the wrap too.
+    #[test]
+    fn a_multi_shot_key_covers_its_range() {
+        let (a, _) = two_weapons();
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 3, KeyState::Pending));
+        l.shots.push(key(a, 20, u32::MAX, 2, KeyState::Confirmed));
+        let allowed: Vec<u32> = [3, 4, 5, 6, 7, 8, u32::MAX - 1, u32::MAX, 0, 1]
+            .into_iter()
+            .filter(|&n| l.claim_allowed(a, 30, n))
+            .collect();
+        assert_eq!(allowed, vec![3, 4, 8, u32::MAX - 1, 1]);
+        assert_eq!(l.claims_suppressed, 5);
+    }
+
+    /// H9: a server counter below a number it confirmed at or before its tick means the counter
+    /// started again; those keys go, so the new shots claim. A key after the state's tick, or
+    /// one still pending, stays.
+    #[test]
+    fn a_reset_counter_frees_the_confirmed_numbers() {
+        let (a, b) = two_weapons();
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 2, KeyState::Confirmed));
+        l.shots.push(key(a, 12, 7, 1, KeyState::Pending));
+        l.shots.push(key(a, 30, 9, 1, KeyState::Confirmed));
+        l.shots.push(key(b, 10, 5, 1, KeyState::Confirmed));
+        // The counter past every confirmed number: nothing goes.
+        l.forget_reset(a, 20, 8);
+        assert_eq!(l.shots.len(), 4);
+        // Reset to 0 at tick 20: the confirmed key at tick 10 goes, the rest stay.
+        l.forget_reset(a, 20, 0);
+        let left: Vec<(Entity, u64)> = l.shots.iter().map(|s| (s.weapon, s.tick)).collect();
+        assert_eq!(left, vec![(a, 12), (a, 30), (b, 10)]);
+        assert!(l.claim_allowed(a, 21, 5));
+        assert!(l.claim_allowed(a, 21, 6));
+        assert!(!l.claim_allowed(b, 21, 5));
     }
 
     /// A client world with the ledger, the claims and one weapon.

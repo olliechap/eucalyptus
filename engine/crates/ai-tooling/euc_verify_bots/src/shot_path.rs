@@ -215,6 +215,10 @@ pub struct ShotRows {
     /// A server shot the client never claimed, fired on a synthesised frame (a lost release
     /// with fire held), which the client then adopted.
     pub phantom: u64,
+    /// First fired in a re-simulation, by the client ledger's flag (NETC-44, H4), within h
+    /// ticks after a recorded correction of the weapon: by design it gets no claim. One with no
+    /// such correction is `unexplained`.
+    pub resim_first: u64,
     /// None of the above.
     pub unexplained: u64,
 }
@@ -228,6 +232,7 @@ impl ShotRows {
         self.fired_mismatched_claim += o.fired_mismatched_claim;
         self.verdict_late += o.verdict_late;
         self.phantom += o.phantom;
+        self.resim_first += o.resim_first;
         self.unexplained += o.unexplained;
     }
 
@@ -239,6 +244,7 @@ impl ShotRows {
             + self.fired_mismatched_claim
             + self.verdict_late
             + self.phantom
+            + self.resim_first
             + self.unexplained
     }
 }
@@ -299,6 +305,14 @@ pub struct ShotPaths {
     /// Of those, the ones on a tick whose sent frame let go of fire (the client's send record
     /// confirms the lost release).
     pub phantoms_confirmed: u64,
+    /// NETC-44 (H4, H9): the client's `resim_first` shots, those of them with no correction
+    /// within h before (also in `rows.unexplained`), slot-0 claims sent on a tick after the
+    /// server fired that shot number (replays; bar 0), and first-time claims the ledger held
+    /// back as replays.
+    pub resim_first: u64,
+    pub resim_first_unexplained: u64,
+    pub replayed_claims: u64,
+    pub claims_suppressed: u64,
     /// The server's fire tick less the predicted tick, over every shot the server fired:
     /// (difference, shots).
     pub fire_delta: Vec<(i64, u64)>,
@@ -437,11 +451,25 @@ impl ShotPaths {
         let l = &self.late_claims;
         let unheard = self.shots.saturating_sub(self.heard);
         let phantoms = self.rows.phantom;
+        // NETC-44 (H4): a shot first fired in re-simulation stands apart, like a phantom.
+        let resim = self.rows.resim_first + self.resim_first_unexplained;
         let remainder = l.claim_never_received + l.claim_past_three + l.claim_expired_by_delay;
         let classed = l.unheard_claim_within_h + remainder;
-        if unfired != unheard || unheard != phantoms + classed {
+        if unfired != unheard || unheard != phantoms + resim + classed {
             return Some(format!(
-                "{unfired} shots had no verdict and the shot paths have {unheard} unheard: {phantoms} phantoms and {classed} in a late-claim class do not account for them"
+                "{unfired} shots had no verdict and the shot paths have {unheard} unheard: {phantoms} phantoms, {resim} first fired in re-simulation and {classed} in a late-claim class do not account for them"
+            ));
+        }
+        if self.resim_first_unexplained > 0 {
+            return Some(format!(
+                "{} shots first fired in re-simulation followed no correction of the weapon within h = {} ticks",
+                self.resim_first_unexplained, l.h
+            ));
+        }
+        if self.replayed_claims > 0 {
+            return Some(format!(
+                "{} claims named a shot the server had fired on an earlier tick",
+                self.replayed_claims
             ));
         }
         if l.unheard_claim_within_h > 0 {
@@ -452,7 +480,7 @@ impl ShotPaths {
         }
         if zero_loss_loopback && unheard > 0 {
             return Some(format!(
-                "{unheard} shots had no verdict at 0% loss on loopback ({phantoms} phantoms, {remainder} in the remainder)"
+                "{unheard} shots had no verdict at 0% loss on loopback ({phantoms} phantoms, {resim} first fired in re-simulation, {remainder} in the remainder)"
             ));
         }
         None
@@ -534,6 +562,10 @@ impl ShotPaths {
         self.claims.mismatch += o.claims.mismatch;
         self.phantoms += o.phantoms;
         self.phantoms_confirmed += o.phantoms_confirmed;
+        self.resim_first += o.resim_first;
+        self.resim_first_unexplained += o.resim_first_unexplained;
+        self.replayed_claims += o.replayed_claims;
+        self.claims_suppressed += o.claims_suppressed;
         merge_hist(&mut self.fire_delta, &o.fire_delta);
         self.synthesized.merge(&o.synthesized);
         self.late.merge(&o.late);
@@ -592,7 +624,7 @@ impl ShotPaths {
         let c = &self.claims;
         let n = CauseCounts::line;
         let mut out = format!(
-            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, unexplained {}; claims in time {}, late only {}, dropped past the newest three {}, never received {}, mismatched {}; server phantoms {} ({} confirmed by a sent release); fire tick less predicted {:?}\n  \
+            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, first fired in re-simulation {}, unexplained {}; claims in time {}, late only {}, dropped past the newest three {}, never received {}, mismatched {}; server phantoms {} ({} confirmed by a sent release); fire tick less predicted {:?}\n  \
              input causes (NETC-25): synthesised ticks: {}; late frames (late-bump steps): {}; beside unheard shots within {} tick: {}; further: {}; distances {:?}; synthesised ticks by (run length, place) {:?}; lost messages {} in runs {:?} (conditioner's upstream drops {:?}, its drop log {} dropped and {} maybe); burst E {:.2} from the {}, bound {}\n",
             self.shots,
             self.heard,
@@ -603,6 +635,7 @@ impl ShotPaths {
             r.fired_mismatched_claim,
             r.verdict_late,
             r.phantom,
+            r.resim_first,
             r.unexplained,
             c.in_time,
             c.late_only,
@@ -661,6 +694,13 @@ impl ShotPaths {
             l.late_verdict_count(),
             l.late_verdicts,
             l.late_verdict_max_ticks,
+        );
+        out += &format!(
+            "  claims around corrections (NETC-44): first fired in re-simulation {} ({} after no correction within h, bar 0; 0 on loopback at 0% loss); claims re-sent for a shot the server fired earlier {} (bar 0); first-time claims held back as replays {}\n",
+            self.resim_first,
+            self.resim_first_unexplained,
+            self.replayed_claims,
+            self.claims_suppressed,
         );
         let c = &l.classes;
         out += &format!(
@@ -989,6 +1029,39 @@ pub fn grade(
     };
     out.phantoms = phantoms.len() as u64;
     let h = server.late_claim_ticks;
+    // NETC-44 (H4, H11): `resim_first` is read only from the ledger's flag, never inferred.
+    let resim_first: BTreeSet<(u64, u32)> = client.resim_first.iter().copied().collect();
+    let corrected = |tick: u64| {
+        client
+            .corrections
+            .iter()
+            .any(|&c| c < tick && tick <= c.saturating_add(h))
+    };
+    out.claims_suppressed = client.claims_suppressed;
+    // Replays (H9): a slot-0 claim of a shot number the client already claimed on an earlier
+    // tick, which the server fired before this claim's tick. A corrected misprediction claims its
+    // number again on the server's own fire tick, so it is not one; nor is a claim offset by a
+    // phantom, which names its number once.
+    let mut claimed_at: BTreeMap<u8, BTreeSet<u64>> = BTreeMap::new();
+    for &(t, k) in client.claims_sent.iter().filter(|&&(_, k)| k >> 8 == 0) {
+        claimed_at.entry(k as u8).or_default().insert(t);
+    }
+    let mut fired_at: BTreeMap<u8, BTreeSet<u64>> = BTreeMap::new();
+    for &(seq, at) in &server.fires {
+        fired_at.entry(seq as u8).or_default().insert(at);
+    }
+    let before = |set: Option<&BTreeSet<u64>>, t: u64| {
+        set.is_some_and(|s| s.range(t.saturating_sub(window)..t).next().is_some())
+    };
+    out.replayed_claims = claimed_at
+        .iter()
+        .map(|(b, ticks)| {
+            ticks
+                .iter()
+                .filter(|&&t| before(Some(ticks), t) && before(fired_at.get(b), t))
+                .count() as u64
+        })
+        .sum();
     out.late_claims.h = h;
     out.late_claims.classes = LateClaimClasses::from_log(&server.late_claim_counts);
     let late_arrival: BTreeMap<u64, u64> = server.late_claim_arrivals.iter().copied().collect();
@@ -1081,6 +1154,16 @@ pub fn grade(
         let row = if shot.outcome == ShotOutcome::VerdictLate {
             out.rows.verdict_late += 1;
             "verdict_late"
+        } else if resim_first.contains(&(shot.tick, shot.seq)) {
+            out.resim_first += 1;
+            if corrected(shot.tick) {
+                out.rows.resim_first += 1;
+                "resim_first"
+            } else {
+                out.resim_first_unexplained += 1;
+                out.rows.unexplained += 1;
+                "resim_first_unexplained"
+            }
         } else if server_seq.is_some_and(|q| phantoms.contains(&q)) {
             out.rows.phantom += 1;
             "phantom"
@@ -1118,7 +1201,9 @@ pub fn grade(
             }
         };
         // The late-claim bar: every client-fired shot with no verdict, by its claim's fate.
-        if shot.outcome == ShotOutcome::NoVerdict && row != "phantom" {
+        if shot.outcome == ShotOutcome::NoVerdict
+            && !matches!(row, "phantom" | "resim_first" | "resim_first_unexplained")
+        {
             let b = &mut out.late_claims;
             match fate {
                 ClaimFate::LateOnly => match late_arrival.get(&shot.tick) {
@@ -1494,6 +1579,99 @@ mod tests {
         );
         assert_eq!(g.rows.fired_real_no_claim, 1);
         assert_eq!(g.claims.dropped_redundancy, 1);
+    }
+
+    /// NETC-44 (H4, H11): a shot the ledger flagged first fired in re-simulation, within h
+    /// after a correction of the weapon, is `resim_first`, outside the late-claim bar; with no
+    /// correction before it, it is unexplained and fails the bar.
+    #[test]
+    fn a_resim_first_shot_stands_apart_only_after_a_correction() {
+        let server = ServerShotLog {
+            fires: vec![(5, 100), (6, 112)],
+            claims: vec![(100, claim_key(0, 5))],
+            messages: 1000,
+            late_claim_ticks: 16,
+            ..ServerShotLog::default()
+        };
+        let mut c = client(&[], &[(100, claim_key(0, 5))]);
+        c.resim_first = vec![(112, 6)];
+        let shots = [
+            shot(5, 100, ShotOutcome::Heard),
+            shot(6, 112, ShotOutcome::NoVerdict),
+        ];
+        c.corrections = vec![105];
+        let g = one(&shots, &server, &c);
+        assert_eq!((g.resim_first, g.rows.resim_first), (1, 1));
+        assert_eq!((g.rows.unexplained, g.rows.total()), (0, 1));
+        assert_eq!(g.listed[0].row, "resim_first");
+        assert_eq!(g.late_claims.claim_never_received, 0, "outside the late-claim bar");
+        assert_eq!(g.late_claim_failure(1, false), None);
+        assert!(g.late_claim_failure(1, true).is_some(), "0 on loopback at 0%");
+        // The correction too long before, or after the shot: unexplained.
+        for at in [90, 112, 120] {
+            c.corrections = vec![at];
+            let g = one(&shots, &server, &c);
+            assert_eq!((g.rows.resim_first, g.rows.unexplained), (0, 1), "{at}");
+            assert_eq!(g.resim_first_unexplained, 1);
+            let why = g.late_claim_failure(1, false).unwrap();
+            assert!(why.contains("no correction"), "{why}");
+        }
+    }
+
+    /// H11: a shot first fired on a first prediction whose claim names another number is a
+    /// mismatch with its cause, never `resim_first`, which is read only from the ledger's flag.
+    #[test]
+    fn a_first_time_mismatched_shot_is_a_mismatch_not_resim_first() {
+        let server = ServerShotLog {
+            fires: vec![(22, 500), (23, 516)],
+            claims: vec![(500, claim_key(0, 22)), (523, claim_key(0, 23))],
+            synthesized: vec![516],
+            messages: 1000,
+            late_claim_ticks: 16,
+            ..ServerShotLog::default()
+        };
+        let mut c = client(&[], &[(500, claim_key(0, 22)), (523, claim_key(0, 23))]);
+        c.corrections = vec![517];
+        let g = one(
+            &[
+                shot(22, 500, ShotOutcome::Heard),
+                shot(23, 523, ShotOutcome::NoVerdict),
+            ],
+            &server,
+            &c,
+        );
+        assert_eq!((g.resim_first, g.rows.resim_first), (0, 0));
+        assert_ne!(g.listed[0].row, "resim_first");
+        assert_eq!(g.listed[0].row, "fired_late");
+        assert_eq!(g.replayed_claims, 0, "claimed once");
+    }
+
+    /// H9: a claim of a number the client claimed on an earlier tick, which the server fired
+    /// before it, is a replay; a corrected misprediction's second claim, on the server's own
+    /// fire tick, is not.
+    #[test]
+    fn a_replayed_claim_is_counted_and_a_corrected_one_is_not() {
+        let server = ServerShotLog {
+            fires: vec![(5, 100), (6, 130)],
+            messages: 1000,
+            ..ServerShotLog::default()
+        };
+        let c = client(
+            &[],
+            &[
+                (100, claim_key(0, 5)),
+                (104, claim_key(0, 5)),
+                (120, claim_key(0, 6)),
+                (130, claim_key(0, 6)),
+                (131, claim_key(1, 5)),
+            ],
+        );
+        let g = one(&[], &server, &c);
+        assert_eq!(g.replayed_claims, 1);
+        let mut p = g.clone();
+        p.shots = 0;
+        let why = p.late_claim_failure(0, false).unwrap();
+        assert!(why.contains("earlier tick"), "{why}");
     }
 
     #[test]
