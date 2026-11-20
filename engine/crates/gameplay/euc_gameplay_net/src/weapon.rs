@@ -291,7 +291,13 @@ pub struct PredictedShot {
     /// plays none.
     pub effects: u32,
     pub state: KeyState,
+    /// First fired in a resimulation: the tick's first prediction did not fire it. It gets no
+    /// claim, by design (NETC-44, H1): the server already fired and traced it, and the player
+    /// never saw it.
+    pub resim_first: bool,
     seen: bool,
+    /// Already listed in the soak's record ([`PredictedEffects::take_record`]).
+    recorded: bool,
 }
 
 /// A client's ledger of predicted fire by key (GAME-38). Effects play only on a tick's first
@@ -302,12 +308,49 @@ pub struct PredictedShot {
 /// confirmed when the state matched the prediction, and otherwise decided by the server's
 /// [`NetWeapon::fired`] bit for its tick (or, past those bits, by the server's `shot_seq`). A key
 /// after it that a resimulation did not fire again is rejected; one it did stays pending.
+///
+/// It also keeps each weapon's watermark (NETC-44, H2): the server's shot counter, the maximum
+/// over every state of the weapon received, so a snap to an older state never lowers it. A
+/// first-time claim for a shot number before it is not made: the server already fired that
+/// shot, so the claim could only be a replay at the wrong tick ([`Self::claims_suppressed`]).
 #[derive(Clone, Debug, Default)]
 pub struct PredictedEffects {
     pub shots: Vec<PredictedShot>,
     resim_from: Option<u64>,
     /// The newest server state each weapon's keys were decided against.
     decided: Vec<(Entity, ServerStateTick)>,
+    /// Each weapon's watermark: the server's `shot_seq` (the next shot's number) at the newest
+    /// state, by wrapping order, of all its states received.
+    watermark: Vec<(Entity, u32)>,
+    /// First-time claims not made because their shot was at or before the watermark.
+    pub claims_suppressed: u64,
+    /// Whether the soak's record is kept ([`Self::take_record`]); off, nothing is listed.
+    pub record: bool,
+    record_resim_first: Vec<ResimFirstShot>,
+    record_corrections: Vec<(Entity, u64)>,
+}
+
+/// A shot first fired in a resimulation that the server's state then confirmed, for the soak's
+/// `resim_first` row (NETC-44, H4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResimFirstShot {
+    pub weapon: Entity,
+    pub tick: u64,
+    /// The first shot's sequence number, and the shots fired that tick.
+    pub shot_seq: u32,
+    pub shots: u32,
+}
+
+/// What the soak's record lists between two takes, at most this many of each.
+const RECORD_CAP: usize = 256;
+
+/// The soak's record of a client's ledger since the last take ([`PredictedEffects::take_record`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRecord {
+    pub resim_first: Vec<ResimFirstShot>,
+    /// Each state of a weapon that did not match the prediction (a correction or a snap): the
+    /// weapon and the state's tick.
+    pub corrections: Vec<(Entity, u64)>,
 }
 
 impl Resource for PredictedEffects {}
@@ -323,6 +366,51 @@ impl PredictedEffects {
 
     pub fn count(&self, state: KeyState) -> usize {
         self.shots.iter().filter(|s| s.state == state).count()
+    }
+
+    /// `weapon`'s watermark: the server's shot counter at the newest of its states received.
+    pub fn watermark(&self, weapon: Entity) -> Option<u32> {
+        self.watermark
+            .iter()
+            .find(|(e, _)| *e == weapon)
+            .map(|&(_, w)| w)
+    }
+
+    /// Whether a first-time claim of `weapon`'s shot `shot_seq` is made: not when the server's
+    /// state already counts the shot, which it then counts as suppressed.
+    pub fn claim_allowed(&mut self, weapon: Entity, shot_seq: u32) -> bool {
+        let fired = self.watermark(weapon).is_some_and(|w| seq_after(w, shot_seq));
+        // DBG: the ledger rule, a key of the weapon not rejected that already fired the number.
+        let claimed = self.shots.iter().any(|s| {
+            s.weapon == weapon
+                && s.state != KeyState::Rejected
+                && shot_seq.wrapping_sub(s.shot_seq) < s.shots
+        });
+        if fired || claimed {
+            self.claims_suppressed += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Raises `weapon`'s watermark to `server_seq` when it is after it; never lowers it.
+    fn raise_watermark(&mut self, weapon: Entity, server_seq: u32) {
+        match self.watermark.iter_mut().find(|(e, _)| *e == weapon) {
+            Some((_, w)) => {
+                if seq_after(server_seq, *w) {
+                    *w = server_seq;
+                }
+            }
+            None => self.watermark.push((weapon, server_seq)),
+        }
+    }
+
+    /// The soak's record since the last take (with [`Self::record`] on).
+    pub fn take_record(&mut self) -> LedgerRecord {
+        LedgerRecord {
+            resim_first: std::mem::take(&mut self.record_resim_first),
+            corrections: std::mem::take(&mut self.record_corrections),
+        }
     }
 }
 
@@ -421,6 +509,13 @@ fn decide_by_state(
         .map(|s| s.shots)
         .sum();
     let server_seq = net.shot_seq.wrapping_sub(later);
+    ledger.raise_watermark(weapon, server_seq);
+    if ledger.record
+        && st.outcome != ServerStateOutcome::Matched
+        && ledger.record_corrections.len() < RECORD_CAP
+    {
+        ledger.record_corrections.push((weapon, st.tick));
+    }
     for shot in ledger
         .shots
         .iter_mut()
@@ -515,9 +610,35 @@ fn ledger_begin(world: &mut World, tick: u64, first_time: bool) {
         {
             decide(world, shot, false);
         }
+        if ledger.record {
+            let PredictedEffects {
+                shots,
+                record_resim_first,
+                ..
+            } = &mut ledger;
+            for shot in shots
+                .iter_mut()
+                .filter(|s| s.resim_first && !s.recorded && s.state == KeyState::Confirmed)
+            {
+                shot.recorded = true;
+                if record_resim_first.len() < RECORD_CAP {
+                    record_resim_first.push(ResimFirstShot {
+                        weapon: shot.weapon,
+                        tick: shot.tick,
+                        shot_seq: shot.shot_seq,
+                        shots: shot.shots,
+                    });
+                }
+            }
+        }
         ledger.shots.retain(|s| s.tick + LEDGER_TICKS > tick);
         let live: Vec<Entity> = ledger.shots.iter().map(|s| s.weapon).collect();
         ledger.decided.retain(|(e, _)| live.contains(e));
+        // A weapon that is gone takes its watermark with it; a resync keeps it, since the
+        // server's counter only goes up.
+        ledger
+            .watermark
+            .retain(|(e, _)| world.get::<NetWeapon>(*e).is_some());
         if let Some(claims) = world.resource_mut::<HitClaims>() {
             claims.0.retain(|c| c.tick + LEDGER_TICKS > tick);
         }
@@ -558,7 +679,9 @@ fn ledger_fire(
         shots,
         effects,
         state: KeyState::Pending,
+        resim_first: ledger.resim_from.is_some(),
         seen: true,
+        recorded: false,
     });
 }
 
@@ -1208,7 +1331,10 @@ fn predict_fire(
                 }
                 _ => None,
             };
-            if hitscan && let Some(origin_cm) = claim_origin(world, w.owner, origin) {
+            if hitscan
+                && let Some(origin_cm) = claim_origin(world, w.owner, origin)
+                && claim_allowed(world, e, shot.shot_seq)
+            {
                 let target = claim_target(world, hit.and_then(|h| h.entity));
                 let claim = ShotClaim {
                     slot,
@@ -1255,6 +1381,13 @@ fn predict_fire(
         (first_shot.shot_seq, shots),
         effects,
     );
+}
+
+/// Whether a first-time claim of `weapon`'s shot is made (NETC-44, H2): yes without a ledger.
+fn claim_allowed(world: &mut World, weapon: Entity, shot_seq: u32) -> bool {
+    world
+        .resource_mut::<PredictedEffects>()
+        .is_none_or(|l| l.claim_allowed(weapon, shot_seq))
 }
 
 /// Why [`make_networked_weapon`] refused a weapon.

@@ -105,6 +105,6 @@ pub use validation::{
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, NetLoadout, NetWeapon, NetWeaponBinding,
     NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects, PredictedFireCancelled,
-    PredictedShot, PredictionKey, BLOOM_RANGE, FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET,
+    LedgerRecord, PredictedShot, PredictionKey, ResimFirstShot, BLOOM_RANGE, FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET,
     MAX_WEAPON_SLOT, RECOIL_RANGE,
 };
