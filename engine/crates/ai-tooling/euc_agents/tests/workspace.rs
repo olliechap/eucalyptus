@@ -365,3 +365,264 @@ fn a_task_moved_to_review_carries_its_approval_gates() {
     ws.remove().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// AGENT-05, batch7-ruling-b B3: the worktree stays writable during review, so the move to done
+/// works the gates out again and refuses a diff whose gates differ from those the review showed.
+#[test]
+fn the_move_to_done_refuses_a_diff_that_changed_after_review() {
+    use euc_agents::{TaskChange, TaskKind, TaskState, TaskStore};
+    let repo = repo("stale_gates");
+    write(
+        &repo,
+        "agents/protected-areas.ron",
+        "(areas: [(path: \"engine/layers.ron\", owners: [\"architect\"])])\n",
+    );
+    write(&repo, "engine/layers.ron", "(peers: [])\n");
+    let lib = "engine/crates/gameplay/euc_spin/src/lib.rs";
+    write(&repo, lib, "pub fn spin() {}\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "map"]);
+    let store = TaskStore::for_project(&repo);
+    let id = store
+        .create("Spin faster", "", TaskKind::Feature, "claude-code")
+        .unwrap()
+        .id;
+    let ws = Workspace::create(&repo, &id.to_string()).unwrap();
+    write(&ws.path, lib, "pub fn spin() {}\npub fn stop() {}\n");
+    let to = |state| TaskChange {
+        state: Some(state),
+        ..TaskChange::default()
+    };
+    let ids = |task: &euc_agents::Task| -> Vec<String> {
+        task.gates.iter().map(|g| g.id.clone()).collect()
+    };
+    let task = store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids(&task), ["public_api:euc_spin"]);
+
+    // During review the agent touches a protected path. The person's move to done is refused,
+    // and the task stays in review with the gates it showed.
+    write(&ws.path, "engine/layers.ron", "(peers: [(\"a\", \"b\")])\n");
+    let err = store.apply(id, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    let text = err.to_string();
+    assert!(
+        text.contains("the review showed public_api:euc_spin")
+            && text.contains("now needs protected:engine/layers.ron, public_api:euc_spin"),
+        "{text}"
+    );
+    let kept = store.get(id).unwrap().unwrap();
+    assert_eq!(kept.state, TaskState::Review);
+    assert_eq!(kept.gates, task.gates);
+    assert_eq!(
+        kept.notes.len(),
+        task.notes.len(),
+        "a refused move adds no note"
+    );
+
+    // The same gate with other evidence is a changed diff too.
+    write(&ws.path, "engine/layers.ron", "(peers: [])\n");
+    write(
+        &ws.path,
+        lib,
+        "pub fn spin() {}\npub fn stop() {}\npub fn reverse() {}\n",
+    );
+    let text = store
+        .apply(id, "Ollie", to(TaskState::Done))
+        .unwrap_err()
+        .to_string();
+    assert!(text.contains("different paths or evidence"), "{text}");
+
+    // Back through review the gates are those of the diff as it is, and done goes through.
+    store
+        .apply(id, "claude-code", to(TaskState::InProgress))
+        .unwrap();
+    let again = store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids(&again), ["public_api:euc_spin"]);
+    assert_ne!(
+        again.gates, task.gates,
+        "the evidence names the third function"
+    );
+    let done = store
+        .apply(id, "Ollie", to(TaskState::Done))
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, TaskState::Done);
+    assert_eq!(done.gates, again.gates);
+
+    // A task that skips review cannot reach done past gates nobody was shown.
+    let skip = store
+        .create("Spin slower", "", TaskKind::Feature, "claude-code")
+        .unwrap()
+        .id;
+    let skip_ws = Workspace::create(&repo, &skip.to_string()).unwrap();
+    write(&skip_ws.path, lib, "pub fn slow() {}\n");
+    let text = store
+        .apply(skip, "Ollie", to(TaskState::Done))
+        .unwrap_err()
+        .to_string();
+    assert!(text.contains("the review showed none"), "{text}");
+
+    ws.remove().unwrap();
+    skip_ws.remove().unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// AGENT-05, batch7-ruling-b B3: removing the worktree after review must not skip the recheck.
+#[test]
+fn a_worktree_removed_after_review_blocks_the_move_to_done() {
+    use euc_agents::{TaskChange, TaskKind, TaskState, TaskStore};
+    let repo = repo("gone_gates");
+    // No file here raises a gate, so the tasks below reach review with none.
+    write(&repo, "notes/readme.txt", "notes\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "notes"]);
+    let store = TaskStore::for_project(&repo);
+    let to = |state| TaskChange {
+        state: Some(state),
+        ..TaskChange::default()
+    };
+    let new_task = |title: &str| {
+        store
+            .create(title, "", TaskKind::Feature, "claude-code")
+            .unwrap()
+            .id
+    };
+
+    // Reviewed with a workspace and no gates; then the worktree goes. The diff the person would
+    // approve can no longer be read, so done is refused and the task stays in review.
+    let id = new_task("Tidy notes");
+    let ws = Workspace::create(&repo, &id.to_string()).unwrap();
+    write(&ws.path, "notes/readme.txt", "tidy notes\n");
+    let reviewed = store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert!(reviewed.gates.is_empty() && reviewed.gates_workspace);
+    ws.remove().unwrap();
+    let err = store.apply(id, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("the workspace is gone"), "{err}");
+    assert_eq!(store.get(id).unwrap().unwrap().state, TaskState::Review);
+
+    // Going back through review with no workspace is not a way round: done is still refused.
+    store
+        .apply(id, "claude-code", to(TaskState::InProgress))
+        .unwrap();
+    let again = store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert!(again.gates_workspace);
+    let err = store.apply(id, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert!(err.to_string().contains("the workspace is gone"), "{err}");
+
+    // With the worktree back and reviewed again, the gates can be read and done goes through.
+    let ws = Workspace::create(&repo, &id.to_string()).unwrap();
+    store
+        .apply(id, "claude-code", to(TaskState::InProgress))
+        .unwrap();
+    store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap();
+    let done = store
+        .apply(id, "Ollie", to(TaskState::Done))
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, TaskState::Done);
+    ws.remove().unwrap();
+
+    // A task that never had a workspace moves to done as before, with no extra note.
+    let plain = new_task("Write notes");
+    store
+        .apply(plain, "claude-code", to(TaskState::Review))
+        .unwrap();
+    let plain = store
+        .apply(plain, "Ollie", to(TaskState::Done))
+        .unwrap()
+        .unwrap();
+    assert_eq!(plain.state, TaskState::Done);
+    assert_eq!(plain.notes.last().unwrap().text, "");
+
+    // A task file from before the field was kept: gates on it mean a workspace made them.
+    let old = new_task("Spin");
+    let old_ws = Workspace::create(&repo, &old.to_string()).unwrap();
+    write(
+        &old_ws.path,
+        "engine/crates/gameplay/euc_spin/src/lib.rs",
+        "pub fn spin() {}\n",
+    );
+    let reviewed = store
+        .apply(old, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert!(!reviewed.gates.is_empty());
+    old_ws.remove().unwrap();
+    let file = repo.join(".eucalyptus/tasks").join(format!("{old}.json"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"gates_workspace\": true"), "{text}");
+    std::fs::write(
+        &file,
+        text.replace("\"gates_workspace\": true", "\"gates_workspace\": false"),
+    )
+    .unwrap();
+    assert!(!store.get(old).unwrap().unwrap().gates_workspace);
+    let err = store.apply(old, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert!(err.to_string().contains("the workspace is gone"), "{err}");
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// AGENT-05, batch7-ruling-b B3: a workspace that is there but does not open is an error, not a
+/// task in review with no gates.
+#[test]
+fn a_workspace_that_does_not_open_fails_closed() {
+    use euc_agents::{TaskChange, TaskKind, TaskState, TaskStore};
+    let repo = repo("closed_gates");
+    write(
+        &repo,
+        "engine/crates/gameplay/euc_spin/src/lib.rs",
+        "pub fn spin() {}\n",
+    );
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "spin"]);
+    let store = TaskStore::for_project(&repo);
+    let id = store
+        .create("Spin faster", "", TaskKind::Feature, "claude-code")
+        .unwrap()
+        .id;
+    let ws = Workspace::create(&repo, &id.to_string()).unwrap();
+    write(
+        &ws.path,
+        "engine/crates/gameplay/euc_spin/src/lib.rs",
+        "pub fn spin() {}\npub fn stop() {}\n",
+    );
+    // The record of the commit the diff is taken against goes missing.
+    let base = ws.path.with_file_name(format!("{id}.base"));
+    let saved = std::fs::read(&base).unwrap();
+    std::fs::remove_file(&base).unwrap();
+    for state in [TaskState::Review, TaskState::Done] {
+        let text = store
+            .apply(
+                id,
+                "Ollie",
+                TaskChange {
+                    state: Some(state),
+                    ..TaskChange::default()
+                },
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("is there but does not open"), "{text}");
+    }
+    let kept = store.get(id).unwrap().unwrap();
+    assert_eq!(kept.state, TaskState::Todo);
+    assert!(kept.gates.is_empty() && kept.notes.len() <= 1);
+    std::fs::write(&base, saved).unwrap();
+    ws.remove().unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}

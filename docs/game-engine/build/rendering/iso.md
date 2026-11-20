@@ -78,7 +78,7 @@ without moving the pixel; pinned bits in strict mode, equal to a hand computatio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-01, REND-27, KERN-21 | review |
+| P3c | M | ISO-01, REND-27, KERN-21 | done |
 
 **Scope.** `IsoFrame` (colour, depth and a coarse normal at canvas size) and `draw` for boxes,
 spheres, capsules, cylinders, roofs and upright sprites, rasterised analytically per pixel with a
@@ -105,6 +105,12 @@ of the same scene in strict mode; analytic depth and normals of a sphere and a b
 boxes match, per pixel, the nearer of each drawn alone, in either order, each in front somewhere;
 a sprite behind a low wall; the same hash in normal, deterministic (both) and shuffle modes; a
 500-primitive frame; upload refuses a texture of the wrong size.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): run bench_iso_frame_500_prims on the reference machine and record its samples (4 ms target, 12 ms hard limit).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B7, with the architect's `layers.ron` and the qa-lead's `euc_iso` baseline sign-offs (delegated), and the reference bench carried to VER-20; record `reviews/done-sweep/ISO-02.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
 
 ### ISO-03 Ramps and dither
 

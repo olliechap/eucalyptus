@@ -34,28 +34,14 @@ pub fn members(workspace: &Path) -> Result<Vec<Member>, String> {
         .collect())
 }
 
-/// The package names in every `[...dependencies]` section of a manifest.
+/// The packages a manifest depends on, in any dependency table (normal, dev, build and
+/// target-specific) and any form Cargo reads ([`crate::manifest`]).
 fn dependencies(manifest: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_deps = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_deps = line.trim_end_matches(']').ends_with("dependencies");
-            continue;
-        }
-        if !in_deps || line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        let key = line.split('=').next().unwrap_or_default().trim();
-        // `package = "real-name"` renames a dependency.
-        let real = line
-            .split("package")
-            .nth(1)
-            .and_then(|rest| rest.split('"').nth(1))
-            .unwrap_or(key);
-        out.push(real.to_string());
-    }
+    let mut out: Vec<String> = crate::manifest::dependencies(manifest)
+        .into_iter()
+        .map(|dep| dep.package)
+        .collect();
+    out.dedup();
     out
 }
 
@@ -138,5 +124,18 @@ euc_f = []
         let hit = affected_crates(&members, &changed).unwrap();
         assert!(hit.contains("euc_build") && hit.contains("xtask"));
         assert!(!hit.contains("euc_math"));
+    }
+
+    #[test]
+    fn a_change_to_euc_package_reaches_the_crates_that_use_it() {
+        // `euc_engine_mcp` takes `euc_package` with `features = ["tools"]`, the line the old
+        // parse read as a rename to `tools` (BUILD-08, B1).
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let members = members(&workspace).unwrap();
+        let mcp = members.iter().find(|m| m.name == "euc_engine_mcp").unwrap();
+        assert!(mcp.deps.contains(&"euc_package".to_string()));
+        let changed = vec!["engine/crates/build-ops/euc_package/src/lib.rs".to_string()];
+        let hit = affected_crates(&members, &changed).unwrap();
+        assert!(hit.contains("euc_package") && hit.contains("euc_engine_mcp"));
     }
 }

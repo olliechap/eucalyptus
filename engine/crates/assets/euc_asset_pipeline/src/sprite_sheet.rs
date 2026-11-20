@@ -37,6 +37,9 @@ pub const MAX_SHEET_JSON_BYTES: usize = 16 << 20;
 pub const MAX_SHEET_FRAMES: usize = 65_536;
 // Every frame an export may list fits a cooked table, so every cooked sheet decodes.
 const _: () = assert!(MAX_SHEET_FRAMES <= MAX_SHEET_TABLE_FRAMES);
+/// The most slices a sheet description lists, and the most keys one slice has (a slice has at
+/// most one key per frame).
+const MAX_SHEET_SLICES: usize = MAX_SHEET_FRAMES;
 /// The largest side of a sheet's image (wgpu's default 2D texture limit).
 pub const MAX_SHEET_SIDE: u32 = 8192;
 
@@ -134,9 +137,151 @@ struct Doc {
 struct Meta {
     image: String,
     #[serde(default, rename = "frameTags")]
-    frame_tags: Option<Vec<Tag>>,
-    #[serde(default)]
+    frame_tags: Tags,
+    #[serde(default, deserialize_with = "slices")]
     slices: Vec<Slice>,
+}
+
+/// A list read from the description with its length checked as the items arrive, so a long
+/// list is refused before a vector grows to hold it. Nothing in a description is collected
+/// without such a bound: JSON gives no length up front, and a vector that doubles as it
+/// grows can ask for far more than the file's own size in one allocation.
+fn capped<'de, D, T>(deserializer: D, max: usize, what: &'static str) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Visit<T>(usize, &'static str, std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Visit<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "an array of {}", self.1)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element::<T>()? {
+                if out.len() == self.0 {
+                    return Err(de::Error::custom(format!(
+                        "more than {} {}",
+                        self.0, self.1
+                    )));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_seq(Visit(max, what, std::marker::PhantomData))
+}
+
+fn slices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Slice>, D::Error> {
+    capped(deserializer, MAX_SHEET_SLICES, "slices")
+}
+
+fn slice_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SliceKey>, D::Error> {
+    capped(deserializer, MAX_SHEET_SLICES, "keys in a slice")
+}
+
+/// `meta.frameTags`: an array, `null` or absent. Every tag is a run of at least one frame, so
+/// the runs' total is summed as the tags arrive and the list stops at
+/// [`MAX_SHEET_RUN_ENTRIES`], before the vector can outgrow it.
+#[derive(Default)]
+struct Tags(Vec<Tag>);
+
+impl<'de> Deserialize<'de> for Tags {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> Visitor<'de> for Visit {
+            type Value = Tags;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an array of tags")
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Tags, E> {
+                Ok(Tags::default())
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Tags, E> {
+                Ok(Tags::default())
+            }
+            fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Tags, D::Error> {
+                deserializer.deserialize_seq(self)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Tags, A::Error> {
+                let mut out = Vec::new();
+                let mut entries = 0u64;
+                while let Some(tag) = seq.next_element::<Tag>()? {
+                    // A tag whose span is backwards is refused by name later; here it counts
+                    // as one frame, so the bound holds for it too.
+                    entries += u64::from(tag.to.saturating_sub(tag.from)) + 1;
+                    if entries > MAX_SHEET_RUN_ENTRIES as u64 {
+                        return Err(de::Error::custom(format!(
+                            "its tags' runs list more than {MAX_SHEET_RUN_ENTRIES} frames"
+                        )));
+                    }
+                    out.push(tag);
+                }
+                Ok(Tags(out))
+            }
+        }
+        deserializer.deserialize_option(Visit)
+    }
+}
+
+/// A tag's `repeat`: a count as a number or as text, or nothing. An array or an object is
+/// read past without being kept, so it costs no memory, and is refused by the tag's name.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Repeat {
+    /// Absent, `null` or blank text.
+    #[default]
+    Absent,
+    Count(u32),
+    NotACount,
+}
+
+impl<'de> Deserialize<'de> for Repeat {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> Visitor<'de> for Visit {
+            type Value = Repeat;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a count")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Repeat, E> {
+                Ok(Repeat::Absent)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Repeat, E> {
+                Ok(Repeat::NotACount)
+            }
+            fn visit_u64<E: de::Error>(self, n: u64) -> Result<Repeat, E> {
+                Ok(u32::try_from(n).map_or(Repeat::NotACount, Repeat::Count))
+            }
+            fn visit_i64<E: de::Error>(self, n: i64) -> Result<Repeat, E> {
+                Ok(u32::try_from(n).map_or(Repeat::NotACount, Repeat::Count))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Repeat, E> {
+                Ok(Repeat::NotACount)
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Repeat, E> {
+                let text = text.trim();
+                Ok(if text.is_empty() {
+                    Repeat::Absent
+                } else {
+                    text.parse().map_or(Repeat::NotACount, Repeat::Count)
+                })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Repeat, A::Error> {
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(Repeat::NotACount)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Repeat, A::Error> {
+                while map
+                    .next_entry::<de::IgnoredAny, de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(Repeat::NotACount)
+            }
+        }
+        deserializer.deserialize_any(Visit)
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,7 +292,7 @@ struct Tag {
     #[serde(default)]
     direction: Option<String>,
     #[serde(default)]
-    repeat: Option<serde_json::Value>,
+    repeat: Repeat,
     #[serde(default)]
     data: Option<String>,
 }
@@ -155,7 +300,7 @@ struct Tag {
 #[derive(Deserialize)]
 struct Slice {
     name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "slice_keys")]
     keys: Vec<SliceKey>,
 }
 
@@ -357,7 +502,7 @@ pub fn import_sprite_sheet(
     // Clips, in the order their tags first appear. Nothing per frame is allocated until the
     // runs' total is checked against `MAX_SHEET_RUN_ENTRIES`.
     let mut warnings = Vec::new();
-    let tags = doc.meta.frame_tags.unwrap_or_default();
+    let tags = doc.meta.frame_tags.0;
     let mut gathered: Vec<ClipRows> = Vec::new();
     let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
     // Every tag is one run, so its span alone bounds the runs: summed while gathering, before
@@ -648,18 +793,11 @@ fn clip_mode(path: &str, tag: &Tag) -> Result<ClipMode, AssetError> {
 
 fn clip_repeat(path: &str, tag: &Tag) -> Result<Option<u32>, AssetError> {
     let bad = || sheet_error(path, format!("tag {:?}: repeat is not a count", tag.name));
-    match &tag.repeat {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(s)) if s.trim().is_empty() => Ok(None),
-        Some(serde_json::Value::String(s)) => s.trim().parse().map(Some).map_err(|_| bad()),
-        Some(serde_json::Value::Number(n)) => n
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(bad),
-        Some(_) => Err(bad()),
+    match tag.repeat {
+        Repeat::Absent => Ok(None),
+        Repeat::Count(count) => Ok(Some(count).filter(|&count| count > 0)),
+        Repeat::NotACount => Err(bad()),
     }
-    .map(|r| r.filter(|&r| r > 0))
 }
 
 /// Events from a tag's user data: `event: name@frame, name@frame`. Other user data is ignored.

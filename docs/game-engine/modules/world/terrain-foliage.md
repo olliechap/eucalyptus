@@ -30,7 +30,7 @@ which quantises float source tiles so that neighbouring tiles decode their share
 bits. The plain-data types (`TerrainLayerId`, `TerrainSample`, `FoliageInstanceId`, `SplinePoint`,
 `TerrainError` and the small enums) are in place.
 
-Roads at cook time (TERR-07, review): `SplineRoad` with its lanes and inline `RoadProfile`; the
+Roads at cook time (TERR-07, done): `SplineRoad` with its lanes and inline `RoadProfile`; the
 cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::apply_roads`
 (height conform to the banked surface with a smoothstep falloff, surface and shoulder paint, by
 priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
@@ -38,7 +38,7 @@ priority), `find_junctions` (crossings and road ends, clustered, with arms and a
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
 navigation reads as data.
 
-Drawing (TERR-04, review), in `euc_terrain_render`: `TerrainFeature`, a render feature that
+Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render feature that
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
 and draws CDLOD patches, selected on the CPU and blended between levels in the vertex shader,
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,

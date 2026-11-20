@@ -51,6 +51,10 @@ fn adapters_report_caps_as_json() {
     assert!(!probe().is_empty());
 }
 
+/// How many times a test waits for the GPU to go idle before it gives up on a readback. Each
+/// wait blocks until the queue is empty, so this counts steps, not time.
+const READBACK_ROUNDS: usize = 8;
+
 #[test]
 fn buffers_upload_and_read_back() {
     let Some(device) = device() else { return };
@@ -67,12 +71,18 @@ fn buffers_upload_and_read_back() {
     );
 
     let mut readback = device.read_buffer_async(buffer, 8, 4).unwrap();
-    let bytes = loop {
+    let mut bytes = None;
+    for _ in 0..READBACK_ROUNDS {
         device.poll();
         if let Some(result) = readback.try_take() {
-            break result.unwrap();
+            bytes = Some(result.unwrap());
+            break;
         }
-        std::thread::sleep(Duration::from_millis(1));
+        // Blocks until the GPU has finished, which is what the readback waits for.
+        device.wait_idle().unwrap();
+    }
+    let Some(bytes) = bytes else {
+        panic!("the readback did not land after {READBACK_ROUNDS} waits for idle")
     };
     assert_eq!(bytes, 7u32.to_le_bytes());
 }
@@ -661,17 +671,24 @@ fn resolved_passes_are_ordered_and_on_frame() {
         }
         device.end_frame(frame);
     }
-    device.wait_idle().unwrap();
     let mut passes = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..READBACK_ROUNDS {
+        // Blocks until the GPU has finished what is queued; the readback's copy and its map
+        // each take a round.
+        device.wait_idle().unwrap();
         passes.extend(device.take_resolved_passes());
         if passes.len() >= 6 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
     let finished = device.cpu_clock_ns();
     let names: Vec<_> = passes.iter().map(|p| (p.frame, p.name)).collect();
+    assert_eq!(
+        passes.len(),
+        6,
+        "{} of 6 passes resolved after {READBACK_ROUNDS} waits for idle: {names:?}",
+        passes.len()
+    );
     assert_eq!(
         names,
         [
@@ -734,16 +751,18 @@ fn timed_passes_become_gpu_spans_on_the_profiler_timeline() {
         encoder.end_render_pass();
     });
     device.end_frame(7);
-    device.wait_idle().unwrap();
     let mut recorded = 0;
-    for _ in 0..100 {
+    for _ in 0..READBACK_ROUNDS {
+        device.wait_idle().unwrap();
         recorded += device.record_gpu_spans(&profiler);
         if recorded > 0 {
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(recorded, 1);
+    assert_eq!(
+        recorded, 1,
+        "{recorded} of 1 timed pass became a span after {READBACK_ROUNDS} waits for idle"
+    );
     let trace: serde_json::Value = serde_json::from_str(&profiler.trace_json()).unwrap();
     let span = trace["traceEvents"]
         .as_array()
@@ -1183,13 +1202,43 @@ fn a_killed_skip_launch_does_not_bring_the_blob_back() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A pacing clock on which no real time passes. `now_ns` counts up a microsecond a call, and
+/// `sleep_ns` waits for the device to finish everything submitted, with no deadline, then adds
+/// the time asked for. So what a sleep sees of the GPU does not depend on how fast the GPU is.
+struct DeviceClock {
+    device: Device,
+    now: std::sync::atomic::AtomicU64,
+}
+
+impl PacingClock for DeviceClock {
+    fn now_ns(&self) -> u64 {
+        self.now
+            .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst)
+            + 1_000
+    }
+
+    fn sleep_ns(&self, ns: u64) {
+        self.device.wait_idle().unwrap();
+        self.now.fetch_add(ns, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
     use euc_kernel::{FramePacingHook, LatencyLog, LatencyPoint};
     use std::sync::Arc;
 
     let Some(device) = device() else { return };
-    let provider = Arc::new(FallbackLatency::for_device(&device));
+    // The device's own serials, on a clock that waits for the device: a slow GPU can make this
+    // test slow, never make a sleep time out.
+    let clock = Arc::new(DeviceClock {
+        device: device.clone(),
+        now: std::sync::atomic::AtomicU64::new(0),
+    });
+    let provider = Arc::new(FallbackLatency::new(
+        Arc::new(device.clone()),
+        clock.clone(),
+    ));
     provider.set_enabled(true);
     let mut log = LatencyLog::new();
     log.set_pacing_hook(Some(provider.clone()));
@@ -1200,12 +1249,12 @@ fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
         for (frame, t) in provider.take_gpu_done() {
             log.mark_gpu_done(frame, t);
         }
-        log.mark(LatencyPoint::InputSample, euc_platform::now_ns());
+        log.mark(LatencyPoint::InputSample, clock.now_ns());
         let mut encoder = device.encoder(QueueKind::Graphics);
         encoder.clear_buffer(buffer, 0, None);
-        log.mark(LatencyPoint::RenderSubmit, euc_platform::now_ns());
+        log.mark(LatencyPoint::RenderSubmit, clock.now_ns());
         queue.submit(vec![encoder.finish()], &[], &[]).unwrap();
-        log.mark(LatencyPoint::Present, euc_platform::now_ns());
+        log.mark(LatencyPoint::Present, clock.now_ns());
     }
     // The sleep before the next frame waits for the queue, so the frame before it is done.
     provider.sleep(log.next_frame());
