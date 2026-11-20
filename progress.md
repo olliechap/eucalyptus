@@ -1228,7 +1228,7 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - `#[euc_test]` harness, seeded fixture world, benchmarks.
 - Gates as data (`verify/gates/*.ron`), changed-crate suite selection, runner with retries, hashed `GateReport`, `euc-verify`.
 - Findings and repro bundles; `GoldenStore` with FLIP-like compare and heatmaps, person-only approval; determinism checker; perf baselines with Mann-Whitney verdicts; `xtask budgets-sync`.
-- `xtask determinism` in `xtask ci`: the ECS headless world twice in lockstep for `verify.determinism_smoke_ticks` ticks, then a non-deterministic fixture that must be caught; `gate.determinism` proposed for the qa-lead.
+- `xtask determinism` in `xtask ci`: the ECS headless world twice in lockstep for `verify.determinism_smoke_ticks` ticks, once serially and once on the parallel executor with N threads (the core count, at least 2), then a non-deterministic fixture that must be caught; `gate.determinism` proposed for the qa-lead.
 - Flake quarantine on the main line with a follow-up task, shown in every report; run folders pruned after `verify.repro_retention_days` (VER-02, done).
 - No game has gates now: the P2 game's bot and screenshot gates went with it in October 2026.
 - `euc_verify_bots`: `PlaytestBot` and `Detector`, scripted (waypoint scripts) and explorer (Go-Explore with snapshots, scored on coverage) bots that act only through `InputFrame`s on a `BotWorld`, `BotRun`, stuck, fall-through, out-of-bounds, physics-explosion and hitch detectors from `verify.detect.*`, and a fixture grid map (VER-03, review).
