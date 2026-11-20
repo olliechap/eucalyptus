@@ -832,6 +832,10 @@ Still open:
 - Person check: WPART-12: run bench_sphere_query on the reference machine and record its baseline in verify/baselines/reference/euc_world.json (a protected path). If it misses the 4 µs target there, the next steps are a tighter node test (content bounds) and smaller entries.
 - Person check: TERR-01: bench_sample and bench_sample_batch medians on the reference machine against 30 ns / 0.15 ms targets.
 - Person check: ENV-03: cargo test -p euc_env_render on a real GPU, and the GPU timing budget.
+- Person check: TERR-04: measure terrain.draw on the reference GPU against the budget (0.6 ms, hard limit 1.0 ms) and the CPU cost of prepare and build against 0.2 ms; a software adapter cannot.
+- Person check: GEOM-13: run bench_geometry_cpu on the reference machine and record its samples (0.15 ms target, 0.3 ms hard limit).
+- Person check: ISO-02: run bench_iso_frame_500_prims on the reference machine and record its samples (4 ms target, 12 ms hard limit).
+- Person check: PHYS-17: run bench_snapshot_restore (in-memory) on the reference machine against 0.1 ms / 0.2 ms. A result over 0.2 ms reopens PHYS-17 as a defect; a result over 0.1 ms goes to a person as a budget question.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -904,6 +908,8 @@ Still open:
 - Person check: DIAG-06: the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
 - Person check: MAT-10: confirm the share formula (TERRAIN_CONTRAST_POWER 8, TERRAIN_HEIGHT_POWER 16) by eye on real content, in a game whose terrain has painted layers with layer maps and contrast.
 - Person check: ENV-03: the sky across a day in a game, by eye.
+- Person check: TERR-04: look at the blend between levels in motion; popping is a matter of the eye, not of a test.
+- Person check: TERR-07: look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
 
 ## Module rules for implementers
 
