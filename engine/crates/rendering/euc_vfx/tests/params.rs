@@ -222,7 +222,7 @@ fn bad_params_refused() {
     }
     ecs.run_label(ScheduleLabel::Frame);
     let before = world.stats().running;
-    assert_eq!(world.drain(&ecs).unwrap(), 3);
+    assert_eq!(world.drain(&ecs), 3);
     assert_eq!(world.stats().running, before + 3);
     assert_eq!(world.stats().param_errors, 3);
     world.plan_step();

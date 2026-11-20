@@ -2199,6 +2199,7 @@ dependencies = [
  "euc_lighting",
  "euc_materials",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_renderer",
