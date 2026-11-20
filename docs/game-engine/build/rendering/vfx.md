@@ -125,7 +125,7 @@ and gameplay spawns effects with ECS events; pooling keeps spawn latency inside 
 
 **Review.** Gameplay never waits on the GPU.
 
-**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-16, which the animation build spec does not list yet.
+**Built.** Design review `vfx05-attachment` (option D, under the binding layer review): effects follow entities' `euc_physics::WorldTransform`; bones are socket-follower entities, so there is no animation edge. `SpawnVfx` events drained by `VfxPlugin` in every schedule run, the `Emitter` component, `VfxWorld::sync_ecs` from the feature's extract, owner and target despawn by `is_alive` polling, pooled slots and run buffers (`reserve_instances`), and readbacks that drop the lock before waiting on the GPU. `effect_follows_bone` drives a socket-follower child directly; running it against animation's socket system waits for ANIM-19.
 
 ### VFX-06 Ribbons, beams and mesh particles
 

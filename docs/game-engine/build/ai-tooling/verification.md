@@ -803,6 +803,8 @@ here, word for word, prefixed with its origin WP id.
 
 Still open:
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
+- Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
 
 ### VER-21 GPU tests fail when an adapter is required

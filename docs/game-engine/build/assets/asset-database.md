@@ -17,7 +17,7 @@
   references (ADB-03, review). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
 - `AssetDb::record_write` records an agent's write as provenance; the engine MCP server's
   `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`,
-  `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, review).
+  `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, done).
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
 - ADB-05 (review): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
@@ -55,7 +55,7 @@ body in the header; a bad or old cache is discarded and rebuilt).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ADB-01 | review |
+| M1 | M | ADB-01 | done |
 
 **Goal.** Agents query, search, read provenance and run validation through `assetdb.*` tools, and
 record provenance for bytes they write.
@@ -68,6 +68,8 @@ record provenance for bytes they write.
 **Done when.** `cargo test -p euc_asset_db -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Approval of generated or third-party bytes stays a person's action; no tool approves.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A11; record `reviews/done-sweep/ADB-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ADB-03 Placeholder fallbacks
 

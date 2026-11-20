@@ -221,7 +221,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-02 | review |
+| M1 | M | KERN-02 | done |
 
 **Goal.** Each frame records input sample, sim start and end, render submit and present times, and
 publishes them as metrics.
@@ -243,6 +243,8 @@ impl FrameLoop { pub fn mark(&mut self, p: LatencyPoint, t_ns: u64); pub fn last
 **Settings.** None. **Done when.** `cargo test -p euc_kernel -p euc_client`; `cargo run -p xtask -- ci`.
 
 **Review.** The kernel takes the time as an argument (no clock read inside the kernel's sim path).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A3, with the architect's sign-off (delegated) for the `("euc_diagnostics", "euc_kernel")` edge (`engine/layers.ron`:211); record `reviews/done-sweep/KERN-06.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-07 Frame pacing and Play's pause and step in the game window
 

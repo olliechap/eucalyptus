@@ -20,7 +20,7 @@
 - Blendshapes (CHAR-04, review): `Characters::set_mesh_morphs` gives a mesh `MorphTargets`, and
   `set_morph_weights` or the `CharacterMorphWeights` component sets a character's weights;
   geometry's skinning pass applies them in bind space before the joints.
-- Pre-integrated skin (CHAR-02, review): shading model 1 through materials' registry, the model
+- Pre-integrated skin (CHAR-02, done): shading model 1 through materials' registry, the model
   word and curvature slot in the G-buffer, `char.skin_lut`, and lighting's `skin_direct`.
 - Eyes and teeth (CHAR-03, review): shading models 2 and 3, `Characters::set_eye` and
   `set_teeth`, the iris with parallax made in `char.gbuffer`, lighting's `eye_direct` and
@@ -54,7 +54,7 @@ extraction, not only the `Characters` handle, and the `r.char.*` keys the code c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MAT-02 | review |
+| P3a | M | MAT-02 | done |
 
 **Goal.** A `SkinProfile` and a pre-integrated skin lookup used by a skin shading path, so faces read
 well at the P3 mission's distances without subsurface blur.
@@ -78,6 +78,8 @@ frames are bit-identical (renderer, materials and lighting scenes hashed before 
 `lit_face_matches_the_skin_model_twin`, against the CPU twin rather than a stored image. Limits:
 area and indirect light shade skin as the standard dielectric; curvature ignores character scale;
 transmission waits.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B6 (sample, passed); record `reviews/done-sweep/CHAR-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### CHAR-03 Eyes and teeth
 
