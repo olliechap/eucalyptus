@@ -86,12 +86,14 @@ timestamps are unsupported).
 
 Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B2; a fix on
 this WP, XS, not a new WP):
-- `euc_rhi/tests/gpu.rs`:671, in `resolved_passes_are_ordered_and_on_frame`, sleeps 5 ms in a
-  loop of up to 100 tries after `wait_idle` (rule 11), and the assert at :675 depends on the
-  readback landing within about 500 ms of wall time. After `wait_idle`, poll without sleeping
-  (`wait_idle()` or `poll()` in a bounded loop, or a blocking readback wait), then assert the six
-  passes. The architect's sign-off (delegated) for `tests/gpu.rs` is withheld until the sleep
-  goes; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
+- Fixed, at review: `resolved_passes_are_ordered_and_on_frame` slept 5 ms in a loop of up to 100
+  tries (rule 11), so its assert depended on wall time. It now calls `wait_idle`, which blocks
+  until the GPU has finished, and takes the resolved passes, for at most eight rounds and with no
+  sleep; on the software adapter the six passes land after the first wait. The same change went
+  to `timed_passes_become_gpu_spans_on_the_profiler_timeline` (DIAG-05's test) and to the 1 ms
+  sleep in `buffers_upload_and_read_back`'s poll loop, so `tests/gpu.rs` has no sleep left. The
+  architect's sign-off for `tests/gpu.rs` was withheld until the sleep went, and is the
+  reviewer's to give; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
 - Not blocking: `PassTimer.pending` grows without bound, each entry holding a readback-ring slice,
   if nobody calls `take_resolved_passes`; today only tests and CTS call `timed_pass`.
 
