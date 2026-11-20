@@ -423,7 +423,8 @@ stops at a node limit and a cost limit, reports how many nodes it expanded, and 
 "over the limit". `NavMesh::find_path` stays the unbounded search that `PathRequests` slices.
 
 **Tests.** The cost matches `find_path` within the limits; it stops at each limit; the node count
-is exact and deterministic.
+is exact and deterministic; a warmed query allocates and frees nothing (`tests/cost_alloc.rs`, a
+counting allocator).
 
 **Done when.** `cargo test -p euc_nav`; `cargo run -p xtask -- ci`.
 

@@ -20,6 +20,14 @@
 //! new plugin's `register` panics, the old plugin registers again into another fresh world and
 //! the snapshot goes back, so the game keeps running the old code.
 //!
+//! A `register` that panics may already have put components and systems in the world. Their
+//! code lives in the library, so no refusal, rollback or unload drops a library before the
+//! world that holds its code is replaced with a fresh one. Two cases are not covered yet
+//! (SCRIPT-14): a host dropped before its world, which stays the caller's duty
+//! ([`ScriptHost::load_plugin`]), and a panic that unwinds out of a load, swap or unload (from
+//! the world setup, a migration or a component's `Deserialize`), which drops the library while
+//! the caller's world still holds its code.
+//!
 //! Reflected components whose fields changed are migrated on the way back ([`crate::migrate`]):
 //! renamed, added and removed fields follow the new type's declarations and
 //! `script.migration_policy`, and a type with a missing migration refuses the swap.
@@ -215,7 +223,12 @@ impl ScriptHost {
     }
 
     /// Loads a plugin library and registers it into `world`. A library that fails its
-    /// header check, or whose `register` panics, is refused and nothing changes.
+    /// header check is refused and nothing changes. A library whose `register` panics is
+    /// refused too, but it may have registered components and systems before it panicked, and
+    /// none of its code may outlive it: the world is replaced with a fresh one from the host's
+    /// world setup, with the snapshot taken before `register` restored into it, before the
+    /// library unloads. As after a swap, what the snapshot does not carry (resources, and
+    /// systems and components the world setup does not add) is gone.
     ///
     /// The world then holds code from the library: call [`Self::unload_plugin`], or drop the
     /// world, before dropping the host.
@@ -241,7 +254,14 @@ impl ScriptHost {
             return self.swap_to(loaded, world, load_us);
         }
         let started = euc_kernel::Stopwatch::start();
-        register(&*loaded.plugin, world)?;
+        let snap = world.snapshot_ron().map_err(snapshot_err)?;
+        if let Err(err) = register(&*loaded.plugin, world) {
+            // What `register` added before it panicked drops here, while its library is loaded.
+            *world = self.fresh_world();
+            drop(loaded);
+            world.restore_ron_known(&snap).map_err(snapshot_err)?;
+            return Err(err);
+        }
         let report = PluginReport {
             name: loaded.plugin.name().into(),
             version: loaded.plugin.version(),
@@ -256,7 +276,9 @@ impl ScriptHost {
 
     /// The full swap: check and load the library at `path`, snapshot the world by component
     /// name, unregister the running plugin, rebuild the world, register the new plugin and
-    /// restore. On any failure the old plugin keeps running with the world as it was.
+    /// restore. On any failure the old plugin keeps running with the world as it was. The one
+    /// exception: if the old plugin's `register` panics when it is put back, no plugin runs
+    /// afterwards, and the world is a fresh one with the snapshot restored.
     pub fn swap_plugin(
         &mut self,
         path: &Path,
@@ -312,7 +334,19 @@ impl ScriptHost {
                 *world = self.fresh_world();
                 drop(new);
                 if let Some(old) = old {
-                    register(&*old.plugin, world)?;
+                    if let Err(rollback) = register(&*old.plugin, world) {
+                        // The old plugin cannot come back. What its second `register` added
+                        // drops here, before its library unloads, and no plugin runs.
+                        *world = self.fresh_world();
+                        drop(old);
+                        self.native = None;
+                        self.loaded_version = None;
+                        world.restore_ron_known(&snap).map_err(snapshot_err)?;
+                        return Err(ScriptError::Load(format!(
+                            "{err}; and the plugin that was running could not be put back, \
+                             so none runs now: {rollback}"
+                        )));
+                    }
                     self.plugin = Some(old);
                 }
                 world.restore_ron_known(&snap).map_err(snapshot_err)?;

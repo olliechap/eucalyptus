@@ -50,20 +50,14 @@ shared machines).
 
 **Review.** A failed load keeps the old plugin running.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A1; a fix on this
-WP, S, not a new WP):
-- `euc_script/src/plugin.rs`:244: when a plugin's first `register` panics, `install` returns and
-  `loaded` drops, unloading the library, while what `register` already added to the world (a
-  `register_reflected` codec, an `add_system` closure) stays there. The next schedule run, snapshot
-  or drop of the world calls into unmapped code: a use-after-unload reached from safe code. The
-  rollback path at :315 (`register(&*old.plugin, world)?` in `swap_to`) has the same hole. Keep the
-  library loaded until its code has left the world (rebuild the world from `fresh_world()` and a
-  snapshot taken before `register`, as `swap_to`'s first failure path does, or keep the failed
-  `LoadedPlugin` alive until the world is next replaced).
-- Correct the doc at :217 to :218 ("is refused and nothing changes").
-- Add a fixture variant that registers a component and a system and then panics, loaded first (not
-  as a swap), with a test that runs a schedule and drops the world after the refusal.
-- SCRIPT-13 (filed with this ruling) carries the plugin-loading hardening items.
+Fixed (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A1): PR #521. A refused
+first load and a failed rollback replace the world before the plugin's library drops, the
+`load_plugin` doc no longer says "nothing changes", and the `late-panic` fixture is loaded first.
+Tests: `a_first_load_that_registers_then_panics_leaves_no_code_behind`,
+`a_first_register_that_panics_late_leaves_none_of_its_code_in_the_world` and
+`a_rollback_whose_register_panics_leaves_no_plugin_and_none_of_its_code`. SCRIPT-13 carries the
+plugin-loading hardening items and SCRIPT-14 the library lifetime guards the fix's review found
+(`reviews/script01-pr521-review.md`).
 
 ### SCRIPT-02 Migrations on reload
 
@@ -224,6 +218,44 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
   spec asks ("`Cargo.lock` subset of host-shared crates", `scripting.md`:459).
 - (d) `plugin.rs`:8 and `euc_platform/src/lib.rs`:280 say the header is "read before any of its code
   runs"; `dlopen` runs the library's initialisers first. Reword as "before the host calls into it".
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
+
+### SCRIPT-14 Plugin library lifetime guards
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | SCRIPT-01 | todo |
+
+**Goal.** Make a plugin library's unload explicit, so no implicit drop can unmap code a world still
+holds. Off the P3b → P4 gate: all of it is development hot reload, shipping links plugins
+statically, and no current host breaks these rules. Filed by the review of the SCRIPT-01 fix
+(`reviews/script01-pr521-review.md`, S11). Item 1 covers most of SCRIPT-13 (a)'s owning type; one
+PR may do both WPs.
+1. Unloading is explicit. `LoadedPlugin` gets an `unload(self)` that the paths which have just
+   replaced the world call (the refused first load, the successful swap, the refused swap, the
+   failed rollback and `unload_plugin` in `euc_script/src/plugin.rs`). Its `Drop` drops the box and
+   leaks the library. An implicit drop then cannot unmap code a world may hold: a panic of either
+   `std` unwinding out of a load, swap or unload (from the world setup, `migrate_snapshot` or a
+   component's `Deserialize`), a host dropped before its world, or a future `?`. Tests: a world
+   setup that panics during a refused load, caught, after which the world runs (static plugin), and
+   the same with a real library.
+2. Remove the caller's duty from the `load_plugin` doc ("call `unload_plugin`, or drop the world,
+   before dropping the host") once item 1 makes it a leak and not undefined behaviour.
+3. `unload_plugin` takes its snapshot before it takes the plugin. Today an `Err` from
+   `snapshot_ron` would drop the library with the world untouched; `snapshot_ron` cannot fail
+   today, so the hole is latent.
+4. The library test asserts the `late-panic` library is unloaded after the refusal
+   (`dlopen(path, RTLD_NOLOAD)`), on Linux and macOS, skipped with a printed reason where the
+   loader pins the library. Without it the test passes vacuously on a machine whose loader keeps
+   the library mapped.
+5. Allocator identity. What a plugin allocates the host frees, which is sound only while both use
+   the same allocator. The build fingerprint covers whether the host installs a global allocator,
+   or `load_plugin` refuses when the host's allocator is not `System`. A shared-allocator design is
+   a spec question for a person, not this WP.
+6. `ScriptHost::unload(id)` on the native module's id (`host.rs`) unloads the plugin through
+   `unload_plugin`, or refuses. Today it clears the module record and leaves the plugin running.
+7. The `GamePlugin` doc says a plugin starts no thread that outlives `unregister`.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
 

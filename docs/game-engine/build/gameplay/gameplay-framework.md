@@ -128,7 +128,7 @@ rule, and expire on the tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | GAME-05 | review |
+| P3a | L | GAME-05 | done |
 
 **Goal.** Damage requests flow through modifiers (armour, hit zone multipliers, resistances) to
 health, with death, downed and kill events, hit zones mapped from physics colliders on bones.
@@ -138,6 +138,14 @@ health, with death, downed and kill events, hit zones mapped from physics collid
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** One pipeline for players, bots and environment damage.
+
+Still open:
+- `tests/damage.rs`:281 `effects_and_damage_share_the_tick` pushes hand-built
+  `DamageSource::Effect` requests, and its comment says effects send their damage as requests;
+  its rename (for example `effect_source_requests_take_resistance`) and comment fix is a
+  comment-only change of its own. Effects through the pipeline are GAME-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B3 (sample, failed on the module spec's claims), with the module spec corrected in this change, GAME-46 filed for effects through the pipeline, and the test name and comment at `tests/damage.rs`:281 left to a comment-only fix; record `reviews/done-sweep/GAME-06.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-07 Hitscan weapons
 
@@ -278,7 +286,7 @@ its own `layers.ron` review when it is proposed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-12, INPUT-02 | review |
+| P3b | M | GAME-12, INPUT-02 | done |
 
 **Goal.** Camera presentation (lag, shake, collision pull-in) runs each frame with input's late
 latch (input spec item 11) instead of on the fixed tick.
@@ -311,6 +319,8 @@ frame time of 0, NaN, infinity or -1 holds the lag; a cut still snaps. Not built
 (GAME-30), and interpolating the pawn between ticks (GAME-28, on REND-17), so between ticks the camera
 turns at the frame rate but follows the pawn at the tick rate; the engine calling `present_cameras`
 for windowed clients is GAME-29.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B8 and B12 (full read), its named test succeeded by `zero_frame_time_holds_the_lag` (`tests/present.rs`:194); record `reviews/done-sweep/GAME-24.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-13 Networked pawn: `euc_gameplay_net`, wire mirrors and predicted movement
 
@@ -1849,7 +1859,7 @@ length 1.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-33, TILE-06 | review |
+| P3c | S | GAME-33, TILE-06 | done |
 
 **Scope.** `Walker`, `ArcadeCar` and `GridPathFollower` take `&euc_tilemap::CollisionWorld`, so a
 top-down game that collides another way (free polygons, a physics world, a hex grid) cannot reuse
@@ -1876,6 +1886,8 @@ implementation needs no direct dependency on the tilemap or navigation crates. T
 sweep the follower smooths with is `move_circle` in pieces, so the trait needs no ray query.
 `movers_take_any_top_down_world` moves a walker, a car and a plan through a half-plane world that
 is not a `CollisionWorld`; the existing tests pass unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B10 and B14 (full read); record `reviews/done-sweep/GAME-34.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### GAME-35 Plan to the nearest reachable cell
 
@@ -2080,6 +2092,20 @@ schema changes.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world"; world-partition "Done
 (persistence hooks, WPART-13)".
+
+### GAME-46 Effects deal damage through the damage pipeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-06 done ruling (`reviews/done-sweep/batch9-ruling-b.md` B3). A periodic or instant
+effect on a damageable attribute sends a `DamageRequest` with `DamageSource::Effect`, not a base
+change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to it.
+
+**Tests.** A burning effect against a fire resistance of 0.5 halves the damage and logs `Damaged`.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (damage).
 
 ## Module rules for implementers
 
