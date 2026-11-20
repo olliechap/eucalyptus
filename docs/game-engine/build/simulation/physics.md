@@ -1501,7 +1501,7 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
 
-### PHYS-37 Hull vertex budget below six
+### PHYS-38 Hull vertex budget below six
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
