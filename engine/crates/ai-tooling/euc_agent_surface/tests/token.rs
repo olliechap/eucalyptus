@@ -245,6 +245,65 @@ fn quota_exceeded_is_tool_error() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+static REPRESENT_NOW: AtomicU64 = AtomicU64::new(2_000_000);
+
+#[test]
+fn re_presenting_a_token_keeps_its_quota_use() {
+    let key = Key::new();
+    let (mut registry, _, dir) =
+        registry("represent", &key, || REPRESENT_NOW.load(Ordering::SeqCst));
+    let quotas = Quotas {
+        calls_per_min: 3,
+        capture_mb: 1,
+        session_cpu_s: 60,
+    };
+    let token = issue(&claims(Grants::all(), quotas), &key);
+    let other = issue(
+        &TokenClaims {
+            token_id: [8; 16],
+            ..claims(Grants::all(), quotas)
+        },
+        &key,
+    );
+    let minute_refused = |registry: &mut Registry| {
+        matches!(
+            call(registry, "probe_read"),
+            Err(ToolError::QuotaExceeded { quota, .. }) if quota.starts_with("mcp.quota_calls_per_min")
+        )
+    };
+    let capture_refused = |registry: &mut Registry| {
+        matches!(
+            call(registry, "probe_shot"),
+            Err(ToolError::QuotaExceeded { quota, .. }) if quota.starts_with("mcp.quota_capture_mb")
+        )
+    };
+    registry.present_token(&token).unwrap();
+    call(&mut registry, "probe_read").unwrap();
+    call(&mut registry, "probe_read").unwrap();
+    call(&mut registry, "probe_shot").unwrap();
+    assert!(minute_refused(&mut registry));
+    // A second `initialize` presents the same token again: the minute is still used up.
+    registry.present_token(&token).unwrap();
+    assert!(minute_refused(&mut registry));
+    // Another token has its own use, and presenting it does not give the first its use back.
+    registry.present_token(&other).unwrap();
+    call(&mut registry, "probe_read").unwrap();
+    registry.present_token(&token).unwrap();
+    assert!(minute_refused(&mut registry));
+    // Nor does a token that is refused in between.
+    assert!(registry.present_token("not a token").is_err());
+    registry.present_token(&token).unwrap();
+    assert!(minute_refused(&mut registry));
+    // A new minute: the capture quota is a total, so it stays used up across presentations too.
+    REPRESENT_NOW.store(2_060_000, Ordering::SeqCst);
+    assert!(capture_refused(&mut registry));
+    registry.present_token(&token).unwrap();
+    assert!(capture_refused(&mut registry));
+    registry.present_token(&other).unwrap();
+    call(&mut registry, "probe_shot").unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn every_refusal_audited_once() {
     let key = Key::new();
