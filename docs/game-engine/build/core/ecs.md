@@ -295,7 +295,7 @@ and 8 workers when `ExecutorMode::Deterministic`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-03, REFL-02 | review |
+| M1 | M | ECS-03, REFL-02 | done |
 
 **Goal.** Components that derive `Reflect` can be registered so snapshots, the agent surface
 (`ecs_set`, `ecs_query`) and the editor read and write them by name.
@@ -319,6 +319,8 @@ impl World {
 **Settings.** None. **Done when.** `cargo test -p euc_ecs -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** No change to snapshot bytes for worlds that register nothing new (existing goldens hold).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A1, with the architect's sign-off (delegated) for the `("euc_ecs", "euc_reflect")` edge in `engine/layers.ron`; record `reviews/done-sweep/ECS-07.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### ECS-08 Benchmarks as verification budgets
 
@@ -1071,8 +1073,7 @@ crate-private `finish_derived`), and `GuidMinter` with `GuidMinterState`. `EcsEr
 "inserted or removed" (ECS-16 refuses both). `blake3` moved to `[dependencies]` at the workspace
 pin. All eight golden vectors from the review matched the implementation on the first run. The
 new public API (`GuidMinter`, `GuidMinterState`, `derive`, `authored_from_bits`, the error
-variants) is for a person's review. Provisional on: ECS-09 (review), ECS-07 (review), REFL-02
-(review).
+variants) is for a person's review. Provisional on: ECS-09 (review).
 
 ### ECS-19 Removal records by component id
 

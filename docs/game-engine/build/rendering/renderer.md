@@ -96,7 +96,7 @@ order, cutting render-thread CPU time on scenes with many passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-03 | review |
+| M1 | M | ECS-03 | done |
 
 **Goal.** Extraction copies what the frame needs out of the ECS into an owned `RenderWorld`, and
 everything after extraction reads only that, so the kernel can simulate frame N+1 while frame N
@@ -115,6 +115,8 @@ deferred and canvas goldens unchanged.
 `cargo run -p xtask -- ci`.
 
 **Review.** Extraction is the only place a feature reads the ECS.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B10 to B14 (doubled sample, passed); record `reviews/done-sweep/REND-03.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### REND-05 Tangents on skinned vertices
 
@@ -586,7 +588,7 @@ sign two-sided), `two_sided_default_materials_draw_their_back_faces` (direct dra
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-07 | review |
+| P3b | M | KERN-07 | done |
 
 **Scope.** Extraction draws moving render instances between their last two tick transforms at
 `TickClock::alpha()` (the spec's `FrameContext::tick_alpha`): position lerped, rotation slerped,
@@ -640,6 +642,8 @@ begins (`reset_tick_alpha`, first in `PumpOs`), so a re-simulation in `NetReceiv
 the alpha the last frame drew with (`net_receive_never_sees_the_last_frames_alpha`), and
 `alpha_zero_and_below_are_the_previous_pose_bit_for_bit` holds the endpoint over 256 seeded
 rotation pairs.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-b.md` B2; record `reviews/done-sweep/REND-17.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### REND-18 Canvas at its own resolution and quad transforms
 

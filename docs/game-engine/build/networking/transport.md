@@ -61,7 +61,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REFL-04 | review |
+| P3b | M | REFL-04 | done |
 
 **Goal.** `#[derive(NetCodec)]` writes and reads structs and enums with field quantisation from
 reflection attributes, with a delta form against a baseline.
@@ -96,6 +96,8 @@ delta layouts. Provisional on: REFL-04 (review), REFL-02 (review).
 **Wire-format review.** Delegated review approved (`reviews/tran01-pr236-review.md`, the wire-format
 verdict, APPROVED at the recheck, with the full and delta goldens pinned); Ollie accepted the
 delegated review as the person review, 2026-10-30. A later wire change needs its own review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A3, with the architect's and qa-lead's approvals in `reviews/tran01-design-decision.md` (§2.5, §7.2) confirmed; record `reviews/done-sweep/TRAN-01.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### TRAN-02 Batched server IO
 

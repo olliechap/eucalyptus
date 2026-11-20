@@ -231,7 +231,7 @@ feature-graph check, BUILD-16; #114 as is).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-04 | review |
+| M1 | S | MEM-04 | done |
 
 **Scope.** Make a tag's Hard pressure reachable: today `try_reserve` keeps `reserved <= hard`, so
 Hard never fires; treat `used >= hard`, or a refused reservation, as Hard, settle on the refusal
@@ -267,6 +267,8 @@ the tag's whole hard budget does not latch (`a_request_past_the_whole_budget_is_
 callback can run inside a `Drop` and once after `unsubscribe`. The refusal latch (Hard until the
 tag next reserves or releases) decays at frame-driven evaluation once MEM-06 brings it, and becomes
 per tag with `PressureScope`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch6-ruling-a.md` A2, with the architect's sign-off (delegated) for MEM-09's `euc_memory` hunks as A2 lists them; record `reviews/done-sweep/MEM-09.md`, on `main` 384b00c8 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### MEM-10 Allocator verification
 
@@ -498,7 +500,7 @@ or atomic on the arena's allocation path until it commits (module rule 2). Frame
 are called with no memory lock held. `pressure()`, `on_pressure` and every MEM-09 test are
 unchanged. The architect approves (protected area).
 
-**Built (review).** As scoped. Provisional on: MEM-03, MEM-04 and MEM-09 (all `review`).
+**Built (review).** As scoped. Provisional on: MEM-03 (`review`).
 
 - *Why the split.* Budget profiles need the fixed tag list, a profile format, a reader above
   this crate and values a person approves; none of it is needed to give a cell an arena or to

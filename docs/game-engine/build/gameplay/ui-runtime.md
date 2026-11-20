@@ -209,7 +209,7 @@ party and its private session on `FakeOnline` reach the browser and its Join com
 `join_session`. The golden helpers now take the frame size from the tree. Not built: a list of
 sessions beyond the party's own (the services have no listing call until matchmaking, ONLN-08),
 a search text field on the screen (the model filters by `search`), invites and kick on the screen,
-and the `.mui` template form. Provisional on: ONLN-04 (review).
+and the `.mui` template form.
 
 ### UI-10 Distance-field glyphs
 
