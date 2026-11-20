@@ -1666,6 +1666,15 @@ fn starter_paths_must_stay_in_the_folder() {
         "src/.GIT/config",
         "src\\..\\evil",
         "C:/evil",
+        // The names git refuses because a file system reads them as `.git`.
+        ".git./config",
+        ".git /config",
+        "src/GIT~1/config",
+        "src/git~1",
+        ".g\u{200c}it/config",
+        "\u{feff}.GIT/hooks/pre-commit",
+        "src/name.",
+        "src/name ",
     ] {
         assert!(!templates::safe_starter_path(bad), "{bad:?}");
     }

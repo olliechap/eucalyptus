@@ -420,7 +420,6 @@ fn has_commit(dir: &Path, rev: &str) -> bool {
     dir.is_dir() && run_git(dir, &["cat-file", "-e", &format!("{rev}^{{commit}}")]).is_some()
 }
 
-/// `path` at `rev` in the repository at `dir`, when it is there and is text.
 /// Every file path in commit `rev` of the repository at `dir`, as stored: `ls-tree -z`, so a
 /// name with a quote, a newline or a byte past ASCII comes back as it is, not quoted. `None`
 /// when git fails or a name is not UTF-8.
@@ -442,17 +441,34 @@ fn list_tree(dir: &Path, rev: &str) -> Option<Vec<String>> {
 }
 
 /// Whether a starter's file `path` stays inside the folder it is joined to: relative, with no
-/// empty, `.`, `..` or `.git` component (in any case) and no backslash or drive colon, which
-/// another platform would read as a separator or a root.
+/// backslash or drive colon (which another platform reads as a separator or a root), and every
+/// component one [`safe_component`] allows.
 pub(crate) fn safe_starter_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && !path.contains(['\\', ':'])
-        && path.split('/').all(|part| {
-            !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")
-        })
+        && path.split('/').all(safe_component)
 }
 
+/// A path component that names neither its folder, its parent nor a `.git`, on any file
+/// system git knows: not empty, `.` or `..`; not ending in a dot or a space, which Windows
+/// drops (`.git.`, `.git `); not `.git` in any case, nor with the code points HFS+ ignores
+/// between its letters; not `git~1`, the 8.3 short name NTFS gives `.git`.
+fn safe_component(part: &str) -> bool {
+    /// The code points HFS+ ignores when it compares names (git's `is_hfs_dotgit`).
+    fn hfs_ignored(c: char) -> bool {
+        matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+    }
+    let folded: String = part.chars().filter(|c| !hfs_ignored(*c)).collect();
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.ends_with(['.', ' '])
+        && !folded.eq_ignore_ascii_case(".git")
+        && !part.eq_ignore_ascii_case("git~1")
+}
+
+/// `path` at `rev` in the repository at `dir`, when it is there and is text.
 fn show_file(dir: &Path, rev: &str, path: &str) -> Option<String> {
     let output = Command::new("git")
         .args(["show", &format!("{rev}:{path}")])
