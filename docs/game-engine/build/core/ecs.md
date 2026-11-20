@@ -348,7 +348,7 @@ run under `euc-verify`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-07 | review |
+| P3b | M | ECS-07 | done |
 
 **Goal.** Entities that are placed or saved carry a stable `EntityGuid(u64)`, and each world maps
 guids to live entities, for saves, the world editor and replication.
@@ -379,7 +379,8 @@ impl World {
 `EcsError::{DuplicateGuid, GuidAlreadySet, ReservedGuid}`, the crate-private hook table that keeps
 the index, and the built-in snapshot column, as `reviews/ecs09-design-decision.md` rules.
 `tests/guid.rs` holds the decision's tests and `src/guid.rs` its `compile_fail` doctests.
-Provisional on: ECS-07 (review), REFL-02 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A1; record `reviews/done-sweep/ECS-09.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### ECS-10 Rollback-grade snapshots
 
@@ -681,7 +682,7 @@ updated:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-07 | review |
+| P3b | M | ECS-07 | done |
 
 **Goal.** A caller that knows a component only by its registered name or `ComponentId` can list the
 entities whose value of it changed since a change tick, in deterministic order, with no allocation
@@ -802,8 +803,9 @@ replicated type under its bare `TypeInfo::name`, so two modules' `Health` collid
 world already has and otherwise registers under `Replicated::NAME`.
 
 Still open:
-- Person check: record `bench_changed_since` on the reference runner and approve its baseline in
-  `verify/baselines/`.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): record bench_changed_since on the reference runner and approve its baseline.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A2, with its reference-runner bench carried to VER-20 and the qa-lead's sign-off (delegated) for the `bench_changed_since` baseline row; record `reviews/done-sweep/ECS-11.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### ECS-12 v2 scheduler
 
