@@ -1407,7 +1407,7 @@ the collider fingerprint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ADB-02, APIPE-04 | todo |
+| P3b | S | ADB-02, APIPE-04 | review |
 
 **Goal.** **On the P3b → P4 gate.** Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W3). `asset_get`,
 `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents` and `asset_provenance`
@@ -1425,6 +1425,13 @@ byte-identical afterwards and neither `index.bin` nor `.eucalyptus` appeared. It
 writing open put back.
 
 **Spec.** [asset-database.md](../../modules/assets/asset-database.md#agent-surface).
+
+Built (review): `fn db` opens the database with `AssetDb::open_read_only`, so the six read tools
+write nothing; `asset_record_write` keeps its writing open. `the_read_tools_change_nothing_in_the_project`
+(`agent_surface/asset_db.rs`) gives a registry only `asset.read`, sets up two sidecars that claim
+one id, calls each of the six tools in turn and, after each, compares every file and folder
+under the project root (path, size, modification time) with the state before; it fails on
+`asset_get` with the writing open put back.
 
 ### APIPE-28 `asset_validate` reports the database's problems
 
