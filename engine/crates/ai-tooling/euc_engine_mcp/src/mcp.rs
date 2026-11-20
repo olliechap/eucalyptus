@@ -1014,6 +1014,43 @@ mod tests {
     }
 
     #[test]
+    fn a_second_initialize_with_the_same_token_keeps_its_quota_use() {
+        let issuer = crate::DevIssuer::generate().unwrap();
+        let settings = crate::TokenSettings {
+            quotas: euc_agent_surface::Quotas {
+                calls_per_min: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (token, _) = issuer
+            .issue(
+                "MCP-02",
+                "claude-code",
+                Grants::only([Permission::Capture]),
+                settings,
+            )
+            .unwrap();
+        let mut registry =
+            Registry::new(Grants::read_only()).with_token_verifier(issuer.verifier());
+        registry.register(Probe).unwrap();
+        let mut server = McpServer::new(registry);
+        let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "clientInfo": { "name": "claude-code" },
+            "_meta": { "eucalyptus/token": token }
+        }});
+        let image = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "probe_image" } });
+        call(&mut server, initialize.clone());
+        assert_eq!(call(&mut server, image.clone())["result"]["isError"], false);
+        let refused = call(&mut server, image.clone());
+        assert_eq!(refused["result"]["isError"], true, "one call a minute");
+        call(&mut server, initialize);
+        let again = call(&mut server, image);
+        assert_eq!(again["result"]["isError"], true, "{again}");
+        assert!(again.to_string().contains("quota_calls_per_min"), "{again}");
+    }
+
+    #[test]
     fn initialize_negotiates_and_names_the_client() {
         let mut server = server();
         let reply = call(
