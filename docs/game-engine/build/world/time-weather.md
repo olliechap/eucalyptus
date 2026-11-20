@@ -623,7 +623,7 @@ impl WeatherGrid {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04 | review |
+| P4 | S | WTHR-04 | done |
 
 **Goal.** The wind follows the weather: a prevailing wind from the climate's wind rose, scaled in
 speed and gustiness by each region's weather, fronts and overrides included, and still a pure
@@ -717,7 +717,9 @@ its own.
   `fronts_and_overrides_…`); no cross-fade (`the_wind_turns_…`); the plugin not following
   (`the_plugin_makes_…`).
 - **Still open.** `bench_wind_one` and `bench_wind_batch` are not written. Environment rendering's
-  GPU wind texture still uploads the P2 parameters; reading a following field is its WP.
+  GPU wind texture still uploads the P2 parameters; reading a following field is its WP (ENV-12).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A8, with ENV-12 filed; record `reviews/done-sweep/WTHR-05.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### WTHR-06 Snapshot and replication
 
@@ -733,7 +735,7 @@ its own.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04, WTHR-02, WTHR-05 | review |
+| P4 | S | WTHR-04, WTHR-02, WTHR-05 | done |
 
 **Goal.** The ground remembers the weather: per region, how wet, puddled, snowy and muddy it is,
 building up under rain and snow and drying under sun, wind and warmth.
@@ -810,7 +812,7 @@ impl SurfaceWetness {
 
 **Review.** `step` is pure; no clipmap, no shelter payload and no terrain dependency arrived early.
 
-**Built (review).** As the text. Provisional on: WTHR-05 (review).
+**Built (review).** As the text.
 - **Wetness is integrated state, not a pure function of the snapshot.** ENV-D4 and the spec's
   networking section say wetness is not sent because it is a function of replicated state. It
   is a function of the weather's history, so a client that joins late, or a server restored
@@ -838,6 +840,8 @@ impl SurfaceWetness {
 - **Still open.** `bench_wetness` is not written. The model's defaults are plausible, not
   calibrated: a person should look at drying times in the P4 game (about a day for full
   puddles in fair weather).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch7-ruling-a.md` A7, its provisional dependency WTHR-05 now done (`reviews/done-sweep/batch8-ruling-a.md` A8); record `reviews/done-sweep/WTHR-07.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### WTHR-08 Agent surface
 
@@ -917,7 +921,7 @@ catalogue test cover the new tools.
 **Review.** `euc_weather` without `tools` links no `euc_agent_surface` (`xtask ci` checks it); the
 surface holds no state of its own outside the session's world.
 
-**Built (review).** As the text. Provisional on: WTHR-01 to WTHR-05, WTHR-07 (review).
+**Built (review).** As the text.
 - **Names.** The spec writes `env.time_get`; tools here are `env_time_get` and so on, the
   repository's underscore rule (EMCP-D9).
 - **`env_setup` is new**, and explicit: a session has no weather until asked, so a read tool
