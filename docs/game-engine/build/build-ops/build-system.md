@@ -273,16 +273,21 @@ before; `cargo run -p xtask -- check-settings`.
 
 **Review.** The GitHub workflow calls `xtask ci` rather than repeating its steps.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B1; a fix on
-this WP, S, not a new WP):
-- `xtask/src/affected.rs`:50 to 54 reads a dependency's rename as the first quoted string after
-  the text `package` anywhere on the line, so `euc_package = { workspace = true, features =
-  ["tools"] }` (`euc_engine_mcp/Cargo.toml`:49) becomes `tools` and the edge euc_engine_mcp to
-  euc_package is lost: `ci --affected` skips `euc_engine_mcp` when `euc_package` changes. The same
-  parse misses dotted keys (`x.workspace = true`) and `[dependencies.x]` tables. Read `package =
-  "…"` only as a key of the inline table, or take the edges from `cargo metadata`, with fixture
-  tests for `features = [..]` on a name containing "package", a dotted key and the table form.
-  Plain `ci`, the merge gate, is unaffected.
+**Fix (done-sweep finding B1, `reviews/done-sweep/batch2-ruling-b.md`; review).** `affected.rs` read a
+dependency's rename as the first quoted string after the text `package` anywhere on the line, so
+`euc_package = { workspace = true, features = ["tools"] }` became `tools` and `ci --affected`
+skipped `euc_engine_mcp` when `euc_package` changed; it also missed dotted keys and
+`[dependencies.x]` tables. It now reads dependencies through `xtask/src/manifest.rs`, one parser
+shared with the side check (BUILD-21), which reads `package = "…"` only as a key of the
+dependency's inline table, dotted key or own table. Tests: fixtures for `features = [..]` on a
+name containing "package", a dotted key and the table form
+(`features_on_a_name_containing_package_are_not_a_rename`, `dotted_keys_name_the_dependency_once`,
+`a_dependency_can_be_a_table_of_its_own`); `the_workspace_manifests_read_as_cargo_reads_them`
+compares the parser with `cargo metadata` for every workspace manifest; and
+`a_change_to_euc_package_reaches_the_crates_that_use_it`. Plain `ci`, the merge gate, was never
+affected.
+
+Still open:
 - Signed off (delegated, qa-lead): `engine/ci/pre-merge.ron` as created in 865d76bc, which lists
   the old hard-coded steps in the old order and weakens no gate.
 
@@ -616,7 +621,7 @@ success and on failure; the report names the debug setting.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Scope.** `deps_of` (`engine/xtask/src/sides.rs`, around line 212) reads dependency lines with
 `split_once('=')`, so a dotted key (`euc_x.workspace = true`) gives the name `euc_x.workspace`,
@@ -627,6 +632,15 @@ dotted edge to a tool or service crate would pass both checks. Read the sides' e
 same `cargo metadata` resolve `check-server` uses, or parse both forms, with a fixture test for
 each. Off the P3b → P4 gate. Filed by the BUILD-01 done ruling
 (`reviews/done-sweep/batch1-ruling-b.md` B4).
+
+**Built (review).** `sides.rs` reads its edges through `xtask/src/manifest.rs`, the parser
+`ci --affected` now shares (BUILD-08's fix): entries, dotted keys, a dependency's own table, with
+or without a target, and renames, by the package depended on rather than the key. It parses both
+forms rather than reading `cargo metadata`, so the side check's fixture tests stay plain manifest
+text; `the_workspace_manifests_read_as_cargo_reads_them` holds the parser to `cargo metadata` on
+the real workspace. Test: `every_dependency_form_is_checked` (a dotted key, the table form, the
+target table form and both rename forms each fail a shared crate's edge to a tool crate, and none
+does as a dev-dependency).
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides), BUILD-01.
 
@@ -651,6 +665,28 @@ round the lints).
 call, each failing clippy.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (determinism lints).
+
+### BUILD-23 A changed manifest always reaches the manifest cross-check
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BUILD-21 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BUILD-08 and BUILD-21 fix review (`reviews/sweep-fixes-pr527-review.md` W4).
+`xtask/src/manifest.rs` never returns an error, so a dependency shape it misreads is caught only
+by `the_workspace_manifests_read_as_cargo_reads_them`, and `ci --affected` runs that test only
+when xtask itself is reached.
+- Under `--affected`, any changed `Cargo.toml` also selects `xtask`, or selects everything.
+- The cross-check calls `cargo metadata --no-deps --offline`, as the test at
+  `xtask/src/layers.rs`:173 does, so it needs no network.
+- Shapes the reader still misses, each caught by the cross-check if a member ever uses one: a
+  rename inherited from `[workspace.dependencies]`, a multi-line inline table, the top-level
+  `dependencies.x = …` and `[target.x]` with `dependencies = { … }` forms, and an escaped quote
+  before a `#` inside a string.
+
+**Tests.** A changed member `Cargo.toml` under `--affected` selects `xtask`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 
 ## Module rules for implementers
 
