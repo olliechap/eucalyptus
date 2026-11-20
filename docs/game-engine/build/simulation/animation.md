@@ -97,7 +97,7 @@ the off hand on a weapon socket.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** `Skeleton` has named sockets (weapon, hand, head) with offsets, and a retarget map so clips
 from one biped play on another.
@@ -107,6 +107,8 @@ from one biped play on another.
 **Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Retargeting is cook-time where possible.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B8; record `reviews/done-sweep/ANIM-05.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ANIM-06 Clip and graph cooking with hot reload
 
@@ -242,6 +244,22 @@ the pose. Tests: a walking character's hand moves every frame at 240 Hz on a 60 
 draws today's pose bit for bit; no pose row is kept for a character that is not drawn.
 
 **Spec.** This module's spec; renderer spec, Implementation status (REND-17).
+
+### ANIM-17 Skeleton rigs and retarget bakes in the cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | ANIM-05, ANIM-06 | todo |
+
+**Goal.** A `.mskel` reader that applies a `SkeletonRig` (`Skeleton::apply_rig`) to the imported
+skeleton, and a clip cook option that bakes a clip for a target skeleton through
+`AnimClip::retarget`, so retargeting runs at cook time and the runtime samples only clips made
+for its own skeleton. Off the P3b → P4 gate. Today nothing on main outside `euc_animation` calls `AnimClip::retarget`,
+`Retarget::new` or `SkeletonRig`, and nothing reads a `.mskel` file. Filed by the ANIM-05 done
+ruling (`reviews/done-sweep/batch2-ruling-b.md` B8).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (sockets and retargeting, ANIM-05;
+clip and graph cooking, ANIM-06).
 
 ## Module rules for implementers
 

@@ -77,7 +77,7 @@ input events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Tree, signals, layout, styling and text move to `euc_ui_core` with no renderer or game
 dependency, so the editor can use it later (editor-shell v2).
@@ -87,6 +87,8 @@ dependency, so the editor can use it later (editor-shell v2).
 **Done when.** `cargo test -p euc_ui_core -p euc_ui`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** No public API breaks for games except import paths, re-exported from `euc_ui`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A6, with the architect's sign-off (delegated) for the `("euc_ui", "euc_ui_core")` peer edge; record `reviews/done-sweep/UI-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### UI-04 Golden captures and agent surface
 

@@ -261,6 +261,19 @@ before; `cargo run -p xtask -- check-settings`.
 
 **Review.** The GitHub workflow calls `xtask ci` rather than repeating its steps.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B1; a fix on
+this WP, S, not a new WP):
+- `xtask/src/affected.rs`:50 to 54 reads a dependency's rename as the first quoted string after
+  the text `package` anywhere on the line, so `euc_package = { workspace = true, features =
+  ["tools"] }` (`euc_engine_mcp/Cargo.toml`:49) becomes `tools` and the edge euc_engine_mcp to
+  euc_package is lost: `ci --affected` skips `euc_engine_mcp` when `euc_package` changes. The same
+  parse misses dotted keys (`x.workspace = true`) and `[dependencies.x]` tables. Read `package =
+  "…"` only as a key of the inline table, or take the edges from `cargo metadata`, with fixture
+  tests for `features = [..]` on a name containing "package", a dotted key and the table form.
+  Plain `ci`, the merge gate, is unaffected.
+- Signed off (delegated, qa-lead): `engine/ci/pre-merge.ron` as created in 865d76bc, which lists
+  the old hard-coded steps in the old order and weakens no gate.
+
 ### BUILD-09 Hot builds and codegen hooks
 
 | Milestone | Size | Depends on | Status |

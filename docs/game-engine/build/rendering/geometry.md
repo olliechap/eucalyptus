@@ -18,7 +18,7 @@
   they are session settings, and the settings check refuses a live session setting.
 - `Skinning`, `SkinningFeature`: one compute pass (`geo.skin`) skins every registered skinned
   instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`,
-  live), with posed bounding spheres; character rendering draws from it (GEOM-04, review).
+  live), with posed bounding spheres; character rendering draws from it (GEOM-04, done).
 - Meshlets: `Meshlets` registers a geometry's finest-LOD meshlets (`MeshletBounds`, from
   `build_meshlets` or from cooked triangle groups through `order_by_meshlets`);
   `CullingFeature::with_meshlets` culls them per main view (frustum, normal cone, previous-frame

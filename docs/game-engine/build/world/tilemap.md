@@ -15,8 +15,8 @@
   `PixelRect`. A 2D game drew every map, its neighbours and borders with it. `TileMap` and
   `MapLayer` stack layers in a stable draw order with parallax, and `visible` splits them into
   `DrawPass::Below` and `Above` by order and the game's above flag; `tile.animate` is read
-  (TILE-01, review).
-- `src/collision.rs` (TILE-06, review): `CellClasses`, `CellGrid` (from an image channel or a tile
+  (TILE-01, done).
+- `src/collision.rs` (TILE-06, done): `CellClasses`, `CellGrid` (from an image channel or a tile
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
   (TILE-07, review). The crate depends on `euc_math`.
@@ -32,7 +32,7 @@ move earlier.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A map holds several tile layers with a draw order, and a tile set can mark tiles that draw
 over sprites, so a game draws "tiles below sprites, sprites, tiles above sprites" without redrawing
@@ -72,6 +72,8 @@ game's: the engine never names "grass".
 check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No game names in the engine crate; draw order is stable for equal `order`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A10; record `reviews/done-sweep/TILE-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### TILE-02 Object layers
 

@@ -16,7 +16,7 @@
 - PLAT-01 adds the `devices` feature so servers build `euc_input` without winit or gilrs.
 - `InputFrameAssembler` builds one `InputFrame` per player per tick from the action map, with
   edges past three spilling into the next frame; `InputFrameComponent` and gameplay's
-  `intent_from_frame` read it without devices (INPUT-01, review).
+  `intent_from_frame` read it without devices (INPUT-01, done).
 - `inject.rs`: `InputFrameAssembler::synthesize` makes a `SYNTHESIZED` frame from action values,
   `InjectedFrames` hands queued frames to their ticks as an `InputSource`, and `InputOverlay` is
   the debug overlay's page. The engine MCP server's `input` surface lists actions, contexts and

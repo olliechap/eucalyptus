@@ -54,7 +54,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | IO and streaming | v1: async reads with priorities, `.mpak`, VFS, residency | ↑ compression | v2: mip/LOD streaming, GPU decompression, DirectStorage | ↑ | ↑ patch and DLC packages | v3: console paths, mod mount |
 | Asset database | v1: ids, dependencies, search, provenance, validation | ↑ `.mreg`, agent surface | ↑ generated props and foliage | v2: provenance at scale | ↑ | v3: shared index, signed attestations |
 | **World** | | | | | | |
-| Tilemaps (new) | v1: tilesets, flags, animations, metatiles, layers, patterns | ✅ ↑ multi-layer maps with draw priority (TILE-01, review) | ↑ Tiled/LDtk import, editor paint tool | v2: chunked streamed layers | — | — |
+| Tilemaps (new) | v1: tilesets, flags, animations, metatiles, layers, patterns | ✅ ↑ multi-layer maps with draw priority (TILE-01, done) | ↑ Tiled/LDtk import, editor paint tool | v2: chunked streamed layers | — | — |
 | World partition | — | — | v1: grid cells, streaming planner, HLOD, origin rebasing, data layers | v2: interiors, portals | ↑ server interest grid | v3: vertical slabs, shard cell sets |
 | Terrain and foliage | — | — | v1: CDLOD, layers, VT, splines, foliage, impostors | ↑ | v2: mesh-shader terrain, virtual foliage, deformation | v3: voxel patches |
 | Procedural generation | — | — | v1: graph runtime, terrain, biome, scatter, road nodes | v2: city layout, buildings, interiors | ↑ | v3: agent-authored graphs |
@@ -142,7 +142,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | **Audio** | | | | | | |
 | 28 | Audio engine | `euc_audio`, `euc_audio_chip`, `euc_audio_codec`, `euc_audio_world` | v1, ↑ 3D | ✅ | Sound events and banks, 3D panning, attenuation, Doppler, voice stealing, parameters driving buses, allocation-free mixer (cpal or headless); server-safe ids and `GameplayLoudness` in `euc_audio_types`; mix capture and agent tools; ADPCM and streamed media on kernel jobs; Opus media through `euc_audio_codec` (libopus 1.6.1), streamed bit-identical to resident (APIPE-08, review); listener, emitters and occlusion rays from the ECS and physics in `euc_audio_world` (AUD-05, review); the cue bar's sector and duck gates pass headless (AUD-06, review); Opus behind a default `opus` feature, so a game can build without libopus and CMake (AUD-12, review); chip sound effects rendered frame by frame, 2D play with pan and pitch, and an overhead listener for placed 2D sounds (AUD-13, review) | **P2 debt:** streaming from disk, bank import through the pipeline, raised device-thread priority, loom/Miri on the queue. **P3:** HRTF, occlusion, gunshot readability. **P4:** vehicle loops, propagation. **P5 (v2):** music system, acoustics, dialogue banks. **P6:** voice playback |
 | **Game AI** | | | | | | |
-| 29 | Navigation | `euc_nav`, `euc_nav_build`, `euc_nav_world` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points; mantle, ladder and gated door links with costs from the agent profile (in review); grid A* over a cost callback with smoothing, for 2D games (NAV-14, review); nav tiles streamed with world partition cells and stitched across them, with data-layer overrides (NAV-07, review) | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
+| 29 | Navigation | `euc_nav`, `euc_nav_build`, `euc_nav_world` | S | ✅ | Offline navmesh bake, `.mnav` files, nearest point, A* with funnel paths, random points; mantle, ladder and gated door links with costs from the agent profile (in review); grid A* over a cost callback with smoothing, for 2D games (NAV-14, done); nav tiles streamed with world partition cells and stitched across them, with data-layer overrides (NAV-07, review) | **P3 (v1):** regions and contours, detail mesh, BV tree, tile stitching, links, raycasts, sliced queries, crowds and avoidance, bots. **P4:** lane graph. **P5 (v2):** crowds, dynamic tiles. **P7:** flight |
 | 30 | Behaviour | `euc_behavior` | S | ✅ | A crowd score with response curves; the brain scheduler, typed blackboards, behaviour trees, state machines and the brain asset; perception with batched rays, bot actions through the player path, cover points and sliced position queries, squads, attack tokens, combat bots by difficulty, traces and agent tools, smoke in sight checks (GAME-32), server bot fill on the server's own seats (BEH-10) (in review) | **P3 (v1):** perception, cover, squads, combat bots. **P5 (v2):** utility, GOAP, smart objects, intent layer. **P6:** bot fill. **P7:** v3 |
 | 31 | Population | — | — | ⚪ | Not started | **P4 (v1):** road traffic. **P5 (v2):** pedestrians, law response, schedules. **P7:** v3 |
 | **Gameplay** | | | | | | |
@@ -360,7 +360,7 @@ Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4
 - `#[derive(Reflect)]` in `euc_reflect_macros` for structs, tuple and unit structs and enums, with `skip`, `default`, `rename`, opaque `attr(...)` and `hint(...)` attributes (REFL-02, REFL-03). `derive_reflect!` stays as a deprecated alias.
 - `TypeInfo`, `FieldInfo`, `VariantInfo` and `Attr` describe a type without a value; `TypeRegistry` lists types in name order (REFL-01). `u8`, `u16`, `u32`, `Vec<T>` and `Option<T>` implement `Reflect`.
 - `EditorHint` (range, step, unit, tooltip, hidden, read-only) on fields, and `TypeInfo::json_schema` with `minimum`, `maximum`, `description` and `readOnly` (REFL-03).
-- The settings files reader and writer in `settings::files` behind the `project-files` feature, re-exported by `euc_knowledge` (REFL-09, review).
+- The settings files reader and writer in `settings::files` behind the `project-files` feature, re-exported by `euc_knowledge` (REFL-09, done).
 - RON, a hardened binary `Value` codec, typed cvars, JSON Schema export.
 - `FieldInfo::doc` from field doc comments, for agent tool schemas (MCP-01, review).
 - Versions and migrations (REFL-05, review): `#[reflect(version = N)]`, `Migration` steps in a `MigrationSet`, `MissingMigration` and `FutureVersion` errors, a registry check for version bumps without a step, and `encode_versioned`/`decode_versioned`, which migrate the root type and the struct types nested in it. Nothing persistent calls it yet.
@@ -616,7 +616,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - A device-free `MaterialLibrary` and the `mat_*` agent tools: list, read, set parameters, create instances, compile with errors by node and pin, permutation report (MAT-05, review).
 - The `mat_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (MAT-14, review).
 - Lit particle stages and the flipbook material: a stage's `lit_entry` and the lit group 2, a lit fallback, `frame_size`, `standard.particle_flipbook` (VFX-07, review).
-- Material occlusion in the G-buffer's albedo alpha, from glTF occlusion maps on UV set 0 or 1; meshes carry a second UV set; lighting multiplies it with GTAO (MAT-02, review).
+- Material occlusion in the G-buffer's albedo alpha, from glTF occlusion maps on UV set 0 or 1; meshes carry a second UV set; lighting multiplies it with GTAO (MAT-02, done).
 - Run-time removal of materials and instances, and per-entity tint and emissive overrides in the GPU scene (MAT-04, review).
 - Visibility-buffer resolve: each Surface material compiles a resolve variant from the same graph walk, with analytic derivatives (MAT-03, review).
 - Decal domain (deferred box decals writing selected G-buffer channels) and particle domain (caller vertex stages, lit or unlit, soft) (MAT-07, review).
@@ -661,7 +661,7 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - Slope-scaled raster bias on shadow casters; `light_list`, `light_get_settings` and `light_pass_timings` agent tools (LGT-01, review).
 - A city-block benchmark scene and `bench_city_day`, which records total lighting GPU time for the perf gate on a real GPU and records nothing on a software rasteriser or without timestamps (LGT-02, review).
 - The `light_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (LGT-13, review).
-- A path-traced reference behind the `reference` feature: a CPU BVH, a compute tracer and its CPU oracle with emissive surfaces, sky and sun, passing the white and closed furnace tests and converging as samples grow (LGT-03, review).
+- A path-traced reference behind the `reference` feature: a CPU BVH, a compute tracer and its CPU oracle with emissive surfaces, sky and sun, passing the white and closed furnace tests and converging as samples grow (LGT-03, done).
 - Contact shadows for the sun and shadow-mapped lamps, traced in the resolve; screen-space reflections with a denoiser and a fallback to the probes or the sky; both toggled by settings and fixed with capped steps in competitive modes. The reference gains GGX materials and point lights, and goldens compare both effects with it by FLIP (LGT-04, review).
 - Rectangle and disc area lights shaded by LTC with a table fitted to the engine's own BRDF, and emissive-mesh lights: an instance's glowing triangles become area lights posed by the GPU scene, which GI and probe bakes do not count twice. Both toggle by settings; the reference gains area lights, and goldens compare them with it by FLIP (LGT-05, review).
 - The forward light for translucent passes: the directional lights and sky published to the renderer's `ForwardLight` every frame, and translucent instances cast no shadows (REND-07, review).
@@ -720,7 +720,7 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Seeded, frame-rate-independent spawns; paged particle heap sized from device limits; per-category budgets with significance culling; CPU 2D particles.
 - `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools: list effects, spawn and stop in a session, budgets, debug-view captures (VFX-02, review).
 - Sprites interpolated toward the next step; effects outside every view are not drawn and sleep after a one-second grace time (VFX-01, review).
-- `euc_vfx_graph` (shared, GPU-free): `.mvfx` version 2 graphs of emitters with Spawn, Init, Update and Render stages, the version 1 modules as typed nodes in a registry, and user parameters; version 1 files convert, graphs round-trip through RON and lower deterministically to the shared kernel's module lists (VFX-03, review).
+- `euc_vfx_graph` (shared, GPU-free): `.mvfx` version 2 graphs of emitters with Spawn, Init, Update and Render stages, the version 1 modules as typed nodes in a registry, and user parameters; version 1 files convert, graphs round-trip through RON and lower deterministically to the shared kernel's module lists (VFX-03, done).
 - The `vfx_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (VFX-16, review).
 - Effects follow entities' `WorldTransform` (bones as socket-follower entities): `SpawnVfx` ECS events drained in every schedule run, the `Emitter` component, owner and target despawn stops, pooled instance slots, and GPU readbacks that never hold the handle's lock (VFX-05, review).
 - Sprites through the particle material domain with per-view draw runs, per-vertex lit particles, flipbooks with frame blending (VFX-07, review).
@@ -804,7 +804,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 - Root-motion yaw turns the pawn; foot probes go out as one batch per tick; `reset_on_enter` restarts nested machines.
 - `AnimGraphInstance::state_view` is reflected graph state; `euc.animation.evaluate`, `foot_probes` and `ik` profiler zones; skeleton and foot IK goal debug lines; `anim_*` tools to spawn a fixture character, set parameters, read state, dump a pose and get debug lines (ANIM-02, review).
 - LOD update rates: far characters evaluate every 2nd or 4th tick by distance to the viewer or a pin and blend between turns; no viewer (a server) means full rate; `PhaseOnly` crowd phases (ANIM-07, review).
-- Sockets and the humanoid retarget map from a `SkeletonRig` (RON); socket model and world transforms; `Retarget` by slot with a hip-height proportion scale; `AnimClip::retarget` bakes a clip for another biped at cook time (ANIM-05, review).
+- Sockets and the humanoid retarget map from a `SkeletonRig` (RON); socket model and world transforms; `Retarget` by slot with a hip-height proportion scale; `AnimClip::retarget` bakes a clip for another biped at cook time (ANIM-05, done).
 - Montages on slot nodes: one-shot clips over the graph with blend in and out, sections that chain, loop and jump, notifies once per crossing, `ActionFinished` at the end, root motion by weight, restorable `MontageState` (ANIM-03, review).
 - The `anim_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (ANIM-15, review).
 - Morph-target weight channels of imported clips are kept per mesh node and sampled with `AnimClip::sample_morph_weights`, for blendshapes (CHAR-04, review); cooked clips do not carry them yet.
@@ -942,7 +942,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `CharacterMovement` capsule: walk, sprint, crouch, slide, jump and fall with coyote time and buffer, vault and mantle, climb with stamina (hang when empty), ladders; `External` mode.
 - Riding kinematic bodies; data-driven `MovementParams` from `.move.ron` with cvars; root motion input.
 - Third-person camera rig, checkpoints and respawn, checked saves, greybox traversal harness.
-- Cameras in `euc_gameplay_camera`, a peer of `euc_gameplay` that re-exports it; converging over-the-shoulder aim (`AimRig`, `AimStance`, `solve_aim`) so third-person shots land on the reticle, with weapons and bots on the aim solve and the camera cosmetic (GAME-12, review).
+- Cameras in `euc_gameplay_camera`, a peer of `euc_gameplay` that re-exports it; converging over-the-shoulder aim (`AimRig`, `AimStance`, `solve_aim`) so third-person shots land on the reticle, with weapons and bots on the aim solve and the camera cosmetic (GAME-12, done).
 - The root camera paths (`euc_gameplay::CameraRig` and five more) are deprecated aliases; `euc_gameplay::camera` and `euc_gameplay_camera` are the paths (GAME-22, review).
 - Per-frame camera presentation: `present_cameras` runs the rigs each frame with input's late-latched look, opted into with `CameraPresentation::Frame`; simulation never sees it (GAME-24, review).
 - The follow target between ticks: where the world draws between ticks, the camera frames the pawn at its drawn position and blends its crouch drop, aim and shoulder side from a record kept before prediction steps the pawn; a teleport, respawn or new target cuts; `reticle` solves the cosmetic reticle on the latched look (GAME-28, review).
@@ -962,7 +962,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - `.scenario.ron` movement scenarios with expectations; `gameplay_validate_assets` and `gameplay_run_scenario` agent tools (GAME-03, review).
 - The `gameplay_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (GAME-25, review).
 - Hierarchical gameplay tags (`TagRegistry` from `tags.ron`, stable ids, redirects; `TagSet` bitsets that match children) and attributes (`AttributeSet` from `.attributes.ron`, add, multiply and override modifiers aggregated in a fixed sorted order) (GAME-02, review).
-- Controller actions (fire, aim, reload, use, melee) in the one `ControllerInput`, and `PawnCommand` for bots and NPC brains through the same path (GAME-04, review).
+- Controller actions (fire, aim, reload, use, melee) in the one `ControllerInput`, and `PawnCommand` for bots and NPC brains through the same path (GAME-04, done).
 - Gameplay effects: instant, duration, infinite and periodic `.effect.ron` assets with tag rules and stacking policies, run on the fixed tick by `CombatPlugin` (GAME-05, review).
 - The damage pipeline: queued requests in a fixed order through resistances, armour and hit zones to health, with damaged, downed and killed events, the damage log and hit zones from colliders (GAME-06, review).
 - Missions in the game: `MissionMode`, fail rules on killed players or a lost escort, and retry from the checkpoint save or the start by the mission's policy, in `euc_narrative::mission` (GAME-11, review).
@@ -1011,7 +1011,7 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - Sample menu and HUD with GPU goldens on the software driver; `UiDriver` and the `ui_*` agent tools, which press keys through the menu input bridge.
 - The `ui_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (UI-14, review).
 - Bitmap fonts from a glyph grid, picked by `font-family` and drawn at whole-pixel scale (UI-01, in review).
-- `euc_ui_core` split out: tree, signals, layout, styling and text with no renderer dependency, re-exported by `euc_ui` (UI-03, in review).
+- `euc_ui_core` split out: tree, signals, layout, styling and text with no renderer dependency, re-exported by `euc_ui` (UI-03, done).
 - `TextField` with caret, selection, IME composition and a tree clipboard, fed by `TextInput` from platform text events (UI-02, in review).
 - A rotating, round minimap whose markers stay on their map texels; nameplates in a world layer drawn after the 3D scene with a one-tap depth test, decluttered by their measured size and capped by `ui.nameplates.max`, with a new minimap golden (UI-06, review).
 - Style transitions (opacity, transform, colours) with easing and delay, `transform` (translate and scale), `ui.reduced_motion`; a draw list and GPU instance buffer per screen layer; only the changed box of an atlas page uploads; paper white from the renderer on float (HDR) targets, with an HDR golden (UI-08, review).
@@ -1052,7 +1052,7 @@ Roadmap: P1 — · P2 S a camera beat · P3 ↑ the closing beat · P4 ↑ race 
 
 **Done**
 - Camera `Sequence` from versioned RON with shots, blends, cuts and checkpoints; `Sequencer` on the tick; `CinematicCamera`; `CameraBeat`.
-- Text boxes that type, scroll, page and wait, and end in a choice the player answers (NARR-01, review).
+- Text boxes that type, scroll, page and wait, and end in a choice the player answers (NARR-01, done).
 - Spoken conversations from `DialogueGraph` RON (lines, choices with timeouts, events) played by `DialogueRunner`: `SubtitleLine`s for the UI, voice `SoundEventId`s for the audio bridge after the subtitle lead, barks drawn by weight with cooldowns that lose to conversations (NARR-04, review).
 - Missions: `QuestSource` RON cooked to a `QuestGraph` with a cycle check and a hashed `.mqst` file; `MissionJournal` evaluates only dirty nodes (objectives, triggers, gates, branches, checkpoints, ends) and emits closed-enum effects in node-id order, checked against a naive model on random graphs (NARR-02, review).
 - Journal saves: checkpoint snapshots and `restore`, a versioned save blob keyed by authored ids that loads into a patched mission (falling back to a checkpoint or the start), a restore golden, and `JournalSaves`, gameplay's `SaveParticipant`, which resolves each save's mission graph (NARR-03, review).
@@ -1178,7 +1178,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Golden proposals tied to tasks; content agents for placement, dressing and lighting.
 - `Task:` (a board task or a work package id), `Harness:` and `Gates:` commit trailers, checked over a range by `xtask provenance verify`.
 - `xtask plan --file <ID>` files a board task for a ready work package with its handoff prompt.
-- Plan files in `.eucalyptus/tasks/plans/` and the deterministic plan validator: cycles, write-set overlap, gates, budgets, protected areas, never-written paths, leaf and crate limits, layer rules (AGENT-01, review).
+- Plan files in `.eucalyptus/tasks/plans/` and the deterministic plan validator: cycles, write-set overlap, gates, budgets, protected areas, never-written paths, leaf and crate limits, layer rules (AGENT-01, done).
 - `Workspace`: a git worktree per task at `.eucalyptus/worktrees/<task>` on `agents/<task>`, sharing `engine/target`; the write-set check refuses committed, staged, edited or new paths outside the set, and symlinks, `..`, `.git` and Windows-unsafe names; `open_terminal_in` starts a harness there (AGENT-02, review).
 - The approval gate engine: protected areas, public API (read with `syn`), `unsafe`, dependencies, licences, budgets, specs and security, computed from the diff and written on a task when it moves to review (AGENT-05, review).
 - Plan review: the graph the studio draws of a plan with the validator's problems on its leaves, a person's edits, and accepting a plan, which files its leaves as board tasks in order (AGENT-07, review).

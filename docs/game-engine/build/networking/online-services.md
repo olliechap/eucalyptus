@@ -18,7 +18,7 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
   server or client crate (ONLN-01, done).
-- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, review): a front that never blocks,
+- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, done): a front that never blocks,
   a non-blocking driver and a connector for the blocking steps, run as `Background` kernel jobs,
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, review): tonic with gRPC-Web, an in-memory

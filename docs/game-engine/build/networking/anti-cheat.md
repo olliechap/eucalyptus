@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [networking/anti-cheat.md](../../modules/networking/anti-cheat.md) |
 | Crates | `euc_anticheat` (event and case types; the build manifest, attestation and heartbeat bytes, and `IntegrityMonitor`); `euc_anticheat_integrity` (client: `IntegrityProvider`, `DevNull`, `SignedBuild`) |
-| Level now | started (ACHT-01, done; ACHT-06, review) |
+| Level now | started (ACHT-01, done; ACHT-06, done) |
 | Next level | v1 server validation (P3b), v2 models and review (P6), v3 (P7) |
 | Checked against | `main` at `0cc707a5` |
 
@@ -16,7 +16,7 @@
 - `euc_anticheat::integrity`: `BuildDigest`, the versioned `BuildManifest` with its manifest id,
   the 98-byte `Attestation` and 5-byte `Heartbeat`, and the server's clock-free
   `IntegrityMonitor` over a set of `AcceptedManifests`, with `accept_dev` only in `tools` builds
-  (ACHT-06, review).
+  (ACHT-06, done).
 - `euc_anticheat_integrity` (client): `IntegrityProvider`, `DevNull` and `SignedBuild` (ACHT-06,
   review).
 - Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel and its
