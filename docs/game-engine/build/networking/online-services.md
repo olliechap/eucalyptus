@@ -759,7 +759,7 @@ platform bridges land. Rulings: reviews/onln03-expansion-review.md.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-04, ONLN-06 | review |
+| P3b | M | ONLN-04, ONLN-06 | done |
 
 Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q5, Q6,
 R6 to R8).
@@ -867,6 +867,8 @@ Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated
   its limit and an empty region falls back to the first. The per-minute counts show it.
 - `Regions.ListRegions` is in ONLN-16's per-account read limits.
 - `online.max_rtt_ms` turns live when the client reads the game's saved values (above).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-b.md` B2, with the sign-off (delegated) for the moved handshake limiter; record `reviews/done-sweep/ONLN-15.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### ONLN-16 Service read limits and connection limits
 
