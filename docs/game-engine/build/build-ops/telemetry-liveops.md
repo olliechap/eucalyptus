@@ -482,7 +482,7 @@ the service (TELE-11, TELE-13); the residency region from online services.
 **Review.** Nothing above the declared consent is stored; no event crosses regions; no shipped
 default holds policy values.
 
-**Built.** As scoped. Provisional on: TELE-09 (review). Ingest reads a body within its cap before
+**Built.** As scoped. Ingest reads a body within its cap before
 answering 421 or 403, so a large upload to an unserved region gets the 421 rather than a reset;
 past the cap the region is still answered first. At crash consent, spooled event batches keep
 their crash events (rewritten in place) instead of being deleted, so a region change or an outage
