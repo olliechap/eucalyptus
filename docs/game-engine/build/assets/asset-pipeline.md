@@ -900,6 +900,19 @@ feet move by `frame width − 2 · anchor x`; a game that mirrors such a sheet p
 the mirrored anchor, and a `quad_flipped` on `SpriteSheet` is a possible follow-up. No golden
 changed.
 
+APIPE-20 has since retired part of what this paragraph describes: the regrid, `SHEET_GROWTH`,
+`SHEET_PIXEL_FLOOR`, `clips_and_directions_regrid_to_rend22_rows` and the `quad_flipped`
+follow-up. Its Built list (item 4, "Retired", below) says what replaced each.
+
+Every list in the description is bounded as it is read (done-sweep fix). `meta.frameTags` is read
+by a visitor that sums the tags' spans as they arrive and stops at `MAX_SHEET_RUN_ENTRIES`;
+`meta.slices` and a slice's `keys` stop at 65,536 items; a tag's `repeat` is a scalar-only type
+that reads past an array or an object without keeping it and is then refused as "not a count".
+Before, these were collected whole before any check, and a 16 MiB description could ask for
+256 MiB in one allocation. `long_lists_in_a_description_stay_within_the_allocation_bound`
+(`tests/robustness.rs`) fills a description to the 16 MiB limit with each such list in turn and
+holds the largest single allocation under 16 MiB.
+
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 
 | Milestone | Size | Depends on | Status |
