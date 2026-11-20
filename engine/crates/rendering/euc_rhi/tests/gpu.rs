@@ -1183,13 +1183,43 @@ fn a_killed_skip_launch_does_not_bring_the_blob_back() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A pacing clock on which no real time passes. `now_ns` counts up a microsecond a call, and
+/// `sleep_ns` waits for the device to finish everything submitted, with no deadline, then adds
+/// the time asked for. So what a sleep sees of the GPU does not depend on how fast the GPU is.
+struct DeviceClock {
+    device: Device,
+    now: std::sync::atomic::AtomicU64,
+}
+
+impl PacingClock for DeviceClock {
+    fn now_ns(&self) -> u64 {
+        self.now
+            .fetch_add(1_000, std::sync::atomic::Ordering::SeqCst)
+            + 1_000
+    }
+
+    fn sleep_ns(&self, ns: u64) {
+        self.device.wait_idle().unwrap();
+        self.now.fetch_add(ns, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[test]
 fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
     use euc_kernel::{FramePacingHook, LatencyLog, LatencyPoint};
     use std::sync::Arc;
 
     let Some(device) = device() else { return };
-    let provider = Arc::new(FallbackLatency::for_device(&device));
+    // The device's own serials, on a clock that waits for the device: a slow GPU can make this
+    // test slow, never make a sleep time out.
+    let clock = Arc::new(DeviceClock {
+        device: device.clone(),
+        now: std::sync::atomic::AtomicU64::new(0),
+    });
+    let provider = Arc::new(FallbackLatency::new(
+        Arc::new(device.clone()),
+        clock.clone(),
+    ));
     provider.set_enabled(true);
     let mut log = LatencyLog::new();
     log.set_pacing_hook(Some(provider.clone()));
@@ -1200,12 +1230,12 @@ fn the_fallback_provider_reports_gpu_done_on_a_real_device() {
         for (frame, t) in provider.take_gpu_done() {
             log.mark_gpu_done(frame, t);
         }
-        log.mark(LatencyPoint::InputSample, euc_platform::now_ns());
+        log.mark(LatencyPoint::InputSample, clock.now_ns());
         let mut encoder = device.encoder(QueueKind::Graphics);
         encoder.clear_buffer(buffer, 0, None);
-        log.mark(LatencyPoint::RenderSubmit, euc_platform::now_ns());
+        log.mark(LatencyPoint::RenderSubmit, clock.now_ns());
         queue.submit(vec![encoder.finish()], &[], &[]).unwrap();
-        log.mark(LatencyPoint::Present, euc_platform::now_ns());
+        log.mark(LatencyPoint::Present, clock.now_ns());
     }
     // The sleep before the next frame waits for the queue, so the frame before it is done.
     provider.sleep(log.next_frame());

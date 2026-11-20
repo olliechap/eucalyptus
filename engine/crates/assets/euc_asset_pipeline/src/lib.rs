@@ -85,7 +85,7 @@ pub use mesh::{
     MESH_PROCESSOR_VERSION,
 };
 #[cfg(feature = "mesh")]
-pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS};
+pub use obj_import::{import_obj, MAX_OBJ_BYTES, MAX_OBJ_CORNERS, MAX_OBJ_MATERIALS};
 pub use placeholder::{
     placeholder_material, placeholder_mesh, placeholder_scene, placeholder_sound,
     placeholder_texture, PlaceholderKind,
