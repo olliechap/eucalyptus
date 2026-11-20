@@ -1622,7 +1622,10 @@ fn late_claims_are_handed_over_for_synthesised_ticks_only() {
     b.receive(&ten, 11.55, 12);
     out.clear();
     b.drain_late_claims(&mut out);
-    assert!(out.is_empty(), "a real tick's claims were handed over: {out:?}");
+    assert!(
+        out.is_empty(),
+        "a real tick's claims were handed over: {out:?}"
+    );
     // The same message again (the transport's redundancy): nothing more.
     b.receive(&msg, 11.6, 12);
     out.clear();

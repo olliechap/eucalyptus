@@ -489,9 +489,7 @@ fn expect(obs: &Obs, h: u64) -> Expected {
         recs.iter()
             .enumerate()
             .skip(from)
-            .filter(|(_, r)| {
-                r.seq as u8 == b && r.run_start <= t && t <= r.tick && r.tick <= t + h
-            })
+            .filter(|(_, r)| r.seq as u8 == b && r.run_start <= t && t <= r.tick && r.tick <= t + h)
             .min_by_key(|(i, r)| (r.tick, *i))
             .map(|(i, _)| i)
     };
@@ -599,7 +597,12 @@ fn expect(obs: &Obs, h: u64) -> Expected {
 /// The cheat's run: client 0 fires at twice its weapon's rate, so most of its claims name shots
 /// the server never fires; its uplink is held back by `k` ticks where `held(frame)`; `forge`
 /// adds forged late frames; `resync_at` bumps the buffer's resync count on that server tick.
-fn cheat_run(held: fn(u64) -> bool, k: u64, forge: Option<Forge>, resync_at: Option<u64>) -> (Ran, Obs) {
+fn cheat_run(
+    held: fn(u64) -> bool,
+    k: u64,
+    forge: Option<Forge>,
+    resync_at: Option<u64>,
+) -> (Ran, Obs) {
     let mut scene = Scene::with_conditioners(
         1,
         |_| clean(11),
@@ -706,7 +709,9 @@ fn cheat_run(held: fn(u64) -> bool, k: u64, forge: Option<Forge>, resync_at: Opt
         let tick = w.resource::<ServerInputs>().map_or(0, |i| i.tick);
         let mut o = obs.lock().unwrap();
         for f in w.read_events::<WeaponFired>() {
-            fired.entry((f.weapon.to_bits(), f.shot_seq)).or_insert(tick);
+            fired
+                .entry((f.weapon.to_bits(), f.shot_seq))
+                .or_insert(tick);
             o.fired.entry(tick).or_default().push(f.shot_seq);
         }
         for v in w.read_events::<HitResolved>() {

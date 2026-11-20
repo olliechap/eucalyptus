@@ -83,7 +83,11 @@ fn measure(
 }
 
 fn main() {
-    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     let ticks = 1200;
     let mut probe = LateClaimProbe::new(CLIENTS, H);
     let (used, sent, mean, worst) = measure(&mut probe, synth, late, 200, ticks);
@@ -106,8 +110,7 @@ fn main() {
     for shots in [5, 1] {
         let mut probe = LateClaimProbe::new(CLIENTS, H);
         probe.worst_case(shots, 4);
-        let (used, sent, mean, worst) =
-            measure(&mut probe, |_, _| true, |_, _| None, 200, ticks);
+        let (used, sent, mean, worst) = measure(&mut probe, |_, _| true, |_, _| None, 200, ticks);
         let counts = probe.counts();
         assert_eq!(sent, 0, "a forged claim got a verdict: {counts:?}");
         assert!(counts.overflow > 0, "the queues never filled: {counts:?}");

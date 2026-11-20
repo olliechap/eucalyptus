@@ -1186,7 +1186,11 @@ mod tests {
             case(&mut f);
             f.tick(true, &[], &[]);
             let (verdicts, late) = f.counts();
-            assert_eq!((late.unmatched, verdicts.unmatched), (2, 2), "case {i}: {late:?}");
+            assert_eq!(
+                (late.unmatched, verdicts.unmatched),
+                (2, 2),
+                "case {i}: {late:?}"
+            );
             // Nothing is counted twice afterwards.
             f.idle(H + 1);
             assert_eq!(f.counts().1.unmatched, 2, "case {i}");
