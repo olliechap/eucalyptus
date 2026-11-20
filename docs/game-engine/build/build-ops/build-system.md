@@ -13,13 +13,13 @@
 - `euc_build`: `required_checks()` and `policy_files()` name the checks; `ci.rs` holds
   `CiPipeline`, `CiStep`, `run_pipeline`, `CiReport`, `CiSettings` and the affected-crate selector
   (BUILD-08, review); `profile.rs` loads `engine/ci/profiles.ron`, checks the shipping rules and
-  turns a profile into a Cargo invocation (BUILD-07, review). It runs nothing itself: `xtask ci`
+  turns a profile into a Cargo invocation (BUILD-07, done). It runs nothing itself: `xtask ci`
   and `xtask build` exec Cargo.
 - `xtask` (945 lines): `check-deps` against the layer map in `engine/layers.ron`, read through
   `euc_agents::LayerMap` as agent orchestration's plan validator reads it (normal
   `[dependencies]` only; BUILD-05, review; the file is a protected area for the architect), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
   (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
-  `package`, `repro`, `budgets-sync`, `build --profile` (BUILD-07, review; a shipping server
+  `package`, `repro`, `budgets-sync`, `build --profile` (BUILD-07, done; a shipping server
   build refuses a client or tool crate in its closure; `--time` writes clean and incremental times
   to `target/build-times/` for the baseline a person commits), `hot-build`, `check-hot-reload`,
   `codegen` and `schema` (BUILD-09, review: `euc_build::hot` and `euc_build::codegen` hold the
@@ -208,7 +208,7 @@ code.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | BUILD-01 | review |
+| M1 | M | BUILD-01 | done |
 
 **Goal.** `client-ship` and `server-ship` profiles exist as RON, `xtask build --profile <name>` turns
 one into a Cargo invocation, and a baseline records clean and incremental build times on the
@@ -231,11 +231,13 @@ on and `sccache` is on `PATH`.
 approve.
 
 Still open:
-- Person check: the build-time baseline on the reference machine. Run
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): the build-time baseline on the reference machine. Run
   `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The
   clean and incremental wall times from `target/build-times/<profile>.json` go into
   `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that
   protected area). No build-time baseline is committed yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B2, with the qa-lead's sign-off (delegated) for `engine/ci/profiles.ron` as created in faac9ca8 (not TELE-06's later edit), and the build-time Person check carried to VER-20; record `reviews/done-sweep/BUILD-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### BUILD-08 CI graph as data and `CiReport`
 

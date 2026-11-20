@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** Below v1. `euc_procgen` (PROC-01, review) has the graph asset: `ProcGraph` with nodes, edges,
+**Done.** Below v1. `euc_procgen` (PROC-01, done) has the graph asset: `ProcGraph` with nodes, edges,
 exposed parameters and editor layout, saved as `.procgraph.ron`, with structure checks on load, a
 BLAKE3 content hash that ignores layout and listing order, and a hand-written `Reflect`. It has the
 node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`), parameters as a closed set of kinds

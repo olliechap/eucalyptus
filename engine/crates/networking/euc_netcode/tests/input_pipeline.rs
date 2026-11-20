@@ -288,6 +288,54 @@ fn hostile_client_cannot_break_the_buffer() {
         ReceiveOutcome::Accepted { kept: 0 }
     );
 
+    // Traced: each event carries its datagram's receive time, and a take keeps at most
+    // MAX_FLOODED_TRACE_PER_TICK flooded events while the count stays exact (NETC-25, M13).
+    let mut b = buffer(&schema);
+    b.set_trace(true);
+    b.take(10).unwrap();
+    for i in 0..100u64 {
+        b.set_trace_received_us(1_000 + i);
+        b.receive(&one, 10.5, 11);
+    }
+    let mut trace = Vec::new();
+    b.drain_trace(&mut trace);
+    let flooded: Vec<u64> = trace
+        .iter()
+        .filter_map(|e| match *e {
+            euc_netcode::InputTraceEvent::Flooded { received_us, .. } => Some(received_us),
+            _ => None,
+        })
+        .collect();
+    let first = u64::from(MAX_MESSAGES_PER_TICK);
+    assert_eq!(
+        flooded,
+        (1_000 + first..1_000 + first + u64::from(euc_netcode::MAX_FLOODED_TRACE_PER_TICK))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(b.stats().flooded, 100 - first);
+    assert!(matches!(
+        trace[0],
+        euc_netcode::InputTraceEvent::Message {
+            newest: 11,
+            received_us: 1_000,
+            ..
+        }
+    ));
+    // The cap on events resets at the take.
+    b.take(11).unwrap();
+    for _ in 0..(first + 2) {
+        b.receive(&one, 11.5, 12);
+    }
+    trace.clear();
+    b.drain_trace(&mut trace);
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|e| matches!(e, euc_netcode::InputTraceEvent::Flooded { .. }))
+            .count(),
+        2
+    );
+
     // Random bytes: malformed, never a panic.
     let mut b = buffer(&schema);
     let mut rng = Rng::stream(2, StreamId(7));
@@ -1517,4 +1565,79 @@ fn a_frame_recovered_past_the_newest_three_runs_real_with_no_claim() {
         .collect();
     assert!(newest.contains(&104) && newest.contains(&108));
     assert!(!(105..=107).any(|t| newest.contains(&t)));
+}
+
+/// A message of `frames`, each frame's claims the shot bytes `claims` gives for its tick.
+fn message_with_claims(
+    frames: &[InputFrame],
+    claims: impl Fn(u64) -> Vec<u8>,
+    schema: &InputSchema,
+) -> Vec<u8> {
+    let mut history = InputHistory::new(64);
+    for f in frames {
+        history.push(f.clone()).unwrap();
+    }
+    for f in frames {
+        let mut c = FrameClaims::default();
+        for shot in claims(f.tick) {
+            c.push(ShotClaim {
+                slot: 0,
+                shot,
+                target: None,
+                zone: 0,
+                origin_cm: [0, 0, 150],
+            });
+        }
+        history.set_claims(f.tick, c);
+    }
+    let mut out = Vec::new();
+    InputSender::new(frames.len() as u8)
+        .encode(&history, &TransportStats::default(), schema, &mut out)
+        .unwrap();
+    out
+}
+
+/// NETC-25 PR 2 (the #509 review's Q5): the buffer hands over a late frame's claims only for a
+/// tick that ran synthesised, once for the transport's identical copies, and flags a copy with
+/// different claims `repeat`.
+#[test]
+fn late_claims_are_handed_over_for_synthesised_ticks_only() {
+    let schema = typical_schema();
+    let mut b = buffer(&schema);
+    let frames: Vec<InputFrame> = (10..=12).map(|t| play_frame(t, &schema)).collect();
+    // Tick 10 runs real, 11 synthesised.
+    b.receive(&message(&frames[..1], &schema), 9.5, 10);
+    assert!(matches!(b.take(10).unwrap(), TakenInput::Real(_)));
+    assert!(matches!(b.take(11).unwrap(), TakenInput::Synthesized(_)));
+    // A message carrying 10, 11 and 12, each with a claim, arrives after 11's take.
+    let msg = message_with_claims(&frames, |t| vec![t as u8], &schema);
+    b.receive(&msg, 11.5, 12);
+    let mut out = Vec::new();
+    b.drain_late_claims(&mut out);
+    let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
+    assert_eq!(got, vec![(11, false)], "only the synthesised tick's claims");
+    assert_eq!(out[0].claims.as_slice()[0].shot, 11);
+    // A late copy of the real tick 10 alone, with a claim: never handed over (10 ran real).
+    let ten = message_with_claims(&frames[..1], |t| vec![t as u8], &schema);
+    b.receive(&ten, 11.55, 12);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    assert!(
+        out.is_empty(),
+        "a real tick's claims were handed over: {out:?}"
+    );
+    // The same message again (the transport's redundancy): nothing more.
+    b.receive(&msg, 11.6, 12);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    assert!(out.is_empty(), "{out:?}");
+    // A copy of 10 and 11 with different claims for 11, on the next tick:
+    // handed over, flagged `repeat`.
+    assert!(matches!(b.take(12).unwrap(), TakenInput::Real(_)));
+    let other = message_with_claims(&frames[..2], |t| vec![t as u8, 99], &schema);
+    b.receive(&other, 12.5, 13);
+    out.clear();
+    b.drain_late_claims(&mut out);
+    let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
+    assert_eq!(got, vec![(11, true)]);
 }

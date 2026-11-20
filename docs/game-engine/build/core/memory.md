@@ -25,7 +25,8 @@
 - `src/cells.rs`: `CellArena` and `CellArenas`, an arena per streamed world cell released in one
   call, with a report by cell. `budget.rs`: a level per scope (`PressureScope`),
   `MemorySystem::end_frame`, refusals that decay, `on_frame_pressure` (MEM-06, review).
-- **Missing:** budget profiles and the rest of the fixed tags (MEM-13), a caller of `end_frame`,
+- **Missing:** budget profiles and the rest of the fixed tags (MEM-13), arena overrun canaries
+  (MEM-14), a caller of `end_frame`,
   naming leak sites, `no_alloc_scope!`, the staging ledger, pressure history,
   `mem.simulate_pressure`. Settings: 13 keys, none live (`mem.leak_sample_rate` is read through
   the cvar and the tool, but it is session scope).
@@ -163,7 +164,7 @@ follow-up MEM-11). The Windows run check above stays open.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-01 | review |
+| M1 | M | MEM-01 | done |
 
 **Goal.** Budgets turn into `PressureLevel`s that subsystems can poll and subscribe to, reports list
 every tag, and debug guards catch overruns and use-after-free in pools.
@@ -192,6 +193,11 @@ impl MemorySystem {
 **Protected-area review.** Signed off with follow-ups by delegated review, 2026-10-30,
 `reviews/mem01-04-protected-review.md` (PR #65; follow-up MEM-09 must land before the first pressure
 subscriber and before MEM-06).
+
+Not built: arena overrun canaries (module spec, Still to do); MEM-14 builds them
+(`reviews/done-sweep/batch4-ruling-a.md` A5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A5, with the architect's sign-off (delegated, `euc_memory`) for 85660c7b's `arena.rs`, `budget.rs`, `lib.rs` and `pool.rs` as they stand on main (not `global.rs`, `virtual.rs`, `leak.rs` or `cells.rs`, nor MEM-06's `end_frame`), and MEM-14 filed; record `reviews/done-sweep/MEM-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MEM-05 Leak sampling and the memory agent surface
 
@@ -572,6 +578,10 @@ gauges for the new tags. A person approves the budget values.
 **Spec.** Module spec What to build 9, Data formats and schemas (budget profiles), the
 definition of done's profile line; `reviews/mem01-04-protected-review.md`'s open docs questions.
 
+When `MemTag::Audio` exists, `euc_audio`'s `euc.audio.stream_decode` job (`engine.rs`:1618) takes it,
+and the kernel charges a job's allocations to `JobDesc::tag` (today `submit` drops it)
+(`reviews/done-sweep/conformance-ruling-2.md` C2).
+
 ### MEM-07 v2 in-house allocators
 
 | Milestone | Size | Depends on | Status |
@@ -593,6 +603,42 @@ backend (human-reviewed line by line), console page providers in private reposit
 one CPU and GPU budget view on unified-memory hardware, compaction for long-lived server pools.
 
 **Spec.** [Evolution path](../../modules/core/memory.md#evolution-path) v3.
+
+### MEM-14 Arena overrun canaries
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MEM-04 | todo |
+
+**Goal.** Debug builds catch arena overruns, the part of MEM-04's Goal ("Debug guards catch
+overruns") that was not built: the module spec lists arena overrun canaries under Still to do. Off
+the P3b → P4 gate. Filed by the MEM-04 done ruling (`reviews/done-sweep/batch4-ruling-a.md` A5).
+`euc_memory` is a protected area: the change needs the `architect` role's sign-off.
+
+**Tests.** A debug-build test that writes past an arena allocation's end and sees the canary report it.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (arenas).
+
+### MEM-15 Virtual range and virtual frame arena tests under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | MEM-03 | todo |
+
+**Goal.** Run the `VirtualRange` and virtual frame arena tests under Miri, now that MEM-06 gave
+`VirtualRange` a Miri backend; the exclusion's ground is stale. Off the P3b → P4 gate. Filed by the
+MEM-03 done-sweep ruling (`reviews/done-sweep/batch5-ruling-a.md` A4). `euc_memory` is a protected
+area: the change needs the `architect` role's sign-off.
+- Run `virtual.rs`'s tests under Miri except the two that need real address space
+  (`reserve_large_commit_small`'s 1 GiB, `dropping_a_range_unmaps_it`'s 256 TiB).
+- Un-ignore the two frame-arena tests with a small reserve under `cfg(miri)`.
+- Correct the stale comments at `virtual.rs`:394, `arena.rs`:390 and :419, the module spec's "the
+  `VirtualRange` tests … are left out" (`memory.md`:31), and `engine/ci/pre-merge.ron`:51 to :52.
+  The last is a qa-lead path, a comment only, and needs the qa-lead's sign-off when built.
+
+**Tests.** The Miri step runs the `virtual.rs` tests and the two frame-arena tests.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (virtual memory).
 
 ## Module rules for implementers
 

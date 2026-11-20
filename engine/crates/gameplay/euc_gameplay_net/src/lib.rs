@@ -66,6 +66,9 @@ pub mod harness;
 #[cfg(feature = "tools")]
 pub mod hitreg;
 mod interest;
+mod late;
+#[cfg(feature = "tools")]
+pub use late::LateClaimProbe;
 mod mirror;
 mod plugin;
 mod projectile;

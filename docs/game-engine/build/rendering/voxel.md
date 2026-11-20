@@ -14,9 +14,9 @@
   walls, closed bottoms), `UvMap`, `pixel_material`/`pixel_instance`, `ObliqueBox`, `sprite_mesh`,
   `SpriteFrames`, `upload`/`VoxelGeometry`, `append`. A 2D game's voxel view was built on it.
   Faces of one plane share vertices where their UVs agree, and `voxel.merge_faces` is read
-  (VOX-01, review); on blocky ground that cuts a merged mesh's vertices by about a tenth.
+  (VOX-01, done); on blocky ground that cuts a merged mesh's vertices by about a tenth.
   `Atlas::pack` and `pack_within` pack padded images into one texture with a `UvMap` each
-  (VOX-02, review).
+  (VOX-02, done).
   `TileAnimator` swaps animated tiles' atlas images frame by frame and returns only the changed
   rectangles, which `Atlas::upload_rects` writes into the texture; `FigureParams` reads
   `voxel.figure_depth` (VOX-04, review).
@@ -33,7 +33,7 @@ v2 has no phase. VOX-05 and VOX-06 sit under P4 as a placeholder.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** `heightfield_mesh` emits indexed meshes with vertices shared between faces of the same
 plane and UV continuity, cutting a route's vertex count by about four.
@@ -49,11 +49,13 @@ on a generated field); `uvs_unchanged_by_sharing` (every face samples the same t
 
 **Review.** Output deterministic and sorted.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B8; record `reviews/done-sweep/VOX-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### VOX-02 Texture atlas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Several images pack into one atlas with padding, and `UvMap` places a field in its atlas
 rectangle, so a map and its neighbours share one material and draw in fewer calls.
@@ -65,6 +67,8 @@ rectangle, so a map and its neighbours share one material and draw in fewer call
 **Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** Atlas size within the device's max texture size; error otherwise.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B9; record `reviews/done-sweep/VOX-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VOX-03 Distance LODs
 

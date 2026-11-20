@@ -29,6 +29,10 @@
 //!   cleared, aim assist zeroed, the axes ×0.75 for each synthesised tick in a row (one `f32`
 //!   multiply per tick, never `powf`), the `SYNTHESIZED` flag set, and the frame quantised to what
 //!   the wire carries.
+//! - **Late claims** (NETC-25 PR 2). A frame counted late is never applied, but its hit claims
+//!   are kept: the first decoded copy that carries claims for a synthesised tick hands them
+//!   over, once per tick, through [`ServerInputBuffer::drain_late_claims`], for gameplay to match
+//!   to the shot the server already fired, for its verdict only.
 
 use euc_input::{AimAssistDelta, InputFrame, InputFrameFlags, InputSchema};
 use euc_kernel::TickTime;
@@ -59,6 +63,8 @@ const TARGET_FALL_PER_TICK: f64 = 1.0 / 480.0;
 const AXIS_DECAY: f32 = 0.75;
 /// Ticks below the last taken one whose fate (synthesised, late counted) is remembered.
 const HISTORY_BITS: u64 = 64;
+/// `Flooded` trace events kept per take, at most; the flooded count itself is exact.
+pub const MAX_FLOODED_TRACE_PER_TICK: u32 = 16;
 
 /// The buffer's configuration. Nothing reads settings yet, so callers pass the resolved values.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,7 +105,9 @@ impl TakenInput {
 }
 
 /// One input arrival at the server, in a soak's trace (NETC-25): what the transport delivered,
-/// in order, so lost datagrams show as gaps in `newest` and late frames name their place.
+/// in order, so lost datagrams show as gaps in `newest` and late frames name their place. Each
+/// carries `received_us`, the datagram's receive time on the endpoint's clock (its IO's
+/// timestamp), as [`ServerInputBuffer::set_trace_received_us`] last gave it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputTraceEvent {
     /// An accepted message: its newest frame's tick, the server's fractional tick when it
@@ -108,9 +116,11 @@ pub enum InputTraceEvent {
         newest: u64,
         arrival_tick: f64,
         kept: u32,
+        received_us: u64,
     },
-    /// A message discarded by the per-tick message cap.
-    Flooded { arrival_tick: f64 },
+    /// A message discarded by the per-tick message cap; at most
+    /// [`MAX_FLOODED_TRACE_PER_TICK`] a take.
+    Flooded { arrival_tick: f64, received_us: u64 },
     /// A frame for a tick already run on a synthesised frame, counted late: its place in its
     /// message (0 = newest) and whether it carried claims.
     Late {
@@ -118,7 +128,19 @@ pub enum InputTraceEvent {
         index: u8,
         claims: bool,
         arrival_tick: f64,
+        received_us: u64,
     },
+}
+
+/// A late frame's hit claims (NETC-25 PR 2), with the synthesised tick they were sent with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LateClaims {
+    pub tick: u64,
+    pub claims: FrameClaims,
+    /// A later copy for a tick whose late claims were already handed over, carrying different
+    /// claims: each is a duplicate and gets no verdict. A copy with the same claims is the
+    /// transport's redundancy and is not handed over again.
+    pub repeat: bool,
 }
 
 /// What [`ServerInputBuffer::receive`] did with a message.
@@ -162,8 +184,9 @@ pub struct InputBufferStats {
     /// server's view of the risk, not a count of resyncs), and anti-cheat restarts its warm-up
     /// when this grows (ACHT-04).
     pub resync_reports: u64,
-    /// Frames first kept from a message whose newest frame is newer: their own message was
-    /// lost or came later, and redundancy delivered them (NETC-25, reported).
+    /// Frames first kept from a message whose newest frame is newer (NETC-25, reported). Not a
+    /// loss measure: a client send that carries two new ticks counts its older one here too, so
+    /// it grows at 0% loss (8,924 in a 10-minute loopback run).
     pub recovered: u64,
 }
 
@@ -189,6 +212,9 @@ pub struct ServerInputBuffer {
     /// What arrived since the last take, for a soak's grading (NETC-25); recorded only while
     /// [`ServerInputBuffer::set_trace`] is on.
     trace: Option<Vec<InputTraceEvent>>,
+    /// The receive time the next trace events carry, and the `Flooded` events this take.
+    trace_received_us: u64,
+    trace_flooded: u32,
     /// The claims of the frame the last take returned (none for a synthesised frame).
     taken_claims: FrameClaims,
     /// The view lag of the frame the last take returned: a real frame's own, or for a
@@ -198,6 +224,13 @@ pub struct ServerInputBuffer {
     /// Bit `d` is the tick `last_taken − d`: synthesised, and late already counted.
     synthesized_bits: u64,
     late_bits: u64,
+    /// Bit `d`: the late claims of tick `last_taken − d` were handed over.
+    late_claim_bits: u64,
+    /// Late claims since the last drain, at most one entry per tick of the history; allocated
+    /// once, at that cap.
+    late_claims: Vec<LateClaims>,
+    /// The claims handed over for each tick of the history, by `tick % HISTORY_BITS`.
+    late_handed: Vec<FrameClaims>,
     last_real: Option<InputFrame>,
     last_synthesized: Option<InputFrame>,
     last_real_tick: u64,
@@ -237,11 +270,16 @@ impl ServerInputBuffer {
             first_index: vec![0; ring_len],
             taken_first_index: None,
             trace: None,
+            trace_received_us: 0,
+            trace_flooded: 0,
             taken_claims: FrameClaims::default(),
             taken_view: None,
             last_taken: None,
             synthesized_bits: 0,
             late_bits: 0,
+            late_claim_bits: 0,
+            late_claims: Vec::with_capacity(HISTORY_BITS as usize),
+            late_handed: vec![FrameClaims::default(); HISTORY_BITS as usize],
             last_real: None,
             last_synthesized: None,
             last_real_tick: 0,
@@ -278,8 +316,14 @@ impl ServerInputBuffer {
     pub fn receive(&mut self, bytes: &[u8], arrival_tick: f64, server_tick: u64) -> ReceiveOutcome {
         if self.messages_this_tick >= MAX_MESSAGES_PER_TICK {
             self.stats.flooded += 1;
-            if let Some(trace) = &mut self.trace {
-                trace.push(InputTraceEvent::Flooded { arrival_tick });
+            if let Some(trace) = &mut self.trace
+                && self.trace_flooded < MAX_FLOODED_TRACE_PER_TICK
+            {
+                self.trace_flooded += 1;
+                trace.push(InputTraceEvent::Flooded {
+                    arrival_tick,
+                    received_us: self.trace_received_us,
+                });
             }
             return ReceiveOutcome::Flooded;
         }
@@ -319,6 +363,10 @@ impl ServerInputBuffer {
             if tick > high {
                 self.stats.dropped_out_of_window += 1;
             } else if tick < low {
+                let received_us = self.trace_received_us;
+                if !extra.claims.is_empty() {
+                    self.keep_late_claims(tick, &extra.claims);
+                }
                 if self.past(tick)
                     && let Some(trace) = &mut self.trace
                 {
@@ -327,6 +375,7 @@ impl ServerInputBuffer {
                         index,
                         claims: !extra.claims.is_empty(),
                         arrival_tick,
+                        received_us,
                     });
                 }
             } else {
@@ -368,6 +417,7 @@ impl ServerInputBuffer {
                 newest,
                 arrival_tick,
                 kept: u32::try_from(kept).unwrap_or(u32::MAX),
+                received_us: self.trace_received_us,
             });
         }
         ReceiveOutcome::Accepted { kept }
@@ -416,6 +466,47 @@ impl ServerInputBuffer {
         false
     }
 
+    /// A late copy's claims for `tick` (below the window): kept if the tick was synthesised and
+    /// no copy has handed its claims over yet. A copy for a tick taken with the client's own
+    /// frame keeps nothing: its claims were judged on time.
+    fn keep_late_claims(&mut self, tick: u64, claims: &FrameClaims) {
+        let Some(taken) = self.last_taken else {
+            return;
+        };
+        let back = taken - tick;
+        if back >= HISTORY_BITS {
+            return;
+        }
+        let bit = 1u64 << back;
+        if self.synthesized_bits & bit == 0 {
+            return;
+        }
+        let at = (tick % HISTORY_BITS) as usize;
+        let repeat = self.late_claim_bits & bit != 0;
+        if repeat && self.late_handed[at] == *claims {
+            return;
+        }
+        if !repeat {
+            self.late_claim_bits |= bit;
+            self.late_handed[at] = *claims;
+        }
+        // Bounded between drains; a client sending more differing copies than this in one take
+        // loses the rest, which only it could have sent.
+        if self.late_claims.len() < HISTORY_BITS as usize {
+            self.late_claims.push(LateClaims {
+                tick,
+                claims: *claims,
+                repeat,
+            });
+        }
+    }
+
+    /// Moves the late claims kept since the last drain into `out`, in arrival order
+    /// (NETC-25 PR 2).
+    pub fn drain_late_claims(&mut self, out: &mut Vec<LateClaims>) {
+        out.append(&mut self.late_claims);
+    }
+
     /// Once per server tick, with consecutive ticks after the first. The client's frame if it
     /// is here, else a synthesised one.
     pub fn take(&mut self, tick: u64) -> Result<TakenInput, NetcodeError> {
@@ -429,9 +520,11 @@ impl ServerInputBuffer {
             }
             self.synthesized_bits <<= 1;
             self.late_bits <<= 1;
+            self.late_claim_bits <<= 1;
         }
         self.last_taken = Some(tick);
         self.messages_this_tick = 0;
+        self.trace_flooded = 0;
         let slot = self.slot(tick);
         let held = self.ring[slot].take();
         let taken = match held {
@@ -581,6 +674,12 @@ impl ServerInputBuffer {
             (false, true) => self.trace = None,
             _ => {}
         }
+    }
+
+    /// The receive time, on the endpoint's clock in microseconds, that the trace events of the
+    /// next messages carry (NETC-25). Nothing reads it while the trace is off.
+    pub fn set_trace_received_us(&mut self, us: u64) {
+        self.trace_received_us = us;
     }
 
     /// Moves what arrived since the last drain into `out` (nothing while the trace is off).

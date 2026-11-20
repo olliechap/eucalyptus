@@ -67,7 +67,7 @@ feature) makes the step fail with a divergence report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A test that fails then passes on retry `verify.quarantine_after` times within
 `verify.quarantine_window_days` is quarantined with a finding and a task, and repro bundles older
@@ -84,6 +84,8 @@ than `verify.repro_retention_days` are deleted.
 
 **Review.** Quarantine needs a task and is visible in every report; a change cannot quarantine its
 own failing test (invariant 1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A4, with the architect's sign-off (delegated) for the `("euc_verify", "euc_agents")` peer edge; record `reviews/done-sweep/VER-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VER-03 `euc_verify_bots`: scripted and explorer bots
 
@@ -301,7 +303,11 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   (the same soak over real UDP processes; its `gate.net_soak_udp` must be green too), TRAN-21, NETC-27 (a shot test whose outcome
   changed with how its binary was built, filed in the prediction build spec), and TRAN-27
   (honest inputs lost when the kernel's receive buffer overruns behind a flood, filed by
-  TRAN-19's review).
+  TRAN-19's review), and NETC-43, NETC-44 and NETC-45 (a stall's backlog against the flood cap,
+  claims for shots fired on a re-simulated tick, and many clients snapping too old at once: the
+  causes of NETC-25 PR 2's failed UDP fix run, filed by the gate ruling on #509). A known-red
+  row is a failure, never a pass, and the UDP gate passes when a session's first three valid
+  10-minute runs at 1% loss all pass (the same ruling, G3).
 - **Not built.**
   - The real-network run: `gate.net_soak` is the deterministic half of the gate;
     `gate.net_soak_udp` (MCP-23) is the half over real sockets on one host's loopback.
@@ -801,6 +807,9 @@ here, word for word, prefixed with its origin WP id.
 
 Still open:
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
+- Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
+- Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
+- Person check: LGT-04: `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
 
 ### VER-21 GPU tests fail when an adapter is required
@@ -818,6 +827,42 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test tiers), the RHI's
 `tests/gpu.rs`.
+
+### VER-22 Third-party content audit of an earlier side game's imports
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
+of that side game, and check each byte that survives on main (tables, sequences, drum values, names,
+strings, maps, palettes, test fixtures) against being a third party's content; replace what is, and
+record the result. Two traces have been found so far, each by a done ruling: a game's opening text in
+a narrative test (NARR-15) and a game's wave table in a chip sequencer test (AUD-14); the second was
+data, which a text search does not find. The chip sequencer's drum values were not compared. No
+game's content, text or assets may be in the engine (AGENTS.md). Off the P3b → P4 gate. Filed by the
+done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's note on it).
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
+in this repository).
+
+### VER-23 Display-machine runs for carried checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** A person on a machine with a display (and the studio where a check names it) runs each
+check carried here, records the game, the studio commit and the OS against it, and files a WP for
+any failure. Off the P3b → P4 gate unless a person puts it on. Filed by the KERN-07 done ruling
+(`reviews/done-sweep/batch5-ruling-a.md` A3); a WP marked done with a display check its acceptance
+does not rest on carries the check here, word for word, prefixed with its origin WP id.
+
+**Done when.** Every Person check below is recorded with its game, studio commit and OS, and each
+failure has a WP.
+
+Still open:
+- Person check: KERN-07: the manual check from Done when, on a machine with a display. In the studio (its own repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing and responding, Step advances exactly one step, Resume carries on, and Stop closes the window. Record the game, the studio commit and the OS here.
 
 ## Module rules for implementers
 

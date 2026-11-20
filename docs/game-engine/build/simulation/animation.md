@@ -19,7 +19,7 @@
   `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
   goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, review).
   Far characters evaluate at half or quarter rate and blend between turns, by distance to the
-  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, review).
+  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
   graph hot reload, `AnimNetState`, motion matching, FABRIK, look-at, hand and full-body IK, physical
   animation, facial weights, warp targets.
@@ -65,7 +65,7 @@ parameters and dump a pose.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** One-shot montages (attack, reload, hit react) play in slot nodes over the graph with blend
 in and out, sections and notifies, started by gameplay.
@@ -75,6 +75,8 @@ in and out, sections and notifies, started by gameplay.
 **Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Montage state is part of the evaluated state (for net sync later).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A9; record `reviews/done-sweep/ANIM-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ANIM-04 Aim offsets, look-at and hand IK
 
@@ -131,7 +133,7 @@ random-bytes robustness; `graph_hot_reload_keeps_state`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** Far or unseen characters evaluate at lower rates (every 2nd or 4th tick, interpolated), and
 bots fill a match without the animation budget blowing.
@@ -141,6 +143,8 @@ bots fill a match without the animation budget blowing.
 **Done when.** `cargo test -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Server evaluation stays at full rate for hit-relevant bones.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B7 (sample, passed); record `reviews/done-sweep/ANIM-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ANIM-08 Animation net state
 
@@ -156,6 +160,10 @@ a client restores it after a correction without visible pops.
 **Done when.** `cargo test -p euc_animation -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Restore is exact (same hash as the server at that tick).
+
+Note from the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B7): a predicted pawn must
+evaluate at Full for restore to be exact; ANIM-18 ensures it. A world whose simulation must match
+another peer's never sets `AnimLodViewer`.
 
 ### ANIM-09 Mounts, warp targets and FABRIK
 
@@ -260,6 +268,48 @@ ruling (`reviews/done-sweep/batch2-ruling-b.md` B8).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets and retargeting, ANIM-05;
 clip and graph cooking, ANIM-06).
+
+### ANIM-18 LOD viewer from the client camera; predicted pawns at Full
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ANIM-07 | todo |
+
+**Goal.** The client sets `AnimLodViewer` from the active camera before `anim.evaluate`, and the
+locally controlled (predicted) pawn evaluates at Full whatever its distance. Today no engine crate
+inserts the viewer, so every character runs at Full; once a client sets it, a predicted pawn beyond
+`anim.lod_distances_m.full` would get its root motion every 2nd or 4th tick while the server applies
+it every tick, and mispredict. Off the P3b → P4 gate. Filed by the ANIM-07 done ruling
+(`reviews/done-sweep/batch3-ruling-b.md` B7).
+
+**Tests.** A client world with the camera 20 m from its predicted pawn keeps that pawn at Full, with
+root motion every tick; a remote pawn at the same distance runs at Half.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (LOD update rates, ANIM-07).
+
+### ANIM-19 Socket followers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ANIM-05 | todo |
+
+**Goal.** Animation writes a socket follower's transform, so an effect or item attached to a bone
+follows it. The binding layer review of VFX-05's attachment design asked for this WP (its condition
+1, then named ANIM-16, which was never filed; ANIM-16 is now "Pose rows between ticks"). Off the
+P3b → P4 gate; the owner may move it into P3a if the P3a slice's muzzle effects need it. Filed by
+the VFX-05 conformance ruling (`reviews/done-sweep/conformance-ruling-2.md` C15).
+- `SocketFollower { attach: SocketName | Joint, offset }` on a `ChildOf(character)` entity.
+- `anim.sockets` runs after `anim.evaluate` and writes `WorldTransform`, declaring
+  `TRANSFORM_ACCESS` as a write.
+- It runs on servers, and followers are never replicated or saved.
+
+**Tests.** `follower_tracks_socket`,
+`follower_with_missing_socket_keeps_last_transform_and_counts_an_error`, and a hash test across
+worker counts. Plus `effect_follows_animated_socket` in `euc_vfx`, with `euc_animation` as a
+dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
+[vfx.md](../../modules/rendering/vfx.md) (attachment).
 
 ## Module rules for implementers
 

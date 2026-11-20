@@ -424,7 +424,8 @@ impl ServerTrack {
         }
         let mut world = lock(&part.world);
         // From `begin` on, and on past `end` for shots fired near it (NETC-25).
-        self.shots.tick(&mut world, &conns, &part.pawns);
+        self.shots
+            .tick(&mut world, &conns, &part.pawns, Some(endpoint_now_us()));
         for v in world.read_events::<HitResolved>() {
             let Some(i) = client_of(v.shooter) else {
                 continue;
@@ -938,6 +939,17 @@ fn up_lost(client: &Client) -> Option<u64> {
     lock(&client._endpoint).link_stats().map(|(up, _)| up.lost)
 }
 
+/// The client's upstream conditioner counts now.
+fn link_up(client: &Client) -> Option<euc_transport::LinkStats> {
+    lock(&client._endpoint).link_stats().map(|(up, _)| up)
+}
+
+/// The endpoint's clock in a UDP session, the wall clock (`NetClock::Wall`), in microseconds:
+/// the clock its IO stamps each datagram's receive time with (NETC-25).
+fn endpoint_now_us() -> u64 {
+    euc_transport::NetInstant::now().as_micros()
+}
+
 /// The client's own predicted pawn.
 fn own_pawn(world: &mut World) -> Option<Entity> {
     world
@@ -1014,7 +1026,7 @@ impl ClientTrack {
             .socket_info()
             .and_then(|info| info.os_dropped);
         self.record.script_start = *lock(&client.start);
-        self.sends.begin(&client.netcode);
+        self.sends.begin(&client.netcode, link_up(client));
         self.up_lost0 = up_lost(client);
         self.measuring = true;
     }
@@ -1023,7 +1035,8 @@ impl ClientTrack {
     /// ticks its prediction ran this tick, re-simulated ones included.
     pub fn tick(&mut self, client: &Client) {
         let weapons = std::mem::take(&mut *lock(&client.weapons));
-        self.sends.tick(&client.netcode);
+        self.sends
+            .tick(&client.netcode, link_up(client), Some(endpoint_now_us()));
         if self.end_frame.is_none() {
             // From the client's first tick, before the window too (NETC-28).
             if let Some(sample) = client.netcode.inspect(|p, _, _| PredictionSample::of(p)) {
