@@ -140,8 +140,11 @@ impl EqsQueryDef {
                 if !(ok(*half_m) && ok(*spacing_m) && *half_m > 0.0 && *spacing_m > 0.0) {
                     return bad("grid needs positive half_m and spacing_m".into());
                 }
-                let side = (2.0 * half_m / spacing_m).floor() as u64 + 1;
-                if side * side > u64::from(EQS_MAX_CANDIDATES) {
+                // In f64 and bounded before any cast: a huge `half_m` or a tiny `spacing_m`
+                // must not wrap or saturate into a small side.
+                let across = 2.0 * f64::from(*half_m) / f64::from(*spacing_m);
+                let cap = f64::from(EQS_MAX_CANDIDATES);
+                if !(across.is_finite() && across < cap) || (across.floor() + 1.0).powi(2) > cap {
                     return bad(format!("grid makes more than {EQS_MAX_CANDIDATES} points"));
                 }
             }

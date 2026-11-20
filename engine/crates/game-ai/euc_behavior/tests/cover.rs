@@ -385,6 +385,10 @@ fn queries_validate() {
         "(name: \"a\", generator: Ring(around: Querier, min_m: 5.0, max_m: 2.0, count: 8), tests: [])",
         "(name: \"a\", generator: Ring(around: Querier, min_m: 0.0, max_m: 2.0, count: 0), tests: [])",
         "(name: \"a\", generator: Grid(around: Querier, half_m: 20.0, spacing_m: 1.0), tests: [])",
+        // Ratios that wrap or saturate in integer arithmetic.
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 4611686018427387904.0, spacing_m: 1.0), tests: [])",
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 1.0, spacing_m: 1e-30), tests: [])",
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 3.0e38, spacing_m: 1e-38), tests: [])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 0.0), tests: [])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 5.0), tests: [(test: PathCost, mode: Filter(min: 3.0, max: 1.0))])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 5.0), tests: [(test: InFacingCone(of: Target, half_angle_deg: 200.0), mode: Score(weight: 1.0))])",
@@ -553,6 +557,16 @@ fn a_query_built_in_code_that_validation_refuses_ends_empty() {
         built(EqsGenerator::Cover {
             around: EqsContext::Querier,
             radius_m: -5.0,
+        }),
+        built(EqsGenerator::Grid {
+            around: EqsContext::Querier,
+            half_m: 2f32.powi(62),
+            spacing_m: 1.0,
+        }),
+        built(EqsGenerator::Grid {
+            around: EqsContext::Querier,
+            half_m: 1.0,
+            spacing_m: 1e-30,
         }),
     ];
     for def in refused {
