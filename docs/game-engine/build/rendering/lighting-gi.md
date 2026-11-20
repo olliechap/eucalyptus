@@ -18,17 +18,17 @@
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
-  materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, review).
+  materials and point lights in the path-traced reference; `bench_city_night_rain` (LGT-04, done).
 - Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
   (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
   `bench_city_night_signs` (LGT-05, review).
-- The forward light for translucent passes (REND-07, review): the directional lights and sky
+- The forward light for translucent passes (REND-07, done): the directional lights and sky
   published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
   and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
   probes (LGT-14, review).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
-  the path-traced reference, reflection captures and traced reflections, IES and tube lights, night-city
+  the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
   more than one shadowed directional light, benchmarks for the other budget rows. No reference-GPU samples are recorded yet.
 
@@ -87,7 +87,7 @@ truth for every later lighting WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | LGT-03 | done |
 
 **Goal.** Screen-space contact shadows for the sun and nearby lights, and screen-space reflections
 with probe fallback, for the slice's wet night scene.
@@ -99,6 +99,10 @@ with probe fallback, for the slice's wet night scene.
 **Review.** Both toggle by settings; the competitive preset keeps their cost in budget.
 
 **Built.** Contact shadows traced inline in `lighting.resolve` for the sun and the shadow-mapped local lights (`r.shadow.contact`, `contact_length_m`, `contact_steps`; `LightCommon::contact_shadows`), and `lighting.ssr` (`src/reflections.rs`, `SSR_WGSL`): a GGX visible-normal ray per pixel marched in screen space, last frame's HDR at hits, the probes or the sky elsewhere, denoised by the temporal pass with variance clipping into `lighting.reflections` (`r.gi.reflections` with a new `probes` option, `ssr_steps`, `ssr_max_roughness`). Four competitive rules fix both on and cap their steps at Medium. `view_pos` takes the TAA jitter into account; `brdf_cos` moved to `BRDF_WGSL`, which the reference kernel shares. The reference gains GGX materials and point lights on CPU and GPU. Goldens by FLIP against the reference in `tests/screen_space.rs`, five new reference tests, and the `bench_city_night_rain` benchmarks.
+
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-3.md` C9 to C13, with LGT-17 filed and the competitive budget carried to VER-20; conformance record `reviews/done-sweep/LGT-04.md` against `reviews/lgt04-contact-shadows-ssr.md` and `reviews/lgt04-test-deviations.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### LGT-05 Emissive and area lights
 
@@ -283,6 +287,25 @@ and fog read it in O(1), for weather-scale counts of lit particles, where VFX-07
 `fwd_direct` stops scaling. Size M/L in the design; recorded as L until a person sizes it.
 
 **Spec.** `reviews/vfx07-lit-particles-flipbooks.md`, Follow-up WPs.
+
+### LGT-17 Reflection captures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-07 | todo |
+
+**Scope.** Parallax-corrected cube-map captures, baked through `bake_probes`' cube renders and
+prefiltered into a GGX mip chain by roughness, placed as box volumes with blend margins. The
+resolve's specular ambient and SSR's miss fallback read the capture that covers the point, else the
+L2 SH probes, else the sky. Whether LGT-14's forward probe binding also takes captures is decided in
+this WP. LGT-04's design proposed this WP (then named LGT-14) and it was never filed. Off the
+P3b → P4 gate. Filed by the LGT-04 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C10).
+
+**Tests.** `ssr_falls_back_to_the_capture_offscreen` (LGT-04 test 3's scene with a capture: `R_off`
+matches the capture's prefiltered radiance, and is sharper than the L2 SH run by a stated measure);
+`capture_prefilter_matches_the_ggx_integral` (CPU against the GPU mip); a bake determinism test.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("What to build" 12).
 
 ## Module rules for implementers
 

@@ -805,6 +805,7 @@ Still open:
 - Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 - Person check: BUILD-07: the build-time baseline on the reference machine. Run `cargo run -p xtask -- build --profile client-ship --time` and the same with `server-ship`. The clean and incremental wall times from `target/build-times/<profile>.json` go into `verify/baselines/` in a commit of their own, which a person approves (`qa-lead` owns that protected area). No build-time baseline is committed yet.
 - Person check: PHYS-19: the rewind benches on the reference machine (14 workers).
+- Person check: LGT-04: `bench_city_night_rain_competitive` on the reference GPU (1920 × 1080, Medium, 200 lamps): the median with SSR and contact shadows on, the median with both off, and their difference, judged against the competitive lighting budget (≤ 2.0 ms target, 2.5 ms hard limit, lighting spec Performance budgets); and `bench_city_night_rain#2` against the "Reflections (High, wet city)" row (≤ 1.0 ms, 1.6 ms).
 - Person check: GEOM-04: `bench_crowd_skinning` on a GPU with timestamps, against the crowd skinning row (≤ 0.6 ms, hard limit 1 ms); on lavapipe it records nothing.
 
 ### VER-21 GPU tests fail when an adapter is required

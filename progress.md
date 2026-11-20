@@ -573,7 +573,7 @@ Roadmap: P1 S 2D passes · P2 **v1** render graph · P3 ↑ · P4 v2 GPU scene, 
 - The visibility-buffer contract: ids, cluster records, bins and tiles, fetch and barycentric WGSL with a CPU twin, the shared test scene (MAT-03, done).
 - The `visbuffer` pipeline: id raster, GPU 8 × 8 tile binning, the default material's resolve (REND-06, review); a feature that creates `vis.ids` produces them and the renderer classifies them (GEOM-13, review).
 - Two-sided default materials: bins 4 to 7 cull nothing, on deferred, GPU culling and default translucency (REND-16, done).
-- Translucency: a sorted forward pass at `Translucency` (CPU cull and back-to-front sort per view, merged runs, two-sided back faces first, premultiplied blending), `MATERIAL_FLAG_TRANSLUCENT` keeping translucent instances out of the G-buffer and shadows, `TranslucentDraw` registration with default pipelines as the fallback, and `ForwardLight` (sun and sky) for forward passes. Glass draws before particles (REND-07, review).
+- Translucency: a sorted forward pass at `Translucency` (CPU cull and back-to-front sort per view, merged runs, two-sided back faces first, premultiplied blending), `MATERIAL_FLAG_TRANSLUCENT` keeping translucent instances out of the G-buffer and shadows, `TranslucentDraw` registration with default pipelines as the fallback, and `ForwardLight` (sun and sky) for forward passes. Glass draws before particles (REND-07, done).
 - The forward-lighting contract (per-view graph inputs at group 2): six `forward.*` names, `ForwardViewLight` and `ForwardLocalLight`, translucent bindings 2..=9 with fallbacks when nothing is published, and a CPU twin of the forward shade (LGT-14, review).
 - Render interpolation of ticked transforms (REND-17, review): the blend is in `euc_physics::drawn_transform`, which every extractor reads; `TickAlpha` is the frame's factor and `FrameContext::tick_alpha` stays unbuilt; a snap does not yet reach `GpuScene::teleport`.
 
@@ -621,7 +621,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Visibility-buffer resolve: each Surface material compiles a resolve variant from the same graph walk, with analytic derivatives (MAT-03, done).
 - Decal domain (deferred box decals writing selected G-buffer channels) and particle domain (caller vertex stages, lit or unlit, soft) (MAT-07, review).
 - Terrain domain: a Terrain material shades one layer of the ground; the terrain feature's stage blends a point's layers by weight, contrast and height into the G-buffer; `standard.terrain`, layer map nodes, a fallback while compiling, its own permutation budget (MAT-10, review).
-- Translucent domain: forward pipelines in four draw bins, back faces first for two-sided materials, lighting and blend options in the header rather than permutations, registered with the renderer's translucency pass, counted in the Surface budget (REND-07, review).
+- Translucent domain: forward pipelines in four draw bins, back faces first for two-sided materials, lighting and blend options in the header rather than permutations, registered with the renderer's translucency pass, counted in the Surface budget (REND-07, done).
 
 **To do**
 - **P2–P3 (v1):** the session `mat.*` commands (pipelines, prewarm, uber frames); masked materials in the visibility buffer.
@@ -662,9 +662,9 @@ Roadmap: P1 — · P2 **v1** direct, shadows, screen-space GI · P3 ↑ · P4 �
 - A city-block benchmark scene and `bench_city_day`, which records total lighting GPU time for the perf gate on a real GPU and records nothing on a software rasteriser or without timestamps (LGT-02, review).
 - The `light_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (LGT-13, review).
 - A path-traced reference behind the `reference` feature: a CPU BVH, a compute tracer and its CPU oracle with emissive surfaces, sky and sun, passing the white and closed furnace tests and converging as samples grow (LGT-03, done).
-- Contact shadows for the sun and shadow-mapped lamps, traced in the resolve; screen-space reflections with a denoiser and a fallback to the probes or the sky; both toggled by settings and fixed with capped steps in competitive modes. The reference gains GGX materials and point lights, and goldens compare both effects with it by FLIP (LGT-04, review).
+- Contact shadows for the sun and shadow-mapped lamps, traced in the resolve; screen-space reflections with a denoiser and a fallback to the probes or the sky; both toggled by settings and fixed with capped steps in competitive modes. The reference gains GGX materials and point lights, and goldens compare both effects with it by FLIP (LGT-04, done).
 - Rectangle and disc area lights shaded by LTC with a table fitted to the engine's own BRDF, and emissive-mesh lights: an instance's glowing triangles become area lights posed by the GPU scene, which GI and probe bakes do not count twice. Both toggle by settings; the reference gains area lights, and goldens compare them with it by FLIP (LGT-05, review).
-- The forward light for translucent passes: the directional lights and sky published to the renderer's `ForwardLight` every frame, and translucent instances cast no shadows (REND-07, review).
+- The forward light for translucent passes: the directional lights and sky published to the renderer's `ForwardLight` every frame, and translucent instances cast no shadows (REND-07, done).
 - Forward lighting for translucent surfaces (local lights, sun cascades, probes): lighting fills the renderer's forward-lighting contract per view, and a translucent pane at full opacity matches the opaque resolve (LGT-14, review).
 
 **To do**
