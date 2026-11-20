@@ -1115,6 +1115,20 @@ determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
 `server::LEAN` (N5); the floor rule in `euc_math`, shared by the camera, sprites and particles, a
 per-kind draw scale, and age offsets for spawns within one emitter step (N6).
 
+### VFX-21 Measure the reserved instance pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VFX-05 | todo |
+
+**Scope.** Since VFX-05 the client reserves `VFX_SPAWNS_PER_FRAME_LIMIT` (8,000) instance slots
+when it builds the feature (`euc_client` `features.rs`). `plan_step`, `rank`, `apply_params`,
+`sync_ecs`'s follow loop and `stats` each walk every slot, so an idle frame now costs in
+proportion to 8,000 rather than to the high-water mark. Add a bench of an idle frame and of a
+40-effect frame with 8,000 reserved slots, measured against the 0.35 ms CPU-per-frame target
+(module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
+P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
+
 ## Module rules for implementers
 
 1. Cosmetic randomness is seeded; the same seed gives the same particles at any frame rate.
