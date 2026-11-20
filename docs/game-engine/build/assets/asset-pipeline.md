@@ -135,18 +135,14 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 
 **Review.** Mutating tools need `asset.write`.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-b.md` B3; a fix on this
-WP, M1, S, not a new WP):
-- A read tool must not change the project: `asset_validate` is `asset.read` but opens the folder
-  with the writing `AssetDb::open` (`agent_surface/mod.rs`:351), which can rewrite a `.meta`
-  (`euc_asset_db/src/db.rs`:242) and writes the index cache (:258). Use `AssetDb::open_read_only`
-  (`db.rs`:184), and add a contract test: under `Grants::only([AssetRead])`, `asset_validate` over
-  a folder with two sidecars sharing an id leaves both `.meta` files byte-identical and writes no
-  `index.bin`.
-- `cook_respects_memory_cap` sleeps 20 ms (`cook_tests.rs`:1068, rule 11), and `waits >= 1`
-  (:1080) holds only if the threads overlap. Hold a permit on the test thread, observe the second
-  acquirer blocked through a `Barrier` or channel handshake, drop the permit, and assert
-  `waits == 1`, with no sleep.
+**Fix (done-sweep finding B3, `reviews/done-sweep/batch1-ruling-b.md`; review).** Both items of B3:
+- `asset_validate` (`asset.read`) opens the folder with `AssetDb::open_read_only`, so it writes
+  neither a `.meta` nor the index cache. `validate_changes_nothing_in_the_project` runs it under
+  `Grants::only([AssetRead])` over two sidecars that share an id, and checks that both `.meta` files
+  are byte-identical afterwards and that no `index.bin` or `.eucalyptus` folder appeared.
+- `cook_respects_memory_cap` no longer sleeps: the test thread holds a permit, waits until the
+  gate has counted the second step's wait (the count is raised under the gate's lock just before
+  the step blocks), lets go, and asserts `waits == 1` and a peak of 60.
 
 ### APIPE-05 FBX textures and morph targets
 
@@ -900,6 +896,19 @@ feet move by `frame width − 2 · anchor x`; a game that mirrors such a sheet p
 the mirrored anchor, and a `quad_flipped` on `SpriteSheet` is a possible follow-up. No golden
 changed.
 
+APIPE-20 has since retired part of what this paragraph describes: the regrid, `SHEET_GROWTH`,
+`SHEET_PIXEL_FLOOR`, `clips_and_directions_regrid_to_rend22_rows` and the `quad_flipped`
+follow-up. Its Built list (item 4, "Retired", below) says what replaced each.
+
+Every list in the description is bounded as it is read (done-sweep fix). `meta.frameTags` is read
+by a visitor that sums the tags' spans as they arrive and stops at `MAX_SHEET_RUN_ENTRIES`;
+`meta.slices` and a slice's `keys` stop at 65,536 items; a tag's `repeat` is a scalar-only type
+that reads past an array or an object without keeping it and is then refused as "not a count".
+Before, these were collected whole before any check, and a 16 MiB description could ask for
+256 MiB in one allocation. `long_lists_in_a_description_stay_within_the_allocation_bound`
+(`tests/robustness.rs`) fills a description to the 16 MiB limit with each such list in turn and
+holds the largest single allocation under 16 MiB.
+
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 
 | Milestone | Size | Depends on | Status |
@@ -1391,6 +1400,46 @@ fingerprint `build_id_fields` adds in a release cook.
 the collider fingerprint.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
+
+### APIPE-27 The asset database's read tools open read-only
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ADB-02, APIPE-04 | todo |
+
+**Goal.** **On the P3b → P4 gate.** Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W3). `asset_get`,
+`asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents` and `asset_provenance`
+all need only `Permission::AssetRead`, and all open the database through `fn db`
+(`euc_asset_pipeline/src/agent_surface/asset_db.rs`:142), which calls the writing
+`AssetDb::open`. So a read grant can still rewrite a `.meta` and write `index.bin`: the defect
+APIPE-04 was held for, in six more tools. ADB-02 stays done; this WP carries the defect.
+
+**Change.** `fn db` uses `AssetDb::open_read_only`; `asset_record_write` (`AssetWrite`) keeps the
+writing open.
+
+**Tests.** One contract test over all six tools, as `validate_changes_nothing_in_the_project`
+is for `asset_validate`: with only the `AssetRead` grant, every file in the project is
+byte-identical afterwards and neither `index.bin` nor `.eucalyptus` appeared. It fails with the
+writing open put back.
+
+**Spec.** [asset-database.md](../../modules/assets/asset-database.md#agent-surface).
+
+### APIPE-28 `asset_validate` reports the database's problems
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
+- `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
+  one, is not indexed and not reported. Add the problems to the tool's output.
+- `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, mtime) of
+  the project root, so a stray temporary file also fails it.
+
+**Tests.** A sidecar with a newer `format` appears in `asset_validate`'s output; the contract
+test fails when the tool leaves any new file under the project root.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
 
 ## Module rules for implementers
 

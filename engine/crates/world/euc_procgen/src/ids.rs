@@ -21,7 +21,9 @@ impl fmt::Display for NodeStableId {
     }
 }
 
-/// The index of an edge in [`ProcGraph::edges`](crate::ProcGraph::edges), for error reports.
+/// The index of an edge in [`ProcGraph::edges`](crate::ProcGraph::edges) as the file lists
+/// them, for error reports. It is the one part of an error that follows the listing: the same
+/// edge has another id when the file lists its edges in another order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct EdgeId(pub u32);
 

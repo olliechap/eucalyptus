@@ -705,7 +705,7 @@ fn unstoppable_occluding_events_are_refused() {
     attached = attached.occluding(sphere(WorldPos::ORIGIN, 1.0, 0.9));
     world.send_event(attached);
     world.run_label(ScheduleLabel::Frame);
-    assert_eq!(vfx.drain(&world).unwrap(), 2);
+    assert_eq!(vfx.drain(&world), 2);
     assert_eq!(vfx.stats().occluder_errors, 1);
     assert_eq!(vfx.occluders().len(), 2);
     world.despawn(owner).unwrap();

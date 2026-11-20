@@ -297,9 +297,24 @@ container.
 measured a 2.5 ms median for the 500-node graph (optimised, a cloud container, not the reference
 machine), against the 20 ms target. Choices:
 
-- **Two entry points.** `compile` returns the first error; `diagnose` returns all of them in a fixed
-  order (structure, options, unknown types, parameters, edges, open inputs, mode, cycle), which is
-  what `procgen.graph_validate` will list. Both run the same code.
+- **Two entry points.** `compile` returns the first error; `diagnose` returns all of them, which is
+  what `procgen.graph_validate` will list. Both run the same code. The order is defined and does not
+  depend on how the file lists nodes, edges or exposed parameters. A structure error
+  (`ProcGraph::check`) is reported alone: a repeated stable id (the lowest), an edge to a missing
+  node (first by `(from, to)`), a repeated exposed parameter name (the lowest, before any default
+  is looked at), an exposed parameter whose default is not a value (first by name), then node
+  parameters by stable id.
+  Otherwise the errors come in groups: options (the resolution, then exposed parameters by name),
+  unknown node types, node parameters, halos, edges, open required inputs, mode (an offline-only
+  graph compiled for a game, then offline-only nodes in a runtime graph), then a cycle. Nodes go
+  by stable id inside a group and edges by `(from, to)`. An `EdgeId` in an error is the edge's
+  index in the file's listing, so that one number follows the listing while the edge it names does
+  not. `tests/error_order.rs` holds the tests: `the_errors_come_in_the_documented_groups`,
+  `the_errors_and_the_first_error_do_not_depend_on_the_listing` (300 seeded shuffles of a graph
+  with two or more errors in every group),
+  `the_first_error_of_each_group_does_not_depend_on_the_listing`,
+  `an_offline_graph_at_runtime_is_a_mode_error_after_the_others` and
+  `a_structure_error_does_not_depend_on_the_listing`.
 - **The compiler takes the resolution.** Halos in metres become whole samples at compile time, so the
   evaluator works in samples only. A validation with no run in mind uses the default, 1 m.
 - **A node's key includes its stable id**, because the id seeds its randomness: two identical nodes
