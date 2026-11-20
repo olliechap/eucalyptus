@@ -50,6 +50,7 @@
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, skipped when it is not
         // installed; the virtual-memory tests are left out, since Miri has no PROT_NONE (MEM-10).
+        // Then euc_kernel's scoped-job tests, whose jobs borrow through an erased lifetime (KERN-03).
         (name: "miri", step: Xtask(["miri"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),

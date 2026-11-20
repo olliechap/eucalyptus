@@ -82,7 +82,7 @@ rejected, client → shared accepted.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | BUILD-01, PLAT-01 | review |
+| M0 | M | BUILD-01, PLAT-01 | done |
 
 **Goal.** One command proves no `shared` or `server` crate pulls `winit`, `wgpu`, `cpal`, `gilrs`,
 `egui` or a `client` crate into its normal dependency closure, and `xtask ci` runs it.
@@ -104,6 +104,8 @@ offending path known on `7ae8947` runs through `euc_platform`'s `winit` and `gil
 
 **Review.** No allow list of known violations; if a crate still fails, the fix belongs in that crate
 or this WP waits.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A2, with the architect's sign-off (delegated) for its layer-map change; record `reviews/done-sweep/BUILD-02.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### BUILD-03 Refresh the docs that describe removed games as present
 
@@ -137,7 +139,7 @@ their content.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | BUILD-01, NAV-01 | review |
+| M0 | M | BUILD-01, NAV-01 | done |
 
 **Goal.** Clippy fails a `shared` crate that reads the wall clock, uses an unseeded RNG or uses a
 `HashMap`/`HashSet` with the default hasher, so README rule 7 is checked instead of remembered.
@@ -164,11 +166,19 @@ their content.
 **Tests.** The existing tests pass unchanged; a fixture crate under `engine/xtask/tests/` that calls
 `Instant::now` fails clippy.
 
+**Built.** Each crate sets its own `[lints.clippy]` in place of `[workspace.lints.clippy]` and
+`lints.workspace = true`: Cargo refuses a crate-level `[lints]` table beside `lints.workspace`, and
+each crate keeps its own `unsafe_code` level. Shared crates deny both lints; a crate with no
+section gets clippy's default, warn, which every clippy step's `-D warnings` fails. Accepted by
+the delegate (`reviews/done-sweep/batch8-ruling-a.md` A1); the gaps are BUILD-22.
+
 **Done when.** `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test`;
 `cargo run -p xtask -- ci`.
 
 **Review.** Every `#[allow]` has a reason; no behaviour change in sim crates beyond iteration order
 (state hashes from ECS-01 unchanged or explained).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A1, with BUILD-22 filed, a Built line recording per-crate `[lints.clippy]`, the architect's sign-off (delegated) for the `euc_memory` and `euc_rhi` lint lines and the qa-lead's for the lints as a gate; record `reviews/done-sweep/BUILD-04.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### BUILD-05 Layer map as data
 
@@ -619,6 +629,28 @@ each. Off the P3b → P4 gate. Filed by the BUILD-01 done ruling
 (`reviews/done-sweep/batch1-ruling-b.md` B4).
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides), BUILD-01.
+
+### BUILD-22 Close the determinism lints' gaps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | BUILD-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BUILD-04 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A1, the qa-lead's five ways
+round the lints).
+- Add to `disallowed-methods`: `std::time::SystemTime::elapsed`, `std::time::Instant::elapsed`,
+  `getrandom::fill`, `getrandom::u32`, `getrandom::u64`, `rand::rng`, `rand::random` (the rand
+  entries `allow-invalid`); give the existing call sites a local allow with a reason.
+- Narrow `euc_kernel`, `euc_platform`, `euc_diagnostics` and `euc_transport` to
+  `disallowed_types = "deny"`, with local allows for any lookup-only map.
+- Extend the side check in `xtask check-deps`: a `shared` or `server` crate must deny both lints,
+  unless it is on a short named list (the four above, `euc_io` for methods only, and proc-macro
+  crates).
+
+**Tests.** Fixture cases for `SystemTime::now`, `RandomState`, an `elapsed` read and a `getrandom`
+call, each failing clippy.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (determinism lints).
 
 ## Module rules for implementers
 

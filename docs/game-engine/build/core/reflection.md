@@ -407,7 +407,7 @@ stays in `euc_knowledge`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REFL-09 | review |
+| P3b | M | REFL-09 | done |
 
 **Goal.** `SessionValues`: a map of `Session` setting values checked against the catalogue (the key
 exists, its scope is `Session`, the value fits its kind), layered last over a game's resolved values.
@@ -447,6 +447,8 @@ crate reads is reported, and one a crate reads passes.
   - `euc_knowledge`: a one-module project in a temporary folder, with a live `Session` setting
     its crate names (no problem) and one it does not ("no source file").
 - No `Session` row turns live here: each module does that in its own next WP, after MCP-22.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-b.md` B3 (sample, passed); record `reviews/done-sweep/REFL-10.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### REFL-11 Object-safe `Reflect`
 

@@ -1559,7 +1559,7 @@ same tick, and they are not the timed ticks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-22 | review |
+| P3b | M | TRAN-22 | done |
 
 **Goal.** `bench_replay_append`'s mean at or under REPL-09's 0.1 ms on the build machine and on
 the dashboard thread's machine. Filed by TRAN-22's review: TRAN-22 took the recorder's tick from
@@ -1672,6 +1672,8 @@ tick, with the least-of-three mean, the ratio, steal and the least-of-three wors
   tick, `Motion::encode_delta_bits` is 18.8M of `Recorder::tick`'s 66.4M instructions (28%),
   1,477 a call. TRAN-28 measures past the warm-up.
 - **Logs:** `ci-logs/tran23-runs-hostA-b0291887.log`, `ci-logs/tran23-runs-hostB-222b468e.log`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A7; record `reviews/done-sweep/TRAN-23.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
 ### TRAN-24 Seed the round trip from the handshake
 
