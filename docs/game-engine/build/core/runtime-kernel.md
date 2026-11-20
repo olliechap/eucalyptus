@@ -110,7 +110,7 @@ impl JobSystem { pub fn set_profiler(&self, hooks: std::sync::Arc<dyn ProfilerHo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | — | review |
+| M1 | L | — | done |
 
 **Goal.** Callers can spawn jobs that borrow local data, with every job finished before `scope`
 returns; ECS parallel waves (ECS-04) run on it.
@@ -139,31 +139,56 @@ while it waits), and a panic in any job resumed in the caller after all jobs fin
 `scope_propagates_panic_after_joining`, `nested_scopes_do_not_deadlock` (depth 4 on 2 workers),
 `join_returns_both`.
 
+**Fix (done-sweep finding A1, review; reviewed in `reviews/kern03-pr513-review.md`).** A panicking
+`ProfilerHooks` method could unwind out of `scope` while borrowed jobs ran, or drop a job unrun. The
+pool now catches a panic in the job, wait and park hooks, `Job::run` never unwinds or drops a job
+unrun, and a drop guard in `scope` finishes the wait on any unwind; with nothing pending the guard
+returns at once and runs nothing. It differs from the ruling's wording in two ways, both accepted
+in the review (U3, U4):
+- A hook's panic is caught and dropped where it happens, not resumed in the caller after the wait:
+  `wait_end` runs in a `Drop`, and a profiler's panic is not the waiting caller's. The panic hook
+  prints it; nothing counts it yet.
+- The guard keeps running queued jobs while a job is pending, instead of only blocking on the
+  condvar: the shuffle mode has no workers, so a guard that did not help would hang there.
+
+No hook can make `scope`'s wait unwind any more, so the guard in `scope` is defence in depth:
+`scope_guard_finishes_the_wait_on_an_unwind` drives the guard itself, and removing it from `scope`
+fails no test. Tests: `scope_survives_a_panicking_profiler`,
+`scope_guard_finishes_the_wait_on_an_unwind`, `scope_guard_runs_nothing_when_nothing_is_pending`,
+`a_panicking_job_hook_still_runs_the_job`, `a_panicking_park_hook_leaves_the_worker_alive`. The two
+`scope` tests that slept use a channel instead. `xtask miri` runs the `scope` tests under Miri after
+`euc_memory`'s.
+
+Miri then found a second fault, there since KERN-03 was built and the one `std::thread::scope` had:
+the pool's job held the scoped closure as a plain value, so the closure's borrows were still
+arguments of a running call after the job lowered the count, while the caller could already free
+them. The job now holds the closure in a `MaybeDangling` (a `MaybeUninit`), takes it out, runs it and
+drops it before it touches the count. Miri caught it in `parallel_for_visits_every_index_once`
+(`ci-logs/kern03-unwind-miri-a6e65d1.log`), but only on some schedules: an earlier Miri run of the
+same code had passed. `scope_job_tail_outlives_its_borrows` holds a job just after it lowers the
+count (a test-only seam in `Scope::spawn`) while the test frees what it borrowed, so Miri reports
+the fault on every run when the wrapper is removed.
+
+Follow-ups from that review, none of which holds this WP:
+- A `JobStats::hook_panics` counter, so a hook's caught panic is visible beyond the panic hook's
+  print (U3). Whether the pool then removes a profiler that panicked is a person's decision.
+- No test makes `scope`'s own wait unwind, so removing the guard from `scope` fails none (U4).
+- `scope` hangs, rather than unwinds, if `submit` panics after the count went up (U6); and
+  `Profiler::set` drops the old hooks under its write lock (U6).
+- The Miri step names its `scope` tests by filter and does not check how many ran, and its
+  must-run rule ignores `euc_kernel/Cargo.toml` and edits to the step's own test list (U8).
+- Miri runs one schedule in ci; run three seeds of the kernel's `scope` tests there (about 100 s
+  each on four cores, so about 5 minutes more). A Tree Borrows run. loom is not used (U7, V6, V7).
+
 **Settings.** None. **Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo run -p xtask -- ci`.
 
 **Review.** Claude reads every `unsafe` line (lifetime erasure). Every block has `// SAFETY:` and a test.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-a.md` A1 to A3; a fix on
-this WP, M1, S, not a new WP):
-- `JobSystem::scope` must not unwind while `pending > 0`: `scope.rs`:94 catches a panic from `f`
-  but not from the wait at :95, which calls the safe `ProfilerHooks` (`wait_begin`, and
-  `job_begin` and `job_end` in `Job::run`, outside its `catch_unwind`). A panicking hook can unwind
-  out of `scope` while a borrowed job still runs: a use-after-free from safe code, against the
-  SAFETY comment (`scope.rs`:69 to 74) and module invariant 4. If the wait unwinds, block on
-  `state.done` with no helping and no hooks until `pending == 0`, then resume the panic.
-- `Job::run` never drops a job unrun, and a hook's panic does not escape it (for example
-  `job_begin` and `job_end` under `catch_unwind`), so a scope's count reaches zero and workers
-  survive.
-- A test such as `scope_survives_a_panicking_profiler`: a profiler panics in `wait_begin`,
-  `job_begin` and `job_end`; on one worker a scope job writes to a stack value after a channel
-  signal; the scope neither returns nor unwinds before that write, and the pool still runs jobs
-  afterwards.
-- The SAFETY comment names the hooks.
-- The Done when's 20 runs of `cargo test -p euc_kernel`, logged at the fix's head.
-- Recommended: replace the sleeps at `scope.rs`:331 and :353 with a channel (rule 11); add the
-  `scope` tests to ci's Miri step and drop the module spec's stale "Miri is not published for
-  toolchain 1.99.0, so it has no Miri run" (ci runs Miri on nightly-2026-11-01 now; module
-  invariant 9).
+The done sweep's Still open items (`reviews/done-sweep/batch1-ruling-a.md` A1 to A3) are met by the
+fix above, the recommended ones too: the sleeps became a channel and ci's Miri step runs the
+`scope` tests (`reviews/kern03-pr513-review.md`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/kern03-pr513-review.md` U1 to U10 and V1 to V7, which close `reviews/done-sweep/batch1-ruling-a.md` A1 to A3, with the 20 runs of `cargo test -p euc_kernel` logged (`ci-logs/kern03-unwind-20-runs-11edc6d.log`, "runs that failed: 0 of 20"; `euc_kernel` is unchanged from 11edc6dc to cff5ffed), Miri over seeds 0 to 8 (`ci-logs/kern03-unwind-miri-seeds-11edc6d.log`) and the debug-on run (`ci-logs/kern03-unwind-debug-on-cff5ffe.log`); the follow-ups above do not hold it; record `reviews/done-sweep/KERN-03.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### KERN-04 Deterministic and shuffle job modes
 
@@ -755,7 +780,7 @@ when timing is off. The renderer spec states that the canvas keeps a CPU copy of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-16, AUD-12 | review |
+| P3c | M | KERN-16, AUD-12 | done |
 
 **Scope.** With `world` and `opus` off, `cargo tree -p euc_client --no-default-features -e
 normal` still lists `gltf`, `meshopt`, `ufbx`, `parry3d` and `euc_physics_cook`: `euc_client`
@@ -804,6 +829,8 @@ the wire codec moved into `euc_asset_format`, a format crate with no cook code, 
 `euc_physics_format` is for colliders. `euc_renderer` links the pipeline only under `tools`. The
 move was decided ahead of the trigger above in `reviews/cooked-types-move-decision.md`, which
 supersedes this WP's deferral; the Resolution line above is unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A6 (sample, passed), with APIPE-26 filed and the qa-lead's approval of the "test no mesh cook" step cited from `reviews/genericity-pr264-review.md`:121 and :224; record `reviews/done-sweep/KERN-18.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### KERN-19 A lean 2D client links neither post nor TLS
 
@@ -888,7 +915,7 @@ spec's screenshot comparisons.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | KERN-03 | review |
+| P3c | XS | KERN-03 | done |
 
 **Scope.** `JobSystem::scope` already lets jobs borrow stack data, but game code that wants to
 split rows of a CPU-drawn frame over the pool has no helper or example. Add
@@ -907,6 +934,8 @@ handling carry over. A chunk of 0 counts as 1, and work that fits in one chunk r
 without a scope. The pool runs scoped jobs on the caller when it has no workers, so the
 single-thread deterministic and shuffle modes need no separate path. The crate docs' example
 fills a 320 × 180 image by eight-row bands.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch1-ruling-a.md` A5 (no item of its own; it waited on KERN-03) and `reviews/kern03-pr513-review.md` ("Marking done"); record `reviews/done-sweep/KERN-21.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
 ### KERN-22 Parallel rows over several buffers
 
