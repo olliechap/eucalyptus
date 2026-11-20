@@ -464,7 +464,7 @@ textures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** `budgets-sync` reads each budget row's target as the number that carries the hard
 limit's unit, scales `k` and `M` on counts, and never turns a count into a time. A target it
@@ -613,8 +613,12 @@ row's baseline changes; `--check` prints five hard-limit notes and the two `euc_
 notes.
 
 Still open:
-- Person check: qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
-  against step 4.
+- Person check (delegated, Decision Maker, 2026-11-20): qa-lead, or its delegated reviewer, approves the `verify/baselines` commit
+  against step 4: met, the qa-lead (delegated) approval of baselines commit 4c48d81 in
+  `reviews/ver12-pr314-review.md`, which checks the four values against step 4
+  (`reviews/done-sweep/layer0-ruling.md` S5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the VER-12 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
 
 
 ### VER-13 Net soak: desync over every replicated component, and a run-level unfired-shot fault
@@ -780,6 +784,23 @@ ruling (`reviews/wp-done-and-netc31-ruling.md`, D7), from P1 of `reviews/netc28-
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the net soak), the
 prediction module spec (reconciliation), NETC-28 in the prediction build spec.
+
+### VER-20 Reference-machine runs for carried checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Run each check carried here on the reference machine the verification spec names,
+record the numbers against their budget rows, and file a WP for any miss. Off the P3b → P4 gate
+unless a person puts it on. Filed by the done ruling (`reviews/done-sweep/layer0-ruling.md` S7);
+a WP marked done with a reference-machine check its acceptance does not rest on carries the check
+here, word for word, prefixed with its origin WP id.
+
+**Done when.** Every Person check below is recorded with its numbers, and each miss has a WP.
+
+Still open:
+- Person check: PHYS-18: `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
 ## Module rules for implementers
 

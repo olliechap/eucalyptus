@@ -218,7 +218,7 @@ Still open:
   target and the 0.1 ms hard limit. The IO layer is not the cost: batched IO beats portable on
   the same machine. TRAN-11 owns the row, which does not change here.
 - Person check: run cargo test -p euc_platform -p euc_transport on Windows (one IO thread, WSAPoll, the ICMP reset path) and on macOS (one IO thread, poll(2)).
-- Person check: run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
+- Carried to TRAN-11 (delegated review, Decision Maker, 2026-11-20): run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
 
 **Amended by TRAN-17** (`reviews/tran17-plan-review.md`, required change 2). Each IO thread
 also drops a datagram whose exact source address (IP and port, no prefix) has sent past its
@@ -596,7 +596,7 @@ so the check before the window waits up to about 5 s for the count; the check af
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** A server never readmits a token whose id it still remembers: when the used-token
 cache is full of unexpired ids, new connections are refused with `ServerFull`, counted, and
@@ -630,7 +630,7 @@ section, Risks, **Implementation status**, and `progress.md`.
 `cargo run -p xtask -- ci`.
 
 **Review.** A handshake change (module rule 3).
-Person check: the handshake change against R1 and the R4 tests, or a delegated review.
+Person check (delegated, Decision Maker, 2026-11-20): the handshake change against R1 and the R4 tests, or a delegated review: met, "Handshake review (module rule 3): SIGNED OFF" in `reviews/tran13-pr307-review.md`, which stands at the recheck (143acdd) (`reviews/done-sweep/layer0-ruling.md` S5).
 
 **Built.** `used_tokens.rs` holds `UsedTokens` and `USED_TOKENS` with the R3 doc comment. The
 `pop_front` eviction is gone; `on_response` checks in R1's order and refuses a full cache with
@@ -643,11 +643,13 @@ tests are unchanged.
 - The handshake limiter now keys IPv6 by /64 (TRAN-14, review); bans still match the exact address.
 - Online services' per-account and per-server token mint limits (ONLN-04).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-13 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+
 ### TRAN-14 Handshake limiter keys IPv6 by /64
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** The per-address handshake limiter and its keyed hash key an IPv6 source by its /64
 prefix, not the full 128-bit address, so one host cannot spread its handshakes over all 256
@@ -678,11 +680,13 @@ one burst of 40), `ipv6_sources_in_two_64s_are_limited_apart` and
 - Bans keyed like the limiter (IPv4-mapped as IPv4, IPv6 by /64), so a banned IPv6 host cannot step aside by changing its interface id; it changes who a ban hits, so it is a handshake change for a person.
 - Servers behind an IPv6-only translator (SIIT-DC, NAT46) see every IPv4 client inside `64:ff9b::/96` or an operator prefix; key those by their last 4 bytes when the fleet runs that way (ONLN-05).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-14 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+
 ### TRAN-15 Each datagram stamped with its own receive time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** A connected peer's datagram carries the time it was received, not the poll's `now`, in
 `Packet.received_at`, the RTT sample, jitter and the ack delay. Today `Endpoint::poll(now, …)`
@@ -780,11 +784,13 @@ stamps and 64.000 ms with the poll's `now`. A fourth test, `an_endpoint_keeps_st
 runs the fallback through a whole endpoint. No golden moved, and `hot_path_alloc` and
 `batched_io_alloc` (now through `recv_stamped`) count 0.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+
 ### TRAN-16 The real-UDP loopback demo keeps every input under load
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Goal.** `two_clients_and_a_server_over_real_udp` passes on a loaded machine as well as an idle
 one, with its exact input count kept unless the cause is shown to be loss the netcode's
@@ -839,6 +845,8 @@ the test naming the cause found.
 - No transport change, no wire change, no buffer change: the server's sockets already keep 4 MB.
 - Checked: 200 runs of both demo tests in a row under the load above, and 292 runs in a row
   while `cargo test --workspace` ran beside them (exit 0). No run failed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-17 Shed a connected flooder before decrypt
 
@@ -1241,7 +1249,7 @@ before code 9 (`MALFORMED_PACKETS`) is used as evidence. `cargo test -p euc_tran
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Found by MCP-10's networked sessions (2026-11-13). A connection whose round trip
 rises in one step past the loss limit (`rto + 2 × net.min_rto_ms`, about 170 ms on a 70 ms
@@ -1401,11 +1409,13 @@ explain the build-dependent result on main: the scene is deterministic, so a thr
 make one binary fail and another pass. The stale-artefact hypothesis now fits better, and
 NETC-27 stays open under the ruling's conditions (its build spec).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-21 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+
 ### TRAN-22 Bitwise deltas from two encodings
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** `#[derive(NetCodec)]` gains a delta that works on two encodings directly: it compares
 and copies bit ranges, with no decode and no second quantisation. Replication's registry uses it
@@ -1540,6 +1550,8 @@ fell behind": `Recorder::tick` ran 1,920 times, but `Motion::encode_delta_bits` 
 bench's untimed 120-tick warm-up, and the other calls returned early. The shares inside a
 working tick hold. The totals compare between the two trees only because both stopped at the
 same tick, and they are not the timed ticks.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TRAN-22 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-23 The recorder's append within its mean on both machines
 

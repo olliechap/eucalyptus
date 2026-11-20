@@ -561,7 +561,7 @@ Threading.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Goal.** A 2D game's client links the canvas, UI, input, sound and settings, and none of the 3D
 world features: `euc_client` gets a `world` feature, on by default, and a game built with
@@ -637,11 +637,13 @@ public API is unchanged (`cargo public-api` diff or a read of `lib.rs`); the new
 clippy's artifacts and adds minutes, not a full rebuild. `engine/ci/pre-merge.ron` is a protected
 area: qa-lead approves the new step.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-16 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
+
 ### KERN-17 Headless shots, canvas restore and GPU frame time
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Goal.** `--shot` works on a machine that cannot open a window, a lost GPU device no longer
 blanks a 2D game, and the diagnostics overlay shows the GPU's frame time next to the CPU's.
@@ -714,6 +716,8 @@ xtask -- ci`.
 CPU copies are freed on `remove_texture` and not duplicated per update; the gauge is not published
 when timing is off. The renderer spec states that the canvas keeps a CPU copy of each live texture
 (RAM equal to the textures' size) so it survives a device loss.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the KERN-17 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-18 2D clients without the 3D importers
 

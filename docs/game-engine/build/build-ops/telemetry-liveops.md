@@ -379,7 +379,7 @@ with raw positions deleted after the window.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TELE-03, IO-05 | review |
+| P3b | S | TELE-03, IO-05 | done |
 
 **Goal.** Event batches reach ingest as zstd-compressed JSON through `euc_compress`, as the
 module spec's upload format says ("Batch body: zstd-compressed"); plain JSON stays the fallback.
@@ -429,6 +429,8 @@ Such a frame decodes into its stated size and names no window, so `euc_compress`
 limit, which applies only to frames that name a window, never forces a batch to JSON: the draft's
 128 KiB cut-off was dropped. `frame_content_size_reads_the_header` pins this at 300,000 bytes. 300 session starts (about 33 KB of JSON) go as roughly a
 tenth of that.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the TELE-09 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5.log`, "ci ok"). Every dependency is `done`.
 
 ### TELE-10 Consent and region checks at ingest
 
@@ -509,7 +511,7 @@ tables, so an upload that names one build id many times decodes its table once (
 same review: an `unasked` minimal upload with modules and rebased frames is accepted over HTTP,
 and one with an unlisted module index gets 400, each with a test (N3); a return address equal to
 a module's `start + size` is rebased too, so no in-module absolute address leaves the device
-(N6); and the 400 for more than 64 modules says so (N7). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md).
+(N6); and the 400 for more than 64 modules says so (N7). It also prunes the symbol store (TELE-06 keeps every published build; the spec's 90 days is this WP's prune). When ingest knows an account's residency region (from online services, through TELE-13), a request from that account with no region is answered 421 like one that names another region, so a client that never set the region, or an accounts service too old to send it, cannot store post-login data in the home region (reviews/onln13-expansion-review.md). From the TELE-09 review (`reviews/tele09-expansion-review.md`, non-blocking notes 3 and 5 and the recheck): cap the request head's size, keep one zstd decoder per worker, and keep matching `Content-Type` exactly.
 
 **Spec.** [Evolution path](../../modules/build-ops/telemetry-liveops.md#evolution-path) v2.
 
@@ -757,6 +759,22 @@ frame resolves to a file and line as well as a function; source paths remapped s
 machine's paths do not leave a device in a panic message.
 
 **Spec.** Task slicing step 10.
+
+### TELE-21 A batch refused with 400 or 413 is dropped, not spooled
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Scope.** Today a 400 or 413 to an uploaded batch is spooled and resent like a transient
+failure, so a batch that can never succeed blocks the spool until `trim` drops it. Drop a batch
+that gets a 400 or 413, count it in the uploader's stats, and keep spooling for 5xx and transport
+errors. Test both paths against the local ingest. Off the P3b → P4 gate. Filed from non-blocking
+note 2 of `reviews/tele09-expansion-review.md` by the done ruling
+(`reviews/done-sweep/layer0-ruling.md` S4).
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
+spool), TELE-09.
 
 ## Module rules for implementers
 
