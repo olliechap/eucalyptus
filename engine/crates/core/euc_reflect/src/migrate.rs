@@ -18,14 +18,24 @@
 //! body: `to_binary` of the value
 //! ```
 //!
-//! Nested types are found by walking struct fields whose type is in the [`TypeRegistry`].
-//! A value inside a container (`Vec<T>`, `Option<T>`) or an enum variant is not reached that
-//! way, because their `TypeInfo` does not name the element type yet (ECS-21): a change to
+//! Nested types are found by walking struct fields. A derived field carries its type
+//! ([`FieldInfo::field_type`]), so the nested type is known however the source spelt it; it
+//! must be in the [`TypeRegistry`], and one that is not is an error. A field described by hand
+//! is looked up by its written name, and a name more than one registered type could answer to
+//! is an error too. No field with a versioned type is skipped silently, when writing or when
+//! loading. On load, a type the file lists at an older version must be met on the walk: a
+//! listed type whose value was never found to migrate fails the load.
+//!
+//! A value inside a container (`Vec<T>`, `Option<T>`) or an enum variant is not reached by the
+//! walk, because their `TypeInfo` does not name the element type yet (ECS-21): a change to
 //! such a type is migrated by the type that holds the container.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{from_binary, to_binary, ReflectError, TypeInfo, TypeKind, TypeRegistry, Value};
+use crate::registry::{short_name, NameError};
+use crate::{
+    from_binary, to_binary, FieldInfo, ReflectError, TypeInfo, TypeKind, TypeRegistry, Value,
+};
 
 /// The first four bytes of a versioned value.
 pub const VERSIONED_MAGIC: [u8; 4] = *b"MERV";
@@ -47,6 +57,11 @@ pub struct Migration {
     /// a field of another versioned type writes that value in the layout the type had when
     /// the step was written, and says so here, so the value is migrated on from there as
     /// the nested type goes on changing. Empty for a step that creates none.
+    ///
+    /// It applies to the fields the value's chain added, and to everything inside them. A
+    /// field that was there before the chain keeps the version the file gives its type, so a
+    /// file that also holds an older value of the same type migrates each from the right
+    /// version.
     pub writes: &'static [(&'static str, u16)],
 }
 
@@ -195,39 +210,93 @@ impl MigrationSet {
     }
 }
 
-/// The registered type a field's `type_name` names: its path, or its short name while only
-/// one registered type has it.
-fn field_type(registry: &TypeRegistry, type_name: &str) -> Option<&'static TypeInfo> {
-    registry
-        .get(type_name)
-        .or_else(|| registry.resolve(type_name).ok())
+/// The versioned type nested in `field` of `holder`, or `None` for a field that holds none
+/// the walk reaches (a primitive, a container, an opaque type).
+///
+/// A derived field says which type it has ([`FieldInfo::field_type`]), so the type is found
+/// by identity however the source spelt it. Such a type must be registered: one that is not
+/// would be left out of [`MigrationSet::check`], so it is an error, not a skip.
+///
+/// A field described by hand has only its written `type_name`. That is looked up as a path,
+/// then by its last segment, so `locks::Lock` finds `game::locks::Lock`. A segment that more
+/// than one registered type has is an error: the field's type is one of them and nothing
+/// says which. A name no registered type has is a field with nothing to migrate.
+fn field_type(
+    holder: &TypeInfo,
+    field: &FieldInfo,
+    registry: &TypeRegistry,
+) -> Result<Option<&'static TypeInfo>, ReflectError> {
+    if let Some(info) = field.field_type() {
+        return match info.kind {
+            TypeKind::Struct | TypeKind::TupleStruct | TypeKind::Enum => {
+                if registry.get(info.path).is_none() {
+                    return Err(ReflectError::Migration(format!(
+                        "field `{}` of {} has the type {}, which is not registered, so its \
+                         version cannot be recorded or migrated",
+                        field.name, holder.path, info.path
+                    )));
+                }
+                Ok(Some(info))
+            }
+            // Containers do not name their element type yet (ECS-21): see the module doc.
+            TypeKind::Primitive
+            | TypeKind::List
+            | TypeKind::Map
+            | TypeKind::Option
+            | TypeKind::Opaque => Ok(None),
+        };
+    }
+    if let Some(info) = registry.get(field.type_name) {
+        return Ok(Some(info));
+    }
+    match registry.resolve(short_name(field.type_name)) {
+        Ok(info) => Ok(Some(info)),
+        Err(NameError::Ambiguous { candidates, .. }) => Err(ReflectError::Migration(format!(
+            "field `{}` of {} is written as `{}`, which could be any of {}; its version \
+             cannot be recorded or migrated",
+            field.name,
+            holder.path,
+            field.type_name,
+            candidates.join(", ")
+        ))),
+        Err(_) => Ok(None),
+    }
 }
 
-/// Collects the versions of `info` and of every registered struct type nested in its fields.
+fn too_deep() -> ReflectError {
+    ReflectError::Binary("versioned value nests too deep".into())
+}
+
+/// Collects the versions of `info` and of every versioned type nested in its fields.
 fn collect_versions(
     info: &'static TypeInfo,
     registry: &TypeRegistry,
     out: &mut BTreeMap<&'static str, u16>,
     depth: u32,
-) {
-    if depth > 64 || out.insert(info.path, info.version).is_some() {
-        return;
+) -> Result<(), ReflectError> {
+    if depth > 64 {
+        return Err(too_deep());
+    }
+    if out.insert(info.path, info.version).is_some() {
+        return Ok(());
     }
     for field in info.fields {
-        if let Some(nested) = field_type(registry, field.type_name) {
-            collect_versions(nested, registry, out, depth + 1);
+        if let Some(nested) = field_type(info, field, registry)? {
+            collect_versions(nested, registry, out, depth + 1)?;
         }
     }
+    Ok(())
 }
 
 /// Encodes `value`, a value of the type `info`, with the versions needed to migrate it later.
+/// A field whose nested type cannot be told (see the module doc) is an error.
 pub fn encode_versioned(
     info: &'static TypeInfo,
     value: &Value,
     registry: &TypeRegistry,
 ) -> Result<Vec<u8>, ReflectError> {
     let mut versions = BTreeMap::new();
-    collect_versions(info, registry, &mut versions, 0);
+    collect_versions(info, registry, &mut versions, 0)?;
     let Ok(count) = u16::try_from(versions.len()) else {
         return Err(ReflectError::Binary("more than 65,535 nested types".into()));
     };
@@ -298,67 +367,114 @@ pub fn decode_versioned(
         });
     };
     let mut value = from_binary(&bytes[at..])?;
-    migrate_tree(
-        info,
-        root_version,
-        &mut value,
-        &stored,
+    let mut walk = Walk {
+        stored: &stored,
         registry,
         migrations,
-        0,
-    )?;
+        walked: BTreeSet::new(),
+    };
+    walk.migrate_tree(info, root_version, &mut value, None, 0)?;
+    // Every type the file lists at another version than this build's must have been met on
+    // the walk, where its chain ran. One that was not would load as it was stored.
+    for (path, version) in &stored {
+        let Some(listed) = registry.get(path) else {
+            continue;
+        };
+        if *version == listed.version || walk.walked.contains(listed.path) {
+            continue;
+        }
+        if *version > listed.version {
+            return Err(ReflectError::FutureVersion {
+                type_name: listed.path.to_string(),
+                found: *version,
+                current: listed.version,
+            });
+        }
+        return Err(ReflectError::Migration(format!(
+            "{} is stored at version {version}, below this build's {}, and no value of it \
+             was found to migrate",
+            listed.path, listed.version
+        )));
+    }
     Ok(value)
 }
 
-/// Migrates `value` (a value of `info` stored at `from`), then the registered struct types
-/// in its fields. The node goes first: its steps put nested values where the current layout
-/// has them, still at their own stored versions, and the walk then finds them there.
-fn migrate_tree(
-    info: &'static TypeInfo,
-    from: u16,
-    value: &mut Value,
-    stored: &BTreeMap<&str, u16>,
-    registry: &TypeRegistry,
-    migrations: &MigrationSet,
-    depth: u32,
-) -> Result<(), ReflectError> {
-    if depth > 64 {
-        return Err(ReflectError::Binary(
-            "versioned value nests too deep".into(),
-        ));
-    }
-    let mut written = BTreeMap::new();
-    migrations.run_chain(info, from, value, &mut written)?;
-    if info.kind != TypeKind::Struct {
-        return Ok(());
-    }
-    let Value::Struct { fields, .. } = value else {
-        return Ok(());
-    };
-    for field in info.fields {
-        let Some(nested) = field_type(registry, field.type_name) else {
-            continue;
+/// One load's walk over the value tree.
+struct Walk<'a> {
+    /// The file's type table.
+    stored: &'a BTreeMap<&'a str, u16>,
+    registry: &'a TypeRegistry,
+    migrations: &'a MigrationSet,
+    /// The types a value of which the walk met and brought to the current version.
+    walked: BTreeSet<&'static str>,
+}
+
+impl Walk<'_> {
+    /// Migrates `value` (a value of `info` stored at `from`), then the versioned types in its
+    /// fields. The node goes first: its steps put nested values where the current layout has
+    /// them, still at their own stored versions, and the walk then finds them there.
+    ///
+    /// `by_step` is `None` for a value the file held. For a value a migration step created,
+    /// it is that step's chain's `writes`: nothing under such a value was in the file, so the
+    /// file's type table says nothing about it.
+    fn migrate_tree(
+        &mut self,
+        info: &'static TypeInfo,
+        from: u16,
+        value: &mut Value,
+        by_step: Option<&BTreeMap<&'static str, u16>>,
+        depth: u32,
+    ) -> Result<(), ReflectError> {
+        if depth > 64 {
+            return Err(too_deep());
+        }
+        // The fields the value has before its chain runs: one that is there only afterwards
+        // was created by a step.
+        let before: BTreeSet<String> = match value {
+            Value::Struct { fields, .. } if from < info.version => {
+                fields.iter().map(|(name, _)| name.clone()).collect()
+            }
+            _ => BTreeSet::new(),
         };
-        let Some((_, nested_value)) = fields.iter_mut().find(|(name, _)| name == field.name) else {
-            continue;
+        let mut written = BTreeMap::new();
+        self.migrations.run_chain(info, from, value, &mut written)?;
+        self.walked.insert(info.path);
+        if info.kind != TypeKind::Struct {
+            return Ok(());
+        }
+        let Value::Struct { fields, .. } = value else {
+            return Ok(());
         };
-        // The file says what version a nested value is at. One the file does not list was
-        // created by this node's migration, which says what it wrote; failing both, the
-        // value is taken to be current.
-        let nested_from = stored
-            .get(nested.path)
-            .or_else(|| written.get(nested.path))
-            .copied()
-            .unwrap_or(nested.version);
-        migrate_tree(
-            nested,
-            nested_from,
-            nested_value,
-            stored,
-            registry,
-            migrations,
-            depth + 1,
-        )?;
+        for field in info.fields {
+            let Some(nested) = field_type(info, field, self.registry)? else {
+                continue;
+            };
+            let Some((_, nested_value)) = fields.iter_mut().find(|(name, _)| name == field.name)
+            else {
+                continue;
+            };
+            // What the value's surroundings say about the type: the file's table, or, under
+            // a value a step created, that step's `writes`.
+            let around = match by_step {
+                Some(writes) => writes.get(nested.path),
+                None => self.stored.get(nested.path),
+            };
+            let here = written.get(nested.path);
+            let created = from < info.version && !before.contains(field.name);
+            // A field this node's chain created is at the version the chain says it wrote,
+            // even when the file lists the type for a value somewhere else. A field that was
+            // there before is at the version its surroundings give. Each falls back to the
+            // other (a step may move a value to a new name, or replace one in place), and
+            // failing both the value is taken to be current.
+            let (nested_from, nested_by_step) = match (created, here, around) {
+                (true, Some(version), _) | (false, Some(version), None) => {
+                    (*version, Some(&written))
+                }
+                (_, _, Some(version)) => (*version, by_step),
+                (_, None, None) => (nested.version, by_step),
+            };
+            self.migrate_tree(nested, nested_from, nested_value, nested_by_step, depth + 1)?;
+        }
+        Ok(())
     }
-    Ok(())
 }

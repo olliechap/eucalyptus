@@ -49,7 +49,7 @@ pub enum EditorHint {
 
 /// Built with [`FieldInfo::new`] and the `with_*` builders; `#[non_exhaustive]`, so a new
 /// field does not break code outside this crate (ECS-22).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct FieldInfo {
     /// The name in a [`crate::Value`]: the field's name or its `rename`, `0`, `1`... for a
@@ -65,6 +65,38 @@ pub struct FieldInfo {
     /// The field's doc comment, its lines joined by spaces; empty without one. Tool schemas use
     /// it as the field's description.
     pub doc: &'static str,
+    /// The field's type itself, from the derive: `<FieldType as Reflect>::type_info`. Read it
+    /// with [`FieldInfo::field_type`]. `None` for a field described by hand, and for a
+    /// derived field whose type names `Self` or a generic parameter of its holder.
+    pub type_info: Option<fn() -> &'static TypeInfo>,
+}
+
+/// The fields a person reads. `type_info` is left out: a function pointer prints as an
+/// address, which differs from run to run.
+impl std::fmt::Debug for FieldInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldInfo")
+            .field("name", &self.name)
+            .field("type_name", &self.type_name)
+            .field("attrs", &self.attrs)
+            .field("editor_hints", &self.editor_hints)
+            .field("optional", &self.optional)
+            .field("doc", &self.doc)
+            .finish()
+    }
+}
+
+/// Equal when everything but `type_info` is equal: function pointers do not compare
+/// reliably, and `type_name` already says what the type is.
+impl PartialEq for FieldInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.type_name == other.type_name
+            && self.attrs == other.attrs
+            && self.editor_hints == other.editor_hints
+            && self.optional == other.optional
+            && self.doc == other.doc
+    }
 }
 
 impl FieldInfo {
@@ -77,7 +109,22 @@ impl FieldInfo {
             editor_hints: &[],
             optional: false,
             doc: "",
+            type_info: None,
         }
+    }
+
+    /// Says which type the field has, as that type's `Reflect::type_info`. The derive calls
+    /// this; a function is stored, not the `TypeInfo`, so a type that holds itself through a
+    /// container still has a constant description.
+    pub const fn with_type_info(mut self, type_info: fn() -> &'static TypeInfo) -> Self {
+        self.type_info = Some(type_info);
+        self
+    }
+
+    /// The field's type, when the derive recorded it. This is the type itself, however the
+    /// source spelt it (`Lock`, `locks::Lock`, an alias), so it needs no lookup by name.
+    pub fn field_type(&self) -> Option<&'static TypeInfo> {
+        self.type_info.map(|type_info| type_info())
     }
 
     pub const fn with_attrs(mut self, attrs: &'static [Attr]) -> Self {

@@ -443,11 +443,36 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
     Ok(out)
 }
 
-fn field_infos(fields: &[Field]) -> TokenStream {
+/// Whether `tokens` holds `Self`, a lifetime, or one of the holder's generic parameters. The
+/// type's description is a `static`, which can name none of them.
+fn names_outer_item(tokens: TokenStream, params: &[String]) -> bool {
+    tokens.into_iter().any(|token| match token {
+        proc_macro2::TokenTree::Ident(ident) => {
+            let ident = ident.to_string();
+            ident == "Self" || params.contains(&ident)
+        }
+        proc_macro2::TokenTree::Punct(punct) => punct.as_char() == '\'',
+        proc_macro2::TokenTree::Group(group) => names_outer_item(group.stream(), params),
+        proc_macro2::TokenTree::Literal(_) => false,
+    })
+}
+
+/// The `FieldInfo`s of the fields that are not skipped. `params` are the holder's type and
+/// const parameters: a field whose type names one carries no `type_info`.
+fn field_infos(fields: &[Field], params: &[String]) -> TokenStream {
     let items = fields.iter().filter(|f| !f.skip).map(|field| {
         let name = &field.name;
         let ty = &field.ty;
         let type_name = quote!(#ty).to_string().replace(' ', "");
+        // The field's type itself, so nothing has to find it again from `type_name`, which
+        // is only how the source spelt it (REFL-05).
+        let type_info = if names_outer_item(quote!(#ty), params) {
+            quote!()
+        } else {
+            quote_spanned! {ty.span()=>
+                .with_type_info(<#ty as ::euc_reflect::Reflect>::type_info)
+            }
+        };
         let attrs = attr_tokens(&field.attrs);
         let hints = &field.hints;
         let optional = field.default;
@@ -458,6 +483,7 @@ fn field_infos(fields: &[Field]) -> TokenStream {
                 .with_hints(&[#(#hints),*])
                 .with_optional(#optional)
                 .with_doc(#doc)
+                #type_info
         }
     });
     quote!(&[#(#items),*])
@@ -556,6 +582,16 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         }
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
+    let params: Vec<String> = input
+        .generics
+        .params
+        .iter()
+        .filter_map(|param| match param {
+            GenericParam::Type(param) => Some(param.ident.to_string()),
+            GenericParam::Const(param) => Some(param.ident.to_string()),
+            GenericParam::Lifetime(_) => None,
+        })
+        .collect();
 
     let (kind, info_fields, info_variants, to_value, from_value) = match &input.data {
         Data::Struct(data) => {
@@ -571,7 +607,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let build = from_fields(&data.fields, &parsed);
             (
                 kind,
-                field_infos(&parsed),
+                field_infos(&parsed, &params),
                 quote!(&[]),
                 quote! {
                     ::euc_reflect::Value::Struct {
@@ -593,7 +629,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 let v_ident = &variant.ident;
                 let v_name = variant_name(variant)?;
                 let parsed = fields(&variant.fields)?;
-                let v_fields = field_infos(&parsed);
+                let v_fields = field_infos(&parsed, &params);
                 infos.push(quote!(::euc_reflect::VariantInfo::new(#v_name, #v_fields)));
                 let binding = |field: &Field| match &field.member {
                     syn::Member::Named(ident) => format_ident!("__{}", ident),
