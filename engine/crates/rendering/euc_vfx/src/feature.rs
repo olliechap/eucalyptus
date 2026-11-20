@@ -1005,7 +1005,7 @@ impl Vfx {
     /// Drains the previous schedule run's [`SpawnVfx`] events; [`VfxPlugin`] calls it.
     ///
     /// [`VfxPlugin`]: crate::VfxPlugin
-    pub fn drain(&self, world: &euc_ecs::World) -> Result<u32, VfxError> {
+    pub fn drain(&self, world: &euc_ecs::World) -> u32 {
         self.lock().world.drain(world)
     }
 
