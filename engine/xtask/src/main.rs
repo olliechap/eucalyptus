@@ -6,6 +6,7 @@ mod filing;
 mod hot;
 mod layers;
 mod lockfile;
+mod manifest;
 mod plan;
 mod proto;
 mod provenance;
