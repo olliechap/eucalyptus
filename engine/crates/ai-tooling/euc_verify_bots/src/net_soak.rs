@@ -98,12 +98,25 @@ pub struct SoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub fault: Option<Fault>,
-    /// Whether any shot the server never fired fails the run (the nightly form). Otherwise
-    /// only an unfired shot with no synthesised frame beside it does (the pre-merge form,
-    /// until NETC-25).
+    /// Whether a shot with no verdict fails the run unless it meets the late-claim bar
+    /// (NETC-25 PR 2, L14: a phantom, or a claim that never reached the server within `h`).
+    /// Otherwise only an unfired shot with no synthesised frame beside it does. Both forms are
+    /// strict since NETC-25 PR 2.
     pub strict_unfired: bool,
     /// A latency spike on one client's link (NETC-28's scenario; none in the gate).
     pub spike: Option<Spike>,
+    /// Upstream input messages dropped on purpose (NETC-25's engine-level scenarios; none in the
+    /// gate).
+    pub drops: Vec<ScriptedDrop>,
+}
+
+/// Drops the upstream datagrams of `client`'s frame that sends script tick `script_tick` as its
+/// input message's newest frame: the conditioner loses everything that client sends in that
+/// frame, and nothing else changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptedDrop {
+    pub client: usize,
+    pub script_tick: u64,
 }
 
 /// One client's link stalls: every packet either way is `latency_ms` late for `ticks` ticks
@@ -162,8 +175,9 @@ impl SoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             fault: None,
-            strict_unfired: false,
+            strict_unfired: true,
             spike: None,
+            drops: Vec::new(),
         }
     }
 
@@ -439,8 +453,8 @@ pub struct UnfiredShots {
     /// Of the rest, the spiked client's shots predicted between the spike and its first
     /// compare inside its history after it (reported; see [`Spike`]).
     pub excused: u64,
-    /// Whether "every shot the client fired was fired by the server" was judged: in the
-    /// nightly form, and pre-merge once NETC-25 lands.
+    /// Whether every shot with no verdict was judged against the late-claim bar
+    /// ([`crate::shot_path::ShotPaths::late_claim_failure`]): in both forms since NETC-25 PR 2.
     pub strict_judged: bool,
     /// Whether "every unfired shot is explained" was judged: always.
     pub explained_judged: bool,
@@ -1016,7 +1030,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     let mut shot_rec = ServerShotRecorder::new(n);
     shot_rec.begin(&mut lock(&scene.server_world));
     for (i, t) in tracks.iter_mut().enumerate() {
-        t.sends.begin(&scene.clients[i].netcode);
+        t.sends.begin(&scene.clients[i].netcode, link_up(&scene, i));
         t.up_lost0 = up_lost(&scene, i);
     }
     let (mut bd_lead, mut bd_margin, mut bd_judge, mut bd_hear): (
@@ -1068,8 +1082,25 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             tick_us[tick_next] = us;
         }
         tick_next = (tick_next + 1) % 36_000;
-        for client in &mut scene.clients {
+        for (i, client) in scene.clients.iter_mut().enumerate() {
+            // A scripted drop: the frame that predicts and sends that script tick.
+            let start = *client.start.lock().unwrap_or_else(|e| e.into_inner());
+            let next = client.netcode.newest_tick().map(|t| t + 1);
+            let drop = start.zip(next).is_some_and(|(t0, next)| {
+                config
+                    .drops
+                    .iter()
+                    .any(|d| d.client == i && t0 + d.script_tick == next)
+            });
+            if drop {
+                let mut lossy = conditioner(config, i);
+                lossy.upstream.loss = LossModel::Random { p: 1.0 };
+                lock(&client._endpoint).set_conditioner(&lossy);
+            }
             client.app.step_frames(1, harness::DT);
+            if drop {
+                lock(&client._endpoint).set_conditioner(&conditioner(config, i));
+            }
         }
         scene.frames_run += 1;
         let server_tick = harness::server_tick(&scene);
@@ -1094,9 +1125,10 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
-        shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns);
+        shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns, None);
         for (i, t) in tracks.iter_mut().enumerate() {
-            t.sends.tick(&scene.clients[i].netcode);
+            t.sends
+                .tick(&scene.clients[i].netcode, link_up(&scene, i), None);
         }
         let (verdicts, timing_now): (Vec<HitResolved>, BTreeMap<_, _>) = {
             let w = lock(&scene.server_world);
@@ -1440,6 +1472,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             &shot_rec.log(i),
             &t.sends.log(lost),
             VERDICT_GIVE_UP,
+            None,
         );
         report.shot_paths.merge(&paths);
         // The listed paths go once, in the report's total, with their client.
@@ -1646,6 +1679,13 @@ fn rows_margins<'a>(
         .zip(tracks.iter_mut().map(|t| &mut t.margins[..]))
 }
 
+/// Client `i`'s upstream conditioner counts now.
+fn link_up(scene: &Scene, i: usize) -> Option<euc_transport::LinkStats> {
+    lock(&scene.clients[i]._endpoint)
+        .link_stats()
+        .map(|(up, _)| up)
+}
+
 /// Client `i`'s upstream datagrams its conditioner dropped so far.
 fn up_lost(scene: &Scene, i: usize) -> Option<u64> {
     lock(&scene.clients[i]._endpoint)
@@ -1792,12 +1832,18 @@ pub fn judge(report: &mut SoakReport) {
                     u.unexplained
                 ),
             );
-        } else if u.strict_judged && u.unfired > u.excused {
-            // A spike's excused shots are not judged in the strict form either.
+        } else if u.strict_judged
+            && u.unfired > u.excused
+            && let Some(why) = report
+                .shot_paths
+                .late_claim_failure(u.unfired, report.config.loss_pct == 0.0)
+        {
+            // A spike's excused shots are not judged in the strict form either. The rest meet
+            // the late-claim bar (NETC-25 PR 2, L14): phantoms are NETC-39's, reported.
             fail(
                 "unfired_shots",
                 format!(
-                    "{} of {shots} shots had no verdict from the server (NETC-25; the shot paths say why)",
+                    "{} of {shots} shots had no verdict from the server: {why}",
                     u.unfired - u.excused
                 ),
             );

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [networking/anti-cheat.md](../../modules/networking/anti-cheat.md) |
 | Crates | `euc_anticheat` (event and case types; the build manifest, attestation and heartbeat bytes, and `IntegrityMonitor`); `euc_anticheat_integrity` (client: `IntegrityProvider`, `DevNull`, `SignedBuild`) |
-| Level now | started (ACHT-01, done; ACHT-06, review) |
+| Level now | started (ACHT-01, done; ACHT-06, done) |
 | Next level | v1 server validation (P3b), v2 models and review (P6), v3 (P7) |
 | Checked against | `main` at `0cc707a5` |
 
@@ -16,7 +16,7 @@
 - `euc_anticheat::integrity`: `BuildDigest`, the versioned `BuildManifest` with its manifest id,
   the 98-byte `Attestation` and 5-byte `Heartbeat`, and the server's clock-free
   `IntegrityMonitor` over a set of `AcceptedManifests`, with `accept_dev` only in `tools` builds
-  (ACHT-06, review).
+  (ACHT-06, done).
 - `euc_anticheat_integrity` (client): `IntegrityProvider`, `DevNull` and `SignedBuild` (ACHT-06,
   review).
 - Integrity on the wire and the server loop (ACHT-10, review): the `anticheat` channel and its
@@ -903,6 +903,47 @@ against the same tolerance:
 
 A test slides a pawn along a wall under a low ceiling, with the credit kept. It needs its own
 security review when built, like ACHT-12's rule.
+
+### ACHT-14 Selective withholding of claim-carrying frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Decide with data. Since NETC-25 PR 2 a late frame's claims are matched for their
+verdict only, and every late claim counts where its on-time twin would. A client could still
+choose which frames to deliver late. Report, per connection, the share of claim-carrying
+frames that arrive late against the share of frames with no claims that arrive late, as `Info`
+only. Filed by the delegated review of NETC-25's plan revision 3 (L5, and the Resolution's (g),
+`reviews/netc25-plan-review.md`).
+
+**Scope.** The two shares over a window, from the input buffer's late frames and their claims.
+The window and threshold are declared in `anti-cheat.settings.ron` without `live: true` until a
+validator reads them. `Info` only: an honest player on a lossy link loses both kinds of frame
+at the same rate.
+
+**Done when.** A plan ruling, with a person's review of the signal. Then a scripted client that
+delays only its claim-carrying frames is reported, an honest client at 1% loss is not, and
+`cargo run -p xtask -- ci`.
+
+### ACHT-15 Line-of-sight sampling for shots with no claim
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ACHT-05 | todo |
+
+**Goal.** Close a gap on main: a shot the server fires with no claim produces no `HitResolved`,
+so the line-of-sight sampler never sees it. A client that never sends claims escapes line-of-sight
+sampling entirely. Sample from the server's own shot record instead, or as well. Filed by the
+delegated review of NETC-25's plan revision 3 (L6, `reviews/netc25-plan-review.md`). It predates
+NETC-25 and is anti-cheat's to fix. It is not reachable in the P3b gate's scenes, whose bots all
+send claims, so it is P4.
+
+**Scope.** Which record the sampler reads for an unclaimed hit (the server's trace at the shot's
+tick, kept as for a confirmed hit), and its share of the sampling budget.
+
+**Done when.** A client that sends no claims has its hits sampled, an honest client's sampling
+is unchanged, and `cargo run -p xtask -- ci`. Detection changes get a person's review.
 
 ## Module rules for implementers
 

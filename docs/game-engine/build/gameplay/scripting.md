@@ -50,6 +50,21 @@ shared machines).
 
 **Review.** A failed load keeps the old plugin running.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A1; a fix on this
+WP, S, not a new WP):
+- `euc_script/src/plugin.rs`:244: when a plugin's first `register` panics, `install` returns and
+  `loaded` drops, unloading the library, while what `register` already added to the world (a
+  `register_reflected` codec, an `add_system` closure) stays there. The next schedule run, snapshot
+  or drop of the world calls into unmapped code: a use-after-unload reached from safe code. The
+  rollback path at :315 (`register(&*old.plugin, world)?` in `swap_to`) has the same hole. Keep the
+  library loaded until its code has left the world (rebuild the world from `fresh_world()` and a
+  snapshot taken before `register`, as `swap_to`'s first failure path does, or keep the failed
+  `LoadedPlugin` alive until the world is next replaced).
+- Correct the doc at :217 to :218 ("is refused and nothing changes").
+- Add a fixture variant that registers a component and a system and then panics, loaded first (not
+  as a swap), with a test that runs a schedule and drops the world after the refusal.
+- SCRIPT-13 (filed with this ruling) carries the plugin-loading hardening items.
+
 ### SCRIPT-02 Migrations on reload
 
 | Milestone | Size | Depends on | Status |
@@ -69,7 +84,7 @@ following `script.migration_policy`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Graph-level errors get their own diagnostic kind (no fake node), `script.graph.interpret_in_pie`
 is read, and `script.*` tools compile a graph, list errors and reload.
@@ -79,6 +94,8 @@ is read, and `script.*` tools compile a graph, list errors and reload.
 **Done when.** `cargo test -p euc_script -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Error messages name node and pin where there is one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A2; record `reviews/done-sweep/SCRIPT-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### SCRIPT-04 Graph debugger
 
@@ -182,6 +199,33 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### SCRIPT-13 Plugin loading soundness hardening
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | SCRIPT-01 | todo |
+
+**Goal.** Close four soundness and fingerprint gaps in plugin loading. Off the P3b → P4 gate. Filed
+by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
+- (a) `euc_platform::DynLib::create_plugin` (`lib.rs`:330) is a safe `pub fn` whose doc puts two
+  safety duties on its caller: "drop it before `self`" (:325) and "names one `T` per ABI version"
+  (:329); the SAFETY comment at :354 leans on that doc. Return an owning type that drops the box
+  before the library and make the `T` pairing unforgeable, or make it `unsafe fn` with a
+  `# Safety` section.
+- (b) `ScriptHost::plugin` (`euc_script/src/plugin.rs`:173) returns the plugin's `name()` as
+  `&'static str`, and `World::snapshot_names` (`euc_ecs/src/lib.rs`:1875) returns names a plugin
+  registered as `&'static str`; both point into the library and dangle after a swap. Tie them to
+  `&self`, or return `String`.
+- (c) `euc_script/build.rs`:41 hashes `CARGO_MANIFEST_DIR/../../../Cargo.lock`, which for a game that
+  depends on the engine by git (`docs/games.md`:19) is the engine's lock at the `rev`, not the game's
+  resolved lock, so a game that updates a shared dependency keeps the same fingerprint. Hash the
+  building workspace's lock, or the resolved versions of the crates host and plugin share, as the
+  spec asks ("`Cargo.lock` subset of host-shared crates", `scripting.md`:459).
+- (d) `plugin.rs`:8 and `euc_platform/src/lib.rs`:280 say the header is "read before any of its code
+  runs"; `dlopen` runs the library's initialisers first. Reword as "before the host calls into it".
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
 
 ## Module rules for implementers
 

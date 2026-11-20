@@ -19,7 +19,7 @@
   collider, contact and query lines to `DebugDraw`; `physics_stats`, `physics_raycast`,
   `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
   Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
-  (PHYS-02, review).
+  (PHYS-02, done).
 - Body-state snapshots with a filter (all, moving, or listed bodies) and the versioned binary
   `MPSN` format, read without panics; filtered restore leaves other bodies alone. Bit-exact for
   kinematic bodies and bodies out of contact; awake bodies in contact drift about a millimetre,
@@ -28,11 +28,11 @@
 - A `RewindBuffer` of hit-relevant collider poses for `physics.rewind_ticks` ticks, with removed
   hit-relevant cover, and owned `RewoundView`s at a past view time over an interval tree built when
   first viewed; never touches the live world. About 0.98 MB at 16 clients; the rewind ray rows are
-  missed on a cloud VM, and PHYS-19 owns them (PHYS-08, review).
+  missed on a cloud VM, and PHYS-19 owns them (PHYS-08, done).
 - `step_subset` steps only listed dynamic bodies, holding reachable and awake unlisted ones (closed
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
-  sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, review).
+  sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
 - **Missing:** regions and seams, moving a live world's origin,
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
@@ -63,7 +63,7 @@ contract tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Triangle-mesh colliders carry a material per triangle, and hits report it, so one level mesh
 has concrete, metal and glass for footsteps and impacts.
@@ -76,6 +76,8 @@ tests unchanged.
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
 **Review.** Meshes without per-triangle data keep one material at no extra cost.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A7 (sample, passed); record `reviews/done-sweep/PHYS-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-03 Batched projectile sweeps
 
@@ -104,7 +106,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** Two new L0 crates: `euc_physics_format` owns the `.mphys` cooked collider format and
 `euc_physics_cook` cooks convex hulls, V-HACD decompositions, triangle meshes and height fields
@@ -140,6 +142,17 @@ the determinism classes. Its sections 3 to 6 are binding.
 no parry type in either crate's public API; `parry3d` pinned `=0.31.1` with `enhanced-determinism`
 and without `parallel`/`simd8`; the merge holds the hull budget where parry alone exceeds it; the
 notice file carries Mamou's text verbatim.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C1 to C8, with the architect's sign-off (in the decision record) for the `layers.ron` rows and edge and the licence-owner's (delegated) for parry3d and its V-HACD notice; conformance record `reviews/done-sweep/PHYS-04.md` against `reviews/phys04-collider-cooking-decision.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok")., with the canonical-host golden run and the dependency trees in `ci-logs/done-sweep/extra-conf.log`). Every dependency is `done`.
+
+Accepted deviation (delegated review, Decision Maker, 2026-11-20, `reviews/done-sweep/conformance-ruling-1.md` C4):
+slivers are absorbed before the merge, into a part whose box touches theirs within `hull_tolerance` ×
+the mesh's diagonal; a sliver touching nothing is refused as `min_part_volume_fraction`.
+
+- Person check (delegated, Decision Maker, 2026-11-20, `reviews/done-sweep/conformance-ruling-1.md` C7):
+  decision 9.4's README sentence, approved with corrected wording (the draft no longer matched
+  `layers.ron`), added under the §5 layer table, with the §6 tree line naming `euc_physics_format`.
+  The owner may overturn the wording.
 
 ### PHYS-05 Ragdoll builder
 
@@ -366,7 +379,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-08 | review |
+| P3b | M | PHYS-08 | done |
 
 **Goal.** Rewound hit checks meet the 16-client lag-compensation row: one server tick of 16 views
 and 40 rays in ≤ 0.1 ms, with no change to results, the API or the 1 MiB memory pin.
@@ -434,7 +447,9 @@ Still open:
 - `bench_rewind_rays` is over 0.15 ms on 4 workers. What is left is the ray cost itself: 500 rays
   through the live `SceneQuery` narrow phase at 3,000 hitboxes, rays not batched in Morton order,
   and four workers on a 4-vCPU VM.
-- Person check: the rewind benches on the reference machine (14 workers).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): the rewind benches on the reference machine (14 workers).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A10, with the reference-machine Person check carried to VER-20; record `reviews/done-sweep/PHYS-19.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-20 Statics in the rewind window
 
@@ -1487,6 +1502,27 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
+
+### PHYS-38 Hull vertex budget below six
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** `cook_convex` never returns a hull over `max_hull_vertices`. `check_budgets` accepts the
+budget from 4 (`euc_physics_cook/src/lib.rs`:307), but `limit_vertices` (`convex.rs`:375) always
+seeds up to six axis extremes (:383 to :395) and its first pass returns their hull whenever
+`kept.len() >= limit` (:422), so a limit of 4 or 5 gives a hull of up to 6 and the cook returns
+`Ok`. Either refuse `max_hull_vertices` below 8 in `check_budgets`, matching the setting's floor
+(`physics.cook_max_hull_vertices` is `Int(min: 8, max: 255)`), or seed `limit_vertices` with no more
+extremes than the limit. No in-tree caller passes below 8 (APIPE-15 clamps to 8 to 255); a direct
+caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
+(`reviews/done-sweep/conformance-ruling-1.md` C3).
+
+**Tests.** `max_hull_vertices: 4` on a 3,000-vertex hull gives at most 4 vertices or
+`CookError::Input`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
 
 ## Module rules for implementers
 

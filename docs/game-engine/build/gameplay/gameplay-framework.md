@@ -59,7 +59,7 @@ core framework has no genre code (RFC-002 "when touched" item).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REFL-02 | review |
+| M1 | M | REFL-02 | done |
 
 **Goal.** Hierarchical gameplay tags and attributes (base, modifiers, current) with aggregation, the
 base for damage, effects and abilities.
@@ -72,6 +72,8 @@ queries.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Deterministic aggregation order.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A7; record `reviews/done-sweep/GAME-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GAME-03 Settings and agent surface
 
@@ -92,7 +94,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** `ControllerKind::NpcBrain` and `Bot` controllers take actions (fire, reload, use) as well as
 `MoveIntent` through one `ControllerInput`, so behaviour drives pawns exactly as players do.
@@ -102,6 +104,8 @@ queries.
 **Done when.** `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** No bot-only shortcut in weapons or movement.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B9; record `reviews/done-sweep/GAME-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GAME-05 Effects
 
@@ -211,7 +215,7 @@ lost), and retries from the last checkpoint with a clean state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Cameras move into `euc_gameplay_camera`, with an over-the-shoulder aiming rig (zoom, shoulder
 swap, collision) for the slice.
@@ -221,6 +225,8 @@ swap, collision) for the slice.
 **Done when.** `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** Existing games keep their camera behaviour.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B6, with the architect's sign-off (delegated) for the `layers.ron` row and edge; record `reviews/done-sweep/GAME-12.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### GAME-22 Deprecate the root camera re-exports
 

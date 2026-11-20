@@ -17,11 +17,11 @@
   CPU clock with frame numbers (`Device::timed_pass`, `take_resolved_passes`; RHI-02, review).
 - `Device::create_texture_with_levels` makes a texture with every mip from cooked bytes, BC blocks
   included, checking each level's size first; `Format::block_size` is (width, height, bytes)
-  (RHI-03, review).
+  (RHI-03, done).
 - No UI code (RHI-04, review): `gpu.rs` and the `egui` feature moved to the studio
   (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
-- The on-disk pipeline cache (RHI-05, review): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
+- The on-disk pipeline cache (RHI-05, done): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
   at `rhi.pso_cache_path`, versioned, checksummed and written atomically; a crash marker skips
   the blob once after a launch that died holding it (RHI-19, review).
 - The upload staging ring (RHI-06, review): every upload (`write_buffer`, `write_buffer_with`,
@@ -44,7 +44,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** The setting changes the swapchain's present mode, falling back to what the surface offers.
 
@@ -60,6 +60,8 @@ reconfigures on change. `low_latency` maps to mailbox where offered (vendor mode
 **Done when.** `cargo test -p euc_rhi -p euc_client`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No panic when the surface lacks the mode.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B4, with the architect's sign-off (delegated) for `euc_rhi/src/swapchain.rs`; record `reviews/done-sweep/RHI-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-02 Per-pass GPU timings with frame numbers
 
@@ -81,6 +83,17 @@ timestamps are unsupported).
 **Done when.** `cargo test -p euc_rhi`; `cargo run -p xtask -- ci`.
 
 **Review.** No allocation per pass in steady state beyond the returned `Vec`.
+
+Still open (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B2; a fix on
+this WP, XS, not a new WP):
+- `euc_rhi/tests/gpu.rs`:671, in `resolved_passes_are_ordered_and_on_frame`, sleeps 5 ms in a
+  loop of up to 100 tries after `wait_idle` (rule 11), and the assert at :675 depends on the
+  readback landing within about 500 ms of wall time. After `wait_idle`, poll without sleeping
+  (`wait_idle()` or `poll()` in a bounded loop, or a blocking readback wait), then assert the six
+  passes. The architect's sign-off (delegated) for `tests/gpu.rs` is withheld until the sleep
+  goes; `src/device.rs`, `src/lib.rs` and `src/pass_timer.rs` are signed off.
+- Not blocking: `PassTimer.pending` grows without bound, each entry holding a readback-ring slice,
+  if nobody calls `take_resolved_passes`; today only tests and CTS call `timed_pass`.
 
 ### RHI-03 Block-compressed texture upload
 
@@ -324,6 +337,17 @@ scope keeps it out of the player's document. Before `done`: measure one `Rendere
 10,000 instances dirty a frame and 1,000 small `write_buffer` calls, on lavapipe and one real GPU,
 on `main` and on this change.
 
+Accepted test changes (delegated review, Decision Maker, 2026-11-20, `reviews/done-sweep/conformance-ruling-4.md` N10): the design's setups for
+`ring_wraps_after_retire` and `ring_grows_when_full_and_reports` were inconsistent with their own
+numbers. The first now checks both the stated clock (two chunks) and a two-frame lag (the design's
+three chunks, 12 MiB). The second uses 2 MiB slices and keeps every assertion the design names. No
+bound changed.
+
+Protected-area review: the `euc_rhi` sign-off (architect, delegated, `reviews/done-sweep/conformance-ruling-4.md` N14) is given for RHI-06's
+code as on main (35cb3e03, 9774941b); it does not cover RHI-28's findings or code an
+investigation of the measurement below produces. The measurement is an acceptance condition and
+blocks done (N13).
+
 Still open:
 - Person check: the measurement the Built paragraph asks for before `done`. Measure the CPU time of
   one `Renderer::render` with 10,000 instances dirty each frame and 1,000 small `write_buffer` calls
@@ -451,7 +475,7 @@ device; async recovery for the web; the studio's and headless sessions' reuse of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** A conformance suite written against the public API only, so the native backends (P4) have a
 target. Give the implementer only the API and the module spec, not the backend source.
@@ -489,6 +513,8 @@ messages and error counts, a destroyed buffer's `buffer_desc`, colour formats' `
 pass order across submits, `frame_us` rounding, sprite vertex layout, and the swapchain beyond
 `SwapchainDesc` (it needs a window). Lavapipe has every optional cap, so no test returns early
 here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C9 to C12, with the `euc_rhi` sign-off (delegated) for RHI-09's own paths (not `start_readback`'s pre-existing add or the in-place read hazards, filed as RHI-27); conformance record `reviews/done-sweep/RHI-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### RHI-10 Vulkan backend: device, queues and memory
 
@@ -1024,6 +1050,57 @@ submits. The renderer graph's per-frame `read_timestamps_async` moves to it. Tes
 read sees the work recorded before it and not after; a frame's GPU timings add no submit.
 
 **Spec.** What to build item 11; Upload staging ring (in-stream slices).
+
+### RHI-27 Readback range and in-place read guards
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Readback refuses a range that overflows, and an in-place read cannot lose a submit or
+another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by the RHI-09 done ruling
+(`reviews/done-sweep/conformance-ruling-1.md` C10 and C11).
+- `start_readback` (`euc_rhi/src/device.rs`:1955) checks `offset + size` unchecked (it predates the
+  WPs); use `offset.checked_add(size).is_none_or(|end| end > raw.size())`. `offset = u64::MAX - 3,
+  size = 8` and `offset = 4, size = u64::MAX - 3` wrap past the check today.
+- The readback ring's `round_up` (`readback.rs`:119) is checked, or shown unreachable above
+  `max_buffer_size`.
+- Record which buffers have an outstanding in-place read. A command that writes one is skipped as
+  `EncoderState`, as a bad buffer copy is, or refused at submit; either way the rest of the submit
+  runs. Today wgpu refuses the whole submit.
+- A second in-place read of the same buffer is refused with a validation error. Today its `map_async`
+  fails, and dropping its `Readback` untaken unmaps the buffer and cancels the first read.
+
+**Tests.** `readback_ranges_that_overflow_are_refused` (both pairs above, on `read_buffer` and
+`read_buffer_async`, giving `RhiError::Validation`),
+`a_write_during_an_in_place_read_is_skipped_and_the_submit_runs` and
+`a_second_in_place_read_is_refused_and_the_first_lands`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+### RHI-28 Staging failure paths and size arithmetic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | RHI-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the RHI-06 conformance ruling (`reviews/done-sweep/conformance-ruling-4.md` N11, N12).
+- A fill that fails or panics never uploads bytes it did not write: the destination range gets zeros,
+  or the copy is made harmless, and the failure is reported. Today `StagingRing::stage` records the
+  copy (`euc_rhi/src/staging.rs`:1187) before the fill, so a `get_mapped_range_mut` error (:1227 to
+  :1231) or a panicking fill caught by the job runner uploads whatever the chunk range last held.
+- Every size and offset a caller passes to `write_buffer_with`, `StagingRing::alloc`, `write`,
+  `write_texture` and `copy_from_staging` is checked with `checked_add` and `checked_mul`, and an
+  overflow is a validation error, not a panic: `checked_write` (`device.rs`:1159 to :1160),
+  `round_up` (`staging.rs`:266) and `copy_from_staging` (`command.rs`:1523) compute unchecked today.
+- `write_buffer_with` checks `alive()` as `write_buffer` does.
+
+**Tests.** `a_panicking_fill_uploads_no_stale_bytes` (both backings, under `catch_unwind`: write a
+known pattern, recycle the chunk, panic in a second fill to the same destination, submit, read back
+no bytes of the first pattern); `absurd_sizes_are_errors_not_panics` (`u64::MAX` sizes and offsets on
+each entry point). A concurrent destroy test may be added if it is cheap (N12).
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (staging).
 
 ## Module rules for implementers
 

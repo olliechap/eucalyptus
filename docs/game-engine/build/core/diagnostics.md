@@ -50,7 +50,7 @@ has 3 begin/end pairs).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** One crash report format (JSON) in one folder per session, written by diagnostics and read by
 telemetry and the studio, replacing the text file and telemetry's own writer.
@@ -73,11 +73,18 @@ pub fn by_session(dir: &std::path::Path) -> std::io::Result<Vec<(String, Vec<Cra
 
 **Review.** `write_crash_report` becomes a thin wrapper; nothing else writes crash files.
 
+Note from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md` A4):
+`euc_diagnostics/src/crash.rs`:3 ("Nothing else writes or parses crash files") went stale when
+PLAT-02 added the async-signal-safe writer in `euc_platform/src/crash.rs`; correct it in the next
+change to that file.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A4; record `reviews/done-sweep/DIAG-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### DIAG-03 `math.*` and `mem.*` adapters
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Diagnostics exposes memory reports and math strict mode as metrics and cvars, so agents and
 the overlay read them.
@@ -89,11 +96,13 @@ setter until MEM-05 lands).
 
 **Review.** Names follow `euc.mem.*` and `euc.math.*`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B3, with the architect's sign-off (delegated) for the `("euc_diagnostics", "euc_reflect")` peer edge; record `reviews/done-sweep/DIAG-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### DIAG-04 Registry histograms, shards and interned keys
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Metrics recorded from many jobs at once go to per-thread shards merged at frame end, with
 interned `MetricKey`s and histogram metrics in the catalogue.
@@ -106,6 +115,8 @@ and `Metrics::record(key, value)` on a thread-local shard.
 **Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
 
 **Review.** No lock on the record path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-b.md` B6 (sample, passed); record `reviews/done-sweep/DIAG-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### DIAG-05 GPU spans on the shared timeline
 
@@ -176,6 +187,22 @@ keeps capture folders from local gate runs (there is no hosted CI) and the studi
 **Scope.** A 10-minute rolling capture for flagship soaks, budget-breach diffs an agent can act on.
 
 **Spec.** [Evolution path](../../modules/core/diagnostics.md#evolution-path) v3.
+
+### DIAG-09 Frame-end aggregate and the metric benches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | DIAG-04 | todo |
+
+**Goal.** The `euc.diagnostics.aggregate` job, or the kernel's frame end, calls `Metrics::merge`;
+today nothing on main outside the crate's tests calls `Metrics::record` or `Metrics::merge`. Add
+`bench_counter_inc` (keyed `record`), `bench_histogram` and `bench_aggregate`, recording samples for
+the existing baseline rows in `verify/baselines/reference/euc_diagnostics.json` (the budgets at
+`diagnostics.md`:421 to 423: counter increment ≤ 8 ns, histogram record ≤ 40 ns, aggregate
+≤ 0.08 ms). Off the P3b → P4 gate. Filed by the DIAG-04 done ruling
+(`reviews/done-sweep/batch3-ruling-b.md` B6).
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics; Still to do).
 
 ## Module rules for implementers
 

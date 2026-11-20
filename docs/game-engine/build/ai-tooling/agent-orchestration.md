@@ -13,11 +13,11 @@
 - 3,629 lines, 47 tests: `tasks.rs` (`TaskStore`, one JSON file per `Task` in `.eucalyptus/tasks/`,
   states, notes, `approve_task_assets`, `done_by`), `approval.rs`, `harness.rs` (`HARNESSES`,
   `find_program`), `launch.rs` (`open_terminal`, `task_prompt`), `content.rs` (`CONTENT_AGENTS`),
-  `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 review).
-  `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 review; kind `feature`, as
+  `provenance.rs` (`read_trailers`, `TaskTrailers`; `xtask provenance verify`, AGENT-03 done).
+  `xtask plan --file <ID>` files a board task for a ready WP (AGENT-04 done; kind `feature`, as
   the board has no `code` kind); `--allow-review` counts dependencies merged at `review`, and
   `--accept-order` lists the `review` WPs to mark `done` (AGENT-15 review). `plan.rs` (`TaskPlan`, `PlanStore`, `validate`, `LayerMap` parsed
-  from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 review). `workspace.rs` (`Workspace`
+  from `engine/layers.ron`, `ProtectedAreas`; AGENT-01 done). `workspace.rs` (`Workspace`
   create, open, `check_write_set`, remove, over the `git` program; `open_terminal_in`; AGENT-02
   review). `plan_review.rs` (`plan_view`, `edit_plan`, `accept_plan`; AGENT-07 review). `gates.rs` (`required_gates`, `ApprovalGate`, `ChangeSet`, `Workspace::change_set`;
   a task moved to review with a workspace carries its gates; AGENT-05 review). `links.rs`
@@ -35,7 +35,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A `TaskPlan` (a DAG of leaf tasks with write sets, gates and budgets) is stored next to its
 tasks and checked by deterministic rules before any leaf starts.
@@ -72,11 +72,20 @@ become live.
 **Review.** Rules only, no heuristics or model calls; `Cargo.lock`, gate files, goldens and baselines
 can never be in a leaf's write set (invariant 2).
 
+Notes from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md` A3):
+- `plan.rs`:309 builds `reach`, n by n booleans, before it checks `TooManyLeaves`, so a plan with
+  very many leaves allocates quadratically; checking the count first would bound it.
+- The engine's own crate test goldens (the `tests/golden(s)` folders under crates) are neither in
+  the protected map nor in `NEVER_WRITTEN`. Whether they should be is a question for qa-lead,
+  not an AGENT-01 defect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A3; record `reviews/done-sweep/AGENT-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### AGENT-02 Worktree workspaces with the write-set check
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | AGENT-01 | review |
+| M1 | M | AGENT-01 | done |
 
 **Goal.** Starting a task creates a git worktree on `agents/<task>`, and submitting it refuses a diff
 that touches a path outside the task's write set.
@@ -101,11 +110,13 @@ list of 20 path tricks (`..`, symlinks, case, renames out of the set) all reject
 
 **Review.** Never runs `git push` or touches the main worktree's index.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A8; record `reviews/done-sweep/AGENT-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### AGENT-03 Provenance trailers and `xtask provenance verify`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Commits made for a task carry trailers that name the task, harness and gates, and a check
 lists commits on a range whose trailers are missing or malformed.
@@ -125,11 +136,13 @@ runs; `cargo run -p xtask -- ci`.
 
 **Review.** Provenance is read from git, never rewritten.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A8; record `reviews/done-sweep/AGENT-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### AGENT-04 Board tasks from ready work packages
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** A person can file a board task for any ready WP in one step, with the WP's handoff prompt
 as the task's brief, so a harness started from the studio works from the build spec.
@@ -137,7 +150,7 @@ as the task's brief, so a harness started from the studio works from the build s
 **Read first.** [Build specs README](../README.md) "Handing a WP to a model"; `engine/xtask/src/plan.rs`
 (`plan --json`); `tasks.rs` `Task` fields; `launch.rs` `task_prompt`.
 
-**Change.** `xtask plan --file <ID>` writes a task (kind `code`, labels `wp` and `wp:<ID>`, the
+**Change.** `xtask plan --file <ID>` writes a task (kind `feature`, labels `wp` and `wp:<ID>`, the
 prompt from the README with the id filled in) through `TaskStore`; it refuses a WP that is not ready
 or already has an open task. The studio's Tasks page action is SHELL's, not this WP's.
 
@@ -146,6 +159,8 @@ or already has an open task. The studio's Tasks page action is SHELL's, not this
 **Done when.** `cargo test -p xtask -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Review.** Filing never changes a WP's status; the implementer does that on its branch.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A8; record `reviews/done-sweep/AGENT-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### AGENT-05 Approval gate engine
 
@@ -404,6 +419,25 @@ lands before AGENT-08 runs tasks through the write-set check.
 
 **Spec.** Workspaces; Approval gates (dependency diff); Invariants to put in every prompt, item 2;
 build-system BUILD-17.
+
+### AGENT-17 Misplaced provenance trailers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | AGENT-03 | todo |
+
+**Scope.** 91 commits on main, all from October 2026, put `Task:`, `Harness:` and `Gates:` in a
+paragraph before the `Co-Authored-By` paragraph, where neither git nor `read_trailers` reads them
+as trailers, so `provenance verify` reports "no provenance" for them.
+- `xtask provenance verify` reports a `Task:`/`Harness:`/`Gates:` block outside the message's last
+  paragraph as misplaced (malformed), with a fixture commit that does so.
+- The agent commit guidance puts the trailers in the final paragraph with `Co-Authored-By`.
+- Whether every commit must carry them stays a person's decision, as AGENT-03 says.
+Off the P3b → P4 gate. Filed by the AGENT-03 done ruling
+(`reviews/done-sweep/batch2-ruling-a.md` A8).
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (provenance
+trailers, AGENT-03).
 
 ## Module rules for implementers
 

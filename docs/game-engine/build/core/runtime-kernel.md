@@ -262,7 +262,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-02 | review |
+| M1 | M | KERN-02 | done |
 
 **Goal.** Each frame records input sample, sim start and end, render submit and present times, and
 publishes them as metrics.
@@ -285,11 +285,13 @@ impl FrameLoop { pub fn mark(&mut self, p: LatencyPoint, t_ns: u64); pub fn last
 
 **Review.** The kernel takes the time as an argument (no clock read inside the kernel's sim path).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A3, with the architect's sign-off (delegated) for the `("euc_diagnostics", "euc_kernel")` edge (`engine/layers.ron`:211); record `reviews/done-sweep/KERN-06.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### KERN-07 Frame pacing and Play's pause and step in the game window
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-06 | review |
+| M1 | M | KERN-06 | done |
 
 **Goal.** The client's frame runs on the kernel's `FrameLoop` and `FramePacer`, and the studio's Play
 can pause, resume and step a windowed game (today only Simulate can).
@@ -313,10 +315,12 @@ a game in Standalone, pause and step work; `cargo run -p xtask -- ci`.
 **Review.** A game's headless bot run still passes against the changed engine.
 
 Still open:
-- Person check: the manual check from Done when, on a machine with a display. In the studio (its own
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-20): the manual check from Done when, on a machine with a display. In the studio (its own
   repository), Play a game in Standalone. Pause stops its fixed ticks while the window keeps drawing
   and responding, Step advances exactly one step, Resume carries on, and Stop closes the window.
   Record the game, the studio commit and the OS here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A3, with the display Person check carried to VER-23, filed here; record `reviews/done-sweep/KERN-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-08 App state machine
 
@@ -354,7 +358,7 @@ impl<S: AppStateKind> AppStates<S> {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-06 | review |
+| M1 | S | KERN-06 | done |
 
 **Goal.** Agents read job pool state, tick rate, latency markers and the plugin list, and pause or
 step a headless session, through `kernel.*` tools.
@@ -368,6 +372,8 @@ step a headless session, through `kernel.*` tools.
 `surface_namespaces`; `cargo run -p xtask -- ci`.
 
 **Review.** Mutating tools need `session.manage`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-a.md` A5 (sample, passed); record `reviews/done-sweep/KERN-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-10 Server tick loop
 

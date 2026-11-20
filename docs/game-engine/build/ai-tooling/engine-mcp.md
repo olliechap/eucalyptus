@@ -99,6 +99,17 @@ the repository). Quotas per token from `mcp.quota_*`.
 
 **Review.** `--read-only` and today's grant-all default keep working for a person's own session.
 
+Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-a.md` A3; a fix on this
+WP, XS, not a new WP):
+- `euc_agent_surface/src/token.rs`:318 to 324: `Authority::present` sets `window_calls`,
+  `capture_bytes` and `session_us` to 0 on every presentation, and `McpServer::initialize`
+  (`euc_engine_mcp/src/mcp.rs`:221 to 232) presents the token on every `initialize`. So in
+  `--token-key` mode a client that sends `initialize` again with the same token starts its quotas
+  from zero, against "Quotas per token" and the spec's "quotas and rate limits per token"
+  (`engine-mcp.md`:117). Keep a token's usage when the same `token_id` is presented again (or keep
+  usage per token id), or refuse a second `initialize`; add a test such as
+  `re_presenting_a_token_keeps_its_quota_use`.
+
 ### MCP-03 Hash-chained, signed audit segments
 
 | Milestone | Size | Depends on | Status |
@@ -141,6 +152,9 @@ harnesses that prefer HTTP and several clients at once can connect.
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** No TLS here; remote use goes through a person's tunnel. No new network use by the studio.
+
+Not to be marked done until MCP-27 (token quota use shared across HTTP sessions) is done, or
+MCP-04's own review rules otherwise (`reviews/mcp02-pr516-review.md` F4).
 
 ### MCP-05 Sync lane on the kernel's `AgentSync` phase
 
@@ -368,7 +382,7 @@ oversubscribe one adapter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Scope.** Half the module surfaces `euc_engine_mcp` hosts (`ai_*`, `anim_*`, `ecs_*`, `input_*`,
 `kernel_*`, `light_*`, `nav_*`, `physics_*`, `vfx_*`) work on a headless session through its
@@ -387,6 +401,8 @@ and `physics_*` is the proof (PHYS-15), not `kernel_*`: `euc_kernel` is at L0 li
 `engine/layers.ron`, a protected file whose change waits on the protected-file review. The
 `kernel_*` port is ready to apply once the edge is approved (KERN's migration WP). The edge was
 approved and the port applied in KERN-14.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-2.md` C8 to C11, citing the delegated binding review `reviews/kern14-ecs15-agent-surface-edges.md` for KERN-14's peer edge, with MCP-26 filed; conformance record `reviews/done-sweep/MCP-15.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MCP-16 Agent code stays out of shipping and server builds
 
@@ -412,7 +428,7 @@ cover each refusal; `workspace_crates_keep_agent_code_behind_tools` checks the w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | BUILD-15 | review |
+| P3c | M | BUILD-15 | done |
 
 **Scope.** `games_create` (and the studio's New game flow through `euc_knowledge`) writes a game
 as its own repository, as AGENTS.md says games now live, instead of a folder under
@@ -441,6 +457,8 @@ worktrees. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`,
 `engine_refs_are_full_commits_at_urls_without_credentials` and
 `games_are_made_as_their_own_repositories`.
 A repository made this way from a local copy of the engine passed `cargo check --all-targets`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B10, with MCP-25 filed; record `reviews/done-sweep/MCP-17.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MCP-18 Starter templates from their own repositories, and the `2d_top_down` starter
 
@@ -862,9 +880,12 @@ moves the runtime with behaviour unchanged, PR 2b adds the soak.
   missing kernel-drop count fails (#465 F4); bandwidth peaks over 60-tick windows, the wall-second
   peak reported; the server's kernel drops judged at 0 with no flooder and reported with one;
   tick time, late ticks and client kernel drops reported (C11). Unfired shots under the strict
-  rule carry `known_red: "NETC-25"`, and anti-cheat Review findings that are all movement carry
+  rule carried `known_red: "NETC-25"` until NETC-25 PR 2 (the late-claim bar), and anti-cheat Review findings that are all movement carry
   `known_red: "PHYS-25"`, counted by kind over every finding rather than read from the first
-  64 kept (#465 F5); both still fail (C13). The server's IO and endpoint counters over the
+  64 kept (#465 F5). A known-red row still fails (C13). The unfired row is judged by the
+  late-claim bar and, over UDP, carries `known_red: "NETC-43"` (a stall's backlog against the
+  flood cap; the #509 fix re-review, R7), the first of the row's three owners with NETC-44 and
+  NETC-45; the loopback soak's unfired row has no label. The server's IO and endpoint counters over the
   window (inbox full, source and unconfirmed budgets, datagrams received, malformed and
   foreign) are reported beside the kernel drops and the flood (#465 F6). The host probe (C8) sleeps 1 ms in a loop on a
   thread of its own and records the overshoot, and the driver samples the host's steal time and
@@ -980,6 +1001,67 @@ includes them.
 **Tests.** Snapshot, step, restore, step again: the same hashes as the first pass, on every side.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+### MCP-25 Audit redacts URL credentials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | MCP-17 | todo |
+
+**Goal.** The audit entry for any tool argument that parses as a URL with userinfo records it with
+the userinfo replaced, so a credential `games_create` refuses never lands in `.eucalyptus/audit.jsonl`.
+Ordered by the MCP-17 PR review (`reviews/mcp17-pr254-review.md`:55). Off the P3b → P4 gate. Filed by
+the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
+
+**Tests.** A `games_create` call refused for a credential leaves no token in `audit.jsonl`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (audit log).
+
+### MCP-26 Session access guards
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Session access cannot hang or panic on a misuse, and a part's drop on `session_close` has a
+regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
+(`reviews/done-sweep/conformance-ruling-2.md` C9).
+- `SessionStore::ids` (`sessions.rs`:559 to :566) panics with a named message when `IN_SESSION` is
+  set, rather than re-locking and hanging; `SessionAccess::ids`' doc says never to call it inside
+  `with_session`. No surface calls it today.
+- `insert_part`/`part_mut` and `get_or_insert_with` agree on read-only parts such as `SessionValues`:
+  it returns not found, or the doc says to use `get`.
+
+**Tests.** `a_part_drops_with_its_session` (an `Arc` part whose strong count falls to 1 after
+`session_close`) and `ids_inside_with_session_fails_fast`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions).
+
+### MCP-27 Token quota use shared across HTTP sessions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-04 | todo |
+
+**Goal.** A token's quota use is one ledger however many HTTP sessions present it. Today
+`HttpServer` builds a fresh registry, so a fresh `Authority` and an empty usage map, for every
+`initialize` (`http.rs`:334 to 346; the binary's factory is `move || maker.make()`): one token gets
+a full quota in each of up to `MAX_SESSIONS` (32) sessions, and DELETE plus a new `initialize`
+starts it from zero. In `--task` mode `make()` also issues a new token per session, against the dev
+issuer's "one token for the task". Off the P3b → P4 gate. Filed from `reviews/mcp02-pr516-review.md`
+F4 (MCP-02's quota fix, which covers the registry and stdio only).
+- Share one usage ledger, keyed by token id, across the registries the factory makes (for example
+  an `Arc<Mutex<…>>` passed into `Authority`).
+- In `--task` mode, issue the run's token once per `Maker`, not once per `make()`.
+
+**Tests.** Two sessions with one token share the per-minute quota; DELETE plus re-`initialize` keeps
+the use.
+
+Still open:
+- Usage is in memory, so a harness that restarts a stdio server with the same token starts from zero.
+  The spec does not ask for persisted usage; whether it should is a person's decision, not a defect.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (capability tokens).
 
 ## Module rules for implementers
 

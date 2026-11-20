@@ -17,7 +17,7 @@
   hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
   materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
   `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
-  glTF occlusion maps on UV set 0 or 1 (MAT-02, review), run-time removal of materials and
+  glTF occlusion maps on UV set 0 or 1 (MAT-02, done), run-time removal of materials and
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 10 of 11 settings live.
 - Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
@@ -60,7 +60,7 @@ cast cut-out shadows.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** glTF occlusion textures and UV set 1 are used: the G-buffer gains a material AO channel
 that lighting multiplies with GTAO.
@@ -70,11 +70,16 @@ that lighting multiplies with GTAO.
 **Change.** A G-buffer layout change is a module spec change first (update the layout table in the
 same PR, flagged for a person's review).
 
-**Tests.** `gltf_occlusion_reaches_gbuffer`; lighting golden with material AO.
+**Tests.** `gltf_occlusion_reaches_gbuffer`; `material_occlusion_darkens_indirect_light_with_gtao`, a
+numeric ratio check accepted in place of a lighting golden with material AO (`reviews/done-sweep/batch2-ruling-b.md` B3).
 
 **Done when.** `cargo test -p euc_materials -p euc_renderer -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** G-buffer size and bandwidth recorded in the PR.
+
+- Person check (delegated, Decision Maker, 2026-11-20): G-buffer layout table in materials-shaders.md:34-38 approved: no new target, still 32 B a pixel; occlusion in albedo alpha.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-b.md` B3; record `reviews/done-sweep/MAT-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MAT-04 Run-time removal and per-entity overrides
 
@@ -111,7 +116,7 @@ return errors by node and pin, report permutation counts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** Each material compiles a resolve shader that reads the visibility buffer's ids,
 reconstructs attributes and derivatives, and writes the G-buffer, for REND-06's bins.
@@ -140,6 +145,12 @@ reference's implicit-LOD derivatives may be taken once per 2 × 2 quad, which ev
 the derivative test checks its ceilings at each quad's top-left pixel, where coarse and fine
 derivatives are the forward difference, and at every pixel that the reference's LOD lies within
 the resolve's range over its quad.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-1.md` C13 to C16; conformance record `reviews/done-sweep/MAT-03.md` against `reviews/mat03-visbuffer-resolve.md` and section 1 of `reviews/mat03-mat07-mirrored-decisions.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+`VisCluster::to_words` keeps the visible list's 28-bit slot (slots stay below `r.max_instances`
+≤ 16,000,000); a `debug_assert!` on the slot and triangle ranges, as `encode_vis_id` has, is to be
+added when `vis.rs` is next changed (`reviews/done-sweep/conformance-ruling-1.md` C14).
 
 ### MAT-06 Prewarm gate on the 3D slice
 
@@ -178,7 +189,7 @@ is its review item.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | — | review |
+| P3a | L | — | done |
 
 **Goal.** Decal (deferred, writes selected G-buffer channels) and particle (lit or unlit, soft)
 domains, which VFX's decals and lit particles use.
@@ -204,6 +215,8 @@ Nodes `material.vertex_color` and `material.particle_data`; settings
 decal golden's camera is closer than the design's, which covered too few pixels at 64 × 64, and
 `decals_apply_after_the_resolve` centres its decal on Bender for the same reason; no tolerance
 changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-4.md` N6 to N8, with MAT-19 filed; conformance record `reviews/done-sweep/MAT-07.md` against `reviews/mat07-decal-particle-domains.md`, `reviews/mat07-addendum-after-mat03.md` and `reviews/mat03-mat07-mirrored-decisions.md` §2, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MAT-08 Bindless parameters
 
@@ -587,6 +600,32 @@ Three new unit tests:
 They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 parallel runs (`fixed-200-parallel.log`). Before it, 2 of 100 parallel runs and 1 of 50 default runs failed. Mesa 25.2.8 (lavapipe on LLVM 20.1), Ubuntu 24.04.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the MAT-15 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+### MAT-19 Decal uploads survive a failed write
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MAT-07 | todo |
+
+**Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
+written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
+(`euc_materials/src/runtime.rs`:1740) and returns early on a failed `write_buffer(..)?` (:1766), so
+the unwritten slots keep stale records until they change again. On growth the new `DecalGpu` is
+created with `origin` already set (:1724 to :1730), so a failure mid-loop leaves every other slot's
+record in the new buffer zero and those decals vanish. `set` and `set_fade` push to `dirty` without
+deduplication (`decal.rs`:242, :251). Off the P3b → P4 gate. Filed by the MAT-07 done ruling
+(`reviews/done-sweep/conformance-ruling-4.md` N6, N7).
+- Put unwritten slots back into `table.dirty` on error, or take them only after success.
+- Keep a "needs full upload" flag, cleared only after a full upload succeeds, instead of setting
+  `DecalGpu::origin` at creation.
+- Replace the dirty `Vec` with a per-slot dirty bit.
+
+**Tests.** Factor the upload loop over a writer closure and test it with a writer that fails on the
+k-th range: `a_failed_decal_upload_retries_every_unwritten_slot`, for the incremental and the growth
+path; `decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` calls on 10 decals with no frame
+leave at most 10 entries).
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
 
 ## Module rules for implementers
 

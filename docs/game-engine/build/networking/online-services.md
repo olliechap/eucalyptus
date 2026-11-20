@@ -18,10 +18,10 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   their wire conversions, `OnlineClient` with polled calls and deadlines over `OnlineTransport`,
   and `FakeOnline` in process. `xtask check-server` refuses an async runtime in any shared,
   server or client crate (ONLN-01, done).
-- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, review): a front that never blocks,
+- `euc_online`'s gRPC-Web transport on `euc_tls` (ONLN-11, done): a front that never blocks,
   a non-blocking driver and a connector for the blocking steps, run as `Background` kernel jobs,
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
-- The accounts service `euc_online_svc` (ONLN-02, review): tonic with gRPC-Web, an in-memory
+- The accounts service `euc_online_svc` (ONLN-02, done): tonic with gRPC-Web, an in-memory
   store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
 - Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, review): one
   rules module the fake and the service share, behind the same fail-closed authenticator, with
@@ -72,7 +72,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-01, ONLN-11 | review |
+| P3b | M | ONLN-01, ONLN-11 | done |
 
 **Goal.** Accounts with dev platform auth, profile bytes, data export and deletion. `LoginResponse` gains the per-account telemetry id that TELE-13 reads: random, issued at login, destroyed with the account (`reviews/onln01-pr282-review.md`, F1).
 
@@ -114,8 +114,8 @@ review names: `login_through_the_sdk_and_grpc_web` and `the_contract_holds_again
 (`euc_online_svc/tests/login_integration.rs`, the contract suite through `GrpcWebTransport` on
 loopback); the suite (`euc_online::contract`: `login_is_stable`, `sign_in_refusals`,
 `profile_bytes_round_trip`, `export_and_delete_round_trip`, `put_after_delete_is_unauthenticated`
-and `every_accounts_method_is_served`, the review's `every_sdk_method_is_served` for the
-accounts calls, since parties and the matchmaker are ONLN-03 on) also runs against `FakeOnline`;
+and `every_sdk_method_is_served` (`contract.rs`:87, the review's name; it was `every_accounts_method_is_served`
+while only the accounts calls were served, before ONLN-03 added parties and the matchmaker) also runs against `FakeOnline`;
 `dev_sign_in_refused_without_tools`, `dev_token_refusals`, `key_file_created_private` and
 `key_file_readable_by_others_refused` (`euc_online_svc/tests`);
 `stale_revision_is_aborted_and_oversized_bytes_are_resource_exhausted` and
@@ -136,7 +136,8 @@ each listed method is `Unimplemented`; N7, a stale reply never logs out a newer 
 `an_undecodable_request_is_invalid_argument` and `the_methods_not_yet_served_are_unimplemented`
 (`tests/login_integration.rs`); `a_stale_reply_never_clears_a_newer_session`
 (`euc_online/tests/contract.rs`). Left for later WPs: N8 (open the key file with `O_NOFOLLOW`,
-`fstat`, read at most 33 bytes) with the next change to `euc_online::dev`; N9 (connection limits,
+`fstat`, read at most 33 bytes) is ONLN-22, since the next change (ONLN-04) moved the read into
+`join::read_key_file` without it; N9 (connection limits,
 timeouts and age on the tonic server) with ONLN-16; N10's `fields.lock` for RPCs and indexing
 tokens by expiry, with persistence; N10's generated `Ledger`, `Matchmaker`, `Parties` and `Voice`
 server traits, unused until their WPs (harmless; each WP either serves its trait or the generator
@@ -150,11 +151,15 @@ these as client faults or map them in front of the server. The PR review's R1 te
 (`tests/auth_paths.rs`, raw HTTP/1.1 in the default test step), pins that every request target but
 exactly `Login` is refused or unrouted before decode; it must keep passing as services are added.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B1, citing the architect's, licence-owner's and qa-lead's sign-offs in `reviews/onln02-pr296-review.md` ("## Sign-offs"), with ONLN-22 filed for N8; record `reviews/done-sweep/ONLN-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+- Person check (delegated, Decision Maker, 2026-11-20): export and deletion reviewed, met; export holds every stored field but token hashes, delete leaves only a tombstone (id, time), tests r2 L4680, L4715 to L4717.
+
 ### ONLN-03 Parties and presence
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-02 | review |
+| P3b | L | ONLN-02 | done |
 
 **Goal.** Parties, invites, presence and block lists on the services and the SDK, where a block
 stops invites, joins and presence both ways and the blocked player cannot tell a block from an
@@ -233,6 +238,10 @@ one `MemoryStore`, so deletion cascades in the same critical section. Expiry is 
 call (reads never see an expired invite, presence or idle member) and `sweep` deletes; the
 binary sweeps every `SWEEP_S`. The ONLN-02 timing tests that called `create_party` repeatedly
 now use `blocked()`.
+
+- Person check (delegated, Decision Maker, 2026-11-20): export and deletion reviewed, met; delete cascades into social under one lock and leaves inviters' views unchanged, export holds the caller's social record and never who blocked them; contract runners r2 L4614, L11263.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B1, with the export and deletion Person check made by the delegate; record `reviews/done-sweep/ONLN-03.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-04 Private sessions and join tokens
 
@@ -877,7 +886,7 @@ refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
-**Built.** Provisional on: ONLN-03 (`review`) and ONLN-15 (`review`): it changes ONLN-15's
+**Built.** Provisional on: ONLN-15 (`review`): it changes ONLN-15's
 `RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
 
 - **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:
@@ -1109,6 +1118,24 @@ allocate, connect and admit (the step ONLN-18's plan moved here).
 
 **Done when.** The cluster test runs that path from `cluster/run.sh`;
 `cargo run -p xtask -- ci`.
+
+### ONLN-22 Key files read once, bounded
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | ONLN-02 | todo |
+
+**Goal.** `join::read_key_file` (`euc_online/src/join.rs`:429 to 450) opens the key file once, with
+`O_NOFOLLOW` on unix, checks the mode with `fstat` on the open file, and reads at most 33 bytes. Today
+it calls `symlink_metadata`, checks the mode, then `File::open` and `read_to_end`: the read is
+unbounded and the file can be swapped between the check and the open. The same reader loads the
+services' session key files (join.rs:76). This is ONLN-02's PR review N8, which was to go with the
+next change to `euc_online::dev`; ONLN-04 moved the read without it. Off the P3b → P4 gate. Filed by
+the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
+
+**Tests.** A symlink swapped in after the check is refused; an oversized key file is refused.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (dev sign-in keys).
 
 ## Module rules for implementers
 

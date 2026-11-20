@@ -37,7 +37,7 @@
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
   A feature that creates `vis.ids` produces the ids instead, and the renderer classifies them;
   geometry's culling does, with culled instances and meshlets (GEOM-13, review).
-- Two-sided default materials (REND-16, review): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
+- Two-sided default materials (REND-16, done): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
 - Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the
   32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,
@@ -192,7 +192,7 @@ buffer) and REND-16 (two-sided default materials on deferred).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | REND-13 | review |
+| P3a | L | REND-13 | done |
 
 **Goal.** A forward pass at the translucent insertion point draws translucent materials sorted back to
 front after lighting, so glass and the translucent domain draw, plus a small euc_lighting change:
@@ -220,6 +220,15 @@ sun and sky only, unshadowed; no fog, motion or reactive mask; translucent insta
 shadows; LOD 0; a CPU scan per view. Tests in `tests/translucency.rs`, materials'
 `tests/translucent.rs`, and lighting's `forward_light_follows_the_lighting_sun_and_sky`,
 `forward_brdf_matches_brdf_cos` and `translucent_casters_leave_shadow_maps_unchanged`.
+
+Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.md` C2 to C5):
+- `translucent_sorted_back_to_front` puts its cameras at z = 0.8 and −2.8, not 2.0 and −4.0. This was not reported in #156. The floor, threshold and tolerance are the design's.
+- `two_sided_translucent_draws_back_faces_first` turns its cube 45° about y.
+- `translucent_options_add_no_permutations` compares counts with the plain translucent material's.
+- The feature-order test in `tests/deferred.rs` lists `renderer.translucency`.
+- `order_is_far_to_near_with_id_ties` takes its ids from a GPU scene, so it runs only with an adapter.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/conformance-ruling-3.md` C1 to C7, with REND-30 filed; conformance record `reviews/done-sweep/REND-07.md` against `reviews/rend07-translucency-forward.md` and `reviews/rend07-scope-decisions.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-08 Debug views, graph dump and agent surface
 
@@ -509,6 +518,8 @@ of the determinant.
 **Review.** Renderer spec Implementation status and the renderer row in `progress.md`. Decided in
 `reviews/mat03-mat07-mirrored-decisions.md` item 3.
 
+**Done.** Marked by the owner: set in c66a4bc1 (#156), whose body named the change and offered its revert, and merged by the owner. No review of the merged code (#155) is recorded. Its tests pass on main a22556d5 (`reviews/done-sweep/conformance-ruling-3.md` C8).
+
 ### REND-14 Translucency queue
 
 | Milestone | Size | Depends on | Status |
@@ -634,7 +645,7 @@ rotation pairs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | review |
+| P3c | M | KERN-17 | done |
 
 **Goal.** The pixel canvas draws into a target of its own size and scales that to the window, so a
 rotated or squashed quad stays on the canvas's pixel grid; quads take a 2x2 transform about a
@@ -715,6 +726,8 @@ spec's line on the overlay's order is corrected: the overlay builds after post, 
 UI only when it is added before the UI feature, because both modify the output at the UI point.
 `Features::add` adds the canvas first, and two client tests pin that order. REND-23 replaces that
 with an insertion point. Provisional on: KERN-17 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B8; record `reviews/done-sweep/REND-18.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-19 Canvas blend modes, ink layers and grade
 
@@ -1181,7 +1194,7 @@ shader's clamp, so a `src` reaching past its texture reads the edge texel on bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-18 | review |
+| P3c | M | REND-18 | done |
 
 **Goal.** A sprite sheet type picks a facing and a frame and knows each frame's opaque bounds, and
 a built-in debug font prints text on the canvas with no font file.
@@ -1273,7 +1286,9 @@ anchor at the given canvas pixel and turns the quad about it. `BitmapFont` moves
 `font8x8` is pinned at `=0.3.1` with no default features, and `deny.toml` bans it outside
 `euc_renderer`; the pre-merge `cargo deny` step now checks `bans` too, so `xtask ci` enforces
 the ban. `euc_package`'s notices take the MIT text from the crate's own `LICENSE` file. `new` also
-refuses a non-finite `order.first`. No golden changed. Provisional on: REND-18 (review).
+refuses a non-finite `order.first`. No golden changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B4, with the licence owner's sign-off (delegated) for the `engine/deny.toml` font8x8 ban and the font8x8 crate, and the qa-lead's sign-off for `engine/ci/pre-merge.ron` cited from `reviews/rend22-pr257-review.md` ("Sign-off confirmation"); the `euc_rhi` change once listed with it is REND-19's; record `reviews/done-sweep/REND-22.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### REND-24 Sprite sheets from a frame table
 
@@ -1435,7 +1450,7 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 `with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
 `a_grid_is_bounded_before_it_is_built` (review R1).
 
-Provisional on: REND-22, APIPE-17 (while they are at `review`).
+Provisional on: APIPE-17 (while it is at `review`).
 
 ### REND-23 Overlay insertion point
 
@@ -1589,6 +1604,30 @@ snaps the same way. Test: a sprite at constant speed is drawn evenly spaced at 2
 tick, and alpha 1 draws today's pixels.
 
 **Spec.** Renderer spec, Implementation status (REND-17); the 2D canvas sections.
+
+### REND-30 Frame arenas for render recording
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MEM-03 | todo |
+
+**Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
+renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
+Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C6).
+- Transient bind-group entries and labels come from the frame's arena or reused scratch. Today the
+  translucency executor clones `entries` (`translucency.rs`:548), builds a `vec!` in
+  `BindGroupDesc::sequential` (:536) and a `String` label (:546) per pipeline per run, and the
+  deferred path clones `resources` per group (`deferred.rs`:731 to :744, :1691 to :1705).
+- Per-view lists (`translucency.rs`'s sort and run lists and the list bytes, :376, :377, :410, :428,
+  :477) reuse buffers kept on the feature.
+- `MaterialRuntime::update_decals`' per-frame map and vectors (`by_id`, `runs` and the per-range
+  bytes, `euc_materials/src/runtime.rs`:1784) reuse scratch kept on the runtime
+  (`reviews/done-sweep/conformance-ruling-4.md` N7).
+
+**Tests.** `bench_frame_steady_state` as the spec names it: a counting allocator over 100 warmed
+frames of the deferred pipeline with translucent instances, and a hard limit of 0.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
 
 ## Module rules for implementers
 

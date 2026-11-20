@@ -12,7 +12,7 @@
 
 - `lib.rs` (728 lines), `package.rs` (1,083), `residency.rs`, `sched.rs`, `settings.rs`; 21 tests.
   `signing.rs`: `sign_package`, `PackageSigner`, `VerifyingKey` and `Vfs::mount_package_verified`
-  (IO-03, review).
+  (IO-03, done).
 - `Io`: worker-thread reads, five priorities, deadlines, aging, critical reserve, cancellation.
   `.mpak` v2 with xxh3 block hashes and a blake3 Merkle root over the stored blocks. `Vfs` mount stack. `ResidencyManager`
   with per-category budgets and pressure.

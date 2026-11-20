@@ -160,9 +160,14 @@ fn a_claim_sent_three_times_under_loss_is_judged_once() {
         .unwrap()
         .connection_stats(scene.conn(0).unwrap())
         .unwrap();
-    // Every firing step is one shot: judged once, or counted unclaimed (its frame lost three
-    // times over, or synthesised).
-    assert_eq!(v.claims() + v.unclaimed, c.shots, "{v:?} {c:?}");
+    // Every firing step is one shot: judged once on time, counted unclaimed (its frame lost three
+    // times over, or synthesised with no late claim), or judged late and agreeing (a late
+    // verdict that disagrees is in `claims()`, and its shot left `unclaimed`).
+    assert_eq!(
+        v.claims() + v.unclaimed + c.late_claims.agreed,
+        c.shots,
+        "{v:?} {c:?}"
+    );
     assert!(v.unclaimed * 20 <= c.shots, "{v:?} {c:?}");
 }
 

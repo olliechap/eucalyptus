@@ -76,7 +76,7 @@ matrices, tolerance 1e-4); `perspective_maps_near_to_one_far_to_zero` (reverse Z
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `math.strict` is read when an app starts, and a debug assertion catches a changed floating
 point environment (flush-to-zero, rounding mode) on the sim thread.
@@ -93,6 +93,11 @@ MXCSR on x86-64 and FPCR on aarch64 via `core::arch`; release builds are a no-op
 **Review.** No `unsafe` outside reading the control register, with `// SAFETY:`. `euc_math` is not on
 README §7.3's unsafe list: if the register read needs `unsafe`, put it behind
 `euc_platform` instead and say so in the PR.
+
+Note from the done sweep (not blocking, `reviews/done-sweep/batch2-ruling-a.md` A2): the
+aarch64 path (FPCR) has no register test; only x86-64's MXCSR cases are tested.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A2; record `reviews/done-sweep/MATH-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-03 Noise
 
@@ -130,7 +135,7 @@ copied from elsewhere.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MATH-01 | review |
+| M1 | M | MATH-01 | done |
 
 **Goal.** Catmull-Rom (centripetal) and cubic Bézier splines over `Vec3` and `WorldPos`, with an
 arc-length table and rotation-minimising frames, for camera rails, roads and lanes.
@@ -155,11 +160,13 @@ impl Spline {
 
 **Review.** Allocation only in construction.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A8; record `reviews/done-sweep/MATH-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### MATH-05 Deterministic `exp`, `ln`, `pow` and the error-bound report
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | MATH-02 | review |
+| P3b | M | MATH-02 | done |
 
 **Goal.** Strict mode covers `exp`, `ln` and `pow` with bit-identical results on every target, and
 one function reports every approximation's tested error bound.
@@ -199,6 +206,8 @@ one function reports every approximation's tested error bound.
   against its 0.5° bound, the closest row.
 - Not built: the `math.error_bounds` agent tool and the `xtask math-report` table. Both can
   read `error_bounds()`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A9; record `reviews/done-sweep/MATH-05.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### MATH-06 `f64` world v2: cell-relative `QuantizedWorldPos` and the precision soak
 

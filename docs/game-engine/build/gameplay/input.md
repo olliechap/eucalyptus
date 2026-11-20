@@ -16,7 +16,7 @@
 - PLAT-01 adds the `devices` feature so servers build `euc_input` without winit or gilrs.
 - `InputFrameAssembler` builds one `InputFrame` per player per tick from the action map, with
   edges past three spilling into the next frame; `InputFrameComponent` and gameplay's
-  `intent_from_frame` read it without devices (INPUT-01, review).
+  `intent_from_frame` read it without devices (INPUT-01, done).
 - `inject.rs`: `InputFrameAssembler::synthesize` makes a `SYNTHESIZED` frame from action values,
   `InjectedFrames` hands queued frames to their ticks as an `InputSource`, and `InputOverlay` is
   the debug overlay's page. The engine MCP server's `input` surface lists actions, contexts and
@@ -26,11 +26,11 @@
   `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
   `input.late_latch` live (INPUT-02, review).
 - `mouse.rs`: `MouseSensitivity` from `input.mouse.cm_per_360` and `input.mouse.dpi` (live),
-  and `LookLatch::set_sensitivity` (INPUT-04, review).
+  and `LookLatch::set_sensitivity` (INPUT-04, done).
 - `glyphs.rs`: `InputGlyphs` (glyphs by the player's last device family), `GlyphSet` art as data
-  with a required licence, and `glyph_label` (INPUT-08, review).
+  with a required licence, and `glyph_label` (INPUT-08, done).
 - `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
-  fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, review).
+  fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, done).
 - `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
   stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, review).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
@@ -95,7 +95,7 @@ debug overlay page with live action values.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** Look sensitivity in cm/360 with a DPI setting, raw mouse deltas, and the conversion player
 settings already has (`cm_from_degrees_per_count`).
@@ -105,6 +105,8 @@ settings already has (`cm_from_degrees_per_count`).
 **Done when.** `cargo test -p euc_input -p euc_settings`; `cargo run -p xtask -- ci`.
 
 **Review.** No acceleration unless the player turns it on.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A10; record `reviews/done-sweep/INPUT-04.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-05 Aim assist framework
 
@@ -163,7 +165,7 @@ goldens, sensor-fused gravity, the ratcheting button.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** `HapticEffect` as an asset with an envelope per motor and platform fallbacks, and adaptive
 trigger effects where platforms expose them.
@@ -174,11 +176,13 @@ trigger effects where platforms expose them.
 
 **Review.** The vibration scale still stops everything at 0.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A5; record `reviews/done-sweep/INPUT-07.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### INPUT-08 Input glyphs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** A glyph lookup from action to the current device's button image, updating when the last
 device kind changes, for HUD prompts.
@@ -189,11 +193,18 @@ device kind changes, for HUD prompts.
 
 **Review.** Glyph art is game or engine content with a licence recorded.
 
+- Person check (delegated, Decision Maker, 2026-11-20): glyph art is game or engine content with a
+  licence recorded: met. The engine ships no glyph art, and `GlyphSet` refuses a set without a
+  licence (`euc_input/src/glyphs.rs`, `validate`; `glyph_sets_need_a_licence_and_their_own_family`,
+  r2 L2995).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch3-ruling-a.md` A6; record `reviews/done-sweep/INPUT-08.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
 ### INPUT-09 Netcode handshake and codec adapters
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | INPUT-01 | review |
+| P3b | S | INPUT-01 | done |
 
 **Goal.** The `InputSchema` hash goes into the transport handshake's layout hash as a named
 schema, and a mismatch refuses the connection with `DisconnectReason::LayoutMismatch` before
@@ -278,8 +289,7 @@ The packet-log golden, the wire goldens and the determinism double run pass unto
 dependency in `euc_input`; netcode joins the two (NETC-02). "Codec adapters" is met by
 INPUT-01's `InputBitWriter`/`InputBitReader` impls; say so in the Built paragraph, with
 `Provisional on: INPUT-01` while it is at `review`.
-Person check: the handshake change against the review's sign-off conditions and the R6 tests,
-or a delegated review.
+- Person check (delegated, Decision Maker, 2026-11-20): the handshake change against the review's sign-off conditions and the R6 tests: met, `reviews/input09-pr318-review.md`:24 to :36 (signed off at 9edf1cc) and :90 to :92 (recheck at b366f55, the head merged as eb5352c7).
 
 **Built (2026-11-06).** As the steps say. The v1 hash a layout with no schemas keeps,
 `0x24f0_6995_8125_c2e3` in `no_schemas_keeps_the_v1_hash`, was taken from main's code before the
@@ -289,12 +299,12 @@ change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass un
 `0xFF`. "Codec adapters" is met by INPUT-01's `InputBitWriter`/`InputBitReader` impls for
 `euc_math`'s `BitWriter`/`BitReader`, which the loopback demo already sends frames through.
 
-Provisional on: INPUT-01 (review).
-
 **Still open.**
 - Per-schema hashes in the handshake, so a refusal can name the schema that differs (a wire and handshake change for a person).
 - Whether replication folds its `schema_hash` and `class_table_hash` into the layout as schemas (REPL's call).
-- `InputSchema::new` accepts empty, duplicate and NUL-containing names; NUL lets two schemas share a hash.
+- `InputSchema::new` accepts empty, duplicate and NUL-containing names; NUL lets two schemas share a hash (INPUT-16).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A4, with INPUT-16 filed; record `reviews/done-sweep/INPUT-09.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### INPUT-10 Vehicle and mount controls
 
@@ -371,6 +381,22 @@ navigate, confirm and back bound to it is the game's data; the menu widget the f
 asked for is not added, since `euc_ui` draws menus.
 
 Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
+
+### INPUT-16 `InputSchema` name checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | INPUT-01 | todo |
+
+**Goal.** `InputSchema::new` refuses empty, duplicate and NUL-containing button and axis names. With
+NUL, buttons `["a\0", "b"]` and `["a", "\0b"]` hash alike while their indices mean different
+actions, so the handshake would let them connect. Only a game's own names can do this. The pinned
+hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-09 done ruling
+(`reviews/done-sweep/batch4-ruling-a.md` A4).
+
+**Tests.** Empty, duplicate and NUL-containing names are refused; the pinned hash test still passes.
+
+**Spec.** [input.md](../../modules/gameplay/input.md) (schemas).
 
 ## Module rules for implementers
 

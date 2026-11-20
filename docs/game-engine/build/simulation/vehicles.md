@@ -22,7 +22,7 @@ VEH-02 onward are outlines, to be expanded when the physics packages they wait o
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | review |
+| P4 | M | REFL-02 | done |
 
 **Goal.** The crate `euc_vehicles` exists as a shared L3 crate with the `VehicleDesc` schema: a
 description loads from RON or its cooked `euc_reflect` binary, is refused with the name of the
@@ -173,7 +173,7 @@ every number finite or is refused with a message, never a panic),
 rendering or async crate. Every `f32` a description holds is covered by the finite walk. The
 examples name no game's content.
 
-**Built (review).** As above. Provisional on: REFL-02 (review). Differences from the module
+**Built (review).** As above. Differences from the module
 spec's sketch and choices made here:
 - **Only what can be complete now is declared.** The sketch's `Vehicle` component (it holds a
   physics `BodyHandle`), `spawn_vehicle`, `VehiclesPlugin` and `VehicleError::NoChassis` come with
@@ -203,11 +203,13 @@ spec's sketch and choices made here:
 - The description has no version field: `euc_reflect` migrations (REFL-05) own versioning.
 
 Still open:
-- Person check: approve `verify/baselines/reference/euc_vehicles.json` (new baseline rows for
-  the spec's `bench_*` budget rows; no samples, a protected path).
-- Person check: read the example descriptions' numbers before a game copies them; they are
+- Person check (delegated, Decision Maker, 2026-11-20): baseline rows match the module spec budget table, met
+  (`reviews/done-sweep/batch5-ruling-b.md` B6).
+- Carried to VEH-06 (delegated review, Decision Maker, 2026-11-20): read the example descriptions' numbers before a game copies them; they are
   plausible, not tuned, and nothing has driven them (handling feel is a person's call, module
   rule 3).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch5-ruling-b.md` B6, with the architect's sign-off (delegated) for the `"euc_vehicles": 3` row in `engine/layers.ron` and the qa-lead's (delegated) for `verify/baselines/reference/euc_vehicles.json`, and the handling-feel Person check carried to VEH-06; record `reviews/done-sweep/VEH-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### VEH-02 Spawner and ECS plumbing
 
@@ -261,6 +263,9 @@ stability.
 plausibility.
 
 **Spec.** Task slicing step 6.
+
+Still open:
+- Person check: VEH-01: read the example descriptions' numbers before a game copies them; they are plausible, not tuned, and nothing has driven them (handling feel is a person's call, module rule 3).
 
 ### VEH-07 Telemetry and events
 

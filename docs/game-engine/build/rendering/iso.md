@@ -39,7 +39,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | MATH-09 | review |
+| P3c | S | MATH-09 | done |
 
 **Scope.** Create `crates/rendering/euc_iso` (L3, a row in `engine/layers.ron` with the peer edge
 to `euc_renderer`, `ships` on the client side, no world features). Add `IsoProjection`
@@ -71,6 +71,8 @@ diamond is twice as wide as tall and up is straight up; top-down matches the top
 cursor picked at four heights reprojects within half a pixel; depth grows toward the camera
 without moving the pixel; pinned bits in strict mode, equal to a hand computation with
 `det::soft`; the follow camera keeps the target in its dead zone on whole-pixel origins.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-b.md` B5 (sample, passed), with the architect's sign-off (delegated) for the `"euc_iso": 3` row; record `reviews/done-sweep/ISO-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ISO-02 CPU primitives with depth
 

@@ -41,7 +41,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | M | — | review |
+| M0 | M | — | done |
 
 **Goal.** `euc_platform` builds without `winit` or `gilrs` when its `window` and `gamepads` features
 are off, and the sim and network crates turn them off.
@@ -68,14 +68,16 @@ default features.
 **Settings.** None.
 
 **Done when.**
-- `cargo tree -p euc_transport -e normal -i winit` and `-i gilrs` print nothing.
-- `cargo tree -p euc_ecs -e normal`, `-p euc_physics`, `-p euc_nav` show none of `winit`, `gilrs`,
-  `wgpu`, `cpal`.
+- `cargo run -p xtask -- check-server` passes: `euc_transport`, `euc_ecs`, `euc_physics` and
+  `euc_nav` are `shared` crates, so it holds each free of `winit`, `gilrs`, `wgpu` and `cpal` on
+  every target (the `cargo tree -i` form exits 101 when the package is absent).
 - `cargo build --workspace` and `cargo test --workspace` still work.
 - `cargo run -p xtask -- ci`.
 
 **Review.** No `#[cfg(feature)]` that hides a whole subsystem a client needs; features gate only the
 external dependency boundary (RFC-002 R7). The client and studio behave exactly as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A1; record `reviews/done-sweep/PLAT-01.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"; `cargo build -p euc_platform --no-default-features` in `ci-logs/done-sweep/extra-b2a.log`, exit 0). Every dependency is `done`.
 
 ### PLAT-02 In-process crash handler
 
@@ -117,12 +119,9 @@ Still open:
   --test crash`: an access violation and a panic in a child process each write one report that
   diagnostics' reader accepts, and the child still dies of the crash. A Windows run before then
   passes without testing a crash. Record the machine and the result here.
-- Person check: a person reviews the signal path in `src/crash.rs`, as the platform spec's Human
-  review required asks for the crash handler. From the handler's entry to the re-raise there is no
-  allocation, lock or `fmt`, and only async-signal-safe calls. Every buffer and the alternate stack
-  are made at install, and the default action is restored before the signal is raised again. A
-  delegated reviewer's review can give it, as Ollie accepted for TRAN-01's wire format. Record the
-  reviewer and the verdict here.
+- Person check (delegated, Decision Maker, 2026-11-20): signal path reviewed for async-signal-safety, met: no
+  allocation, no lock, no allocating format; glibc backtrace warmed at install is the one documented
+  exception; the concurrent-crash wait (batch5-ruling-b B3a) is a must-fix in the same WP.
 
 ### PLAT-03 Hang watchdog
 
