@@ -292,6 +292,10 @@ mod tests {
                 "0x7f0000000010".into(),
             ],
         );
+        // Fixed, not the process's own: a random session number can hold any digits, and
+        // `an_upload_carries_no_load_address_and_no_module_name` searches the JSON for some.
+        report.build_id = BuildId(0xb1).to_string();
+        report.session = "12".into();
         report.modules = vec![euc_diagnostics::CrashModule {
             name: "game".into(),
             id: module_id(0xb1),
