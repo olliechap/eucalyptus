@@ -6,8 +6,9 @@
 pub const GLTF_IMPORTER_VERSION: u32 = 3;
 /// The FBX importer's version. Bump it on any change to its output.
 pub const FBX_IMPORTER_VERSION: u32 = 3;
-/// The OBJ importer's version, part of every cooked OBJ's cache key.
-pub const OBJ_IMPORTER_VERSION: u32 = 1;
+/// The OBJ importer's version, part of every cooked OBJ's cache key. 2: an `mtllib` file named
+/// more than once makes its materials once.
+pub const OBJ_IMPORTER_VERSION: u32 = 2;
 
 /// The error for a mesh or scene source in a build without the `mesh` feature.
 #[cfg(not(feature = "mesh"))]

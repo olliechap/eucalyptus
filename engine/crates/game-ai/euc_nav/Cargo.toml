@@ -17,6 +17,13 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 ron = { workspace = true }
 
+[dev-dependencies]
+euc_memory = { workspace = true }
+
+[[test]]
+name = "cost_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 
