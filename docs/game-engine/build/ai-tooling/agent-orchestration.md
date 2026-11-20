@@ -465,6 +465,16 @@ trailers, AGENT-03).
 - `syn::parse_file` and the recursive `walk_unsafe` overflow the stack on deeply nested balanced
   delimiters, and whole files are read with no size cap; both abort the process computing gates.
   Cap the nesting depth and the file size before parsing, and fall back to the line scan.
+- Filed by the PR #531 review (`reviews/combo-pr531-review.md` Z9):
+  - (d) XS: a worktree removed before the first review leaves `Task::gates_workspace` false and the
+    gates empty, so the move to done goes through as "never had a workspace", although
+    `.eucalyptus/worktrees/<id>.base` and the task branch still exist. Treat either as "had a
+    workspace" and fail closed.
+  - (e) S: the gates are not a fingerprint of the diff. An edit inside an already gated item that
+    leaves ids, paths and evidence unchanged passes, and the check binds the worktree at the moment
+    of done, not what is merged later. Record a digest of the change set, or the branch tip, at
+    review, and require it unchanged at done.
+  - The refusal message names "paths or evidence" but a change of approvers also refuses; say so.
 
 **Review.** The gate map is a protected file: its change is a separate commit, reviewed.
 
