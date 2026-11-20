@@ -21,8 +21,12 @@
 //! the snapshot goes back, so the game keeps running the old code.
 //!
 //! A `register` that panics may already have put components and systems in the world. Their
-//! code lives in the library, so the host never lets a library unload while a world still
-//! holds them: every refusal replaces the world with a fresh one first.
+//! code lives in the library, so no refusal, rollback or unload drops a library before the
+//! world that holds its code is replaced with a fresh one. Two cases are not covered yet
+//! (SCRIPT-14): a host dropped before its world, which stays the caller's duty
+//! ([`ScriptHost::load_plugin`]), and a panic that unwinds out of a load, swap or unload (from
+//! the world setup, a migration or a component's `Deserialize`), which drops the library while
+//! the caller's world still holds its code.
 //!
 //! Reflected components whose fields changed are migrated on the way back ([`crate::migrate`]):
 //! renamed, added and removed fields follow the new type's declarations and
