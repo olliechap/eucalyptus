@@ -6,7 +6,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
+use euc_agent_surface::{
+    AuditLog, CallContext, Grants, Permission, Registry, TokenLedger, TokenVerifier,
+};
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
     engine_registry, http_bind, load_audit_settings, process_registry, replay_calls, replay_grants,
@@ -162,23 +164,26 @@ struct TokenArgs {
     token: Option<String>,
 }
 
-/// How each served registry is made: the same audit sealer for the whole run, and the token
-/// mode the arguments ask for.
+/// How each served registry is made: the same audit sealer and the same count of token quota
+/// use for the whole run, and the token mode the arguments ask for.
 struct Maker {
     root: PathBuf,
     grants: Grants,
     sealer: Arc<DevIssuer>,
+    /// What each token has used, shared by every registry this run makes, so a token's quotas
+    /// are one count however many HTTP sessions use it (MCP-27).
+    ledger: TokenLedger,
     mode: TokenMode,
 }
 
 enum TokenMode {
     /// The server's grants alone.
     Open,
-    /// A key made for this run; each registry gets a token for `task` with `scopes`.
+    /// A key made for this run, and the one token it issued for the task: every registry runs
+    /// under that token.
     Task {
-        issuer: DevIssuer,
-        task: String,
-        scopes: Grants,
+        verifier: TokenVerifier,
+        token: String,
     },
     /// Tokens from the issuer with this key, given with `--token` or sent by the client.
     Key {
@@ -206,14 +211,27 @@ impl Maker {
                 TokenMode::Open
             }
             (Some(_), Some(_)) => return Err("use --task or --token-key, not both".into()),
-            (Some(task), None) => TokenMode::Task {
-                issuer: DevIssuer::generate()?,
-                task: task.clone(),
-                scopes: match &auth.grant {
+            (Some(task), None) => {
+                let scopes = match &auth.grant {
                     Some(list) => parse_scopes(list)?,
                     None => grants.clone(),
-                },
-            },
+                };
+                // One token for the task, however many registries the run makes.
+                let issuer = DevIssuer::generate()?;
+                let settings = TokenSettings::load(root);
+                let (token, claims) = issuer.issue(task, "eucalyptus-mcp", scopes, settings)?;
+                let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
+                eprintln!(
+                    "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
+                    claims.id_hex(),
+                    scopes.join(", "),
+                    settings.ttl_s
+                );
+                TokenMode::Task {
+                    verifier: issuer.verifier(),
+                    token,
+                }
+            }
             (None, Some(key)) => TokenMode::Key {
                 verifier: TokenVerifier::from_hex(key)
                     .ok_or("--token-key needs a 64-digit hex ed25519 public key")?,
@@ -224,6 +242,7 @@ impl Maker {
             root: root.to_path_buf(),
             grants,
             sealer: Arc::new(sealer),
+            ledger: TokenLedger::new(),
             mode,
         })
     }
@@ -242,29 +261,19 @@ impl Maker {
         }
         match &self.mode {
             TokenMode::Open => Ok(registry),
-            TokenMode::Task {
-                issuer,
-                task,
-                scopes,
-            } => {
-                let settings = TokenSettings::load(&self.root);
-                let (token, claims) =
-                    issuer.issue(task, "eucalyptus-mcp", scopes.clone(), settings)?;
-                let mut registry = registry.with_token_verifier(issuer.verifier());
+            TokenMode::Task { verifier, token } => {
+                let mut registry = registry
+                    .with_token_verifier(verifier.clone())
+                    .with_token_ledger(self.ledger.clone());
                 registry
-                    .present_token(&token)
+                    .present_token(token)
                     .map_err(|err| err.to_string())?;
-                let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
-                eprintln!(
-                    "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
-                    claims.id_hex(),
-                    scopes.join(", "),
-                    settings.ttl_s
-                );
                 Ok(registry)
             }
             TokenMode::Key { verifier, token } => {
-                let mut registry = registry.with_token_verifier(verifier.clone());
+                let mut registry = registry
+                    .with_token_verifier(verifier.clone())
+                    .with_token_ledger(self.ledger.clone());
                 if let Some(token) = token {
                     registry
                         .present_token(token)
@@ -446,5 +455,31 @@ fn tidy(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         Some(plain) => PathBuf::from(plain),
         None => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn maker(task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
+        let auth = TokenArgs {
+            task: task.map(str::to_string),
+            grant: None,
+            key: key.map(str::to_string),
+            token: token.map(str::to_string),
+        };
+        // A folder with no project: nothing is read from it or written to it.
+        let root = std::env::temp_dir().join(format!("euc_mcp_maker_{}", std::process::id()));
+        Maker::new(&root, Grants::all(), &auth).unwrap()
+    }
+
+    /// MCP-27: `--task` issues its token once, and every registry of the run runs under it.
+    #[test]
+    fn a_task_run_has_one_token() {
+        let maker = maker(Some("MCP-27"), None, None);
+        let first = maker.make().unwrap().token().unwrap().token_id;
+        let second = maker.make().unwrap().token().unwrap().token_id;
+        assert_eq!(first, second);
     }
 }
