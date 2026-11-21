@@ -493,7 +493,7 @@ A repository made this way from a local copy of the engine passed `cargo check -
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | review |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | done |
 
 Revised after the starter-repository ruling (`reviews/mcp18-starter-repo-decision.md`): Ollie
 moved the 2D starter to `olliechap/eucalyptus-2d-starter` on 2026-10-30, so the engine keeps only
@@ -652,6 +652,11 @@ features as before.
 `docs/game-engine/new-game.ron`; GAME-33; REND-22; KERN-16; AUD-12; MCP-17.
 Background (optional, outside this repository): 2D note 03.
 
+Still open:
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): look at the game window that a game made by games_create opens, on a display; the shot in ci-logs/done-sweep/extra-b10.log:117 to :121 is the headless path only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch10-ruling-b.md` B1 and its addendum B14 (the starter path fix, 8a05e9ec, with the platform-alias hardening folded in, 6e656c9b), and the Decision Maker's acceptance of the B14 fixes; record `reviews/done-sweep/MCP-18.md`; merged in #537 (81f84b32), with its logs `ci-logs/b10-ci-c529742d.log`, `ci-logs/b10-dbg-c529742d.log`, `ci-logs/b10-mutations-c529742d.log`, `ci-logs/b10-mutations-5649bbdd.log`, `ci-logs/b10-targeted-5649bbdd.log`, `ci-logs/b10-targeted-77160db6.log`, `ci-logs/b10-targeted-4700b06a.log`; the http failure in the last is main's #530 flake, accepted and fixed separately. The game window on a display is carried to VER-23. Every dependency is `done`.
+
 ### MCP-19 Settings tools for a game in its own repository
 
 | Milestone | Size | Depends on | Status |
@@ -725,7 +730,7 @@ environment, preparing the check folder from a `file://` starter, a starter that
 fetched (failed, or skipped with `--skip-offline`) and a template with no starter;
 the real run against the working tree passed in about two minutes. Deviation: the cargo steps are not
 run on a `file://` fixture in a test, since a build of the engine inside a test would take
-minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
+minutes; preparing the folder from one is.
 
 ### MCP-22 Session values in headless sessions
 

@@ -291,7 +291,7 @@ was checked to fail with the error its comment names. Three additions the API ab
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-01, REFL-04 | review |
+| P3b | M | REPL-01, REFL-04 | done |
 
 **Goal.** `ReplicationRegistryBuilder` registers `Replicated` components and `NetClassDesc` classes,
 checking each component against its reflected `TypeInfo` and its derived `NetCodec` plan.
@@ -477,7 +477,7 @@ steps do not list:
   needed; without it `cargo test -p euc_replication_macros` alone did not build.
 - `ConditionId`'s field is `pub(crate)`, so the registry's tests can build a `Custom` condition.
 
-Provisional on: ECS-09 (review).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-a.md` A1; record `reviews/done-sweep/REPL-02.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### REPL-03 Full-state replication (the oracle)
 
