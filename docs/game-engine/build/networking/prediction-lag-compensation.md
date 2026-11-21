@@ -3090,12 +3090,12 @@ compares an entity whole at one tick:
   value NETC-28 keeps is compared, whole, with the first state inside the history, so it can be
   compared at a tick after its own.
 
-**Options.**
+**Options (Open; a person chooses).**
 1. Refuse a predicted component on the event stream when the plugin registers it.
 2. Compare each component at its own tick: keep the tick each value was sent at and look up
    that tick's slot for it.
 
-**Chosen: option 1, at compile time** (delegated review, 2026-11-20, E1 to E5). Option 2 is not
+**Resolution (delegated review, 2026-11-20): option 1, at compile time** (E1 to E5). Option 2 is not
 built; a game that needs it files an engine improvement, and the new WP answers E7's three
 points (confirmed values re-applied across a late rollback, the policy for an event older than
 the ring, the capture's per-component tick) before code.
@@ -3135,6 +3135,8 @@ the ring, the capture's per-component tick) before code.
 
 **Done when.** `cargo test -p euc_netcode -p euc_netcode_macros -p euc_gameplay_net`;
 `cargo run -p xtask -- ci`.
+
+**Review.** The choice between the options is a person's decision.
 
 ### NETC-32 The verdict reaches the shooter
 
