@@ -107,6 +107,18 @@ cooks.
 
 **Review.** Output is sorted and stable.
 
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-b.md` B5):
+  - An asset whose current entry was a person's or an agent's edit of third-party bytes dropped
+    out of `CREDITS.md`, though an adapted CC-BY asset still needs its credit. `credits` now
+    credits every source with a third-party entry in its history, from the latest third-party
+    entry when the current one is not, and lists it as `(adapted)`.
+  - Authors that differ only by case sorted together but split into several sections; they now
+    share one, headed by the spelling that sorts first.
+  - A carriage return in a provenance string broke its table row; every control character in a
+    cell is now replaced by a space.
+  - The fixture gains an agent-edited CC-BY download, a lower-case "kenney" and a CR in a source
+    URL; the golden is refreshed.
+
 ### ADB-05 Runtime registry (`.mreg`)
 
 | Milestone | Size | Depends on | Status |
