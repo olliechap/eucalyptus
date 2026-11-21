@@ -368,7 +368,7 @@
         (
             key: "r.post.flash_limiter",
             name: "Flash limiter",
-            help: "Limits how fast screen brightness may change, to the Harding test thresholds, so flashes are less likely to trigger photosensitive reactions.",
+            help: "Limits how fast the screen's overall brightness may rise. It has not been reviewed against the Harding test.",
             section: "Accessibility",
             kind: Toggle,
             default: true,
