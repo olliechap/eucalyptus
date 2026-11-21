@@ -893,7 +893,7 @@ Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-03, ONLN-15 | review |
+| P3b | M | ONLN-03, ONLN-15 | done |
 
 Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q6).
 
@@ -908,8 +908,7 @@ refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
-**Built.** Provisional on: ONLN-15 (`review`): it changes ONLN-15's
-`RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
+**Built.** It changes ONLN-15's `RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
 
 - **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:
   `READ_BURST` 30, refilled one a second (`READ_REFILL_S`), apart from the invite bucket, swept
@@ -998,8 +997,9 @@ refused.
   can still keep its slots by trickling a byte inside the idle time or by HTTP/2 pings, until
   the age. Behind a proxy a per-source cap sees only the proxy's addresses, so per-client
   limits belong at the ingress (ONLN-18 inherits this).
-- **Person check, before any exposure beyond the local cluster:** the ingress enforces a
-  per-client connection cap and header and idle timeouts.
+- Carried to ONLN-18 (delegated review, Decision Maker, 2026-11-21): Person check, before any exposure beyond the local cluster: the ingress enforces a per-client connection cap and header and idle timeouts.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A7 (held on A7.1, rule 11), its fix 3d05846 (the six connection tests on a paused clock) approved in `reviews/b13-fixes-pr547-review.md`, with the 200-run repeat `ci-logs/b13-onln16-repeat-66948c60.log` ("failed runs: 0 of 200") and the ingress check carried to ONLN-18; record `reviews/done-sweep/ONLN-16.md`; merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ### ONLN-17 Per-account call budget
 
@@ -1191,6 +1191,26 @@ for the replaced connection (`the_gate_keeps_the_newest_connection_per_account` 
 two-poll case).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join tokens).
+
+### ONLN-24 Fleet deployment beyond the local kind cluster
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05, ONLN-18, PKG-16, PKG-17 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ONLN-05 ruling (`reviews/done-sweep/batch14-ruling-b.md` B2.5), for two of ONLN-05's
+Still open items no WP owned: an image label in the Fleet selector and a registry that is not
+`docker.io` (the deployment WP that bullet names), and the expansion ruling's checks of the
+subjects that can get, list or watch gameservers, of etcd encryption at rest, and of the
+`agones.dev` audit level.
+
+**Tests.** A Fleet with an image label in its selector and a registry that is not `docker.io`; a
+recorded check of the gameserver subjects, of etcd encryption at rest and of the audit level.
+
+**Review.** Holds the person check ONLN-05 carries here at its marking (B2.6): deploying anywhere
+but a local kind cluster stays a person's step.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (fleet).
 
 ## Module rules for implementers
 

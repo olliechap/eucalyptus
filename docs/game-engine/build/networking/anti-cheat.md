@@ -616,7 +616,7 @@ a person's to tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ACHT-02 | review |
+| P3b | S | ACHT-02 | done |
 
 **Goal.** A pawn pushed by another pawn is not a movement finding. The character controller's
 `depenetrate` (`euc_physics` `character.rs`) moves a capsule out of whatever it overlaps,
@@ -727,6 +727,8 @@ such as a pawn walking into a standing one at an angle.
     It is clean: 0 `Review` in the seat tally and among the clients' events, and every bot
     walked 134 m (bot 7, which the client bumps, 135 m). Before this change it gave 170. The
     hand-over test is clean too; before, it gave 7.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A4, with the security sign-off (delegated) for its `euc_anticheat` changes; record `reviews/done-sweep/ACHT-11.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ACHT-12 An honest pawn walking against another pawn gets no movement finding at the gate's scale
 

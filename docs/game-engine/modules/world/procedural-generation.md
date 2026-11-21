@@ -64,7 +64,7 @@ suspended). Both are fixed-iteration stencils in plain arithmetic, so they are b
 material, have an exact halo (1 and 3 samples per iteration) and pass the tiling gate. They are the
 CPU reference; there is no GPU version yet.
 
-Hydrology and biomes (PROC-07, review). `terrain.hydrology@1` (offline crate, a `Global` node) runs a
+Hydrology and biomes (PROC-07, done). `terrain.hydrology@1` (offline crate, a `Global` node) runs a
 priority flood over the whole requested region: hollows fill to their spill point (`lakes`,
 `surface`), every cell drains to a receiver, catchment areas accumulate (`flow`), and cells past a
 catchment threshold become rivers whose width and cut depth grow downstream (`rivers`, carved

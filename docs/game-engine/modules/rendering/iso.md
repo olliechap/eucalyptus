@@ -47,7 +47,7 @@ texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient oc
 on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.
 Each matches the CPU per pixel on lavapipe.
 
-On the CPU path, from the first game's second round of feedback (ISO-08 to ISO-12, review), each
+On the CPU path, from the first game's second round of feedback (ISO-08 and ISO-10, done; ISO-09, ISO-11 and ISO-12, review), each
 off by default so frames that do not use it are unchanged:
 - Anchors: a `Draw` built with `Draw::new(..).with_anchor(p)` gives its texels a ground point
   that decides whether the object is seen, and a frame or `ChunkCache` with an under layer keeps
@@ -65,7 +65,7 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
-On the CPU path, from the game's third round of feedback (ISO-14 and ISO-18, done; ISO-15 to ISO-17 and ISO-19, review), each off by
+On the CPU path, from the game's third round of feedback (ISO-14, ISO-17 and ISO-18, done; ISO-15, ISO-16 and ISO-19, review), each off by
 default:
 - Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
   optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after

@@ -1110,7 +1110,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-07, GAME-12, VER-04 | review |
+| P3b | M | GAME-07, GAME-12, VER-04 | done |
 
 **Goal.** A pawn has one eye, a pure function of its replicated state, and the first-person camera,
 every weapon delivery and bots' aim start from it, standing or crouched. Today the camera's eye is
@@ -1260,7 +1260,9 @@ and VER-04 checking every case's eye. Mutations caught: `eye_of` without the cro
 aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
 presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
 The NETC-06 Review and GAME-13 Goal (pawn; its fire claims are GAME-38) now require the server to use `aim_of` on replicated pawn state
-and `PawnEye` to be replicated. Provisional on: VER-04 (review).
+and `PawnEye` to be replicated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C7; record `reviews/done-sweep/GAME-26.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye
 

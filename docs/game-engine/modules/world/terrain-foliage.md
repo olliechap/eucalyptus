@@ -64,7 +64,7 @@ Terrain-domain material instance the feature is given, or with `standard.terrain
 blend contrast now also weighs the material's height, so a layer with a height map wins where it
 stands high.
 
-Nav and surface exports (TERR-11, review): `HeightfieldTile::nav_grid` and `Terrain::nav_grid`
+Nav and surface exports (TERR-11, done): `HeightfieldTile::nav_grid` and `Terrain::nav_grid`
 give a leaf tile as a `TerrainNavGrid`, plain numbers for the navmesh builder: the tile's heights
 (exact in `f32` above the tile's height offset) and a `NavQuad` per quad, which is the
 `TerrainNavArea` of the quad's dominant layer (`Ground`, `Road`, `Sidewalk`, `Grass`, `Water`), a

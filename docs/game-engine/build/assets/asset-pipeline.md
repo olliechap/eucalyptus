@@ -1389,7 +1389,7 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | APIPE-31 | todo |
+| P3b | XS | APIPE-31 | done |
 
 Duplicate of APIPE-31, which carries the fix (batch13-ruling-b B3, Decision Maker 2026-11-21).
 
@@ -1401,6 +1401,8 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 **Tests.** A header of `u32::MAX` × `u32::MAX` with one empty mip is refused, not panicked on.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked textures).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21) as a duplicate of APIPE-31, the WP of record by the duplicate ruling (`reviews/done-sweep/batch13-ruling-b.md` B3), in the same change that marks APIPE-31 done: its Goal (`texture.rs`:65 and :208 unchecked) is what 66948c6 fixes, and `reviews/b13-fixes-pr547-review.md` (G12) approves closing it here; merged in #547 (main 0a6615c9), the Decision Maker's clearance at f83b4990 on 9a64816a. Every dependency is `done`.
 
 ### APIPE-26 Release-cook test that pins the collider wiring in `write_release`
 
@@ -1507,7 +1509,7 @@ build without `opus`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | APIPE-21 | review |
+| P3c | XS | APIPE-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
 P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
@@ -1542,6 +1544,8 @@ robustness run.
     pixel over it is refused. The test passes in debug and release builds.
   - MTEX joins `euc_asset_pipeline/tests/robustness.rs`: an uncompressed cook and a block cook,
     each decoded and every level read.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): filed by `reviews/done-sweep/batch13-ruling-b.md` B3, its fix 66948c6 (MTEX sizes checked and capped at 16384 × 16384; MTEX in the robustness run) approved in `reviews/b13-fixes-pr547-review.md`; the old-code run fails as it should in debug (overflow) and release (accepted) (`ci-logs/b13-oldcode-66948c60.log`:34 to :67); merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ## Module rules for implementers
 
