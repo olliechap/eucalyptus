@@ -1507,7 +1507,7 @@ build without `opus`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | APIPE-21 | todo |
+| P3c | XS | APIPE-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
 P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
