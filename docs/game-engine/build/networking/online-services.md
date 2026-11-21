@@ -948,13 +948,25 @@ refused.
   - the SDK's poll cadence fits the bucket;
   - each settings row reaches `ServeLimits`, out-of-range values keep the default, and the
     grace covers the longest call timeout; the descriptor check;
-  - more connections than the limit: the next one is closed, and a slot comes back;
-  - an idle connection is closed no sooner than its timeout after the request was written;
-  - a request whose body is sent just after the age gets its whole reply and a clean close;
-  - a peer that never reads holds its slot before its age and gives it back by age and grace;
-  - a write the peer never takes ends the connection after the idle time, with a 30-minute age;
-  - a busy connection is closed once past its age.
-- **Mutations that each fail a test:** the connection cap ignored; the idle check removed; the
+  - more connections than the limit: the next one is closed, and a slot comes back; on Linux
+    also from three loopback sources, so the total cap is tested apart from the per-source one;
+  - an idle connection is open a millisecond before its timeout after the reply and closed a
+    millisecond after;
+  - a request whose body is sent after the age gets its whole reply and a clean close;
+  - a peer that never reads holds its slot before its age, at its age and a millisecond before
+    age and grace, and gives it back a millisecond after;
+  - a write the peer never takes holds the slot a millisecond before the idle time and gives it
+    back a millisecond after, with a 30-minute age;
+  - a busy connection, served every 50 ms, is open a millisecond before its age and closed a
+    millisecond after.
+
+  The seven connection tests run the server and their clients on one current-thread tokio runtime
+  started paused, with a blocking task held so the clock moves only by `tokio::time::advance`;
+  every timer the server uses is tokio's, so each assertion is on that clock. No test sleeps or
+  asserts on real time; a wait for the server yields to the runtime, bounded by a 10 s guard
+  against a hang (done sweep, reviews/done-sweep/batch13-ruling-a.md A7.1).
+- **Mutations that each fail a test:** the connection cap ignored; the total cap alone
+  ignored (on Linux); the idle check removed; the
   hard age removed; the stalled-write check removed; tonic given the grace again;
   `max_connection_age` not set; `GetSession` or `ListRegions` charging another account;
   `GetPresence` not charged; the idle range's floor lowered; the grace not raised to the call
@@ -967,9 +979,6 @@ refused.
   can still keep its slots by trickling a byte inside the idle time or by HTTP/2 pings, until
   the age. Behind a proxy a per-source cap sees only the proxy's addresses, so per-client
   limits belong at the ingress (ONLN-18 inherits this).
-- Held (`reviews/done-sweep/batch13-ruling-a.md` A7.1, rule 11): `tests/limits.rs`:624, :656
-  and :684 sleep, and :556, :625, :670, :671, :694, :709 and :716 assert on wall time. Run the
-  six connection tests on a paused current-thread runtime and assert the virtual-time facts.
 - **Person check, before any exposure beyond the local cluster:** the ingress enforces a
   per-client connection cap and header and idle timeouts.
 

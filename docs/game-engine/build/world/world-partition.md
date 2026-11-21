@@ -1938,6 +1938,7 @@ pub const INSTANCES_KIND: &str = "instances";   pub const LEVEL_KIND: &str = "le
 pub const INSTANCE_LIST_MAGIC: [u8; 4] = *b"MLIN";  pub const LEVEL_MAGIC: [u8; 4] = *b"MLVL";
 pub const INSTANCE_FORMAT_VERSION: u16 = 1;
 pub const MAX_INSTANCE_DEPTH: u8 = 4;           pub const MAX_EXPANDED_INSTANCES: usize = 65_536;
+pub const MAX_EXPANDED_OVERRIDES: usize = 4 * MAX_EXPANDED_INSTANCES;   // done sweep, batch 13
 pub mod instance_layout { LIST_HEADER_LEN = 16; LEVEL_HEADER_LEN = 24; RECORD_LEN = 72; }
 
 pub struct InstanceTransform { pub position: WorldPos, pub rotation: Quat, pub scale: f32 }
@@ -2070,8 +2071,23 @@ from the module spec's sketch and choices made here:
   an instance is derived.
 - **The level's bytes are found among the cell's payloads**, so a layer's instance list needs
   its levels listed under that layer too; `check_instances` gives the cook the set.
-- **Caps**: depth 4 (the spec's), 65,536 expanded instances per list, 65,535 overrides per
-  record.
+- **Caps**: depth 4 (the spec's), 65,536 expanded instances per list, 262,144 expanded
+  overrides per list (`MAX_EXPANDED_OVERRIDES`), 65,535 overrides per record.
+- **Fixed in the done sweep** (reviews/done-sweep/batch13-ruling-b.md B6). `expand_instances`
+  re-parsed a level for every instance of it and kept a decoded copy of its overrides each
+  time, so about 4 MB of nested levels could ask for over 4 GB. It now parses each level once
+  for the call, decodes each override in the input once, and every instance that repeats a
+  level's override shares that copy (`ExpandedOverride` holds `Arc<str>` and `Arc<Patch>`).
+  The expanded overrides are capped at `MAX_EXPANDED_OVERRIDES`, past which the list is
+  refused with `WorldError::Budget`, like the instance cap. `check_instances` in the cook parses
+  each level once too. No format changes. Tests: `tests/instance_alloc.rs` (its own binary,
+  with the counting allocator) expands a cell whose three nested levels repeat 49 overrides of
+  16 KiB to 4,369, and bounds what the expansion keeps by the input's bytes twice over plus
+  256 bytes for each instance and override placed (a copy per instance would keep about
+  70 MB), and its allocations by two for each instance and override placed (parsing a level
+  again for each instance makes over ten); `overrides_repeated_past_the_cap_are_refused` expands 64 overrides on each of 4,096
+  placements (the cap exactly) and refuses 65. Activation still parses an instance's level
+  each time it spawns a slice of it, inside the activation budget.
 - The cook side is new files only, and writes bytes: nothing registers the two kinds with the
   asset pipeline or adds the payload records to a manifest for the caller. `LevelInstance` is
   not `Reflect`, like the rest of the module.
@@ -2082,7 +2098,6 @@ from the module spec's sketch and choices made here:
 Still open:
 - Person check (delegated, Decision Maker, 2026-11-21): MLVL and MLIN version 1 (16- and 24-byte headers with zero padding, 72-byte records, override paths of at most 4 non-zero local guids, sorted guids and overrides, exact ends): met, reviews/done-sweep/batch13-ruling-b.md B6.
 - Person check (delegated, Decision Maker, 2026-11-21): a sub-level is one cooked payload streamed with its host cell, for v1; a sub-level with cells of its own is not scheduled: confirmed, reviews/done-sweep/batch13-ruling-b.md B6.
-- Held (reviews/done-sweep/batch13-ruling-b.md B6): `expand_one` (`instance.rs`:655 to :719) parses each level again per instance and keeps decoded overrides per expansion, so the allocation is bounded only by 65,536 instances × the level's bytes. Parse each level once per call, keep overrides by reference or cap them, and add a crafted nested-level test that counts parses.
 - No game registers placers yet; the P4 game's transform component needs one.
 
 ### WPART-12 Spatial index and queries
@@ -2889,7 +2904,10 @@ unbounded with `yield_now`: give it an iteration bound in the same change.
 so a cell of N entities at budget B parses about N/B times (O(N²/B) in total). Keep the parsed
 payload in the activation state. WPART-10's `activate_layer` does the same for a layer's
 entity payload on every tick it resumes (`activate/layers.rs`:474); keep that parsed payload
-too (`reviews/done-sweep/batch13-ruling-b.md` B5). The activation bench stays WPART-14's.
+too (`reviews/done-sweep/batch13-ruling-b.md` B5). WPART-11's `step_runs` parses an instance's
+level payload again for each instance on every tick it resumes (`activate/instances.rs`:112);
+keep that parsed too (`reviews/b13-fixes-pr547-review.md` G7). The activation bench stays
+WPART-14's.
 
 **Tests.** A test that counts parses across a multi-tick activation (no timing): one per cell.
 

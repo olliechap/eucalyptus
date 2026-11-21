@@ -1389,7 +1389,9 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | APIPE-31 | todo |
+
+Duplicate of APIPE-31, which carries the fix (batch13-ruling-b B3, Decision Maker 2026-11-21).
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-06 done ruling (`reviews/done-sweep/batch7-ruling-b.md` B8). Cooked texture decode
 computes level sizes unchecked (`texture.rs`:65 and :208).
@@ -1505,7 +1507,7 @@ build without `opus`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | APIPE-21 | todo |
+| P3c | XS | APIPE-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
 P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
@@ -1520,6 +1522,26 @@ sizes with checked `u64` arithmetic, and add MTEX to `tests/robustness.rs`.
 robustness run.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked formats).
+
+**Built.** The same defect as APIPE-25, which this change also covers.
+- `euc_asset_format::MAX_TEXTURE_PIXELS` is 16384 × 16384, the cook's own limit on an image.
+  `euc_asset_pipeline::MAX_IMAGE_PIXELS` is now defined as it, so the two cannot drift.
+  `CookedTexture::decode` refuses a top level with more pixels before it reads a level. The cap
+  is on pixels, not on each side, because that is what the cook allows: a 32768 × 8192 image
+  cooks, and a per-side cap would refuse that cooked texture. Whether a device can create a
+  texture stays the renderer's check.
+- `TextureFormat::level_bytes` returns `Option<usize>`, computed in `u64` with `checked_mul`.
+  `None` never matches a level's length.
+- `level_rgba8`'s block decode and `level_rgba16f`'s BC6H decode size their output with checked
+  arithmetic, and refuse past the cap. This covers a `CookedTexture` built in code, which
+  `decode` never saw. The block decode's own size check is checked arithmetic too.
+- Tests:
+  - `a_texture_too_large_to_size_is_refused` (`euc_asset_format`): 2^31 × 2^31 and
+    `u32::MAX` × `u32::MAX` with one empty level, in every format, are refused by `decode`. A
+    level read then refuses, or returns the stored bytes. At the cap the header passes, and one
+    pixel over it is refused. The test passes in debug and release builds.
+  - MTEX joins `euc_asset_pipeline/tests/robustness.rs`: an uncompressed cook and a block cook,
+    each decoded and every level read.
 
 ## Module rules for implementers
 
