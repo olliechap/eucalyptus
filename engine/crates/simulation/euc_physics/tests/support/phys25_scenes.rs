@@ -2,7 +2,8 @@
 //! by the cost bench (`phys25_cost.rs`) and the allocation count (`mover_alloc.rs`): the open
 //! field, a wall, a 90° corner, a crease, stairs, a 2 m trimesh and crowds of 16 and 150, at
 //! 0 and 1,000 m; the reported ones (R84(7)): the same open field and wall at 1,088 m (R85),
-//! dense floors, and row M's floors 1,088 m from their own origin.
+//! dense floors, and row M's floors 1,088 m from their own origin; and one all-axes row, the crowd
+//! of 16 at (1000, 1000, 1000).
 //!
 //! Every offset is along x and z only, with the height near 0: the far-field case of R162, where
 //! the axes' ulps differ (R164(3)).
@@ -282,30 +283,20 @@ pub fn scenes() -> Vec<Scene> {
             });
         }
         for n in [16usize, 150] {
-            let side = (n as f64).sqrt().ceil() as usize;
-            let pitch = 2.0 * f64::from(shape.radius) + 0.15;
-            out.push(Scene {
-                name: format!("crowd of {n}"),
-                off,
-                bar: Bar::Stress,
-                bodies: vec![
-                    floor(off),
-                    boxed(wp(off + 0.5, 2.0, off - 10.0), Vec3::new(0.5, 2.0, 10.5)),
-                    boxed(wp(off - 10.0, 2.0, off + 0.5), Vec3::new(10.5, 2.0, 0.5)),
-                ],
-                feet: (0..n)
-                    .map(|i| {
-                        let (a, b) = ((i % side) as f64, (i / side) as f64);
-                        wp(off - 0.6 - a * pitch, skin, off - 0.6 - b * pitch)
-                    })
-                    .collect(),
-                wish: Box::new(|_, _| {
-                    Vec3::new(1.0, 0.0, 1.0) * (0.5 * V * std::f32::consts::FRAC_1_SQRT_2)
-                }),
-                ticks: 60,
-            });
+            out.push(crowd(n, off, 0.0, format!("crowd of {n}"), skin, &shape));
         }
     }
+    // The one all-axes row (addendum 20): the crowd of 16 with its origin at (1000, 1000, 1000),
+    // for tall worlds and aircraft. Cost only; the screen's soundness on all axes is the
+    // property test's.
+    out.push(crowd(
+        16,
+        1000.0,
+        1000.0,
+        "crowd of 16, all axes".into(),
+        skin,
+        &shape,
+    ));
     let from = 1088.0 / std::f64::consts::SQRT_2;
     for kind in ["trimesh", "height field"] {
         out.push(Scene {
@@ -319,6 +310,43 @@ pub fn scenes() -> Vec<Scene> {
         });
     }
     out
+}
+
+/// A crowd of `n` pawns in a square against two walls, all walking diagonally into the corner,
+/// at (`off`, `y`, `off`).
+fn crowd(n: usize, off: f64, y: f64, name: String, skin: f64, shape: &CharacterShape) -> Scene {
+    let side = (n as f64).sqrt().ceil() as usize;
+    let pitch = 2.0 * f64::from(shape.radius) + 0.15;
+    Scene {
+        name,
+        off,
+        bar: Bar::Stress,
+        bodies: vec![
+            (
+                wp(off, y - 0.5, off),
+                Quat::IDENTITY,
+                ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0)),
+            ),
+            boxed(
+                wp(off + 0.5, y + 2.0, off - 10.0),
+                Vec3::new(0.5, 2.0, 10.5),
+            ),
+            boxed(
+                wp(off - 10.0, y + 2.0, off + 0.5),
+                Vec3::new(10.5, 2.0, 0.5),
+            ),
+        ],
+        feet: (0..n)
+            .map(|i| {
+                let (a, b) = ((i % side) as f64, (i / side) as f64);
+                wp(off - 0.6 - a * pitch, y + skin, off - 0.6 - b * pitch)
+            })
+            .collect(),
+        wish: Box::new(|_, _| {
+            Vec3::new(1.0, 0.0, 1.0) * (0.5 * V * std::f32::consts::FRAC_1_SQRT_2)
+        }),
+        ticks: 60,
+    }
 }
 
 /// The scene's world: its fixed bodies, and a kinematic character body per pawn of a crowd.
