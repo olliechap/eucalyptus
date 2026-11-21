@@ -76,10 +76,34 @@ impl PackageSurface {
             ));
         }
         let product = args.required_str("product")?.to_string();
+        // The product names a folder under the packages folder and the archive in it, so it is
+        // one plain path component: never empty, a separator, `.`, `..` or an absolute path,
+        // any of which would take `out` and the removal below outside the project.
+        let mut parts = Path::new(&product).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(_)), None)
+        ) || product.contains(['/', '\\'])
+        {
+            return Err(ToolError::invalid(
+                "/product",
+                "expected a product name: one folder name, with no `/`, `\\`, `.` or `..`",
+            ));
+        }
         let version = args.str("version").unwrap_or("0.0.0").to_string();
         let out = self
             .path(args, "out")?
             .unwrap_or_else(|| self.root.join(PACKAGE_OUT_DIR).join(&product));
+        if !out.starts_with(&self.root)
+            || out
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(ToolError::invalid(
+                "/out",
+                "expected a path inside the project",
+            ));
+        }
         let target = PlatformTarget::host(PcStore::Sideload).ok_or_else(|| {
             ToolError::failed("this machine is not a PC target packaging knows".to_string())
         })?;
@@ -347,6 +371,67 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("Build the game first"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_product_cannot_leave_the_project() {
+        let root = project("product");
+        // A folder outside the project, shaped like a package's output, that must survive.
+        let victim = std::env::temp_dir().join(format!("euc_pkg_victim_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&victim);
+        std::fs::create_dir_all(victim.join("image")).unwrap();
+        std::fs::write(victim.join("image/keep.txt"), b"keep").unwrap();
+        let victim_name = victim.file_name().unwrap().to_str().unwrap().to_string();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        // The packages folder is two below the project, so three `..` reach the temp folder.
+        for product in [
+            format!("../../../{victim_name}"),
+            victim.to_str().unwrap().to_string(),
+            "..".into(),
+            ".".into(),
+            String::new(),
+            "a/b".into(),
+            "a\\b".into(),
+        ] {
+            let err = call(
+                &mut registry,
+                "package_pack",
+                json!({ "executable": "build/game", "product": product }),
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("product name"),
+                "{product:?}: {err}"
+            );
+        }
+        assert!(
+            victim.join("image/keep.txt").is_file(),
+            "nothing outside the project was removed"
+        );
+        assert!(!victim.join(format!("{victim_name}.zip")).exists());
+        assert!(
+            !root.join(".eucalyptus/packages").exists(),
+            "nothing was packed"
+        );
+        std::fs::remove_dir_all(&victim).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn packing_needs_asset_write() {
+        let root = project("read_only");
+        let mut registry = Registry::new(Grants::read_only());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        let err = call(
+            &mut registry,
+            "package_pack",
+            json!({ "executable": "build/game", "product": "game" }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
+        assert!(!root.join(".eucalyptus/packages").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -14,7 +14,7 @@
   (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
   (`SourceList` import and check), `validate.rs` (rules, budget profiles). Placeholder fallbacks
   live in `euc_asset_pipeline` (`placeholder.rs`, `Content`) with the cook's refusal of missing
-  references (ADB-03, review). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
+  references (ADB-03, done). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
 - `AssetDb::record_write` records an agent's write as provenance; the engine MCP server's
   `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`,
   `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, done).
@@ -23,7 +23,7 @@
 - ADB-05 (review): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
   `Content::read_id` reads a package by id through it.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
-  `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, review).
+  `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
   Settings: 4 keys, 2 live.
 
 ## Work packages
@@ -96,7 +96,7 @@ cooks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `eucalyptus-cook provenance credits` writes a game's `CREDITS.md` from the database
 (third-party authors, licences, source pages), replacing the hand-written file.
@@ -106,6 +106,20 @@ cooks.
 **Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Output is sorted and stable.
+
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-b.md` B5):
+  - An asset whose current entry was a person's or an agent's edit of third-party bytes dropped
+    out of `CREDITS.md`, though an adapted CC-BY asset still needs its credit. `credits` now
+    credits every source with a third-party entry in its history, from the latest third-party
+    entry when the current one is not, and lists it as `(adapted)`.
+  - Authors that differ only by case sorted together but split into several sections; they now
+    share one, headed by the spelling that sorts first.
+  - A carriage return in a provenance string broke its table row; every control character in a
+    cell is now replaced by a space.
+  - The fixture gains an agent-edited CC-BY download, a lower-case "kenney" and a CR in a source
+    URL; the golden is refreshed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B5 and its addendum for PR #550 (B-P1 to B-P3), the fixes merged in #550 (a9241469); record `reviews/done-sweep/ADB-04.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fixes were read at #550's head, merged as a9241469). Every dependency is `done`.
 
 ### ADB-05 Runtime registry (`.mreg`)
 

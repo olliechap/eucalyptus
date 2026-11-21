@@ -30,8 +30,8 @@
   and `io.overlay` are unread).
 - IO-02 (done): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
-- IO-04 (review): read-only `io_stats`, `io_residency`, `io_misses`, `io_mounts` and `io_overlay`
-  tools in `euc_engine_mcp`, and `IoOverlay`, the overlay's streaming page as data. `io.overlay` is
+- IO-04 (done): read-only `io_stats`, `io_residency`, `io_misses`, `io_mounts` and `io_overlay`
+  tools in `euc_io` behind `tools`, registered by `euc_engine_mcp`, and `IoOverlay`, the overlay's streaming page as data. `io.overlay` is
   session scope, so like `io.simulate_device` it cannot be live.
 - IO-01 (done): `sim.rs` has the `ReadBackend` seam (`Io::with_backend`), `SimulatedDevice` with
   the five `io.simulate_device` presets and `SimulatedBackend` on a logical `SimClock`.
@@ -127,7 +127,7 @@ keys are generated in the test, never committed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | IO-02 | review |
+| M1 | S | IO-02 | done |
 
 **Goal.** Agents read queue state, residency by category and recent misses (`io.*` tools), and
 diagnostics' overlay (DIAG-06) has an IO page model.
@@ -139,6 +139,8 @@ diagnostics' overlay (DIAG-06) has an IO page model.
 **Done when.** `cargo test -p euc_io -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Read-only tools only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-a.md` A4, with one deviation accepted: `io.overlay` is a session setting, which the settings check never lets be live (as for IO-01); IO-13 filed; record `reviews/done-sweep/IO-04.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### IO-05 Block compression
 
@@ -603,6 +605,23 @@ admission; it fails on main's scheduler in every run, leaking 120 to 300 KB.
 
 **Still open.** `Io::drop`'s ready drain marks the requests it drops `Cancelled` without counting
 them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
+
+### IO-13 The io tools and the overlay page read the game's IO service
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | IO-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the IO-04 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A4). `euc_engine_mcp`
+registers `IoSurface::new(root)`, an idle service of the server's own that no game reads through,
+so in use the tools report zeros and an empty residency; and nothing draws `IoOverlay` (DIAG-06 is
+done without an IO page). Route the `io_*` tools to a session's `Io` as the other surfaces do, and
+add the client overlay's streaming page.
+
+**Tests.** A session that streams an asset shows it in `io_residency`; the overlay page draws the
+categories.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (agent surface and overlay).
 
 ## Module rules for implementers
 

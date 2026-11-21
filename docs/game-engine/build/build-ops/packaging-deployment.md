@@ -78,6 +78,13 @@ run).
 
 **Review.** No tool uploads or uses a key from the repository; `package_pack` needs a write permission.
 
+**Fixed in the done sweep** (`reviews/done-sweep/batch16-ruling-c.md` C2): `package_pack` took
+`product` unchecked, so `"../../.."` or an absolute path sent the default `out` outside the
+project, and the tool removed `out/image` there before packing. `product` must now be one plain
+folder name (not empty, no `/` or `\`, not `.` or `..`), and `out` must be inside the project
+before anything is removed. Tests: `a_product_cannot_leave_the_project` (a folder outside the
+project survives), `packing_needs_asset_write` (a read-only grant is refused).
+
 ### PKG-03 Server container image
 
 | Milestone | Size | Depends on | Status |

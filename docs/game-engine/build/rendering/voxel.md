@@ -21,7 +21,7 @@
   rectangles, which `Atlas::upload_rects` writes into the texture; `FigureParams` reads
   `voxel.figure_depth` (VOX-04, review).
   `VoxelLod` builds 2x2 and 4x4 block LODs (dominant height, averaged colour) and `upload_lods`
-  registers them as the renderer's mesh LODs (VOX-03, review).
+  registers them as the renderer's mesh LODs (VOX-03, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, run-time edits, a bake processor, the agent
   surface.
 

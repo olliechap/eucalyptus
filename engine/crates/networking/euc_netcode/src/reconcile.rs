@@ -323,6 +323,10 @@ pub struct PredictionClient {
     /// allocated once, and how much of it is in use: until a capture takes it.
     server_states: Vec<u8>,
     server_states_len: usize,
+    /// Test seam (NETC-44, H10): entities whose next compared state goes down the too-old
+    /// branch, as a state older than the history would. Only with `test-net`.
+    #[cfg(feature = "test-net")]
+    forced_too_old: Vec<Entity>,
 }
 
 impl std::fmt::Debug for PredictionClient {
@@ -371,7 +375,33 @@ impl PredictionClient {
             press_saved: Vec::new(),
             server_states: vec![0; crate::capture::CAPTURE_TICK_BYTES],
             server_states_len: 0,
+            #[cfg(feature = "test-net")]
+            forced_too_old: Vec::new(),
         }
+    }
+
+    /// Test seam (NETC-44, H10; `test-net` only): the next server state of `entity` that a
+    /// reconcile compares is used as one older than the history is: the server's value written
+    /// in (`write_server`), counted `too_old`, and no re-simulation. A deterministic stand-in for
+    /// a client whose history ran ahead of its newest state.
+    #[cfg(feature = "test-net")]
+    pub fn force_too_old(&mut self, entity: Entity) {
+        if !self.forced_too_old.contains(&entity) {
+            self.forced_too_old.push(entity);
+        }
+    }
+
+    /// Whether `entity`'s state this reconcile is forced down the too-old branch, once.
+    #[cfg(feature = "test-net")]
+    fn take_forced_too_old(&mut self, entity: Entity) -> bool {
+        let before = self.forced_too_old.len();
+        self.forced_too_old.retain(|e| *e != entity);
+        self.forced_too_old.len() != before
+    }
+
+    #[cfg(not(feature = "test-net"))]
+    fn take_forced_too_old(&mut self, _entity: Entity) -> bool {
+        false
     }
 
     /// Adds the sink that takes predicted components' server values, then, when any are
@@ -1379,7 +1409,8 @@ impl PredictionClient {
                 snap = true;
                 continue;
             }
-            let Some(slot) = self.slot(t).filter(|_| t >= oldest) else {
+            let forced = self.take_forced_too_old(e);
+            let Some(slot) = self.slot(t).filter(|_| t >= oldest && !forced) else {
                 report.too_old += 1;
                 first_snap.get_or_insert((t, "too_old"));
                 let _ = world.insert(e, state(ServerStateOutcome::Snapped));

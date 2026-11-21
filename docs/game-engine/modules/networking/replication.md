@@ -153,7 +153,7 @@
   reordered), full-state requests, and client claims. Server `tests/alloc.rs` stays at 0 with
   owned entities and slots set.
 
-**Done (netcode sinks, REPL-22, review).** `ReplicationSink` (`accepts(&RegisteredComponent,
+**Done (netcode sinks, REPL-22, done).** `ReplicationSink` (`accepts(&RegisteredComponent,
 owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) and
 `ReplicationClient::add_sink`:
 - **Routes.** Each component has an owned and an unowned route, built at `add_sink`. The first
@@ -182,10 +182,10 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Sinks cannot fail.** One that despawns its proxy skips the rest of that proxy's state.
 - **Counts:** `routed` and `routed_removed`.
 
-**Done (dense records and the send path, REPL-21, review).** No wire or behaviour change; every earlier test passes unchanged and `tests/alloc.rs` still counts 0.
+**Done (dense records and the send path, REPL-21, done).** No wire or behaviour change; every earlier test passes unchanged and `tests/alloc.rs` still counts 0.
 - **Per-client records.** Each view's records are 16 bytes of hot fields in a compact list: the NetEntity, `acked` and `covered` as the low 32 bits of their ticks (read back against the newest tick sent), and flags. Every time the send tick moves 2^30 past the last sweep, at once on a jump, stored ticks older than 2^30 are raised to that age, so none can alias; raising rather than clearing keeps idle entities covered. An open-addressed index (linear probing, at most 3/4 full) maps a NetEntity index to its slot in O(1), with the generation checked on every lookup. The `events` bookkeeping sits in a cold side table that only entities with event-stream state or a pending `Spawn` use.
 - **Server tables.** The NetEntity table and the entity-to-NetEntity map are arrays by index. The serialise-once cache finds a change by index, not by searching the change list.
-- **The send path.** `write_snapshot` copies cached bodies 64 bits at a time. Candidates go round-robin in index order, so a message's plan is put in wire order (groups by offset, then index) by a counting pass, with no sort per flush.
+- **The send path.** `write_snapshot` copies cached bodies 64 bits at a time. Candidates go round-robin in index order, so a message's plan is put in wire order (groups by offset, then index) by a counting pass, with no sort per flush. REPL-07 replaced the counting pass with a sort of each message's plan, since priority order is not index order; its cost is REPL-35's.
 - **Order.** Spawns and despawns keep NetEntity order; `Snapshot::entities` is in index order. The per-client walk looks each side up in the other instead of merging two trees.
 - **Memory.** At the P6 shape (150 clients holding 8,000 of 60,000 indices each) the hot records are 19.2 MB; the lookup tables add 6.4 MB, 25.6 MB in all (21.3 bytes per entity), inside the 64 MB server budget.
 - **Pinned bytes.** `every_payload_sent_is_pinned` asserts a digest of every payload a seeded session sends (both modes, loss, spawns, despawns, index reuse, ownership, oversize), generated on `main` before REPL-21. REPL-20 and REPL-07 reuse it.
@@ -197,7 +197,7 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Measured.** `SendReport::reliable_visits` counts the entities the reliable path looks at: 0 on a quiet tick (`a_quiet_tick_visits_no_entity`), and only a new entity when one spawns.
 - **Budget.** `bench_repl_16x60` 0.6 ms a tick (0.62 ms mean, against 0.63 to 0.66 ms on `main` the same hour), split gather 0.10 ms, reliable checks 0.20 ms, snapshot send path 0.33 ms. The bench changes state, not membership, so the walk REPL-20 removes was already skipped there; what is left on the reliable path is each client's comparison of 200 changed entities with its records. REPL-07 takes on the 0.4 ms limit.
 
-**Done (owned entities in every snapshot, REPL-24, review).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
+**Done (owned entities in every snapshot, REPL-24, done).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
 
 **Done (RPCs and validators, REPL-05, done).** Wire version 4 and schema encoding 2, on the
 plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
@@ -446,7 +446,7 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (policy inputs for visibility, ACHT-03, review).** A `RelevancyCandidate` carries its server `source` entity and its `origin` as well as its class, distance and view test, so a policy can read the world about it; the type is `#[non_exhaustive]` and built with `RelevancyCandidate::new`, and `ClientView::new` and `RelevancyVerdicts::new` let a plugin's tests drive a policy directly. Anti-cheat's `VisibilityPolicy` is the first policy outside this crate.
 
-**Done (replay log, REPL-09, review).** The server records the replicated stream to a `.mreplay` file and a reader plays it into a `ReplicationClient` through the functions that apply a live server's messages (REPL-D9). Ruled in `reviews/repl09-plan-review.md` (C1 to C14).
+**Done (replay log, REPL-09, done).** The server records the replicated stream to a `.mreplay` file and a reader plays it into a `ReplicationClient` through the functions that apply a live server's messages (REPL-D9). Ruled in `reviews/repl09-plan-review.md` (C1 to C14).
 - **What is recorded.** `ReplicationServer::start_replay(desc, out)` starts a recording; every `send` in `SendMode::Delta` then appends the tick (`record_tick`) and `finish_replay` returns a `ReplayManifest`. The log is the message stream of a viewer that owns nothing, has no team and sees every entity, in wire version 4: `Spawn`, `Despawn`, `EventState`, snapshot chunks (full or delta) and multicast RPCs. It never holds `OwnerOnly` or `TeamOnly` state, owner slots, `Ownership` messages, client inputs, a `ToServer` RPC, a `ToClient` RPC to one connection, connection ids or addresses. Recording changes no byte any client is sent, and the file does not depend on the clients or the network.
 - **Keyframes and deltas.** A chunk is 10 s of ticks (`ReplayDesc::chunk_ticks`, at most `MAX_CHUNK_TICKS`, 2,400) and starts with a keyframe: a `Spawn` and a full body for every entity. Between keyframes a changed entity is a delta against its last recorded tick, taken from the server's state history while the ring holds it, else a full body. No delta refers to a tick before its chunk's keyframe or outside the ring.
 - **Privacy, deny by default.** `start_replay` refuses (`ReplayPrivacy(names)`) while any public component or multicast RPC has a name that reads as personal data (`PERSONAL_WORDS`, which starts with telemetry's `PII_NAMES`), until the game lists it in `ReplayDesc::exclude` (left out of the log, by name) or `ReplayDesc::public` (recorded on purpose). An `exclude` entry that names nothing registered is `ReplayExclude`. `replay_id` is the host's and opaque.
@@ -1573,6 +1573,7 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | Spawn-to-visible on client for a newly relevant entity | ≤ 1 RTT + 1 send interval | 2 RTT | Integration test |
 | Join-in-progress (150-participant session) full state | ≤ 2 s on 10 Mbit/s | 4 s | Integration test |
 | Replay log write cost on server | ≤ 0.1 ms per tick | 0.3 ms | `bench_replay_append` |
+| Replay log write cost on server, worst tick of the session (each tick's least of three runs) | ≤ 0.3 ms per tick | 0.3 ms | `bench_replay_append_worst` |
 | Server meshing handoff (P7): added latency seen by the owning client during an authority switch | ≤ 1 tick | 1 tick | Mesh test (roadmap P7) |
 | Server meshing handoff (P7): protocol completion (`Prepare` to `Commit` acked) | ≤ 3 ticks | 8 ticks (else `Abort`) | Mesh test |
 | Server meshing: gateway CPU per client | ≤ 30 µs per send | 60 µs | `bench_gateway` |

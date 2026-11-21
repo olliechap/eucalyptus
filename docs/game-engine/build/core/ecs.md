@@ -248,7 +248,7 @@ the executor, decides what may overlap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | ECS-02, MEM-02 | review |
+| M1 | S | ECS-02, MEM-02 | done |
 
 **Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
 
@@ -263,6 +263,8 @@ in 3 archetypes); existing storage tests still pass.
 **Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** Allocation goes through `euc_memory` with the `Ecs` tag, so budgets see it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B7, with ECS-29 filed; record `reviews/done-sweep/ECS-05.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ECS-06 Per-job command buffers and lock-free entity reservation
 
@@ -330,7 +332,7 @@ impl World {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | review |
+| M1 | M | ECS-04 | done |
 
 **Goal.** The module spec's hard-limit budgets are measured by `euc_verify` perf gates, replacing the
 ignored timing tests.
@@ -347,6 +349,11 @@ run under `euc-verify`.
 **Done when.** `cargo run -p xtask -- budgets-sync` lists the ECS rows; `cargo run -p xtask -- ci`.
 
 **Review.** No `assert!(elapsed < …)` in unit tests (README rule 11).
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): ECS-08: run the ECS `bench_*` tests on the reference machine and record samples in `verify/baselines/reference/euc_ecs.json` (all `samples` are empty).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-a.md` A3, its benches and `budgets-sync` logged in `ci-logs/done-sweep/extra-b16.log`; the reference-machine run carried to VER-20; ECS-30 filed for the release hard-limit misses; record `reviews/done-sweep/ECS-08.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### ECS-09 `EntityGuid` and its index
 
@@ -1787,6 +1794,40 @@ override can add a component and take it away again (WPART-10).
 overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
+### ECS-29 Run `euc_ecs`'s chunk tests under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
+`unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
+test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src/chunk.rs` or
+`storage.rs` require it.
+
+**Tests.** The Miri step runs the chunk tests when `chunk.rs` changes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
+
+### ECS-30 ECS hard-limit misses: fix or restate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-08 | todo |
+
+**Goal.** Off the P3b → P4 gate unless a person puts it on. Filed by the ECS-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md`
+A3). The logged release medians (`ci-logs/done-sweep/extra-b16.log`:10 to :41) are past their hard limits by far: iteration
+6.59 ms against 0.6, parallel 2.88 ms against 0.12, spawn of 100k 522 ms against 6, despawn 12.9 ms
+against 4, snapshot 175 ms against 8. Today only a "P1 debt" line in `progress.md` names them. Spawn
+at about 5 µs an entity is the engine's own cost, not the machine's; 1M × 64 B in 0.6 ms may not be
+reachable on any CPU, which is a budget question for a person. Profile each row, then fix it or
+bring the row to a person with the numbers.
+
+**Tests.** Each row's bench, logged in release, within its hard limit or with its new limit
+approved.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
 
 ## Module rules for implementers
 

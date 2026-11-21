@@ -853,6 +853,8 @@ Still open:
 - Person check: MCP-07: run `bench_capture_1080p` (`cargo test --release -p euc_engine_mcp -- --ignored bench_capture_1080p`) on the reference GPU and record the capture's time and size.
 - Person check: VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
 - Person check: MATH-12: run bench_frustum_batch on the reference machine and record its baseline in verify/baselines/reference/euc_math.json (the row exists, with no samples). If it is over the 2.5 ns hard limit there, as it is here, either the row is restated for SSE2 or intrinsic kernels are scheduled (they need euc_math on README §7.3's unsafe list).
+- Person check: ECS-08: run the ECS `bench_*` tests on the reference machine and record samples in `verify/baselines/reference/euc_ecs.json` (all `samples` are empty); a hard-limit miss goes to ECS-30.
+- Person check: TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -934,6 +936,8 @@ Still open:
 - Person check: VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
 - Person check: WPART-14: the overlay in a viewport once something draws DebugDraw in the game window, and whether the pop-in rule matches what a person sees on the P4 world.
 - Person check: MATH-12: run culling_results_are_pinned (euc_math src/query.rs) on an ARM machine and on Windows; GOLDEN_CULL must hold there.
+- Person check: PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
+- Person check: ISO-03: run cargo test -p euc_iso on Windows and on an ARM Mac; its hash goldens use palettes from Ramp::generate (shade.rs:100 to :135, platform powf, cbrt, atan2, sin and cos). A golden that differs there needs a WP that builds ramps through euc_math::det or pins the ramp bytes.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -971,11 +975,26 @@ thread does not hold it, so a new bench cannot forget it. Every `bench_*` and `m
 workspace takes the guard. `gate.perf` passes `--test-threads=1` for benches outside the harness, a
 protected `verify/gates` edit for the qa-lead.
 
+A second instance (`reviews/done-sweep/batch15-ruling-a.md` A6): `ci-logs/done-sweep/extra-b15.log` L5
+to L56, `tests/bench.rs`:639, "the writer fell behind", a status assertion rather than a time. The
+guard is for clean timings and also so that a bench's helper threads (here the replay writer) do
+not compete with other benches' threads. It covers the whole bench body: fixture set-up, every run
+and the helper threads' lifetime, not only the timed region. It is taken with
+`lock().unwrap_or_else(PoisonError::into_inner)`, so a panicking bench does not poison the rest.
+It does not fix tests that are not benches: a fixture shared with ci tests
+(`bench_replay_fixture_smoke`, `_is_the_same_by_value`) keeps any scheduling dependence it has, and
+that is the bench owner's to remove (REPL-09's H2). Inventory, not weakening: list every `assert!`
+in a `bench_*` or `measure_*` across the workspace that depends on wall time or on a helper
+thread's progress; each becomes a recorded row (rule 11) or gets a WP filed. VER-26 must not pass
+its Done when by removing or loosening another WP's assertion: `tests/bench.rs`:639 stays.
+
 **Tests.** Two benches in one binary never overlap (each records its start and end under the
-guard, and the test checks the intervals are disjoint); `record` without the guard fails.
+guard, and the test checks the intervals are disjoint); `record` without the guard fails; a bench
+that panics under the guard, then one that takes it and records.
 
 **Done when.** `cargo test -p euc_replication --release --test bench -- --ignored` passes in its
-default parallel form, logged.
+default parallel form, logged; and one logged run of `gate.perf`'s command over the workspace
+(`cargo test --release --workspace -- --ignored bench_`) in its default form.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
 

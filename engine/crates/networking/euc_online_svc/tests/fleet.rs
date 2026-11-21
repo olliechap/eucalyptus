@@ -12,6 +12,10 @@
 //! - `AgonesFleet` speaks only to a loopback API, sends a `Ready`-only selector with the three
 //!   annotations, and reads every reply case: allocated, `UnAllocated`, contention, malformed,
 //!   refused, timeout, unreachable; and releases by name.
+//!
+//! The `FakeFleet` tests run on a paused clock, so their waits are virtual time and their
+//! assertions about it are exact. The tests over the fake API (real loopback) wait for its
+//! requests with a bounded poll whose deadline only guards a hang; no assertion reads the time.
 #![allow(clippy::disallowed_methods)]
 
 mod common;
@@ -21,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{as_caller, runtime, START_MS};
+use common::{as_caller, START_MS};
 use euc_online::join::{JoinKey, JOIN_KEY_ID};
 use euc_online::{id128_to_wire, wire, AccountId, ImageDigest, MintConfig, RegionId, SessionHost};
 use euc_online_svc::fleet::{
@@ -42,7 +46,28 @@ struct FakeFleet {
     delay: Duration,
     fail: AtomicBool,
     allocations: AtomicUsize,
+    /// When each allocation's delay ended, on the runtime's clock.
+    finished: Mutex<Vec<tokio::time::Instant>>,
     released: Mutex<Vec<String>>,
+}
+
+/// Yields a task gets on a paused clock to let ready tasks run, without moving the clock.
+const SETTLE: usize = 64;
+
+/// A current-thread runtime on a paused clock: time moves only when every task waits on a
+/// timer, and then straight to the next one.
+fn paused() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+async fn settle() {
+    for _ in 0..SETTLE {
+        tokio::task::yield_now().await;
+    }
 }
 
 #[tonic::async_trait]
@@ -50,6 +75,10 @@ impl Fleet for FakeFleet {
     async fn allocate(&self, _request: &AllocationRequest) -> Result<FleetServer, FleetError> {
         let n = self.allocations.fetch_add(1, Ordering::SeqCst) + 1;
         tokio::time::sleep(self.delay).await;
+        self.finished
+            .lock()
+            .unwrap()
+            .push(tokio::time::Instant::now());
         if self.fail.load(Ordering::SeqCst) {
             return Err(FleetError::NoReadyServer);
         }
@@ -73,6 +102,10 @@ impl FakeFleet {
 
     fn released(&self) -> Vec<String> {
         self.released.lock().unwrap().clone()
+    }
+
+    fn finished(&self) -> Vec<tokio::time::Instant> {
+        self.finished.lock().unwrap().clone()
     }
 }
 
@@ -207,7 +240,7 @@ impl Fx {
     /// Lets the release tasks run, then says what the fleet released.
     async fn settle(&self) -> Vec<String> {
         self.sessions.release_ended();
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        settle().await;
         self.fleet.released()
     }
 }
@@ -224,7 +257,7 @@ fn starting(err: &Status) -> bool {
 fn the_first_join_allocates_and_later_joins_reuse_the_server() {
     let f = fx(Duration::ZERO, Duration::from_secs(2));
     let lead = f.account("lead");
-    runtime().block_on(async {
+    paused().block_on(async {
         let id = f.session(lead, &[]).await;
         let first = f.join(lead, &id).await.unwrap();
         let again = f.join(lead, &id).await.unwrap();
@@ -242,7 +275,7 @@ fn two_first_joins_allocate_once() {
     let f = fx(Duration::from_millis(150), Duration::from_secs(2));
     let lead = f.account("lead");
     let other = f.account("other");
-    runtime().block_on(async {
+    paused().block_on(async {
         let id = f.session(lead, &[other]).await;
         let (a, b) = tokio::join!(f.join(lead, &id), f.join(other, &id));
         assert_eq!(endpoint(&a.unwrap()), endpoint(&b.unwrap()));
@@ -254,14 +287,25 @@ fn two_first_joins_allocate_once() {
 fn an_allocation_past_the_callers_wait_is_kept_for_the_retry() {
     let f = fx(Duration::from_millis(300), Duration::from_millis(50));
     let lead = f.account("lead");
-    runtime().block_on(async {
+    paused().block_on(async {
         let id = f.session(lead, &[]).await;
+        let t0 = tokio::time::Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
         let err = f.join(lead, &id).await.unwrap_err();
         assert!(starting(&err), "{err:?}");
+        // The caller waited its 50 ms and no longer.
+        assert_eq!(tokio::time::Instant::now(), ms(50));
         // Still running: another join waits on it and does not start a second.
         assert!(starting(&f.join(lead, &id).await.unwrap_err()));
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(tokio::time::Instant::now(), ms(100));
+        assert_eq!(f.fleet.allocations(), 1);
+        // The allocation ends at the fleet's 300 ms and its server is stored then: a join at
+        // that instant gets it without waiting.
+        tokio::time::sleep_until(ms(300)).await;
+        settle().await;
+        assert_eq!(f.fleet.finished(), [ms(300)]);
         let joined = f.join(lead, &id).await.unwrap();
+        assert_eq!(tokio::time::Instant::now(), ms(300));
         assert_eq!(endpoint(&joined), "127.0.0.1:41001");
         assert_eq!(f.fleet.allocations(), 1);
         assert!(f.fleet.released().is_empty());
@@ -272,11 +316,18 @@ fn an_allocation_past_the_callers_wait_is_kept_for_the_retry() {
 fn ending_during_allocation_releases_the_server() {
     let f = fx(Duration::from_millis(200), Duration::from_millis(20));
     let lead = f.account("lead");
-    runtime().block_on(async {
+    paused().block_on(async {
         let id = f.session(lead, &[]).await;
+        let t0 = tokio::time::Instant::now();
         assert!(starting(&f.join(lead, &id).await.unwrap_err()));
+        // The join's first look is at once and its next one a poll later, past its 20 ms.
+        assert_eq!(tokio::time::Instant::now(), t0 + Duration::from_millis(50));
         f.end(lead).await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(f.fleet.released().is_empty());
+        // The allocation ends at 200 ms into a session that is gone: its server is released.
+        tokio::time::sleep_until(t0 + Duration::from_millis(200)).await;
+        settle().await;
+        assert_eq!(f.fleet.finished(), [t0 + Duration::from_millis(200)]);
         assert_eq!(f.fleet.released(), ["gs-1"]);
         assert_eq!(f.store.placements_len(), 0);
         assert_eq!(f.store.server_buckets(), 0);
@@ -290,7 +341,7 @@ fn a_failed_allocation_answers_no_server_and_the_next_join_tries_again() {
     let f = fx(Duration::ZERO, Duration::from_secs(2));
     let lead = f.account("lead");
     f.fleet.fail.store(true, Ordering::SeqCst);
-    runtime().block_on(async {
+    paused().block_on(async {
         let id = f.session(lead, &[]).await;
         let err = f.join(lead, &id).await.unwrap_err();
         assert_eq!(err.code(), Code::Unavailable);
@@ -309,7 +360,7 @@ fn every_end_path_releases_the_server_once() {
     for path in ["end_session", "party_end", "deletion", "idle_sweep"] {
         let f = fx(Duration::ZERO, Duration::from_secs(2));
         let lead = f.account("lead");
-        runtime().block_on(async {
+        paused().block_on(async {
             let id = f.session(lead, &[]).await;
             f.join(lead, &id).await.unwrap();
             assert_eq!(f.store.server_buckets(), 1, "{path}");
@@ -340,7 +391,7 @@ fn allocations_are_charged_to_the_account_first() {
     let f = fx(Duration::ZERO, Duration::from_secs(2));
     let lead = f.account("lead");
     let other = f.account("other");
-    runtime().block_on(async {
+    paused().block_on(async {
         for _ in 0..ALLOCATION_BURST {
             let id = f.session_or_create(lead).await;
             f.join(lead, &id).await.unwrap();
@@ -376,7 +427,12 @@ impl Fx {
 #[cfg(feature = "tools")]
 mod agones {
     use super::*;
+    use common::runtime;
     use euc_online::{id128_from_wire, SessionId};
+    use std::time::Instant;
+
+    /// A guard against a hang only: no assertion compares a time with it.
+    const HANG: Duration = Duration::from_secs(10);
 
     /// The session id in a `ServerAllocation`'s session, for the annotation checks.
     fn session_id(bytes: &[u8]) -> SessionId {
@@ -512,10 +568,9 @@ mod agones {
         )]);
         assert_eq!(out, Err(FleetError::Refused));
         assert!(!FleetError::Refused.to_string().contains("secret"));
-        let started = std::time::Instant::now();
+        // A reply that never comes ends at the fleet's own deadline.
         let (out, _) = case(vec![Reply::Hang(Duration::from_secs(3))]);
         assert_eq!(out, Err(FleetError::Timeout));
-        assert!(started.elapsed() < Duration::from_secs(2));
         // Nothing listening.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", closed.local_addr().unwrap());
@@ -588,7 +643,15 @@ mod agones {
             assert_eq!(joined.image, vec![9; 32]);
             f.end(lead).await;
             f.sessions.release_ended();
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // The release runs on its own task: wait until the API has had it.
+            let deadline = Instant::now() + HANG;
+            while api.received().len() < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the release never reached the API"
+                );
+                tokio::task::yield_now().await;
+            }
             let got = api.received();
             assert_eq!(got.len(), 2);
             let body: serde_json::Value = serde_json::from_slice(&got[0].body).unwrap();

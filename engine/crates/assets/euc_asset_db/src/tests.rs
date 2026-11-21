@@ -748,8 +748,9 @@ fn a_source_list_imports_as_third_party_provenance_and_stays_consistent() {
     assert!(db.import_source_list(&unknown, &type_of).is_err());
 }
 
-/// The fixture for the credits: three third-party sources (one with two versions), a person's
-/// asset and a generated one.
+/// The fixture for the credits: third-party sources (one with two versions), a person's asset, a
+/// generated one, a CC-BY download an agent then edited, an author spelt in two cases, and a
+/// carriage return inside a source URL.
 fn credits_fixture(dir: &Scratch) -> AssetDb {
     let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
     let mut txn = db.write();
@@ -763,6 +764,23 @@ fn credits_fixture(dir: &Scratch) -> AssetDb {
     old_chair.at_unix_ms = 1;
     let mut tree = third_party(b"tree", "https://quaternius.itch.io/trees", "CC0-1.0");
     tree.attribution = None;
+    // A CC-BY download, then an agent's edit of it as `eucalyptus-cook provenance agent` records
+    // one: the licence carried over, no attribution, and an agent origin.
+    let mut banner = third_party(b"banner", "https://example.org/banners", "CC-BY-4.0");
+    banner.attribution = Some("Ada Banner".into());
+    banner.at_unix_ms = 1;
+    let banner_edit = ProvenanceEntry::new(
+        ContentHash::of(b"banner, recoloured"),
+        Origin::Agent {
+            role: "art".into(),
+            run: "run-1".into(),
+            task: Some("T-2".into()),
+        },
+        "CC-BY-4.0",
+    );
+    // The same author in lower case.
+    let mut crate_ = third_party(b"crate", "https://kenney.nl/assets/crates", "CC0-1.0");
+    crate_.attribution = Some("kenney".into());
     for (path, provenance) in [
         (
             "props/chair.glb",
@@ -780,11 +798,13 @@ fn credits_fixture(dir: &Scratch) -> AssetDb {
             "props/table.glb",
             vec![third_party(
                 b"table",
-                "https://kenney.nl/assets/furniture-kit",
+                "https://kenney.nl/assets/furniture-kit\r| table",
                 "CC0-1.0",
             )],
         ),
         ("nature/tree.glb", vec![tree]),
+        ("ui/banner.png", vec![banner, banner_edit]),
+        ("props/crate.glb", vec![crate_]),
         ("props/lamp.glb", vec![human(b"lamp")]),
         ("props/sign.png", vec![generated(b"sign", "T-1")]),
     ] {
@@ -810,17 +830,59 @@ fn credits_lists_every_third_party_asset_once() {
     assert_eq!(
         assets,
         [
+            "ui/banner.png",
             "props/chair.glb",
             "props/table.glb",
+            "props/crate.glb",
             "nature/tree.glb",
             "fonts/Barlow.ttf"
         ],
-        "by author, then path; no person's or generated asset"
+        "by author ignoring case, then its spelling, then path; no person's or generated asset"
     );
+    // The agent's edit of the CC-BY banner keeps the download's credit, marked adapted.
+    assert_eq!(list[0].author, "Ada Banner");
+    assert_eq!(list[0].licence, "CC-BY-4.0");
+    assert_eq!(list[0].source_url, "https://example.org/banners");
+    assert!(list[0].adapted);
+    assert!(list[1..].iter().all(|credit| !credit.adapted));
     // The chair's latest version credits its current page.
-    assert_eq!(list[0].source_url, "https://kenney.nl/assets/furniture-kit");
+    assert_eq!(list[1].source_url, "https://kenney.nl/assets/furniture-kit");
+    // "Kenney" and "kenney" sit together, the exact spelling breaking the tie.
+    assert_eq!(list[3].author, "kenney");
     // No attribution: the vendor is the author.
-    assert_eq!(list[2].author, "quaternius.itch.io");
+    assert_eq!(list[4].author, "quaternius.itch.io");
+}
+
+/// An asset downloaded twice (a new version of the pack) and then edited is credited from the
+/// later download, marked adapted.
+#[test]
+fn an_edited_asset_is_credited_from_its_latest_download() {
+    let dir = Scratch::new("credits_latest");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let mut v1 = third_party(b"rock v1", "https://example.org/rocks-1", "CC-BY-3.0");
+    v1.attribution = Some("Old Name".into());
+    v1.at_unix_ms = 1;
+    let mut v2 = third_party(b"rock v2", "https://example.org/rocks-2", "CC-BY-4.0");
+    v2.attribution = Some("New Name".into());
+    v2.at_unix_ms = 2;
+    let mut edit = human(b"rock, edited");
+    edit.at_unix_ms = 3;
+    dir.file("nature/rock.glb", b"nature/rock.glb");
+    txn.create(NewAsset {
+        path: "nature/rock.glb".into(),
+        type_id: types::SCENE.into(),
+        importer: importer("gltf"),
+        provenance: vec![v1, v2, edit],
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    let list = credits(&db);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].author, "New Name");
+    assert_eq!(list[0].licence, "CC-BY-4.0");
+    assert_eq!(list[0].source_url, "https://example.org/rocks-2");
+    assert!(list[0].adapted);
 }
 
 #[test]
@@ -830,14 +892,21 @@ fn credits_markdown_matches_its_golden() {
     let md = credits_markdown("Test Game", &credits(&db));
     let golden = "# Credits
 
-Test Game uses 4 third-party assets by 3 authors. This file is generated from the asset database by `eucalyptus-cook provenance credits`; do not edit it by hand.
+Test Game uses 6 third-party assets by 4 authors. This file is generated from the asset database by `eucalyptus-cook provenance credits`; do not edit it by hand.
+
+## Ada Banner
+
+| Asset | Licence | Source |
+|---|---|---|
+| ui/banner.png (adapted) | CC-BY-4.0 | https://example.org/banners |
 
 ## Kenney
 
 | Asset | Licence | Source |
 |---|---|---|
 | props/chair.glb | CC0-1.0 | https://kenney.nl/assets/furniture-kit |
-| props/table.glb | CC0-1.0 | https://kenney.nl/assets/furniture-kit |
+| props/table.glb | CC0-1.0 | https://kenney.nl/assets/furniture-kit \\| table |
+| props/crate.glb | CC0-1.0 | https://kenney.nl/assets/crates |
 
 ## quaternius.itch.io
 
@@ -852,6 +921,8 @@ Test Game uses 4 third-party assets by 3 authors. This file is generated from th
 | fonts/Barlow.ttf | OFL-1.1 | https://fonts.google.com/specimen/Barlow |
 ";
     assert_eq!(md, golden);
+    // One line per row: no CR or LF from provenance gets into a cell.
+    assert!(!md.contains('\r'));
     // Reopening the database gives the same bytes.
     let reopened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
     assert_eq!(credits_markdown("Test Game", &credits(&reopened)), md);

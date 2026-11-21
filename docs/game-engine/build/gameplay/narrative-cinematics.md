@@ -14,10 +14,10 @@
 - `dialogue`: `Dialogue` lines with breaks and ends, `{PLAYER}`-style fills, `TextBox` that types,
   scrolls and pages, and `End::Choice` with `TextBox::choice` and `answer` (NARR-01, done).
 - `conversation`: `DialogueGraph` lines, choices and events, `DialogueRunner` with subtitles, voice
-  ids and barks with cooldowns (NARR-04, review).
+  ids and barks with cooldowns (NARR-04, done).
 - `quest`: `QuestSource` RON cooked to `QuestGraph` with a cycle check and the `.mqst` file;
   `MissionJournal` with a dirty queue, gates, branches, checkpoints and closed-enum effects
-  (NARR-02, review).
+  (NARR-02, done).
 - `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob,
   keyed by authored ids so it loads into a patched mission, and `save::JournalSaves`,
   gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
@@ -144,7 +144,7 @@ that plays a sample mission headless with bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NARR-02, REPL-04 | review |
+| P3b | M | NARR-02, REPL-04, REPL-06, REPL-10 | review |
 
 **Goal.** The journal replicates objective state to clients with late-join catch-up.
 
@@ -203,8 +203,9 @@ that plays a sample mission headless with bots.
 - Not built: branch answers (`choices`), the active dialogue line id, and the mission system
   adding replication by itself (the game's server setup calls `add_journal_replication` after
   `add_mission_system`).
-- Provisional on: NARR-02, REPL-04, REPL-06 (the global class), REPL-10 (join in progress)
-  (review).
+- Provisional on: REPL-06 (the global relevancy class `mission_journal` uses) and REPL-10 (join in
+  progress, which delivers the journal to a late joiner), both at review
+  (`reviews/done-sweep/batch15-ruling-c.md` C8).
 
 ### NARR-08 Race and challenge definitions
 
@@ -283,6 +284,8 @@ world.
   bound shows at authoring time (N3).
 - If `euc_replication` re-exports `NetCodec`, `BitReader` and `BitWriter`, use the re-export and
   drop `euc_narrative`'s direct `euc_transport` edge (N5).
+- `NetObjectives::get` and `encode` treat a `len` above `MAX_NET_OBJECTIVES` as invalid rather than
+  indexing past the arrays (a reflected value can carry one; `reviews/done-sweep/batch15-ruling-c.md` C8).
 
 **Spec.** Data formats and schemas, the NARR-07 Resolution.
 

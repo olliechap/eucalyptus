@@ -14,7 +14,7 @@
   three tonemappers, CAS sharpening, colour-vision correction and simulation, the flash limiter,
   profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
-  MCP server (POST-01, review). The reduced-motion profile and profile combining, the stricter
+  MCP server (POST-01, done). The reduced-motion profile and profile combining, the stricter
   rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
@@ -35,7 +35,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Sharpening reads its neighbours before the grade (one LUT read a pixel), and `post.*` tools
 read the stack, exposure and pass timings and capture a stage.
@@ -45,6 +45,8 @@ read the stack, exposure and pass timings and capture a stage.
 **Done when.** `cargo test -p euc_post -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** CPU reference `cas_sharpen` updated if the order changes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C8, with the spec's "measured 0.044, bound 0.06" nit applied; record `reviews/done-sweep/POST-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### POST-02 Accessibility review packet
 
@@ -66,6 +68,16 @@ Still open:
   packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
   questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
   compliance claim, so a delegated review cannot close this.
+- Fixed in the done sweep (`reviews/done-sweep/batch16-ruling-c.md` C9, doc only): the
+  player-facing help of `r.post.flash_limiter` and the module spec's feature list no longer say the
+  limiter follows the Harding thresholds. The packet now compares the 10%-a-frame relative limit with
+  the Harding and ITU-R BT.1702 definitions (5 Hz at 60 fps still swings 1.78:1), adds the worst
+  cases at 144 and 240 fps, describes the GPU path (a black frame meters to bin 0, so the next frame
+  is limited; the limiter inherits the metering mode's weights, and `Spot` sees only the centre),
+  and notes the likely source of the 0.7 shift weights (Fidaner et al. 2005). The person check above
+  is still open: run the clips on the GPU path at 60 fps and at 144 fps or more through a
+  Harding-type analyser on a calibrated display, rule on the threshold and the matrices, and record
+  the reviewer, the date, the display and the verdict in the packet's "reviewer's record" and here.
 
 ### POST-03 TAAU and render scale
 

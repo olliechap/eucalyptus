@@ -66,7 +66,11 @@ pub struct AuditEntry {
 const MAX_ARGS_BYTES: usize = 2048;
 /// Error messages are cut to this many bytes, so every line stays well under [`TAIL_WINDOW`].
 const MAX_ERROR_BYTES: usize = 1024;
-/// How much of a segment's end is read to find its last line.
+/// The tool name, client and token id are cut to this many bytes: a client sends the tool
+/// name, unknown names included, and over HTTP it may be megabytes long.
+const MAX_NAME_BYTES: usize = 256;
+/// How much of a segment's end is read first to find its last line; [`last_line`] reads
+/// further back when a line is longer.
 const TAIL_WINDOW: u64 = 16 * 1024;
 
 impl AuditEntry {
@@ -293,6 +297,9 @@ impl AuditLog {
                     || now.saturating_sub(header.opened_ms) >= self.settings.segment_ms
             }
         };
+        // A last seq with no successor (a damaged or crafted segment) ends the segment too.
+        let roll = roll
+            || matches!(&live, Live::Chained { last_seq: Some(seq), .. } if seq.checked_add(1).is_none());
         if roll {
             if let Live::Chained { last_seq, .. } = &live {
                 self.seal_live(*last_seq)?;
@@ -311,7 +318,10 @@ impl AuditLog {
                 header,
                 ..
             } => (
-                last_seq.map_or(header.first_seq, |s| s + 1),
+                // Not `None`: a last seq of `u64::MAX` rolled the segment above.
+                last_seq
+                    .map_or(Some(header.first_seq), |s| s.checked_add(1))
+                    .unwrap_or(0),
                 hash_hex(&last_line),
             ),
             _ => {
@@ -332,6 +342,11 @@ impl AuditLog {
         let mut entry = entry.clone();
         if let Some(error) = &mut entry.error {
             truncate(error, MAX_ERROR_BYTES);
+        }
+        truncate(&mut entry.tool, MAX_NAME_BYTES);
+        truncate(&mut entry.client, MAX_NAME_BYTES);
+        if let Some(token) = &mut entry.token {
+            truncate(token, MAX_NAME_BYTES);
         }
         entry.seq = Some(seq);
         entry.prev = Some(prev);
@@ -394,7 +409,12 @@ impl AuditLog {
             return (0, String::new());
         };
         let next = match serde_json::from_slice::<Marker>(&line) {
-            Ok(Marker::Seal(seal)) => seal.last_seq.map_or(0, |s| s + 1),
+            // A sealed last seq of `u64::MAX` has no successor: the chain starts again at 0,
+            // which `verify` reports as a gap.
+            Ok(Marker::Seal(seal)) => seal
+                .last_seq
+                .map_or(Some(0), |s| s.checked_add(1))
+                .unwrap_or(0),
             _ => 0,
         };
         (next, hash_hex(&line))
@@ -638,17 +658,22 @@ enum Live {
     },
 }
 
-/// The last complete line of `file`, which is `len` bytes long.
+/// The last complete line of `file`, which is `len` bytes long. It reads the last
+/// [`TAIL_WINDOW`] bytes, and doubles the window until it finds the line's start or reaches the
+/// start of the file, so a line of any length is found.
 fn last_line(file: &mut File, len: u64) -> io::Result<Option<Vec<u8>>> {
-    let start = len.saturating_sub(TAIL_WINDOW);
-    file.seek(SeekFrom::Start(start))?;
-    let mut tail = Vec::with_capacity((len - start) as usize);
-    file.read_to_end(&mut tail)?;
-    let body = tail.strip_suffix(b"\n").unwrap_or(&tail);
-    match body.iter().rposition(|b| *b == b'\n') {
-        Some(at) => Ok(Some(body[at + 1..].to_vec())),
-        None if start == 0 => Ok(Some(body.to_vec())),
-        None => Ok(None),
+    let mut window = TAIL_WINDOW;
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        let mut tail = Vec::with_capacity((len - start) as usize);
+        file.read_to_end(&mut tail)?;
+        let body = tail.strip_suffix(b"\n").unwrap_or(&tail);
+        match body.iter().rposition(|b| *b == b'\n') {
+            Some(at) => return Ok(Some(body[at + 1..].to_vec())),
+            None if start == 0 => return Ok(Some(body.to_vec())),
+            None => window = window.saturating_mul(2),
+        }
     }
 }
 
@@ -695,4 +720,25 @@ pub(crate) fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_line_is_found_however_long_it_is() {
+        let dir = std::env::temp_dir().join(format!("euc_audit_last_line_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("segment.jsonl");
+        // A line longer than the first window read, as a log written before names were capped
+        // may hold.
+        let long = "y".repeat(TAIL_WINDOW as usize * 3 + 7);
+        fs::write(&path, format!("first\n{long}\n")).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert_eq!(last_line(&mut file, len).unwrap(), Some(long.into_bytes()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

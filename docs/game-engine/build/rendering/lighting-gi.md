@@ -14,7 +14,7 @@
   with a CPU oracle, GGX/Lambert resolve, stabilised sun cascades, spot and point shadows, GTAO,
   SSGI, temporal and à-trous denoiser, L2 SH probe volumes and `bake_probes`. 15 of 27 settings
   live; GPU tests on the software driver. Slope-scaled raster bias on shadow casters, and
-  `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, review).
+  `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, done).
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
@@ -22,11 +22,11 @@
 - Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
   (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
-  `bench_city_night_signs` (LGT-05, review).
+  `bench_city_night_signs` (LGT-05, done).
 - The forward light for translucent passes (REND-07, done): the directional lights and sky
   published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
   and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
-  probes (LGT-14, review).
+  probes (LGT-14, done).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,
@@ -38,7 +38,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Raster slope-scaled depth bias for shadow maps (less acne on grazing surfaces) and `light.*`
 tools (list lights, read shadow and GI settings, pass timings).
@@ -48,6 +48,8 @@ tools (list lights, read shadow and GI settings, pass timings).
 **Done when.** `cargo test -p euc_lighting -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Peter-panning checked on the existing shadow goldens.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C6 (sample, passed); record `reviews/done-sweep/LGT-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### LGT-02 Real-GPU budget measurement
 

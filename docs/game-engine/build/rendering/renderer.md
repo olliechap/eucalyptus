@@ -28,15 +28,15 @@
 - Translucency (REND-07): `translucency.rs` with `TranslucencyFeature` at `Translucency`, a CPU
   cull and back-to-front sort per view, `MATERIAL_FLAG_TRANSLUCENT`, `TranslucentDraw` and the
   default translucent pipelines, and `ForwardLight`, the sun and sky forward passes are lit by.
-- Forward lighting v2 (LGT-14, review): `forward_light.rs`, the forward-lighting contract
+- Forward lighting v2 (LGT-14, done): `forward_light.rs`, the forward-lighting contract
   (six `forward.*` graph names, `ForwardViewLight`, `ForwardLocalLight`, group 2 bindings 2..=9,
   `ForwardLightReads` with fallbacks from `GpuScene::forward_bindings`) and its CPU twin.
 - GPU scene deltas fill the RHI staging ring in place (`Device::write_buffer_with`); `FrameReport::staging`
   carries the ring's stats (RHI-06).
-- The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
+- The `visbuffer` pipeline (REND-06, done): `visbuffer.rs` with `VisBufferFeature`, the id raster,
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
   A feature that creates `vis.ids` produces the ids instead, and the renderer classifies them;
-  geometry's culling does, with culled instances and meshlets (GEOM-13, review).
+  geometry's culling does, with culled instances and meshlets (GEOM-13, done).
 - Two-sided default materials (REND-16, done): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
 - Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the

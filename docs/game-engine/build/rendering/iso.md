@@ -530,7 +530,7 @@ skipped here: no adapter).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-08 | review |
+| P3c | M | ISO-08 | done |
 
 **Goal.** Baked scenery with parts that move (leaves and grass tufts swaying at about 8 steps a
 second) and marks added after the bake (a stain on the ground), without baking again.
@@ -599,6 +599,8 @@ applied in the order they were added.
 **Built (review).** As above, in `frame.rs` and `bake.rs`. Swaying draws are drawn one sway at a
 time at bake, so each texel keeps its own; a chunk's bytes count its flutter texels. Tests as
 listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C6; record `reviews/done-sweep/ISO-09.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ISO-10 Ground pass
 
@@ -670,7 +672,7 @@ calls it once a pixel of its raster, at bake.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-08 | review |
+| P3c | S | ISO-08 | done |
 
 **Goal.** Roofs and canopies in front of the player thin to a dither inside an ellipse around
 them, and the player and close chasers show as a dithered silhouette through anything in front.
@@ -727,6 +729,8 @@ under layer; only one layer falls through, so a cut roof over a nearer wall show
 `cut_near` also takes the projection (the dither is fixed to the world), and the cut skips
 texels no higher than `above`, since in this view the ground in front of a point is nearer than
 it too.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C7; record `reviews/done-sweep/ISO-11.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ISO-12 Pose blend and bone mask
 
@@ -885,7 +889,7 @@ as they were; these are for an iso frame.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-04, ISO-10 | review |
+| P3c | S | ISO-04, ISO-10 | done |
 
 **Goal.** A gabled roof's ends in the wall's colour without an extra primitive, and shadows
 from rough stand-in casters that fall only where they should (the ground), not on the props'
@@ -933,6 +937,8 @@ impl IsoFrame {
 ground flag is set by the ground pass only, so a ground made of boxes needs `Paints`.
 
 **Built (review).** As above. Tests as listed. Every earlier golden passes unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C2 (sample, passed), with its Review caveat added to the module spec; record `reviews/done-sweep/ISO-15.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ISO-16 Baked shadows of static scenery
 
@@ -1077,7 +1083,7 @@ used it. A ramp without grain shades as before, bit for bit.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-08, ISO-10 | review |
+| P3c | S | ISO-08, ISO-10 | done |
 
 **Goal.** Where an unseen tree stands in front of an unseen house, the pixel still falls through
 to ground, not fog.
@@ -1118,6 +1124,8 @@ impl ChunkCache { pub fn with_ground_layer(self) -> Self; pub fn has_ground_laye
 unchanged.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C5; record `reviews/done-sweep/ISO-19.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ## From the fourth round of feedback (ISO-20 to ISO-22)
 

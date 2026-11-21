@@ -23,20 +23,20 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, done): tonic with gRPC-Web, an in-memory
   store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
-- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, review): one
+- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, done): one
   rules module the fake and the service share, behind the same fail-closed authenticator, with
   the social record in the export and the deletion cascade.
-- Private sessions and join tokens on `Sessions` (ONLN-04, review): the party as the access
+- Private sessions and join tokens on `Sessions` (ONLN-04, done): the party as the access
   list, a join token under a per-session key in the connect token's `user_data`, `JoinGate` for
   dedicated servers, and per-account and per-server mint limits held within half of a server's
   used-token cache.
 - The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
-  `online.*` settings (ONLN-15, review).
+  `online.*` settings (ONLN-15, done).
 - Per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and connection
   limits, a call timeout, a two-phase connection age and an idle close on the gRPC server, the
-  operator's limits as live settings (ONLN-16, review).
+  operator's limits as live settings (ONLN-16, done).
 - Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
-  by digest, with the session's join key in the allocation (ONLN-05, review).
+  by digest, with the session's join key in the allocation (ONLN-05, done).
 - The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local
   kind cluster from the non-tools image (ONLN-18, review).
 - **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every
@@ -306,7 +306,7 @@ the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-04, PKG-03, ONLN-15, ONLN-16 | review |
+| P3b | L | ONLN-04, PKG-03, ONLN-15, ONLN-16 | done |
 
 Resolution (delegated review, 2026-11-13; reviews/onln05-expansion-review.md): the outline row
 was about 2.5 L and is split in three. The beacon's reply cap, the region list and the live
@@ -336,7 +336,7 @@ the cluster is down, with the log in the Built note; the ruling's mutations (R10
 **Review.** Deploying outside a local cluster is a person's step. No beacon is reachable outside a
 local cluster until the per-source cap is in. The PR gets its own key-handling review against R1.
 
-**Built.** Provisional on: ONLN-15 and ONLN-16 (`review`) and PKG-03 (`review`). The
+**Built.** The
 module spec's Implementation status describes the code; this note gives what the review needs.
 
 - **Key delivery (R1).** The allocation carries exactly the three annotations; the server reads
@@ -422,9 +422,10 @@ module spec's Implementation status describes the code; this note gives what the
   `UnAllocated`, contention retry, malformed, timeout, two first joins allocate once, an
   allocation past the caller's wait kept for the retry, ending during allocation, a failed
   allocation then a retry, every end path releasing once, the allocation bucket, the selector
-  and annotations, the loopback guard), the fake sidecar (`euc_online/tests/agones.rs`, 6 tests:
-  call order, health continuing after `Allocated`, a refused connection, a malformed
-  `GameServer`, the token check, the unjoined shutdown), the annotation and reply readers'
+  and annotations, the loopback guard), the fake sidecar (`euc_online/tests/agones.rs`, 7 tests:
+  call order, health continuing after `Allocated`, a refused connection, a poll that never
+  waits for a held call, a malformed `GameServer`, the token check, the unjoined shutdown), the
+  annotation and reply readers'
   unit tests, the key-leak test and `the_agones_fleet_flags_are_checked`,
   `the_agones_fleet_needs_tools`.
 - **Mutations (R10)**, each caught by a test: `Ready` sent again after `Allocated`, a blocking
@@ -451,7 +452,9 @@ module spec's Implementation status describes the code; this note gives what the
   extensions servers' logs (14,897 bytes searched), and each beacon answered 20 of 200 pings from
   one source (burst 20). `down.sh` deleted the cluster and its keys, and `run.sh`'s check found
   no join-key annotation value in the log. The first run (`onln05-cluster-92312341.log`, before
-  the review fixes) is superseded.
+  the review fixes) is superseded. The run at ONLN-18 PR 2's fix head f590d5a4
+  (`ci-logs/onln18-pr2-fix-cluster.log`, squash-merged as 63deb678, the online crates and `cluster/`
+  unchanged since) ran both tests again on main's online code (`reviews/done-sweep/batch14-ruling-b.md` B2.4).
 
 - **A known gap: a stale placement.** When a server shuts itself down (its player left, nobody
   joined in time, or its agent failed), the services still hold its placement until the session
@@ -465,6 +468,24 @@ signed off `Cargo.lock` (`serde_json` edges for `euc_online` and `euc_online_svc
 delegated role); the init image, the cgroup v1 warning, the two host-specific settings and the
 label selector are accepted as recorded above.
 
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-b.md` B2.1, rule 11): the
+  WP's tests no longer sleep or assert on wall time.
+  - `agones.rs` drives the agent inline (`driver.drive()` after a poll that leaves a call
+    queued), so calls and outcomes follow simulated milliseconds; the 50 ms per-poll and 3 s
+    thresholds are gone. That a poll never blocks is shown by structure: the fake sidecar holds
+    `/ready` unanswered while the driver waits inside it on its own thread, and 1,000 polls on
+    the test thread each return `Idle`, make no call and find the driver's call still waiting
+    before and after; a run whose call ended first (the test thread stalled past the call's
+    deadline) is run again, under a hang guard.
+  - `fleet.rs`'s `FakeFleet` tests run on a paused clock and assert virtual time exactly: a join
+    answers `STARTING` at its wait (50 ms, then 100 ms), the allocation ends and its server is
+    stored at the fleet's 300 ms, and a session that ended meanwhile has its server released at
+    the fleet's 200 ms. `settle` yields instead of sleeping.
+  - The fake-API tests and `join_keys.rs` wait for the release with a bounded poll on the
+    requests the API received, whose deadline only guards a hang; the 2 s check on a hung reply
+    is dropped, since the `Timeout` outcome is the assertion.
+  - ONLN-16 is added to Depends on (B2.2).
+
 **Still open (before any fleet beyond the local kind cluster).**
 - Zeroise `JoinKey` and `SessionJoinKey` on drop and wipe the transient key copies (ONLN-20).
 - The services refuse a game server name they already allocated, so a server that says `Ready`
@@ -472,12 +493,13 @@ label selector are accepted as recorded above.
 - Replace the `alpine/kubectl` init step with an engine-built static copier packed `FROM
   scratch` (PKG-16).
 - An image label in the selector, so a Fleet rollout cannot hand out a server on the old image
-  under the new digest, and image names that do not point at `docker.io` (the deployment WP).
+  under the new digest, and image names that do not point at `docker.io` (ONLN-24).
 - The expansion ruling's checks: the subjects that can get, list or watch gameservers, etcd
-  encryption at rest, and the audit level for `agones.dev`.
+  encryption at rest, and the audit level for `agones.dev` (ONLN-24).
 
-**Person checks.** Deploying anywhere but a local kind cluster stays a person's step. A person
-marks ONLN-05 done.
+- Carried to ONLN-24 (delegated review, Decision Maker, 2026-11-21): deploying anywhere but a local kind cluster stays a person's step (`reviews/done-sweep/batch14-ruling-b.md` B2.6). "A person marks ONLN-05 done" is met by this delegated marking.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B2 and its addendum for PR #550 (B-P4 to B-P6), the fixes merged in #550 (a9241469), the R9 mutation caught in `ci-logs/b14-review-fixes-f2f29426.log`; the cluster runs `onln05-cluster-7a78672a.log` and `onln18-pr2-fix-cluster.log` (at f590d5a4) meet the Done when (B2.4); its deployment person check is carried to ONLN-24 (B2.6); record `reviews/done-sweep/ONLN-05.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fixes were read at #550's head, merged as a9241469). Every dependency is `done`.
 
 ### ONLN-06 Region ping beacons
 

@@ -57,8 +57,11 @@ struct SourceEntry {
 /// TRAN-17's amendment to TRAN-02 (reviews/tran17-plan-review.md): a token bucket per exact
 /// source address (IP and port) on an IO thread, at twice `net.recv_datagrams_per_s`, with no
 /// MNP parsing. It only catches gross floods: an honest client sends at most half of it. Its
-/// drops count in `io_source_drops`, which never reaches a connection, a ban or anti-cheat. A
-/// table full of active sources admits the datagram (fail open).
+/// drops count in `io_source_drops`, which never reaches a connection, a ban or anti-cheat. No
+/// source is admitted without an entry: when every slot of its probe window holds an active
+/// source, the one seen least recently gives way (batch 14 done sweep, PR #550 A-P2). A
+/// flooding source refreshes its entry with every datagram, so it is the freshest in its
+/// window and keeps its budget; an evicted source comes back with a full bucket less one.
 struct SourceBudget {
     entries: Box<[Option<SourceEntry>]>,
     per_s: f64,
@@ -74,23 +77,17 @@ impl SourceBudget {
         }
     }
 
-    fn hash(from: SocketAddr) -> usize {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        let mut eat = |b: u8| h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-        match from.ip() {
-            std::net::IpAddr::V4(ip) => ip.octets().into_iter().for_each(&mut eat),
-            std::net::IpAddr::V6(ip) => ip.octets().into_iter().for_each(&mut eat),
-        }
-        from.port().to_le_bytes().into_iter().for_each(&mut eat);
-        h as usize
-    }
-
-    /// Whether a datagram from `from`, received at `at`, may go to the inbox.
-    fn admit(&mut self, from: SocketAddr, at: Instant) -> bool {
-        let start = Self::hash(from);
+    /// Whether a datagram from `from`, received at `at`, may go to the inbox. `key` is
+    /// [`source_key`] of `from` under the IO's hasher, random at bind, so no client can compute
+    /// which entries its ports land in and aim them at the fail-open path (batch 14 done sweep,
+    /// A5.1). The probe wraps, so a key near `u64::MAX` cannot overflow it.
+    fn admit(&mut self, key: u64, from: SocketAddr, at: Instant) -> bool {
+        let start = key as usize;
         let mut free = None;
+        // The active entry seen least recently, taken over when the window has no free slot.
+        let mut oldest: Option<(usize, Instant)> = None;
         for i in 0..SOURCE_PROBES {
-            let slot = (start + i) % SOURCE_SLOTS;
+            let slot = start.wrapping_add(i) % SOURCE_SLOTS;
             match &mut self.entries[slot] {
                 Some(e) if e.from == from => {
                     let elapsed = at.saturating_duration_since(e.last).as_secs_f64();
@@ -105,19 +102,24 @@ impl SourceBudget {
                 Some(e) if at.saturating_duration_since(e.last) >= SOURCE_IDLE => {
                     free.get_or_insert(slot);
                 }
-                Some(_) => {}
+                Some(e) => {
+                    if oldest.is_none_or(|(_, last)| e.last < last) {
+                        oldest = Some((slot, e.last));
+                    }
+                }
                 None => {
                     free.get_or_insert(slot);
                 }
             }
         }
-        if let Some(slot) = free {
-            self.entries[slot] = Some(SourceEntry {
-                from,
-                tokens: self.burst - 1.0,
-                last: at,
-            });
-        }
+        let slot = free
+            .or(oldest.map(|(slot, _)| slot))
+            .expect("a window of SOURCE_PROBES slots");
+        self.entries[slot] = Some(SourceEntry {
+            from,
+            tokens: self.burst - 1.0,
+            last: at,
+        });
         true
     }
 }
@@ -259,6 +261,15 @@ struct Admission {
     hasher: RandomState,
 }
 
+impl Admission {
+    /// A datagram from `from` at `at` against its source's budget: whether it goes on, and the
+    /// source's keyed [`source_key`], which the confirmed set looks up too.
+    fn source(&mut self, from: SocketAddr, at: Instant) -> (bool, u64) {
+        let key = source_key(&self.hasher, from);
+        (self.source.admit(key, from, at), key)
+    }
+}
+
 /// The slots an inbox moves between its IO thread and the endpoint.
 struct Queues {
     /// Received datagrams, oldest first, waiting for the endpoint.
@@ -339,11 +350,12 @@ impl Inbox {
                     continue;
                 }
                 let from = slot.from();
-                if !admit.source.admit(from, read_at) {
+                let (admitted, key) = admit.source(from, read_at);
+                if !admitted {
                     shed += 1;
                     continue;
                 }
-                let confirmed = admit.confirmed.contains(source_key(&admit.hasher, from));
+                let confirmed = admit.confirmed.contains(key);
                 if !confirmed {
                     if q.unconfirmed >= self.unconfirmed_cap {
                         cap_shed += 1;
@@ -1117,6 +1129,67 @@ mod tests {
         confirmed: 16,
     };
 
+    /// The key the IO thread gives a source, under one hasher for the whole test run.
+    fn test_key(from: SocketAddr) -> u64 {
+        static HASHER: std::sync::LazyLock<RandomState> =
+            std::sync::LazyLock::new(RandomState::new);
+        source_key(&HASHER, from)
+    }
+
+    impl SourceBudget {
+        fn admit_addr(&mut self, from: SocketAddr, at: Instant) -> bool {
+            self.admit(test_key(from), from, at)
+        }
+    }
+
+    /// Batch 14 done sweep, A5.1: the budget's slots come from the IO's keyed hash, random at
+    /// bind, so two binds (two hashers) put one source in different slots, and nothing in the
+    /// address alone says where. Every IO thread of one bind shares its hasher.
+    #[test]
+    fn a_sources_slots_come_from_a_keyed_hash() {
+        let t0 = Instant::now();
+        let from = SocketAddr::from(([203, 0, 113, 7], 40_000));
+        let slot_of = |admit: &mut Admission| {
+            assert!(admit.source(from, t0).0);
+            admit
+                .source
+                .entries
+                .iter()
+                .position(|e| e.is_some_and(|e| e.from == from))
+                .unwrap()
+        };
+        // Two hashers can agree on a slot by chance (1 in 4,096): eight in a row cannot.
+        let first = slot_of(&mut admission(UNLIMITED));
+        assert!(
+            (0..8).any(|_| slot_of(&mut admission(UNLIMITED)) != first),
+            "one address always lands in slot {first}: the hash is not keyed"
+        );
+    }
+
+    /// Batch 14 done sweep, A5.1: a key near `u64::MAX` probes across the wrap, in a debug build
+    /// too, and the entries it makes are found again.
+    #[test]
+    fn a_key_at_the_top_of_the_range_probes_across_the_wrap() {
+        let t0 = Instant::now();
+        let mut b = SourceBudget::new(4000, 2);
+        for (i, key) in (u64::MAX - 3..=u64::MAX).enumerate() {
+            let from = SocketAddr::from(([10, 9, 0, i as u8], 1));
+            assert!(b.admit(key, from, t0));
+            assert!(b.admit(key, from, t0), "its burst of two");
+            assert!(!b.admit(key, from, t0), "found again, past its burst");
+        }
+        // Every probe window of a key at u64::MAX is taken: the fifth source wraps to slot 0
+        // onwards and still gets an entry.
+        let wrapped = SocketAddr::from(([10, 9, 1, 0], 1));
+        assert!(b.admit(u64::MAX, wrapped, t0));
+        let slot = b
+            .entries
+            .iter()
+            .position(|e| e.is_some_and(|e| e.from == wrapped))
+            .unwrap();
+        assert!(slot < SOURCE_PROBES, "slot {slot}");
+    }
+
     fn admission(limits: Limits) -> Admission {
         Admission {
             source: SourceBudget::new(limits.source.0, limits.source.1),
@@ -1140,34 +1213,85 @@ mod tests {
         let t0 = Instant::now();
         let a = SocketAddr::from(([10, 0, 0, 1], 5000));
         let other = SocketAddr::from(([10, 0, 0, 1], 5001));
-        let admitted = (0..3000).filter(|_| b.admit(a, t0)).count();
+        let admitted = (0..3000).filter(|_| b.admit_addr(a, t0)).count();
         assert_eq!(admitted, 1000, "the burst");
-        assert!(b.admit(other, t0), "another port is another source");
+        assert!(b.admit_addr(other, t0), "another port is another source");
         // 100 ms later: 400 more.
         let t1 = t0 + Duration::from_millis(100);
-        assert_eq!((0..3000).filter(|_| b.admit(a, t1)).count(), 400);
+        assert_eq!((0..3000).filter(|_| b.admit_addr(a, t1)).count(), 400);
         // An earlier stamp refills nothing.
-        assert!(!b.admit(a, t0));
+        assert!(!b.admit_addr(a, t0));
         // Fill every probe slot of a fresh source's hash with active sources, then let them
         // idle: the fresh source takes one over.
         let mut tiny = SourceBudget::new(4000, 1000);
         let mut used = 0;
         for port in 0..u16::MAX {
             let s = SocketAddr::from(([10, 0, 0, 2], port));
-            tiny.admit(s, t0);
+            tiny.admit_addr(s, t0);
             used += 1;
             if tiny.entries.iter().all(Option::is_some) {
                 break;
             }
         }
-        // Past the table's slots, sources whose probes are all taken are admitted (fail open)
-        // without an entry: the table never grows.
+        // Past the table's slots, a source whose probes are all taken evicts the least recently
+        // seen source in its window, and is budgeted like any other: the table never grows.
         assert!(used >= SOURCE_SLOTS);
         assert_eq!(tiny.entries.len(), SOURCE_SLOTS);
+        let crowded = SocketAddr::from(([10, 0, 0, 4], 1));
+        assert!(tiny.admit_addr(crowded, t0));
+        assert!(tiny.entries.iter().flatten().any(|e| e.from == crowded));
         let late = t0 + SOURCE_IDLE;
         let fresh = SocketAddr::from(([10, 0, 0, 3], 1));
-        assert!(tiny.admit(fresh, late));
+        assert!(tiny.admit_addr(fresh, late));
         assert!(tiny.entries.iter().flatten().any(|e| e.from == fresh));
+    }
+
+    /// Fills the table with active sources from the ports of one address, as one host can.
+    fn full_table(burst: u32, at: Instant) -> SourceBudget {
+        let mut b = SourceBudget::new(4000, burst);
+        for port in 0..u16::MAX {
+            b.admit_addr(SocketAddr::from(([10, 0, 0, 2], port)), at);
+            if b.entries.iter().all(Option::is_some) {
+                return b;
+            }
+        }
+        panic!("the table never filled");
+    }
+
+    /// PR #550 A-P2: in a table full of active sources, a new source is budgeted like any
+    /// other: of 3,000 datagrams at one instant it gets exactly its burst.
+    #[test]
+    fn a_full_table_still_budgets_a_new_source() {
+        let t0 = Instant::now();
+        let mut b = full_table(1000, t0);
+        let late = SocketAddr::from(([10, 0, 0, 9], 7));
+        let admitted = (0..3000).filter(|_| b.admit_addr(late, t0)).count();
+        assert_eq!(admitted, 1000, "its burst, no more");
+    }
+
+    /// PR #550 A-P2: a flooding source keeps its entry, and stays budgeted, while 10,000 fresh
+    /// sources churn the table around it.
+    #[test]
+    fn a_flooding_source_keeps_its_budget_while_the_table_churns() {
+        let t0 = Instant::now();
+        let mut b = full_table(1000, t0);
+        let flood = SocketAddr::from(([10, 0, 0, 8], 8));
+        let mut admitted = 0;
+        let mut at = t0;
+        for k in 0..10_000u32 {
+            at += Duration::from_micros(1);
+            let [_, _, hi, lo] = k.to_be_bytes();
+            let fresh = SocketAddr::from(([10, 1, hi, lo], 1));
+            assert!(b.admit_addr(fresh, at), "a fresh source has its burst");
+            if b.admit_addr(flood, at) {
+                admitted += 1;
+            }
+        }
+        // 10 ms at 4,000 a second refills 40; the burst is 1,000. Evicted even once, it would
+        // come back with a fresh burst and pass far more.
+        assert!(admitted <= 1000 + 40, "{admitted} admitted");
+        assert!(b.entries.iter().flatten().any(|e| e.from == flood));
+        assert!(!b.admit_addr(flood, at), "still past its budget");
     }
 
     #[test]
@@ -1187,7 +1311,11 @@ mod tests {
         // Full batches every 16 ms, then batches of 1 to 64 at the times they fill.
         for k in 0..600u64 {
             let at = t0 + Duration::from_millis(16 * k);
-            assert_eq!((0..64).filter(|_| b.admit(a, at)).count(), 64, "batch {k}");
+            assert_eq!(
+                (0..64).filter(|_| b.admit_addr(a, at)).count(),
+                64,
+                "batch {k}"
+            );
         }
         let t1 = t0 + Duration::from_millis(16 * 600);
         let mut sent = 0u64;
@@ -1197,7 +1325,7 @@ mod tests {
             // Stamped when the batch's last datagram arrived, at 4 a millisecond.
             let at = t1 + Duration::from_micros(sent * 250);
             assert_eq!(
-                (0..size).filter(|_| b.admit(a, at)).count() as u64,
+                (0..size).filter(|_| b.admit_addr(a, at)).count() as u64,
                 size,
                 "batch {k}"
             );
@@ -1917,7 +2045,7 @@ mod tests {
             let start = Instant::now();
             let mut kept = 0usize;
             for k in 0..N {
-                kept += usize::from(admit.source.admit(addrs[k % 4096], t0));
+                kept += usize::from(admit.source(addrs[k % 4096], t0).0);
             }
             let source_ns = ns(start, N);
             let start = Instant::now();

@@ -311,7 +311,7 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   0.37 us per datagram, decryption and dispatch); netcode and anti-cheat add 0.04 ms (0.36%), and
   anti-cheat's own share is 0.0136 ms of the flooded tick (0.4%). Meeting the gate needs
   transport to shed a connected flooder's datagrams before it decrypts them; that is
-  transport's work, not anti-cheat's. Neither number is in a gate row. TRAN-17 (review) now
+  transport's work, not anti-cheat's. Neither number is in a gate row. TRAN-17 (done) now
   owns the gate and meets it on the batched UDP path: the flood adds 0.138 ms (1.15%); see its
   Built note.
 - **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)

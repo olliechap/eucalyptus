@@ -28,7 +28,7 @@
   (TRAN-02, review).
 - A connected flooder is shed before decryption: a per-connection receive budget
   (`net.recv_datagrams_per_s`) after the id, address, replay and ahead checks, and a per-source
-  budget on each IO thread at twice the rate (TRAN-17, review).
+  budget on each IO thread at twice the rate (TRAN-17, done).
 - **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 20 keys, 16 live.
 - Packets are sealed and opened with ring's ChaCha20-Poly1305 through `euc_tls`'s `aead`
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
@@ -229,7 +229,10 @@ more than an eighth of the inbox (120 datagrams at the defaults), so no single s
 most of the inbox it shares with every other peer on its thread
 (`reviews/tran17-pr384-review.md`, R1). The thread still parses no MNP. The drops count in `SocketInfo::io_source_drops`, which, like `io_dropped`,
 never reaches a connection, a ban or anti-cheat. The table holds 4,096 sources, probes 8 slots,
-expires a source idle for 2 s, and admits a source it has no room for (it fails open).
+expires a source idle for 2 s, and when a source's 8 slots all hold active sources, gives the
+one seen least recently to the new source, so no source is ever admitted without a budget
+(batch 14 done sweep, PR #550 A-P2; it failed open until then, and one address could fill the
+table from its own ports).
 
 ### TRAN-03 Path MTU discovery
 
@@ -854,7 +857,7 @@ the test naming the cause found.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-04 | review |
+| P3b | M | ACHT-04 | done |
 
 **Goal.** A connected client flooding the server costs the tick little. ACHT-04's release bench
 `bench_server_tick_150` measured one flooder at the per-poll cap (8192 datagrams a tick) adding
@@ -935,6 +938,32 @@ validators is ACHT-10's, now built.)
     weakness exists on main without TRAN-17; TRAN-18 owns it.
 - **Not done here.** Wiring the counters into anti-cheat's validators was ACHT-10's (review):
   `Info` once per `anticheat.event_interval_s`, no threshold.
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-a.md` A5.1 and A5.2):
+  - `SourceBudget` hashed a source with unkeyed FNV-1a, so a connected client could compute 8
+    local ports that fill its own address's probe window and send its flood through the
+    fail-open path. It now takes the source's key under the IO thread's hasher, random at bind
+    (`source_key`, the key the confirmed set already used), computed once a datagram by
+    `Admission::source`. The probe uses `wrapping_add`, so a key near `u64::MAX` no longer
+    overflows it (a panic of the IO thread in a debug build).
+  - The peer-driven `u32` counters `malformed_packets` and `replays_rejected` count with
+    `saturating_add` on the connected path (`endpoint.rs` after `screen`, after `open` and in
+    the body's two checks; `connection.rs` in `screen`), like `rate_limited_drops`.
+  - A full probe window no longer fails open (PR #550 review, `batch14-ruling-a.md` addendum
+    A-P2): one address could fill the table from its own ports ahead of TRAN-18's per-IP
+    budget and then send unbudgeted from one more. The window's least recently seen entry now
+    gives way to the new source. A flooder refreshes its entry with every datagram, so it stays
+    the freshest in its window and keeps its budget; an evicted source returns with its burst
+    less one, which `source_rate` caps at an eighth of the inbox.
+  - Tests: `a_sources_slots_come_from_a_keyed_hash` (two binds place one address apart),
+    `a_key_at_the_top_of_the_range_probes_across_the_wrap`, `peer_driven_counters_saturate`
+    (both counters at `u32::MAX`, then a replay and a forged tag),
+    `a_full_table_still_budgets_a_new_source` and
+    `a_flooding_source_keeps_its_budget_while_the_table_churns`.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A5 and its addenda for PR #550 (A-P1 to A-P7, and the recheck of f2f29426 that clears A-P2), with the security sign-off (delegated) on the per-source budget; the fixes merged in #550 (a9241469). TRAN-02 is still at `review`, held for its Windows and macOS check: that check (`cargo test -p euc_transport` on Windows and macOS) also runs TRAN-17's `server_io` and `endpoint` tests, and a failure there reopens TRAN-17. The reference-machine gate run is carried to VER-20; record `reviews/done-sweep/TRAN-17.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fixes were read at f2f29426, merged as a9241469). Every dependency is `done`.
 
 ### TRAN-18 Bound a port-rotating flooder on the IO threads
 
@@ -950,8 +979,10 @@ backend** (`reviews/tran17-pr384-review.md`). In this order:
 1. A reserve, or priority, for confirmed sources when an inbox is full: the tick thread publishes
    its set of confirmed addresses to the IO threads, which still parse no MNP.
 2. An aggregate budget per IP for unconfirmed sources (IPv6 by /64, like TRAN-14), sized so that
-   many honest players behind one carrier-grade NAT address are never shed. It also bounds the
-   case where more than 4,096 sources arrive within 2 s and TRAN-17's source table fails open.
+   many honest players behind one carrier-grade NAT address are never shed. (It was also taken
+   to bound the case where TRAN-17's source table failed open; it does not, since it runs after
+   the source table and never applies to a confirmed source. PR #550 A-P2 removed that
+   fail-open: a full window now evicts its least recently seen source.)
 3. Consider a budget for a connection in `Challenged`, which goes through the screen and AEAD
    with no budget until its first good packet.
 

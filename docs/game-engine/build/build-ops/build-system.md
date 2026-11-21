@@ -12,12 +12,12 @@
 
 - `euc_build`: `required_checks()` and `policy_files()` name the checks; `ci.rs` holds
   `CiPipeline`, `CiStep`, `run_pipeline`, `CiReport`, `CiSettings` and the affected-crate selector
-  (BUILD-08, review); `profile.rs` loads `engine/ci/profiles.ron`, checks the shipping rules and
+  (BUILD-08, done); `profile.rs` loads `engine/ci/profiles.ron`, checks the shipping rules and
   turns a profile into a Cargo invocation (BUILD-07, done). It runs nothing itself: `xtask ci`
   and `xtask build` exec Cargo.
 - `xtask` (945 lines): `check-deps` against the layer map in `engine/layers.ron`, read through
   `euc_agents::LayerMap` as agent orchestration's plan validator reads it (normal
-  `[dependencies]` only; BUILD-05, review; the file is a protected area for the architect), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
+  every dependency form but dev, from `cargo metadata`; BUILD-05, done; the file is a protected area for the architect), `check-settings`, `check-plan` and `plan` (this folder's checker), `ci`
   (the steps of `engine/ci/pre-merge.ron`, `--affected`, a report in `target/ci/report.json`),
   `package`, `repro`, `budgets-sync`, `build --profile` (BUILD-07, done; a shipping server
   build refuses a client or tool crate in its closure; `--time` writes clean and incremental times
@@ -26,9 +26,11 @@
   logic; the codegen tools themselves are not built yet, so `codegen` names each missing one).
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
-- The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
+- The workspace is on edition 2024 (BUILD-06, done). `rustfmt.toml` keeps the 2021 format
   style; the `collapsible_if` sites are let chains now and clippy denies every warning in the
-  pre-merge pipeline, `gate.clippy` and the workflow alike. Environment writes go through `euc_platform::env::set_startup_var`.
+  pre-merge pipeline, `gate.clippy` and the workflow alike. No engine library code or test
+  writes the process environment; `euc_platform::env::set_startup_var` is an `unsafe fn` for a
+  program's `main` before any thread starts.
 - Nothing checks that sim and server crates stay free of window, GPU and audio code (README §7.1
   rule 5). `euc_platform` pulls `winit` and `gilrs` into every crate above it (PLAT-01 fixes the
   crate; BUILD-02 adds the check).
@@ -111,7 +113,7 @@ or this WP waits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** No doc says the removed P1 or P2 game is in the repository, playable, gated or waiting on
 a task, while history (what those phases proved, decision logs) stays.
@@ -134,6 +136,8 @@ a task, while history (what those phases proved, decision logs) stays.
 
 **Review.** No Open section marked Decided; no `docs/game/` file touched; roadmap phase plans keep
 their content.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B5, with the qa-lead sign-off (delegated) for `.github/workflows/engine.yml`; its Done when's grep is `ci-logs/done-sweep/extra-b15.log`:2 to :4 and the title grep run in B5, with titles taken from the folders deleted under `engine/games/`; BUILD-26 filed; record `reviews/done-sweep/BUILD-03.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### BUILD-04 Determinism lints
 
@@ -184,7 +188,7 @@ the delegate (`reviews/done-sweep/batch8-ruling-a.md` A1); the gaps are BUILD-22
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-01 | review |
+| M1 | S | BUILD-01 | done |
 
 **Goal.** `LAYERS` and `PEERS` move from `layers.rs` to `engine/layers.ron`, read by `xtask`,
 `euc_knowledge` and agent orchestration's plan validator, so the map has one source.
@@ -197,11 +201,13 @@ the delegate (`reviews/done-sweep/batch8-ruling-a.md` A1); the gaps are BUILD-22
 **Review.** `engine/layers.ron` is added to `agents/protected-areas.ron` in the same PR, marked for a
 person's approval.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B2, with the architect sign-off (delegated) for `engine/layers.ron` and `engine/xtask/src/layers.rs` (`reviews/m0-m1-protected-review.md` verdict 2); BUILD-25 filed; record `reviews/done-sweep/BUILD-05.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
+
 ### BUILD-06 Edition 2024
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | BUILD-04 | review |
+| M1 | L | BUILD-04 | done |
 
 **Goal.** The workspace builds on edition 2024 with no behaviour change.
 
@@ -213,6 +219,23 @@ person's approval.
 
 **Review.** No public API change; tail-expression drop order changes reviewed in `unsafe` and lock
 code.
+
+- **Fixed in the done sweep** (`reviews/done-sweep/batch15-ruling-b.md` B3.1):
+  `euc_platform::env::set_startup_var` was a safe `pub fn` around `std::env::set_var`, called
+  from library code (`euc_rhi`'s lavapipe fallback, after the Vulkan loader had started and on
+  any thread) and from two tests, which got around `euc_rhi`'s `deny(unsafe_code)` and
+  `euc_verify_harness`'s `forbid`. It is a `pub unsafe fn` now, with a `# Safety` section, and
+  nothing in the engine calls it:
+  - `euc_rhi` no longer writes `VK_DRIVER_FILES`. `Instance::new` makes one instance; the
+    Vulkan loader finds an installed lavapipe like any other driver (checked in a cloud
+    container with no GPU: `llvmpipe` is listed), and `CONTRIBUTING.md` says to set the
+    variable in the shell on a host where it does not. `euc_rhi` keeps its one allowed
+    `unsafe` site.
+  - `euc_client::content_source_from` takes the environment as a lookup, and
+    `euc_verify_harness::run_test_logged` takes the log path, so the two tests pass the
+    values in; `euc_verify_harness` drops its `euc_platform` dev-dependency.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B3 and its addendum for PR #554 (B-P1 to B-P5), with the architect sign-off (delegated) for `euc_rhi/src/device.rs`; the B-P3 adapter evidence is `ci-logs/b15-gpu-adapter-547bb648.log` (llvmpipe found with no `VK_*` variable); merged in #554 as 459fcad3; record `reviews/done-sweep/BUILD-06.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fix was read at 1d52936c). Every dependency is `done`.
 
 ### BUILD-07 Build profiles and a build-time baseline
 
@@ -414,7 +437,7 @@ page states what is true today and marks the private-repository steps as tempora
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-07, MEM-05 | review |
+| M1 | S | BUILD-07, MEM-05 | done |
 
 **Scope.** `xtask build` for a profile that ships checks the resolved feature graph (`cargo tree -e
 features` or `cargo metadata`), not only the profile's own feature list, and refuses it when
@@ -430,6 +453,13 @@ turns `tools` on through `euc_engine_mcp`, so today CI never builds transport wi
 **Spec.** Module spec Profiles that matter; `euc_build::profile`;
 `reviews/mem01-04-protected-review.md`, #111 (follow-up F5).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-21, recording what
+`reviews/m1-batch-pr350-review.md` accepted). `cargo test -p euc_build -p xtask`; `cargo run -p
+xtask -- ci`, including its "clippy memory without leak sampling" and "test transport without
+tools" steps; `cargo run -p xtask -- build --profile client-ship -p euc_engine_mcp --dry-run` is
+refused, naming `euc_memory/leak-sampling` and `euc_transport/tools` and the crate that turned each
+on (`the_workspace_shipping_profiles_pass_their_checks`).
+
 **Built (review).** As scoped, through `cargo tree -e normal,features --prefix depth -f "{p}"`.
 `euc_build::dev_features_in_tree` parses it: a workspace crate is one listed with a path, so a
 registry crate's own feature called `tools` is not counted, and the enabler is the node one
@@ -443,6 +473,8 @@ sampling" (`clippy -p euc_memory --lib`) and "test transport without tools".
 After review: one `cargo tree --locked` for every crate the build compiles, with the profile's
 `--target` (`the_feature_check_reads_the_profiles_target`); a crate named `euc_*` counts from any
 source, so a game on the engine by git is checked too (a git fixture line in the parser test).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B4, with the Done when line added from `reviews/m1-batch-pr350-review.md`:251 and its qa-lead sign-off for `engine/ci/pre-merge.ron` (:226 to :228) confirmed; record `reviews/done-sweep/BUILD-16.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### BUILD-17 Commit the engine's Cargo.lock
 
@@ -595,7 +627,6 @@ the Decision Maker as qa-lead, delegated), and `AGENTS.md`'s Checks paragraph sa
 or newer must be installed. The optional `review by` check is a follow-up; `engine/ci/pre-merge.ron`
 is unchanged.
 
-
 ### BUILD-20 ci runs the debug-sensitive crates with debug info on
 
 | Milestone | Size | Depends on | Status |
@@ -710,6 +741,43 @@ build, but nothing checks a game's own build: a game crate could turn one on and
 passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
+### BUILD-25 A peer edge joins two crates on one layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BUILD-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BUILD-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B2.2). `check_layers_with`
+accepts an edge to a higher layer when it is listed in `peers` (the arm `(false, Some(edge))` at
+`engine/xtask/src/layers.rs`:59), while `LayerMap::allows` refuses an upward edge whatever `peers`
+says (`plan.rs`:266 to :270), so one map has two rules. Refuse a peer whose two crates are on
+different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that both readers use.
+
+**Tests.** A map with a peer across two layers is refused by both readers.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (layers).
+
+### BUILD-26 No game content in the engine, checked by structure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BUILD-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B5.2). A title grep cannot
+guard the engine without writing the titles into it, so an `xtask` check in `ci` refuses the shapes
+game content arrives in, with no names: a workspace member or path dependency under `engine/crates`
+whose package name does not start with `euc_` (fixture crates under a `fixtures/` folder are allowed
+by path); any path under `engine/games/`, `games/` or `docs/game/`, and any `game.ron`; a file under
+`engine/content/` that a content manifest does not list with its origin; and a binary asset file
+(image, audio, font, model or archive extension) outside `engine/content/` and
+`engine/licence_texts/`, unless an allowlist entry says why. Denylists of titles and content stay in
+each game's own repository. Also replace the test value at `euc_package/src/manifest.rs`:568 with a
+neutral name with a space.
+
+**Tests.** Each refused shape, in a fixture tree, fails the check with its path.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md); README rules 2 and 3.
 
 ## Module rules for implementers
 

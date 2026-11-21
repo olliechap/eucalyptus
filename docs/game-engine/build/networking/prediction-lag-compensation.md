@@ -4,15 +4,15 @@
 |---|---|
 | Module spec | [networking/prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) |
 | Crates | `euc_netcode` (clock sync, NETC-01; input sending and the jitter buffer, NETC-02); `euc_netcode_macros` not built |
-| Level now | v1 started: clock sync (NETC-01, review), input pipeline (NETC-02, review) |
+| Level now | v1 started: clock sync (NETC-01, done), input pipeline (NETC-02, done) |
 | Next level | v1: 16 players at 60 Hz (P3b), rollback mode (P4), v2 at 150 players (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-`euc_netcode` has clock sync (NETC-01, review): `ClockSync`, which steers the predicted lead by time
+`euc_netcode` has clock sync (NETC-01, done): `ClockSync`, which steers the predicted lead by time
 dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. It has the
-input pipeline (NETC-02, review): the `input` channel and its schemas, the client's `InputHistory`
+input pipeline (NETC-02, done): the `input` channel and its schemas, the client's `InputHistory`
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
 reconciliation (NETC-03, review): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
@@ -916,7 +916,7 @@ starve lag compensation; a policy's drop does not wait.
 > **From GAME-38's review (PR #365).** Replace the hitscan in `fire_one` for networked weapons with
 > the `LagCompensator` check. Origin and direction come from the server's own step at the input
 > tick; a claim's origin is checked within a tolerance and never trusted. The server drains the
-> client's `HitClaims` outbox (bounded to 512 ticks today, with nothing sending it): add the message
+> client's `HitClaims` outbox (bounded to `LEDGER_TICKS` today, with nothing sending it): add the message
 > that carries them and send each claim once.
 
 > **From NETC-05's review (PR #370).** Remote entities' `WorldTransform` is their newest server
@@ -3413,7 +3413,7 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | todo |
+| P3b | S | NETC-25 | review |
 
 **Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
 tick it missed; the server decodes at most 4 messages a client a tick
@@ -3429,31 +3429,62 @@ and NETC-45.
 **What was seen.** Flood-capped synthesised ticks over NETC-25 PR 2's runs: 84 in fix run 1
 (UDP, 10 minutes, seed 1, 1%), 3 in fix run 3, 19 in the final 2-minute UDP run at seed 3 and
 0%, and 0 in the other 20. One unheard shot with its claim inside h came beside a capped tick
-(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).
+(fix run 1, client 10's shot 523, whose cause is NETC-39's fire offset).**Why** (plan rulings I11 and I12, `reviews/netc25-pr509-review.md`, addendum 1). The burst comes
+from drivers that step one frame per due tick back to back: the UDP session child
+(`euc_engine_mcp/src/net_udp.rs`) and PIE's Simulate loop (`euc_kernel/src/pie/game.rs`). The
+kernel's own frame loop runs up to `MAX_TICKS_PER_ADVANCE` (8) ticks in one frame, and netcode
+sends once a frame, so a hitch gives one message; but that message carried only `redundancy`
+frames, so a frame that ran more ticks lost the older ones and their claims. Frame-dt pacing and
+a token bucket (I3, I4) are withdrawn; no clock is read in netcode.
 
-**Scope.**
-- The flood cap stays as it is: it is a security control (ACHT-04), and any change to it goes to
-  anti-cheat's review first.
-- Client side only: either send a stall's backlog as one message, or carry unacked claims deeper
-  than `CLAIM_REDUNDANCY`. Measure each against the wire budget and the capped-tick counts.
-- Server-side reading of a flooded message is out of scope: it is the decode the cap bounds.
+**Scope** (I12).
+- **The drivers batch.** The UDP child and PIE run a catch-up of k due ticks as one frame of
+  k ticks, as the kernel's loop does, capped as each is today (the UDP child runs one frame per
+  up to 8 ticks, the kernel's cap).
+- **The sender** (`euc_netcode/src/input.rs`, `encode_since`) writes
+  `max(redundancy, ticks since its last send)` frames, the newest 12 at most, with claims on
+  every frame not sent before, and checks the 1200 B cap before writing, dropping the oldest
+  frames' claims first and counting them (`SentInput::claims_dropped`). In steady state the
+  message is byte-identical to before.
+- The flood cap stays as it is: it is a security control (ACHT-04). If honest clients still hit
+  it after this, anti-cheat's review opens on it.
 
-**Done when.** A plan ruling; then a scripted stall over UDP with no claim lost to the cap, the
-unfired row's label removed if three UDP runs and the 10-minute run meet the bar, and
+**Tests** (I13).
+- `euc_gameplay_net/tests/catch_up.rs`: a client frame of k ticks, for k from 4 to 8, sends one
+  message with every frame and claim of those ticks; the server floods nothing and synthesises
+  only late ticks. Red on main.
+- The drivers: the UDP child's catch-up is one pass and one client frame per 8 ticks; PIE's pass
+  owing k ticks runs them as one.
+- The sender: byte-identical in steady state; a backlog in one message with every claim; the
+  newest 12 past a long stall; the byte cap drops the oldest claims first.
+- Mutations, each red with its log kept (`ci-logs/netc43/mutations/`): the count fixed at
+  `redundancy`; claims only on the newest 3; the oldest 12 kept; a driver back to one frame per
+  tick.
+- Evidence: a scripted 40 ms stall over UDP, before and after (`ci-logs/netc43/stall40-*`). The
+  stall signals the client processes, so its patch stays out of the tree: only the launcher
+  starts processes (MCP-23 C4, L3); it is kept as `ci-logs/netc43/stall-scenario-8ec9b352.patch`.
+
+**Done when.** The tests above; the UDP gate runs under G3, with the unfired row's label taken
+off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged;
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+
 
 ### NETC-44 Claims for shots fired on a re-simulated tick
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-25 | todo |
+| P3b | S | NETC-25 | review |
 
-**Goal.** An honest client's shot that a correction moves onto a tick it has already predicted
-gets exactly one claim and one verdict, and a snap to an older weapon state re-sends no shot
-byte already claimed. Filed by the gate ruling on #509 (`reviews/netc25-pr509-review.md`, "Gate ruling (2026-11-20)", G4 and G5); on the P3b → P4 gate.
-Size S to M: a short plan goes to the delegated review before code.
+**Goal** (plan rulings H1 to H11, `reviews/netc25-pr509-review.md`). A snap to an older weapon
+state re-sends no claim for a shot number the client already fired and claimed, so an honest
+client's `unmatched` stays 0 after a snap (G5). A shot first fired in re-simulation gets no claim,
+by design (H1): the server already fired and traced it and the player never saw it; the client's
+ledger flags it and the soak reports it as its own row (H4). Nothing changes on the wire or on the
+server (H5, H6): no server count, no ACHT-01 threshold (H3). Filed by the gate ruling on #509
+(G4 and G5); on the P3b → P4 gate.
 
 **What was seen** (NETC-25 PR 2's fix run 1, `ci-logs/netc25-pr2/fix-udp-10min-seed1-loss1-b94bf489.json`,
 `shot_paths.listed`; `fix-package-6a8d63c8.md`, R6). `predict_fire` (`euc_gameplay_net/src/weapon.rs`)
@@ -3473,19 +3504,50 @@ sampling (ACHT-15's gap). A snap's one or two `unmatched` claims stay under ACHT
 bad link that snaps often builds a false share. ACHT-01's threshold is not tuned on data from
 before this fix.
 
-**Scope.**
-- The frame of the shot's tick has already been sent, so a claim made in re-simulation needs a
-  way to reach the server: a claim on the current frame that names its shot's tick (a wire
-  change), or server matching across ticks (anti-cheat surface). The plan chooses one, with its
-  wire and anti-cheat cost, and goes to the delegated review first.
-- A snap re-sends no byte the client has already claimed.
+**Scope** (H8 to H11; H2's watermark is withdrawn, since replication drops stale states and a
+snap always goes to the newest state).
+- **The ledger rule** (H9, `PredictedEffects::claim_allowed` in `euc_gameplay_net/src/weapon.rs`).
+  No first-time claim when the ledger holds a key of the same weapon, not `Rejected`, on another
+  tick, whose numbers (`shot_seq..shot_seq + shots`) cover the shot's. A rejected key leaves its
+  numbers free, so a corrected misprediction claims again on the server's tick. Held-back claims
+  count `claims_suppressed`.
+- **A counter reset** (H9). A server state whose counter is below a number the server confirmed
+  at or before its tick means the counter started again on that entity: those confirmed keys are
+  dropped, so the new shots claim.
+- **The window** (H11). Keys are kept `LEDGER_TICKS` (720, 12 s at 60 Hz), past the client's
+  lead (`netcode.max_lead_ms`, at most 1 s) plus a state gap up to the default connection
+  timeout (`net.timeout_s`, 10 s; #553 P3); a const assertion holds it. A game that raises the
+  timeout past 11 s can see a replayed claim after a gap that long; a person confirms this bound.
+- **`resim_first`** (H1, H4, H11) is read only from the ledger's flag: a key first pushed in a
+  re-simulation, which plays no effect. Confirmed ones go into the soak's send record with the
+  weapon's corrections and `claims_suppressed`, client side only (H3).
+- **The grader** (`euc_verify_bots/src/shot_path.rs`). A `resim_first` shot within h ticks after
+  a recorded correction of its weapon is the `resim_first` row, outside the late-claim bar like a
+  phantom; one with no such correction is `unexplained` and fails the bar. Bar 0 on loopback at
+  0% loss. A first-time shot whose claim names another number stays a mismatch with its cause,
+  never `resim_first`. Claims re-sent for a number the server fired earlier are counted, bar 0.
+- **A test seam** (H10). `euc_netcode`'s `test-net` feature lets a test force a state down
+  reconcile's too-old branch; only `euc_gameplay_net`'s dev-dependencies enable it, and
+  `xtask check-test-hooks` keeps it out of every session host.
 
-**Tests.** A shot first fired in a re-simulated tick gets exactly one claim and one verdict; a
-snap to an older weapon state re-sends no claimed byte; after a snap an honest client has 0
-`unmatched`. Anti-cheat's person review sees the last.
+**Tests** (H7, H10).
+- `euc_gameplay_net/tests/resim_claims.rs`: a scripted too-old snap re-sends no claimed shot and
+  the server counts 0 `unmatched` (red without the rule); a corrected misprediction still claims
+  and is matched; a shot first fired in re-simulation gets no claim, is flagged, and counts
+  `unclaimed`, with `unmatched` 0.
+- Ledger unit tests (`weapon.rs`): pending and confirmed keys hold a number back, a rejected one
+  does not; a multi-shot key covers its range; the claim's own tick is excluded; a reset counter
+  frees the confirmed numbers.
+- Grader tests (`shot_path.rs`): `resim_first` only after a correction; a first-time mismatched
+  shot is never `resim_first`; a replayed claim is counted and a corrected one is not.
+- Mutations, each red with its log kept: the rule removed; `Rejected` keys counted; only the
+  key's first number checked; the current tick included; no reset handling.
+- UDP: the gate session follows G3, and in every run claims re-sent for a number the server
+  fired earlier are 0; `resim_first` is reported per run.
 
-**Done when.** The plan ruling; the tests above; `cargo test -p euc_netcode -p euc_gameplay_net`;
-`cargo run -p xtask -- ci`.
+**Done when.** The tests above; `cargo test -p euc_netcode -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`; a person confirms this Goal and Tests and the unheard bar's change
+(H4).
 
 **Review.** Networking code and anti-cheat get a person's review.
 

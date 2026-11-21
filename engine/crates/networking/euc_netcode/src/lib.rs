@@ -289,8 +289,8 @@ pub mod __private {
 }
 pub use input::{
     decode_input_message, decode_input_message_with_views, view_lag, FrameExtra, InputHistory,
-    InputSender, CLAIM_REDUNDANCY, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES, MAX_VIEW_LAG,
-    VIEW_LAG_STEPS_PER_TICK,
+    InputSender, SendOutcome, CLAIM_REDUNDANCY, MAX_INPUT_MESSAGE_BYTES, MAX_SENT_FRAMES,
+    MAX_VIEW_LAG, VIEW_LAG_STEPS_PER_TICK,
 };
 pub use interp::{
     drawn_or, hermite, lerp_angle, lerp_phase, Blend, Drawn, Interpolated, InterpolatedPose,

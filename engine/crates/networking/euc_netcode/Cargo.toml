@@ -13,6 +13,9 @@ ships = true
 [features]
 # The `netcode_*` agent surface (NETC-08): dev builds and the engine's MCP server only.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# Test seams (NETC-44's scripted too-old snap): tests only; xtask's check-test-hooks keeps it
+# out of every session host's build.
+test-net = []
 
 [dependencies]
 # Default features off (the workspace entry): frames and schemas, no window or SDL on a server.

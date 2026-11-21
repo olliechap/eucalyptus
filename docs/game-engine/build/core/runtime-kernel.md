@@ -314,7 +314,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-01 | review |
+| M1 | S | KERN-01 | done |
 
 **Goal.** Games share a small state stack (boot, menu, loading, play, pause and game-defined states)
 with run conditions, instead of each game writing its own.
@@ -341,6 +341,8 @@ impl<S: AppStateKind> AppStates<S> {
 **Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** No game-specific states in the engine.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-a.md` A5, with KERN-26 filed; record `reviews/done-sweep/KERN-08.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### KERN-09 Kernel agent surface
 
@@ -1007,6 +1009,36 @@ setting here.
 `ManualLoopClock`; the soak is an ignored release bench.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
+
+### KERN-25 A profiler zone ends on the thread that began it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
+`Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span
+stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `!Send` (a
+`PhantomData<*const ()>`). Today only `euc_animation` calls `zone`, so the change costs nothing now.
+
+**Tests.** A compile-fail doc test that sends a `Zone` to another thread.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (profiling).
+
+### KERN-26 Every app state change in a frame is observable
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | KERN-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the KERN-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A5). `entered` and `exited`
+are single slots (`states.rs`:16 to :17), so two changes in one frame, such as `replace(Loading)`
+then `replace(Play)`, lose Menu's exit and Loading's entry, and a game's on-exit teardown never
+runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared by `next_frame`.
+
+**Tests.** Two replaces in one frame report both exits and both entries in order.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 21).
 
 ## Module rules for implementers
 

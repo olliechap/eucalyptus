@@ -2514,7 +2514,7 @@
           },
           "name": "gameplay_run_scenario",
           "permission": "session.manage",
-          "summary": "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run.",
+          "summary": "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run on this machine.",
           "title": "Run a scenario",
           "version": 1
         },

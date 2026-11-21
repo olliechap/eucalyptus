@@ -68,6 +68,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_replication::bench_replay_append_worst",
+      "metric": "Replay log write cost on server, worst tick of the session (each tick's least of three runs)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0003,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/networking/replication.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_replication::bench_gateway",
       "metric": "Server meshing: gateway CPU per client",
       "unit": "s",
