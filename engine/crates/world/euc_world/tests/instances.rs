@@ -8,10 +8,11 @@ use euc_ecs::{Component, Entity, EntityGuid, World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::{Patch, PatchOp, Path, Reflect, Value};
 use euc_world::{
-    payload_kind_hash, Activation, CellId, CellPayloadKind, CellState, CellStreamer, DataLayerId,
-    DataLayerKind, GridDesc, InstanceTransform, LayerState, LevelInstance, ManifestLayer,
-    PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldError, WorldManifest,
-    ENTITIES_KIND, INSTANCES_KIND, LEVEL_KIND, MAX_INSTANCE_DEPTH,
+    expand_instances, payload_kind_hash, Activation, CellId, CellPayloadKind, CellState,
+    CellStreamer, DataLayerId, DataLayerKind, GridDesc, InstanceList, InstanceTransform,
+    LayerState, LevelInstance, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo,
+    StreamConfig, WorldError, WorldManifest, ENTITIES_KIND, INSTANCES_KIND, LEVEL_KIND,
+    MAX_EXPANDED_OVERRIDES, MAX_INSTANCE_DEPTH,
 };
 use euc_world_cook::{
     check_instances, EntityPayloadBuilder, InstanceDesc, InstanceListBuilder, InstanceOverride,
@@ -610,6 +611,54 @@ fn nesting_goes_four_deep_and_no_deeper() {
         .unwrap()
         .contains("nesting exceeds depth 4"));
     assert_eq!(rig.world.alive_count(), 0);
+}
+
+/// A cell that places level 1 once, where levels 1 and 2 each place the next 16 times and
+/// level 3 places an empty level 16 times, each of those placements with `per` overrides:
+/// 4,096 × `per` overrides once expanded.
+fn repeated_overrides(per: u64) -> (Vec<u8>, BTreeMap<AssetId, Vec<u8>>) {
+    let asset = |n: u128| AssetId(0x4000 + n);
+    let mut levels = BTreeMap::from([(asset(4), LevelBuilder::new().finish().unwrap())]);
+    for n in 1..=3u128 {
+        let mut level = LevelBuilder::new();
+        for guid in 1..=16u64 {
+            let mut placed = instance(guid, asset(n + 1), at(guid as f64, 0.0, 0.0));
+            if n == 3 {
+                placed.overrides = (1..=per)
+                    .map(|local| InstanceOverride {
+                        path: vec![local],
+                        type_path: prop_path().to_string(),
+                        patch: set_serial(local as i32),
+                    })
+                    .collect();
+            }
+            level.instances.add(placed);
+        }
+        levels.insert(asset(n), level.finish().unwrap());
+    }
+    let mut list = InstanceListBuilder::new();
+    list.add(instance(0xA00, asset(1), at(0.0, 0.0, 0.0)));
+    (list.finish().unwrap(), levels)
+}
+
+#[test]
+fn overrides_repeated_past_the_cap_are_refused() {
+    assert_eq!(MAX_EXPANDED_OVERRIDES, 262_144);
+    let expand = |per| {
+        let (list, levels) = repeated_overrides(per);
+        let parsed = InstanceList::parse(&list).unwrap();
+        let lookup = |asset: AssetId| levels.get(&asset).map(Vec::as_slice);
+        expand_instances(&parsed, &lookup)
+            .map(|expansion| expansion.overrides.values().map(Vec::len).sum::<usize>())
+    };
+    // 64 a placement is the cap exactly; 65 is over it, and the list is refused, not expanded.
+    assert_eq!(expand(64).unwrap(), MAX_EXPANDED_OVERRIDES);
+    assert_eq!(
+        expand(65).unwrap_err(),
+        WorldError::Budget(format!(
+            "a cell's level instances expand to more than {MAX_EXPANDED_OVERRIDES} overrides"
+        ))
+    );
 }
 
 fn set_serial(value: i32) -> Patch {

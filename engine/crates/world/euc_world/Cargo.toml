@@ -28,6 +28,11 @@ euc_verify_harness = { workspace = true }
 # The streaming tests build their manifests with the cook's writer.
 euc_world_cook = { workspace = true }
 
+# The allocation count runs alone, without libtest's threads.
+[[test]]
+name = "instance_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

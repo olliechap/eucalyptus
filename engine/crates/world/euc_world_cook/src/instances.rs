@@ -329,6 +329,8 @@ pub fn check_instances(
     for guid in placed {
         note(*guid, Vec::new(), &mut duplicate);
     }
+    // Each level parsed once, however many instances place it.
+    let mut parsed_levels: BTreeMap<AssetId, LevelPayload<'_>> = BTreeMap::new();
     for instance in &expansion.instances {
         check.levels.insert(instance.level);
         check.instance_guids.push(instance.guid.0);
@@ -336,7 +338,12 @@ pub fn check_instances(
         let Some(bytes) = lookup(instance.level) else {
             continue;
         };
-        let level = LevelPayload::parse(bytes).map_err(InstanceError::Unreadable)?;
+        let level = match parsed_levels.entry(instance.level) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(LevelPayload::parse(bytes).map_err(InstanceError::Unreadable)?)
+            }
+        };
         let entities = level.entities();
         for index in 0..entities.len() {
             let Some(local) = entities.guid(index) else {
@@ -358,11 +365,11 @@ pub fn check_instances(
         for o in overrides {
             let used = spawned
                 .get(entity)
-                .is_some_and(|components| components.contains(&o.type_path));
+                .is_some_and(|components| components.iter().any(|c| **c == *o.type_path));
             if !used {
                 return Err(InstanceError::UnusedOverride {
                     entity: *entity,
-                    type_path: o.type_path.clone(),
+                    type_path: o.type_path.to_string(),
                 });
             }
         }

@@ -41,6 +41,8 @@
 //! after an inner one's, so the placement nearest the world wins.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, EntityGuid};
@@ -64,6 +66,10 @@ pub const INSTANCE_FORMAT_VERSION: u16 = 1;
 pub const MAX_INSTANCE_DEPTH: u8 = 4;
 /// Most instances one cell (or one layer of it) may expand to, nested ones included.
 pub const MAX_EXPANDED_INSTANCES: usize = 65_536;
+/// Most overrides one cell (or one layer of it) may expand to, nested ones included. An
+/// instance repeats its level's overrides each time the level is placed, so the count, not
+/// the bytes, is what grows; four for each of [`MAX_EXPANDED_INSTANCES`].
+pub const MAX_EXPANDED_OVERRIDES: usize = 4 * MAX_EXPANDED_INSTANCES;
 
 /// The guid of something inside a level instance: `EntityGuid::derive(instance, local)` on
 /// plain numbers, for the cook, which checks the guids a world will hold without linking the
@@ -589,12 +595,13 @@ pub struct ExpandedInstance {
     pub depth: u8,
 }
 
-/// One override after expansion.
+/// One override after expansion. Every instance that repeats an override of its level shares
+/// one decoded copy of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpandedOverride {
     /// The component's registered path.
-    pub type_path: String,
-    pub patch: Patch,
+    pub type_path: Arc<str>,
+    pub patch: Arc<Patch>,
     /// Depth of the instance that declared it. Deeper ones are applied first.
     pub depth: u8,
 }
@@ -623,24 +630,29 @@ impl InstanceExpansion {
 /// `level` gives the bytes of a cooked level by asset id. The same function runs in the cook
 /// (to check the expanded guids) and at activation, so both see the same instances.
 ///
+/// What it keeps is bounded by its input, however often a level is placed: each level is
+/// parsed once and each of its overrides decoded once, and an instance that repeats a level's
+/// override shares that copy. The counts are capped: [`MAX_EXPANDED_INSTANCES`] instances and
+/// [`MAX_EXPANDED_OVERRIDES`] overrides.
+///
 /// Errors: [`WorldError::InstanceDepth`] for nesting past the limit, [`WorldError::Budget`]
-/// past [`MAX_EXPANDED_INSTANCES`], [`WorldError::BadInstances`] for a level that is missing or
-/// does not read.
+/// past [`MAX_EXPANDED_INSTANCES`] or [`MAX_EXPANDED_OVERRIDES`], [`WorldError::BadInstances`]
+/// for a level that is missing or does not read.
 pub fn expand_instances<'a>(
     list: &InstanceList<'_>,
     level: &dyn Fn(AssetId) -> Option<&'a [u8]>,
 ) -> Result<InstanceExpansion, WorldError> {
-    let mut out = InstanceExpansion::default();
+    let mut expander = Expander {
+        level,
+        levels: BTreeMap::new(),
+        patches: BTreeMap::new(),
+        override_count: 0,
+        out: InstanceExpansion::default(),
+    };
     for record in list.iter() {
-        expand_one(
-            &record,
-            None,
-            &InstanceTransform::IDENTITY,
-            1,
-            level,
-            &mut out,
-        )?;
+        expander.expand_one(&record, None, None, &InstanceTransform::IDENTITY, 1)?;
     }
+    let mut out = expander.out;
     for overrides in out.overrides.values_mut() {
         // Deepest first; a stable sort keeps a record's own order within a depth.
         overrides.sort_by_key(|o| std::cmp::Reverse(o.depth));
@@ -652,68 +664,131 @@ fn instance_error(reason: String) -> WorldError {
     WorldError::BadInstances(reason)
 }
 
-fn expand_one<'a>(
-    record: &InstanceRecord<'_>,
-    parent: Option<EntityGuid>,
-    parent_transform: &InstanceTransform,
-    depth: u8,
-    level: &dyn Fn(AssetId) -> Option<&'a [u8]>,
-    out: &mut InstanceExpansion,
-) -> Result<(), WorldError> {
-    if depth > MAX_INSTANCE_DEPTH {
-        return Err(WorldError::InstanceDepth(MAX_INSTANCE_DEPTH));
-    }
-    if out.instances.len() >= MAX_EXPANDED_INSTANCES {
-        return Err(WorldError::Budget(format!(
-            "a cell's level instances expand to more than {MAX_EXPANDED_INSTANCES}"
-        )));
-    }
-    let guid = match parent {
-        None => EntityGuid(record.guid),
-        Some(outer) => EntityGuid::derive(outer, EntityGuid(record.guid)),
-    };
-    let transform = parent_transform.then(&record.transform);
-    out.instances.push(ExpandedInstance {
-        guid,
-        parent,
-        level: record.level,
-        transform,
-        depth,
-    });
-    for o in record.overrides() {
-        // The path walks nested instances by their local guids, then names the entity.
-        let mut target = guid;
-        for local in o.path() {
-            target = EntityGuid::derive(target, EntityGuid(local));
+/// A decoded override: its component path and its patch.
+type Decoded = (Arc<str>, Arc<Patch>);
+
+/// One expansion's state: what it has parsed and decoded so far, and what it has made.
+struct Expander<'a, 'f> {
+    level: &'f dyn Fn(AssetId) -> Option<&'a [u8]>,
+    /// The records placed inside each level reached, from one parse of the level.
+    levels: BTreeMap<AssetId, Rc<[InstanceRecord<'a>]>>,
+    /// The overrides of the records inside levels, each decoded once: by level, record index
+    /// and override index.
+    patches: BTreeMap<(AssetId, usize, usize), Decoded>,
+    override_count: usize,
+    out: InstanceExpansion,
+}
+
+impl<'a> Expander<'a, '_> {
+    /// Expands `record` and everything nested in its level. `from` is the level holding the
+    /// record and its index there, `None` for a record of the cell's list.
+    fn expand_one(
+        &mut self,
+        record: &InstanceRecord<'_>,
+        from: Option<(AssetId, usize)>,
+        parent: Option<EntityGuid>,
+        parent_transform: &InstanceTransform,
+        depth: u8,
+    ) -> Result<(), WorldError> {
+        if depth > MAX_INSTANCE_DEPTH {
+            return Err(WorldError::InstanceDepth(MAX_INSTANCE_DEPTH));
         }
-        let patch = euc_reflect::from_binary(o.patch)
-            .ok()
-            .and_then(|value| Patch::from_value(&value).ok())
-            .ok_or_else(|| {
-                instance_error(format!(
-                    "an override of `{}` in instance {:016x} is not a patch",
-                    o.type_path, record.guid
-                ))
-            })?;
-        out.overrides
-            .entry(target.0)
-            .or_default()
-            .push(ExpandedOverride {
-                type_path: o.type_path.to_string(),
-                patch,
-                depth,
-            });
+        if self.out.instances.len() >= MAX_EXPANDED_INSTANCES {
+            return Err(WorldError::Budget(format!(
+                "a cell's level instances expand to more than {MAX_EXPANDED_INSTANCES}"
+            )));
+        }
+        let guid = match parent {
+            None => EntityGuid(record.guid),
+            Some(outer) => EntityGuid::derive(outer, EntityGuid(record.guid)),
+        };
+        let transform = parent_transform.then(&record.transform);
+        self.out.instances.push(ExpandedInstance {
+            guid,
+            parent,
+            level: record.level,
+            transform,
+            depth,
+        });
+        for (index, o) in record.overrides().enumerate() {
+            if self.override_count >= MAX_EXPANDED_OVERRIDES {
+                return Err(WorldError::Budget(format!(
+                    "a cell's level instances expand to more than {MAX_EXPANDED_OVERRIDES} \
+                     overrides"
+                )));
+            }
+            // The path walks nested instances by their local guids, then names the entity.
+            let mut target = guid;
+            for local in o.path() {
+                target = EntityGuid::derive(target, EntityGuid(local));
+            }
+            let key = from.map(|(asset, at)| (asset, at, index));
+            let (type_path, patch) = match key.and_then(|key| self.patches.get(&key)) {
+                Some(decoded) => decoded.clone(),
+                None => {
+                    let decoded = decode_override(&o, record.guid)?;
+                    if let Some(key) = key {
+                        self.patches.insert(key, decoded.clone());
+                    }
+                    decoded
+                }
+            };
+            self.override_count += 1;
+            self.out
+                .overrides
+                .entry(target.0)
+                .or_default()
+                .push(ExpandedOverride {
+                    type_path,
+                    patch,
+                    depth,
+                });
+        }
+        let nested = self.records_of(record)?;
+        for (at, inner) in nested.iter().enumerate() {
+            self.expand_one(
+                inner,
+                Some((record.level, at)),
+                Some(guid),
+                &transform,
+                depth + 1,
+            )?;
+        }
+        Ok(())
     }
-    let Some(bytes) = level(record.level) else {
-        return Err(instance_error(format!(
-            "instance {:016x} places level {}, which is not among the payloads",
-            record.guid, record.level
-        )));
-    };
-    let payload = LevelPayload::parse(bytes)
-        .map_err(|why| instance_error(format!("level {}: {why}", record.level)))?;
-    for nested in payload.instances().iter() {
-        expand_one(&nested, Some(guid), &transform, depth + 1, level, out)?;
+
+    /// The records placed inside `record`'s level, parsing the level the first time.
+    fn records_of(
+        &mut self,
+        record: &InstanceRecord<'_>,
+    ) -> Result<Rc<[InstanceRecord<'a>]>, WorldError> {
+        if let Some(records) = self.levels.get(&record.level) {
+            return Ok(Rc::clone(records));
+        }
+        let Some(bytes) = (self.level)(record.level) else {
+            return Err(instance_error(format!(
+                "instance {:016x} places level {}, which is not among the payloads",
+                record.guid, record.level
+            )));
+        };
+        let payload = LevelPayload::parse(bytes)
+            .map_err(|why| instance_error(format!("level {}: {why}", record.level)))?;
+        let records: Rc<[InstanceRecord<'a>]> = payload.instances().iter().collect();
+        self.levels.insert(record.level, Rc::clone(&records));
+        Ok(records)
     }
-    Ok(())
+}
+
+/// Decodes one override of the instance `guid`.
+fn decode_override(o: &InstanceOverrideRef<'_>, guid: u64) -> Result<Decoded, WorldError> {
+    euc_reflect::from_binary(o.patch)
+        .ok()
+        .and_then(|value| Patch::from_value(&value).ok())
+        .map(|patch| (Arc::from(o.type_path), Arc::new(patch)))
+        .ok_or_else(|| {
+            instance_error(format!(
+                "an override of `{}` in instance {guid:016x} is not a patch",
+                o.type_path
+            ))
+        })
 }

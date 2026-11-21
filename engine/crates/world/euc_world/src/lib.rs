@@ -88,7 +88,8 @@ pub use instance::{
     derive_instance_guid, expand_instances, instance_layout, ExpandedInstance, ExpandedOverride,
     InstanceExpansion, InstanceList, InstanceOverrideRef, InstancePlacer, InstanceRecord,
     InstanceTransform, LevelInstance, LevelPayload, INSTANCES_KIND, INSTANCE_FORMAT_VERSION,
-    INSTANCE_LIST_MAGIC, LEVEL_KIND, LEVEL_MAGIC, MAX_EXPANDED_INSTANCES, MAX_INSTANCE_DEPTH,
+    INSTANCE_LIST_MAGIC, LEVEL_KIND, LEVEL_MAGIC, MAX_EXPANDED_INSTANCES, MAX_EXPANDED_OVERRIDES,
+    MAX_INSTANCE_DEPTH,
 };
 pub use layers::{
     DataLayer, DataLayerTable, LayerCondition, LayerContext, LayerStateMsg, LAYER_SEASONS,

@@ -193,7 +193,7 @@ pub(super) fn step_runs(
                             .place(&mut value, &instance.transform)
                             .map_err(|err| fail(&err))?;
                     }
-                    for o in overrides.iter().filter(|o| o.type_path == path) {
+                    for o in overrides.iter().filter(|o| &*o.type_path == path) {
                         o.patch.apply(&mut value).map_err(|err| fail(&err))?;
                         counters.instance_overrides_applied += 1;
                     }
