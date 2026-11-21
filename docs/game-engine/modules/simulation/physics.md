@@ -330,7 +330,7 @@ The certificate's L(u) is a support-function gap. Under any translation v of the
 
 The same holds at any translated pose, so within one `move_and_slide` call every sample of a part seeds a line in every later advance's envelope for that part. The cache is keyed by (collider, part) and dropped at the end of the call.
 
-Each triangle or cuboid also gives **face-plane lines** at no query: the certificate along the plane's normal (along each of a cuboid's three axes, on the side facing the capsule), less its pad and the capsule's radius. A part with no certificate (cylinder, cone) gets the values-only line d − 1e-6 − |x − t|. It is counted by class in `uncertified`. A part's **envelope** is the largest of its lines.
+Each triangle or cuboid also gives **face-plane lines** at no query: the certificate along the plane's normal (along each of a cuboid's three axes, on the side facing the capsule), less its pad and the capsule's radius. They are computed once per part per call at the same centre (the probe's start pass and its descent, the ground probe and the first advance) and kept with the call's samples. A part with no certificate (cylinder, cone) gets the values-only line d − 1e-6 − |x − t|. It is counted by class in `uncertified`. A part's **envelope** is the largest of its lines.
 
 **`bound_part(part, [a, b], threshold)`** repeats three steps:
 1. If the envelope's minimum over [a, b] is at least the threshold, the part is **clear**.
@@ -342,7 +342,8 @@ Each triangle or cuboid also gives **face-plane lines** at no query: the certifi
 2. **Detection:**
    - A part whose face lines alone stay at or above level + δ over [0, len] is clear.
    - Otherwise it takes its t = 0 sample. At or under the level, it stops the move at 0 if it approaches (u·dir < TANGENT); otherwise it is a **band start**.
-   - Above the level, `bound_part` runs over [0, len] at the level.
+   - Above the level, at the skin (within 1e-6) and approaching, it stops the move at 0 only when an upper bound proves the path reaches the level within [0, len]: the core segment's distance to the sample's witness, a point of the part, less the radius, plus the witness's rounding (Σ ulp) and 1e-6. Placement would return this sample, so the outputs are the ones without the step, bit for bit; it saves the snap's descent its queries on flat ground.
+   - Otherwise, above the level, `bound_part` runs over [0, len] at the level.
 3. **Placement:** a triggered part is placed at the skin, between its last sample above the skin and the trigger. The placement is computed on the support lines in f64, then rounded down to f32. The advance's t is the least placed t, or len.
 4. **The final check, at the assigned P:**
    - **I1:** each part is screened (its envelope at t, less ρ(P), at or above its threshold) or measured at P.
