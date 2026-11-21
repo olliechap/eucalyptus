@@ -1689,7 +1689,7 @@ progress.md; NETC-03's From REPL-08 note.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | review |
+| P3b | M | REPL-04 | done |
 
 **Goal.** The server records the replicated stream to a log that plays back as a spectator client.
 Planned in `reviews/repl09-plan.md` and ruled in `reviews/repl09-plan-review.md` (go, with C1 to
@@ -1837,6 +1837,8 @@ Still open:
 - Not built: client-side recording of a received stream, inputs referenced from netcode's log,
   schema migration on playback, level 19 archival re-compression, upload, the `repl_replay_*`
   agent tools.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-a.md` A4 and its addendum for PR #554 (A-P1 to A-P5), H1 to H3 fixed in #554 and cleared by the Decision Maker at 854c71f2, merged as 459fcad3, with the qa-lead sign-off (delegated) for the `euc_replication::bench_replay_append_worst` baseline row (`ci-logs/b15-targeted-854c71f2.log`); record `reviews/done-sweep/REPL-09.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fixes were read at 854c71f2). Every dependency is `done`.
 
 ### REPL-10 Join in progress
 

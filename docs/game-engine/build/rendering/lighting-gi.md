@@ -14,7 +14,7 @@
   with a CPU oracle, GGX/Lambert resolve, stabilised sun cascades, spot and point shadows, GTAO,
   SSGI, temporal and à-trous denoiser, L2 SH probe volumes and `bake_probes`. 15 of 27 settings
   live; GPU tests on the software driver. Slope-scaled raster bias on shadow casters, and
-  `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, review).
+  `light_list`, `light_get_settings` and `light_pass_timings` in the engine MCP server (LGT-01, done).
 - `bench.rs`: the city-block `LightingBench` and `measurable`; `tests/bench.rs` has
   `bench_city_day`, which records only on a real GPU with timestamps (LGT-02, review).
 - Contact shadows in the resolve and screen-space reflections with probe fallback; GGX
@@ -38,7 +38,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Raster slope-scaled depth bias for shadow maps (less acne on grazing surfaces) and `light.*`
 tools (list lights, read shadow and GI settings, pass timings).
@@ -48,6 +48,8 @@ tools (list lights, read shadow and GI settings, pass timings).
 **Done when.** `cargo test -p euc_lighting -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Peter-panning checked on the existing shadow goldens.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C6 (sample, passed); record `reviews/done-sweep/LGT-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### LGT-02 Real-GPU budget measurement
 

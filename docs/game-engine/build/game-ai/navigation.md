@@ -25,7 +25,7 @@
   colliders, behind the default `physics` feature (NAV-02, done).
   `HeightGrid` is a source over a plain grid of heights with an area per quad, which terrain's
   nav export fills (TERR-11, done).
-- Settings and agent surface (NAV-03, review): `NavSettings::from_values` reads the build, query and
+- Settings and agent surface (NAV-03, done): `NavSettings::from_values` reads the build, query and
   crowd keys, `Crowd::assign_lods` sets each agent's LOD from `nav.crowd_lod_distances` and runs
   reduced and separation-only avoidance at a lower cadence, and `euc_engine_mcp` has `nav_bake`,
   `nav_find_path`, `nav_dump_tiles` and `nav_validate` over a session's physics colliders.
@@ -101,7 +101,7 @@ function in the game layer, whichever keeps layers clean).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | NAV-01 | review |
+| M1 | S | NAV-01 | done |
 
 **Goal.** The `nav.*` keys the code already has fields for (`orca_max_neighbours`, budgets, crowd
 LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a bake
@@ -112,6 +112,8 @@ LOD) are read and live, and `nav.*` tools query paths, dump tiles and validate a
 **Done when.** `cargo test -p euc_nav -p euc_engine_mcp`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Keys for unbuilt features stay without `live`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-b.md` B9; record `reviews/done-sweep/NAV-03.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### NAV-04 Mantles, ladders and doors
 

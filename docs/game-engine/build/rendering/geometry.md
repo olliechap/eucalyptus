@@ -14,7 +14,7 @@
   (`geo.error_threshold_px`, live), compacted indirect draws for static and skinned bins, HZB build,
   shadow-view culling, `CullStatsReader`. CPU twins of the frustum, pyramid and LOD functions.
   `geo.freeze_culling` replays frozen draw lists; `GeometryDebugFeature` draws the `lod` and
-  `occlusion` debug views (GEOM-01, review). Both keys are read but stay without `live: true`:
+  `occlusion` debug views (GEOM-01, done). Both keys are read but stay without `live: true`:
   they are session settings, and the settings check refuses a live session setting.
 - `Skinning`, `SkinningFeature`: one compute pass (`geo.skin`) skins every registered skinned
   instance from the mesh pool into `geo.skinned`, linear or dual quaternion (`geo.skinning_method`,
@@ -55,18 +55,20 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `geo.freeze_culling` keeps the last culling camera so a developer can fly around and see
 what was culled; `geo.debug_view` shows LOD and culled state.
 
-**Tests.** `frozen_cull_keeps_counts_when_camera_moves`; a debug view golden.
+**Tests.** `frozen_cull_keeps_counts_when_camera_moves`; a debug-view pixel check (`debug_views_tint_lods_and_show_occluded_instances`) in place of a golden (`reviews/done-sweep/batch16-ruling-c.md` C5).
 
-**Settings.** Both keys live.
+**Settings.** Both keys read; they stay without `live: true` as Session settings.
 
 **Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Freezing never affects shadow views' correctness.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C5 (sample, passed), with its Tests and Settings lines corrected; record `reviews/done-sweep/GEOM-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### GEOM-02 Meshlet culling into the visibility buffer
 

@@ -138,7 +138,7 @@ Checked for the macOS target with `cargo check` only; the macOS tests have never
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | PLAT-02 | review |
+| M1 | S | PLAT-02 | done |
 
 **Goal.** If the main thread does not check in for `plat.hang_timeout_ms`, a watchdog thread writes a
 hang report with every thread's last zone.
@@ -152,6 +152,8 @@ hang report with every thread's last zone.
 **Done when.** `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Review.** The watchdog is one of README §8.2's allowed threads; say so in a comment.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-b.md` B4, with PLAT-22 filed (B5); record `reviews/done-sweep/PLAT-03.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### PLAT-04 Text input and IME
 
@@ -841,6 +843,23 @@ here.
 **Review.** A person reviews the exception path: no allocation, lock or formatting in the handler.
 
 **Spec.** Module spec, crash handling.
+
+### PLAT-22 Wire the crash hook and hang watchdog into the client and kernel
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PLAT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B5). Nothing calls
+`Watchdog::start`, `check_in`, `mark_zone` or `CrashHook::install`. The kernel calls `check_in` each
+frame and `mark_zone` at its frame phases; `plat.hang_timeout_s` and `plat.crash_handler` become
+live. Hang reports get their own names or a cap, so repeated stalls (a debugger break) never take a
+crash report's `report*.json` slot.
+
+**Tests.** A child's hang report, read back with diagnostics' reader, names each marked thread's
+zone; stalls past the cap leave a crash report's slot free.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash and hang reports).
 
 ## Module rules for implementers
 
