@@ -15,6 +15,11 @@ ships = false
 name = "net-soak"
 path = "src/bin/net-soak.rs"
 
+# PHYS-25 PR B's mover cost and allocations on the shipped build (R164(4)).
+[[bin]]
+name = "mover-cost"
+path = "src/bin/mover-cost.rs"
+
 [dependencies]
 # The ECS, gameplay, weapons and physics crates run the hit-registration scenarios (VER-04),
 # which live here rather than in euc_verify, which many crates take as a dev-dependency.
@@ -24,6 +29,8 @@ euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
+# mover-cost counts the mover's allocations.
+euc_memory = { workspace = true }
 # The net soak's stop flag on SIGINT and SIGTERM (MCP-23, C16).
 euc_platform = { workspace = true }
 # The net soak (VER-05) runs gameplay-net's harness scene, harness:soak from euc_verify_scenes,
