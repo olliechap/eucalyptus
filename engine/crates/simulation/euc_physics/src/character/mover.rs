@@ -11,7 +11,7 @@ use rapier3d::parry::shape::Shape;
 
 use super::{clip, Ctx, GroundInfo, MoveHits, MoveResult, MoveSettings, Pushes, GROUND_PROBE, UP};
 use crate::convert::m3;
-use crate::local_frame::precise::{self, SLOPE_PAD};
+use crate::local_frame::precise::{self, FaceLine, Few, SLOPE_PAD};
 use crate::query::QueryEntry;
 use crate::query::SweepHit;
 use crate::types::ColliderHandle;
@@ -79,11 +79,16 @@ pub struct MoverCounters {
     pub probe_overlap: u64,
     /// The probe's start pass skipped on face-plane lines.
     pub start_pass_screened: u64,
+    /// Parts whose face-plane lines were taken from earlier in the call at the same centre.
+    pub reused_faces: u64,
     /// Advances that started overlapping another character (its gap under 0), and the deepest
     /// such overlap in micrometres (R90).
     pub pawn_start_overlaps: u64,
     pub pawn_overlap_max_um: u64,
 }
+
+/// A part's face-plane lines at one centre: (collider, part, the centre's bits, the lines).
+type KnownFaces = (ColliderHandle, u32, [u32; 3], Few<FaceLine, 3>);
 
 thread_local! {
     static COUNTERS: Cell<MoverCounters> = Cell::new(MoverCounters::default());
@@ -99,6 +104,12 @@ thread_local! {
     static PARTS: Cell<Vec<PartState<'static>>> = const { Cell::new(Vec::new()) };
     static LINES: RefCell<Vec<Vec<Line>>> = const { RefCell::new(Vec::new()) };
     static SAMPLES: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
+    /// Face-plane lines computed in this `move_and_slide` call, by (collider, part, centre's
+    /// bits): a part met again at the same centre (the probe's start pass and its descent, the
+    /// ground probe and the first advance) takes them from here (R84's fifth lever). Keyed by the
+    /// exact centre, so the lines are the ones a fresh computation gives, bit for bit.
+    static FACES: RefCell<Vec<KnownFaces>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// An empty `Vec<U>` on `v`'s buffer, for an element type of the same layout (here the same type
@@ -171,6 +182,7 @@ fn mutant() -> u8 {
 pub(super) fn begin_call() {
     if mutant() != 32 {
         CACHE.with(|c| c.borrow_mut().clear());
+        FACES.with(|f| f.borrow_mut().clear());
     }
 }
 
@@ -648,17 +660,33 @@ impl<'a> Ctx<'a> {
         };
         let part_of = is_composite(&*e.shape).then_some(part);
         let (s64, v64) = (d3(start), d3(dir));
-        for fl in precise::face_lines(
-            s64,
-            Rotation::IDENTITY,
-            &self.capsule,
-            &e.pose,
-            &*e.shape,
-            part_of,
-        )
-        .iter()
-        .take(3)
-        {
+        let key = (
+            e.collider,
+            part,
+            [start.x.to_bits(), start.y.to_bits(), start.z.to_bits()],
+        );
+        let known = FACES.with(|f| {
+            f.borrow()
+                .iter()
+                .find(|(h, p, c, _)| (*h, *p, *c) == key)
+                .map(|x| x.3)
+        });
+        let fls = if let Some(fls) = known {
+            count(|k| k.reused_faces += 1);
+            fls
+        } else {
+            let fls = precise::face_lines(
+                s64,
+                Rotation::IDENTITY,
+                &self.capsule,
+                &e.pose,
+                &*e.shape,
+                part_of,
+            );
+            FACES.with(|f| f.borrow_mut().push((key.0, key.1, key.2, fls)));
+            fls
+        };
+        for fl in fls.iter().take(3) {
             let (m, es) = fl.support_line(v64);
             let c = match mutant() {
                 #[cfg(test)]
