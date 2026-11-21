@@ -483,7 +483,7 @@ steps do not list:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-02, ECS-09 | review |
+| P3b | L | REPL-02, ECS-09 | done |
 
 **Goal.** The server sends every replicated entity's full, condition-filtered state to every
 connected client every tick, and keeps each client's reliable view (spawned entities and
@@ -879,7 +879,7 @@ the erased functions and the client decoders. Additions the steps do not list:
   `encode_errors` every tick and logged once; an entity that moves to such a class is despawned
   on clients and loses its `NetId`.
 
-Provisional on: REPL-02 and ECS-09 (review).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A1; the `u64::MAX` tick overflow it found is REPL-04's and REPL-08's; record `reviews/done-sweep/REPL-03.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### REPL-04 Baselines and deltas
 
@@ -1284,7 +1284,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-02 | review |
+| P3b | M | REPL-02 | done |
 
 **Goal.** `#[rpc]` client-to-server and server-to-client calls with server-side validators and rate
 limits.
@@ -1353,6 +1353,8 @@ items.
     on `register_rpc_validated` and `RpcValidator`. N2 is not done: the hand-written test codecs
     declare a loose `MAX_BITS` on purpose to reach the runtime cap, and a derived codec's bound is
     already exact, so the runtime check stays the proof.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A3; record `reviews/done-sweep/REPL-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### REPL-06 Interest management
 
