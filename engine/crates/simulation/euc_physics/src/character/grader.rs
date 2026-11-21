@@ -408,6 +408,9 @@ pub(crate) struct Grading {
     /// R17(a): per caller, the smallest and largest prediction seen, and the queries skipped as
     /// beyond the prediction (with how many of those returned `None`).
     pub predictions: [(f64, f64, u64, u64); 7],
+    /// R163(3)(iv): parts the I1 screen passed, measured here at P: (graded, not modelled,
+    /// under their threshold, the least margin over the threshold).
+    pub screened: (u64, u64, u64, f64),
 }
 
 fn bucket(gap: f64, skin: f64) -> &'static str {
@@ -424,6 +427,8 @@ fn bucket(gap: f64, skin: f64) -> &'static str {
 }
 
 pub(crate) fn install(g: Rc<RefCell<Grading>>) {
+    let gs = Rc::clone(&g);
+    gs.borrow_mut().screened.3 = f64::INFINITY;
     let hook: mover::Grader = Box::new(move |e, part, center, prediction, s| {
         let caller = mover::CALLER.with(std::cell::Cell::get) as usize;
         let s = Some(s);
@@ -528,6 +533,26 @@ pub(crate) fn install(g: Rc<RefCell<Grading>>) {
         }
     });
     mover::GRADER.with(|g| *g.borrow_mut() = Some(hook));
+    let screen: mover::ScreenHook = Box::new(move |e, part, pose, thr| {
+        let mut g = gs.borrow_mut();
+        let Some(shape) = ref_shape(e, part) else {
+            g.screened.1 += 1;
+            return;
+        };
+        let (rg, _) = shape.gap(pd(pose), g.hh, g.r);
+        let margin = rg - f64::from(thr);
+        g.screened.0 += 1;
+        g.screened.3 = g.screened.3.min(margin);
+        // The reference gap's own f64 error is under 1e-12 at these offsets.
+        if margin < -1e-9 {
+            g.screened.2 += 1;
+            let label = g.label.clone();
+            g.fails.push(format!(
+                "I1 screen {label}: screened at {pose:?}, gap {rg:.9e} under threshold {thr:.9e}"
+            ));
+        }
+    });
+    mover::SCREENED.with(|h| *h.borrow_mut() = Some(screen));
 }
 
 /// The callers by [`mover::CALLER`]'s index.
@@ -543,6 +568,7 @@ pub(crate) const CALLERS: [&str; 7] = [
 
 pub(crate) fn uninstall() {
     mover::GRADER.with(|g| *g.borrow_mut() = None);
+    mover::SCREENED.with(|h| *h.borrow_mut() = None);
 }
 
 pub(crate) fn print_grading(g: &Grading) {
@@ -579,6 +605,10 @@ pub(crate) fn print_grading(g: &Grading) {
             println!("{c} / {f} / {d} m / {b}: |n − n_ref| {ne:.3e}; {w}");
         }
     }
+    println!(
+        "R163(3)(iv): parts the I1 screen passed, measured at P: {} graded, {} not modelled, {} under their threshold, least margin {:.3e} m",
+        g.screened.0, g.screened.1, g.screened.2, g.screened.3
+    );
     println!("failures of a per-query bar: {}", g.fails.len());
     assert!(
         g.fails.is_empty(),
@@ -903,6 +933,7 @@ impl RowMutant {
             println!("## mover mutant {m}");
         }
         mover::MUTANT.with(|c| c.set(m));
+        mover::SCREEN_DIFF.with(|d| d.set(([0; 4], f64::INFINITY)));
         RowMutant
     }
 }
@@ -910,5 +941,10 @@ impl RowMutant {
 impl Drop for RowMutant {
     fn drop(&mut self) {
         mover::MUTANT.with(|c| c.set(0));
+        let (k, w) = mover::SCREEN_DIFF.with(std::cell::Cell::get);
+        println!(
+            "R163(4) screen differences: α (ρ(n_p) passed, the shift measures) {}, of them measured under the threshold {}, least margin {:.3e}; β (the shift passes, ρ(n_p) measured) with the bound at P under the threshold {}, over it {}",
+            k[0], k[1], w, k[2], k[3]
+        );
     }
 }

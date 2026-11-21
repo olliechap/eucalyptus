@@ -34,7 +34,7 @@ pub(crate) const STOP_EPS: f32 = 1e-6;
 /// projection, at coordinates up to a few km): a constant far above it and far below δ.
 pub(crate) const REUSE_PAD: f64 = 1e-11;
 /// The values-only line's allowance for an uncertified sample's own error.
-const VALUES_PAD: f64 = 1e-6;
+pub(crate) const VALUES_PAD: f64 = 1e-6;
 
 /// Counters of the mover's outcomes on this thread, since the last [`take_counters`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,7 +179,18 @@ thread_local! {
     /// Called on every part-query (the grader, R79(4)): the part, the centre the query was made at,
     /// the prediction and the sample.
     pub(crate) static GRADER: RefCell<Option<Grader>> = const { RefCell::new(None) };
+    /// Called on every part the I1 screen passes (the grader measures it, R163(3)(iv)): the
+    /// part, the assigned pose P and the part's threshold.
+    pub(crate) static SCREENED: RefCell<Option<ScreenHook>> = const { RefCell::new(None) };
+    /// R163(4): where the per-line screen and ρ(n_p)'s screen disagree, as [α, α measured under
+    /// the threshold, β with the certified bound at P under the threshold, β over it], and the
+    /// least measured margin of an α.
+    pub(crate) static SCREEN_DIFF: Cell<([u64; 4], f64)> = const { Cell::new(([0; 4], f64::INFINITY)) };
 }
+
+/// The screen's hook: the part, P, the threshold.
+#[cfg(test)]
+pub(crate) type ScreenHook = Box<dyn FnMut(&QueryEntry, u32, Vector, f32)>;
 
 #[cfg(test)]
 thread_local! {
@@ -271,7 +282,7 @@ pub(crate) fn pose_at(start: Vector, dir: Vector, t: f32) -> Vector {
 }
 
 /// The point `start + dir·t` of the move's exact line, in `f64`.
-fn on_line(start: Vector, dir: Vector, t: f32) -> [f64; 3] {
+pub(crate) fn on_line(start: Vector, dir: Vector, t: f32) -> [f64; 3] {
     [0, 1, 2].map(|i| f64::from(start[i]) + f64::from(dir[i]) * f64::from(t))
 }
 
@@ -290,12 +301,97 @@ pub(crate) struct Line {
     pub c: f64,
     pub m: f64,
     pub es: f64,
+    /// A certified line: the certificate's direction u it shifts along (`m` is u·dir). A
+    /// values-only line is only 1-Lipschitz in the pose; its `u` is the sample's `f32` normal,
+    /// used by no bound (mutant 44 only).
+    pub u: [f64; 3],
+    pub cert: bool,
 }
 
 impl Line {
     pub(crate) fn at(&self, x: f64) -> f64 {
         self.c + self.m * (x - self.t) - self.es * (x - self.t).abs()
     }
+
+    /// R163: a lower bound on the gap at the assigned pose P, from the line at `x`, whose
+    /// exact point is E, with `pe` = P − E in `f64` (from [`on_line`]) and `dev` = |pe|.
+    /// - A certified line comes from a certificate whose L(u) moves by exactly u·v under a
+    ///   translation v of the capsule (R71(1)). The gap at P is then at least
+    ///   line(x) + u·(P − E) − SLOPE_PAD·|P − E|: the line's own slope pad grows by at most
+    ///   SLOPE_PAD over the extra |P − E|. A reused line's REUSE_PAD is already in its `c`.
+    /// - A values-only line: the gap is 1-Lipschitz in the pose, so at least line(x) − |P − E|.
+    /// - Both less [`SCREEN_PAD`] for the arithmetic.
+    pub(crate) fn at_pose(&self, x: f64, pe: [f64; 3], dev: f64) -> f64 {
+        let at = self.at(x) - SCREEN_PAD;
+        match (self.cert, mutant()) {
+            (_, 3) => at,
+            (true, 43) => at - dot3(self.u, pe) - SLOPE_PAD * dev * (1.0 + 1e-12),
+            (false, 44) => at + dot3(self.u, pe),
+            (true, _) => at + dot3(self.u, pe) - SLOPE_PAD * dev * (1.0 + 1e-12),
+            (false, _) => at - dev,
+        }
+    }
+}
+
+/// R163's ε: the `f64` error of [`Line::at_pose`], derived.
+/// - E = `on_line`: start + dir·t, each product of two `f32` exact in `f64`, so one rounding per
+///   axis, at most 2⁻⁵³·|E_i|. P − E is then exact (Sterbenz: P and E agree to within 2⁻¹⁰
+///   relative). |u·(E error)| ≤ √3·2⁻⁵³·max|E_i|: 7.9e-13 for |E_i| ≤ 4,096 m (a pawn stays
+///   within 1,088 m of its region's origin).
+/// - The dot product u·(P − E): |P − E| ≤ 2⁻²³·max|P_i|, so its rounding is under 1e-19.
+/// - line(x) = c + m·(x − t) − es·|x − t|: at most 4·2⁻⁵³ of |c| + (|m| + es)·|x − t|; with
+///   |c| and |x − t| under 64 m in one call, under 6e-14.
+/// - SLOPE_PAD·|P − E| and the sums: under 1e-20.
+///
+/// The total is under 1e-12, so 1e-9 holds it with a factor of 1,000 to spare.
+pub(crate) const SCREEN_PAD: f64 = 1e-9;
+
+/// R163's I1 screen: some line, moved to P by its own shift, is above the threshold.
+pub(crate) fn screen<'l>(
+    lines: impl IntoIterator<Item = &'l Line>,
+    x: f64,
+    pe: [f64; 3],
+    dev: f64,
+    thr: f32,
+) -> bool {
+    lines
+        .into_iter()
+        .any(|l| l.at_pose(x, pe, dev) > f64::from(thr))
+}
+
+/// The final check's I1 screen for one part: R163's per-line shift over its face lines and its
+/// envelope's lines; ρ(n_p)'s screen under mutant 42.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn i1_screen(
+    faces: &[(Line, Vector)],
+    lines: &[Line],
+    x: f64,
+    pe: [f64; 3],
+    dev: f64,
+    n_p: Vector,
+    pose: Vector,
+    thr: f32,
+) -> bool {
+    if mutant() == 42 {
+        screen_rho(faces, lines, x, n_p, pose, thr)
+    } else {
+        screen(faces.iter().map(|(l, _)| l).chain(lines), x, pe, dev, thr)
+    }
+}
+
+/// The I1 screen R162 found unsound: every face line less ρ at its own normal, and the
+/// envelope less ρ at `n_p`, the part's last sample's normal. For mutant 42 and the tests.
+pub(crate) fn screen_rho(
+    faces: &[(Line, Vector)],
+    lines: &[Line],
+    x: f64,
+    n_p: Vector,
+    pose: Vector,
+    thr: f32,
+) -> bool {
+    let r = |n: Vector| f64::from(rho(n, pose));
+    faces.iter().any(|(l, n)| l.at(x) - r(*n) > f64::from(thr))
+        || env_at(lines, x) - r(n_p) > f64::from(thr)
 }
 
 /// The envelope (the largest line) at `x`; −∞ with no lines.
@@ -442,6 +538,8 @@ impl Sample {
                     dot3(self.u, v)
                 },
                 es: pad * vn * (1.0 + 1e-12),
+                u: self.u,
+                cert: true,
             }
         } else {
             Line {
@@ -449,6 +547,8 @@ impl Sample {
                 c: f64::from(self.d) - VALUES_PAD - wn,
                 m: 0.0,
                 es: vn * (1.0 + 1e-12),
+                u: d3(self.n),
+                cert: false,
             }
         }
     }
@@ -723,6 +823,8 @@ impl<'a> Ctx<'a> {
                     c: f64::NEG_INFINITY,
                     m: 0.0,
                     es: 0.0,
+                    u: [0.0; 3],
+                    cert: false,
                 },
                 Vector::ZERO,
             ); 3],
@@ -764,7 +866,14 @@ impl<'a> Ctx<'a> {
                 29 => fl.dist_lo + f64::from(self.capsule.radius),
                 _ => fl.dist_lo,
             };
-            let l = Line { t: 0.0, c, m, es };
+            let l = Line {
+                t: 0.0,
+                c,
+                m,
+                es,
+                u: fl.normal,
+                cert: true,
+            };
             ps.push_line(start, dir, l);
             ps.faces[ps.nfaces] = (
                 l,
@@ -1103,13 +1212,11 @@ impl<'a> Ctx<'a> {
                 pose
             };
             // |P − E|: the assigned pose off the exact line's point.
-            let dev_p = {
+            let pe = {
                 let ex = on_line(start, dir, t);
-                (0..3)
-                    .map(|k| (f64::from(pose[k]) - ex[k]).powi(2))
-                    .sum::<f64>()
-                    .sqrt()
+                [0, 1, 2].map(|k| f64::from(pose[k]) - ex[k])
             };
+            let dev_p = dot3(pe, pe).sqrt();
             let mut failed: Option<(usize, Sample)> = None;
             let mut prefix: Option<(usize, f32)> = None;
             for (i, ps) in parts.iter_mut().enumerate() {
@@ -1139,23 +1246,53 @@ impl<'a> Ctx<'a> {
                     _ => (level + DELTA, level + DELTA),
                 };
                 let proven = class <= 1 || (mutant() == 9 && class == 2);
+                #[cfg(test)]
+                let mut alpha = false;
                 if proven {
-                    let r = |n: Vector| {
-                        if mutant() == 3 {
-                            0.0
-                        } else {
-                            f64::from(rho(n, pose))
-                        }
-                    };
+                    // I1 by screening (R163): each line moved to P by its own shift.
+                    let tt = f64::from(t);
                     let n_p = ps
                         .samples
                         .last()
                         .map_or(Vector::new(1.0, 1.0, 1.0), |s| s.n);
-                    let face = ps.faces[..ps.nfaces]
-                        .iter()
-                        .any(|(l, n)| l.at(f64::from(t)) - r(*n) > f64::from(thr));
-                    if face || env_at(&ps.lines, f64::from(t)) - r(n_p) > f64::from(thr) {
+                    let faces = &ps.faces[..ps.nfaces];
+                    let screened = i1_screen(faces, &ps.lines, tt, pe, dev_p, n_p, pose, thr);
+                    #[cfg(test)]
+                    {
+                        let old = screen_rho(faces, &ps.lines, tt, n_p, pose, thr);
+                        let new = screen(
+                            faces.iter().map(|(l, _)| l).chain(ps.lines.iter()),
+                            tt,
+                            pe,
+                            dev_p,
+                            thr,
+                        );
+                        if new && !old {
+                            let at = precise::contact_at(
+                                d3(checked),
+                                Rotation::IDENTITY,
+                                &self.capsule,
+                                &ps.entry.pose,
+                                &*ps.entry.shape,
+                                is_composite(&*ps.entry.shape).then_some(ps.part),
+                            );
+                            let under = at.is_none_or(|c| f32_down(c.dist_lo) < thr);
+                            SCREEN_DIFF.with(|d| {
+                                let (mut k, w) = d.get();
+                                k[if under { 2 } else { 3 }] += 1;
+                                d.set((k, w));
+                            });
+                        }
+                        alpha = old && !new;
+                    }
+                    if screened {
                         count(|c| c.screened += 1);
+                        #[cfg(test)]
+                        SCREENED.with(|h| {
+                            if let Some(h) = h.borrow_mut().as_mut() {
+                                h(ps.entry, ps.part, pose, thr);
+                            }
+                        });
                         continue;
                     }
                 }
@@ -1165,6 +1302,15 @@ impl<'a> Ctx<'a> {
                     ..self.query_part(ps.entry, ps.part, d3(checked), checked, prediction)
                 };
                 let gd = if g.certified() { f32_down(g.lo) } else { g.d };
+                #[cfg(test)]
+                if alpha {
+                    SCREEN_DIFF.with(|d| {
+                        let (mut k, w) = d.get();
+                        k[0] += 1;
+                        k[1] += u64::from(gd < thr);
+                        d.set((k, w.min(f64::from(gd) - f64::from(thr))));
+                    });
+                }
                 if gd < thr {
                     failed = Some((i, g));
                     break;
@@ -1568,7 +1714,14 @@ mod tests {
     use super::*;
 
     fn line(t: f64, c: f64, m: f64) -> Line {
-        Line { t, c, m, es: 0.0 }
+        Line {
+            t,
+            c,
+            m,
+            es: 0.0,
+            u: [0.0; 3],
+            cert: false,
+        }
     }
 
     #[test]
@@ -1590,6 +1743,8 @@ mod tests {
             c: 0.99,
             m: 0.0,
             es: 0.1,
+            u: [0.0; 3],
+            cert: false,
         }];
         assert!((env_at(&ls, 0.0) - 0.94).abs() < 1e-12);
         assert!((env_at(&ls, 1.0) - 0.94).abs() < 1e-12);

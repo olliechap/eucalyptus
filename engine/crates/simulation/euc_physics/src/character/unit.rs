@@ -7,7 +7,7 @@ use euc_math::{Quat, Vec3};
 use rapier3d::math::Vector;
 
 use super::grader::*;
-use super::mover::{self, env_at, env_prefix, Line, TAU};
+use super::mover::{self, env_at, env_prefix, i1_screen, on_line, pose_at, Line, Sample, TAU};
 use super::rows::{run_ticks, unsound_lines, Lcg};
 use super::{CharacterShape, MoveSettings};
 use crate::ShapeRef;
@@ -64,6 +64,8 @@ fn the_prefix_of_random_envelopes_is_proven_and_exact() {
                 } else {
                     0.5 * rng.next()
                 },
+                u: [0.0; 3],
+                cert: false,
             })
             .collect();
         let thr = 1.5 * rng.next() - 0.5;
@@ -333,6 +335,17 @@ fn reuse_across_calls_and_a_shape_change_is_caught() {
 /// and every move's position, are equal; the shortcut saves queries.
 #[test]
 fn the_proven_shortcut_changes_no_output() {
+    no_output_change(40);
+}
+
+/// The I1 screen with each line's own shift u·(P − E) changes no output against ρ(P)'s screen
+/// (mutant 42), over the same paths and moves.
+#[test]
+fn the_per_line_screen_changes_no_output() {
+    no_output_change(42);
+}
+
+fn no_output_change(arm: u8) {
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let saved = std::cell::Cell::new(0i64);
@@ -340,7 +353,7 @@ fn the_proven_shortcut_changes_no_output() {
         let _ = mover::take_counters();
         let on = f();
         let q_on = mover::take_counters().queries;
-        mover::MUTANT.with(|c| c.set(40));
+        mover::MUTANT.with(|c| c.set(arm));
         let off = f();
         mover::MUTANT.with(|c| c.set(0));
         let q_off = mover::take_counters().queries;
@@ -367,7 +380,7 @@ fn the_proven_shortcut_changes_no_output() {
             v
         });
     }
-    for off in [0.0, 1088.0] {
+    for off in [0.0, 1000.0, 1088.0] {
         let mut bodies = vec![(
             wp(off, -0.5, off),
             Quat::IDENTITY,
@@ -384,6 +397,14 @@ fn the_proven_shortcut_changes_no_output() {
                 wp(off - 6.0 - 0.5 * f64::from(i), h, off),
                 Quat::IDENTITY,
                 ShapeRef::cuboid(Vec3::new(0.25, h as f32, 3.0)),
+            ));
+        }
+        // Standing capsules, as a crowd's other pawns.
+        for (x, z) in [(1.0, 0.6), (1.6, -0.4), (-0.8, 1.2)] {
+            bodies.push((
+                wp(off + x, 0.9, off + z),
+                Quat::IDENTITY,
+                ShapeRef::capsule(0.5, 0.4),
             ));
         }
         let w = world_of(&bodies);
@@ -416,9 +437,175 @@ fn the_proven_shortcut_changes_no_output() {
             });
         }
     }
+    println!("mutant {arm}'s arm took {} more queries", saved.get());
+    assert!(saved.get() > 1_000, "saved {} queries", saved.get());
+}
+
+/// R163(3)(i): ρ(n_p)'s screen accepts a line the per-line shift rejects, where the certified
+/// bound at P is under the threshold. P at (1,000, 0.02, 1,000): ulp is 6.1e-5 on x and z but
+/// 1.9e-9 on y, so ρ at a floor normal n_p is about 1.0e-6, while a line whose u is diagonal in
+/// x–z moves by u·(P − E) = −ulp/√2 = −4.3e-5 when P is rounded half an ulp back on both axes.
+#[test]
+fn the_rho_screen_passes_a_line_the_shift_rejects() {
+    let pose = Vector::new(1000.0, 0.02, 1000.0);
+    let h = f64::from(mover::ulp(1000.0)) / 2.0;
+    let pe = [-h, 0.0, -h];
+    let dev = (2.0 * h * h).sqrt();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let u = [s, 0.0, s];
+    let thr = 0.019_901_f32;
+    let line = Line {
+        t: 0.0,
+        c: f64::from(thr) + 2e-6,
+        m: 0.0,
+        es: 0.0,
+        u,
+        cert: true,
+    };
+    let floor = Vector::new(0.0, 1.0, 0.0);
+    let bound =
+        line.at(0.0) + (u[0] * pe[0] + u[2] * pe[2]) - crate::local_frame::precise::SLOPE_PAD * dev;
     assert!(
-        saved.get() > 1_000,
-        "the shortcut saved {} queries",
-        saved.get()
+        bound < f64::from(thr),
+        "the bound at P {bound} is under thr"
     );
+    let old = mover::screen_rho(&[], &[line], 0.0, floor, pose, thr);
+    let new = i1_screen(&[], &[line], 0.0, pe, dev, floor, pose, thr);
+    assert!(old, "ρ(n_p)'s screen accepts");
+    assert!(!new, "the per-line screen rejects");
+    // As a face line with the face's own normal: ρ at that normal holds here, and both reject.
+    let n = Vector::new(s as f32, 0.0, s as f32);
+    assert!(!mover::screen_rho(&[(line, n)], &[], 0.0, floor, pose, thr));
+    assert!(!i1_screen(
+        &[(line, n)],
+        &[],
+        0.0,
+        pe,
+        dev,
+        floor,
+        pose,
+        thr
+    ));
+}
+
+/// One random case of R163(3)(ii): a sample near a random move, its line, the move's pose P at a
+/// random t and its exact point E, and a threshold near the bound at P. Returns (the bound at P
+/// from the sample itself, the per-line screen's verdict (under the current mutant), ρ(n_p)'s).
+fn screen_case(rng: &mut Lcg, k: u64) -> (f64, f32, bool, bool) {
+    let off = [0.0f32, 1000.0, 1088.0][(k % 3) as usize];
+    let xz_only = (k / 3) % 2 == 1;
+    let sym = |rng: &mut Lcg, a: f64| (a * rng.sym()) as f32;
+    let start = Vector::new(
+        off + sym(rng, 2.0),
+        if xz_only {
+            sym(rng, 1.0)
+        } else {
+            off + sym(rng, 1.0)
+        },
+        off + sym(rng, 2.0),
+    );
+    let dir = loop {
+        let v = Vector::new(sym(rng, 1.0), sym(rng, 1.0), sym(rng, 1.0));
+        if v.length() > 0.1 {
+            break v / v.length();
+        }
+    };
+    let len = 1.5 * rng.next();
+    let ts = (len * rng.next()) as f32;
+    let cert = k % 5 != 4;
+    // A values-only sample is as tight as its line gets on half its cases: taken on the move's
+    // line, at the t it is screened at.
+    let tight = !cert && rng.next() < 0.5;
+    let t = if tight { ts } else { (len * rng.next()) as f32 };
+    let e_s = on_line(start, dir, ts);
+    let at = if tight {
+        e_s
+    } else {
+        [0, 1, 2].map(|i| e_s[i] + 0.5 * rng.sym())
+    };
+    let u = if rng.next() < 0.5 {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        [
+            if rng.next() < 0.5 { s } else { -s },
+            0.0,
+            if rng.next() < 0.5 { s } else { -s },
+        ]
+    } else {
+        let v = [rng.sym(), rng.sym(), rng.sym()];
+        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-3);
+        v.map(|x| x / n)
+    };
+    let lo = 0.02 + 0.01 * rng.sym();
+    let sample = Sample {
+        at,
+        t: 0.0,
+        d: lo as f32,
+        lo: if cert { lo } else { f64::NAN },
+        u,
+        n: Vector::new(u[0] as f32, u[1] as f32, u[2] as f32),
+        point: Vector::ZERO,
+    };
+    let line = sample.line(start, dir);
+    let pose = pose_at(start, dir, t);
+    let e = on_line(start, dir, t);
+    let pe = [0, 1, 2].map(|i| f64::from(pose[i]) - e[i]);
+    let dev = (pe[0] * pe[0] + pe[1] * pe[1] + pe[2] * pe[2]).sqrt();
+    let pa = [0, 1, 2].map(|i| f64::from(pose[i]) - at[i]);
+    let dpa = (pa[0] * pa[0] + pa[1] * pa[1] + pa[2] * pa[2]).sqrt();
+    let bound = if cert {
+        lo + (u[0] * pa[0] + u[1] * pa[1] + u[2] * pa[2])
+            - crate::local_frame::precise::SLOPE_PAD * dpa
+    } else {
+        f64::from(sample.d) - mover::VALUES_PAD - dpa
+    };
+    let thr = (line.at(f64::from(t)) + 1e-4 * rng.sym()) as f32;
+    let n_p = if rng.next() < 0.5 {
+        Vector::new(0.0, 1.0, 0.0)
+    } else {
+        sample.n
+    };
+    let x = f64::from(t);
+    let new = i1_screen(&[], &[line], x, pe, dev, n_p, pose, thr);
+    let old = mover::screen_rho(&[], &[line], x, n_p, pose, thr);
+    (bound, thr, new, old)
+}
+
+/// The property over `n` cases under the current mutant: (accepts with the bound at P under
+/// the threshold, ρ(n_p)'s such accepts, accepts).
+fn screen_property(n: u64) -> (u64, u64, u64) {
+    let mut rng = Lcg(163);
+    let (mut bad, mut bad_old, mut acc) = (0, 0, 0);
+    for k in 0..n {
+        let (bound, thr, new, old) = screen_case(&mut rng, k);
+        acc += u64::from(new);
+        bad += u64::from(new && bound < f64::from(thr));
+        bad_old += u64::from(old && bound < f64::from(thr));
+    }
+    (bad, bad_old, acc)
+}
+
+/// R163(3)(ii): over 100,000 random lines, moves and thresholds, at 0, 1,000 and 1,088 m on all
+/// axes and on x and z only, the per-line screen never accepts where the bound at P is under
+/// the threshold. ρ(n_p)'s screen does, which shows the property has power.
+#[test]
+fn the_per_line_screen_never_accepts_under_the_bound() {
+    let (bad, bad_old, acc) = screen_property(100_000);
+    println!("R163(3)(ii): 100000 cases, {acc} accepted, {bad} under the bound; ρ(n_p)'s screen accepts {bad_old} under it");
+    assert_eq!(bad, 0);
+    assert!(acc > 10_000, "{acc} accepted");
+    assert!(bad_old > 0, "ρ(n_p)'s screen is caught too");
+}
+
+/// R163(3)(iii): the screen's four mutants are each caught by the property: the shift dropped
+/// (3), ρ(n_p) restored (42), the shift's sign flipped (43), and a values-only line given
+/// u·(P − E) instead of |P − E| (44).
+#[test]
+fn the_screens_mutants_are_caught() {
+    for m in [3, 42, 43, 44] {
+        mover::MUTANT.with(|c| c.set(m));
+        let (bad, _, _) = screen_property(100_000);
+        mover::MUTANT.with(|c| c.set(0));
+        println!("mutant {m}: {bad} accepts under the bound");
+        assert!(bad > 0, "mutant {m} is not caught");
+    }
 }

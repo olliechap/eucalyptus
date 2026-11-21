@@ -328,6 +328,15 @@ The certificate's L(u) is a support-function gap. Under any translation v of the
 
 > d_lo + (u·dir)(x − t) − SLOPE_PAD·|dir|·|x − t|
 
+**At the assigned pose (R163).** The assigned f32 pose P is off the line's exact point E. The translation property applies to P − E as to any translation, so the gap at P is at least the line at t plus u·(P − E), less SLOPE_PAD·|P − E|, with each line taking its **own** u. That u is the sample's certificate direction, the face's normal for a face line, and the stored u for a reused line, whose REUSE_PAD is already in its constant. A values-only line holds only by the gap being 1-Lipschitz, so it gives the line at t less |P − E|.
+- P − E is computed once per round in f64, from the same `on_line` point the lines are built on.
+- Every term is then less ε = 1e-9 (`SCREEN_PAD`). ε is derived, not chosen:
+  - E has one f64 rounding per axis, since start + dir·t with f32 factors is exact in f64 up to the sum. That gives |u·δE| ≤ √3·2⁻⁵³·max|E_i|, which is 7.9e-13 up to 4,096 m.
+  - P − E is then exact (Sterbenz), and the dot product's rounding is under 1e-19.
+  - Evaluating the line costs at most 4·2⁻⁵³ of |c| + (|m| + es)·|x − t|, which is under 6e-14 for the call's lengths, under 64 m.
+  - The total is under 1e-12.
+- ρ(n, P) at one normal is not a bound here. Where the axes' ulps differ, at x and z near 1,000 m with the height near 0, a floor's ρ is about 1e-6 while a diagonal u can move by about 4e-5 (R162).
+
 The same holds at any translated pose, so within one `move_and_slide` call every sample of a part seeds a line in every later advance's envelope for that part. The cache is keyed by (collider, part) and dropped at the end of the call.
 
 Each triangle or cuboid also gives **face-plane lines** at no query: the certificate along the plane's normal (along each of a cuboid's three axes, on the side facing the capsule), less its pad and the capsule's radius. They are computed once per part per call at the same centre (the probe's start pass and its descent, the ground probe and the first advance) and kept with the call's samples. A part with no certificate (cylinder, cone) gets the values-only line d − 1e-6 − |x − t|. It is counted by class in `uncertified`. A part's **envelope** is the largest of its lines.
@@ -342,11 +351,11 @@ Each triangle or cuboid also gives **face-plane lines** at no query: the certifi
 2. **Detection:**
    - A part whose face lines alone stay at or above level + δ over [0, len] is clear.
    - Otherwise it takes its t = 0 sample. At or under the level, it stops the move at 0 if it approaches (u·dir < TANGENT); otherwise it is a **band start**.
-   - Above the level, at the skin (within 1e-6) and approaching, it stops the move at 0 only when an upper bound proves the path reaches the level within [0, len]: the core segment's distance to the sample's witness, a point of the part, less the radius, plus the witness's rounding (Σ ulp) and 1e-6. Placement would return this sample, so the outputs are the ones without the step, bit for bit; it saves the snap's descent its queries on flat ground.
+   - Above the level, at the skin (within 1e-6) and approaching, it stops the move at 0 only when an upper bound proves the path reaches the level within [0, len]: the core segment's distance to the sample's witness, a point of the part, less the radius, plus the witness's rounding (Σ ulp) and 1e-6. The witness w* is a point of the part, so the gap at any pose is at most the segment's distance to w* less r. The stored witness is w* rounded to f32: off by at most ½·ulp per axis, so within ½·√(Σ ulp²) ≤ Σ ulp, with each axis's own ulp. The 1e-6 covers the f64 distance's rounding (under 1e-12 to 4,096 m) and GJK's witness tolerance (1e-14 relative). Placement would return this sample, so the outputs are the ones without the step, bit for bit; it saves the snap's descent its queries on flat ground.
    - Otherwise, above the level, `bound_part` runs over [0, len] at the level.
 3. **Placement:** a triggered part is placed at the skin, between its last sample above the skin and the trigger. The placement is computed on the support lines in f64, then rounded down to f32. The advance's t is the least placed t, or len.
 4. **The final check, at the assigned P:**
-   - **I1:** each part is screened (its envelope at t, less ρ(P), at or above its threshold) or measured at P.
+   - **I1:** each part is screened or measured at P. It is screened when one of its lines (face, sample or reused), moved to P by its own shift as above, is over its threshold.
    - **I2:** every unresolved, band-start or guarded part runs `bound_part` over [0, t] with the shared budget, against its threshold less |P − E|.
    - A part's threshold is level + δ. A part that started under level + δ has its t = 0 sample's own support line at t, less ρ(P): a band start sinks no faster than that line allows.
 5. **Failures:**
@@ -380,7 +389,8 @@ Counters: `probe_raises`, `raise_blocked`, `probe_under_skin`, `probe_overlap`.
 | P_max | K | placement's queries: what is left of detection's K, or a fresh K on re-placement |
 | TANGENT | −1e-4 | approach at a start under the level; the slide's clipping |
 | RAISE_EPS | 1e-7 | the probe's raise |
-| ρ(n, P) | Σ\|n_i\|·ulp(P_i) + 1e-6 | the pose's rounding |
+| ρ(n, P) | Σ\|n_i\|·ulp(P_i) + 1e-6 | the band-start threshold's sink allowance (R55(3)) and the probe's overlap rule; not the I1 screen (R163) |
+| ε (`SCREEN_PAD`) | 1e-9 | the I1 screen's arithmetic, derived above: under 1e-12 to 4,096 m |
 | SLOPE_PAD | (ROT_K + 8)·2⁻⁵², about 1.6e-14 | the support line's slope rounding, per metre |
 | PHYS-32's tolerance | 1e-14 relative | the certificate |
 

@@ -748,7 +748,7 @@ fn rows_r5_mutations() {
         (0, "none"),
         (1, "no final check"),
         (2, "check on start + dir·len"),
-        (3, "screen without ρ"),
+        (3, "the I1 screen's shift dropped (R163)"),
         (4, "approaching parts only"),
         (5, "guard skips the check"),
         (6, "I2 on P without |P − E| (envelope)"),
