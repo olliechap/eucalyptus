@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [networking/replication.md](../../modules/networking/replication.md) |
 | Crates | `euc_replication`, `euc_replication_macros`, `euc_replication_attrs` (the `replicated` key table and the `rpc` argument rules; no dependencies), `euc_replication_mesh` (P7); the first three built by REPL-01 |
-| Level now | started: the API skeleton and macros (REPL-01, review), the registry and schema hashes (REPL-02, review), and full-state replication, the oracle (REPL-03, review) |
+| Level now | started: the API skeleton and macros (REPL-01, done), the registry and schema hashes (REPL-02, done), and full-state replication, the oracle (REPL-03, done) |
 | Next level | v1 for the multiplayer slice (P3b), v2 at 150 players (P6), server meshing (P7) |
 | Checked against | `main` at `e971ceee` |
 
@@ -284,7 +284,6 @@ was checked to fail with the error its comment names. Three additions the API ab
   `RequestReload` does.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A4, with the architect's `layers.ron` sign-off cited from `reviews/repl01-pr288-review.md`:231 to :257; record `reviews/done-sweep/REPL-01.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
-
 
 ### REPL-02 Registry and `#[replicated]`
 
@@ -1808,7 +1807,9 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
   `ci-logs/repl09-mutations.log`).
 
 Still open:
-- Before done (batch14-ruling-a A1): `tests/bench.rs`:792 to :798's wall-clock `assert!`s become recorded samples judged by `gate.perf` (rule 11).
+- Before done (batch14-ruling-a A1; batch15-ruling-a A4 H1): `tests/bench.rs`:797 to :803's wall-clock `assert!`s become recorded samples judged by `gate.perf` (rule 11): record the worst-tick series (for example `euc_replication::bench_replay_append_worst`) against a new row with the module spec's 0.3 ms hard limit (a qa-lead `verify/baselines` sign-off), and drop both asserts.
+- Before done (batch15-ruling-a A4 H2, XS): `tests/bench.rs`:639 to :642: the replay fixture races its own writer, so pass or fail depends on scheduling, in the ignored benches and in the ci tests `bench_replay_fixture_is_the_same_by_value` and `bench_replay_fixture_smoke`. Before each tick, outside the timed region, wait for `replay_status().pending == 0` with a condition loop and `std::thread::yield_now()`, never a sleep. Keep `WhenBehind::Stop` and the assertion.
+- Before done (batch15-ruling-a A4 H3, XS): `src/replay/container.rs`:662, `tick + u64::from(chunk.ticks) - 1` on file values panics a debug build: use `checked_add` (falling back to the scan) or `saturating_add` as at :679, with a test that builds such a file and asserts `open` does not panic. In the same change, `ReplayReader::records(limit)` (`replay/mod.rs`:343 to :345) checks `limit` before each tick's 12-byte header too.
 - The golden was approved under delegated qa-lead sign-off, `reviews/repl09-plan-review.md`,
   and signed in `reviews/repl09-pr416-review.md`.
 - A host that never calls `finish_replay` loses the open chunk (up to 10 s) and the index; the
@@ -2293,7 +2294,7 @@ spawned entity.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | review |
+| P3b | M | REPL-04 | done |
 
 **Goal.** The per-client snapshot path costs a few array or hash-slot reads per candidate, never a
 tree search, in the layout P6 keeps, so REPL-07 can gate `bench_repl_16x60` at P3b.
@@ -2325,7 +2326,7 @@ REPL-08: both edit `server.rs`, and the second to merge rebases.
 
 **Built (review).**
 - `src/records.rs`: `Views` (a client's 16-byte hot records, an open-addressed index → slot table at most 3/4 full, and a cold side table for the `events` bookkeeping), `Table` and `ByEntity` (the server's tables by index), all generation-checked.
-- `server.rs`: every per-candidate lookup on the snapshot path is an array read or a hash slot: the view's record, the server table, the state history (`born`, `changed_tick`, already by index) and the serialise-once cache's change position. The resent check is a flag on the record. Candidates are ordered by index, so `flush_plan` puts the plan in wire order with a counting pass over its offsets (kept largest first as they are added) and the round-robin wrap, with no sort; a debug assertion checks the order.
+- `server.rs`: every per-candidate lookup on the snapshot path is an array read or a hash slot: the view's record, the server table, the state history (`born`, `changed_tick`, already by index) and the serialise-once cache's change position. The resent check is a flag on the record. Candidates are ordered by index, so `flush_plan` puts the plan in wire order with a counting pass over its offsets (kept largest first as they are added) and the round-robin wrap, with no sort; a debug assertion checks the order. REPL-07 replaced the counting pass with a sort of each message's plan, since priority order is not index order; its cost is REPL-35's.
 - `wire.rs`: `write_raw` copies 64-bit words.
 - Ticks in the hot record are their low 32 bits, read back against the newest tick sent. Whenever the send tick moves 2^30 past the last sweep (at once on a jump), `Views::raise_older` raises every `acked` and `covered` older than `now − 2^30` to `now − 2^30`, reading them against the previous send, so stored ticks stay within 2^31 of now and never alias. Raised, not cleared: an idle entity stays covered, and a raised `acked` is far outside the ring, so never a baseline (review M1).
 - The walk looks each side up in the other and sorts only what it found; spawns and despawns go in NetEntity order as before. `Snapshot::entities` is now in index order (no test depended on the order).
@@ -2338,13 +2339,20 @@ REPL-08: both edit `server.rs`, and the second to merge rebases.
 - Memory at the P6 shape: 25.6 MB, 21.3 bytes per relevant entity: 16 for the hot record and 5.3 for the lookup table at its 3/4 maximum load (review M4: a miss reads about 8.5 buckets, against about 32 at 7/8). The test bounds the total at 16 + 4 × 4/3 bytes per entity. The module spec's estimate is now about 21 bytes per entity, about 25 MB (delegated review call 1).
 
 Still open:
-- Person check: networking code review (module rule 4).
+- Person check (delegated, Decision Maker, 2026-11-21): networking code review (module rule 4): met. A full read of the merged code on main cd2c9ecc:
+  - `records.rs`: every lookup checks the generation; probing always ends, since the index is at most 3/4 full; deletion is backward-shift; 32-bit ticks are widened against the newest send and raised every 2^30 ticks.
+  - `wire.rs` `write_raw`.
+  - The snapshot path in `server.rs`: the sweep at :1409 to :1418, `settle`/`resolve`, `send_deltas`, `judge` and `flush_plan`.
+
+  No `unsafe`. Acks, losses and nacks reach a record only through a lookup of the server's own flight or a generation-checked slot. No peer count allocates, and no peer value feeds an unchecked sum. Earlier review: `reviews/repl21-pr336-review.md` (recheck at 70379773, approved). Ruling: `reviews/done-sweep/batch15-ruling-a.md` A3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-a.md` A3, marked with REPL-22 and REPL-24; the person check met (delegated); its release bench passed at cd2c9ecc in both runs (`ci-logs/done-sweep/extra-b15.log`:14 parallel, :62 and :95 alone), the parallel run's two failures being REPL-09's :639; the send-path docs now say REPL-07 replaced the counting pass with a sort; record `reviews/done-sweep/REPL-21.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### REPL-22 Netcode sinks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-08 | review |
+| P3b | M | REPL-08 | done |
 
 **Goal.** Netcode takes decoded server state for chosen components, by ownership, instead of the
 world: predicted components of owned entities go to the reconciler, and interpolated components
@@ -2481,6 +2489,8 @@ in the world. A sink owns a routed component's value.
   `a_proxy_client_code_despawns_is_despawned_for_its_sink` and
   `the_first_sink_that_accepts_wins_and_sinks_are_capped` pin the rest (13 tests in all).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-a.md` A1, marked with REPL-21 and REPL-24; record `reviews/done-sweep/REPL-22.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
+
 ### REPL-23 Client history arenas, change events and the client allocation gate
 
 | Milestone | Size | Depends on | Status |
@@ -2526,7 +2536,7 @@ is this WP's (arenas and change events), not the budgeter's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-08 | review |
+| P3b | S | REPL-08 | done |
 
 **Goal.** Each entity a client owns is a candidate in every snapshot to that client, written as an
 empty delta when unchanged, so prediction gets a server state every tick (NETC-03). No wire change.
@@ -2547,6 +2557,8 @@ stays at 0.
 - In `send_deltas` an owned entity is never skipped as unneeded or as an empty body: it goes as an empty delta entry (or full state when no baseline is in the ring) every tick. Up to 8 owned entries go a client a tick; an owned entity that needs nothing is deferred past that (`owned_resends_deferred`) and comes round again by the round-robin cursor. Owned entities with a change still go past the cap, as before. Unowned entities keep the empty-delta skip. The full-state mode is unchanged.
 - Tests: `owned_entities_are_in_every_snapshot` (2 clients: the owner's sink gets the unchanged value every tick, `owned: true`; the other client gets no entry and its sink nothing); `owned_entities_beyond_the_cap_take_turns` (12 owned entities: 8 entries a tick, each entity at least twice in 6 ticks; fails without the owned list). Mutation: without the owned rule, `owned_entities_are_in_every_snapshot` fails.
 - Existing tests changed on purpose: `late_loss_notice_converges` and `a_quiet_tick_encodes_nothing` expected nothing on a quiet tick; they now expect exactly the owned entries (each client's owned entities that fit a snapshot, at most 8). REPL-21's byte pin changes its two delta-mode digests (the full-state digest is unchanged), with the old values kept in a comment. `tests/alloc.rs` still counts 0.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-a.md` A2, marked with REPL-21 and REPL-22, whose files its commit edits; record `reviews/done-sweep/REPL-24.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### REPL-25 Owner precision profile
 
@@ -2888,6 +2900,28 @@ seeds each: `ci-logs/repl33-seeds.log`. Seed 8 at 10% loss passes on its merits.
 printed by the replication budget benches, and the REPL-09, TRAN-22 and TRAN-23 notes corrected
 to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
+### REPL-36 Replay writer headroom in seconds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REPL-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
+hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
+the heavy fixture), and a sink that stalls longer (a cloud disk's fsync, a network sink) stops the
+match's recording for good. Stopping, not stalling the tick, is the spec's rule, but the headroom
+is a constant nobody chose against a stall budget, it is not reported, and no test pins it. Size
+the pool by seconds of session at the measured raw rate, not a buffer count; declare the seconds
+as a setting in `replication.settings.ron` (not `live` until read); report the pool's high-water
+mark and the headroom in `ReplayStatus`; state in the module spec what stall a recording survives.
+
+**Tests.** A sink stalled for less than the headroom, with ticks paced at the tick rate on a test
+clock, keeps recording; one stalled past it stops once and says why.
+
+**Review.** Networking code, a person's review (module rule 4).
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.
@@ -2929,6 +2963,8 @@ REPL-09 ruling (`reviews/repl09-plan-review.md`, C8); CI's deterministic sweep
 input: a small file of highly compressible blocks can cost seconds of decompression, and a cap on
 decompressed bytes per compressed byte across the file would bound it
 (`reviews/repl09-pr416-review.md`, N2).
+
+**From the REPL-09 review** (`reviews/done-sweep/batch15-ruling-a.md` A4 H3). Seed the fuzz target with a structure-aware case of a matched index entry and chunk header near `u64::MAX`; random bytes will not reach it.
 
 **Tests.** The target builds on the fuzz crate's toolchain and runs its seeds.
 

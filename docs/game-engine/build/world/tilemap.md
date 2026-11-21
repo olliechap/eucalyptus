@@ -19,7 +19,7 @@
 - `src/collision.rs` (TILE-06, done): `CellClasses`, `CellGrid` (from an image channel or a tile
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
-  (TILE-07, review). The crate depends on `euc_math`.
+  (TILE-07, done). The crate depends on `euc_math`.
 - **Missing:** object layers, Tiled and LDtk import, autotiling,
   collision shapes, chunked layers, the agent surface, the editor paint tool.
 

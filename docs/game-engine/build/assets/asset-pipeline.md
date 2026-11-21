@@ -16,7 +16,7 @@
   (`Cooker`, targets `editor`/`pc-client`/`pc-server`, release and playtest cooks, licence reports),
   `content.rs` (`Content` loads from `content/` or `content.mpak`), `hot_reload.rs`, `raster.rs`
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
-  (APIPE-02, review), `bin/eucalyptus-cook.rs`.
+  (APIPE-02, done), `bin/eucalyptus-cook.rs`.
 - APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
 - APIPE-08 (review): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
@@ -32,7 +32,7 @@
 - APIPE-01 (done): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
-  single-allocation cap; a long ignored run is proposed as the nightly `gate.import_robustness`.
+  single-allocation cap; the long ignored run is the nightly `gate.import_robustness`.
 - APIPE-04 (review): `MemoryGate` holds cook steps under `cook.max_memory_gb`; `cook.verify_sample_pct`
   re-cooks a share of sources past the cache and compares; `cook.execution = farm` refuses the cook
   until a farm exists. engine-mcp's `asset_cook`, `asset_cache_stats` and `asset_validate`.
@@ -109,7 +109,7 @@ Fixed after the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B1, PR #531,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | APIPE-02 | review |
+| M1 | S | APIPE-02 | done |
 
 **Goal.** Every importer has a mutation-based robustness test (bit flips and truncations of a valid
 fixture) that runs in `cargo test` at a small size and longer under `euc-verify`.
@@ -121,10 +121,9 @@ no allocation over 64 MiB per input.
 
 **Review.** Seeds are fixed and printed on failure.
 
-Note (XS, off the P3b to P4 gate; `reviews/apipe02-pr532-review.md` T7): on a case-insensitive file
-system each spelling of one `.mtl` name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a
-file of up to `MAX_OBJ_BYTES`. Memory stays bounded, but the reading can take hours. Cap the total
-`.mtl` bytes read per OBJ import (for example at `MAX_OBJ_BYTES`).
+Note (`reviews/apipe02-pr532-review.md` T7): moved to APIPE-32.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B1, with the architect sign-off (delegated) for `euc_memory/src/global.rs` and the qa-lead sign-off (delegated) for `gate.import_robustness`, both after `reviews/m0-m1-protected-review.md` verdict 1; the long run is `ci-logs/done-sweep/extra-b15.log`:264 to :272; APIPE-32 and APIPE-33 filed; record `reviews/done-sweep/APIPE-03.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### APIPE-04 Read the remaining cook settings and add the agent surface
 
@@ -1546,6 +1545,42 @@ robustness run.
     each decoded and every level read.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-21): filed by `reviews/done-sweep/batch13-ruling-b.md` B3, its fix 66948c6 (MTEX sizes checked and capped at 16384 × 16384; MTEX in the robustness run) approved in `reviews/b13-fixes-pr547-review.md`; the old-code run fails as it should in debug (overflow) and release (accepted) (`ci-logs/b13-oldcode-66948c60.log`:34 to :67); merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
+
+### APIPE-32 A cap on the `.mtl` bytes one OBJ import reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.3), from
+`reviews/apipe02-pr532-review.md` T7: on a case-insensitive file system each spelling of one `.mtl`
+name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a file of up to `MAX_OBJ_BYTES`.
+Memory stays bounded, but the reading can take hours. Cap the total `.mtl` bytes read per OBJ
+import (for example at `MAX_OBJ_BYTES`).
+
+**Tests.** An OBJ naming one `.mtl` in many spellings is refused once the total read passes the cap.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers).
+
+### APIPE-33 The robustness bound sees refused requests, and the nightly run checks overflow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.4).
+`CountingAllocator::alloc` records a size only when `System.alloc` returns non-null
+(`euc_memory/src/global.rs`:470 to :477), so a decoder on a fallible path that is refused on the test
+machine passes, yet on a machine with more memory the same input is granted: `fetch_max` the
+requested size before calling `System.alloc` (euc_memory, the architect's area). `gate.import_robustness`
+runs `cargo test --release` (`verify/gates/engine.ron`:110), and the workspace sets no
+`overflow-checks`, so the nightly run cannot see an arithmetic overflow: drop `--release` or pass
+`--config profile.release.overflow-checks=true` (a `verify/gates` change, signed in advance by the
+qa-lead in the ruling).
+
+**Tests.** A refused oversized request still raises `largest_allocation`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (robustness).
 
 ## Module rules for implementers
 

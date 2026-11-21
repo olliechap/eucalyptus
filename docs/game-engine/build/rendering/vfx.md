@@ -20,21 +20,21 @@
   and sleep after a one-second grace time (VFX-01, review).
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
-  that blend frames (VFX-07, review).
+  that blend frames (VFX-07, done).
 - The graph model and a compiler that fuses each effect into one kernel (VFX-03, VFX-04),
   entity attachment with ECS events and `Emitter`s (VFX-05), LOD for running effects (VFX-10)
   and pooled impact decals (VFX-08), all in review.
-- Ribbons, beams and built-in mesh particles (VFX-06, review).
+- Ribbons, beams and built-in mesh particles (VFX-06, done).
 - The impact table: cooked (kind, surface) lookups with fallbacks, refused on any uncovered
   physics surface, and an `ImpactEvent` drain that spawns the effect and decal in the hit's
   frame and hands back the sound cue (VFX-09, review).
 - Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
   instances through per-instance rows and a user block the fused kernel reads; the impact
-  energy scale reaches effects (VFX-18, review).
+  energy scale reaches effects (VFX-18, done).
 - Occluding smoke: `VfxImportance::Occluding` effects carry their gameplay `SightVolume`, are
   exempt from tier, LOD, sleep, culling and category budgets, and paint a target of their own
   that a composite lays over the scene at exactly `vfx.competitive_smoke_floor` × the volume's
-  opacity along every sight line (VFX-11, review).
+  opacity along every sight line (VFX-11, done).
 - Weather particles: the `Wind` and `WrapVolume` modules, the frame's wind as one velocity or
   the environment's wind volume, a spawn scale on running effects, and `WeatherVfx`, which
   runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, done).

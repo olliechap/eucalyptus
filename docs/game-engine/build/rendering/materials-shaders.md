@@ -21,10 +21,10 @@
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 10 of 11 settings live.
 - Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
-- Visibility-buffer resolve (MAT-03, review): a resolve variant of every Surface material from the
+- Visibility-buffer resolve (MAT-03, done): a resolve variant of every Surface material from the
   same compile, with chain-rule texture gradients, drawn over each bin's tiles by
   `MaterialFeature` when `set_resolve` is on and the visibility resources are in the graph.
-- Decal and particle domains (MAT-07, review): box decals drawn by `MaterialFeature` after the
+- Decal and particle domains (MAT-07, done): box decals drawn by `MaterialFeature` after the
   resolve into each material's selected G-buffer channels, with a normal merge; particle
   materials drawn by their caller over registered vertex stages, with a fallback while compiling;
   two permutation budgets.

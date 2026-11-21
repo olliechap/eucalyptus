@@ -4,42 +4,42 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers and level instances (WPART-10 and WPART-11, review); persistence hooks (WPART-13, review); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
+The cell grid is built (WPART-01, done): `GridDesc`, `CellId`, cell bounds, loose assignment and
 the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
-(WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
-(WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
-drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
+(WPART-02, done): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
+(WPART-03, done) runs on a scripted IO and a fake activator, and the planner (WPART-04, done)
+drives it from streaming sources, looking ahead of moving ones (WPART-05, done). Activation (WPART-06, done) spawns a
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
-three together. Data layers (WPART-10, review) have three states, conditions and an override
-order, and switch on active cells as a diff. Level instances (WPART-11, review) place a level
+three together. Data layers (WPART-10, done) have three states, conditions and an override
+order, and switch on active cells as a diff. Level instances (WPART-11, done) place a level
 cooked once many times, with derived guids, transforms and overrides. Persistence hooks (WPART-13,
 review) keep what the player changed in a cell as a `CellDelta` of reflection patches, captured as
 the cell unloads and applied as it loads; the save system's side is GAME-45. The spatial index is built too
-(WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
+(WPART-12, done): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
-(WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
+(WPART-08, done): `build_hlod` merges the content below every cell at level 1 and above into
 one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
-manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
+manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
-baker (GEOM-05, review) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, review) keeps the proxies near the
+baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, done) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
-runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). A region can
+runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, done). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
 generated world to stream, steer and read (WPART-21, review). Verification's streaming gates
 (VER-06, review) drive, fly and teleport a source through a generated 8 km city on this module and
 pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
 which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
-(NAV-07, review). The
+(NAV-07, done). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.

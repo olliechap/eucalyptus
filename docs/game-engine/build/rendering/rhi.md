@@ -32,7 +32,7 @@
   place takes a slice of pooled 256 KiB `MAP_READ` chunks, retired by the staging ring's rule with
   the mapping reversed; `Readback` and `TimestampReadback` are futures; the pass timer's copy rides
   in its resolve submit.
-- The conformance suite (RHI-09, review): 425 tests in `tests/cts/` against the public API only,
+- The conformance suite (RHI-09, done): 425 tests in `tests/cts/` against the public API only,
   on the software driver.
 - **Missing:** native backends, issued split barriers and aliasing, bindless heap, separate compute
   and copy queues, GPU breadcrumbs, low-latency modes, mesh shaders, ray tracing. `rhi.present_mode` is applied (RHI-01).

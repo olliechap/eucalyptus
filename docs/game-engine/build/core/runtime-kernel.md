@@ -1008,6 +1008,21 @@ setting here.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
 
+### KERN-25 A profiler zone ends on the thread that began it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
+`Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span
+stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `!Send` (a
+`PhantomData<*const ()>`). Today only `euc_animation` calls `zone`, so the change costs nothing now.
+
+**Tests.** A compile-fail doc test that sends a `Zone` to another thread.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (profiling).
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

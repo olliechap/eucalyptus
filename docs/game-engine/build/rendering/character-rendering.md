@@ -17,12 +17,12 @@
 - ECS characters (`components.rs`, CHAR-01): `SkinnedCharacter`, `WorldTransform` and
   `CharacterPose` are extracted into the render world and synced to the scene in `update_scene`.
   `r.char.debug_view` (`lod`, `profile`) is read.
-- Blendshapes (CHAR-04, review): `Characters::set_mesh_morphs` gives a mesh `MorphTargets`, and
+- Blendshapes (CHAR-04, done): `Characters::set_mesh_morphs` gives a mesh `MorphTargets`, and
   `set_morph_weights` or the `CharacterMorphWeights` component sets a character's weights;
   geometry's skinning pass applies them in bind space before the joints.
 - Pre-integrated skin (CHAR-02, done): shading model 1 through materials' registry, the model
   word and curvature slot in the G-buffer, `char.skin_lut`, and lighting's `skin_direct`.
-- Eyes and teeth (CHAR-03, review): shading models 2 and 3, `Characters::set_eye` and
+- Eyes and teeth (CHAR-03, done): shading models 2 and 3, `Characters::set_eye` and
   `set_teeth`, the iris with parallax made in `char.gbuffer`, lighting's `eye_direct` and
   `teeth_direct`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
@@ -37,7 +37,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REND-03 | review |
+| M1 | M | REND-03 | done |
 
 **Goal.** Characters come from ECS components (`SkinnedCharacter`, pose from animation) through
 extraction, not only the `Characters` handle, and the `r.char.*` keys the code can honour are read.
@@ -49,6 +49,8 @@ extraction, not only the `Characters` handle, and the `r.char.*` keys the code c
 **Done when.** `cargo test -p euc_char_render`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** The handle stays for games that do not use the ECS path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C3 (sample, passed); record `reviews/done-sweep/CHAR-01.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### CHAR-02 Skin profile and pre-integrated skin
 

@@ -4,15 +4,15 @@
 |---|---|
 | Module spec | [networking/prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) |
 | Crates | `euc_netcode` (clock sync, NETC-01; input sending and the jitter buffer, NETC-02); `euc_netcode_macros` not built |
-| Level now | v1 started: clock sync (NETC-01, review), input pipeline (NETC-02, review) |
+| Level now | v1 started: clock sync (NETC-01, done), input pipeline (NETC-02, done) |
 | Next level | v1: 16 players at 60 Hz (P3b), rollback mode (P4), v2 at 150 players (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-`euc_netcode` has clock sync (NETC-01, review): `ClockSync`, which steers the predicted lead by time
+`euc_netcode` has clock sync (NETC-01, done): `ClockSync`, which steers the predicted lead by time
 dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. It has the
-input pipeline (NETC-02, review): the `input` channel and its schemas, the client's `InputHistory`
+input pipeline (NETC-02, done): the `input` channel and its schemas, the client's `InputHistory`
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
 reconciliation (NETC-03, review): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
