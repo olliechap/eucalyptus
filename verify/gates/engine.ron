@@ -54,9 +54,12 @@
         timeout_s: 3600,
         run: Cargo(["test", "{crates}", "--no-fail-fast"]),
     ),
-    // Added in VER-01, approved in the protected-file review (2026-10-23). The headless ECS world twice in lockstep for verify.determinism_smoke_ticks ticks with 1 and
-    // N workers, naming the first divergent tick; then the deliberately non-deterministic fixture,
-    // which must be caught. `xtask ci` runs the same step after its tests.
+    // Added in VER-01, approved in the protected-file review (2026-10-23). Runs the headless ECS
+    // world twice in lockstep for verify.determinism_smoke_ticks ticks, once serially with 1
+    // worker and once on the parallel executor with N threads, naming the first divergent tick.
+    // The test fails if the N run has no wave of two or more systems. Then the deliberately
+    // non-deterministic fixture, which must be caught. `xtask ci` runs the same step after its
+    // tests.
     (
         id: "gate.determinism",
         kind: Determinism,

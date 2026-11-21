@@ -69,6 +69,9 @@ record provenance for bytes they write.
 
 **Review.** Approval of generated or third-party bytes stays a person's action; no tool approves.
 
+Note (`reviews/sweep-fixes-pr527-review.md` W3): six `asset.read` tools opened the database with
+the writing open; APIPE-27 (done, #534) moved them to the read-only open.
+
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch4-ruling-a.md` A11; record `reviews/done-sweep/ADB-02.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
 ### ADB-03 Placeholder fallbacks

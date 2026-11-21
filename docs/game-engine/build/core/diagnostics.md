@@ -136,6 +136,11 @@ timeline as CPU zones.
 
 **Done when.** `cargo test -p euc_diagnostics -p euc_rhi`; `cargo run -p xtask -- ci`.
 
+Fix (the done sweep's code read, `reviews/done-sweep/batch2-ruling-b.md` B2; review): this WP's
+RHI test, `timed_passes_become_gpu_spans_on_the_profiler_timeline` (`euc_rhi/tests/gpu.rs`), slept
+in its poll loop. The sleep is gone: it waits for the GPU to go idle, for at most eight rounds,
+and a failure names the bound.
+
 **Review.** Diagnostics does not depend on `euc_rhi`; the RHI calls in.
 
 ### DIAG-06 Overlay pages

@@ -166,7 +166,7 @@ or already has an open task. The studio's Tasks page action is SHELL's, not this
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | AGENT-02 | review |
+| P3a | L | AGENT-02 | done |
 
 **Goal.** A task in review shows the approval gates its diff requires (protected paths, public API
 change, new `unsafe`, dependency change, budget or spec change, licence change), computed from the
@@ -181,9 +181,17 @@ output if available, else a syntactic scan of changed files with `syn` (state wh
 **Tests.** A labelled corpus of 40 small diffs in `tests/fixtures/gates/` (written by the test, not
 copied from elsewhere): zero missed gates, false positives listed.
 
+**Fixed after the done sweep (batch7-ruling-b B3).** The move to done works the gates out again
+and refuses a diff that changed after review; a task whose worktree is gone is refused too
+(`Task::gates_workspace`). `Task` gained that public field, so the studio's two `Task { .. }`
+literals (`euc_editor/src/collab.rs` and `euc_editor/src/people.rs`) need
+`gates_workspace: false` when the studio's engine pin moves past this change.
+
 **Done when.** `cargo test -p euc_agents`; `cargo run -p xtask -- ci`.
 
 **Review.** The engine only reports gates; approving them stays a person's action.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combo-pr531-review.md` Z8 to Z12, which closes `reviews/done-sweep/batch7-ruling-b.md` B3, with the gate-engine sign-off (delegated) and Z9's follow-ups added to AGENT-18; record `reviews/done-sweep/AGENT-05.md`; merged in #531 (9e550fee), with its logs `ci-logs/combo-apipe02-rhi07-agent05-ci-8fe71313.log`, `ci-logs/combo-apipe02-rhi07-agent05-dbg-8fe71313.log`, `ci-logs/combo-apipe02-rhi07-agent05-targeted-da33a761.log`, `ci-logs/combo-pr531-adapter-da33a761.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### AGENT-06 Review links (engine side)
 
@@ -459,6 +467,13 @@ trailers, AGENT-03).
 - `syn::parse_file` and the recursive `walk_unsafe` overflow the stack on deeply nested balanced
   delimiters, and whole files are read with no size cap; both abort the process computing gates.
   Cap the nesting depth and the file size before parsing, and fall back to the line scan.
+- From the AGENT-05 fix review (`reviews/combo-pr531-review.md` Z9): removing the worktree before
+  the first review leaves `gates_workspace` false, so done goes through as "never had a
+  workspace" although `.eucalyptus/worktrees/<id>.base` and the task branch remain. Treat either
+  as "had a workspace", and fail closed (XS).
+- Also Z9: gates are not a fingerprint of the diff. Record a digest of the change set, or the
+  branch tip, at review, and require it unchanged at done (S). And the refusal on a change of
+  approvers says "paths or evidence"; name approvers too.
 
 **Review.** The gate map is a protected file: its change is a separate commit, reviewed.
 

@@ -201,12 +201,26 @@ impl VfxPlugin {
                     writes: &[],
                 },
                 move |world| {
-                    // An unknown system is the sender's bug; the event is dropped.
-                    let _ = vfx.drain(world);
+                    // An event that cannot spawn is dropped, logged and counted; the rest of
+                    // the run's events still spawn.
+                    vfx.drain(world);
                 },
             );
         }
     }
+}
+
+/// What [`VfxWorld::sync_ecs`] keeps between calls: its query, and the lists it fills each
+/// call. They are cleared, never dropped, so they stop allocating once they have grown to the
+/// world's `Emitter` count.
+#[derive(Default)]
+pub(crate) struct SyncScratch {
+    /// The query's matched archetypes. It re-matches by itself when the world is another one.
+    query: Option<QueryState<(Entity, &'static Emitter)>>,
+    /// Every `Emitter` in the world this call, sorted by entity.
+    found: Vec<(Entity, Emitter)>,
+    /// The linked entities whose `Emitter` is gone.
+    gone: Vec<u64>,
 }
 
 /// What ties a running effect to the ECS.
@@ -278,8 +292,10 @@ impl VfxWorld {
     /// Spawns the [`SpawnVfx`] events of the previous schedule run. An entity effect starts at
     /// the entity's pose; one whose owner or entity is gone, or whose entity has no
     /// `WorldTransform`, is not started. An occluding event at a world position with no owner
-    /// is refused, logged and counted in `occluder_errors`: nothing could stop it.
-    pub fn drain(&mut self, world: &World) -> Result<u32, VfxError> {
+    /// is refused, logged and counted in `occluder_errors`: nothing could stop it. An event
+    /// whose effect is not loaded is dropped, logged and counted in `spawn_errors`; an event
+    /// has no caller to tell, and the events after it still spawn. Returns how many spawned.
+    pub fn drain(&mut self, world: &World) -> u32 {
         let mut spawned = 0;
         for spawn in world.read_events::<SpawnVfx>() {
             if spawn.owner.is_some_and(|owner| !world.is_alive(owner)) {
@@ -328,35 +344,46 @@ impl VfxWorld {
                 self.occluder_errors += 1;
                 continue;
             }
-            self.spawn_posed(spawn, position, rotation, None)?;
-            spawned += 1;
+            let system = spawn.system;
+            match self.spawn_posed(spawn, position, rotation, None) {
+                Ok(_) => spawned += 1,
+                Err(e) => {
+                    // The sender's mistake, and only this event's: one bad event must not
+                    // take the rest of the run's with it.
+                    tracing::warn!("vfx: effect {} not spawned: {e}", system.0);
+                    self.spawn_errors += 1;
+                }
+            }
         }
-        Ok(spawned)
+        spawned
     }
 
     /// Reconciles `Emitter` entities, moves attached effects and stops orphans. CPU only.
     pub fn sync_ecs(&mut self, world: &World) -> AttachReport {
         let mut report = AttachReport::default();
         let tick = world.change_tick();
-        let mut query = QueryState::<(Entity, &Emitter)>::new(world);
-        let mut found: Vec<(Entity, Emitter)> = query
-            .iter(world)
-            .map(|(entity, emitter)| (entity, emitter.clone()))
-            .collect();
-        found.sort_by_key(|(entity, _)| entity.to_bits());
+        // The scratch lists are taken out for the call and put back at its end, so the loops
+        // below may borrow `self` freely.
+        let mut scratch = std::mem::take(&mut self.sync_scratch);
+        let query = scratch.query.get_or_insert_with(|| QueryState::new(world));
+        let mut found = std::mem::take(&mut scratch.found);
+        found.clear();
+        found.extend(
+            query
+                .iter(world)
+                .map(|(entity, emitter)| (entity, emitter.clone())),
+        );
+        found.sort_unstable_by_key(|(entity, _)| entity.to_bits());
 
         // Emitters removed or despawned.
-        let gone: Vec<u64> = self
-            .emitters
-            .keys()
-            .copied()
-            .filter(|key| {
-                found
-                    .binary_search_by_key(key, |(entity, _)| entity.to_bits())
-                    .is_err()
-            })
-            .collect();
-        for key in gone {
+        let mut gone = std::mem::take(&mut scratch.gone);
+        gone.clear();
+        gone.extend(self.emitters.keys().copied().filter(|key| {
+            found
+                .binary_search_by_key(key, |(entity, _)| entity.to_bits())
+                .is_err()
+        }));
+        for &key in &gone {
             if let Some(link) = self.emitters.remove(&key)
                 && self.detach(link.instance)
             {
@@ -366,7 +393,7 @@ impl VfxWorld {
         }
 
         // New and changed emitters.
-        for (entity, emitter) in found {
+        for (entity, emitter) in found.drain(..) {
             let key = entity.to_bits();
             if let Some(link) = self.emitters.get(&key) {
                 if !world.changed::<Emitter>(entity, link.tick) {
@@ -502,6 +529,9 @@ impl VfxWorld {
                 }
             }
         }
+        scratch.found = found;
+        scratch.gone = gone;
+        self.sync_scratch = scratch;
         report
     }
 

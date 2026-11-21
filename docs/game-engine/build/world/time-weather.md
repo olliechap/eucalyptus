@@ -847,7 +847,7 @@ impl SurfaceWetness {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-07 | review |
+| P4 | S | WTHR-07 | done |
 
 **Goal.** An agent can give a headless session time and weather, read and change them, and run the
 session forward to a game time, through `env_*` tools registered with the engine's MCP server.
@@ -948,6 +948,8 @@ surface holds no state of its own outside the session's world.
   system not ticking (four of the five tests).
 - **Still open.** Sessions opened as child processes route `env_*` like other session tools; not
   exercised here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B6 (doubled sample, read in full), with `cargo test -p euc_weather --features tools` logged (`ci-logs/done-sweep/extra-b10.log`:29 to :47); record `reviews/done-sweep/WTHR-08.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### WTHR-09 Clipmap, shelter, seasons and data layers
 

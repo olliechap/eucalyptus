@@ -1564,6 +1564,7 @@ name = "euc_nav"
 version = "0.1.0"
 dependencies = [
  "euc_math",
+ "euc_memory",
  "euc_reflect",
  "ron",
  "serde",
@@ -2198,6 +2199,7 @@ dependencies = [
  "euc_lighting",
  "euc_materials",
  "euc_math",
+ "euc_memory",
  "euc_physics",
  "euc_reflect",
  "euc_renderer",

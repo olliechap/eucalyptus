@@ -168,7 +168,9 @@ impl CompiledGraph {
     }
 }
 
-/// Compiles `graph`, or returns the first thing wrong with it ([`diagnose`] lists them all).
+/// Compiles `graph`, or returns the first thing wrong with it: the first entry of the list
+/// [`diagnose`] gives, so it is the same error however the file lists nodes, edges and
+/// parameters.
 pub fn compile(
     graph: &ProcGraph,
     registry: &NodeRegistry,
@@ -184,8 +186,28 @@ pub fn compile(
     }
 }
 
-/// Everything wrong with `graph`, in a fixed order: structure, options, unknown node types,
-/// parameters, edges, open inputs, mode, then cycles. Empty when it compiles.
+/// Everything wrong with `graph`. Empty when it compiles.
+///
+/// The order is defined, and does not depend on the order the file lists nodes, edges or
+/// exposed parameters in. A structure error ([`ProcGraph::check`]) is reported alone. Failing
+/// that, the errors come in these groups, in this order:
+///
+/// 1. options: the resolution, then exposed parameters by name (a value that does not fit,
+///    then a value for a parameter the graph does not expose);
+/// 2. unknown node types, by stable id;
+/// 3. node parameters, by stable id, then in the order the node type declares them, then
+///    parameters it does not declare, by name;
+/// 4. halos, by stable id;
+/// 5. edges, by `(from, to)`, and for one edge its output pin, its input pin, the pin types,
+///    then an input that already has a source (of two edges into one input, the first in
+///    that order keeps it);
+/// 6. open required inputs, by stable id, then in the order the node type declares them;
+/// 7. mode: an offline-only graph compiled for a game, then offline-only nodes in a
+///    runtime graph, by stable id;
+/// 8. a cycle, starting at its lowest stable id.
+///
+/// An [`EdgeId`] in an error is the edge's index in the file's listing, so it points at the
+/// same edge wherever the file puts it.
 pub fn diagnose(
     graph: &ProcGraph,
     registry: &NodeRegistry,
@@ -207,15 +229,29 @@ fn build(
         errors.push(err);
         return None;
     }
-    if !(options.resolution_m.is_finite() && options.resolution_m > 0.0) {
+    let bad_resolution = !(options.resolution_m.is_finite() && options.resolution_m > 0.0);
+    if bad_resolution {
         errors.push(ProcError::BadResolution(options.resolution_m));
     }
-    if options.runtime && graph.mode == GraphMode::OfflineOnly {
-        errors.push(ProcError::OfflineGraphAtRuntime);
-    }
     let exposed = exposed_values(graph, options, errors);
+    // One list per group of errors (see `diagnose`), joined in group order below.
+    let mut unknown_types = Vec::new();
+    let mut param_errors = Vec::new();
+    let mut halo_errors = Vec::new();
+    let mut edge_errors = Vec::new();
+    let mut open_inputs = Vec::new();
+    let mut mode_errors = Vec::new();
+    if options.runtime && graph.mode == GraphMode::OfflineOnly {
+        mode_errors.push(ProcError::OfflineGraphAtRuntime);
+    }
+    // The orders everything below visits nodes and edges in, as indices into the listing:
+    // nodes by stable id, edges by `(from, to)`. No error depends on the listing order.
+    let mut node_order: Vec<usize> = (0..graph.nodes.len()).collect();
+    node_order.sort_by_key(|&index| graph.nodes[index].stable_id);
+    let mut edge_order: Vec<usize> = (0..graph.edges.len()).collect();
+    edge_order.sort_by(|&a, &b| graph.edges[a].cmp(&graph.edges[b]).then(a.cmp(&b)));
 
-    // Per node, in listing order: its type's description, resolved parameters and halo.
+    // Per node, indexed as listed: its type's description, resolved parameters and halo.
     struct Draft {
         desc: NodeDesc,
         params: Params,
@@ -230,31 +266,27 @@ fn build(
         .enumerate()
         .map(|(index, node)| (node.stable_id, index))
         .collect();
-    let mut drafts: Vec<Option<Draft>> = Vec::with_capacity(graph.nodes.len());
-    for instance in &graph.nodes {
+    let mut drafts: Vec<Option<Draft>> = graph.nodes.iter().map(|_| None).collect();
+    for &listed in &node_order {
+        let instance = &graph.nodes[listed];
         let Some(node) = registry.get(&instance.node_type) else {
-            errors.push(ProcError::UnknownNode(instance.node_type.clone()));
-            drafts.push(None);
+            unknown_types.push(ProcError::UnknownNode(instance.node_type.clone()));
             continue;
         };
         let desc = node.desc();
-        let before = errors.len();
+        let before = param_errors.len();
         let params = resolve_params(
             instance.stable_id,
             &instance.params,
             &desc,
             &exposed,
-            errors,
+            &mut param_errors,
         );
         let mut halo = 0;
-        if errors.len() == before
-            && errors
-                .iter()
-                .all(|e| !matches!(e, ProcError::BadResolution(_)))
-        {
+        if param_errors.len() == before && !bad_resolution {
             match halo_samples(node.halo_m(&params), node.halo_samples(&params), options.resolution_m) {
                 Some(samples) => halo = samples,
-                None => errors.push(ProcError::NodeFailed {
+                None => halo_errors.push(ProcError::NodeFailed {
                     node: instance.node_type.clone(),
                     reason: format!(
                         "node {} asks for a halo of {} m plus {} samples, which is not between 0 and {MAX_HALO_SAMPLES} samples",
@@ -266,20 +298,21 @@ fn build(
             }
         }
         if graph.mode == GraphMode::RuntimeAllowed && !node.runtime_allowed() {
-            errors.push(ProcError::OfflineNodeAtRuntime(instance.node_type.clone()));
+            mode_errors.push(ProcError::OfflineNodeAtRuntime(instance.node_type.clone()));
         }
-        drafts.push(Some(Draft {
+        drafts[listed] = Some(Draft {
             inputs: vec![None; desc.inputs.len()],
             desc,
             params,
             scope: node.scope(),
             runtime_allowed: node.runtime_allowed(),
             halo,
-        }));
+        });
     }
 
     // Edges: pins exist, types agree, one source per input.
-    for (index, edge) in graph.edges.iter().enumerate() {
+    for &index in &edge_order {
+        let edge = &graph.edges[index];
         let id = EdgeId(index as u32);
         let (from, to) = (position[&edge.from.node], position[&edge.to.node]);
         let (Some(source), Some(target)) = (&drafts[from], &drafts[to]) else {
@@ -296,14 +329,14 @@ fn build(
             .iter()
             .position(|pin| pin.name == edge.to.pin);
         if output.is_none() {
-            errors.push(ProcError::UnknownPin {
+            edge_errors.push(ProcError::UnknownPin {
                 edge: id,
                 pin: edge.from.clone(),
                 output: true,
             });
         }
         if input.is_none() {
-            errors.push(ProcError::UnknownPin {
+            edge_errors.push(ProcError::UnknownPin {
                 edge: id,
                 pin: edge.to.clone(),
                 output: false,
@@ -314,7 +347,7 @@ fn build(
         };
         let (found, expected) = (source.desc.outputs[output].ty, target.desc.inputs[input].ty);
         if found != expected {
-            errors.push(ProcError::PinType {
+            edge_errors.push(ProcError::PinType {
                 edge: id,
                 expected,
                 found,
@@ -323,7 +356,7 @@ fn build(
         }
         let slot = &mut drafts[to].as_mut().expect("checked above").inputs[input];
         if slot.is_some() {
-            errors.push(ProcError::InputTaken {
+            edge_errors.push(ProcError::InputTaken {
                 edge: id,
                 pin: edge.to.clone(),
             });
@@ -338,16 +371,30 @@ fn build(
         .iter()
         .map(|edge| (edge.to.node, edge.to.pin.as_str()))
         .collect();
-    for (instance, draft) in graph.nodes.iter().zip(&drafts) {
-        let Some(draft) = draft else { continue };
+    for &listed in &node_order {
+        let instance = &graph.nodes[listed];
+        let Some(draft) = &drafts[listed] else {
+            continue;
+        };
         for pin in &draft.desc.inputs {
             if pin.required && !aimed_at.contains(&(instance.stable_id, pin.name.as_str())) {
-                errors.push(ProcError::MissingInput {
+                open_inputs.push(ProcError::MissingInput {
                     node: instance.stable_id,
                     pin: pin.name.clone(),
                 });
             }
         }
+    }
+
+    for group in [
+        unknown_types,
+        param_errors,
+        halo_errors,
+        edge_errors,
+        open_inputs,
+        mode_errors,
+    ] {
+        errors.extend(group);
     }
 
     // Order: Kahn's algorithm over every edge, taking the lowest stable id that is ready.
@@ -434,14 +481,17 @@ fn build(
 }
 
 /// The value of each exposed parameter: the option's, checked against the parameter, or its
-/// default.
+/// default. Errors come by parameter name: values that do not fit, then values for parameters
+/// the graph does not expose.
 fn exposed_values(
     graph: &ProcGraph,
     options: &CompileOptions,
     errors: &mut Vec<ProcError>,
 ) -> BTreeMap<String, ParamValue> {
     let mut values = BTreeMap::new();
-    for param in &graph.params {
+    let mut by_name: Vec<&crate::ExposedParam> = graph.params.iter().collect();
+    by_name.sort_by(|a, b| a.name.cmp(&b.name));
+    for param in by_name {
         let value = match options.exposed.get(&param.name) {
             Some(given) => match fit(given, &param.default, param.range) {
                 Ok(value) => value,

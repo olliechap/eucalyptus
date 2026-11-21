@@ -139,8 +139,11 @@ pub(crate) fn tools() -> Vec<ToolDesc> {
 }
 
 impl AssetSurface {
+    /// The database for the read tools: opened read-only, so an `asset.read` grant never
+    /// rewrites a `.meta` or writes the index cache (APIPE-27). Only `asset_record_write`,
+    /// which needs `asset.write`, opens it for writing.
     fn db(&self, args: Args<'_>) -> Result<AssetDb, ToolError> {
-        AssetDb::open(&self.content(args)?, DbSettings::default()).map_err(fail)
+        AssetDb::open_read_only(&self.content(args)?, DbSettings::default()).map_err(fail)
     }
 
     /// Runs one of this module's tools; `None` when `tool` is not one of them.
@@ -534,6 +537,66 @@ mod tests {
             json!({ "path": "../outside.ron" })
         )
         .is_err());
+    }
+
+    /// Every file and folder under `root` with its size and modification time.
+    fn snapshot(root: &std::path::Path) -> Vec<(String, u64, std::time::SystemTime)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = std::fs::metadata(&path).unwrap();
+                let rel = path.strip_prefix(root).unwrap().display().to_string();
+                out.push((rel, meta.len(), meta.modified().unwrap()));
+                if meta.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_read_tools_change_nothing_in_the_project() {
+        let (project, _) = project("readonly");
+        let content = project.0.join("content");
+        // Two sidecars that claim one id: a writing open gives the second a new id in its
+        // `.meta`, and any writing open leaves an index cache.
+        let meta = euc_asset_db::MetaFile::new(
+            AssetId::new_v7(),
+            types::TEXTURE,
+            ImporterMeta {
+                name: "png".into(),
+                version: 1,
+                ..Default::default()
+            },
+        );
+        for name in ["one.png", "two.png"] {
+            std::fs::write(content.join("textures").join(name), b"not really a png").unwrap();
+            meta.write(&content.join("textures").join(format!("{name}.meta")))
+                .unwrap();
+        }
+        let before = snapshot(&project.0);
+        let mut readers = Registry::new(Grants::only([Permission::AssetRead]));
+        readers.register(AssetSurface::new(&project.0)).unwrap();
+        let one = json!({ "path": "textures/one.png" });
+        for (tool, args) in [
+            ("asset_get", one.clone()),
+            ("asset_query", json!({})),
+            ("asset_search", json!({ "text": "one" })),
+            ("asset_dependencies", one.clone()),
+            ("asset_dependents", one.clone()),
+            ("asset_provenance", one.clone()),
+        ] {
+            let out = call(&mut readers, tool, args).unwrap();
+            assert_ne!(out, Value::Null, "{tool}");
+            // Nothing in the project changed: no `.meta` rewritten, no index cache, no
+            // `.eucalyptus` folder, no stray file.
+            assert_eq!(snapshot(&project.0), before, "{tool} changed the project");
+        }
+        assert!(!content.join(euc_asset_db::CACHE_PATH).exists());
     }
 
     #[test]
