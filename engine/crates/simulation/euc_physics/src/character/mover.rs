@@ -93,6 +93,11 @@ pub struct MoverCounters {
     /// By the part's shape class (cuboid, hull, triangle, field triangle, capsule, other):
     /// part-queries, I1 measurements and I1 screens (R164(2)'s trace).
     pub by_class: [[u64; 3]; 6],
+    /// Addendum 22 (b): part-queries by the controller's step (a move iteration 0, step-up's
+    /// raise 1, across 2 and descent 3, the probe for `was_grounded` 4, the snap 5, the final
+    /// ground probe 6) and by phase (detection's t = 0 sample 0, its bounded queries 1,
+    /// placement 2, the final check and re-placement 3).
+    pub by_step: [[u64; 4]; 7],
 }
 
 /// A part's face-plane lines at one centre: (collider, part, the centre's bits, the lines).
@@ -199,6 +204,11 @@ thread_local! {
     /// end of a proven prefix)], whether it is on, and the
     /// greatest t detection without the gate took.
     pub(crate) static GAMMA: Cell<([u64; 5], bool, f32)> = const { Cell::new(([0; 5], false, 0.0)) };
+    /// Addendum 22 (a): of the gate's class (ε) stops, those where detection without the gate
+    /// and with a raised budget (`RAISED`) returns s0 itself, and those where it does not.
+    pub(crate) static EPSILON: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
+    /// Detection's budget in place of K − 1, while `Some` (the class (ε) check only).
+    pub(crate) static RAISED: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// The screen's hook: the part, P, the threshold.
@@ -217,8 +227,20 @@ thread_local! {
 fn set_caller(c: u8) {
     #[cfg(test)]
     CALLER.with(|x| x.set(c));
-    #[cfg(not(test))]
-    let _ = c;
+    STEP.with(|x| x.set([c, 3]));
+}
+
+thread_local! {
+    /// The step and phase the next part-queries count under (`MoverCounters::by_step`).
+    static STEP: Cell<[u8; 2]> = const { Cell::new([0, 3]) };
+}
+
+#[inline]
+fn set_phase(p: u8) {
+    STEP.with(|x| {
+        let [c, _] = x.get();
+        x.set([c, p]);
+    });
 }
 
 /// One recorded line: the part, the move's start and direction, and the line.
@@ -745,6 +767,8 @@ impl<'a> Ctx<'a> {
         let k = class_of(&*e.shape);
         count(|c| {
             c.queries += 1;
+            let [step, phase] = STEP.with(Cell::get);
+            c.by_step[usize::from(step).min(6)][usize::from(phase).min(3)] += 1;
             c.by_class[k][0] += 1;
         });
         let part_of = is_composite(&*e.shape).then_some(part);
@@ -1161,7 +1185,9 @@ impl<'a> Ctx<'a> {
             ps.kind = Kind::Clear;
             return None;
         }
+        set_phase(0);
         let s0 = self.sample_at(ps, start, dir, 0.0, prediction);
+        set_phase(3);
         if ps.entry.character && s0.d < 0.0 {
             let um = (f64::from(-s0.d) * 1e6).ceil() as u64;
             count(|c| {
@@ -1224,6 +1250,15 @@ impl<'a> Ctx<'a> {
         let lines = LINE_LOG.with(|g| g.borrow_mut().take());
         let mut copy = ps.clone();
         let old = self.detect_bounded(&mut copy, start, dir, len, s0);
+        // Class (ε): the end of a proven prefix. With a raised budget, detection without the
+        // gate finds the trigger and places at s0 (Addendum 22 (a)).
+        let eps = (old.is_none() && copy.kind == Kind::Unresolved).then(|| {
+            let mut again = ps.clone();
+            RAISED.with(|r| r.set(Some(64)));
+            let o = self.detect_bounded(&mut again, start, dir, len, s0);
+            RAISED.with(|r| r.set(None));
+            o.is_some_and(|o| o.t == 0.0 && o.d == s0.d)
+        });
         COUNTERS.with(|c| c.set(counters));
         CACHE.with(|c| c.borrow_mut().truncate(cache));
         GRADER.with(|g| *g.borrow_mut() = grader);
@@ -1244,6 +1279,13 @@ impl<'a> Ctx<'a> {
                 s0.n.dot(dir),
                 start_pose_span(start, dir, len)
             );
+        }
+        if let Some(ok) = eps {
+            EPSILON.with(|e| {
+                let mut v = e.get();
+                v[usize::from(!ok)] += 1;
+                e.set(v);
+            });
         }
         GAMMA.with(|g| {
             let (mut k, on, mut most) = g.get();
@@ -1267,8 +1309,12 @@ impl<'a> Ctx<'a> {
         let skin = self.skin;
         let level = skin - TAU;
         let prediction = skin + len + 1e-3;
+        #[cfg(test)]
+        let budget = Cell::new(RAISED.with(Cell::get).unwrap_or(K - 1));
+        #[cfg(not(test))]
         let budget = Cell::new(K - 1);
-        match self.bound_part(
+        set_phase(1);
+        let outcome = self.bound_part(
             ps,
             start,
             dir,
@@ -1277,7 +1323,9 @@ impl<'a> Ctx<'a> {
             level,
             level + STOP_EPS,
             &budget,
-        ) {
+        );
+        set_phase(2);
+        let r = match outcome {
             Outcome::Clear => {
                 ps.kind = Kind::Clear;
                 None
@@ -1298,7 +1346,9 @@ impl<'a> Ctx<'a> {
                 ps.kind = Kind::Placed;
                 Some(placed)
             }
-        }
+        };
+        set_phase(3);
+        r
     }
 
     /// One advance: the capsule centred at `start` moves `len` along the unit `dir`. `guard` is

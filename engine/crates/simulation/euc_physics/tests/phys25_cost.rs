@@ -67,6 +67,7 @@ fn phys25_cost() {
         let pawns = sc.feet.len();
         let mut per: [Vec<[f64; 5]>; 2] = Default::default();
         let mut by_class = [[0u64; 3]; 6];
+        let mut by_step = [[0u64; 4]; 7];
         let mut pawn_ticks = 0u64;
         for _ in 0..runs {
             for (k, mover) in [false, true].into_iter().enumerate() {
@@ -81,6 +82,11 @@ fn phys25_cost() {
                 if mover {
                     pawn_ticks += ticks.len() as u64;
                     for t in &ticks {
+                        for (a, b) in by_step.iter_mut().zip(t.c.by_step) {
+                            for (x, y) in a.iter_mut().zip(b) {
+                                *x += y;
+                            }
+                        }
                         for (a, b) in by_class.iter_mut().zip(t.c.by_class) {
                             for (x, y) in a.iter_mut().zip(b) {
                                 *x += y;
@@ -116,6 +122,36 @@ fn phys25_cost() {
                 .collect();
             println!(
                 "trace, {} at {} m, per pawn-tick: {}",
+                sc.name,
+                sc.off,
+                cells.join("; ")
+            );
+            // Addendum 22 (b): the queries by the controller's step and by phase.
+            let steps = [
+                "move",
+                "step-up raise",
+                "step-up across",
+                "step-up descent",
+                "was_grounded probe",
+                "snap",
+                "ground probe",
+            ];
+            let cells: Vec<String> = steps
+                .iter()
+                .zip(by_step)
+                .filter(|(_, c)| c.iter().any(|&v| v > 0))
+                .map(|(n, c)| {
+                    format!(
+                        "{n}: t = 0 {:.2}, bounded {:.2}, placement {:.2}, final check {:.2}",
+                        per_pt(c[0]),
+                        per_pt(c[1]),
+                        per_pt(c[2]),
+                        per_pt(c[3])
+                    )
+                })
+                .collect();
+            println!(
+                "trace by step, {} at {} m, queries per pawn-tick: {}",
                 sc.name,
                 sc.off,
                 cells.join("; ")

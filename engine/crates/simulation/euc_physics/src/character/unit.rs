@@ -367,6 +367,35 @@ fn the_pose_gate_stops_where_placement_assigns_the_same_pose() {
     assert!(k[1] > 100, "the gate took {k:?}");
 }
 
+/// Addendum 22 (a): the four R26 paths (of 100,000) where R168's gate stops at the start and
+/// detection without it ends a proven prefix, class (ε). With a raised budget (64 queries in
+/// place of K − 1), detection without the gate finds the trigger and places at s0 itself: the
+/// gap along the move is convex, under the skin from the start, so no sample is above it.
+#[test]
+fn the_pose_gates_prefix_ends_place_at_the_start_with_a_raised_budget() {
+    let settings = MoveSettings::default();
+    let shape = CharacterShape::default();
+    for seed in [1_048_191, 1_308_359, 2_565_598, 2_589_506] {
+        let (w, c, dir, mv, _) = super::rows::r26_prop_case(seed, &shape).expect("a case");
+        let q = w.query();
+        let ctx = ctx_of(&q, &shape, &settings);
+        mover::GAMMA.with(|g| g.set(([0; 5], true, 0.0)));
+        mover::EPSILON.with(|e| e.set([0; 2]));
+        mover::begin_call();
+        let a = ctx.advance(c, dir, mv, None);
+        let (k, _, _) = mover::GAMMA.with(std::cell::Cell::get);
+        let eps = mover::EPSILON.with(std::cell::Cell::get);
+        mover::GAMMA.with(|g| g.set(([0; 5], false, 0.0)));
+        assert_eq!(k[4], 1, "seed {seed}: one prefix end, {k:?}");
+        assert_eq!(
+            eps,
+            [1, 0],
+            "seed {seed}: placed at s0 with a raised budget"
+        );
+        assert_eq!(a.t, 0.0, "seed {seed}: the gate stops at the start");
+    }
+}
+
 /// Mutant 45, R168's gate widened to a fixed 6e-5 in place of the pose condition, takes a stop
 /// at t = 0 where detection without the gate assigns another pose.
 #[test]

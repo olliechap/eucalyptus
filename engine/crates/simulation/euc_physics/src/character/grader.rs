@@ -940,6 +940,7 @@ impl RowMutant {
         mover::MUTANT.with(|c| c.set(m));
         mover::SCREEN_DIFF.with(|d| d.set(([0; 4], f64::INFINITY)));
         mover::GAMMA.with(|g| g.set(([0; 5], true, 0.0)));
+        mover::EPSILON.with(|e| e.set([0; 2]));
         RowMutant
     }
 }
@@ -958,10 +959,19 @@ impl Drop for RowMutant {
             "R168 gate stops against detection without the gate: the same stop {}, (γ) the same pose at another t {}, anything else {} (another pose {}, clear {}, a prefix's end {}); greatest t without the gate {:.3e}",
             g[0], g[1], g[2] + g[3] + g[4], g[2], g[3], g[4], most
         );
+        let eps = mover::EPSILON.with(std::cell::Cell::get);
+        println!(
+            "R168 class (ε) with a raised budget (Addendum 22 (a)): placed at s0 {}, not {}",
+            eps[0], eps[1]
+        );
         // R175(3): every row is a bar on R168's gate. A gate stop at another pose than detection
         // without the gate would assign, or where it finds the part clear, fails the row (mutant
         // 45 is caught here). A prefix's end is reported (R168's class ε, argued in the PR).
         if !std::thread::panicking() {
+            assert_eq!(
+                eps[1], 0,
+                "R168: a class (ε) stop a raised budget does not place at s0"
+            );
             assert!(
                 g[2] == 0 && g[3] == 0,
                 "R168: a gate stop at another pose ({}) or on a clear part ({})",

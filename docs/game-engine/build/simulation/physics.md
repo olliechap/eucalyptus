@@ -1107,8 +1107,9 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
   PHYS-32's `witness_rel`, a point of the part relative to the capsule's centre, so it carries no
   pose-sized pad (9f9d99c4). Every gate stop is classed in the rows against detection without
   it (`gate-differences-2ccb6e7d.md`): 0 at another pose or on a clear part in every row, the
-  rest the same stop or (γ) the same pose at another t, and 4 of R26's 100,000 paths (class ε)
-  where detection without the gate ends a proven prefix. The loopback soak's outputs are equal.
+  rest the same stop or (γ) the same pose at another t, and 4 of R26's 100,000 paths (class ε,
+  accepted by Addendum 22) where detection without the gate ends a proven prefix; with a raised
+  budget it places at s0, checked in every row and by a unit test on the four. The loopback soak's outputs are equal.
   Mutant 45 (a fixed 6e-5) fails rows A, Q9 controller and R26; mutant 46 turns it off. It takes
   the crowd of 16's capsule queries from 9.53 to 7.02 per pawn-tick at 0 m and from 11.51 to
   8.45 at 1,000 m.
@@ -1120,14 +1121,17 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
     (no face lines):** the crowd of 16 at 0 m (2.79, 2.28, 1.82), the crowd of 150 at 0 m p99
     (1.72, 2.10, 1.59), and the mean and p99 of the crowds at 1,000 m (16: 2.71, 2.25; 150:
     2.10, 2.28).
-  - **Named exceptions (R170(2)), each removed by PHYS-39:** replay of the crowd of 16 at
-    1,000 m (2.56×) and of the crowd of 150 at 1,000 m (3.01×), capsule neighbours; stairs at
-    1,000 m p99 3.78× and replay 3.91× (mean 2.53×), the probe's descent starting off the skin
-    by the riser axis's `f32` resolution, where placement lands at a lower pose than the start.
+  - **Named exceptions (R170(2), Addendum 22 (b)), each removed by PHYS-39:** replay of the
+    crowd of 16 at 1,000 m (2.56×) and of the crowd of 150 at 1,000 m (3.01×), capsule
+    neighbours; stairs at 1,000 m p99 3.78× and replay 3.91× (mean 2.53×). The stairs' trace by
+    step and phase (`stairs-trace-<head>.log`) puts the extra 1.9 queries a pawn-tick in the
+    bounded queries and placements of the move and the three vertical probes (0.24 each), none
+    at 0 m: the start is off the skin by the riser axis's `f32` resolution, so the gate's pose
+    condition fails on the probes' descent and detection bounds and places.
   - **Reported (R169):** the all-axes crowd (3.4 to 3.6× mean) and the 1,088 m rows.
-  - **The wall at 0 m's absolute bar.** Its ratio passes (1.33× replay), but its mean is 17.2 µs
-    paired and 17.5 µs shipped on this host, against 11.0 µs at 0bed9799; #552's own build
-    measures 10.9 to 17.5 µs on the same host in alternate runs. Open, for a quieter host.
+  - **The wall at 0 m** is met (Addendum 22 (c)): today's controller ran 11.06 µs on that host
+    against 6.1 to 6.5 µs before. Absolute bars are judged only when that control row is within
+    15% of its reference.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 

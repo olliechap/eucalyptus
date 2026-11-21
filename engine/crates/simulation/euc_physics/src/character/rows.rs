@@ -2562,7 +2562,11 @@ fn rows_r26_property() {
         let _ = mover::take_counters();
         mover::LINE_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
         mover::begin_call();
+        let eps_before = mover::EPSILON.with(std::cell::Cell::get);
         let adv = ctx.advance(c, dir, mv, None);
+        if mover::EPSILON.with(std::cell::Cell::get) != eps_before {
+            println!("R168 class (ε) at seed {seed}");
+        }
         let recs = mover::LINE_LOG
             .with(|l| l.borrow_mut().take())
             .unwrap_or_default();
