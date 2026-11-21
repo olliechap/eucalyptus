@@ -105,8 +105,10 @@ fn parse_attr_list(meta: &syn::meta::ParseNestedMeta, out: &mut Vec<AttrArg>) ->
     })
 }
 
-/// A number literal, negative or not, as an `f64`.
-fn parse_number(input: syn::parse::ParseStream) -> Result<f64> {
+/// A number literal, negative or not, as an `f64`. A literal too large for an `f64`, such as
+/// `1e400`, parses as infinite; it is an error naming `field`, since `f64_suffixed` panics on a
+/// value that is not finite.
+fn parse_number(input: syn::parse::ParseStream, field: &str) -> Result<f64> {
     let negative = input.peek(syn::Token![-]);
     if negative {
         input.parse::<syn::Token![-]>()?;
@@ -117,6 +119,12 @@ fn parse_number(input: syn::parse::ParseStream) -> Result<f64> {
         Lit::Float(f) => f.base10_parse::<f64>()?,
         other => return Err(Error::new_spanned(other, "expected a number")),
     };
+    if !value.is_finite() {
+        return Err(Error::new_spanned(
+            &lit,
+            format!("the hint on field `{field}` has a number too large for an f64"),
+        ));
+    }
     Ok(if negative { -value } else { value })
 }
 
@@ -134,7 +142,7 @@ fn parse_hints(
             "range" => {
                 let (mut min, mut max) = (None, None);
                 hint.parse_nested_meta(|bound| {
-                    let value = parse_number(bound.value()?)?;
+                    let value = parse_number(bound.value()?, field)?;
                     if bound.path.is_ident("min") {
                         min = Some(value);
                     } else if bound.path.is_ident("max") {
@@ -174,7 +182,7 @@ fn parse_hints(
                 quote!(::euc_reflect::EditorHint::Range { min: #min, max: #max })
             }
             "step" => {
-                let step = parse_number(hint.value()?)?;
+                let step = parse_number(hint.value()?, field)?;
                 if step <= 0.0 {
                     return Err(hint.error(format!("the step on field `{field}` must be above 0")));
                 }
@@ -917,6 +925,28 @@ mod tests {
         assert!(expand(input).is_err());
         let input: DeriveInput = parse_quote! { #[reflect(path = "a::loop")] struct r#loop; };
         assert!(expand(input).is_ok());
+    }
+
+    #[test]
+    fn a_hint_number_too_large_for_an_f64_is_an_error() {
+        // `f64` parsing gives infinity for these; `f64_suffixed` panicked on it.
+        for input in [
+            parse_quote! { struct S { #[reflect(hint(range(max = 1e400)))] speed: f32 } },
+            parse_quote! { struct S { #[reflect(hint(range(min = -1e400, max = 0)))] speed: f32 } },
+            parse_quote! { struct S { #[reflect(hint(step = 1e309))] speed: f32 } },
+            parse_quote! {
+                struct S {
+                    #[reflect(hint(range(max = 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000)))]
+                    speed: f32
+                }
+            },
+        ] {
+            let input: DeriveInput = input;
+            let message = expand(input)
+                .expect_err("an infinite hint accepted")
+                .to_string();
+            assert!(message.contains("field `speed`"), "{message:?}");
+        }
     }
 
     #[test]
