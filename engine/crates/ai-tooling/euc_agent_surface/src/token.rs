@@ -394,17 +394,7 @@ impl Authority {
         // ledger cannot both take a minute's last call.
         let mut ledger = self.usage.lock();
         let usage = ledger.entry(claims.token_id).or_default();
-        if now_ms.saturating_sub(usage.window_start_ms) >= 60_000 {
-            usage.window_start_ms = now_ms;
-            usage.window_calls = 0;
-        }
-        if usage.window_calls >= quotas.calls_per_min {
-            let left_ms = 60_000 - now_ms.saturating_sub(usage.window_start_ms);
-            return Err(ToolError::QuotaExceeded {
-                quota: format!("mcp.quota_calls_per_min ({})", quotas.calls_per_min),
-                retry_after_s: Some(left_ms.div_ceil(1000)),
-            });
-        }
+        check_calls(usage, quotas, now_ms)?;
         if usage.capture_bytes >= u64::from(quotas.capture_mb) << 20
             && permission == Permission::Capture
         {
@@ -420,6 +410,24 @@ impl Authority {
                 retry_after_s: None,
             });
         }
+        usage.window_calls += 1;
+        Ok(())
+    }
+
+    /// Counts a call to a tool that does not exist against the token's calls a minute, so
+    /// unknown names cost what a call costs: each is one audit entry, and they must not be free
+    /// to push the kept audit segments out. Refuses as [`Authority::admit`] does when the token
+    /// is missing, expired or out of calls; `Ok` means the caller refuses the name itself.
+    pub fn admit_unknown(&mut self, now_ms: u64) -> Result<(), ToolError> {
+        let claims = self
+            .token
+            .as_ref()
+            .map_err(|error| ToolError::Unauthorized(error.to_string()))?;
+        check_time(claims, now_ms / 1000)
+            .map_err(|error| ToolError::Unauthorized(error.to_string()))?;
+        let mut ledger = self.usage.lock();
+        let usage = ledger.entry(claims.token_id).or_default();
+        check_calls(usage, claims.quotas, now_ms)?;
         usage.window_calls += 1;
         Ok(())
     }
@@ -447,6 +455,23 @@ impl Authority {
 }
 
 /// Calls that run a session's worlds, whose time counts against the session CPU quota.
+/// Starts a new minute when the last one has passed, and refuses a call over the token's
+/// calls a minute. The caller counts the call when it goes ahead.
+fn check_calls(usage: &mut Usage, quotas: Quotas, now_ms: u64) -> Result<(), ToolError> {
+    if now_ms.saturating_sub(usage.window_start_ms) >= 60_000 {
+        usage.window_start_ms = now_ms;
+        usage.window_calls = 0;
+    }
+    if usage.window_calls >= quotas.calls_per_min {
+        let left_ms = 60_000 - now_ms.saturating_sub(usage.window_start_ms);
+        return Err(ToolError::QuotaExceeded {
+            quota: format!("mcp.quota_calls_per_min ({})", quotas.calls_per_min),
+            retry_after_s: Some(left_ms.div_ceil(1000)),
+        });
+    }
+    Ok(())
+}
+
 fn is_session(permission: Permission) -> bool {
     matches!(
         permission,

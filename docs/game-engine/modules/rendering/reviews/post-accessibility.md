@@ -19,6 +19,18 @@ which is the average EV of the luminance histogram with the darkest `meter.x` an
 mean of scene-referred luminance after exposure and before the tonemapper and grade, with the
 brightest pixels trimmed.
 
+**Metering weights (GPU).** On the GPU the histogram the limiter reads is the exposure meter's, so
+it inherits the metering mode's per-pixel weights (`metering_weight` in `cs_histogram`,
+`src/shaders.rs`):
+
+- `Average`, the default: every pixel counts the same.
+- `CenterWeighted`: a pixel's weight falls from 16 at the centre to 1 at the edges (beyond 1.2
+  half-heights from the centre), so a flash at the edge of the screen counts 1/16 as much.
+- `Spot`: only pixels within 0.2 half-heights of the centre count. A flash outside that circle is
+  never seen, however bright or large.
+
+The CPU reference takes a mean it is given and has no weights.
+
 **What it does.** Each frame, if that value rises by more than `FLASH_MAX_RISE` = 0.1 (10%) over
 the value it allowed last frame, the frame is dimmed by a gain so it rises by exactly 10%. The gain
 scales the exposed image before tonemapping.
@@ -31,30 +43,60 @@ scales the exposed image before tonemapping.
   at all, and the brightest pixels are left out of the meter.
 - Red flashes are not treated apart from other flashes, and nothing looks at saturation.
 - Patterns (stripes, checkerboards) are not looked at.
-- The first frame after a reset (a camera cut or teleport that resets TAA history) and any frame after a value of 0
-  (a fully black frame) are not limited.
+- The first frame after a reset (a camera cut or teleport that resets TAA history) is not
+  limited.
+- A black frame behaves differently on the two paths. On the CPU reference
+  (`FlashLimiter::step`, which checks `last > 0.0`), a frame after a mean of exactly 0 is not
+  limited. On the GPU a fully black frame never meters to 0: each pixel's luminance is floored at
+  1e-10, so it falls into histogram bin 0, the metered value is that bin's EV, and `shown` is above
+  0. The next frame is therefore limited on the GPU (`cs_exposure`, `src/shaders.rs`, the
+  `state.flash_mean > 0.0` check).
 - It counts no flashes over time; a sequence that stays inside 10% a frame is never limited.
 - Eye adaptation (`adapt.z`, `adapt.w`) also slows brightness changes, but it runs before the
   limiter and is not part of it.
 
-**Numbers.** From the CPU reference, with the mean moving between 0.05 and 1.0 (a 20:1 square
-wave), measured after the first cycle:
+**Numbers.** From the CPU reference's step (`FlashLimiter::step`, the same rule as the GPU's for
+frames that are not black), with the mean moving between 0.05 and 1.0 (a 20:1 square wave),
+measured after the first cycle. The swing is the brightest frame shown over the darkest:
 
-| Square wave | Frame rate | Brightest frame shown | Darkest frame shown |
-|---|---|---|---|
-| 3 Hz | 30 fps | 0.081 | 0.05 |
-| 3 Hz | 60 fps | 0.130 | 0.05 |
-| 3 Hz | 144 fps | 0.492 | 0.05 |
-| 5 Hz | 60 fps | 0.089 | 0.05 |
-| 10 Hz | 60 fps | 0.067 | 0.05 |
+| Square wave | Frame rate | Brightest frame shown | Darkest frame shown | Swing |
+|---|---|---|---|---|
+| 3 Hz | 30 fps | 0.081 | 0.05 | 1.6:1 |
+| 3 Hz | 60 fps | 0.130 | 0.05 | 2.6:1 |
+| 3 Hz | 144 fps | 0.492 | 0.05 | 9.8:1 |
+| 3 Hz | 240 fps | 1.0 | 0.05 | 20:1 (not limited) |
+| 5 Hz | 60 fps | 0.089 | 0.05 | 1.8:1 |
+| 5 Hz | 144 fps | 0.209 | 0.05 | 4.2:1 |
+| 5 Hz | 240 fps | 0.492 | 0.05 | 9.8:1 |
+| 10 Hz | 60 fps | 0.067 | 0.05 | 1.3:1 |
+| 10 Hz | 144 fps | 0.107 | 0.05 | 2.1:1 |
+| 10 Hz | 240 fps | 0.157 | 0.05 | 3.1:1 |
+
+The worst cases are at high frame rates: at 240 fps a 3 Hz wave is not dimmed at all, since 40
+frames at 10% each allow a rise of about 45 times, and a 5 Hz wave still swings almost 10:1.
 
 A full-screen change to four times the brightness takes about 14.5 frames: 0.24 s at 60 fps, 0.48 s
 at 30 fps and 0.10 s at 144 fps. The values are relative, not cd/m²; what they mean on a display
 depends on the tonemapper, the grade and the display's peak brightness.
 
+**Compared with the Harding and ITU-R BT.1702 thresholds.** This compares the rule with those
+guidelines' definitions; it is not a compliance claim. They count a flash as a pair of opposing
+changes in luminance of at least 20 cd/m², where the darker state is below 160 cd/m², and fail
+more than three flashes a second over at least 25% of the screen. The limiter differs in four ways:
+
+- Its limit is relative (10% a frame), not absolute in cd/m², and per frame, not per second, so how
+  much it allows depends on the frame rate: a rise over n frames may reach 1.1ⁿ.
+- It is looser in general. At 60 fps a 5 Hz full-screen square wave still swings 1.78:1. Where the
+  dark phase is above about 26 cd/m² (0.78 × 26 ≈ 20), each half-cycle is a change of 20 cd/m² or
+  more, so five flashes a second pass the limiter. At 144 fps a 3 Hz wave reaches 0.492 from 0.05,
+  about 10:1.
+- Falls are not limited, while the guidelines count both directions of a flash.
+- It reads a trimmed geometric mean of the whole (weighted) screen, so a flash over 25% to 50% of
+  the screen moves the mean less and is dimmed only partly, where the guidelines count it in full.
+
 **Test clips.** Each can be made as a built-in scene or a sequence of frames fed to the CPU
 reference. The reviewer should run each with the limiter on and off and through a Harding-style
-analyser on a captured video.
+analyser on a captured video, on the GPU path, at 60 fps and at 144 fps or more.
 
 1. Full-screen black to white, once (a muzzle flash or lightning strike).
 2. Full-screen 3 Hz, 5 Hz and 10 Hz square waves between dark and bright, at 30, 60 and 144 fps.
@@ -62,7 +104,9 @@ analyser on a captured video.
 4. A saturated red flash (linear `[1, 0, 0]`) over a dark grey field at 3 Hz.
 5. A slow ramp that rises 9% a frame for one second (stays under the limit throughout).
 6. A camera cut from a dark room to a bright sky (the limit is off for the first frame).
-7. A black frame between two bright frames (a 0 mean turns the limit off for the next frame).
+7. A black frame between two bright frames. On the CPU reference a 0 mean turns the limit off for
+   the next frame. On the GPU the black frame meters to histogram bin 0, which is above 0, so the
+   next frame is limited; run this clip on the GPU path.
 8. A high-contrast moving stripe pattern at a constant mean.
 
 **How to reproduce.** `FlashLimiter::step` can be driven directly with a list of means. The GPU path
@@ -79,6 +123,8 @@ window.
 - Should the limiter measure displayed (tonemapped) luminance in cd/m² rather than the metered
   scene mean, and without trimming the brightest pixels?
 - Does it need a local (tile) measure, a red-flash rule and a count of flashes per second?
+- Should the limiter meter the whole screen evenly whatever the exposure metering mode, since
+  `Spot` and `CenterWeighted` hide flashes away from the centre?
 - Should a camera cut or a black frame still be limited?
 - Is it enough as a player setting, or does content also need checking before it ships?
 
@@ -114,8 +160,10 @@ Each row sums to 1, so greys stay grey.
 **Correction.** Daltonisation: the colour lost to the simulation (identity minus the simulation) is
 moved by a fixed shift matrix into channels that vision can see, and the result is mixed with the
 identity by the strength. The shift for protan and deutan moves lost red into green and blue at 0.7;
-for tritan it moves lost blue into red and green at 0.7. The 0.7 weights are the engine's own choice,
-not from a paper. At full strength the corrections are:
+for tritan it moves lost blue into red and green at 0.7. The code cites no source for the 0.7
+weights. The protan and deutan shift matrix appears to be the error-shift matrix of the widely used
+daltonisation of Fidaner, Lin and Ozguven (2005), which moves lost red into green and blue at 0.7;
+the reviewer may want to check that source. At full strength the corrections are:
 
 | Protan correction | | |
 |---|---|---|

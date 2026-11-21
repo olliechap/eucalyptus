@@ -132,6 +132,11 @@ and `impl FieldInfo { pub fn hints(&self) -> impl Iterator<Item = EditorHint> + 
 
 **Review.** The studio's inspector change is SHELL-03's, not this WP's.
 
+**Fixed in the done sweep** (`reviews/done-sweep/batch16-ruling-b.md` B7): a hint number too
+large for an `f64` (`range(max = 1e400)`, `step = 1e309`, an over-long integer) parsed as infinite
+and made the derive panic in `f64_suffixed`. `parse_number` now refuses it with an error naming
+the field. Test: `a_hint_number_too_large_for_an_f64_is_an_error` (`euc_reflect_macros`).
+
 ### REFL-04 Replication attributes
 
 | Milestone | Size | Depends on | Status |

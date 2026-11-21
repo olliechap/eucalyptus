@@ -310,17 +310,18 @@ fn every_refusal_audited_once() {
     let key = Key::new();
     let (mut registry, audit, dir) = registry("audit", &key, now);
     let _ = call(&mut registry, "probe_read"); // no token
+                                               // Two calls a minute: the unknown tool uses one (MCP-03), the read the other.
     let quotas = Quotas {
-        calls_per_min: 1,
+        calls_per_min: 2,
         ..Quotas::default()
     };
     registry
         .present_token(&issue(&claims(Grants::read_only(), quotas), &key))
         .unwrap();
     let _ = call(&mut registry, "probe_write"); // scope
+    let _ = call(&mut registry, "probe_nope"); // unknown tool
     call(&mut registry, "probe_read").unwrap();
     let _ = call(&mut registry, "probe_read"); // quota
-    let _ = call(&mut registry, "probe_nope"); // unknown tool
     let tail = audit.tail(100);
     let outcomes: Vec<(&str, Outcome)> =
         tail.iter().map(|e| (e.tool.as_str(), e.outcome)).collect();
@@ -329,9 +330,9 @@ fn every_refusal_audited_once() {
         vec![
             ("probe_read", Outcome::Denied),
             ("probe_write", Outcome::Denied),
+            ("probe_nope", Outcome::Error),
             ("probe_read", Outcome::Ok),
             ("probe_read", Outcome::Denied),
-            ("probe_nope", Outcome::Error),
         ]
     );
     assert_eq!(tail[0].token, None, "no token yet");
@@ -412,4 +413,37 @@ fn registries_sharing_a_ledger_share_a_tokens_quota() {
     alone.register(Probe).unwrap();
     alone.present_token(&token).unwrap();
     call(&mut alone, "probe_read").unwrap();
+}
+
+static UNKNOWN_NOW: AtomicU64 = AtomicU64::new(2_000_000);
+
+#[test]
+fn unknown_tool_names_count_against_the_quota() {
+    // Each refusal is an audit entry; free ones could push every kept segment out.
+    let key = Key::new();
+    let (mut registry, audit, dir) =
+        registry("unknown", &key, || UNKNOWN_NOW.load(Ordering::SeqCst));
+    let quotas = Quotas {
+        calls_per_min: 3,
+        ..Quotas::default()
+    };
+    registry
+        .present_token(&issue(&claims(Grants::all(), quotas), &key))
+        .unwrap();
+    for _ in 0..3 {
+        let error = call(&mut registry, "nope_missing").unwrap_err();
+        assert!(matches!(error, ToolError::UnknownTool { .. }), "{error:?}");
+    }
+    for tool in ["nope_missing", "probe_read"] {
+        let error = call(&mut registry, tool).unwrap_err();
+        assert!(
+            matches!(&error, ToolError::QuotaExceeded { quota, .. } if quota.starts_with("mcp.quota_calls_per_min")),
+            "{tool}: {error:?}"
+        );
+    }
+    assert_eq!(audit.count(), 5, "each call is one audit entry");
+    // A new minute, a new window.
+    UNKNOWN_NOW.store(2_060_000, Ordering::SeqCst);
+    assert!(call(&mut registry, "probe_read").is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }

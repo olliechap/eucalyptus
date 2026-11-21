@@ -392,6 +392,11 @@ impl Registry {
                 .find(|tool| tool.name == name)
                 .map(|tool| (index, tool))
         }) else {
+            // An unknown name still costs a call against the token's quota: each refusal is an
+            // audit entry, and free ones could push every kept segment out (MCP-03).
+            if let Some(authority) = self.authority.as_mut() {
+                authority.admit_unknown((self.clock)())?;
+            }
             return Err(ToolError::UnknownTool {
                 name: name.into(),
                 hint: self.unknown_tool_hint(name),

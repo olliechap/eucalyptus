@@ -100,7 +100,7 @@ default there; see POST-D3).
 13. **HDR output**: HDR10 PQ and scRGB; display metadata (peak, paper white) from platform; calibration data for the in-game calibration page (the page is player-settings'; ui-runtime draws it); SDR fallback with same grade.
 14. **Post volumes**: `PostVolume` components (box/sphere, priority, blend distance) blending `PostStack` overrides; per-camera overrides as components on the camera entity.
 15. **Sharpening**: contrast-adaptive sharpening after upscaling, strength per upscaler.
-16. **Accessibility**: colour-blind correction filters (protan/deutan/tritan, daltonisation), reduced-motion profile (disables blur, shake-related effects), photosensitivity flash limiter (luminance-change limiter per Harding test thresholds).
+16. **Accessibility**: colour-blind correction filters (protan/deutan/tritan, daltonisation), reduced-motion profile (disables blur, shake-related effects), photosensitivity flash limiter (a limit on how fast the metered brightness may rise; it has not been reviewed against the Harding test, see the [review packet](reviews/post-accessibility.md)).
 17. **Competitive profile**: fixed set of allowed settings (no DOF, no motion blur, no frame generation, no ML upscaler, limited grain/vignette, fixed exposure range) enforced on competitive servers' rule sets.
 18. **Debug views and capture**: per-pass toggles, history visualisation, DRS graph, latency breakdown overlay.
 19. **Agent surface**: get/set stack, capture before/after each pass, DRS stats, latency report, goldens.

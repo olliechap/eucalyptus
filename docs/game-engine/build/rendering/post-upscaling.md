@@ -66,6 +66,16 @@ Still open:
   packet `docs/game-engine/modules/rendering/reviews/post-accessibility.md` with its clips and
   questions. Record the reviewer, the verdict and any threshold change here. No agent writes a
   compliance claim, so a delegated review cannot close this.
+- Fixed in the done sweep (`reviews/done-sweep/batch16-ruling-c.md` C9, doc only): the
+  player-facing help of `r.post.flash_limiter` and the module spec's feature list no longer say the
+  limiter follows the Harding thresholds. The packet now compares the 10%-a-frame relative limit with
+  the Harding and ITU-R BT.1702 definitions (5 Hz at 60 fps still swings 1.78:1), adds the worst
+  cases at 144 and 240 fps, describes the GPU path (a black frame meters to bin 0, so the next frame
+  is limited; the limiter inherits the metering mode's weights, and `Spot` sees only the centre),
+  and notes the likely source of the 0.7 shift weights (Fidaner et al. 2005). The person check above
+  is still open: run the clips on the GPU path at 60 fps and at 144 fps or more through a
+  Harding-type analyser on a calibrated display, rule on the threshold and the matrices, and record
+  the reviewer, the date, the display and the verdict in the packet's "reviewer's record" and here.
 
 ### POST-03 TAAU and render scale
 

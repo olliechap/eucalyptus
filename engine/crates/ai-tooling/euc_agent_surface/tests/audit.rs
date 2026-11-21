@@ -263,3 +263,62 @@ fn several_writers_share_one_chain() {
     assert_eq!(report.entries, 100);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_long_tool_name_neither_rolls_nor_breaks_the_chain() {
+    // A client sends the tool name, unknown names included, and over HTTP it can be megabytes.
+    let dir = dir("long_name");
+    let (log, key) = log(&dir, AuditSettings::default().segment_bytes);
+    write(&log, 2);
+    let name = "x".repeat(64 * 1024);
+    let mut entry = AuditEntry::new(&"c".repeat(64 * 1024), &name, &json!({}));
+    entry.outcome = Outcome::Error;
+    entry.token = Some("t".repeat(64 * 1024));
+    log.append(&entry).unwrap();
+    write(&log, 2);
+    assert!(!log.segment(1).is_file(), "nothing rolled");
+    let report = log.verify(Some(&key));
+    assert!(report.is_clean(), "{:?}", report.problems);
+    let tail = log.tail(10);
+    let seqs: Vec<u64> = tail.iter().map(|e| e.seq.unwrap()).collect();
+    assert_eq!(
+        seqs,
+        (0..5).collect::<Vec<u64>>(),
+        "the next seq follows on"
+    );
+    assert!(tail[2].tool.len() <= 256 && tail[2].tool.starts_with("xxx"));
+    assert!(tail[2].client.len() <= 256);
+    assert!(tail[2].token.as_ref().unwrap().len() <= 256);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_last_seq_with_no_successor_starts_a_new_segment() {
+    // A damaged or crafted live segment whose last entry holds the largest seq. Adding one
+    // overflowed, a panic inside `Registry::call` in a build with overflow checks.
+    let dir = dir("max_seq");
+    let (log, _) = log(&dir, AuditSettings::default().segment_bytes);
+    write(&log, 1);
+    let text = fs::read_to_string(log.path()).unwrap();
+    assert!(text.contains("\"seq\":0,"), "{text}");
+    fs::write(
+        log.path(),
+        text.replace("\"seq\":0,", &format!("\"seq\":{},", u64::MAX)),
+    )
+    .unwrap();
+    write(&log, 2);
+    assert!(
+        log.segment(1).is_file(),
+        "the damaged segment was sealed and rolled"
+    );
+    let live: Vec<u64> = fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
+        .filter_map(|entry| entry.seq)
+        .collect();
+    assert_eq!(live, [0, 1], "the chain starts again at 0");
+    // The restart is a gap `verify` reports; the edited entry is reported too.
+    assert!(!log.verify(None).is_clean());
+    fs::remove_dir_all(&dir).unwrap();
+}

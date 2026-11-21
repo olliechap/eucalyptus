@@ -129,6 +129,22 @@ closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
 
 **Review.** Every call, denied or invalid included, still makes exactly one entry (invariant 2).
 
+**Fixed in the done sweep** (`reviews/done-sweep/batch16-ruling-b.md` B1, B2, B3):
+- B1: `append` cuts an entry's `tool`, `client` and `token` to 256 bytes, as it cuts `args` and
+  `error`, so a client's long tool name (over HTTP up to 8 MiB) no longer makes a line longer than
+  the tail window, which made the next append roll the segment unsealed and restart the chain.
+  `last_line` reads further back until it finds the line's start, so a long line in an older file
+  is still found. An unknown tool name now counts against the token's calls a minute
+  (`Authority::admit_unknown`), so refused names cannot push every kept segment out for free.
+  Tests: `a_long_tool_name_neither_rolls_nor_breaks_the_chain`,
+  `the_last_line_is_found_however_long_it_is`, `unknown_tool_names_count_against_the_quota`;
+  `every_refusal_audited_once` now spends one of its two calls on the unknown name.
+- B2: the next seq uses `checked_add`. A live segment whose last seq is `u64::MAX` is sealed and
+  rolled, and a sealed `u64::MAX` starts the next segment at 0, a gap `verify` reports. Test:
+  `a_last_seq_with_no_successor_starts_a_new_segment`.
+- B3: `mcp.audit_keep_segments`' help says the oldest segment is dropped, since export to the
+  provenance index is not built yet.
+
 ### MCP-04 Streamable HTTP transport
 
 | Milestone | Size | Depends on | Status |
