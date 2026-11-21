@@ -1337,7 +1337,8 @@ impl<'a> Ctx<'a> {
             Outcome::Trigger(hit) => {
                 let left = ps.left_of(hit.t, skin).unwrap_or(s0);
                 let right = (hit.d < skin).then_some(hit);
-                let used = Cell::new(K - budget.get());
+                // Saturating: a raised budget (the class (ε) check) can exceed K.
+                let used = Cell::new(K.saturating_sub(budget.get()));
                 let placed = if left.d <= skin {
                     left
                 } else {
