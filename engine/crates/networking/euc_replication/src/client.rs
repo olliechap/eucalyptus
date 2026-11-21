@@ -535,15 +535,11 @@ impl ReplicationClient {
         if !self.requests.is_empty() {
             // Requested full states go first, under the same cap and throttle.
             let tick = self.newest.unwrap_or(0);
-            let gap = self.nack_gap();
             let mut requests = std::mem::take(&mut self.requests);
             requests.sort_unstable();
             requests.dedup();
             for &net in &requests {
-                if nacks.len() < MAX_NACK
-                    && self.map.contains(net)
-                    && self.nacked.get(&net).is_none_or(|at| at + gap <= tick)
-                {
+                if nacks.len() < MAX_NACK && self.map.contains(net) && self.nack_due(net, tick) {
                     nacks.push(net);
                 }
             }
@@ -710,6 +706,16 @@ impl ReplicationClient {
     /// One nack per entity per quarter second of ticks.
     fn nack_gap(&self) -> u64 {
         u64::from(self.server_tick_rate.unwrap_or(60) / 4).max(1)
+    }
+
+    /// Whether `net` may be nacked at `tick`: it has not been, or not within [`Self::nack_gap`]
+    /// ticks. The ticks are the server's and can be anything: a sum past `u64::MAX` is a tick
+    /// no message can reach yet, so the nack is not due.
+    fn nack_due(&self, net: NetEntity, tick: u64) -> bool {
+        let gap = self.nack_gap();
+        self.nacked
+            .get(&net)
+            .is_none_or(|at| at.checked_add(gap).is_some_and(|due| due <= tick))
     }
 
     /// Puts back the `Owner` replication gave its proxies where client code changed it.
@@ -1724,9 +1730,10 @@ impl ReplicationClient {
         self.heard(tick);
         let newest = self.newest.map_or(tick, |n| n.max(tick));
         self.newest = Some(newest);
-        let keep_from = (newest + 1).saturating_sub(u64::from(self.ring_ticks));
-        // Throttle: one nack per entity per quarter second of ticks.
-        let gap = u64::from(self.server_tick_rate.unwrap_or(60) / 4).max(1);
+        // The tick is the server's: at `u64::MAX` the sum saturates rather than overflow.
+        let keep_from = newest
+            .saturating_add(1)
+            .saturating_sub(u64::from(self.ring_ticks));
         for s in staged {
             if self.gone.contains(&s.net) {
                 report.dropped_unknown += 1;
@@ -1765,7 +1772,8 @@ impl ReplicationClient {
                 }
                 report.missing_baseline += 1;
                 if tick == newest
-                    && self.nacked.get(&s.net).is_none_or(|at| at + gap <= tick)
+                    // Throttle: one nack per entity per quarter second of ticks.
+                    && self.nack_due(s.net, tick)
                     && nacks.len() < MAX_NACK
                 {
                     nacks.push(s.net);
@@ -1874,7 +1882,9 @@ impl ReplicationClient {
         }
         let ring = u64::from(self.ring_ticks);
         if !self.nacked.is_empty() {
-            self.nacked.retain(|_, at| *at + ring > newest);
+            // A nack whose ring ends past `u64::MAX` is still inside it.
+            self.nacked
+                .retain(|_, at| at.checked_add(ring).is_none_or(|end| end > newest));
         }
     }
 
