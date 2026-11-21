@@ -1909,7 +1909,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06, WPART-10 | review |
+| P4 | M | WPART-06, WPART-10 | done |
 
 **Goal.** A sub-level is cooked once and placed many times. A level instance places a cooked
 level in a cell, or inside another level to depth 4, with a transform and overrides; at
@@ -2049,7 +2049,7 @@ and `cargo run -p xtask -- ci` pass.
 component type: placement goes through `InstancePlacer` by path. The readers allocate nothing a
 count in the bytes asks for before the bytes are checked to hold it.
 
-**Built (review).** As above. Provisional on: WPART-06 (review), WPART-10 (review). Differences
+**Built (review).** As above. Differences
 from the module spec's sketch and choices made here:
 - **A sub-level is one cooked payload, not "its own cell manifest".** The spec's wording would
   have a level be a small world with cells of its own. A level here is a single entity payload
@@ -2099,6 +2099,8 @@ Still open:
 - Person check (delegated, Decision Maker, 2026-11-21): MLVL and MLIN version 1 (16- and 24-byte headers with zero padding, 72-byte records, override paths of at most 4 non-zero local guids, sorted guids and overrides, exact ends): met, reviews/done-sweep/batch13-ruling-b.md B6.
 - Person check (delegated, Decision Maker, 2026-11-21): a sub-level is one cooked payload streamed with its host cell, for v1; a sub-level with cells of its own is not scheduled: confirmed, reviews/done-sweep/batch13-ruling-b.md B6.
 - No game registers placers yet; the P4 game's transform component needs one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B6 (held on the expansion's allocation), its fix 281319c (each level parsed once per call, overrides shared and capped) approved in `reviews/b13-fixes-pr547-review.md`, with both person checks met (delegated) and WPART-24 widened to the instance path; record `reviews/done-sweep/WPART-11.md`; merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ### WPART-12 Spatial index and queries
 
