@@ -739,12 +739,12 @@ fn rows_r5_mutations() {
         f64::from(shape.skin),
     );
     let level = skin - f64::from(TAU);
-    // The final mover's mutant ids. R5's "θ_q = 0 in the tangent lines" maps to 27 (the slope
-    // pad 0): the mover has no θ_q, its lines' slope bound is the pad. R37's three map to 37 (a
+    // The final mover's mutant ids. R5's "θ_q = 0 in the tangent lines" became R55(4)'s slope
+    // from the f32 n instead of u (41); 27 drops the slope pad. R37's three map to 37 (a
     // values-only sample claimed certified: the default mode in the bounds), 38 (a certified
     // bound loose by 1e-5, not widened: θ_q ignored) and 33 (d_lo + r: an upper bound as d_lo);
     // 39 is the control, the same loose query with an honest bound.
-    let names: [(u8, &str); 16] = [
+    let names: [(u8, &str); 17] = [
         (0, "none"),
         (1, "no final check"),
         (2, "check on start + dir·len"),
@@ -752,7 +752,11 @@ fn rows_r5_mutations() {
         (4, "approaching parts only"),
         (5, "guard skips the check"),
         (6, "I2 on P without |P − E| (envelope)"),
-        (27, "slope pad 0 in the lines (R5's θ_q = 0)"),
+        (27, "slope pad 0 in the lines"),
+        (
+            41,
+            "slope from the f32 n, not u (R55(4), replacing R5's θ_q = 0)",
+        ),
         (8, "guarded part without its t = 0 sample"),
         (9, "undecided part treated as proven"),
         (37, "values-only sample claimed certified (R37)"),

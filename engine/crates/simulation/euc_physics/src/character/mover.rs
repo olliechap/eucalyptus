@@ -436,7 +436,11 @@ impl Sample {
             Line {
                 t: t0,
                 c: self.lo - dot3(self.u, w) - SLOPE_PAD * wn - REUSE_PAD,
-                m: dot3(self.u, v),
+                m: if mutant() == 41 {
+                    dot3(d3(self.n), v)
+                } else {
+                    dot3(self.u, v)
+                },
                 es: pad * vn * (1.0 + 1e-12),
             }
         } else {
