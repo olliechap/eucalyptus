@@ -69,6 +69,8 @@ euc_rhi = { workspace = true }
 euc_math = { workspace = true }
 ron = { workspace = true }
 ed25519-dalek = { workspace = true }
+# Keys the HTTP sessions map by a hash of the session id (MCP-04).
+blake3 = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

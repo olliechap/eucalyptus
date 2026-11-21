@@ -5,7 +5,7 @@
 | Module spec | [rendering/vfx.md](../../modules/rendering/vfx.md) |
 | Crates | `euc_vfx` (L3); `euc_vfx_graph` (L3, shared; the runtime depends on it) |
 | Level now | v1 partial: GPU sprite particles from module lists |
-| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4, VFX-12 in review), hero smoke (P5) |
+| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4, VFX-12 done), hero smoke (P5) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -20,24 +20,24 @@
   and sleep after a one-second grace time (VFX-01, review).
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
-  that blend frames (VFX-07, review).
+  that blend frames (VFX-07, done).
 - The graph model and a compiler that fuses each effect into one kernel (VFX-03, VFX-04),
   entity attachment with ECS events and `Emitter`s (VFX-05), LOD for running effects (VFX-10)
   and pooled impact decals (VFX-08), all in review.
-- Ribbons, beams and built-in mesh particles (VFX-06, review).
+- Ribbons, beams and built-in mesh particles (VFX-06, done).
 - The impact table: cooked (kind, surface) lookups with fallbacks, refused on any uncovered
   physics surface, and an `ImpactEvent` drain that spawns the effect and decal in the hit's
   frame and hands back the sound cue (VFX-09, review).
 - Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
   instances through per-instance rows and a user block the fused kernel reads; the impact
-  energy scale reaches effects (VFX-18, review).
+  energy scale reaches effects (VFX-18, done).
 - Occluding smoke: `VfxImportance::Occluding` effects carry their gameplay `SightVolume`, are
   exempt from tier, LOD, sleep, culling and category budgets, and paint a target of their own
   that a composite lays over the scene at exactly `vfx.competitive_smoke_floor` × the volume's
-  opacity along every sight line (VFX-11, review).
+  opacity along every sight line (VFX-11, done).
 - Weather particles: the `Wind` and `WrapVolume` modules, the frame's wind as one velocity or
   the environment's wind volume, a spawn scale on running effects, and `WeatherVfx`, which
-  runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, review).
+  runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, done).
 - **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
   VFX lights, physics collision, async compute, a page-use view, the
@@ -291,7 +291,7 @@ tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VFX-05 | review |
+| P3a | M | VFX-05 | done |
 
 **Goal.** A significance manager ranks emitters by distance, screen size and importance and changes
 LOD of running effects, so a spawn storm stays in budget.
@@ -302,11 +302,13 @@ LOD of running effects, so a spawn storm stays in budget.
 
 **Review.** Gameplay-relevant effects (smoke that blocks sight) are never culled by significance.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/VFX-10.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### VFX-11 Competitive smoke rules
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | VFX-10, VFX-18 | review |
+| P3b | L | VFX-10, VFX-18 | done |
 
 **Goal.** Smoke that blocks sight draws, on every client and whatever the player's tier or
 settings, exactly `vfx.competitive_smoke_floor` × the gameplay volume's opacity along every sight
@@ -507,26 +509,25 @@ default, range and scope do not change.
 - `optical_depth` is bit-identical across targets (no transcendental functions).
 
 Still open:
-- Person check: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the
-  gameplay volume's, and particles only paint colour inside it.
-- Person check: Ollie confirms rule 4's lighting: occluding smoke takes no shadows and no
-  tier-dependent lighting.
-- Person check: time `vfx.smoke_paint` and `vfx.smoke_composite` with four screen-filling
-  occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms
-  for all VFX).
+- Person check (delegated, Decision Maker, 2026-11-21): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it (rules 2 and 3), met: `fs_smoke`'s opacity is floor × (1 − exp(−τ)) from the occluders and scene depth only; `smoke_fairness_across_tiers`, `smoke_never_hides_more_than_its_volume` and `box_and_overlapping_volumes_match_the_twin` pass on lavapipe (L10347). Whether the look is right is a taste check, carried below.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): Person check: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it.
+- Person check (delegated, Decision Maker, 2026-11-21): rule 4's lighting, occluding smoke takes no shadows and no tier-dependent lighting, met: `plan_view` (`feature.rs`:2710 to :2727) draws every occluding run with the unlit pipeline on every tier, so no shadow cascade or tier path is bound; `occluding_paint_matches_across_tiers` passes (L10347).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): Person check: time vfx.smoke_paint and vfx.smoke_composite with four screen-filling occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms for all VFX). A result over budget goes to a person as a cost question (paint cap, VFX-22); it never changes opacity.
+- Sign-off (delegated, Decision Maker, 2026-11-21): rules 1 to 6 and the budget exemption, given: `reviews/done-sweep/batch12-ruling-a.md` A5.
 
 **Built.** `SightVolume` and `optical_depth` in `euc_math`; `Occluding` effects drawing an analytic
 volume through the smoke paint and composite passes, on every tier and whatever the budgets, from
 spawn to stop and whether or not the heap has room for their particles. Deviations: no serde on
 `SightVolume`, lit occluding paint draws unlit, the lavapipe composite is the CPU twin, and
-`StepJob::occluding` and `DrawKey::occluding` are public. Provisional on: VFX-10 (review), VFX-18
-(review).
+`StepJob::occluding` and `DrawKey::occluding` are public.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A5, with the delegated sign-off its Review line asks for (rules 1 to 6 and the budget exemption), two person checks met (delegated), the look carried to VER-23 and the timing to VER-20, and VFX-22 filed; record `reviews/done-sweep/VFX-11.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### VFX-12 Weather particles
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-05, VFX-04 | review |
+| P4 | M | WTHR-05, VFX-04 | done |
 
 **Goal.** Rain, snow and dust fall around the camera, as thick as the weather says and pushed by
 the wind: an effect can follow the wind field, stay in a box that travels with the camera, and
@@ -638,12 +639,12 @@ here, for a person to confirm:
 - The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
 
 Still open:
-- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read.
-- No GPU cost was measured: lavapipe only. The rain example holds 8,192 particles.
-- Person check: run `cargo test -p euc_vfx` on real GPU hardware and look at the three example
-  effects in a game, in wind and while moving fast.
-- Person check: confirm the intensity curves and that the weather data arrives through the
-  `Vfx` handle until the environment publishes `WetnessParams`.
+- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read. VFX-23 owns them.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
+- Person check (delegated, Decision Maker, 2026-11-21): confirm the intensity curves and that the weather data arrives through the Vfx handle until the environment publishes WetnessParams: met; the curves are documented, clamped constants (weather.rs:36 to :42, intensity_follows_the_rates_and_the_wind at ci L10211) a game can bypass with set_spawn_scale, and the handle keeps euc_vfx free of euc_weather and euc_env_render (layer check L13513). The hand-off to WetnessParams is recorded in ENV-09. reviews/done-sweep/batch14-ruling-c.md C3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C3 (sample, passed), with person check 2 met (delegated), check 1 carried to VER-23, the GPU cost carried to VER-20, VFX-23 filed and the hand-off added to ENV-09; record `reviews/done-sweep/VFX-12.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### VFX-20 Physics collision for particles
 
@@ -1130,6 +1131,43 @@ proportion to 8,000 rather than to the high-water mark. Add a bench of an idle f
 40-effect frame with 8,000 reserved slots, measured against the 0.35 ms CPU-per-frame target
 (module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
 P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
+
+### VFX-22 Validate occluders and cap occluding paint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VFX-11, GAME-47 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
+`reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
+centre, extents or `core_depth`, a negative size or a non-unit rotation, on spawn and
+`set_occluder`, with `euc_math`'s `SightVolume` validity rule, the one gameplay applies (GAME-47), and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
+paint particles and a bound on the composite's per-pixel occluder loop (over the cap, paint drops
+and occluders stay). Free a view's `smoke_buffers` entry when the view goes away. GAME-32's done
+review reads this with it.
+
+**Tests.** A NaN occluder is refused and the frame equals the frame with no smoke; over the cap,
+opacity is unchanged against the twin; a dropped view frees its buffer.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
+
+### VFX-23 Weather under cover, splashes and gusts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VFX-12, ENV-09 | todo |
+
+**Goal.** Filed by the VFX-12 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C3), for the module's What to build item 13
+("environment occlusion depth map … splash spawns on surfaces"), which no WP held. Rain and snow
+are removed under the environment's top-down rain occlusion depth map (ENV-09); splashes spawn
+where rain meets a surface; the `Wind` module may read the volume's gust channel (ENV-12); and
+`set_wind` refuses a volume texture that is not a 3D `Rgba32Float`.
+
+**Tests.** No particle survives under a covered texel of the occlusion map; splashes spawn on a
+surface the rain meets; a gust in the volume changes the particles' velocity; a 2D or non-float
+wind texture is refused.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (item 13).
 
 ## Module rules for implementers
 

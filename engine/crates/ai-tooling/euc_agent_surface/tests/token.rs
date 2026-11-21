@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ed25519_dalek::Signer as _;
 use euc_agent_surface::{
     issue, AgentSurface, Args, AuditLog, CallContext, Grants, Image, Outcome, Permission, Quotas,
-    Registry, Signer, TokenClaims, TokenError, TokenVerifier, ToolDesc, ToolError, ToolOutput,
+    Registry, Signer, TokenClaims, TokenError, TokenLedger, TokenVerifier, ToolDesc, ToolError,
+    ToolOutput,
 };
 use serde_json::{json, Value};
 
@@ -345,4 +346,70 @@ fn registries_without_a_verifier_keep_their_grants() {
     assert!(!registry.needs_token());
     assert!(call(&mut registry, "probe_write").is_ok());
     assert_eq!(registry.present_token("euct1.x"), Err(TokenError::Missing));
+}
+
+/// MCP-27: registries that share a ledger count a token's use once between them, whichever is
+/// asked, and a registry made later starts from what the token has already used.
+#[test]
+fn registries_sharing_a_ledger_share_a_tokens_quota() {
+    let key = Key::new();
+    let ledger = TokenLedger::new();
+    let quotas = Quotas {
+        calls_per_min: 3,
+        capture_mb: 1,
+        session_cpu_s: 60,
+    };
+    let token = issue(&claims(Grants::all(), quotas), &key);
+    let other = issue(
+        &TokenClaims {
+            token_id: [8; 16],
+            ..claims(Grants::all(), quotas)
+        },
+        &key,
+    );
+    // The ledger is given after the verifier in one and before it in the other.
+    let make = |order: bool| {
+        let registry = Registry::new(Grants::all()).with_clock(|| 2_000_000);
+        let mut registry = if order {
+            registry
+                .with_token_verifier(key.verifier())
+                .with_token_ledger(ledger.clone())
+        } else {
+            registry
+                .with_token_ledger(ledger.clone())
+                .with_token_verifier(key.verifier())
+        };
+        registry.register(Probe).unwrap();
+        registry
+    };
+    let minute_refused = |registry: &mut Registry| {
+        matches!(
+            call(registry, "probe_read"),
+            Err(ToolError::QuotaExceeded { quota, .. }) if quota.starts_with("mcp.quota_calls_per_min")
+        )
+    };
+    let (mut first, mut second) = (make(true), make(false));
+    first.present_token(&token).unwrap();
+    second.present_token(&token).unwrap();
+    call(&mut first, "probe_read").unwrap();
+    call(&mut second, "probe_read").unwrap();
+    call(&mut first, "probe_shot").unwrap();
+    assert!(minute_refused(&mut second), "three calls between the two");
+    assert!(minute_refused(&mut first));
+    // The first connection ends. One made afterwards gets nothing back.
+    drop(first);
+    let mut third = make(true);
+    third.present_token(&token).unwrap();
+    assert!(minute_refused(&mut third));
+    // Another token has its own count in the same ledger.
+    third.present_token(&other).unwrap();
+    call(&mut third, "probe_read").unwrap();
+
+    // A registry with a ledger of its own does not see that use.
+    let mut alone = Registry::new(Grants::all())
+        .with_token_verifier(key.verifier())
+        .with_clock(|| 2_000_000);
+    alone.register(Probe).unwrap();
+    alone.present_token(&token).unwrap();
+    call(&mut alone, "probe_read").unwrap();
 }

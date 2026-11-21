@@ -565,6 +565,54 @@ fn an_entity_keeps_only_the_ring() {
     }
 }
 
+/// REPL-04 and REPL-08: a snapshot's tick is the server's and can be any `u64`. One at
+/// `u64::MAX`, with a nack recorded just before it and the prune after it, applies without an
+/// overflow, which would panic a debug client.
+#[test]
+fn a_snapshot_at_the_last_tick_does_not_overflow() {
+    let (mut world, mut client, spot, _) = setup();
+    let gap = client.nack_gap();
+    let (zero, two, three) = (
+        NetEntity::new(0, 0).unwrap(),
+        NetEntity::new(2, 0).unwrap(),
+        NetEntity::new(3, 0).unwrap(),
+    );
+    // Entity 2 was nacked one tick ago, entity 3 long ago.
+    client.nacked.insert(two, u64::MAX - 1);
+    client.nacked.insert(three, u64::MAX - 2 * gap);
+    let delta = || -> BodyFn<'static> {
+        Box::new(|w: &mut BitWriter<'_>| {
+            w.write_bool(false).unwrap();
+            w.write_bool(false).unwrap();
+        })
+    };
+    // Entity 0's full state; deltas for 2 and 3 against a tick the client never had.
+    let m = snapshot(
+        u64::MAX,
+        vec![
+            (1, vec![(2, delta()), (3, delta())]),
+            (0, vec![(0, spot_body(spot, 1.0))]),
+        ],
+    );
+    let (tick, staged) = client.decode_snapshot(&m, &mut Vec::new()).unwrap();
+    assert_eq!(tick, u64::MAX);
+    let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+    client
+        .apply_snapshot(&mut world, tick, staged, &mut nacks, &mut report)
+        .unwrap();
+    assert_eq!(report.missing_baseline, 2);
+    assert_eq!(nacks, [three], "entity 2's nack is still within its gap");
+    assert!(!client.nack_due(two, u64::MAX));
+    assert!(client.nack_due(three, u64::MAX));
+    assert_eq!(
+        client.history[&zero].last_key_value().map(|(at, _)| *at),
+        Some(u64::MAX)
+    );
+    // Both nacks are inside the ring of the newest tick, so the prune keeps them.
+    client.prune(&mut report);
+    assert!(client.nacked.contains_key(&two) && client.nacked.contains_key(&three));
+}
+
 #[test]
 fn at_most_1024_entities_are_buffered() {
     let (mut world, mut client, spot, _) = setup();

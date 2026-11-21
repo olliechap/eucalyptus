@@ -8,9 +8,18 @@
 //! not. Everything the signal path touches is made at install: the report's fixed head, the file
 //! names, a scratch buffer and the alternate signal stack. In the handler it only copies bytes,
 //! writes digits by hand, and calls async-signal-safe functions (`open`, `write`, `close`,
-//! `clock_gettime`, `prctl`, `sigaction`, `raise`), plus glibc's `backtrace`, warmed up at install
-//! so it has loaded what it needs. Then it puts the default action back and raises the signal
-//! again, so the process still dies of it (and dumps core where that is on).
+//! `clock_gettime`, `nanosleep`, `prctl`, `signal`, `raise`), plus two calls POSIX does not
+//! list as async-signal-safe: glibc's `backtrace`, warmed up at install so it has loaded what it
+//! needs, and `pthread_self`, which on glibc, musl and macOS only reads the thread register and
+//! takes no lock. Then it puts the default action back and raises the signal again, so the
+//! process still dies of it (and dumps core where that is on).
+//!
+//! One thread writes the report: the first into the handler. A thread that crashes while it is
+//! writing waits in the handler, up to [`CONCURRENT_CRASH_WAIT_MS`], for the first thread's
+//! raise to end the process, so the report is whole and the process dies of the signal the
+//! report names. If the first thread is stuck past that bound the waiting thread raises its own
+//! signal, so a crashed process always ends. A second fault on the writing thread itself (a
+//! different signal inside the handler) raises at once and never waits.
 //!
 //! A report also names the executable as a module (TELE-06): its file name without a folder, its
 //! GNU build-id, its load bias and the range of its executable segments, so a reader can turn an
@@ -35,6 +44,11 @@ const MAX_FRAMES: usize = 64;
 const SCRATCH_BYTES: usize = 8 * 1024;
 /// Report file names tried in turn, as diagnostics names them.
 const REPORT_NAMES: usize = 8;
+/// How long a second crashing thread waits for the first to finish its report and end the
+/// process, before it ends the process itself. A report takes milliseconds; a slow disk can
+/// take seconds. Not a setting: it is a safety bound, and the handler reads no settings.
+#[cfg(unix)]
+pub const CONCURRENT_CRASH_WAIT_MS: u64 = 5_000;
 
 /// The installed crash handler. Installed once per process; dropping it leaves it installed.
 pub struct CrashHook {
@@ -516,9 +530,9 @@ fn stack() -> Vec<usize> {
 #[cfg(unix)]
 mod unix {
     use std::cell::UnsafeCell;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{write_body, Fixed, MAX_FRAMES, SCRATCH_BYTES, STATE};
+    use super::{write_body, Fixed, CONCURRENT_CRASH_WAIT_MS, MAX_FRAMES, SCRATCH_BYTES, STATE};
 
     /// The signals a crash raises.
     const SIGNALS: [libc::c_int; 5] = [
@@ -532,9 +546,152 @@ mod unix {
     /// The signal stack's size: enough for the handler, well past `MINSIGSTKSZ`.
     const ALT_STACK_BYTES: usize = 64 * 1024;
 
-    /// Set by the first thread into the handler; any other crashing thread waits for the
-    /// process to end instead of writing over the same buffer.
-    static CRASHING: AtomicBool = AtomicBool::new(false);
+    /// The thread writing the report: [`current_thread`] of the first thread into the handler,
+    /// or 0 while no thread has crashed. Any other crashing thread waits for that thread to end
+    /// the process ([`wait_for_the_owner`]) instead of writing over the same buffer; the owner
+    /// itself, faulting again inside the handler, raises at once.
+    static OWNER: AtomicUsize = AtomicUsize::new(0);
+
+    // `pthread_t` is an integer on Linux (glibc and musl) and a pointer on macOS; either fits.
+    const _: () = assert!(std::mem::size_of::<libc::pthread_t>() <= std::mem::size_of::<usize>());
+
+    /// This thread's id, never 0. POSIX promises neither that `pthread_t` is a number nor that
+    /// it is non-zero; this rests on Linux (glibc and musl) and macOS, where it is the address
+    /// of the thread's control block, so 0 is free to mean "none". There `pthread_self` only
+    /// reads the thread register (`fs`, `tpidr_el0`, the TSD base): no lock, no allocation. Ids
+    /// are only compared with the caller's own while the process dies, so reuse cannot matter.
+    fn current_thread() -> usize {
+        // SAFETY: `pthread_self` has no preconditions and always succeeds.
+        unsafe { libc::pthread_self() as usize }
+    }
+
+    /// How a thread came into the handler.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Entry {
+        /// First in: this thread writes the report.
+        Won,
+        /// The writing thread faulted again inside the handler.
+        Nested,
+        /// Another thread is writing the report.
+        Lost,
+    }
+
+    /// Claims `owner` for thread `me`, or says who holds it.
+    pub(super) fn enter(owner: &AtomicUsize, me: usize) -> Entry {
+        match owner.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => Entry::Won,
+            Err(holder) if holder == me => Entry::Nested,
+            Err(_) => Entry::Lost,
+        }
+    }
+
+    /// `CLOCK_MONOTONIC` in milliseconds.
+    fn monotonic_ms() -> u64 {
+        // SAFETY: `clock_gettime` fills the zeroed struct it is given, and is async-signal-safe.
+        unsafe {
+            let mut ts: libc::timespec = std::mem::zeroed();
+            libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts);
+            timespec_ms(ts.tv_sec as u64, ts.tv_nsec as u64)
+        }
+    }
+
+    /// Whole milliseconds in `seconds` and `nanoseconds`.
+    pub(super) fn timespec_ms(seconds: u64, nanoseconds: u64) -> u64 {
+        seconds
+            .saturating_mul(1000)
+            .saturating_add(nanoseconds / 1_000_000)
+    }
+
+    /// Sleeps until `wait_ms` have passed. The owner's raise normally ends the process under
+    /// this. The deadline is read once and checked every turn; a sleep cut short by another
+    /// signal (`EINTR`) just checks it again, and sleeps are never counted.
+    fn wait_for_the_owner(wait_ms: u64) {
+        let deadline = monotonic_ms().saturating_add(wait_ms);
+        #[cfg(feature = "test-crash-gate")]
+        let mut told = false;
+        while monotonic_ms() < deadline {
+            let turn = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 1_000_000,
+            };
+            // SAFETY: `nanosleep` reads the struct it is given and is async-signal-safe; its
+            // result is ignored on purpose.
+            unsafe { libc::nanosleep(&turn, std::ptr::null_mut()) };
+            // Tell the test, once, that this thread is waiting and has not raised.
+            #[cfg(feature = "test-crash-gate")]
+            if !told {
+                told = true;
+                gate::entered(b'S');
+            }
+        }
+    }
+
+    /// The seam `tests/crash.rs` drives the handler through. It exists only under the
+    /// `test-crash-gate` feature, which only dev-dependencies turn on (`xtask check-test-hooks`
+    /// refuses it in a normal build): a shipped handler has none of it.
+    #[cfg(feature = "test-crash-gate")]
+    pub mod gate {
+        use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+
+        static ENTERED_FD: AtomicI32 = AtomicI32::new(-1);
+        static HOLD_FD: AtomicI32 = AtomicI32::new(-1);
+        static NESTED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+        static WAIT_MS: AtomicU64 = AtomicU64::new(super::CONCURRENT_CRASH_WAIT_MS);
+
+        /// What a test asks of the handler.
+        #[derive(Clone, Copy, Debug)]
+        pub struct CrashTestGate {
+            /// Each handler entry writes one byte here once it knows how it came in: `W` for
+            /// the thread that writes the report, `L` for one that waits, `N` for a nested
+            /// fault. A waiting thread writes `S` after its first sleep. -1 for none.
+            pub entered_fd: i32,
+            /// The writing thread reads one byte from here before it builds the report. -1
+            /// for none.
+            pub hold_fd: i32,
+            /// The writing thread raises this signal once the report is built, before it is
+            /// written. 0 for none.
+            pub nested_signal: i32,
+            /// How long a waiting thread waits, in place of `CONCURRENT_CRASH_WAIT_MS`.
+            pub wait_ms: u64,
+        }
+
+        /// Sets the gate for this process.
+        pub fn set_crash_test_gate(gate: CrashTestGate) {
+            ENTERED_FD.store(gate.entered_fd, Ordering::SeqCst);
+            HOLD_FD.store(gate.hold_fd, Ordering::SeqCst);
+            NESTED_SIGNAL.store(gate.nested_signal, Ordering::SeqCst);
+            WAIT_MS.store(gate.wait_ms, Ordering::SeqCst);
+        }
+
+        pub(super) fn entered(how: u8) {
+            let fd = ENTERED_FD.load(Ordering::SeqCst);
+            if fd >= 0 {
+                // SAFETY: one byte from a live local; `write` is async-signal-safe.
+                unsafe { libc::write(fd, (&raw const how).cast(), 1) };
+            }
+        }
+
+        pub(super) fn hold() {
+            let fd = HOLD_FD.load(Ordering::SeqCst);
+            if fd >= 0 {
+                let mut byte = 0u8;
+                // SAFETY: one byte into a live local; `read` is async-signal-safe.
+                unsafe { libc::read(fd, (&raw mut byte).cast(), 1) };
+            }
+        }
+
+        pub(super) fn nested_fault() {
+            let signal = NESTED_SIGNAL.load(Ordering::SeqCst);
+            if signal != 0 {
+                // SAFETY: raising a signal is how the test faults inside the handler.
+                unsafe { libc::raise(signal) };
+            }
+        }
+
+        pub(super) fn wait_ms() -> u64 {
+            WAIT_MS.load(Ordering::SeqCst)
+        }
+    }
 
     /// The handler's buffers, made at install.
     pub(super) struct Scratch {
@@ -543,7 +700,7 @@ mod unix {
         alt_stack: UnsafeCell<Box<[u8]>>,
     }
 
-    // SAFETY: only the one thread that wins `CRASHING` touches `report` and `frames`, and
+    // SAFETY: only the thread that owns `OWNER` touches `report` and `frames`, and
     // `alt_stack` is handed to the kernel once at install and never read by Rust.
     unsafe impl Sync for Scratch {}
 
@@ -651,10 +808,30 @@ mod unix {
     }
 
     extern "C" fn handle(signal: libc::c_int, _: *mut libc::siginfo_t, _: *mut libc::c_void) {
-        if !CRASHING.swap(true, Ordering::AcqRel)
-            && let Some(state) = STATE.get()
-        {
-            write_report(state, signal);
+        let entry = enter(&OWNER, current_thread());
+        #[cfg(feature = "test-crash-gate")]
+        gate::entered(match entry {
+            Entry::Won => b'W',
+            Entry::Nested => b'N',
+            Entry::Lost => b'L',
+        });
+        match entry {
+            Entry::Won => {
+                if let Some(state) = STATE.get() {
+                    write_report(state, signal);
+                }
+            }
+            // The report cannot be finished by a thread that faulted while writing it.
+            Entry::Nested => {}
+            Entry::Lost => {
+                #[cfg(feature = "test-crash-gate")]
+                let wait_ms = gate::wait_ms();
+                #[cfg(not(feature = "test-crash-gate"))]
+                let wait_ms = CONCURRENT_CRASH_WAIT_MS;
+                // The owner's raise ends the process during this wait. Past the bound the
+                // owner is stuck, and this thread ends the process below.
+                wait_for_the_owner(wait_ms);
+            }
         }
         // SAFETY: putting the default action back and raising again are async-signal-safe; the
         // process then ends of the signal as it would have without the handler.
@@ -665,7 +842,9 @@ mod unix {
     }
 
     fn write_report(state: &super::State, signal: libc::c_int) {
-        // SAFETY: this thread won `CRASHING`, so it is the only one using the scratch buffers;
+        #[cfg(feature = "test-crash-gate")]
+        gate::hold();
+        // SAFETY: this thread owns `OWNER`, so it is the only one using the scratch buffers;
         // they were made at install and live as long as the process.
         let (report, frames) = unsafe {
             (
@@ -699,6 +878,8 @@ mod unix {
             now_unix_ms(),
         );
         let len = out.len;
+        #[cfg(feature = "test-crash-gate")]
+        gate::nested_fault();
         for path in &state.paths {
             // SAFETY: `path` ends in a NUL (made at install); the flags and mode are plain
             // integers, and `open` is async-signal-safe.
@@ -728,6 +909,10 @@ mod unix {
         }
     }
 }
+
+#[cfg(feature = "test-crash-gate")]
+#[cfg(unix)]
+pub use unix::gate::{set_crash_test_gate, CrashTestGate};
 
 #[cfg(test)]
 mod tests {
@@ -760,6 +945,37 @@ mod tests {
         huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(gnu_build_id(&huge), None);
         assert_eq!(gnu_build_id(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_thread_in_owns_the_report_and_only_it_is_nested() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use super::unix::{enter, Entry};
+
+        let owner = AtomicUsize::new(0);
+        assert_eq!(enter(&owner, 7), Entry::Won);
+        assert_eq!(
+            owner.load(Ordering::SeqCst),
+            7,
+            "the winner's own id is kept"
+        );
+        assert_eq!(enter(&owner, 7), Entry::Nested, "the owner, faulting again");
+        assert_eq!(enter(&owner, 9), Entry::Lost, "another thread");
+        assert_eq!(owner.load(Ordering::SeqCst), 7, "a loser changes nothing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_wait_deadline_counts_whole_milliseconds() {
+        use super::unix::timespec_ms;
+
+        assert_eq!(timespec_ms(0, 0), 0);
+        assert_eq!(timespec_ms(0, 999_999), 0);
+        assert_eq!(timespec_ms(0, 7_000_000), 7);
+        assert_eq!(timespec_ms(3, 0), 3_000);
+        assert_eq!(timespec_ms(3, 250_999_999), 3_250);
     }
 
     #[test]

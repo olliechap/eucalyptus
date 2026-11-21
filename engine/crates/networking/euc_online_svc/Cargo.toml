@@ -58,3 +58,5 @@ unsafe_code = "forbid"
 # The residency region's rule cross-check and the login-to-upload test (ONLN-13). Loopback
 # transport only: no TLS in the service's test graph.
 euc_telemetry = { workspace = true, default-features = false }
+# The connection-limit tests run the server on a paused clock (ONLN-16, rule 11).
+tokio = { workspace = true, features = ["test-util"] }

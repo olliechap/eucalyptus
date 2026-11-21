@@ -39,7 +39,7 @@ node's halo in samples, a key per node (a hash of its type, id, parameters and t
 and `margins`, the halo propagation that says how far beyond a requested region each node must
 produce. Compiling a 500-node graph takes about 2.5 ms.
 
-The tiled evaluator (PROC-03, review) runs a compiled graph over a region. Each needed node's
+The tiled evaluator (PROC-03, done) runs a compiled graph over a region. Each needed node's
 rectangle (the region grown by its margin) is cut along the tile grid (`procgen.tile_size_m`) into
 pieces that run as kernel jobs, sources first; a piece's inputs are stitched from the upstream pieces
 covering it plus the node's halo; a `Global` node runs once. Results are memoised in an in-memory
@@ -49,14 +49,14 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
-The node library's first batch (PROC-05, review) is in `euc_procgen::nodes`: `terrain.noise@1` and
+The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
 constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`,
 `terrain.from_mask@1`), `terrain.blend@1` and `mask.blend@1`, `terrain.terrace@1`, `mask.slope@1`,
 `mask.curvature@1` and `mask.distance@1` (exact Euclidean distance). `euc_procgen::gate::check_tiling`
 is the tiled-equals-whole check as a function; one test runs it over every built-in node.
 
-Erosion (PROC-06, review) is in `euc_procgen_nodes_offline`, offline only: `terrain.erode_thermal@1`
+Erosion (PROC-06, done) is in `euc_procgen_nodes_offline`, offline only: `terrain.erode_thermal@1`
 (material slides until no slope exceeds the talus angle) and `terrain.erode_hydraulic@1` (the
 virtual pipe model: rain, flow, erosion and deposition toward a capacity set by discharge and tilt,
 with outputs for the eroded height, where sediment settled, where water moved, and the soil still
@@ -64,7 +64,7 @@ suspended). Both are fixed-iteration stencils in plain arithmetic, so they are b
 material, have an exact halo (1 and 3 samples per iteration) and pass the tiling gate. They are the
 CPU reference; there is no GPU version yet.
 
-Hydrology and biomes (PROC-07, review). `terrain.hydrology@1` (offline crate, a `Global` node) runs a
+Hydrology and biomes (PROC-07, done). `terrain.hydrology@1` (offline crate, a `Global` node) runs a
 priority flood over the whole requested region: hollows fill to their spill point (`lakes`,
 `surface`), every cell drains to a receiver, catchment areas accumulate (`flow`), and cells past a
 catchment threshold become rivers whose width and cut depth grow downstream (`rivers`, carved
@@ -74,7 +74,7 @@ catchment threshold become rivers whose width and cut depth grow downstream (`ri
 temperature and moisture table, by default Whittaker's diagram in ten biomes, then rock and water)
 and `biome.weight@1` (one biome as a mask).
 
-Scatter (PROC-08, review). `PointSet` and `PlacementSet` hold elements at world positions in one
+Scatter (PROC-08, done). `PointSet` and `PlacementSet` hold elements at world positions in one
 canonical order with a stable `OutputElementId` each; the evaluator stitches them across pieces.
 `scatter.poisson@1` gives points no closer than a spacing, thinned by a density mask, an exclude
 mask and another point set, with a hashed rotation, scale and variant; `scatter.filter@1` keeps
@@ -88,8 +88,7 @@ a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node bein
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
 `halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
 requested pins. `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
-node and the cell of the node's lattice it came from, not `(node, tile, local index)` (awaiting a
-person's approval; "Overrides and stable IDs" below still describes the old rule). Hydraulic erosion is the grid (pipe)
+node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
@@ -146,7 +145,7 @@ file are asset-database's built-in fallbacks; this module keeps procedural nodes
 12. **Mesh ops**: boolean-free kit assembly (instancing kit pieces), extrusion, sweep, merge for HLOD, simplification via asset pipeline processors.
 13. **Validation nodes and `ProcConstraint`s** (graph-level; asset-level checks stay `ValidationRule` in [asset-database](../assets/asset-database.md)): constraints such as "building footprint slope ≤ 5°", "every room reachable from an entrance", "road grade ≤ 8%", "≤ N instances per cell"; emit structured findings with positions.
 14. **Bake pipeline**: writes outputs as source assets (terrain source tiles, spline assets, one-file-per-object placements, generated meshes) with an `Origin::Procedural` provenance entry (fields in Data formats); incremental: only tiles whose input hashes changed regenerate.
-15. **Overrides and locks**: per-output stable IDs (derived from node id + tile + local index) so artists can lock, move or delete outputs; overrides are stored as patches and re-applied after regeneration; orphaned overrides are reported.
+15. **Overrides and locks**: per-output stable IDs (derived from the node's stable id and the lattice cell the element came from) so artists can lock, move or delete outputs; overrides are stored as patches and re-applied after regeneration; orphaned overrides are reported.
 16. **Runtime generation**: a `CellPayloadKind` (`"procgen"`) for on-demand interiors and far detail; runs restricted node sets (no erosion, no global road networks) within a per-tick budget, with results cached on disk for the session.
 17. **Node registration**: a `NodeRegistry` that game plugins and tools extend at startup; procgen only sees the `ProcNode` trait and caches results by `(node version, inputs hash, seed)`.
 18. **Graph templates**: shipped starter graphs (alpine valley, coastal city, desert town, suburb, industrial port, forest), each with documented parameters.
@@ -243,9 +242,10 @@ differ.
 
 ### Overrides and stable IDs
 
-Every output element has a stable ID `hash(node stable id, tile, local index)`. Local indices are
-assigned in deterministic order (sorted by position within the tile), so small upstream changes
-only renumber nearby elements. Artists' edits (move, delete, replace, lock) are stored as
+Every output element has a stable ID: a hash of its node's stable id and the cell of the node's
+own lattice (in world metres) it came from, plus an index within the cell. It does not depend on the
+seed, the tile size or other parameters, so an element that survives an edit keeps its id; changing
+the node's spacing or stable id renumbers its elements. Artists' edits (move, delete, replace, lock) are stored as
 patches keyed by stable ID. After regeneration the patch set is re-applied; patches whose IDs no
 longer exist are reported as **orphans** in the editor with a suggested nearest match.
 
@@ -618,7 +618,7 @@ contracts. The risk is determinism drift and seams, so the gates do most of the 
 2. Random numbers come only from `GenContext::rng(node_id)`; never share a stream between nodes.
 3. Tiled nodes produce identical results over any tiling that respects their halo.
 4. No `HashMap`/`HashSet` iteration, unordered parallel reductions or wall-clock in node code.
-5. Every output element has a stable ID derived from node, tile and deterministic local order.
+5. Every output element has a stable ID derived from its node and the cell of the node's lattice it came from, never from the seed or the tile.
 6. Runtime graphs use only `runtime_allowed` nodes and respect `budget_us`.
 7. Every baked asset records an `Origin::Procedural` provenance entry.
 
@@ -676,8 +676,8 @@ changed and why.
   CPU references, deterministic noise mode, cook-farm platform pinning for goldens.
 - **Generated sameness** (cities look repetitive). Mitigation: style kits, era/zoning variety,
   hand-authored landmark overrides, art-direction review of golden renders.
-- **Override fragility** when upstream changes renumber outputs. Mitigation: position-sorted local
-  indices, orphan suggestions, lock regions before large upstream edits.
+- **Override fragility** when upstream changes renumber outputs. Mitigation: ids from the node's lattice
+  cell, which survive parameter and tile changes, orphan suggestions, lock regions before large upstream edits.
 - **Interior generation quality** for story-critical locations. Mitigation: hand-authored
   interiors as level instances for missions; generation only for ambient buildings.
 - **Cook-farm cost** for erosion at flagship scale. Mitigation: coarse-to-fine erosion, DDC sharing, regional bakes.

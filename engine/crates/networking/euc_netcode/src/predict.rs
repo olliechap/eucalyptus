@@ -13,7 +13,7 @@ use euc_ecs::{ColumnSnapshot, Component, Entity, RollbackSetBuilder, World};
 use euc_input::InputFrame;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{PhysicsWorld, WorldTransform};
-use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue};
+use euc_replication::{Owner, RegisteredComponent, Replicated, SinkValue, StreamKind};
 use euc_transport::ConnectionId;
 
 use crate::capture::{name_hash, ListWriter, NO_NET_ID};
@@ -44,6 +44,11 @@ pub struct VisualError {
 /// A replicated component the owning client predicts. `Copy`, because prediction history is ECS
 /// column snapshots. Derive it with `#[derive(PredictedComponent)]` (see the crate docs), or
 /// write it by hand.
+///
+/// It is on the snapshot stream (NETC-31): reconciliation compares an entity's predicted
+/// components whole at one tick, and only a snapshot state carries all of them at its tick. The
+/// derive refuses `#[replicated(stream = event)]`, and [`Prediction::register`] refuses a
+/// hand-written impl on the event stream at compile time.
 ///
 /// `matches` is the reconcile test: its tolerance for each field is at least that field's codec
 /// step, since server state arrives quantised and prediction runs at full precision.
@@ -656,7 +661,37 @@ impl Prediction {
     /// A type registered with [`Self::interpolate_only`] before moves to the predicted ones,
     /// which the prediction sink takes, and is no longer interpolated unless
     /// [`Self::interpolate`] registers it.
+    ///
+    /// The component must be on the snapshot stream (NETC-31): a state carries every predicted
+    /// component of its entity at its tick, and reconciliation compares the entity whole at that
+    /// tick. One on the event stream fails to compile here, and through [`Self::interpolate`]:
+    ///
+    /// ```compile_fail,E0080
+    /// # use euc_netcode::{Prediction, PredictedComponent};
+    /// # use euc_reflect::Reflect;
+    /// # use euc_replication::Replicated;
+    /// # use euc_transport::NetCodec;
+    /// #[derive(Reflect, NetCodec, Replicated, Clone, Copy, PartialEq)]
+    /// #[replicated(stream = event)]
+    /// struct Badge {
+    ///     n: u8,
+    /// }
+    /// # impl euc_ecs::Component for Badge {}
+    /// impl PredictedComponent for Badge {
+    ///     fn matches(predicted: &Self, server: &Self) -> bool {
+    ///         predicted == server
+    ///     }
+    /// }
+    /// Prediction::new().register::<Badge>();
+    /// ```
     pub fn register<T: PredictedComponent>(&mut self) -> &mut Self {
+        const {
+            assert!(
+                matches!(T::DESC.stream, StreamKind::Snapshot),
+                "a predicted component must be on the snapshot stream (NETC-31): write \
+                 `#[replicated(stream = snapshot)]`, or leave `stream` out"
+            );
+        }
         if self.only.iter().any(|o| o.name == T::NAME) {
             self.only.retain(|o| o.name != T::NAME);
             self.samplers.retain(|s| s.0 != T::NAME);
@@ -677,6 +712,27 @@ impl Prediction {
     /// entity's [`InterpolationBuffer`], and the client plugin samples it every frame at the
     /// [`InterpolationClock`]'s render time into the entity's `VisualOffset`. Registers it as
     /// predicted too, if it is not yet. Registering one twice does nothing.
+    ///
+    /// As [`Self::register`], the component must be on the snapshot stream (NETC-31):
+    ///
+    /// ```compile_fail,E0080
+    /// # use euc_netcode::{Interpolated, Prediction, PredictedComponent};
+    /// # use euc_reflect::Reflect;
+    /// # use euc_replication::Replicated;
+    /// # use euc_transport::NetCodec;
+    /// #[derive(Reflect, NetCodec, Replicated, Interpolated, Clone, Copy, PartialEq)]
+    /// #[replicated(stream = event)]
+    /// struct Badge {
+    ///     n: u8,
+    /// }
+    /// # impl euc_ecs::Component for Badge {}
+    /// impl PredictedComponent for Badge {
+    ///     fn matches(predicted: &Self, server: &Self) -> bool {
+    ///         predicted == server
+    ///     }
+    /// }
+    /// Prediction::new().interpolate::<Badge>();
+    /// ```
     pub fn interpolate<T: PredictedComponent + Interpolated>(&mut self) -> &mut Self {
         self.register::<T>();
         let at = self.names.iter().position(|n| *n == T::NAME);

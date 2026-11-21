@@ -60,6 +60,10 @@ pub struct McpServer {
     protocol: &'static str,
     /// `initialize` has been answered, so notifications may be sent.
     initialized: bool,
+    /// A second `initialize` is refused: the transport made this connection for one client.
+    single_initialize: bool,
+    /// `initialize` presents the token in its `_meta`, when the registry needs one.
+    meta_token: bool,
 }
 
 impl McpServer {
@@ -74,7 +78,24 @@ impl McpServer {
             client: "unknown".into(),
             protocol: PROTOCOL_VERSIONS[0],
             initialized: false,
+            single_initialize: false,
+            meta_token: true,
         }
+    }
+
+    /// Refuses every `initialize` after the first. A transport that binds a connection to the
+    /// client that opened it, as HTTP binds a session to its token, sets this so the client
+    /// cannot start over inside it.
+    pub fn single_initialize(mut self) -> Self {
+        self.single_initialize = true;
+        self
+    }
+
+    /// Ignores a token in `initialize` `_meta`: the transport carries the client's token itself
+    /// and has already checked it, so nothing in a message body may replace it.
+    pub fn without_meta_token(mut self) -> Self {
+        self.meta_token = false;
+        self
     }
 
     pub fn registry(&self) -> &Registry {
@@ -201,6 +222,10 @@ impl McpServer {
         let id = id?;
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
+            "initialize" if self.initialized && self.single_initialize => Err((
+                -32600,
+                "this session is already initialized; start a new one to initialize again".into(),
+            )),
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.tools_list()),
@@ -222,9 +247,10 @@ impl McpServer {
         if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
             self.client = client_name(name);
         }
-        if let Some(token) = params
-            .pointer("/_meta/eucalyptus~1token")
-            .and_then(Value::as_str)
+        if self.meta_token
+            && let Some(token) = params
+                .pointer("/_meta/eucalyptus~1token")
+                .and_then(Value::as_str)
             && self.registry.needs_token()
             && let Err(error) = self.registry.present_token(token)
         {
@@ -395,8 +421,10 @@ impl McpServer {
             })
             .collect();
         let mut reply = json!({ "resources": resources });
-        if start + RESOURCE_PAGE < all.len() {
-            reply["nextCursor"] = Value::String((start + RESOURCE_PAGE).to_string());
+        // The cursor is the client's: past the end it gives an empty page, never an overflow.
+        let next = start.saturating_add(RESOURCE_PAGE);
+        if next < all.len() {
+            reply["nextCursor"] = Value::String(next.to_string());
         }
         reply
     }
@@ -916,6 +944,35 @@ mod tests {
         assert_eq!(body["total"], 120);
         assert_eq!(body["resources"].as_array().unwrap().len(), 20);
         assert_eq!(body["used_bytes"], 480);
+    }
+
+    /// A cursor is the client's, so one near the end of `usize` gets an empty last page, not
+    /// an overflow that would panic a debug server.
+    #[test]
+    fn a_cursor_past_the_end_gets_an_empty_page() {
+        let mut server = small_server(4096);
+        for i in 0..3u32 {
+            server
+                .resources()
+                .put("t", &format!("r{i}"), "text/plain", &i.to_le_bytes())
+                .unwrap();
+        }
+        for cursor in [
+            usize::MAX.to_string(),
+            (usize::MAX - 1).to_string(),
+            "3".into(),
+        ] {
+            let page = call(
+                &mut server,
+                json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list",
+                        "params": { "cursor": cursor } }),
+            );
+            assert_eq!(page["result"]["resources"], json!([]), "{cursor}: {page}");
+            assert!(
+                page["result"].get("nextCursor").is_none(),
+                "{cursor}: {page}"
+            );
+        }
     }
 
     #[test]

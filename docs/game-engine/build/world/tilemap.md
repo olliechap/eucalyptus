@@ -19,7 +19,7 @@
 - `src/collision.rs` (TILE-06, done): `CellClasses`, `CellGrid` (from an image channel or a tile
   layer), and `CollisionWorld` with chunks, oriented-box blockers, `move_circle`, `raycast`,
   `line_of_sight`, `class_at` and `path_cost`; a bucket index of blockers and `move_blocker`
-  (TILE-07, review). The crate depends on `euc_math`.
+  (TILE-07, done). The crate depends on `euc_math`.
 - **Missing:** object layers, Tiled and LDtk import, autotiling,
   collision shapes, chunked layers, the agent surface, the editor paint tool.
 
@@ -340,13 +340,14 @@ tracking, a snapshot round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | TILE-07 | review |
+| P3c | S | TILE-07 | done |
 
 **Scope.** Melee and area attacks ask "what is in this arc in front of me". Add `overlap_circle`
 and `overlap_arc(origin, facing, half_angle, radius)` over blockers (through TILE-07's index),
 returning blocker ids in slot order, with an option to drop those behind a wall by
 `line_of_sight`. Tests: inside, outside and edge cases for the angle and radius, wall
-occlusion, deterministic order.
+occlusion, deterministic order. Built over the game's moving bodies (`Body`, `Sector`) instead of
+blockers; accepted, `reviews/done-sweep/batch13-ruling-c.md` C2.
 
 **Spec.** The tilemap spec's collision section.
 
@@ -365,6 +366,8 @@ itself. `query.rs`:
 
 Tests (`query_tests.rs`): `circle_overlap_counts_the_body_radius_in_slice_order`,
 `arc_angle_and_radius_edges`, `arc_query_lists_ids_in_order_and_walls_block_the_visible_one`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C2 (sample, passed), with the change of scope to moving bodies accepted (delegated); record `reviews/done-sweep/TILE-09.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### TILE-10 Hitscan against moving bodies
 

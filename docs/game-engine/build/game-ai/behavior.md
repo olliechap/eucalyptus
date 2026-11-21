@@ -88,7 +88,7 @@ the cooked loader.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03, GAME-04 | review |
+| P3a | M | BEH-03, GAME-04 | done |
 
 **Goal.** `BrainActions` (move to, aim at, fire, reload, use) become `MoveIntent` and actions through
 gameplay's AI controller, so an arena bot moves and fires exactly as a player does.
@@ -98,6 +98,8 @@ gameplay's AI controller, so an arena bot moves and fires exactly as a player do
 **Done when.** `cargo test -p euc_behavior -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** No direct writes to transforms or health from behaviour.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/BEH-04.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### BEH-05 Perception
 
@@ -123,7 +125,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-05, NAV-04 | review |
+| P3a | L | BEH-05, NAV-04 | done |
 
 **Goal.** A cover cook processor and `CoverIndex`, plus an EQS runtime (generate, filter, score) with
 a small library (cover from threat, flank point, retreat).
@@ -134,11 +136,21 @@ a small library (cover from threat, flank point, retreat).
 
 **Review.** Queries run in the decide budget, sliced across ticks.
 
+**Fixed in the done sweep** (`reviews/done-sweep/batch10-ruling-b.md` B4). `CoverIndex::query`
+takes its cell range from the clamped radius, so a negative radius finds nothing instead of
+panicking in `BTreeMap::range`. A query definition built in code, added with `EqsLibrary::add` or
+started with `EqsScheduler::submit`, is checked with `EqsQueryDef::validate` before it generates,
+and one the check refuses ends empty, so an oversized ring or grid never allocates in the tick.
+Tests: `a_negative_cover_radius_finds_nothing` and
+`a_query_built_in_code_that_validation_refuses_ends_empty` (`tests/cover.rs`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch10-ruling-b.md` B4 and its addendum B15 (c529742d clamps the cover radius and refuses unvalidated queries in the tick; daf48925 bounds the grid's size in f64 before any cast), and the Decision Maker's acceptance of the B15 fix; record `reviews/done-sweep/BEH-06.md`; merged in #537 (81f84b32), with its logs `ci-logs/b10-ci-c529742d.log`, `ci-logs/b10-dbg-c529742d.log`, `ci-logs/b10-mutations-c529742d.log`, `ci-logs/b10-mutations-5649bbdd.log`, `ci-logs/b10-targeted-5649bbdd.log`, `ci-logs/b10-targeted-77160db6.log`, `ci-logs/b10-targeted-4700b06a.log`. Every dependency is `done`.
+
 ### BEH-07 Squads, combat library and difficulty tiers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-04, BEH-06 | review |
+| P3a | L | BEH-04, BEH-06 | done |
 
 **Goal.** Squad roles and attack tokens, combat trees, aim error and reaction-time models with
 difficulty tiers, so the slice has fair, readable bots.
@@ -149,11 +161,13 @@ difficulty tiers, so the slice has fair, readable bots.
 
 **Review.** Difficulty only changes perception, reaction and aim error, never rules.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14 (held for evidence, now met), with its ten-minute release bot soak `bot_soak_ten_minutes` logged in `ci-logs/done-sweep/extra-b12-beh07.log`:7 to :9 (`test bot_soak_ten_minutes ... ok`, `1 passed`, ten simulated minutes in 3.30 s) and BEH-21 filed to run it nightly; record `reviews/done-sweep/BEH-07.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### BEH-08 State machines and the brain asset
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03 | review |
+| P3a | M | BEH-03 | done |
 
 **Goal.** Data-driven hierarchical state machines and one brain asset format holding trees, machines
 and blackboard layouts.
@@ -163,6 +177,8 @@ and blackboard layouts.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** The asset format is versioned.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B6 (doubled sample, read in full); record `reviews/done-sweep/BEH-08.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### BEH-09 Debugger, traces and agent surface
 
@@ -183,7 +199,7 @@ and `ai.*` tools to inspect a brain and replay its trace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BEH-07, KERN-10 | review |
+| P3b | M | BEH-07, KERN-10 | done |
 
 **Goal.** Bots run on the dedicated server as players with their own controllers, filling a 16-client
 session for the net soak.
@@ -306,6 +322,8 @@ conditions S1 to S4, I1 to I5, A1 to A5, R1 and R2).
   0.6 ms server-fill row and is carried to BEH-16; perception is most of it (BEH-05).
 
 **Review.** Bots carry the `BOT` input flag; anti-cheat treats them like players.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A4, with the security sign-off (delegated) for its `euc_anticheat` lines; the ten-minute release soak is `ci-logs/done-sweep/extra-b13.log`:58 to :74; record `reviews/done-sweep/BEH-10.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### BEH-11 Utility runtime and civilians
 
@@ -435,6 +453,21 @@ Still open:
 - Person check: `bench_perceive` under 0.5 ms on the reference runner.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception).
+
+### BEH-21 Run the ten-minute bot soak in a nightly gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BEH-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BEH-07 ruling (`reviews/done-sweep/batch12-ruling-b.md` B9 to B14). `bot_soak_ten_minutes`
+(`euc_gameplay_weapons/tests/arena.rs`) is `#[ignore]`d and no ci step or nightly gate runs it
+(`verify/gates/engine.ron` runs only `bench_` and `robustness` ignored tests). Add it to a nightly
+gate in release.
+
+**Tests.** The nightly gate lists the soak, and a run records its result.
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (combat bots).
 
 ## Module rules for implementers
 

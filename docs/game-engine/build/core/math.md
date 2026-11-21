@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [core/math.md](../../modules/core/math.md) |
 | Crates | `euc_math` (L0) |
-| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, review); frustum, plane and sphere types and 8-wide SoA batch kernels (MATH-12, review) |
+| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, done); frustum, plane and sphere types and 8-wide SoA batch kernels (MATH-12, done) |
 | Next level | v1 complete (M1), deterministic transcendentals (P3b), `f64` world and SoA kernels (P4) |
 | Checked against | `main` at `7ae8947` |
 
@@ -451,7 +451,7 @@ endpoints exact, the short arc, a small-angle pair, and each caller's existing t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MATH-01, MATH-06 | review |
+| P4 | M | MATH-01, MATH-06 | done |
 
 **Goal.** A view frustum, a plane and a sphere exist as math types, a box can be tested against
 them one at a time, and batch kernels do the same for eight boxes per pass over SoA data, giving
@@ -592,7 +592,7 @@ without a platform `tan` or `sin`. A kernel and its scalar reference cannot drif
 a test failing. The bench does work the optimiser cannot remove (`black_box` on inputs and
 outputs).
 
-**Built (review).** As above. Provisional on: MATH-01 (review), MATH-06 (review). Choices made
+**Built (review).** As above. Choices made
 here:
 - **Portable kernels, no intrinsics** (step 4), decided under the owner's delegation of design
   choices: `euc_math` stays free of `unsafe`, and one Rust source gives the same bits on every
@@ -615,11 +615,11 @@ here:
   loops are theirs to change (REND and WPART-16 respectively).
 
 Still open:
-- Person check: run `bench_frustum_batch` on the reference machine and record its baseline in
-  `verify/baselines/reference/euc_math.json` (the row exists, with no samples). If it is over
-  the 2.5 ns hard limit there, as it is here, either the row is restated for SSE2 or
-  intrinsic kernels are scheduled (they need `euc_math` on README §7.3's `unsafe` list).
-- Person check: approve the golden hash in `culling_results_are_pinned`.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): MATH-12: run bench_frustum_batch on the reference machine and record its baseline in verify/baselines/reference/euc_math.json (the row exists, with no samples). If it is over the 2.5 ns hard limit there, as it is here, either the row is restated for SSE2 or intrinsic kernels are scheduled (they need euc_math on README §7.3's unsafe list).
+- Person check (delegated, Decision Maker, 2026-11-21): approve the golden hash in culling_results_are_pinned: met; GOLDEN_CULL 0xcd25_e538_b812_357d passes (ci-logs/done-sweep/main-ci-9a64816a.log L5125); the scene uses no platform transcendental (fixed perspective matrix, query.rs:468 to :473) and the kernels only + − × ÷, abs, sqrt and comparisons, with no FMA or target-specific path in euc_math. reviews/done-sweep/batch14-ruling-c.md C8.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): MATH-12: run culling_results_are_pinned (euc_math src/query.rs) on an ARM machine and on Windows; GOLDEN_CULL must hold there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C8, with check 2 met (delegated), the reference-machine bench carried to VER-20 and the ARM and Windows golden run to VER-23; record `reviews/done-sweep/MATH-12.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### MATH-13 A word-at-a-time `BitReader` refill
 

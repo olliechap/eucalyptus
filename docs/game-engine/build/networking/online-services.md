@@ -23,18 +23,18 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, done): tonic with gRPC-Web, an in-memory
   store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
-- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, review): one
+- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, done): one
   rules module the fake and the service share, behind the same fail-closed authenticator, with
   the social record in the export and the deletion cascade.
-- Private sessions and join tokens on `Sessions` (ONLN-04, review): the party as the access
+- Private sessions and join tokens on `Sessions` (ONLN-04, done): the party as the access
   list, a join token under a per-session key in the connect token's `user_data`, `JoinGate` for
   dedicated servers, and per-account and per-server mint limits held within half of a server's
   used-token cache.
 - The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
-  `online.*` settings (ONLN-15, review).
+  `online.*` settings (ONLN-15, done).
 - Per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and connection
   limits, a call timeout, a two-phase connection age and an idle close on the gRPC server, the
-  operator's limits as live settings (ONLN-16, review).
+  operator's limits as live settings (ONLN-16, done).
 - Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
   by digest, with the session's join key in the allocation (ONLN-05, review).
 - The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local
@@ -306,7 +306,7 @@ the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-04, PKG-03, ONLN-15 | review |
+| P3b | L | ONLN-04, PKG-03, ONLN-15, ONLN-16 | review |
 
 Resolution (delegated review, 2026-11-13; reviews/onln05-expansion-review.md): the outline row
 was about 2.5 L and is split in three. The beacon's reply cap, the region list and the live
@@ -874,7 +874,7 @@ Review: `reviews/onln15-pr421-review.md` (go with conditions C1 to C4, delegated
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-03, ONLN-15 | review |
+| P3b | M | ONLN-03, ONLN-15 | done |
 
 Split from ONLN-05 (delegated review, 2026-11-13; reviews/onln05-expansion-review.md, Q6).
 
@@ -889,8 +889,7 @@ refused.
 
 **Done when.** `cargo test -p euc_online_svc`; `cargo run -p xtask -- ci`.
 
-**Built.** Provisional on: ONLN-15 (`review`): it changes ONLN-15's
-`RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
+**Built.** It changes ONLN-15's `RegionsService`. Review fixes C1 to C6: reviews/onln16-pr428-review.md.
 
 - **Read limits.** `Social::charge_read` takes one token from the caller's read bucket:
   `READ_BURST` 30, refilled one a second (`READ_REFILL_S`), apart from the invite bucket, swept
@@ -920,8 +919,9 @@ refused.
     long for the peer to read;
   - 32 calls in flight per connection (`CALLS_PER_CONNECTION`).
 
-  The count, the idle close, the stalled write and the hard age are a wrapper around tonic's
-  `TcpIncoming` (`LimitedIncoming`, `LimitedConn`); tonic has none of them. After an accept
+  The count, the idle close, the stalled write and the hard age are an accept task and a wrapped
+  stream (`Acceptor`, `Incoming` and `LimitedConn`; ONLN-18 replaced `LimitedIncoming`); tonic has
+  none of them. After an accept
   error (out of descriptors) it waits 50 ms before it accepts again, so the loop does not spin.
   The over-limit warning is logged at most once a minute with a count and no address. On Linux
   the service refuses to start when `online.max_connections` plus 64 is over the soft "Max open
@@ -947,13 +947,25 @@ refused.
   - the SDK's poll cadence fits the bucket;
   - each settings row reaches `ServeLimits`, out-of-range values keep the default, and the
     grace covers the longest call timeout; the descriptor check;
-  - more connections than the limit: the next one is closed, and a slot comes back;
-  - an idle connection is closed no sooner than its timeout after the request was written;
-  - a request whose body is sent just after the age gets its whole reply and a clean close;
-  - a peer that never reads holds its slot before its age and gives it back by age and grace;
-  - a write the peer never takes ends the connection after the idle time, with a 30-minute age;
-  - a busy connection is closed once past its age.
-- **Mutations that each fail a test:** the connection cap ignored; the idle check removed; the
+  - more connections than the limit: the next one is closed, and a slot comes back; on Linux
+    also from three loopback sources, so the total cap is tested apart from the per-source one;
+  - an idle connection is open a millisecond before its timeout after the reply and closed a
+    millisecond after;
+  - a request whose body is sent after the age gets its whole reply and a clean close;
+  - a peer that never reads holds its slot before its age, at its age and a millisecond before
+    age and grace, and gives it back a millisecond after;
+  - a write the peer never takes holds the slot a millisecond before the idle time and gives it
+    back a millisecond after, with a 30-minute age;
+  - a busy connection, served every 50 ms, is open a millisecond before its age and closed a
+    millisecond after.
+
+  The seven connection tests run the server and their clients on one current-thread tokio runtime
+  started paused, with a blocking task held so the clock moves only by `tokio::time::advance`;
+  every timer the server uses is tokio's, so each assertion is on that clock. No test sleeps or
+  asserts on real time; a wait for the server yields to the runtime, bounded by a 10 s guard
+  against a hang (done sweep, reviews/done-sweep/batch13-ruling-a.md A7.1).
+- **Mutations that each fail a test:** the connection cap ignored; the total cap alone
+  ignored (on Linux); the idle check removed; the
   hard age removed; the stalled-write check removed; tonic given the grace again;
   `max_connection_age` not set; `GetSession` or `ListRegions` charging another account;
   `GetPresence` not charged; the idle range's floor lowered; the grace not raised to the call
@@ -961,13 +973,14 @@ refused.
   `timeout` and `concurrency_limit_per_connection`.
 
 **Still open.**
-- One host can hold every slot. An unauthenticated peer can keep all 1,024 by trickling a byte
-  inside the idle time or by HTTP/2 pings, until the age; there is no per-source cap. The service
-  has no TLS and is never exposed without a terminating proxy, and behind a proxy a per-source
-  cap here would see only the proxy's addresses, so per-client limits belong at the ingress
-  (ONLN-18 inherits this).
-- **Person check, before any exposure beyond the local cluster:** the ingress enforces a
-  per-client connection cap and header and idle timeouts.
+- One source can hold its share of slots until the age. ONLN-18 added a per-source cap
+  (`online.max_connections_per_source`, default 256, `Gate::claim`), but a peer under that cap
+  can still keep its slots by trickling a byte inside the idle time or by HTTP/2 pings, until
+  the age. Behind a proxy a per-source cap sees only the proxy's addresses, so per-client
+  limits belong at the ingress (ONLN-18 inherits this).
+- Carried to ONLN-18 (delegated review, Decision Maker, 2026-11-21): Person check, before any exposure beyond the local cluster: the ingress enforces a per-client connection cap and header and idle timeouts.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A7 (held on A7.1, rule 11), its fix 3d05846 (the six connection tests on a paused clock) approved in `reviews/b13-fixes-pr547-review.md`, with the 200-run repeat `ci-logs/b13-onln16-repeat-66948c60.log` ("failed runs: 0 of 200") and the ingress check carried to ONLN-18; record `reviews/done-sweep/ONLN-16.md`; merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ### ONLN-17 Per-account call budget
 
@@ -1159,6 +1172,26 @@ for the replaced connection (`the_gate_keeps_the_newest_connection_per_account` 
 two-poll case).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join tokens).
+
+### ONLN-24 Fleet deployment beyond the local kind cluster
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05, ONLN-18, PKG-16, PKG-17 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ONLN-05 ruling (`reviews/done-sweep/batch14-ruling-b.md` B2.5), for two of ONLN-05's
+Still open items no WP owned: an image label in the Fleet selector and a registry that is not
+`docker.io` (the deployment WP that bullet names), and the expansion ruling's checks of the
+subjects that can get, list or watch gameservers, of etcd encryption at rest, and of the
+`agones.dev` audit level.
+
+**Tests.** A Fleet with an image label in its selector and a registry that is not `docker.io`; a
+recorded check of the gameserver subjects, of etcd encryption at rest and of the audit level.
+
+**Review.** Holds the person check ONLN-05 carries here at its marking (B2.6): deploying anywhere
+but a local kind cluster stays a person's step.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (fleet).
 
 ## Module rules for implementers
 

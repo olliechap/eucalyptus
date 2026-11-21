@@ -271,8 +271,7 @@ the profile change moves is listed; the licence line for `rustc-demangle` (`=0.1
 
 **Spec.** Task slicing step 10; "Data formats" (the symbol index).
 
-**Built.** Provisional on: PKG-01, PLAT-02, PKG-03 (all at `review`; this WP changes the last
-two). As scoped, with these points a reviewer should know:
+**Built.** Provisional on: PKG-03 (at `review`; this WP changes it, and PLAT-02, now done). As scoped, with these points a reviewer should know:
 
 - **The signal case in the end-to-end test is `abort()`, not a null write.** `euc_package`
   forbids `unsafe`. Its test (`tests/symbols.rs`) crashes a copy of itself by SIGABRT and by a

@@ -4,42 +4,42 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, review); the spatial index and queries (WPART-12, review); data layers and level instances (WPART-10 and WPART-11, review); persistence hooks (WPART-13, review); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-The cell grid is built (WPART-01, review): `GridDesc`, `CellId`, cell bounds, loose assignment and
+The cell grid is built (WPART-01, done): `GridDesc`, `CellId`, cell bounds, loose assignment and
 the cook's `assign_objects`, with the plain-data types of the API sketch. So is the world manifest
-(WPART-02, review): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
-(WPART-03, review) runs on a scripted IO and a fake activator, and the planner (WPART-04, review)
-drives it from streaming sources, looking ahead of moving ones (WPART-05, review). Activation (WPART-06, review) spawns a
+(WPART-02, done): `WorldManifest` reads it and `ManifestBuilder` writes it. The cell state machine
+(WPART-03, done) runs on a scripted IO and a fake activator, and the planner (WPART-04, done)
+drives it from streaming sources, looking ahead of moving ones (WPART-05, done). Activation (WPART-06, done) spawns a
 cell's entities a slice at a time and runs other modules' payload kinds; `WorldPartition` ties the
-three together. Data layers (WPART-10, review) have three states, conditions and an override
-order, and switch on active cells as a diff. Level instances (WPART-11, review) place a level
+three together. Data layers (WPART-10, done) have three states, conditions and an override
+order, and switch on active cells as a diff. Level instances (WPART-11, done) place a level
 cooked once many times, with derived guids, transforms and overrides. Persistence hooks (WPART-13,
 review) keep what the player changed in a cell as a `CellDelta` of reflection patches, captured as
 the cell unloads and applied as it loads; the save system's side is GAME-45. The spatial index is built too
-(WPART-12, review): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
+(WPART-12, done): `SpatialIndex`, an in-house loose quadtree of entity bounds, and the
 `SpatialQuery` trait over it; nothing feeds it from the ECS yet. The cook builds HLOD proxies
-(WPART-08, review): `build_hlod` merges the content below every cell at level 1 and above into
+(WPART-08, done): `build_hlod` merges the content below every cell at level 1 and above into
 one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
-manifest. `HlodCooker` (WPART-19, review) cooks the same proxies through the derived-data
+manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
-baker (GEOM-05, review) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, review) keeps the proxies near the
+baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, done) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
-runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, review). A region can
+runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, done). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
 generated world to stream, steer and read (WPART-21, review). Verification's streaming gates
 (VER-06, review) drive, fly and teleport a source through a generated 8 km city on this module and
 pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
 which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
-(NAV-07, review). The
+(NAV-07, done). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
@@ -385,7 +385,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-02, IO-01 | review |
+| P4 | M | WPART-02, IO-01 | done |
 
 **Goal.** `CellStreamer` moves every wanted cell of a manifest through `Unloaded → Requested →
 Loaded → Activating → Active` and every unwanted one back through `Deactivating → Unloading →
@@ -519,11 +519,13 @@ here:
 - Payload bytes are owned `Vec<u8>` for now (`euc_io` hands them out that way); the spec's
   `StreamHandle` and frame-allocator staging come with WPART-06.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B1 (sample, passed), with WPART-23 filed; record `reviews/done-sweep/WPART-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### WPART-04 Streaming sources and the planner
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03 | review |
+| P4 | L | WPART-03 | done |
 
 **Goal.** `StreamingSource` marks what the world streams around, and `StreamingPlanner` decides
 each tick which cells the `CellStreamer` should hold: the cells of each level within that
@@ -626,11 +628,13 @@ inflated. Sorting uses scores and ids only, so the plan is the same for any sour
   `Vec`, not a `SmallVec`: the workspace has no `smallvec`, and a source is not on a hot path.
 - Prefetch hints (streaming loop step 6) wait for the look-ahead band of WPART-05.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/WPART-04.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### WPART-05 Predictive look-ahead
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04 | review |
+| P4 | M | WPART-04 | done |
 
 **Goal.** The planner looks ahead of a moving source: it samples where the source is expected
 to be over the next seconds, wants the cells within the load radius of each sample, and gives
@@ -710,7 +714,7 @@ air horizon has no setting yet.
 **Review.** The gate fails with look-ahead off. No radius grew. The cells examined per tick
 stay bounded at any speed (the straight drive asserts under 1,500).
 
-**Built (review).** As above. Provisional on: WPART-04 (review). Choices made here:
+**Built (review).** As above. Choices made here:
 - **Sources report acceleration.** The spec's ground model is constant acceleration; without
   it a launch from rest and a fast bend both outrun a straight-line guess. The owner of the
   entity (a vehicle, a character controller) knows it; zero is a valid answer.
@@ -730,11 +734,13 @@ stay bounded at any speed (the straight drive asserts under 1,500).
 - Prefetch hints for the 4 to 12 s band (streaming loop step 6) are not sent: `euc_io` takes
   them by manifest target, which the bridge does not have yet.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C10, with WPART-29 filed for the spread through `det::sin` (C11); record `reviews/done-sweep/WPART-05.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
+
 ### WPART-06 Activation pipeline and payload kinds
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03, ECS-06 | review |
+| P4 | L | WPART-03, ECS-06 | done |
 
 **Goal.** A loaded cell becomes live content and goes away again, a slice at a time: its
 entity payloads become entities with their guids and reflected components, every other payload
@@ -891,10 +897,11 @@ from the module spec's sketch, each chosen here:
   takes the world exclusively. The kernel plugin that owns it is WPART-14's.
 
 Still open:
-- Person check: the entity payload format (module spec, Human review required: format changes
-  invalidate cooks).
+- Person check (delegated, Decision Maker, 2026-11-21): the entity payload format (MCEL version 1: the 16-byte header with magic, version and zero padding; type paths sorted and unique; guids ascending and non-zero; counts refused before allocation; trailing bytes refused; one valid encoding): met, reviews/done-sweep/batch12-ruling-b.md B1. Values carry no type version and no cook key covers component layouts: WPART-26.
 - The activation budget bench (`euc.world.activate` ≤ 0.6 ms, 1.0 ms hard) is not measured
   here; it needs the span and the reference machine (WPART-14).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B1, with the entity payload format checked (delegated), WPART-24 filed, and WPART-26 filed for keying payload values by component layout; record `reviews/done-sweep/WPART-06.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-07 Origin rebasing
 
@@ -1073,7 +1080,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-02, APIPE-09 | review |
+| P4 | L | WPART-02, APIPE-09 | done |
 
 The outline "HLOD builder" was sized XL and is split in three, in this order: this WP (what a
 proxy is, and building one for every cell from the cells below it), WPART-19 (rebuilding only
@@ -1267,16 +1274,16 @@ uses none of its code, WPART-19 does). Choices made here, for a person to confir
   (WPART-14).
 
 Still open:
-- Person check: the proxy format (`MHLD` version 1, the two payload kinds, positions from the
-  cell centre): format changes invalidate cooks (module spec, Human review required).
-- Person check: the defaults of the three `world.hlod_*` settings, against real content once
-  WPART-09 can draw a proxy.
+- Person check (delegated, Decision Maker, 2026-11-21): the proxy format, MHLD version 1 as carried into version 2 (the header, the two payload kinds, sorted materials, positions from the cell centre, the exact length): met, reviews/done-sweep/batch12-ruling-b.md B4. The version 2 impostor record is WPART-20's own Person check.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): WPART-08: the defaults of the three world.hlod_* settings, against real content, now that WPART-09 can draw a proxy.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B4, with the MHLD format checked (delegated), the `world.hlod_*` defaults carried to VER-23, and WPART-25 filed; record `reviews/done-sweep/WPART-08.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-19 Incremental HLOD rebuild through the shared cache
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-08, APIPE-09 | review |
+| P4 | M | WPART-08, APIPE-09 | done |
 
 **Goal.** `HlodCooker::cook` builds the same proxies as `build_hlod` through the derived-data
 cache. Each proxy is a cook step keyed by what it is built from, so a cook reads the proxies
@@ -1376,7 +1383,7 @@ bytes, and the mesh bytes are checked against it. No step output depends on the 
 or on what else is in the cache. The gate test fails if a proxy's key takes in anything
 outside its own children (the whole source list, say).
 
-**Built (review).** As above. Provisional on: WPART-08 (review), APIPE-09 (review). Choices
+**Built (review).** As above. Choices
 made here, for a person to confirm:
 - **Keyed by content hashes, not by mesh bytes.** `StepInputs` takes bytes, and hashing every
   mesh of the world on every cook would cost what the cache is meant to save. The recipe names
@@ -1399,10 +1406,10 @@ made here, for a person to confirm:
   cooks a world yet), and reporting why a proxy was rebuilt.
 
 Still open:
-- Person check: measure the incremental rebuild on the P4 world's cook and compare with the
-  budget row (20 s target, 60 s hard limit); it has no bench here.
-- Person check: confirm per-host keys for HLOD proxies, or show the simplifier agrees across
-  the hosts the team cooks on and make the step strict.
+- Carried to WPART-28 (delegated review, Decision Maker, 2026-11-21): measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+- Person check (delegated, Decision Maker, 2026-11-21): per-host keys for HLOD proxies confirmed (host tag ARCH-OS plus maths fingerprint, euc_asset_pipeline cook.rs:709 to :720); a strict step waits for a cross-host agreement run: met, reviews/done-sweep/batch14-ruling-b.md B4.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B4, with the per-host check met (delegated) and WPART-28 filed for the rebuild measurement; record `reviews/done-sweep/WPART-19.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### WPART-20 HLOD at level 2 and above: impostors by reference
 
@@ -1545,7 +1552,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-08, WPART-06 | review |
+| P4 | L | WPART-08, WPART-06 | done |
 
 **Goal.** The proxies the cook built are loaded near the sources, exactly one stands in for
 each region whose content is not live, they fade in and out, and a cell the planner has
@@ -1645,7 +1652,7 @@ the radii, the size ratio and the fade length have no setting yet.
 **Review.** No content cell leaves `Active` while `holds` says it must stay. No two shown
 proxies are one above the other. The gate fails with the proxies off.
 
-**Built (review).** As above. Provisional on: WPART-08 (review), WPART-06 (review). Choices
+**Built (review).** As above. Choices
 made here:
 - **Proxies follow cell states, not screen size.** The spec's selection by projected screen
   size would put a second set of thresholds beside the planner's radii, and the two could
@@ -1667,17 +1674,18 @@ made here:
 - The proxy's emissive night mask and a "cell group" coarser than one cell are not built.
 
 Still open:
-- Person check: a look at proxies fading in a viewport once a render feature draws them, and
-  the golden screenshots (module spec, Testing).
+- Carried to WPART-27 (delegated review, Decision Maker, 2026-11-21): a look at proxies fading in a viewport once a render feature draws them, and the golden screenshots (module spec, Testing).
 - The `fly_500` bot on the P4 world. VER-06 built the case (`euc_verify_bots::streaming`) and it
   has no hole on a generated 8 km city; the P4 game's world and a gate in `verify/gates/engine.ron`
   are left.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B7, with WPART-27 filed and the viewport look carried to it; record `reviews/done-sweep/WPART-09.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### WPART-10 Data layers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06 | review |
+| P4 | M | WPART-06 | done |
 
 **Goal.** A data layer has a record (`DataLayer`: name, kind, priority, replicated, condition) and
 one of three run-time states (inactive, loaded, active), set by hand, by a condition or, for a
@@ -1858,7 +1866,7 @@ live twice, and no wanted cell leaves `Active`), `the_same_seed_gives_the_same_l
 still names no component type: overrides go through `get_value` and `set_value` by path. No
 `HashMap` and no clock in the new files. A cell with no stale layer does no layer work.
 
-**Built (review).** As above. Provisional on: WPART-06 (review). Differences from the module
+**Built (review).** As above. Differences from the module
 spec's sketch and choices made here:
 - **A layer's records come from two places.** The manifest already lists id, kind, priority and
   replicated; it has no room for a name or a condition, and its format is not changed here. The
@@ -1894,16 +1902,16 @@ spec's sketch and choices made here:
   has no IO priority of its own: its reads carry the cell's due tick.
 
 Still open:
-- Person check: the three-state semantics and the override rule above are design the module
-  spec leaves open ("layer override resolution"); read them before games author layers on them.
-- The `ECS` request: `World::remove_value` by component path, so an override can add a
-  component and take it away again.
+- Person check (delegated, Decision Maker, 2026-11-21): the three-state semantics and the override rule (lowest source owns, higher sources win on its components, order base then priority then id, independent of switch order): met; adding and removing components waits for ECS-28, reviews/done-sweep/batch13-ruling-b.md B5.
+- ECS-28 (`World::remove_value` by component path) lifts "an override changes components and does not add them".
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B5, with the person check met (delegated), ECS-28 filed and WPART-24 widened to the layer path; record `reviews/done-sweep/WPART-10.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### WPART-11 Level instances
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06 | review |
+| P4 | M | WPART-06, WPART-10 | done |
 
 **Goal.** A sub-level is cooked once and placed many times. A level instance places a cooked
 level in a cell, or inside another level to depth 4, with a transform and overrides; at
@@ -1932,6 +1940,7 @@ pub const INSTANCES_KIND: &str = "instances";   pub const LEVEL_KIND: &str = "le
 pub const INSTANCE_LIST_MAGIC: [u8; 4] = *b"MLIN";  pub const LEVEL_MAGIC: [u8; 4] = *b"MLVL";
 pub const INSTANCE_FORMAT_VERSION: u16 = 1;
 pub const MAX_INSTANCE_DEPTH: u8 = 4;           pub const MAX_EXPANDED_INSTANCES: usize = 65_536;
+pub const MAX_EXPANDED_OVERRIDES: usize = 4 * MAX_EXPANDED_INSTANCES;   // done sweep, batch 13
 pub mod instance_layout { LIST_HEADER_LEN = 16; LEVEL_HEADER_LEN = 24; RECORD_LEN = 72; }
 
 pub struct InstanceTransform { pub position: WorldPos, pub rotation: Quat, pub scale: f32 }
@@ -2042,7 +2051,7 @@ and `cargo run -p xtask -- ci` pass.
 component type: placement goes through `InstancePlacer` by path. The readers allocate nothing a
 count in the bytes asks for before the bytes are checked to hold it.
 
-**Built (review).** As above. Provisional on: WPART-06 (review), WPART-10 (review). Differences
+**Built (review).** As above. Differences
 from the module spec's sketch and choices made here:
 - **A sub-level is one cooked payload, not "its own cell manifest".** The spec's wording would
   have a level be a small world with cells of its own. A level here is a single entity payload
@@ -2064,8 +2073,23 @@ from the module spec's sketch and choices made here:
   an instance is derived.
 - **The level's bytes are found among the cell's payloads**, so a layer's instance list needs
   its levels listed under that layer too; `check_instances` gives the cook the set.
-- **Caps**: depth 4 (the spec's), 65,536 expanded instances per list, 65,535 overrides per
-  record.
+- **Caps**: depth 4 (the spec's), 65,536 expanded instances per list, 262,144 expanded
+  overrides per list (`MAX_EXPANDED_OVERRIDES`), 65,535 overrides per record.
+- **Fixed in the done sweep** (reviews/done-sweep/batch13-ruling-b.md B6). `expand_instances`
+  re-parsed a level for every instance of it and kept a decoded copy of its overrides each
+  time, so about 4 MB of nested levels could ask for over 4 GB. It now parses each level once
+  for the call, decodes each override in the input once, and every instance that repeats a
+  level's override shares that copy (`ExpandedOverride` holds `Arc<str>` and `Arc<Patch>`).
+  The expanded overrides are capped at `MAX_EXPANDED_OVERRIDES`, past which the list is
+  refused with `WorldError::Budget`, like the instance cap. `check_instances` in the cook parses
+  each level once too. No format changes. Tests: `tests/instance_alloc.rs` (its own binary,
+  with the counting allocator) expands a cell whose three nested levels repeat 49 overrides of
+  16 KiB to 4,369, and bounds what the expansion keeps by the input's bytes twice over plus
+  256 bytes for each instance and override placed (a copy per instance would keep about
+  70 MB), and its allocations by two for each instance and override placed (parsing a level
+  again for each instance makes over ten); `overrides_repeated_past_the_cap_are_refused` expands 64 overrides on each of 4,096
+  placements (the cap exactly) and refuses 65. Activation still parses an instance's level
+  each time it spawns a slice of it, inside the activation budget.
 - The cook side is new files only, and writes bytes: nothing registers the two kinds with the
   asset pipeline or adds the payload records to a manifest for the caller. `LevelInstance` is
   not `Reflect`, like the rest of the module.
@@ -2074,11 +2098,11 @@ from the module spec's sketch and choices made here:
   respawned by a layer switch.
 
 Still open:
-- Person check: the `MLVL` and `MLIN` formats (module spec, Human review required: format
-  changes invalidate cooks).
-- Person check: "a sub-level is one payload" narrows the module spec's "its own cell manifest";
-  confirm it, or schedule sub-levels with cells of their own.
+- Person check (delegated, Decision Maker, 2026-11-21): MLVL and MLIN version 1 (16- and 24-byte headers with zero padding, 72-byte records, override paths of at most 4 non-zero local guids, sorted guids and overrides, exact ends): met, reviews/done-sweep/batch13-ruling-b.md B6.
+- Person check (delegated, Decision Maker, 2026-11-21): a sub-level is one cooked payload streamed with its host cell, for v1; a sub-level with cells of its own is not scheduled: confirmed, reviews/done-sweep/batch13-ruling-b.md B6.
 - No game registers placers yet; the P4 game's transform component needs one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B6 (held on the expansion's allocation), its fix 281319c (each level parsed once per call, overrides shared and capped) approved in `reviews/b13-fixes-pr547-review.md`, with both person checks met (delegated) and WPART-24 widened to the instance path; record `reviews/done-sweep/WPART-11.md`; merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ### WPART-12 Spatial index and queries
 
@@ -2297,7 +2321,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-06, REFL-05, GAME-43 | review |
+| P4 | M | WPART-06, REFL-05, GAME-43 | done |
 
 **Goal.** A cell that unloads and loads again shows what the player changed: destroyed props
 stay gone, changed components keep their values, entities given to a cell come back with it.
@@ -2470,8 +2494,7 @@ Nothing is captured or applied outside `WorldPartition::update` except `capture_
 only reads. With persistence off, activation does no extra reads and keeps no baseline. No
 map with a default hasher; a delta's bytes do not depend on the order of edits.
 
-**Built (review).** As above, for the `euc_world` half. Provisional on: WPART-06 (review),
-REFL-05 (review), GAME-43 (review). Differences from the outline and the module spec, each
+**Built (review).** As above, for the `euc_world` half. Differences from the outline and the module spec, each
 chosen here:
 - **The save side is GAME-45, not built here.** `euc_gameplay` is unchanged: no schema bump
   and no migration were needed in this crate's half, because the old global tombstone list
@@ -2514,23 +2537,22 @@ chosen here:
   every cell, `load_deltas`, stream in again. GAME-45 owns that sequence.
 
 Still open:
-- Person check: the delta format (`CELL_DELTA_TYPE_PATH`, version 1, the value layout in
-  `activate/persist.rs`). Format changes are human-reviewed; from here on a layout change
-  needs a version bump and a step in `cell_delta_migrations`.
-- Person check: the rules chosen above for which components are saved (`always_persist`,
-  `never_persist`, no removed components) and for entities that leave or join a cell
-  (`release_entity`, `adopt_entity`).
+- Person check (delegated, Decision Maker, 2026-11-21): the delta format (encode_versioned under euc_world::CellDelta at version 1, empty migrations, one encoding, newer versions refused): met, reviews/done-sweep/batch13-ruling-b.md B4. From here on a layout change needs a version bump and a step in `cell_delta_migrations`.
+- Person check (delegated, Decision Maker, 2026-11-21): the component rules (always_persist, never_persist, adopted entities whole) and release_entity / adopt_entity: met; a removed component is not recorded until ECS-28 (World::remove_value by path) lands, reviews/done-sweep/batch13-ruling-b.md B4.
+- ECS-28 (`World::remove_value` by component path) lifts "a component the game removed is not recorded".
 - GAME-45: the save side. Until it is built, nothing writes a delta to a file.
 - The memory and time of the baseline are not measured; they belong with the activation
   budget bench (WPART-14).
 - The delta is not compressed and holds reflection values with field names; zstd through
   `euc_compress` belongs to the save file (GAME-45).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B4, with both person checks met (delegated) and ECS-28 filed; record `reviews/done-sweep/WPART-13.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
+
 ### WPART-14 Budgets, metrics and debug views
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09 | review |
+| P4 | M | WPART-09 | done |
 
 **Goal.** A game turns the partition on with one plugin and its settings file, and can see
 what streaming is doing: how many cells are in each state, how many bytes are in flight,
@@ -2640,7 +2662,7 @@ game).
 tracked cells and over the cells in the sources' load radii. The plugin takes its locks in one
 order (partition, IO, world).
 
-**Built (review).** As above. Provisional on: WPART-09 (review). Choices made here:
+**Built (review).** As above. Choices made here:
 - **The partition owns the origin.** WPART-07 left `OriginPolicy` for a client plugin to
   drive; one `update` that rebases, plans and streams in a fixed order is harder to get wrong
   than three calls a game must order itself.
@@ -2664,11 +2686,12 @@ order (partition, IO, world).
   `DebugDraw` has no circle yet), editor panels (world-editor WPs), settings applied live.
 
 Still open:
-- Person check: the overlay in a viewport once something draws `DebugDraw` in the game
-  window, and whether the pop-in rule matches what a person sees on the P4 world.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): WPART-14: the overlay in a viewport once something draws DebugDraw in the game window, and whether the pop-in rule matches what a person sees on the P4 world.
 - The `fly_500` and `drive_300` bots on the P4 world. VER-06 built them on a generated world
   (`euc_verify_bots::streaming`, from these stats); a nightly gate in `verify/gates/engine.ron`
   and the P4 world are left.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C5, with its person check carried to VER-23; record `reviews/done-sweep/WPART-14.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### WPART-21 Agent surface
 
@@ -2857,6 +2880,131 @@ origins in one pass, for replication at 150 clients. Gate: determinism on replay
 sets from replication's mesh, persistent online dirty state.
 
 **Spec.** Evolution path v3.
+
+### WPART-23 Test the due-tick to deadline and priority mapping
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-03 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B1).
+`due_ticks_become_deadlines_once_the_time_is_set` (`bridge.rs`) asserts only that the request ends
+`Ready`, so a mapping that always gives `(Near, None)` passes it. Factor the mapping into a pure
+function and assert the deadline and priority for set and unset times. The test's `settle` loop is
+unbounded with `yield_now`: give it an iteration bound in the same change.
+
+**Tests.** The mapping's deadline and priority for a set and an unset time; a mutation to
+`(Near, None)` fails.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
+
+### WPART-24 Parse each entity payload once per activation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-06 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B1). `activate` calls
+`parse_entities` again on every tick while a cell is Activating and then skips to `live.next.1`,
+so a cell of N entities at budget B parses about N/B times (O(N²/B) in total). Keep the parsed
+payload in the activation state. WPART-10's `activate_layer` does the same for a layer's
+entity payload on every tick it resumes (`activate/layers.rs`:474); keep that parsed payload
+too (`reviews/done-sweep/batch13-ruling-b.md` B5). WPART-11's `step_runs` parses an instance's
+level payload again for each instance on every tick it resumes (`activate/instances.rs`:112);
+keep that parsed too (`reviews/b13-fixes-pr547-review.md` G7). The activation bench stays
+WPART-14's.
+
+**Tests.** A test that counts parses across a multi-tick activation (no timing): one per cell.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (activation).
+
+### WPART-25 HLOD cook: an empty level range that cannot panic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-08 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B4). `level_range`
+(`euc_world_cook/src/hlod.rs`) falls back to `CellId::from_bits(1)..=CellId::from_bits(0)` as "an
+empty range", but `BTreeMap::range` panics when start > end. It is unreachable today, since the
+loop runs over `1..=grid.top_level()`. Return early, or use an empty `Option`, and fix the comment.
+
+**Tests.** The fallback is exercised directly and gives no proxies, with no panic.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+### WPART-26 Key or version MCEL values by component layout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
+are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
+no cook key covers entity payloads: `EntityPayloadBuilder` writes them directly, and the only
+`CookStep` in `euc_world_cook` is the HLOD proxy step. So a cooked world is not re-cooked when a
+component's reflected layout changes. The binary form is self-describing (type tags and field
+names), so a renamed or retyped field is refused at activation (`from_value` errors, the cell
+fails and undoes), not misread; a field added with `#[reflect(default)]` loads silently. Either
+key the cell cook by the reflected layouts of the components it writes (so a layout change
+re-cooks), or write each value with `encode_versioned` and migrate on load.
+
+**Tests.** A cooked cell whose component gains a required field is re-cooked (key) or migrated
+(version), never refused at activation in a cooked build.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
+
+### WPART-27 HLOD proxy render feature
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-09, GEOM-16 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-09 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B7). A client render
+feature that draws `HlodRuntime::shown()`: the proxy mesh through geometry and the descriptor's
+impostors through GEOM-16, with the tick opacity interpolated. Add the module spec's golden
+screenshots.
+
+**Tests.** The module spec's HLOD goldens; a fade over ticks draws the interpolated opacity.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+Still open:
+- Person check: WPART-09: a look at proxies fading in a viewport once a render feature draws them, and the golden screenshots (module spec, Testing).
+
+### WPART-28 Cook a world's HLOD from `eucalyptus-cook` through the Cooker's runner
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-19 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
+world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
+proxy was rebuilt, and test `unpack` on damaged and crafted bytes.
+
+**Tests.** A fixture world cooked twice from the command, all hits the second time; rebuild
+reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+Still open:
+- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+
+### WPART-29 Look-ahead spread through `det::sin`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-05 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C10, C11). `euc_world` is
+a shared crate, and the server runs the look-ahead planner, whose wanted set and due ticks decide
+which gameplay cells a server requests and activates; `planner.rs`:224 takes the platform
+`f64::sin` of `(turn_rate × t).min(π/2)` for an `Air` source's spread. The spread becomes
+`det::sin(x as f32)` (it is stored as `f32` anyway).
+
+**Tests.** With strict mode on, an `Air` source's spreads equal the `det::sin` formula to the bit.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (look-ahead).
 
 ## Module rules for implementers
 

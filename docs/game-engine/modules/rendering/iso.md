@@ -15,14 +15,14 @@
 | Group | rendering |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_iso` |
-| Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
+| Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md), [tilemap](../world/tilemap.md) (peer: exploration masks drawn as a dither, ISO-06) |
 | Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
 | Phase first needed | P3c (2D games), Ollie 2026-11-07 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01, ISO-02, done; ISO-03 to ISO-06, review):
+**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-06, done):
 - The projection (`IsoProjection`: yaw, pitch, pixels a metre and origin; `world_to_screen`,
   `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`; 2:1 dimetric and top-down
   presets) and `IsoCamera`, which a game drives with `FollowCamera2d` in screen pixels and which
@@ -47,7 +47,7 @@ texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient oc
 on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.
 Each matches the CPU per pixel on lavapipe.
 
-On the CPU path, from the first game's second round of feedback (ISO-08 to ISO-12, review), each
+On the CPU path, from the first game's second round of feedback (ISO-08 to ISO-11, done; ISO-12, review), each
 off by default so frames that do not use it are unchanged:
 - Anchors: a `Draw` built with `Draw::new(..).with_anchor(p)` gives its texels a ground point
   that decides whether the object is seen, and a frame or `ChunkCache` with an under layer keeps
@@ -65,7 +65,7 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
-On the CPU path, from the game's third round of feedback (ISO-14 to ISO-19, review), each off by
+On the CPU path, from the game's third round of feedback (ISO-14, ISO-15 and ISO-17 to ISO-19, done; ISO-16, review), each off by
 default:
 - Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
   optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after
@@ -73,7 +73,7 @@ default:
 - `Draw::with_side_paint` for a box's walls, a roof's gable ends and a cylinder's side; ground
   texels flagged `Texel::GROUND`; `IsoFrame::shadows_with` with a `ShadowPass` that marks only
   the chosen `ShadowReceivers` (all, ground, or paints) and can keep the marks already made,
-  with the sun's view framed on the casters.
+  with the sun's view framed on the casters. Flat paints share one code, so `Paints` tells ramps apart, not flat colours; only the ground pass sets `Texel::GROUND`, so a ground made of boxes needs `Paints`.
 - `ChunkCache::with_baked_shadows`: each chunk bakes the shadows of its own scenery and its
   neighbours' within `shadow_reach`, so only moving casters need a pass each frame.
 - `ChunkCache::compose_parallel`: compose by row bands over the job pool, the same texels as
@@ -84,7 +84,7 @@ default:
   ground pass under the top and under layers, so `reveal_anchors` and `cut_away` always fall
   through to ground.
 
-On the CPU path, from the fourth round (ISO-20 to ISO-22, review), for speed:
+On the CPU path, from the fourth round (ISO-21, done; ISO-20 and ISO-22, review), for speed:
 - `compose` and `compose_parallel` read only a band's own swaying texels and the layers a pixel
   holds; `IsoFrame::repaint_animated_parallel` recolours moving ground over the job pool.
 - `IsoFrame::shade_parallel` and `shade_with_parallel`.

@@ -288,7 +288,7 @@ temporal stability.
 |---|---|---|---|
 | P5 | M | WTHR-09, MAT-10 | todo |
 
-**Scope.** Surface shader functions with materials. Gate: the city rain golden.
+**Scope.** Surface shader functions with materials. Gate: the city rain golden. Publishes the top-down rain occlusion depth map VFX-23 reads, and `WetnessParams`' rain and snow rates; until then a game fills VFX-12's `WeatherDrive` itself.
 
 **Spec.** Task slicing step 8.
 

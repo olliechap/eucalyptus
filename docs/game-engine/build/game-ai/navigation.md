@@ -24,21 +24,21 @@
 - Geometry sources: `NavGeometrySource`, `NavInput::gather` and `PhysicsSource` over physics
   colliders, behind the default `physics` feature (NAV-02, done).
   `HeightGrid` is a source over a plain grid of heights with an area per quad, which terrain's
-  nav export fills (TERR-11, review).
+  nav export fills (TERR-11, done).
 - Settings and agent surface (NAV-03, review): `NavSettings::from_values` reads the build, query and
   crowd keys, `Crowd::assign_lods` sets each agent's LOD from `nav.crowd_lod_distances` and runs
   reduced and separation-only avoidance at a lower cadence, and `euc_engine_mcp` has `nav_bake`,
   `nav_find_path`, `nav_dump_tiles` and `nav_validate` over a session's physics colliders.
-- Links (NAV-04, review): auto mantles beside drops and jumps (`links.rs`), ladders from
+- Links (NAV-04, done): auto mantles beside drops and jumps (`links.rs`), ladders from
   `NavLadder`s and tagged colliders (`ladders.rs`), gated doors, and per-kind `LinkCosts` from the
   agent profile that the search and the crowd's link timing read; tests in
   `euc_nav_build/tests/links.rs`.
-- Dynamic obstacles and area marking (NAV-05, review): `move_obstacle`, `add_area`, budgeted
+- Dynamic obstacles and area marking (NAV-05, done): `move_obstacle`, `add_area`, budgeted
   `TileCache::rebuild` on jobs with whole-batch swaps, `PathCorridor::repair` and in-place crowd
   repair; tests in `euc_nav_build/tests/dynamic.rs`.
-- Bounded path cost (NAV-12, review): `PathCostQuery` with node and cost limits, an exact
+- Bounded path cost (NAV-12, done): `PathCostQuery` with node and cost limits, an exact
   expansion count and reused buffers, for behaviour's position queries.
-- Streamed tiles (NAV-07, review): `euc_nav_world` has the `"nav"` cell payload kind, which puts
+- Streamed tiles (NAV-07, done): `euc_nav_world` has the `"nav"` cell payload kind, which puts
   a cell's cooked tiles into the world's `StreamedNavMesh` as the cell activates, stitched to
   the neighbouring cells' tiles, with data layers overriding tiles by priority;
   `NavMesh::swap_tiles` and `bake_block` serve it. Tests in `euc_nav_world/tests/streaming.rs`.
@@ -163,7 +163,7 @@ lane golden; P4 traffic with zero lane departures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NAV-02, WPART-06 | review |
+| P4 | M | NAV-02, WPART-06, TERR-11, WPART-10 | done |
 
 **Goal.** Nav tiles stream with the world. A cell's tiles are cooked as one `"nav"` payload,
 world partition loads it with the cell, and the tiles go into the world's navmesh when the cell
@@ -317,9 +317,8 @@ reads a file or blocks, and a failed `on_loaded` leaves nothing staged or in the
 `NavCellData::decode` cannot panic or allocate far past the bytes given. No hash-ordered
 container decides the order tiles enter the mesh.
 
-**Built (review).** As above. Provisional on: NAV-02 (review), WPART-06 (review); it also
-uses `HeightGrid` (TERR-11, review) in its tests and the data-layer callbacks of WPART-10
-(review). Choices the module spec leaves open or that differ from its text, made here and for a
+**Built (review).** As above. It uses `HeightGrid` (TERR-11) in its tests and the data-layer
+callbacks of WPART-10. Choices the module spec leaves open or that differ from its text, made here and for a
 person to confirm:
 - **A third crate, `euc_nav_world`.** The spec names two crates and says `euc_nav` implements
   `CellPayloadKind`. `euc_nav` cannot depend on `euc_world`: the 2D starter's gate is a
@@ -353,9 +352,8 @@ person to confirm:
 - No settings: the layout takes `nav.tile_size_m` from the caller.
 
 Still open:
-- Person check: the third crate and the key scheme above against the module spec (its
-  Crate(s) row is updated; its API sketch still shows `NavTileKey { cell, … }`).
-- Person check: the `MNVC` version 1 layout.
+- Person check (delegated, Decision Maker, 2026-11-21): the third crate euc_nav_world (required to keep euc_nav out of the 2D starter's world-free tree; the euc_audio_world pattern) and global (x, z, layer) tile keys counted from the world's corner (NavCellLayout::new caps keys at i32::MAX; tile_origin is exact in f64): met, reviews/done-sweep/batch13-ruling-b.md B1. The module spec's API sketch shows the built key when NAV-07 is marked.
+- Person check (delegated, Decision Maker, 2026-11-21): MNVC version 1 (magic, u16 version, u64 cell bits, then .mnav version 2 tiles; header, version, trailing bytes, cell and layout checked before staging): met, reviews/done-sweep/batch13-ruling-b.md B1.
 - **Cost of a cell arriving grows with the loaded mesh**: `NavMesh::refresh` re-resolves
   every link and recomputes components over every loaded polygon. One refresh a cell is
   fine for the tests' worlds; the budget row (tile stream-in ≤ 0.3 ms) needs an incremental
@@ -370,6 +368,8 @@ Still open:
   `radius_scale`, which `CellPayloadKind` does not have) are not built.
 - The board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B1, marked with TERR-11 with no further read as B1 rules (WPART-10 done in #546; `reviews/done-sweep/batch14-ruling-b.md` B3); record `reviews/done-sweep/NAV-07.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### NAV-08 Hierarchical pathfinding
 
@@ -532,6 +532,25 @@ only.
 not per expansion step beyond the heap and map growth.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A7; record `reviews/done-sweep/NAV-14.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+### NAV-15 Streamed nav tiles: reclaim removed tiles' links; bound the detail check by the bytes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the NAV-07 ruling (`reviews/done-sweep/batch13-ruling-b.md` B1). Removing a tile marks its
+baked links `live = false` (`mesh.rs`:149 to :153), but `links` never shrinks or reuses entries,
+and `insert_tile` pushes every baked link again, so in a streamed world memory and `refresh` work
+grow with the session's history, not the loaded mesh. Reclaim or reuse removed tiles' link
+entries. The detail-triangle check (`tile.rs`:264 to :276) walks each polygon's range, and the
+ranges may overlap, so one tile can cost polygons × 65,535 checks: refuse overlapping ranges, or
+check in time linear in the tile's bytes.
+
+**Tests.** A long stream of cells keeps `links` bounded by the loaded tiles (counted, not timed);
+a tile with overlapping detail ranges is refused, or checked in time linear in its bytes.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (streaming).
 
 ## Module rules for implementers
 

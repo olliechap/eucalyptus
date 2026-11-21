@@ -20,7 +20,7 @@ pub use sprite_sheet::{
     check_sheet_table, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
     SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
 };
-pub use texture::{CookedTexture, TextureFormat, TextureUsage};
+pub use texture::{CookedTexture, TextureFormat, TextureUsage, MAX_TEXTURE_PIXELS};
 
 /// Why a record or a texture level cannot be read. The asset pipeline turns it into the
 /// `AssetError` variant of the same name, with the same text.

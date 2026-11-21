@@ -1363,8 +1363,10 @@ impl PredictionClient {
             };
             // A state inside the window from before the current history began has nothing to
             // compare with (NETC-28). It is skipped before anything reads or labels it, and its
-            // values are kept for the first state inside the history: a value the server sends
-            // only on a change is not sent again.
+            // values are kept for the first state inside the history. Every predicted component
+            // is on the snapshot stream (NETC-31, refused at registration otherwise), so that
+            // state carries each value again and supersedes the kept one; the case keeping was
+            // built for, a value the server sends only on a change, cannot be registered.
             if t >= oldest
                 && self.history_from.is_some_and(|from| t < from)
                 && (world.get::<Predicted>(e).is_some()

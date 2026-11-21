@@ -398,8 +398,11 @@ pub struct EndState {
     /// Clients whose players do not match the server's, with the worst distance in metres.
     pub mismatched: Vec<(usize, f64)>,
     pub max_distance_m: f64,
-    /// Players that pushed another at least once (their running push total moved).
+    /// Players another pushed at least once (their running push total moved).
     pub pushed_players: u64,
+    /// Ticks on which a player's push total moved, the least, median and most over the players.
+    /// Reported.
+    pub pushed_ticks: [u64; 3],
     pub confirmed_hits: u64,
     /// The furthest any player walked from its start, metres: bots that never move pass nothing.
     pub min_travel_m: f64,
@@ -670,8 +673,11 @@ impl SoakReport {
             self.anticheat.seats,
         );
         out += &format!(
-            "  players: {} pushed another, {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            "  players: {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
             self.end_state.pushed_players,
+            self.end_state.pushed_ticks[0],
+            self.end_state.pushed_ticks[1],
+            self.end_state.pushed_ticks[2],
             self.end_state.confirmed_hits,
             self.end_state.min_travel_m,
             self.end_state.max_distance_m,
@@ -773,6 +779,352 @@ struct Track {
     turn_rad: f32,
     pushed: Option<[f64; 3]>,
     pushed_ever: bool,
+    pushed_ticks: u64,
+}
+
+/// The per-client push trace (PHYS-25 PR B's R97, R111 and R125 of
+/// `reviews/phys25-prb-measurement-plan-review.md`), printed when `EUC_SOAK_PUSH_TRACE` is set;
+/// it only reads the server's components and the clients' correction reports. Per
+/// client: its least gap to any other pawn, and every tick its push total moved, classed by how
+/// the overlap arose: at spawn (the first 5 frames), at a discontinuity of either pawn (the last
+/// 2 ticks), carried (the pair already inside depenetration's reach, the skin, at the
+/// previous frame), or by both moving in
+/// the same tick.
+/// The pawn's diameter and skin, from the movement parameters the soak's pawns run: the trace's
+/// gaps are between capsule surfaces (axis distance less a diameter), and "carried" means within
+/// depenetration's reach, the skin.
+fn pawn_sizes() -> (f64, f64) {
+    let shape = euc_gameplay::MovementParams::default().shape(false);
+    (2.0 * f64::from(shape.radius), f64::from(shape.skin))
+}
+
+struct PushTrace {
+    on: bool,
+    prev: Vec<Option<[f64; 3]>>,
+    pushed: Vec<Option<[f64; 3]>>,
+    least: Vec<(f64, usize, u64)>,
+    events: Vec<Vec<(u64, usize, &'static str, f64)>>,
+    /// Each client's largest correction, metres, the frame it came, and the script's buttons
+    /// over the 30 frames before it.
+    largest: Vec<(f32, u64, Vec<&'static str>)>,
+    /// Frames on which the server ran each client on a synthesised input frame (its own was
+    /// late or lost).
+    synth: Vec<Vec<u64>>,
+    /// Each client's nearest other pawn on every frame: (frame, gap at the skins' centres, who).
+    nearest: Vec<Vec<(u64, f64, usize)>>,
+    /// The same as each client draws it: its predicted pawn against the others' poses in its
+    /// world (frame, gap).
+    drawn_nearest: Vec<Vec<(u64, f64)>>,
+    /// Each pawn's server state on every frame, for the window printed around each movement
+    /// `Review` (R125 of the measurement review).
+    rows: Vec<Vec<ReviewRow>>,
+    /// Each movement `Review` about a client: (client, the event's tick, its detail).
+    reviews: Vec<(usize, u64, String)>,
+}
+
+/// One pawn's server state after one frame, as the movement validator and the character
+/// controller left it.
+#[derive(Clone, Debug)]
+struct ReviewRow {
+    frame: u64,
+    /// The motion sample's tick, feet, `pushed` total, mode code and discontinuity stamp.
+    tick: u64,
+    feet: [f64; 3],
+    pushed: [f64; 3],
+    mode: u8,
+    discontinuity: Option<u64>,
+    /// The controller's mode, crouch, ground and horizontal speed after the step, and the
+    /// push out of other pawns it credited this step.
+    movement: String,
+    crouched: bool,
+    grounded: bool,
+    speed: f32,
+    pushed_out: [f32; 3],
+    /// The intent the server stepped: move axis, crouch, sprint, jump.
+    intent: ([f32; 2], bool, bool, bool),
+    /// Whether the input frame the server took for this tick was the client's own, and the
+    /// client's late and synthesised frame counts so far.
+    real_input: Option<bool>,
+    late: u64,
+    synthesized: u64,
+}
+
+impl PushTrace {
+    fn new(n: usize) -> Self {
+        Self {
+            on: std::env::var_os("EUC_SOAK_PUSH_TRACE").is_some(),
+            prev: vec![None; n],
+            pushed: vec![None; n],
+            least: vec![(f64::INFINITY, 0, 0); n],
+            events: vec![Vec::new(); n],
+            largest: vec![(0.0, 0, Vec::new()); n],
+            synth: vec![Vec::new(); n],
+            nearest: vec![Vec::new(); n],
+            drawn_nearest: vec![Vec::new(); n],
+            rows: vec![Vec::new(); n],
+            reviews: Vec::new(),
+        }
+    }
+
+    /// Records each pawn's row for the movement `Review` windows (R125).
+    fn observe_rows(
+        &mut self,
+        server: &World,
+        pawns: &[Entity],
+        conns: &[Option<euc_transport::ConnectionId>],
+        frame: u64,
+    ) {
+        if !self.on {
+            return;
+        }
+        let inputs = server.resource::<euc_netcode::ServerInputs>();
+        for (i, &e) in pawns.iter().enumerate() {
+            let Some(m) = server.get::<euc_netcode::ServerMotion>(e).copied() else {
+                continue;
+            };
+            let c = server.get::<euc_gameplay::CharacterMovement>(e);
+            let intent = server
+                .get::<euc_gameplay::PawnInput>(e)
+                .map(|p| p.0)
+                .unwrap_or_default();
+            let conn = conns.get(i).copied().flatten();
+            let stats = conn.and_then(|c| inputs.and_then(|x| x.stats.get(&c)));
+            self.rows[i].push(ReviewRow {
+                frame,
+                tick: m.tick,
+                feet: [m.feet.0.x, m.feet.0.y, m.feet.0.z],
+                pushed: [m.pushed.x, m.pushed.y, m.pushed.z],
+                mode: m.mode,
+                discontinuity: m.discontinuity_tick,
+                movement: c.map(|c| format!("{:?}", c.mode)).unwrap_or_default(),
+                crouched: c.is_some_and(|c| c.crouched),
+                grounded: c.is_some_and(|c| c.grounded),
+                speed: c.map_or(0.0, |c| c.velocity.x.hypot(c.velocity.z)),
+                pushed_out: c.map_or([0.0; 3], |c| {
+                    [c.pushed_out.x, c.pushed_out.y, c.pushed_out.z]
+                }),
+                intent: (
+                    [intent.move_axis.x, intent.move_axis.y],
+                    intent.crouch,
+                    intent.sprint,
+                    intent.jump,
+                ),
+                real_input: conn
+                    .and_then(|c| inputs.and_then(|x| x.timing.get(&c)))
+                    .map(|t| t.real),
+                late: stats.map_or(0, |s| s.late),
+                synthesized: stats.map_or(0, |s| s.synthesized),
+            });
+        }
+    }
+
+    /// A movement `Review` about `client` at `tick`, printed with its window at the end.
+    fn review(&mut self, client: usize, tick: u64, detail: String) {
+        if self.on {
+            self.reviews.push((client, tick, detail));
+        }
+    }
+
+    /// The window around each movement `Review`: the client's rows from 30 ticks before to 5
+    /// after, with its own speed as the validator measures it before the push cap (the feet's
+    /// horizontal motion less the `pushed` difference, over the ticks between samples), and
+    /// its nearest pawn.
+    fn print_reviews(&self) {
+        for (i, tick, detail) in &self.reviews {
+            let (i, tick) = (*i, *tick);
+            println!("review trace: client {i} at tick {tick}: {detail}");
+            let rows = &self.rows[i];
+            let mut prev: Option<&ReviewRow> = None;
+            for r in rows
+                .iter()
+                .filter(|r| r.tick + 31 >= tick && r.tick <= tick + 5)
+            {
+                let own = prev.filter(|p| r.tick > p.tick).map(|p| {
+                    let dt = (r.tick - p.tick) as f64 / f64::from(HZ);
+                    let dx = r.feet[0] - p.feet[0] - (r.pushed[0] - p.pushed[0]);
+                    let dz = r.feet[2] - p.feet[2] - (r.pushed[2] - p.pushed[2]);
+                    let feet = (r.feet[0] - p.feet[0]).hypot(r.feet[2] - p.feet[2]) / dt;
+                    let push = [
+                        r.pushed[0] - p.pushed[0],
+                        r.pushed[1] - p.pushed[1],
+                        r.pushed[2] - p.pushed[2],
+                    ];
+                    (feet, dx.hypot(dz) / dt, push)
+                });
+                let near = self.nearest[i]
+                    .iter()
+                    .find(|n| n.0 == r.frame)
+                    .map(|n| (n.1, n.2));
+                let synth = self.synth[i].contains(&r.frame);
+                println!(
+                    "  tick {} (frame {}): mode {} {} crouched {} grounded {} speed {:.4}; intent axis {:?} crouch {} sprint {} jump {}; feet {:?}; feet speed, own speed (m/s), pushed difference {:?}; pushed_out {:?}; discontinuity {:?}; input real {:?}, late {}, synthesised {}{}; nearest pawn (gap m, client) {:?}",
+                    r.tick,
+                    r.frame,
+                    r.mode,
+                    r.movement,
+                    r.crouched,
+                    r.grounded,
+                    r.speed,
+                    r.intent.0,
+                    r.intent.1,
+                    r.intent.2,
+                    r.intent.3,
+                    r.feet,
+                    own,
+                    r.pushed_out,
+                    r.discontinuity,
+                    r.real_input,
+                    r.late,
+                    r.synthesized,
+                    if synth { " (a synthesised frame this tick)" } else { "" },
+                    near,
+                );
+                prev = Some(r);
+            }
+        }
+    }
+
+    fn observe(&mut self, server: &World, pawns: &[Entity], frame: u64) {
+        if !self.on {
+            return;
+        }
+        let pos = |e: Entity| {
+            server
+                .get::<WorldTransform>(e)
+                .map(|a| [a.position.0.x, a.position.0.y, a.position.0.z])
+        };
+        let (diameter, skin) = pawn_sizes();
+        let flat = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[2] - b[2]) - diameter;
+        let cur: Vec<_> = pawns.iter().map(|&e| pos(e)).collect();
+        let motion: Vec<_> = pawns
+            .iter()
+            .map(|&e| server.get::<euc_netcode::ServerMotion>(e).copied())
+            .collect();
+        for i in 0..pawns.len() {
+            let Some(p) = cur[i] else { continue };
+            let mut near = (f64::INFINITY, 0usize);
+            for (j, q) in cur.iter().enumerate() {
+                if let Some(q) = q
+                    && j != i
+                {
+                    let g = flat(p, *q);
+                    if g < near.0 {
+                        near = (g, j);
+                    }
+                }
+            }
+            self.nearest[i].push((frame, near.0, near.1));
+            if near.0 < self.least[i].0 {
+                self.least[i] = (near.0, near.1, frame);
+            }
+            let Some(m) = motion[i] else { continue };
+            let total = [m.pushed.x, m.pushed.y, m.pushed.z];
+            if self.pushed[i].is_some_and(|last| last != total) {
+                let j = near.1;
+                let recent = |k: usize| {
+                    motion[k]
+                        .and_then(|m| m.discontinuity_tick)
+                        .is_some_and(|d| m.tick.saturating_sub(d) <= 2)
+                };
+                let how = if frame < 5 {
+                    "spawn"
+                } else if recent(i) || recent(j) {
+                    "discontinuity"
+                } else if let (Some(a), Some(b)) = (self.prev[i], self.prev[j])
+                    && flat(a, b) < skin
+                {
+                    "carried"
+                } else {
+                    "same tick"
+                };
+                self.events[i].push((frame, j, how, near.0));
+            }
+            self.pushed[i] = Some(total);
+        }
+        self.prev = cur;
+    }
+
+    fn observe_client(&mut self, i: usize, frame: u64, world: &mut World) {
+        if !self.on {
+            return;
+        }
+        let at = |w: &World, e: Entity| w.get::<WorldTransform>(e).map(|t| t.position.0);
+        let own: Vec<Entity> = world
+            .query_filtered::<Entity, (With<Predicted>, With<NetPawn>)>()
+            .iter(world)
+            .collect();
+        let others: Vec<Entity> = world
+            .query_filtered::<Entity, (With<NetPawn>, Without<Predicted>)>()
+            .iter(world)
+            .collect();
+        let Some(p) = own.first().and_then(|&e| at(world, e)) else {
+            return;
+        };
+        let gap = others
+            .iter()
+            .filter_map(|&e| at(world, e))
+            .map(|q| (p.x - q.x).hypot(p.z - q.z) - pawn_sizes().0)
+            .fold(f64::INFINITY, f64::min);
+        self.drawn_nearest[i].push((frame, gap));
+    }
+
+    fn synthesized(&mut self, i: usize, frame: u64) {
+        if self.on {
+            self.synth[i].push(frame);
+        }
+    }
+
+    fn correction(&mut self, i: usize, frame: u64, moved: f32) {
+        if self.on && moved > self.largest[i].0 {
+            let mut buttons: Vec<&'static str> = (frame.saturating_sub(30)..=frame)
+                .flat_map(|f| soak::script(i, f).iter().copied())
+                .collect();
+            buttons.sort_unstable();
+            buttons.dedup();
+            self.largest[i] = (moved, frame, buttons);
+        }
+    }
+
+    fn print(&self) {
+        if !self.on {
+            return;
+        }
+        self.print_reviews();
+        for (i, ev) in self.events.iter().enumerate() {
+            let (g, j, f) = self.least[i];
+            let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+            for e in ev {
+                *by.entry(e.2).or_default() += 1;
+            }
+            println!(
+                "push trace: client {i}: pushed on {} ticks {by:?}; least gap {g:.4} m to client {j} at frame {f}; first {:?}",
+                ev.len(),
+                ev.first()
+            );
+        }
+        for (i, (m, f, buttons)) in self.largest.iter().enumerate() {
+            let (m, f) = (*m, *f);
+            let near: Vec<_> = self.events[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f + 30)
+                .collect();
+            let synth: Vec<_> = self.synth[i]
+                .iter()
+                .filter(|&&s| s + 30 >= f && s <= f)
+                .collect();
+            let closest = self.nearest[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let drawn = self.drawn_nearest[i]
+                .iter()
+                .filter(|e| e.0 + 30 >= f && e.0 <= f)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            println!(
+                "correction trace: client {i}: largest {m:.3} m at frame {f}; its pushes within 30 frames {near:?}; its buttons over the 30 frames before {buttons:?}; synthesised input frames in them {synth:?}; its closest pawn in them on the server (frame, gap m, client) {closest:?}, as the client draws it (frame, gap m) {drawn:?}"
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1005,6 +1357,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     }
     // T0.
     let mut tracks: Vec<Track> = (0..n).map(|_| Track::default()).collect();
+    let mut push_trace = PushTrace::new(n);
     for (i, t) in tracks.iter_mut().enumerate() {
         t.t0 = counters(&scene, i);
         t.edge = t.t0;
@@ -1116,6 +1469,17 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     Severity::Review => report.anticheat.review += 1,
                     _ => report.anticheat.restrict += 1,
                 }
+                if event.severity >= Severity::Review
+                    && event.kind == euc_anticheat::ViolationKind::Movement
+                    && let SubjectId::Connection(c) = event.subject
+                    && let Some(i) = (0..n).find(|&i| scene.conn(i).is_some_and(|x| x.0 == c))
+                {
+                    push_trace.review(
+                        i,
+                        event.at_tick,
+                        format!("{:?} {:?} {:?}", event.kind, event.subject, event.detail),
+                    );
+                }
                 if event.severity >= Severity::Review && report.anticheat.first.len() < 8 {
                     report.anticheat.first.push(format!(
                         "tick {} {:?} {:?} {:?}",
@@ -1125,6 +1489,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
             }
         }
         let conns: Vec<_> = (0..n).map(|i| scene.conn(i)).collect();
+        // The trace takes the world's lock only when it is on (R119).
+        if push_trace.on {
+            let server = lock(&scene.server_world);
+            push_trace.observe(&server, &scene.pawns, frame);
+            push_trace.observe_rows(&server, &scene.pawns, &conns, frame);
+        }
         shot_rec.tick(&mut lock(&scene.server_world), &conns, &scene.pawns, None);
         for (i, t) in tracks.iter_mut().enumerate() {
             t.sends
@@ -1187,6 +1557,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 if conns[i].is_none() || !synced || own.is_none() {
                     row.unstable_ticks += 1;
                 }
+                if push_trace.on {
+                    push_trace.observe_client(i, frame, &mut lock(&scene.clients[i].world));
+                }
                 let now = counters_light(&scene, i);
                 if now.corrected > t.last.corrected {
                     row.corrections += 1;
@@ -1199,6 +1572,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                         })
                         .unwrap_or((0.0, 0.0));
                     row.max_correction_m = row.max_correction_m.max(moved);
+                    push_trace.correction(i, frame, moved);
                     corrected_m.push(moved);
                     row.max_drawn_snap_m = row.max_drawn_snap_m.max(drawn);
                     if f64::from(drawn) > budgets.snap_m {
@@ -1223,6 +1597,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                 {
                     t.synthesized_seen = stats.synthesized;
                     t.synthesized_at.push_back(server_tick);
+                    push_trace.synthesized(i, frame);
                     if t.synthesized_at.len() > 64 {
                         t.synthesized_at.pop_front();
                     }
@@ -1368,6 +1743,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     let pushed = [motion.pushed.x, motion.pushed.y, motion.pushed.z];
                     if t.pushed.is_some_and(|last| last != pushed) {
                         t.pushed_ever = true;
+                        t.pushed_ticks += 1;
                     }
                     t.pushed = Some(pushed);
                 }
@@ -1578,6 +1954,12 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
     }
     report.end_state.pushed_players = tracks.iter().filter(|t| t.pushed_ever).count() as u64;
+    let mut ticks_pushed: Vec<u64> = tracks.iter().map(|t| t.pushed_ticks).collect();
+    ticks_pushed.sort_unstable();
+    if let (Some(&least), Some(&most)) = (ticks_pushed.first(), ticks_pushed.last()) {
+        report.end_state.pushed_ticks = [least, ticks_pushed[ticks_pushed.len() / 2], most];
+    }
+    push_trace.print();
     report.end_state.confirmed_hits = confirmed_hits;
     report.end_state.min_travel_m = tracks
         .iter()

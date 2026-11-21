@@ -25,11 +25,11 @@
   HZB) and rasterises survivors into `vis.ids` with indirect draws, records in `vis.clusters`;
   `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, done). Skinned
   meshes stay on the instance path.
-- The visibility buffer under `visbuffer` (GEOM-13, review): both instance-cull passes and the
+- The visibility buffer under `visbuffer` (GEOM-13, done): both instance-cull passes and the
   meshlet cull write every kept instance's records at its LOD into one record space, drawn into
   `vis.ids` once per instance at `MaterialClassify`; the renderer classifies them. Per-instance
   CPU work runs only when the scene's slots change (`bench_geometry_cpu`).
-- The cluster builder (GEOM-06, review): `euc_geometry_build` turns a mesh into a `ClusterMesh`
+- The cluster builder (GEOM-06, done): `euc_geometry_build` turns a mesh into a `ClusterMesh`
   (`euc_geometry_format`, `MCLM` v1) of clusters at every level of detail, built by grouping,
   locked-boundary simplification and error propagation; any cut by the selection rule is
   watertight. Nothing draws or streams one yet.
@@ -38,11 +38,11 @@
   `geo.build.fallback_triangle_budget`) as a cached, per-host cook step with the groups of each
   level on the cook's workers, and a report row per mesh; `tests/cluster_quality.rs` renders a
   one-pixel cut against the full mesh at three distances.
-- The impostor baker (GEOM-05, review): `euc_geometry_build::impostor` draws a mesh from a grid
+- The impostor baker (GEOM-05, done): `euc_geometry_build::impostor` draws a mesh from a grid
   of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
   albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
   cached cook step. Nothing draws an impostor yet (GEOM-16).
-- Instancing at volume (GEOM-15, review): after each cull pass the batcher regroups every bin
+- Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
@@ -136,7 +136,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | GEOM-02, APIPE-09 | review |
+| P4 | L | GEOM-02, APIPE-09 | done |
 
 **Goal.** A cooked mesh and its materials become a cooked impostor: an octahedral atlas of the
 object seen from a grid of directions, with the albedo, normal, depth, roughness and metallic
@@ -400,15 +400,13 @@ Differences from the text and limits:
 Provisional on: GEOM-02, APIPE-09 (both at `review`).
 
 Still open:
-- Person check: look at a baked atlas of a real tree and a real building (the three planes at
-  each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh
-  here is a generated sphere, box or sheet.
-- Person check: run `the_bake_is_the_same_bytes_in_any_frame_order` on an ARM machine and on
-  Windows; the pinned hash must hold there.
-- Person check: the asset pipeline now depends on `euc_geometry_build` and
-  `euc_geometry_format` under its `mesh` feature (both L0; no `layers.ron` change).
+- Carried to GEOM-16 (delegated review, Decision Maker, 2026-11-21): GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): GEOM-05: run the_bake_is_the_same_bytes_in_any_frame_order (euc_geometry_build tests/impostor.rs) on an ARM machine and on Windows; the pinned hash must hold there. By reading, the bake uses f64 basic operations and IEEE sqrt only, with no libm.
+- Person check (delegated, Decision Maker, 2026-11-21): the asset pipeline's dependency on euc_geometry_build and euc_geometry_format under its mesh feature (both L0, no layers.ron change): met, ci-logs/done-sweep/main-ci-79325fa8.log L13505 (layer check) and L13510 (server check); reviews/done-sweep/batch12-ruling-b.md B3.
 - Whether foliage types and HLOD sources bake with the hemisphere or the sphere layout is
   theirs to choose when they call the step (TERR-13, world partition).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B3, with one person check met (delegated), the atlas look carried to GEOM-16, the ARM and Windows hash to VER-23, and GEOM-20 filed; its extra commands are in `ci-logs/done-sweep/extra-b12.log`:6 to :12; record `reviews/done-sweep/GEOM-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GEOM-06 Cluster DAG builder
 
@@ -754,7 +752,6 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B3 (sample, passed), with the qa-lead's `bench_geometry_cpu` baseline sign-off (delegated), GEOM-18 filed, and the reference bench carried to VER-20; record `reviews/done-sweep/GEOM-13.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
-
 ### GEOM-17 Meshlet cull past one dispatch
 
 | Milestone | Size | Depends on | Status |
@@ -787,6 +784,38 @@ over. Bound the capacity, or size it by group.
 **Tests.** A scene past the bound keeps culling, with the records within the binding limit.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (visibility buffer).
+
+### GEOM-19 Per-instance cull data on the meshlet path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-15 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GEOM-15 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B3). The meshlet cull
+(`MESHLET_CULL_WGSL`) never reads `InstanceCullData`, so under the visibility-buffer pipeline no
+distance range or LOD bias applies to a meshlet geometry's instances. Apply both in the meshlet
+cull.
+
+**Tests.** A meshlet geometry past `max_distance` draws nothing in a main view. A shadow view keeps
+a caster past `max_distance` (no test asserts the Review's last item today; the shadow test covers
+occlusion and non-casters only).
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (instancing at volume).
+
+### GEOM-20 Impostor step asks the cook's memory gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | GEOM-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GEOM-05 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B3). The baker holds f32
+frames at about 40 B a texel, about 2.7 GB at the settings cap (an 8192 atlas), plus a sample
+buffer per worker, and the step does not ask the cook's memory gate. Reserve the estimated peak
+through the gate before baking.
+
+**Tests.** A step over the gate's limit waits or is refused, rather than allocating.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
 
 ## Module rules for implementers
 
@@ -957,7 +986,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-13 | review |
+| P4 | M | GEOM-13 | done |
 
 **Goal.** Foliage and props at volume draw as instanced draws: however many instances the
 cull keeps, each bin gets one indirect draw per mesh and LOD, built on the GPU with no CPU
@@ -1092,7 +1121,7 @@ Choices made here, for a person to confirm:
   works with any number of LODs and with the cluster selection rule later.
 - **Distance is measured from the bounds' centre, in main perspective views only.** A mesh with
   `max_distance` D and an impostor or HLOD with `min_distance` D hand over without a gap or an
-  overlap. Shadow views keep casters a main view has dropped, so a far tree still shadows.
+  overlap (not yet for meshlet geometries under the visibility buffer: GEOM-19). Shadow views keep casters a main view has dropped, so a far tree still shadows.
 - **The `visbuffer` cull now binds 18 storage buffers** (the per-slot cull data), the plain cull
   15, so adapters with 16 still cull.
 - **`InstanceBatch` spawns through `GpuScene::spawn`**, one call an instance, once. The renderer's
@@ -1100,18 +1129,17 @@ Choices made here, for a person to confirm:
   nothing per instance per frame.
 
 Still open:
-- Person check: run `bench_forest` on reference hardware and confirm the new budget row
-  (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its
-  baseline in `verify/baselines/reference/euc_geometry.json`; lavapipe records nothing.
-- Person check: the four batch passes on a real GPU with and without
-  `multi_draw_indirect_count` (lavapipe has it; without it every entry of a bin is drawn and the
-  batcher clears the ones past its draws).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): run bench_forest on reference hardware and confirm the new budget row (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its baseline in verify/baselines/reference/euc_geometry.json; lavapipe records nothing.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): the four batch passes on a real GPU with and without multi_draw_indirect_count. By reading, the path without it is sound: the RHI falls back to the maximum draw count (euc_rhi command.rs:1159 to :1185) and the batcher zeroes the args past its draws.
+- Person check (delegated, Decision Maker, 2026-11-21): the Built paragraph's choices (batching after the cull, keys of geometry slots times four LODs, sorted draws, 2^bias threshold, distance in main perspective views only, 18 storage buffers, spawn through GpuScene::spawn): met, reviews/done-sweep/batch11-ruling-b.md B3, with the meshlet exception filed as GEOM-19.
 - Per-cell instance ranges (GEOM-09): the cull still runs a thread per instance in the scene.
 - A bulk spawn in `GpuScene`, if spawning a million instances one call at a time is too slow
   for streaming cells. REND-10's `GpuScene::spawn_static` (compact static instances in a cell)
   merged while this was in review: a batch could spawn into a static cell through it; slots and
   every scene call work on such instances, so the cull data and batching hold for them.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B3 (sample, passed), with the qa-lead's `bench_forest` baseline sign-off (delegated), the Built paragraph's choices confirmed (delegated), GEOM-19 filed for the meshlet path, and two checks carried to VER-20; record `reviews/done-sweep/GEOM-15.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GEOM-16 Impostor rendering
 
@@ -1125,3 +1153,7 @@ to the G-buffer so it is lit like a mesh; `geo.imposters` live; a CPU twin of th
 against `frames_around`; world partition's `HlodImpostor` placements and foliage drawn through it.
 
 **Spec.** Imposters; GEO-D7; task slicing step 10.
+
+Still open:
+- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+

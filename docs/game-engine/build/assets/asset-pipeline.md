@@ -16,7 +16,7 @@
   (`Cooker`, targets `editor`/`pc-client`/`pc-server`, release and playtest cooks, licence reports),
   `content.rs` (`Content` loads from `content/` or `content.mpak`), `hot_reload.rs`, `raster.rs`
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
-  (APIPE-02, review), `bin/eucalyptus-cook.rs`.
+  (APIPE-02, done), `bin/eucalyptus-cook.rs`.
 - APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
 - APIPE-08 (review): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
@@ -32,7 +32,7 @@
 - APIPE-01 (done): `Content::cooked_texture` hands back the cooked blocks and every mip;
   `euc_renderer::upload_cooked_texture` uploads them as they are, with CPU decode as the fallback.
 - APIPE-03 (review): `tests/robustness.rs` mutation runs for every importer, with a 64 MiB
-  single-allocation cap; a long ignored run is proposed as the nightly `gate.import_robustness`.
+  single-allocation cap; the long ignored run is the nightly `gate.import_robustness`.
 - APIPE-04 (review): `MemoryGate` holds cook steps under `cook.max_memory_gb`; `cook.verify_sample_pct`
   re-cooks a share of sources past the cache and compares; `cook.execution = farm` refuses the cook
   until a farm exists. engine-mcp's `asset_cook`, `asset_cache_stats` and `asset_validate`.
@@ -68,7 +68,7 @@ that a BC7 texture samples within 2/255 of the CPU-decoded reference.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Free asset packs in these common formats import without conversion by hand.
 
@@ -103,11 +103,13 @@ Fixed after the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B1, PR #531,
   long face, two million `g` lines and a million `usemtl` lines at 64 KiB (it runs itself alone in a
   child process, since the counting allocator sees every thread).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/combo-pr531-review.md` Z1 to Z3 and `reviews/apipe02-pr532-review.md` T1 to T7 (T7 filed on APIPE-03), which close `reviews/done-sweep/batch3-ruling-b.md` B1; merged in #532 (4952a0bd), with its logs `ci-logs/apipe02-pr532-ci-2532e7dd.log`, `ci-logs/apipe02-pr532-dbg-2532e7dd.log`, `ci-logs/apipe02-pr532-targeted-c3697bd6.log`, `ci-logs/apipe02-pr532-targeted-489fa40b.log`, `ci-logs/apipe02-z2-bite-1cfb7be9.log`, and main's full ci after the merge, `ci-logs/done-sweep/main-ci-c645b541.log` ("ci ok", no skips, the eight `obj_import::tests::` ok lines). Every dependency is `done`.
+
 ### APIPE-03 Importer robustness runs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | APIPE-02 | review |
+| M1 | S | APIPE-02 | done |
 
 **Goal.** Every importer has a mutation-based robustness test (bit flips and truncations of a valid
 fixture) that runs in `cargo test` at a small size and longer under `euc-verify`.
@@ -119,10 +121,9 @@ no allocation over 64 MiB per input.
 
 **Review.** Seeds are fixed and printed on failure.
 
-Note (XS, off the P3b to P4 gate; `reviews/apipe02-pr532-review.md` T7): on a case-insensitive file
-system each spelling of one `.mtl` name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a
-file of up to `MAX_OBJ_BYTES`. Memory stays bounded, but the reading can take hours. Cap the total
-`.mtl` bytes read per OBJ import (for example at `MAX_OBJ_BYTES`).
+Note (`reviews/apipe02-pr532-review.md` T7): moved to APIPE-32.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B1, with the architect sign-off (delegated) for `euc_memory/src/global.rs` and the qa-lead sign-off (delegated) for `gate.import_robustness`, both after `reviews/m0-m1-protected-review.md` verdict 1; the long run is `ci-logs/done-sweep/extra-b15.log`:264 to :272; APIPE-32 and APIPE-33 filed; record `reviews/done-sweep/APIPE-03.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### APIPE-04 Read the remaining cook settings and add the agent surface
 
@@ -262,7 +263,7 @@ codec choice (Ollie closes the audio spec's open question).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-04 | review |
+| P4 | L | APIPE-04 | done |
 
 **Goal.** A team shares cooked results: a cook reads through to the shared cache `ddc.shared_url`
 names and, on machines told to (`ddc.shared_write`), fills it. Bake steps in other modules (HLOD,
@@ -524,12 +525,11 @@ Differences from the text and choices:
 - No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.
 
 Still open:
-- Person check: approve the `euc_ddc` row in `engine/layers.ron`, a protected file.
-- Person check: review the cache key composition (`StepRunner::key`), the determinism harness and
-  the shared-cache write policy, which the module spec lists under "Human review required".
-- Person check: run two real machines against one network share (one with `ddc.shared_write`),
-  and confirm the second cooks nothing; the tests stand in for the machines with two projects on
-  one disk.
+- Person check (delegated, Decision Maker, 2026-11-21): the euc_ddc row in engine/layers.ron: met, reviews/done-sweep/batch11-ruling-b.md B4.
+- Person check (delegated, Decision Maker, 2026-11-21): the cache key composition (StepRunner::key), the determinism harness and the shared-cache write policy: met, reviews/done-sweep/batch11-ruling-b.md B4; the per-host tag is APIPE-30.
+- Carried to APIPE-10 (delegated review, Decision Maker, 2026-11-21): run two real machines against one network share and confirm the second cooks nothing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B4 (doubled sample, read in full), with the architect's `layers.ron` sign-off (delegated), two person checks met (delegated), APIPE-30 filed, and the two-machine check carried to APIPE-10; `cargo test -p euc_asset_pipeline --no-default-features --lib` and the `euc_ddc` tree count are logged in `ci-logs/done-sweep/extra-b11.log`:2 to :8; record `reviews/done-sweep/APIPE-09.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read) and `main` c645b541 (`ci-logs/done-sweep/main-ci-c645b541.log`, "ci ok"), which holds the later changes to its crates. Every dependency is `done`.
 
 ### APIPE-10 Cook farm
 
@@ -541,6 +541,9 @@ Still open:
 fault injection tests.
 
 **Spec.** Task slicing step 12.
+
+Still open:
+- Person check: APIPE-09: run two real machines against one network share and confirm the second cooks nothing.
 
 ### APIPE-11 ASTC and terrain and heightmap import
 
@@ -1203,7 +1206,7 @@ Provisional on: REND-24, APIPE-21 (while they are at `review`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-18, APIPE-17, REND-24 | review |
+| P3c | M | KERN-18, APIPE-17, REND-24 | done |
 
 **Goal.** A new L0 crate, `euc_asset_format`, holds the cooked records that runtime crates read, with no cook code. `euc_renderer` depends on it and stops depending on `euc_asset_pipeline` outside `tools` and tests. No cooked byte, cache key or build id changes.
 
@@ -1329,7 +1332,7 @@ tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New te
 and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
-Provisional on: KERN-18, REND-24 (while they are at `review`).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B3, with the architect sign-off (delegated) for its `engine/layers.ron` row, the `check_lean` change accepted, and APIPE-31 filed for the moved MTEX decode; the tree counts are `ci-logs/done-sweep/extra-b13.log`:2 to :6 and `starter-check 2d_top_down` :7 to :14; record `reviews/done-sweep/APIPE-21.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### APIPE-22 Object-store shared cache
 
@@ -1385,7 +1388,9 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | APIPE-31 | done |
+
+Duplicate of APIPE-31, which carries the fix (batch13-ruling-b B3, Decision Maker 2026-11-21).
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-06 done ruling (`reviews/done-sweep/batch7-ruling-b.md` B8). Cooked texture decode
 computes level sizes unchecked (`texture.rs`:65 and :208).
@@ -1395,6 +1400,8 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 **Tests.** A header of `u32::MAX` × `u32::MAX` with one empty mip is refused, not panicked on.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked textures).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21) as a duplicate of APIPE-31, the WP of record by the duplicate ruling (`reviews/done-sweep/batch13-ruling-b.md` B3), in the same change that marks APIPE-31 done: its Goal (`texture.rs`:65 and :208 unchecked) is what 66948c6 fixes, and `reviews/b13-fixes-pr547-review.md` (G12) approves closing it here; merged in #547 (main 0a6615c9), the Decision Maker's clearance at f83b4990 on 9a64816a. Every dependency is `done`.
 
 ### APIPE-26 Release-cook test that pins the collider wiring in `write_release`
 
@@ -1459,6 +1466,121 @@ under the project root (path, size, modification time) with the state before; it
 test fails when the tool leaves any new file under the project root.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+### APIPE-29 Bounded clip decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ANIM-06 ruling (`reviews/done-sweep/batch11-ruling-b.md` B2), like AUD-16.
+`content.rs` loads runtime content with `CompressedClip::decode(...)` and then `clip.to_ir()`.
+`decode` allows a `frame_count` up to `u32::MAX` with 0-bit channels, and `to_ir` allocates
+`frame_count` keys a track, so about 60 bytes can ask for about 16 GiB. Cap `frame_count` against
+duration × rate and the expansion against a budget.
+
+**Tests.** A crafted clip with a huge frame count and 0-bit channels is refused before it
+allocates.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (animation import).
+
+### APIPE-30 Per-host step keys use the full host triple and a maths fingerprint in every build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | APIPE-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-09 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B4). `Cooker::step_runner`
+builds the `PerHost` tag as `ARCH-OS host_math_hex()`, but its comment claims the host's triple and
+maths fingerprint. The tag leaves out the C runtime, which `host_triple()` includes and the audio
+and collider cooks use, so a gnu and a musl build on one architecture share keys while their libm
+can differ; and `host_math_hex()` is `none` without the `opus` feature. Use `host_triple()` and a
+fingerprint that does not depend on the `opus` feature, and fix the comment.
+- Doc nit for the same change: `double_cook` calls `register_sources`, so "writes no database
+  record" holds for cook records only.
+
+**Tests.** The per-host tag names the C runtime, and its maths fingerprint is not `none` in a
+build without `opus`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (shared cache).
+
+### APIPE-31 Bounded cooked texture decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | APIPE-21 | done |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
+P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
+texel size in `usize`, and `CookedTexture::decode` accepts any non-zero `u32` width and height:
+at 2^31 × 2^31 (RGBA8, RGBA16F) or `u32::MAX` (BC) a debug build panics on overflow and a
+release build wraps and accepts an empty level, which `decode_blocks` then turns into an
+allocation near 2^64. The arithmetic came from 5e0f6c19 and APIPE-21 moved it unchanged. Cap
+width and height (16384, the cook's own limit, or the renderer's device limit), compute level
+sizes with checked `u64` arithmetic, and add MTEX to `tests/robustness.rs`.
+
+**Tests.** A crafted 2^31 × 2^31 `MTEX` is refused in debug and release; MTEX joins the
+robustness run.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked formats).
+
+**Built.** The same defect as APIPE-25, which this change also covers.
+- `euc_asset_format::MAX_TEXTURE_PIXELS` is 16384 × 16384, the cook's own limit on an image.
+  `euc_asset_pipeline::MAX_IMAGE_PIXELS` is now defined as it, so the two cannot drift.
+  `CookedTexture::decode` refuses a top level with more pixels before it reads a level. The cap
+  is on pixels, not on each side, because that is what the cook allows: a 32768 × 8192 image
+  cooks, and a per-side cap would refuse that cooked texture. Whether a device can create a
+  texture stays the renderer's check.
+- `TextureFormat::level_bytes` returns `Option<usize>`, computed in `u64` with `checked_mul`.
+  `None` never matches a level's length.
+- `level_rgba8`'s block decode and `level_rgba16f`'s BC6H decode size their output with checked
+  arithmetic, and refuse past the cap. This covers a `CookedTexture` built in code, which
+  `decode` never saw. The block decode's own size check is checked arithmetic too.
+- Tests:
+  - `a_texture_too_large_to_size_is_refused` (`euc_asset_format`): 2^31 × 2^31 and
+    `u32::MAX` × `u32::MAX` with one empty level, in every format, are refused by `decode`. A
+    level read then refuses, or returns the stored bytes. At the cap the header passes, and one
+    pixel over it is refused. The test passes in debug and release builds.
+  - MTEX joins `euc_asset_pipeline/tests/robustness.rs`: an uncompressed cook and a block cook,
+    each decoded and every level read.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): filed by `reviews/done-sweep/batch13-ruling-b.md` B3, its fix 66948c6 (MTEX sizes checked and capped at 16384 × 16384; MTEX in the robustness run) approved in `reviews/b13-fixes-pr547-review.md`; the old-code run fails as it should in debug (overflow) and release (accepted) (`ci-logs/b13-oldcode-66948c60.log`:34 to :67); merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
+
+### APIPE-32 A cap on the `.mtl` bytes one OBJ import reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.3), from
+`reviews/apipe02-pr532-review.md` T7: on a case-insensitive file system each spelling of one `.mtl`
+name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a file of up to `MAX_OBJ_BYTES`.
+Memory stays bounded, but the reading can take hours. Cap the total `.mtl` bytes read per OBJ
+import (for example at `MAX_OBJ_BYTES`).
+
+**Tests.** An OBJ naming one `.mtl` in many spellings is refused once the total read passes the cap.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers).
+
+### APIPE-33 The robustness bound sees refused requests, and the nightly run checks overflow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.4).
+`CountingAllocator::alloc` records a size only when `System.alloc` returns non-null
+(`euc_memory/src/global.rs`:470 to :477), so a decoder on a fallible path that is refused on the test
+machine passes, yet on a machine with more memory the same input is granted: `fetch_max` the
+requested size before calling `System.alloc` (euc_memory, the architect's area). `gate.import_robustness`
+runs `cargo test --release` (`verify/gates/engine.ron`:110), and the workspace sets no
+`overflow-checks`, so the nightly run cannot see an arithmetic overflow: drop `--release` or pass
+`--config profile.release.overflow-checks=true` (a `verify/gates` change, signed in advance by the
+qa-lead in the ruling).
+
+**Tests.** A refused oversized request still raises `largest_allocation`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (robustness).
 
 ## Module rules for implementers
 

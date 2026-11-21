@@ -116,7 +116,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-02 | review |
+| P3c | S | ISO-02 | done |
 
 **Scope.** `Ramp` (a few colour steps, built by hand or generated with a hue shift toward warm
 lights and cool shadows) and shading from the coarse normal and a sun direction into ramp steps,
@@ -141,11 +141,13 @@ whole pixels in four directions shades identically; the matrix holds each thresh
 floor lit 0.4 of a step takes the upper step at exactly 6 of 16 pixels with dither and none
 without; hash goldens with dither on and off; the setting applies.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-04 Shadows, edges and ambient occlusion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-03 | review |
+| P3c | M | ISO-03 | done |
 
 **Scope.** Long hard shadows from one sun direction (casters projected onto the ground and onto
 other primitives through the depth buffer), depth-edge outlines and rims (`iso.edge_outlines`,
@@ -173,11 +175,13 @@ of a block in it, not open ground or the tower's top; a disc's sides are outline
 is a rim, its middle and the setting off are untouched; a wall's foot is occluded and open
 ground and a flat top are not; hash goldens with no pass, each pass alone and all three.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-04.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-05 Figures from bones
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-02 | review |
+| P3c | M | ISO-02 | done |
 
 **Scope.** A small rig (bones with lengths and primitives attached) posed per frame from keyed
 poses, drawn as ISO-02 primitives, so one rig gives every facing; timed notifies on clips (a
@@ -214,11 +218,13 @@ facing; bad bones and parts are refused; looping notifies fire once per crossing
 clip that does not loop fires its end once; a figure draws into a frame and differs by
 facing.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-06 Chunk baking
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-04 | review |
+| P3c | M | ISO-04 | done |
 
 **Scope.** Static scenery drawn once per world chunk into cached colour and depth rasters the
 first time a chunk comes near the view, kept (with a memory budget and eviction), and composed
@@ -252,6 +258,8 @@ shows seen ground, fogs unseen ground and dithers the falloff ring.
 The GPU path, ISO-07, was split on 2026-11-07, after Ollie decided the Open question (analytic: instanced quads with
 analytic depth in the fragment shader), into ISO-07a to ISO-07e below. The CPU path stays the
 reference: each part is checked against it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C1, with the architect sign-off (delegated) for the `("euc_iso", "euc_tilemap")` peer row in `engine/layers.ron` (8fdf0569), void if `euc_tilemap` ever depends on a rendering crate, and both module specs now naming the edge; record `reviews/done-sweep/ISO-06.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ISO-07a GPU primitives with analytic depth
 
@@ -441,7 +449,7 @@ still matches the CPU on them. ISO-13 brings the new features to the GPU.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-06 | review |
+| P3c | M | ISO-06 | done |
 
 **Goal.** A house, tree or car appears whole once the ground it stands on has been seen, and
 until then the ground behind it shows: a hidden roof never hides newly seen road.
@@ -516,11 +524,13 @@ the same bands. A frame without the layer skips a texel that is not nearer befor
 as before. Tests as listed; every earlier test, golden and bench passes unchanged (GPU tests
 skipped here: no adapter).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C2 (sample, passed); record `reviews/done-sweep/ISO-08.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
+
 ### ISO-09 Flutter and decals in baked chunks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-08 | review |
+| P3c | M | ISO-08 | done |
 
 **Goal.** Baked scenery with parts that move (leaves and grass tufts swaying at about 8 steps a
 second) and marks added after the bake (a stain on the ground), without baking again.
@@ -590,11 +600,13 @@ applied in the order they were added.
 time at bake, so each texel keeps its own; a chunk's bytes count its flutter texels. Tests as
 listed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C6; record `reviews/done-sweep/ISO-09.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
+
 ### ISO-10 Ground pass
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, ISO-03 | review |
+| P3c | S | ISO-06, ISO-03 | done |
 
 **Goal.** Textured terrain (grass, dirt, sand, road markings, water that moves) as the floor
 under everything, coloured per pixel by the game, live or baked.
@@ -654,11 +666,13 @@ calls it once a pixel of its raster, at bake.
 
 **Built (review).** As above, in `ground.rs` and `bake.rs`. Tests as listed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C4; record `reviews/done-sweep/ISO-10.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
+
 ### ISO-11 Cut-away and x-ray
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-08 | review |
+| P3c | S | ISO-08 | done |
 
 **Goal.** Roofs and canopies in front of the player thin to a dither inside an ellipse around
 them, and the player and close chasers show as a dithered silhouette through anything in front.
@@ -715,6 +729,8 @@ under layer; only one layer falls through, so a cut roof over a nearer wall show
 `cut_near` also takes the projection (the dither is fixed to the world), and the cut skips
 texels no higher than `above`, since in this view the ground in front of a point is nearer than
 it too.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C7; record `reviews/done-sweep/ISO-11.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ISO-12 Pose blend and bone mask
 
@@ -805,7 +821,7 @@ not use them are unchanged, byte for byte; ISO-13 brings them to the GPU.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-03 | review |
+| P3c | S | ISO-03 | done |
 
 **Goal.** Dusk and night over a run: the picture dims and cools, with soft pools of light round
 the player and each flare, given in world metres so the projection squashes them for free.
@@ -867,11 +883,13 @@ costs (the game measured 1.5 ms for its own on one thread).
 **Built (review).** As above, in `light.rs`. Tests as listed. The canvas's own 2D lights stay
 as they were; these are for an iso frame.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; its clippy run is `ci-logs/done-sweep/extra-b12.log`:22 to :25; record `reviews/done-sweep/ISO-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-15 Side paint and shadow receivers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-04, ISO-10 | review |
+| P3c | S | ISO-04, ISO-10 | done |
 
 **Goal.** A gabled roof's ends in the wall's colour without an extra primitive, and shadows
 from rough stand-in casters that fall only where they should (the ground), not on the props'
@@ -919,6 +937,8 @@ impl IsoFrame {
 ground flag is set by the ground pass only, so a ground made of boxes needs `Paints`.
 
 **Built (review).** As above. Tests as listed. Every earlier golden passes unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C2 (sample, passed), with its Review caveat added to the module spec; record `reviews/done-sweep/ISO-15.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ISO-16 Baked shadows of static scenery
 
@@ -974,7 +994,7 @@ sun needs a new cache.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, KERN-22 | review |
+| P3c | S | ISO-06, KERN-22 | done |
 
 **Goal.** `compose` split by row bands over the job pool, as `draw_parallel` is.
 
@@ -1006,11 +1026,13 @@ cover it.
 
 **Built (review).** As above. Tests as listed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C6; record `reviews/done-sweep/ISO-17.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
+
 ### ISO-18 Surface grain on ramp paint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-03 | review |
+| P3c | S | ISO-03 | done |
 
 **Goal.** Planks along a wall, tile courses on a roof and bark from noise in the ramp-step choice,
 so ramp-painted surfaces do not read as an even checker.
@@ -1055,11 +1077,13 @@ used it. A ramp without grain shades as before, bit for bit.
 
 **Built (review).** As above. Tests as listed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B8 (sample, passed); record `reviews/done-sweep/ISO-18.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-19 A ground layer under the two
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-08, ISO-10 | review |
+| P3c | S | ISO-08, ISO-10 | done |
 
 **Goal.** Where an unseen tree stands in front of an unseen house, the pixel still falls through
 to ground, not fog.
@@ -1100,6 +1124,8 @@ impl ChunkCache { pub fn with_ground_layer(self) -> Self; pub fn has_ground_laye
 unchanged.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C5; record `reviews/done-sweep/ISO-19.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ## From the fourth round of feedback (ISO-20 to ISO-22)
 
@@ -1172,7 +1198,7 @@ fell from 5.9 to 12.2 ms to 1.5 to 2.5 ms, of which `compose_parallel` is 1.2 to
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-18, KERN-22 | review |
+| P3c | S | ISO-18, KERN-22 | done |
 
 **Goal.** `shade` by row bands over the job pool, as `light_parallel` is.
 
@@ -1201,6 +1227,8 @@ step offset, four kernel modes).
 **Done when.** As ISO-14.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C6; its clippy run is `ci-logs/done-sweep/extra-b12.log`:22 to :25, and `euc_iso` has not changed since; record `reviews/done-sweep/ISO-21.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ISO-22 Shading baked with the chunks
 

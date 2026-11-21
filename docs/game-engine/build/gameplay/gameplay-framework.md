@@ -168,7 +168,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
 
@@ -178,11 +178,13 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 **Review.** No unseeded randomness.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B8 (read in full); record `reviews/done-sweep/GAME-08.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### GAME-09 Projectiles, ballistics and melee
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
 sweeps on animation notifies (the slice's melee weapon).
@@ -192,6 +194,8 @@ sweeps on animation notifies (the slice's melee weapon).
 **Done when.** `cargo test -p euc_gameplay_weapons -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Same sweep code on client and server.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/GAME-09.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-10 Interaction and pickups
 
@@ -870,7 +874,6 @@ tests pass in spatial mode.
   - Document that the last pawn wins when several pawns share an owner.
   - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
 
-
 ### GAME-42 Emit gameplay loudness
 
 | Milestone | Size | Depends on | Status |
@@ -943,12 +946,11 @@ behind a wall while a silent one does not, a half-speed walker (a step every 0.8
 wall is never dropped over 10 s and reaches client 0 at server tick 233, before its first
 footstep at 280, and the gather runs after both loudness systems.
 
-
 ### GAME-14 Anti-cheat validation data
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-08 | review |
+| P3b | M | ACHT-01, GAME-08 | done |
 
 **Goal.** Weapons and movement publish the limits validators check (fire rate, spread bounds, max
 speeds per mode) as data.
@@ -980,7 +982,7 @@ xtask -- ci` (corrected by the plan ruling).
     compares before it writes, so it allocates only on a change, and every change bumps the
     generation in the same tick.
   - A decrease holds the previous envelope for the pawn's `stop_time` in ticks, rounded up, plus
-    one, counted by the system's own tick so it does not depend on what else the game installs.
+    one, counted in the server tick (`ServerInputs::tick`; ACHT-02, C1).
   - The tick rate is the physics world's; a change recomputes every tick count.
   - `envelope` per mode is lenient. Acceleration is the fastest of speeding up, braking and
     turning round (`2 × speed / turn_time`, which movement uses). Falling keeps a slide's speed,
@@ -1011,6 +1013,8 @@ xtask -- ci` (corrected by the plan ruling).
     - 1.5 times the base envelope after the hold is caught.
     - Shots 6 ticks apart at 600 rpm are clean, and 2 apart are caught.
     - A weapon with no limits gives three `Info` "no data" findings and no violation.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A6, with the security sign-off (delegated) for the `euc_anticheat` test-only changes; record `reviews/done-sweep/GAME-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-15 Vehicle seats, mounts and races
 
@@ -1106,7 +1110,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-07, GAME-12, VER-04 | review |
+| P3b | M | GAME-07, GAME-12, VER-04 | done |
 
 **Goal.** A pawn has one eye, a pure function of its replicated state, and the first-person camera,
 every weapon delivery and bots' aim start from it, standing or crouched. Today the camera's eye is
@@ -1256,7 +1260,9 @@ and VER-04 checking every case's eye. Mutations caught: `eye_of` without the cro
 aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
 presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
 The NETC-06 Review and GAME-13 Goal (pawn; its fire claims are GAME-38) now require the server to use `aim_of` on replicated pawn state
-and `PawnEye` to be replicated. Provisional on: VER-04 (review).
+and `PawnEye` to be replicated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C7; record `reviews/done-sweep/GAME-26.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye
 
@@ -1523,7 +1529,7 @@ in the engine pushes a settings change into it yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09, ECS-18 | review |
+| P3b | S | ECS-09, ECS-18 | done |
 
 **Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
 each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
@@ -1542,11 +1548,13 @@ and 10.6.
 
 **Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 (review).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B7 (doubled sample, read in full); record `reviews/done-sweep/GAME-31.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### GAME-32 Sight-blocking volumes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | VFX-11 | review |
+| P3b | M | VFX-11 | done |
 
 **Scope.** The gameplay authority VFX-11 draws (VFX-D6). A `SightBlocker` component holds an
 `euc_math::SightVolume` computed from replicated spawn data and the tick by one function the
@@ -1570,6 +1578,8 @@ The Scope's client emitter is only half built. `euc_gameplay` is `shared`, and t
 `euc_gameplay_net/src/sight.rs` adds `NetSightBlocker`, a snapshot component for all clients. Its centre is `f64` bits and its start tick an `i64`, since reflection has no `u64`; everything else is raw `f32` and `u32`. It also adds `make_networked_smoke` and the client's `gameplay_net.follow_sight_blockers`.
 
 In the bot test, the bot first sees its target at tick 78, the 38th tick of the 60-tick fade. That is the first tick at which the core line's depth, 6 × (ticks left) / 60, falls below −ln(0.1) ≈ 2.303. The gameplay tests (`a_bot_behind_smoke_does_not_see_its_target_until_it_thins`, `the_threshold_line_matches_the_opacity_vfx_draws_at_floor_one`, `a_volume_grows_holds_and_thins_by_tick`, `a_smoke_emitter_follows_its_volume`), `server_and_client_volumes_are_bit_equal_at_a_tick` (a sphere and a rotated box, every tick of their lives) and `smoke_spawn_data_round_trips_exactly` pass. The new public API (`SightBlocker`, `SmokeSpawn`, `SightBlocking`, `SightBlockers`, `EqsEnv::sight_blockers`, `NetSightBlocker`) is for a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C3 (sample, passed), with the API the Built paragraph names reviewed (delegated) and GAME-47 filed; both `sight` binaries pass on the efaf3d8f log; record `reviews/done-sweep/GAME-32.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### GAME-33 Top-down movement crate
 
@@ -1997,7 +2007,7 @@ Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-31 | review |
+| P3b | S | GAME-31 | done |
 
 **Scope.** A save holds a tombstone list: the guids of authored or derived persistent entities
 destroyed before it was taken. When the level, or a streamed cell, loads, the entities on the
@@ -2037,6 +2047,8 @@ After review (`reviews/game43-pr402-review.md`):
   the save holds it, not as the level authored it. This is tested by
   `an_in_place_load_reports_entities_destroyed_after_the_save`.
 - WPART-13 now depends on GAME-43, because its cell deltas take the tombstones over.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B2; record `reviews/done-sweep/GAME-43.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-44 Client smoke follows its gameplay volume
 
@@ -2109,6 +2121,27 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 **Tests.** A burning effect against a fire resistance of 0.5 halves the damage and logs `Damaged`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (damage).
+
+### GAME-47 Smoke spawns share VFX's validity rule; the blocking depth through `det::ln`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | GAME-32 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-32 done ruling (`reviews/done-sweep/batch13-ruling-c.md` C3). Add one predicate in
+`euc_math` (for example `SightVolume::is_valid`): finite centre, size and `core_depth`, no
+negative size, and a unit rotation within a stated tolerance. `smoke_volume` returns `None` for a
+spawn whose volume fails it, so the volume neither blocks sight nor draws, and
+`NetSightBlocker::spawn` returns `None` for such a spawn. `SightBlocking::blocking_depth` uses
+`euc_math::det::ln`, not the platform's `f32::ln`, so a replay on another OS keeps its boundary
+ticks. Optional: `sight_blocked` reads the tick's `SightBlockers` resource instead of collecting
+and sorting the blockers again on every call. VFX-22 refuses with the same predicate.
+
+**Tests.** A spawn with an infinite `core_depth`, and one with a non-unit rotation, blocks nothing
+in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it empty;
+`blocking_depth` equals `-det::ln(1 − opacity)` to the bit in strict mode.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
 ## Module rules for implementers
 

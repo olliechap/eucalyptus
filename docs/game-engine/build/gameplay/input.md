@@ -24,7 +24,7 @@
   (INPUT-03, review).
 - `latch.rs`: `LookLatch` and `LatchedView`; `InputRuntime::look` and `late_latch`, run by
   `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
-  `input.late_latch` live (INPUT-02, review).
+  `input.late_latch` live (INPUT-02, done).
 - `mouse.rs`: `MouseSensitivity` from `input.mouse.cm_per_360` and `input.mouse.dpi` (live),
   and `LookLatch::set_sensitivity` (INPUT-04, done).
 - `glyphs.rs`: `InputGlyphs` (glyphs by the player's last device family), `GlyphSet` art as data

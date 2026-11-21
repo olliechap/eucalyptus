@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review), hydrology and biomes (PROC-07, review), scatter (PROC-08, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -335,7 +335,7 @@ machine), against the 20 ms target. Choices:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-02, KERN-03 | review |
+| P4 | L | PROC-02, KERN-03 | done |
 
 **Goal.** A compiled graph runs over a region tile by tile on kernel jobs, with results memoised in
 memory, and gives the same bits for any tile size, worker count and job order.
@@ -480,6 +480,8 @@ the API block says. Choices and differences from the module spec's sketch:
 - `EvalMode::Runtime`'s budget is carried but not enforced: enforcing it needs kernel time and is the
   runtime payload's job (PROC-16). A runtime run does refuse offline-only nodes.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/PROC-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### PROC-04 Proc DDC
 
 | Milestone | Size | Depends on | Status |
@@ -495,7 +497,7 @@ Gate: hit and invalidation tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-03, MATH-03 | review |
+| P4 | M | PROC-03, MATH-03 | done |
 
 **Goal.** The first batch of the node library: graphs can make noise terrain and masks, reshape and
 combine them, and measure slope, curvature and distance, each node proven against the tiling gate.
@@ -591,14 +593,15 @@ the pinned hashes.
   gate, the simplest ones fewer than five.
 
 Still open:
-- Person check: approve the two pinned noise hashes in `tests/nodes.rs` as the first goldens of the
-  node library.
+- Person check (delegated, Decision Maker, 2026-11-21): the two pinned noise hashes in tests/nodes.rs as the node library's first goldens: met; noise_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-79325fa8.log L7150) and release (extra-b12.log), and one_octave_of_noise_is_the_math_crates_noise_at_the_world_position ties them to euc_math; other CPUs are PROC-11's. reviews/done-sweep/batch12-ruling-b.md B6.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B6 (sample, passed), with the pinned noise hashes approved (delegated); the release run is `ci-logs/done-sweep/extra-b12.log`:2 to :5; record `reviews/done-sweep/PROC-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### PROC-06 Erosion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-05 | review |
+| P4 | L | PROC-05 | done |
 
 **Goal.** Thermal and hydraulic erosion as offline nodes: the bit-exact CPU reference a later GPU
 version must reproduce, tiled with exact halos.
@@ -689,14 +692,16 @@ against. Choices:
   unchanged to the bit (a `−0` stays `−0`).
 
 Still open:
-- Person check: approve the two pinned erosion hashes in `tests/erosion.rs` as the CPU reference.
-- Person check: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+- Person check (delegated, Decision Maker, 2026-11-21): the two pinned erosion hashes in tests/erosion.rs as the CPU reference a GPU version must reproduce: met; erosion_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-cf7150da.log L7218) and release (ci-logs/done-sweep/extra-b13-proc06.log:10, :16); only + − × ÷, min, max and sqrt per cell, single-threaded, fixed order; the halo is exact (erosion_passes_the_tiling_gate, L7220). reviews/done-sweep/batch13-ruling-c.md C4.
+- Carried to PROC-11 (delegated review, Decision Maker, 2026-11-21): PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C4 (sample, passed; held for evidence, now met), with the two pinned erosion hashes approved (delegated); the release run is `ci-logs/done-sweep/extra-b13-proc06.log`:10, :16, and the look and tuning are carried to PROC-11; record `reviews/done-sweep/PROC-06.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### PROC-07 Hydrology and biomes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-06 | review |
+| P4 | M | PROC-06 | done |
 
 **Goal.** Graphs can find where water goes (lakes, catchments, rivers) over a whole domain and
 classify the land into biomes from temperature, moisture, slope and water.
@@ -767,7 +772,7 @@ through `every_built_in_node_passes_the_tiling_gate`.
 order; the biome table names no game's content; the global node's dependence on the region is
 stated where a graph author will read it.
 
-**Built (review).** Provisional on: PROC-06 (review). Five nodes, as above. Choices:
+**Built (review).** Five nodes, as above. Choices:
 
 - **Hydrology is one global, offline node.** Flow accumulation needs the whole catchment, so the node
   runs once over the requested region grown by its readers' margin, and tiled nodes read windows of
@@ -796,13 +801,15 @@ stated where a graph author will read it.
   and temperature from anything but altitude and latitude.
 
 Still open:
-- Person check: approve the two pinned hydrology hashes in `tests/hydrology.rs`.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the two pinned hydrology hashes in tests/hydrology.rs: met; hydrology_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-9a64816a.log L7236) and release (ci-logs/done-sweep/extra-b13-proc06.log:21, at efaf3d8f, with euc_procgen*, euc_math and euc_kernel unchanged to 9a64816a); the flood is ordered by total_cmp then cell index, catchments are summed in f64 in reverse flood order, and the node uses only + − × ÷, sqrt, ceil, min and max, single-threaded; its input is PROC-05's pinned noise. reviews/done-sweep/batch14-ruling-c.md C9. The `euc_procgen` release run is ci-logs/done-sweep/extra-b14.log:105 to :128.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C9, with its person check met (delegated); the release run of `euc_procgen` is `ci-logs/done-sweep/extra-b14.log`:105 to :128 at 9a64816a (`tests/climate.rs` :110, `tests/nodes.rs` :120) and of `euc_procgen_nodes_offline` `ci-logs/done-sweep/extra-b13-proc06.log`:2 to :27; record `reviews/done-sweep/PROC-07.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### PROC-08 Scatter nodes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-07 | review |
+| P4 | M | PROC-07 | done |
 
 **Goal.** Graphs can scatter props and foliage: evenly spaced points thinned by density and
 exclusion masks and by other scatters, filtered by rules, and turned into placements with stable
@@ -894,7 +901,7 @@ In `tests/scatter.rs`: `points_keep_their_spacing_and_fill_the_region`,
 **Review.** No point depends on the tile it was computed in; ids are unique within a set and do not
 contain the seed or the tile; nothing iterates a hashed container (the buckets are `BTreeMap`s).
 
-**Built (review).** Provisional on: PROC-07 (review). Point sets, placements and five scatter
+**Built (review).** PROC-07 is done. Point sets, placements and five scatter
 nodes. Choices:
 
 - **Stable ids name a cell of the node's own lattice, not a tile and a local index.** The module spec
@@ -921,9 +928,11 @@ nodes. Choices:
   blends before the scatter).
 
 Still open:
-- Person check: approve the stable-ID rule (ids from the node's lattice cell) against the module
-  spec's "Overrides and stable IDs", which a person must update or reject.
-- Person check: approve the pinned scatter hash in `tests/scatter.rs`.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the stable-ID rule (ids from the node's lattice cell) against the module spec's "Overrides and stable IDs": met; approved, and the spec now describes it. OutputElementId::in_cell (points.rs:27 to :34) mixes only the node's stable id, the lattice cell and an index, never the seed or the tile; SpatialSet::new refuses a repeated id (points.rs:162); a kept element keeps its id and position through a density or scale change (ids_name_lattice_cells_and_survive_a_parameter_change, ci-logs/done-sweep/main-ci-cd2c9ecc.log L7196) and the scatter is the same for any tiling and lattice resolution (L7206; release ci-logs/done-sweep/extra-b15.log:253). Patches keyed by these ids are scoped by PROC-10. reviews/done-sweep/batch15-ruling-c.md C4.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the pinned scatter hash in tests/scatter.rs: met; scatter_output_is_pinned (229 points, 75593e45…15f66f4) passes in debug (ci-logs/done-sweep/main-ci-cd2c9ecc.log L7202) and release (ci-logs/done-sweep/extra-b15.log:248); the scene is one poisson node with no mask or noise, and its bits come from integer hashing (HashRng, mix64), IEEE + − × ÷ and floor, and BLAKE3 over canonical order, with powi(2) only in distance comparisons (filed as PROC-19). reviews/done-sweep/batch15-ruling-c.md C4.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C4, with both person checks met (delegated), the module spec's stable-ID rule updated, the cross-OS hash run carried to VER-23, and PROC-18 and PROC-19 filed; its release run is `ci-logs/done-sweep/extra-b15.log`:98 to :263; record `reviews/done-sweep/PROC-08.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### PROC-09 Spline and highway nodes
 
@@ -942,7 +951,10 @@ Still open:
 | P4 | L | PROC-04, ADB-06 | todo |
 
 **Scope.** Baking graph output to assets with provenance, hand overrides that survive re-bakes, and
-orphan reports. Gate: the override survival test.
+orphan reports. Gate: the override survival test. Patches are keyed by the bake (graph instance and
+region) and the element's `OutputElementId`: ids are unique only within one node's output over one
+world lattice (PROC-08), and they survive a reseed while the element moves within its cell, so a
+patch records the element's position and the orphan report flags one that moved beyond its cell.
 
 **Spec.** Task slicing step 6.
 
@@ -956,6 +968,9 @@ orphan reports. Gate: the override survival test.
 with golden hashes. Game-specific graphs live in the game.
 
 **Spec.** Task slicing step 7.
+
+Still open:
+- Person check: PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
 
 ### PROC-12 Agent surface
 
@@ -1019,6 +1034,38 @@ server agree; the runtime budget holds.
 surface, whole-world regeneration under 10 minutes, runtime generation for online updates.
 
 **Spec.** Evolution path v3.
+
+### PROC-18 Scatter alignment to the ground and clustering
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PROC-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4), for What to build item
+7's "alignment, clustering", which PROC-08 did not build. A placement can align to the ground's
+normal (a weight between up and normal); a clustered scatter places parents, then children within a
+radius, with ids from the parent's cell and the child's index (the `index` argument
+`OutputElementId::in_cell` already has).
+
+**Tests.** Both pass the tiling gate; an aligned placement's up vector follows the weight.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (item 7).
+
+### PROC-19 Scatter distances without `powi`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PROC-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4, C10). `euc_procgen` is a
+shared crate whose output is pinned; Rust documents `powi`'s precision as unspecified.
+`src/nodes/scatter.rs`:195, :259 and :459 use `d * d` in place of `.powi(2)`.
+
+**Tests.** `scatter_output_is_pinned` is unchanged.
+
+**Review.** Nothing in `euc_procgen` calls `powi` or a platform transcendental on an output path.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (determinism).
 
 ## Module rules for implementers
 

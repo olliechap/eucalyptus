@@ -248,7 +248,7 @@ the executor, decides what may overlap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | ECS-02, MEM-02 | review |
+| M1 | S | ECS-02, MEM-02 | done |
 
 **Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
 
@@ -264,11 +264,13 @@ in 3 archetypes); existing storage tests still pass.
 
 **Review.** Allocation goes through `euc_memory` with the `Ecs` tag, so budgets see it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B7, with ECS-29 filed; record `reviews/done-sweep/ECS-05.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
+
 ### ECS-06 Per-job command buffers and lock-free entity reservation
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | ECS-04 | review |
+| M1 | M | ECS-04 | done |
 
 **Goal.** Systems running in parallel can reserve entity ids and record structural changes without a
 lock, and the result is the same as a single-threaded run.
@@ -292,6 +294,8 @@ and 8 workers when `ExecutorMode::Deterministic`).
 **Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** Atomics use the weakest correct ordering with a comment saying why.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-a.md` A3, with ECS-26 amended for Parallel mode's spawn ids; record `reviews/done-sweep/ECS-06.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ECS-07 Reflection bridge for components
 
@@ -1340,7 +1344,7 @@ fixtures, or the 500k server shard, put the gather near its budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-16 | review |
+| P3b | M | ECS-16 | done |
 
 **Goal.** A world snapshot is a complete in-session state: components holding `Entity` round-trip
 through it, and after any restore the world hands out exactly the ids the live world would.
@@ -1434,9 +1438,9 @@ the field. The tests are in `tests/entity_refs.rs` (`agent_json_matches_for_serd
 needs the `tools` feature, so a bare `cargo test -p euc_ecs` skips it; the workspace test runs it through `euc_engine_mcp`'s feature unification), `euc_verify`'s `determinism.rs` and `euc_script`'s `tests.rs`.
 `WITHOUT_HIERARCHY_MSNP` is unchanged.
 
-**Still open.** Generations wrap after 2^32 reuses of one slot: `wrapping_add(1).max(1)` reuses
-generation 1, which breaks module rule 3 for a slot reused at a high rate over long uptime. Not
-this WP's; it needs its own.
+**Still open.** Generations wrap after 2^32 reuses of one slot: filed as ECS-27 (`reviews/done-sweep/batch11-ruling-a.md` A4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-a.md` A4, with ECS-27 filed for generation wraparound; record `reviews/done-sweep/ECS-21.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ECS-22 One canonical name per reflected component
 
@@ -1677,7 +1681,7 @@ into it.
     same order (module spec item 16). The alternative is a checksum that ignores row order,
     together with systems that do not depend on it.
 
-  Generation wraparound stays ECS-21's open item.
+  Generation wraparound is ECS-27.
 - **Gate:**
   - `bench_rollback_8` (the prediction spec's row);
   - a checksum test of two worlds that took different mispredicted histories;
@@ -1727,7 +1731,7 @@ nothing after warm-up.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | ECS-04 | todo |
+| P3b | S | ECS-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
 has one command-buffering system, and the first wave has none, so nothing checks the property that
@@ -1737,13 +1741,69 @@ in finish order.
   the system table, so a world whose schedule panicked silently runs no-ops if a caller catches the
   panic and goes on. Either restore the bodies on unwind, or document that such a world must be
   dropped.
+- Amended by the ECS-06 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A3), size XS to S: `Commands::spawn` reserves when the
+  system runs (ECS-06), so in `ExecutorMode::Parallel` two systems of one wave that spawn take ids
+  in finish order. Either hand a wave's reservations out in schedule order, or document in the
+  module spec's parallel-execution section that Parallel mode does not give the ids Deterministic
+  mode gives.
 
 **Tests.** Two or more function systems in one wave each push commands that write the same resource
 or spawn entities. A job system whose finish order differs from schedule order (Shuffle, or a
 barrier that releases the later system first) must give the deterministic mode's snapshot and
-change ticks. Reverting the sort in `execute` must fail it.
+change ticks. Reverting the sort in `execute` must fail it. The spawn case asserts whichever rule
+the amendment above chooses; the resource-writing case stays as filed.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (parallel execution).
+
+### ECS-27 Generation wraparound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ECS-21 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-21 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A4). A slot whose
+generation reaches `u32::MAX` is retired, not reused at generation 1 (module rule 3). Slot reuse
+is last-in first-out, so one hot spawn and despawn loop drives one slot's generation; at a thousand
+reuses a second it wraps in about fifty days of server uptime.
+- Retiring a slot breaks ECS-21's "the free list is a permutation of the dead indices"
+  (`check_free_list`, `free_for_snapshot`'s ascending test), so the snapshot form and its check
+  change with it. `reserve` must skip retired slots, as `spawn_now` does.
+
+**Tests.** A slot driven to the last generation is never handed out again, through `spawn`,
+`reserve_entity` and a snapshot round trip.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
+
+### ECS-28 `World::remove_value` by component path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
+Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
+so world partition can record a component the game removed (WPART-13) and a data layer's
+override can add a component and take it away again (WPART-10).
+
+**Tests.** A component removed by path and then restored. In the same change, WPART-10's
+overrides may add components, and WPART-13 may record removals.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
+### ECS-29 Run `euc_ecs`'s chunk tests under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
+`unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
+test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src/chunk.rs` or
+`storage.rs` require it.
+
+**Tests.** The Miri step runs the chunk tests when `chunk.rs` changes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
 
 ## Module rules for implementers
 

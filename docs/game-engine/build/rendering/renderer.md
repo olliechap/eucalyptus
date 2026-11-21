@@ -28,15 +28,15 @@
 - Translucency (REND-07): `translucency.rs` with `TranslucencyFeature` at `Translucency`, a CPU
   cull and back-to-front sort per view, `MATERIAL_FLAG_TRANSLUCENT`, `TranslucentDraw` and the
   default translucent pipelines, and `ForwardLight`, the sun and sky forward passes are lit by.
-- Forward lighting v2 (LGT-14, review): `forward_light.rs`, the forward-lighting contract
+- Forward lighting v2 (LGT-14, done): `forward_light.rs`, the forward-lighting contract
   (six `forward.*` graph names, `ForwardViewLight`, `ForwardLocalLight`, group 2 bindings 2..=9,
   `ForwardLightReads` with fallbacks from `GpuScene::forward_bindings`) and its CPU twin.
 - GPU scene deltas fill the RHI staging ring in place (`Device::write_buffer_with`); `FrameReport::staging`
   carries the ring's stats (RHI-06).
-- The `visbuffer` pipeline (REND-06, review): `visbuffer.rs` with `VisBufferFeature`, the id raster,
+- The `visbuffer` pipeline (REND-06, done): `visbuffer.rs` with `VisBufferFeature`, the id raster,
   GPU tile classification and the default material's resolve; `classify_tiles` is its CPU twin.
   A feature that creates `vis.ids` produces the ids instead, and the renderer classifies them;
-  geometry's culling does, with culled instances and meshlets (GEOM-13, review).
+  geometry's culling does, with culled instances and meshlets (GEOM-13, done).
 - Two-sided default materials (REND-16, done): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
 - Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the
@@ -1306,7 +1306,7 @@ refuses a non-finite `order.first`. No golden changed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-22, APIPE-17 | review |
+| P3c | M | REND-22, APIPE-17 | done |
 
 **Goal.** A sprite sheet can be any packed atlas: frames of different sizes, each with its own anchor, grouped into named clips. Each clip has one run of frames per facing, with clips of different lengths. REND-22's grid, with one frame size and equal rows, becomes one constructor over that table. Every caller in this repository, and the `2d_top_down` starter at its next bump, compiles and draws unchanged. The pub fields become private, with accessors where they still mean something.
 
@@ -1461,6 +1461,8 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 `a_packed_sheet_draws_each_frame_from_its_own_rectangle`, `a_frame_table_is_checked`,
 `with_bounds_is_bounded`, `quad_does_not_overflow`, `accessors_and_with_texture` and
 `a_grid_is_bounded_before_it_is_built` (review R1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B7 (sample, passed); `starter-check 2d_top_down` is `ci-logs/done-sweep/extra-b12.log`:26 to :33; record `reviews/done-sweep/REND-24.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### REND-23 Overlay insertion point
 

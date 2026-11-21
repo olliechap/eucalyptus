@@ -4,15 +4,15 @@
 |---|---|
 | Module spec | [networking/prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) |
 | Crates | `euc_netcode` (clock sync, NETC-01; input sending and the jitter buffer, NETC-02); `euc_netcode_macros` not built |
-| Level now | v1 started: clock sync (NETC-01, review), input pipeline (NETC-02, review) |
+| Level now | v1 started: clock sync (NETC-01, done), input pipeline (NETC-02, done) |
 | Next level | v1: 16 players at 60 Hz (P3b), rollback mode (P4), v2 at 150 players (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-`euc_netcode` has clock sync (NETC-01, review): `ClockSync`, which steers the predicted lead by time
+`euc_netcode` has clock sync (NETC-01, done): `ClockSync`, which steers the predicted lead by time
 dilation and owns the predicted tick, and `ServerTimingReport` with its bit-packed codec. It has the
-input pipeline (NETC-02, review): the `input` channel and its schemas, the client's `InputHistory`
+input pipeline (NETC-02, done): the `input` channel and its schemas, the client's `InputHistory`
 and `InputSender`, and the server's per-client `ServerInputBuffer`. It has prediction and
 reconciliation (NETC-03, review): `PredictedComponent`, the shared `Prediction` systems,
 `PredictionClient` with its history ring, sink and `ReconcileReport`, and `PredictionServer`.
@@ -26,7 +26,7 @@ physics will have snapshots and the rewind buffer (PHYS-07, PHYS-08). Settings: 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-10 | review |
+| P3b | M | KERN-10 | done |
 
 **Goal.** `ClockSync`, the client's clock controller, steers the predicted lead by time dilation
 from the server's `ServerTimingReport` at a fixed 60 Hz. It owns the predicted tick, which never
@@ -264,11 +264,13 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
   and 2.3 s at 0.02; σ = 4 ms jitter leaves 94% of frames at a scale of 1.0; a 30-tick server
   stall gives 29 holds.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A1, with the architect sign-off (delegated) for its `engine/layers.ron` row and edge and the qa-lead sign-off (delegated) for `verify/baselines/reference/euc_netcode.json`; record `reviews/done-sweep/NETC-01.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
+
 ### NETC-02 Input sending and the server jitter buffer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-01, INPUT-09 | review |
+| P3b | M | NETC-01, INPUT-09 | done |
 
 **Goal.** The client sends its unacked input frames with loss-adaptive redundancy on an
 `Unreliable` `input` channel. Per client, the server keeps a pure jitter buffer that:
@@ -278,8 +280,6 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 - builds NETC-01's `ServerTimingReport`.
 
 Every count reaches anti-cheat.
-
-**Provisional on:** NETC-01 and INPUT-09 (both at review).
 
 **Read first.**
 - `reviews/netc02-expansion-review.md`, and `reviews/input09-expansion-review.md`: the channel
@@ -491,8 +491,7 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 - A person reviews it (module rule 3).
 
 **Still open.**
-- Transport: `Packet.received_at` is the poll's `now`, so with one poll per tick the margin is
-  quantised to a tick. A transport WP stamps each datagram at read time.
+- Transport: done by TRAN-15 (per-datagram receive time).
 - P6 (NETC-10): at 128 Hz, send every second tick, with each message still carrying every tick's
   frame, to meet the 10/11 KB/s upstream row.
 
@@ -520,6 +519,8 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 - Printed: closed loop at 80 ms and σ = 4 ms connects in 0.00 s with no late tick, 94% (exact) and
   98% (quantised) of frames at a scale of 1.0; upstream 4.8 KB/s at 60 Hz; the worst-case message
   699 bytes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A3, with the qa-lead sign-off (delegated) for its `verify/baselines/reference/euc_netcode.json` row; the release bench is `ci-logs/done-sweep/extra-b14.log`:58 to :71 and `budgets-sync` :72 to :76; record `reviews/done-sweep/NETC-02.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### NETC-03 Prediction and reconciliation
 
@@ -2948,8 +2949,9 @@ the same way.
 - A skip has no side effects: it comes before `compared`, before the `ServerStateTick` label
   and before a predicted despawn's overrule, and writes nothing.
 - A skipped state's values are kept and compared, whole, with the first state inside the
-  history. Snapshot-stream states carry every component each time, but an event-stream
-  predicted component is sent only on a change.
+  history. Snapshot-stream states carry every component each time, so that state supersedes
+  them; keeping was for an event-stream predicted component, sent only on a change, which
+  NETC-31 refuses at registration.
 - `before_history` and `snaps` in `ReconcileReport`/`PredictionStats` and `netcode_prediction`;
   one `warn` line a snap streak, at most one a second in predicted ticks. The capture record
   layout does not change.
@@ -2977,7 +2979,8 @@ the same way.
 `a_resync_mid_session_skips_the_states_in_flight` (two resyncs, the second standing for a
 reconnect), `two_latency_spikes_each_recover`,
 `the_first_state_of_the_history_is_compared_and_the_one_before_is_skipped` (the boundary and
-a skip's lack of side effects), `a_value_in_a_skipped_state_is_not_lost`,
+a skip's lack of side effects), `a_value_in_a_skipped_state_is_not_lost` (replaced by NETC-31
+with `a_change_in_a_skipped_state_arrives_with_the_next_state`),
 `kept_values_are_released` and
 `a_despawn_overrule_from_before_the_history_waits_for_the_history`. The soak's row:
 `the_prediction_row_judges_skips_against_the_history_start_and_a_floor` and
@@ -3066,19 +3069,23 @@ with the `prediction` row green and no start-up `ahead` snaps.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-28 | todo |
+| P3b | S | NETC-28 | review |
 
 **Goal.** Nothing stops a game from putting a predicted component on the event stream, and
-reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. P4,
-because no engine or gameplay predicted component is on the event stream today
-(`euc_gameplay_net`'s are all on the snapshot stream); it moves up if a production one is.
+reconciliation assumes it is not. Filed by NETC-28's review (#465, P5); not fixed there. Moved
+from P4 to P3b, off the P3b → P4 gate, by the delegated ruling
+(`reviews/wp-done-and-netc31-ruling.md`, E6): games' components live in their own repositories,
+so the old trigger ("it moves up if a production one is") cannot be watched from here, the hole
+is silent data loss in a public API, and a narrowing gets dearer with every game that adopts the
+wrong shape.
 
 **What can go wrong.** A snapshot-stream state carries every predicted component of the
 entity at its tick. An event-stream component is sent only when it changes, so the newest
 value the client holds can be from an older tick than the entity's newest state. The reconciler
 compares an entity whole at one tick:
 - **Lost.** A change the client drops, or one in a state it skips and does not keep, is never
-  sent again. NETC-28 keeps a skipped state's values for this reason.
+  sent again. An event-stream value that lands with a newer snapshot state is cleared unread,
+  and the sink owns a routed component, so the client keeps the stale value silently.
 - **Wrongly corrected.** An older value compared with the history at a newer tick mismatches
   when the prediction changed it in between, and the rollback writes the old value back. A
   value NETC-28 keeps is compared, whole, with the first state inside the history, so it can be
@@ -3089,11 +3096,46 @@ compares an entity whole at one tick:
 2. Compare each component at its own tick: keep the tick each value was sent at and look up
    that tick's slot for it.
 
-**Tests.** Whichever is chosen: the event-stream `Badge` of `tests/prediction.rs` is refused at
-registration, or a change to it in a skipped state and a prediction that changes it later are
-both compared at their own ticks with no wrong correction.
+**Resolution (delegated review, 2026-11-20): option 1, at compile time** (E1 to E5). Option 2 is not
+built; a game that needs it files an engine improvement, and the new WP answers E7's three
+points (confirmed values re-applied across a late rollback, the policy for an event older than
+the ring, the capture's per-component tick) before code.
 
-**Done when.** `cargo test -p euc_netcode`; `cargo run -p xtask -- ci`.
+**Built (review).**
+- `Prediction::register<T>` holds an inline `const` assertion that `T::DESC.stream` is
+  `StreamKind::Snapshot`, naming NETC-31 and the fix; `interpolate` reaches it through
+  `register`. The signature is unchanged (`-> &mut Self`): no `Result`, no runtime path.
+- `#[derive(PredictedComponent)]` refuses `#[replicated(stream = event)]` with a spanned
+  `compile_error!` on the `event` token, so a derived type fails at `cargo check` (the const
+  assertion is post-monomorphisation and is the catch-all for a hand-written impl).
+- No runtime change: `reconcile`, rollback, the sink, the capture layout and every pin are as
+  they were. NETC-28's kept values stay; on the snapshot stream the first state inside the
+  history supersedes them. The comment at the skip says so.
+- What a game sees: for a derived type, "`X` derives `PredictedComponent` but is on the event
+  stream; a predicted component must be on the snapshot stream (NETC-31): write
+  `#[replicated(stream = snapshot)]`, or leave `stream` out"; for a hand-written impl, an
+  E0080 const-evaluation error at `register` with the same rule and fix. The fix is one line:
+  `stream = event` becomes `stream = snapshot` (or is removed).
+
+**Tests.**
+- `compile_fail` doctests: (a) a derived type on `stream = event` (`euc_netcode` crate docs);
+  (b) a derived `Replicated` on `stream = event` with a hand-written `PredictedComponent`
+  through `Prediction::register` and (c) the same through `Prediction::interpolate`, both
+  `compile_fail,E0080`. The derive's message is checked word for word in
+  `euc_netcode_macros`'s `a_predicted_component_on_the_event_stream_is_refused`, beside
+  `the_snapshot_stream_and_the_default_are_accepted`.
+- The event-stream `Badge` of `tests/prediction.rs` is gone: it is doctest (b). Its test
+  `a_value_in_a_skipped_state_is_not_lost` needed an event-stream value and is replaced by
+  `a_change_in_a_skipped_state_arrives_with_the_next_state`: a snapshot-stream `Rank` changed in a
+  skipped state reaches the client with the first state inside the history, and once the client
+  has the new value it never goes back to the old one. No other NETC-28 test changed.
+- Every engine predicted component registers unchanged; `euc_gameplay_net`'s six are on the
+  snapshot stream.
+- Mutation: the assertion removed; doctest (b) then compiles and fails as a `compile_fail`
+  test (logged in the PR).
+
+**Done when.** `cargo test -p euc_netcode -p euc_netcode_macros -p euc_gameplay_net`;
+`cargo run -p xtask -- ci`.
 
 **Review.** The choice between the options is a person's decision.
 
@@ -3534,3 +3576,58 @@ a reviewer agrees.
 session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+### NETC-41 Server teleports a client accepts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** A server that moves a predicted pawn outside its movement step (a respawn, a
+teleport, a scripted placement) tells its client, so the client takes the new pose as a
+discontinuity and not as a misprediction. Today netcode cannot tell the two apart: the client
+reconciles to the new pose as a correction, and a move past `netcode.snap_distance_m` is
+judged a snap by VER-05's soak, so a respawn in the gate soak would fail it. Filed by PHYS-25
+PR B's measurement review (R110 of `reviews/phys25-prb-measurement-plan-review.md`), after
+the soak's script found it. Options to rule on: a teleport stamp in the predicted pawn's
+replicated state that reconcile reads (a sequence number, so a lost packet cannot hide it), or
+a reliable event; and whether the drawn pose snaps or fades. A soak excuse keyed to such a
+stamp is the fallback, not the plan: R108 ruled out excusing corrections by time window.
+
+**Done when.** A plan ruling first (a replicated-state change). Then a scenario where the server
+respawns and teleports a predicted pawn under 1% loss, with no correction or snap counted for
+it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
+
+**Review.** A replication and prediction change: networking code gets a person's review.
+
+### NETC-42 Predicting against remote pawns
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** A client's prediction stops treating another player's newest received pose as where
+that player is now. Each client predicts its own pawn against the other pawns' kinematic
+proxies at their newest server pose (NETC-03, NETC-05), which is about half a round trip plus
+the snapshot interval behind the server's present. When two pawns meet, the client's pawn
+stops at, or slides along, a pose the other pawn has already left, and the server, which has
+both in the present, moves it differently: the correction that follows can be large. In
+VER-05's gate soak (100 ms round trip, 1% loss) every client's largest correction has this
+signature on today's controller: no push and no synthesised input frame near it, and the client
+drawing its pawn at the skin (0.003 to 0.02 m) from a pawn the server had up to 0.54 m away;
+the largest is 0.888 m with the soak's old script and 1.522 m with its head-on pairs (PHYS-25
+PR B's measurement review, R111; `ci-logs/phys25-prb/script-old-mover-off-a68a28ac.log` and
+`script-new-mover-off-2bdb3700.log`, the push trace's correction lines). The real-socket
+soak's largest corrections, 1.29 to 1.48 m with the old script and 1.27 and 1.71 m in two runs
+with the head-on pairs (`script-udp-new-c8526fc1.log`, `script-udp-new-2bdb3700.log`), are
+within 0.75 m of `netcode.snap_distance_m`. Options to measure: extrapolating the proxies to the predicted tick,
+softening pawn-pawn contact on the client, or leaving remote pawns out of the owned pawn's
+prediction; each against prediction parity and anti-cheat's attribution (the per-pair pawn
+policy WP filed with PHYS-25 PR B).
+Whether PHYS-25 PR B's mover changes the figures is reported with PR B.
+
+**Done when.** A plan ruling first. Then the gate soak and the real-socket soak with the largest
+correction from this cause measured before and after, anti-cheat's movement findings unchanged,
+and `cargo run -p xtask -- ci`.
+
+**Review.** A prediction change: networking code gets a person's review.
