@@ -12,8 +12,9 @@
 //! - **`check-test-hooks`** reads the feature tree of the binaries that host sessions
 //!   (`eucalyptus-mcp`, `eucalyptus-session`, `net-soak`, `euc-verify`) as cargo resolves them
 //!   for a normal build on every target (`--target all`), and fails if `test-hooks` or
-//!   `test-faults` is on anywhere in it or `euc_platform`'s `test-net` or `test-crash-gate` is
-//!   (#440 F3, L7, #465 F7, PLAT-02),
+//!   `test-faults` is on anywhere in it, `euc_platform`'s `test-crash-gate` is, or `test-net` is
+//!   on `euc_platform`, `euc_transport` or `euc_netcode` (#440 F3, L7, #465 F7, PLAT-02, NETC-44
+//!   H10),
 //!   or if `net-soak`'s tree turns `tools` on in the engine crates below it.
 
 use std::path::{Path, PathBuf};
@@ -79,6 +80,10 @@ fn parse_tree(text: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// What is wrong with one host package's tree.
+/// The crates whose `test-net` seam no session host may turn on: the platform's test sockets,
+/// transport's forced buffers (TRAN-27) and netcode's forced too-old snap (NETC-44 H10).
+const TEST_NET_PACKAGES: &[&str] = &["euc_platform", "euc_transport", "euc_netcode"];
+
 fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
     let mut found = Vec::new();
     for (package, features) in tree {
@@ -87,9 +92,12 @@ fn problems(host: &str, tree: &[(String, Vec<String>)]) -> Vec<String> {
                 found.push(format!("{host}: {package} has {hook} in a normal build"));
             }
         }
-        for hook in ["test-net", "test-crash-gate"] {
-            if package == "euc_platform" && features.iter().any(|f| f == hook) {
-                found.push(format!("{host}: euc_platform has {hook} in a normal build"));
+        for (hook, packages) in [
+            ("test-net", TEST_NET_PACKAGES),
+            ("test-crash-gate", &["euc_platform"][..]),
+        ] {
+            if packages.contains(&package.as_str()) && features.iter().any(|f| f == hook) {
+                found.push(format!("{host}: {package} has {hook} in a normal build"));
             }
         }
         if host == "euc_verify_bots"
@@ -263,7 +271,14 @@ mod tests {
             [
                 "euc_engine_mcp: euc_physics has test-faults in a normal build",
                 "euc_engine_mcp: euc_platform has test-net in a normal build",
+                "euc_engine_mcp: euc_transport has test-net in a normal build",
             ]
+        );
+        // NETC-44 H10 (#553 P6): netcode's forced too-old snap is refused on its own.
+        let snap = parse_tree("euc_netcode v0.1.0 (/n)|test-net\neuc_gameplay_net v0.1.0 (/g)|\n");
+        assert_eq!(
+            problems("net-soak", &snap),
+            ["net-soak: euc_netcode has test-net in a normal build"]
         );
         // PLAT-02: so is the crash handler's test gate.
         let gate = parse_tree("euc_platform v0.1.0 (/q)|gamepads,test-crash-gate\n");

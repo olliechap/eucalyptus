@@ -16,7 +16,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use euc_ecs::{Entity, World};
-use euc_gameplay_net::{NetWeapon, NetWeaponOf};
+use euc_gameplay_net::{NetWeapon, NetWeaponBinding, NetWeaponOf, PredictedEffects};
 use euc_netcode::{
     HitResolved, InputTraceEvent, LagCompensator, NetcodeClient, SentInput, ServerInputs,
     UnclaimedShot, CLAIM_REDUNDANCY,
@@ -141,6 +141,14 @@ wire_struct! {
         /// Each claim sent whose trace hit a replicated target (the client predicted a hit):
         /// (tick, [`claim_key`]).
         pub predicted_hits: Vec<(u64, u32)>,
+        /// NETC-44 (H4): the slot-0 shots first fired in a re-simulation that the server's state
+        /// confirmed, from the ledger's flag: (tick, shot number). They get no claim.
+        pub resim_first: Vec<(u64, u32)>,
+        /// The ticks of the slot-0 weapon's server states that did not match the prediction (a
+        /// correction or a snap), which a `resim_first` shot must follow.
+        pub corrections: Vec<u64>,
+        /// First-time claims the ledger held back as replays of a number already fired (H9).
+        pub claims_suppressed: u64,
     }
 }
 
@@ -466,6 +474,11 @@ impl ClientSendRecorder {
     /// `link` is the client's conditioner counts now, where it has a conditioner.
     pub fn begin(&mut self, netcode: &NetcodeClient, link: Option<LinkStats>) {
         netcode.set_send_record(true);
+        netcode.inspect(|_, world, _| {
+            if let Some(l) = world.resource_mut::<PredictedEffects>() {
+                l.record = true;
+            }
+        });
         self.on = true;
         self.link = link.map(|s| (s.offered, link_drops(&s)));
         self.link_every_tick = link.is_some();
@@ -481,6 +494,7 @@ impl ClientSendRecorder {
         }
         self.sent.clear();
         netcode.drain_send_record(&mut self.sent);
+        self.ledger(netcode);
         // What the conditioner did with this tick's flush.
         let (offered, dropped) = match (link, self.link) {
             (Some(now), Some((o0, d0))) => {
@@ -543,6 +557,35 @@ impl ClientSendRecorder {
         }
     }
 
+    /// Takes the ledger's record since the last tick (NETC-44, H4): the slot-0 weapon's
+    /// `resim_first` shots and corrections, and the suppressed claims so far.
+    fn ledger(&mut self, netcode: &NetcodeClient) {
+        let log = &mut self.log;
+        netcode.inspect(|_, world, _| {
+            let Some(record) = world.resource_mut::<PredictedEffects>().map(|l| {
+                log.claims_suppressed = l.claims_suppressed;
+                l.take_record()
+            }) else {
+                return;
+            };
+            let slot0 = |w: Entity| {
+                world
+                    .get::<NetWeaponBinding>(w)
+                    .is_some_and(|b| b.slot == 0)
+            };
+            for s in record.resim_first.iter().filter(|s| slot0(s.weapon)) {
+                for n in 0..s.shots {
+                    push_capped(&mut log.resim_first, (s.tick, s.shot_seq.wrapping_add(n)));
+                }
+            }
+            for &(_, tick) in record.corrections.iter().filter(|c| slot0(c.0)) {
+                if log.corrections.last() != Some(&tick) {
+                    push_capped(&mut log.corrections, tick);
+                }
+            }
+        });
+    }
+
     /// The log so far, with the conditioner's upstream drop count where the caller has it.
     pub fn log(&self, up_lost: Option<u64>) -> ClientSendLog {
         ClientSendLog {
@@ -602,6 +645,9 @@ mod tests {
             hitches: vec![(1020, 17_000_000)],
             releases: vec![1090],
             predicted_hits: vec![(1000, claim_key(0, 7))],
+            resim_first: vec![(1003, 8)],
+            corrections: vec![990],
+            claims_suppressed: 2,
         };
         assert_eq!(ClientSendLog::from_json(&client.to_json()), Some(client));
         assert_eq!((claim_key(2, 9), late_code(3, true)), (0x209, 259));

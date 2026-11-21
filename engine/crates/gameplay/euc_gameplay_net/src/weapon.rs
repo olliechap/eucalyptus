@@ -291,7 +291,13 @@ pub struct PredictedShot {
     /// plays none.
     pub effects: u32,
     pub state: KeyState,
+    /// First fired in a resimulation: the tick's first prediction did not fire it. It gets no
+    /// claim, by design (NETC-44, H1): the server already fired and traced it, and the player
+    /// never saw it.
+    pub resim_first: bool,
     seen: bool,
+    /// Already listed in the soak's record ([`PredictedEffects::take_record`]).
+    recorded: bool,
 }
 
 /// A client's ledger of predicted fire by key (GAME-38). Effects play only on a tick's first
@@ -302,12 +308,47 @@ pub struct PredictedShot {
 /// confirmed when the state matched the prediction, and otherwise decided by the server's
 /// [`NetWeapon::fired`] bit for its tick (or, past those bits, by the server's `shot_seq`). A key
 /// after it that a resimulation did not fire again is rejected; one it did stays pending.
+///
+/// It also stops a claim being sent twice for one shot (NETC-44, H9): a too-old snap writes an
+/// older weapon state in without re-simulating, so the shot counter replays numbers the client
+/// already fired and claimed. No first-time claim is made for a number a key of the same weapon
+/// on another tick already covers, unless that key was rejected ([`Self::claim_allowed`]). The
+/// keys are kept [`LEDGER_TICKS`], far past any snap's depth.
 #[derive(Clone, Debug, Default)]
 pub struct PredictedEffects {
     pub shots: Vec<PredictedShot>,
     resim_from: Option<u64>,
     /// The newest server state each weapon's keys were decided against.
     decided: Vec<(Entity, ServerStateTick)>,
+    /// First-time claims not made because another key already fired their shot number.
+    pub claims_suppressed: u64,
+    /// Whether the soak's record is kept ([`Self::take_record`]); off, nothing is listed.
+    pub record: bool,
+    record_resim_first: Vec<ResimFirstShot>,
+    record_corrections: Vec<(Entity, u64)>,
+}
+
+/// A shot first fired in a resimulation that the server's state then confirmed, for the soak's
+/// `resim_first` row (NETC-44, H4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResimFirstShot {
+    pub weapon: Entity,
+    pub tick: u64,
+    /// The first shot's sequence number, and the shots fired that tick.
+    pub shot_seq: u32,
+    pub shots: u32,
+}
+
+/// What the soak's record lists between two takes, at most this many of each.
+const RECORD_CAP: usize = 256;
+
+/// The soak's record of a client's ledger since the last take ([`PredictedEffects::take_record`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerRecord {
+    pub resim_first: Vec<ResimFirstShot>,
+    /// Each state of a weapon that did not match the prediction (a correction or a snap): the
+    /// weapon and the state's tick.
+    pub corrections: Vec<(Entity, u64)>,
 }
 
 impl Resource for PredictedEffects {}
@@ -323,6 +364,47 @@ impl PredictedEffects {
 
     pub fn count(&self, state: KeyState) -> usize {
         self.shots.iter().filter(|s| s.state == state).count()
+    }
+
+    /// Whether a first-time claim of `weapon`'s shot `shot_seq`, fired on `tick`, is made: not
+    /// when a key of the weapon on another tick, not rejected, already fired that number (a
+    /// replay after a too-old snap), which counts it as suppressed. A key the server's state
+    /// rejected leaves its numbers free, so a mispredicted shot fired again on the server's tick
+    /// still claims. The one case it can cost a claim: a misprediction's key still undecided
+    /// when a too-old snap fires its number again, whose first claim the server already counted
+    /// unmatched.
+    pub fn claim_allowed(&mut self, weapon: Entity, tick: u64, shot_seq: u32) -> bool {
+        let claimed = self.shots.iter().any(|s| {
+            s.weapon == weapon
+                && s.tick != tick
+                && s.state != KeyState::Rejected
+                && shot_seq.wrapping_sub(s.shot_seq) < s.shots
+        });
+        if claimed {
+            self.claims_suppressed += 1;
+        }
+        !claimed
+    }
+
+    /// Drops `weapon`'s confirmed keys at or before `tick` whose numbers reach `server_seq`, the
+    /// server's counter at `tick`: a counter below a number the server confirmed by then means it
+    /// started again on this entity (a respawn or reinit), so those keys no longer name its shots
+    /// and must not hold back the new ones' claims.
+    fn forget_reset(&mut self, weapon: Entity, tick: u64, server_seq: u32) {
+        self.shots.retain(|s| {
+            s.weapon != weapon
+                || s.state != KeyState::Confirmed
+                || s.tick > tick
+                || seq_after(server_seq, s.shot_seq.wrapping_add(s.shots).wrapping_sub(1))
+        });
+    }
+
+    /// The soak's record since the last take (with [`Self::record`] on).
+    pub fn take_record(&mut self) -> LedgerRecord {
+        LedgerRecord {
+            resim_first: std::mem::take(&mut self.record_resim_first),
+            corrections: std::mem::take(&mut self.record_corrections),
+        }
     }
 }
 
@@ -367,7 +449,19 @@ impl Resource for HitClaims {}
 
 /// How long ledger entries and hit claims are kept, in ticks. A key still pending after this long
 /// (no server state of its weapon arrived) is rejected.
-pub const LEDGER_TICKS: u64 = 512;
+///
+/// It is also the window [`PredictedEffects::claim_allowed`] covers (NETC-44, H11). A too-old
+/// snap replays the numbers fired between the state's tick and the client's: the client's lead
+/// (`netcode.max_lead_ms`, at most 1 s) plus the state's age when it arrived, which a live
+/// connection bounds by `net.timeout_s` (10 s by default; #553 P3). At 60 Hz, the only tick rate
+/// accepted, 720 ticks is 12 s, so every replay is covered at the default timeout; a game that
+/// raises the timeout past 11 s can see a replayed claim after a state gap that long, counted
+/// unmatched, as before.
+pub const LEDGER_TICKS: u64 = 720;
+const _: () = assert!(
+    LEDGER_TICKS * 1000 / 60 >= 1000 + 10_000,
+    "H11: the replay window covers the lead and the default connection timeout"
+);
 
 /// The ticks [`NetWeapon::fired`] remembers. The client's prediction history must fit in it
 /// ([`GameplayNetPlugin::check_prediction`](crate::GameplayNetPlugin::check_prediction)).
@@ -421,6 +515,13 @@ fn decide_by_state(
         .map(|s| s.shots)
         .sum();
     let server_seq = net.shot_seq.wrapping_sub(later);
+    ledger.forget_reset(weapon, st.tick, server_seq);
+    if ledger.record
+        && st.outcome != ServerStateOutcome::Matched
+        && ledger.record_corrections.len() < RECORD_CAP
+    {
+        ledger.record_corrections.push((weapon, st.tick));
+    }
     for shot in ledger
         .shots
         .iter_mut()
@@ -515,6 +616,27 @@ fn ledger_begin(world: &mut World, tick: u64, first_time: bool) {
         {
             decide(world, shot, false);
         }
+        if ledger.record {
+            let PredictedEffects {
+                shots,
+                record_resim_first,
+                ..
+            } = &mut ledger;
+            for shot in shots
+                .iter_mut()
+                .filter(|s| s.resim_first && !s.recorded && s.state == KeyState::Confirmed)
+            {
+                shot.recorded = true;
+                if record_resim_first.len() < RECORD_CAP {
+                    record_resim_first.push(ResimFirstShot {
+                        weapon: shot.weapon,
+                        tick: shot.tick,
+                        shot_seq: shot.shot_seq,
+                        shots: shot.shots,
+                    });
+                }
+            }
+        }
         ledger.shots.retain(|s| s.tick + LEDGER_TICKS > tick);
         let live: Vec<Entity> = ledger.shots.iter().map(|s| s.weapon).collect();
         ledger.decided.retain(|(e, _)| live.contains(e));
@@ -558,7 +680,9 @@ fn ledger_fire(
         shots,
         effects,
         state: KeyState::Pending,
+        resim_first: ledger.resim_from.is_some(),
         seen: true,
+        recorded: false,
     });
 }
 
@@ -1208,7 +1332,10 @@ fn predict_fire(
                 }
                 _ => None,
             };
-            if hitscan && let Some(origin_cm) = claim_origin(world, w.owner, origin) {
+            if hitscan
+                && let Some(origin_cm) = claim_origin(world, w.owner, origin)
+                && claim_allowed(world, e, cx.tick, shot.shot_seq)
+            {
                 let target = claim_target(world, hit.and_then(|h| h.entity));
                 let claim = ShotClaim {
                     slot,
@@ -1255,6 +1382,14 @@ fn predict_fire(
         (first_shot.shot_seq, shots),
         effects,
     );
+}
+
+/// Whether a first-time claim of `weapon`'s shot on `tick` is made (NETC-44, H9): yes without a
+/// ledger.
+fn claim_allowed(world: &mut World, weapon: Entity, tick: u64, shot_seq: u32) -> bool {
+    world
+        .resource_mut::<PredictedEffects>()
+        .is_none_or(|l| l.claim_allowed(weapon, tick, shot_seq))
 }
 
 /// Why [`make_networked_weapon`] refused a weapon.
@@ -1539,6 +1674,89 @@ mod tests {
         assert_eq!(net.recoil_pitch, 70.0, "out of range stays exact");
         assert!((net.recoil_yaw - 1.3).abs() < 0.004);
         assert_eq!(on_grid(&net).recoil_yaw, net.recoil_yaw);
+    }
+
+    /// A key of `weapon` on `tick` for shots `seq..seq + shots`, in `state`.
+    fn key(weapon: Entity, tick: u64, seq: u32, shots: u32, state: KeyState) -> PredictedShot {
+        PredictedShot {
+            key: PredictionKey::shot(tick, 0, 0),
+            weapon,
+            tick,
+            shot_seq: seq,
+            shots,
+            effects: 1,
+            state,
+            resim_first: false,
+            seen: true,
+            recorded: false,
+        }
+    }
+
+    fn two_weapons() -> (Entity, Entity) {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        (world.spawn(), world.spawn())
+    }
+
+    /// H9: a pending or confirmed key of the weapon on another tick holds its number back; a
+    /// rejected one, another weapon's, or one on the claim's own tick does not.
+    #[test]
+    fn a_fired_number_is_claimed_once() {
+        let (a, b) = two_weapons();
+        for state in [KeyState::Pending, KeyState::Confirmed] {
+            let mut l = PredictedEffects::default();
+            l.shots.push(key(a, 10, 5, 1, state));
+            assert!(!l.claim_allowed(a, 14, 5), "{state:?}");
+            assert_eq!(l.claims_suppressed, 1);
+            assert!(l.claim_allowed(a, 10, 5), "{state:?}: the key's own tick");
+            assert!(l.claim_allowed(a, 14, 6), "{state:?}: the next number");
+            assert!(l.claim_allowed(b, 14, 5), "{state:?}: another weapon");
+            assert_eq!(l.claims_suppressed, 1);
+        }
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 1, KeyState::Rejected));
+        assert!(
+            l.claim_allowed(a, 14, 5),
+            "a rejected key leaves its number free"
+        );
+        assert_eq!(l.claims_suppressed, 0);
+    }
+
+    /// H9: a key of several shots covers every number it fired, across the wrap too.
+    #[test]
+    fn a_multi_shot_key_covers_its_range() {
+        let (a, _) = two_weapons();
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 3, KeyState::Pending));
+        l.shots.push(key(a, 20, u32::MAX, 2, KeyState::Confirmed));
+        let allowed: Vec<u32> = [3, 4, 5, 6, 7, 8, u32::MAX - 1, u32::MAX, 0, 1]
+            .into_iter()
+            .filter(|&n| l.claim_allowed(a, 30, n))
+            .collect();
+        assert_eq!(allowed, vec![3, 4, 8, u32::MAX - 1, 1]);
+        assert_eq!(l.claims_suppressed, 5);
+    }
+
+    /// H9: a server counter below a number it confirmed at or before its tick means the counter
+    /// started again; those keys go, so the new shots claim. A key after the state's tick, or
+    /// one still pending, stays.
+    #[test]
+    fn a_reset_counter_frees_the_confirmed_numbers() {
+        let (a, b) = two_weapons();
+        let mut l = PredictedEffects::default();
+        l.shots.push(key(a, 10, 5, 2, KeyState::Confirmed));
+        l.shots.push(key(a, 12, 7, 1, KeyState::Pending));
+        l.shots.push(key(a, 30, 9, 1, KeyState::Confirmed));
+        l.shots.push(key(b, 10, 5, 1, KeyState::Confirmed));
+        // The counter past every confirmed number: nothing goes.
+        l.forget_reset(a, 20, 8);
+        assert_eq!(l.shots.len(), 4);
+        // Reset to 0 at tick 20: the confirmed key at tick 10 goes, the rest stay.
+        l.forget_reset(a, 20, 0);
+        let left: Vec<(Entity, u64)> = l.shots.iter().map(|s| (s.weapon, s.tick)).collect();
+        assert_eq!(left, vec![(a, 12), (a, 30), (b, 10)]);
+        assert!(l.claim_allowed(a, 21, 5));
+        assert!(l.claim_allowed(a, 21, 6));
+        assert!(!l.claim_allowed(b, 21, 5));
     }
 
     /// A client world with the ledger, the claims and one weapon.

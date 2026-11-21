@@ -48,6 +48,8 @@ euc_audio_types = { workspace = true }
 euc_gameplay_net = { path = ".", features = ["tools"] }
 # The pin proofs and PHYS-21's tests switch the depenetration and capsule-pair changes off.
 euc_physics = { workspace = true, features = ["test-faults"] }
+# NETC-44's scripted too-old snap (tests/resim_claims.rs): reconcile's test seam.
+euc_netcode = { workspace = true, features = ["test-net"] }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]
