@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use euc_verify_harness::fixtures::{seeded_world, state_hash, SyntheticWorldDesc};
-use euc_verify_harness::{euc_test, run_test, TestMeta, TEST_LOG_ENV};
+use euc_verify_harness::{euc_test, run_test_logged, TestMeta};
 
 #[euc_test(tags = ["fixtures", "ecs"], invariant = "VER-HARNESS-1", deterministic, timeout_ms = 20_000)]
 fn a_seeded_world_ticks_to_the_same_hash_twice() -> u64 {
@@ -42,9 +42,8 @@ fn the_test_log_gets_one_json_line_per_run() {
     let dir = std::env::temp_dir().join(format!("euc_verify_harness_log_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tests.jsonl");
-    // Only the harness reads the variable. Other tests running now may append too, so only this
-    // test's own line is checked.
-    euc_platform::env::set_startup_var(TEST_LOG_ENV, &path);
+    // The path is given to the harness, not written to the environment, which other threads of
+    // this test binary may be reading.
     let meta = TestMeta {
         name: "harness::logged",
         tags: &["log"],
@@ -52,7 +51,7 @@ fn the_test_log_gets_one_json_line_per_run() {
         deterministic: false,
         timeout_ms: None,
     };
-    assert_eq!(run_test(&meta, || 5), 5);
+    assert_eq!(run_test_logged(&meta, Some(path.clone()), || 5), 5);
     let text = std::fs::read_to_string(&path).unwrap();
     let line = text
         .lines()

@@ -1288,6 +1288,44 @@ fn a_damaged_file_never_panics() {
     }
 }
 
+/// Batch 15 done sweep, H3: an index and a chunk that agree on a first tick so near `u64::MAX`
+/// that the chunk's ticks run past it are not trusted, and opening the file never panics (a
+/// debug build's overflow check included): the reader scans instead.
+#[test]
+fn a_chunk_whose_ticks_run_past_the_last_tick_never_panics() {
+    let header = short()[..HEADER_LEN].to_vec();
+    let first = u64::MAX - 1;
+    let raw = tick_bytes(&[empty(first), empty(u64::MAX)]);
+    // The chunk claims three ticks: first + 3 - 1 is one past u64::MAX.
+    let crafted = chunk_of(first, 3, &block(&raw));
+    let bytes = file_of(&header, &[crafted], &[first], true);
+    let (_, _, registry) = player();
+    let reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry)
+        .expect("the scan reads the chunk");
+    assert!(reader.recovered(), "the index was not trusted");
+}
+
+/// Batch 15 done sweep, H3: `records` keeps to its limit when the ticks are empty, since each
+/// tick's 12-byte header counts too.
+#[test]
+fn records_keep_to_their_limit_over_empty_ticks() {
+    let header = short()[..HEADER_LEN].to_vec();
+    let ticks: Vec<Tick> = (1..=100).map(empty).collect();
+    let bytes = file_of(&header, &[chunk(&ticks)], &[1], true);
+    let (_, _, registry) = player();
+    let mut reader = open(&bytes, &registry);
+    // Exactly the 100 headers fit in 1,200 bytes.
+    assert_eq!(reader.records(1_200).unwrap().len(), 1_200);
+    let mut reader = open(&bytes, &registry);
+    match reader.records(120) {
+        Ok(out) => panic!("{} bytes past a limit of 120", out.len()),
+        Err(err) => assert!(
+            err.to_string().contains("more records than the limit"),
+            "{err}"
+        ),
+    }
+}
+
 // ---- The writer thread (C6). ----
 
 /// A sink whose writes wait until the gate opens.

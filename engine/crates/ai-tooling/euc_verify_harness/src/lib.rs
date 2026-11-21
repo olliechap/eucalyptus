@@ -28,6 +28,7 @@
 use std::fmt::Debug;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub use euc_verify_harness_macros::euc_test;
@@ -55,7 +56,13 @@ pub struct TestMeta {
 
 /// Runs a `#[euc_test]` body once, checks its timeout and records it.
 pub fn run_test<T>(meta: &TestMeta, body: impl FnOnce() -> T) -> T {
-    let mut record = Record::start(meta);
+    run_test_logged(meta, test_log(), body)
+}
+
+/// [`run_test`], writing the test's line to `log` instead of the file [`TEST_LOG_ENV`] names,
+/// so a test of the log needs no write to the process environment.
+pub fn run_test_logged<T>(meta: &TestMeta, log: Option<PathBuf>, body: impl FnOnce() -> T) -> T {
+    let mut record = Record::start(meta, log);
     let started = Instant::now();
     let out = body();
     let elapsed = started.elapsed();
@@ -67,7 +74,7 @@ pub fn run_test<T>(meta: &TestMeta, body: impl FnOnce() -> T) -> T {
 /// Runs a `#[euc_test(deterministic)]` body twice, checks both results are equal and each run
 /// meets its timeout, and records it.
 pub fn run_deterministic<T: PartialEq + Debug>(meta: &TestMeta, body: impl Fn() -> T) -> T {
-    let mut record = Record::start(meta);
+    let mut record = Record::start(meta, test_log());
     let started = Instant::now();
     let first = body();
     check_timeout(meta, started.elapsed());
@@ -114,18 +121,25 @@ pub fn assert_within(what: &str, actual: f64, expected: f64, tolerance: f64) {
     }
 }
 
-/// Writes the test's line to [`TEST_LOG_ENV`] when it ends, as a pass or, while unwinding from
-/// a panic, as a fail.
+/// The file [`TEST_LOG_ENV`] names, if it is set.
+fn test_log() -> Option<PathBuf> {
+    std::env::var_os(TEST_LOG_ENV).map(PathBuf::from)
+}
+
+/// Writes the test's line to its log, when it has one, when it ends: as a pass or, while
+/// unwinding from a panic, as a fail.
 struct Record<'a> {
     meta: &'a TestMeta,
+    log: Option<PathBuf>,
     started: Instant,
     elapsed: Option<Duration>,
 }
 
 impl<'a> Record<'a> {
-    fn start(meta: &'a TestMeta) -> Self {
+    fn start(meta: &'a TestMeta, log: Option<PathBuf>) -> Self {
         Self {
             meta,
+            log,
             started: Instant::now(),
             elapsed: None,
         }
@@ -138,7 +152,7 @@ impl<'a> Record<'a> {
 
 impl Drop for Record<'_> {
     fn drop(&mut self) {
-        let Some(path) = std::env::var_os(TEST_LOG_ENV) else {
+        let Some(path) = &self.log else {
             return;
         };
         let outcome = if std::thread::panicking() || self.elapsed.is_none() {

@@ -28,7 +28,9 @@
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
 - The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
   style; the `collapsible_if` sites are let chains now and clippy denies every warning in the
-  pre-merge pipeline, `gate.clippy` and the workflow alike. Environment writes go through `euc_platform::env::set_startup_var`.
+  pre-merge pipeline, `gate.clippy` and the workflow alike. No engine library code or test
+  writes the process environment; `euc_platform::env::set_startup_var` is an `unsafe fn` for a
+  program's `main` before any thread starts.
 - Nothing checks that sim and server crates stay free of window, GPU and audio code (README §7.1
   rule 5). `euc_platform` pulls `winit` and `gilrs` into every crate above it (PLAT-01 fixes the
   crate; BUILD-02 adds the check).
@@ -217,6 +219,21 @@ person's approval.
 
 **Review.** No public API change; tail-expression drop order changes reviewed in `unsafe` and lock
 code.
+
+- **Fixed in the done sweep** (`reviews/done-sweep/batch15-ruling-b.md` B3.1):
+  `euc_platform::env::set_startup_var` was a safe `pub fn` around `std::env::set_var`, called
+  from library code (`euc_rhi`'s lavapipe fallback, after the Vulkan loader had started and on
+  any thread) and from two tests, which got around `euc_rhi`'s `deny(unsafe_code)` and
+  `euc_verify_harness`'s `forbid`. It is a `pub unsafe fn` now, with a `# Safety` section, and
+  nothing in the engine calls it:
+  - `euc_rhi` no longer writes `VK_DRIVER_FILES`. `Instance::new` makes one instance; the
+    Vulkan loader finds an installed lavapipe like any other driver (checked in a cloud
+    container with no GPU: `llvmpipe` is listed), and `CONTRIBUTING.md` says to set the
+    variable in the shell on a host where it does not. `euc_rhi` keeps its one allowed
+    `unsafe` site.
+  - `euc_client::content_source_from` takes the environment as a lookup, and
+    `euc_verify_harness::run_test_logged` takes the log path, so the two tests pass the
+    values in; `euc_verify_harness` drops its `euc_platform` dev-dependency.
 
 ### BUILD-07 Build profiles and a build-time baseline
 
