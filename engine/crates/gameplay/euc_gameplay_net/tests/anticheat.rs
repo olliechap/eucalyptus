@@ -1270,6 +1270,124 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     );
 }
 
+/// The lane D crossing's case: its start, its yaw, and whether it sprints.
+static SEAM_CASE: std::sync::Mutex<(f64, f64, f32, bool)> =
+    std::sync::Mutex::new((0.0, -5.0, std::f32::consts::PI, false));
+
+fn seam_place(_: usize) -> (euc_math::WorldPos, f32) {
+    let (x, z, yaw, _) = *SEAM_CASE.lock().unwrap();
+    (euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z)), yaw)
+}
+
+fn seam_script(_: usize, t: u64) -> &'static [&'static str] {
+    let sprint = SEAM_CASE.lock().unwrap().3;
+    match (t, sprint) {
+        (0..20, _) => &[],
+        (_, false) => &["move_forward"],
+        (_, true) => &["move_forward", "sprint"],
+    }
+}
+
+/// R79(9) of `reviews/phys25-prb-measurement-plan-review.md`, the PHYS-25 WP's scripted seam
+/// crossing: lane D's floor meets the course's main floor flush at z = −3 (two cuboids). A pawn
+/// walks and sprints across the seam at 0°, ±30° and ±60° to its normal, and slides along it
+/// with its feet on the seam. On the server, every tick: no vertical displacement over 1e-4 m,
+/// no horizontal speed lost over 1% against the steady speed before the seam, no static push at
+/// the seam (across, steep, or more than the floor's re-seating of the wire grid's 2⁻¹⁰ m, which
+/// every tick on flat floor has too), and no movement `Review`.
+#[test]
+fn crossing_lane_ds_floor_seam_is_smooth_and_clean() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let yaws = [0.0f32, 30.0, -30.0, 60.0, -60.0];
+    let mut cases: Vec<(String, (f64, f64, f32, bool))> = Vec::new();
+    for sprint in [false, true] {
+        for d in yaws {
+            // Facing +Z is a yaw of π; the start is 2 m before the seam along the heading.
+            let yaw = PI + d.to_radians();
+            cases.push((
+                format!("across at {d}°, sprint {sprint}"),
+                (0.0, -5.0, yaw, sprint),
+            ));
+        }
+        cases.push((
+            format!("along the seam, sprint {sprint}"),
+            (-12.0, -3.0, -FRAC_PI_2, sprint),
+        ));
+    }
+    for (name, case) in cases {
+        *SEAM_CASE.lock().unwrap() = case;
+        let mut scene = Scene::with(
+            1,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: arm_server,
+                client: arm_client,
+                place: Some(seam_place),
+                script_for: Some(seam_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let p = pawn(&scene, 0);
+        let mut track: Vec<(euc_math::DVec3, euc_math::Vec3, euc_math::Vec3)> = Vec::new();
+        for _ in 0..140 {
+            scene.frames(1);
+            let w = scene.server_world.lock().unwrap();
+            let m = w.get::<ServerMotion>(p).copied().unwrap();
+            let c = w.get::<CharacterMovement>(p).unwrap();
+            if track.last().is_none_or(|l| l.0 != m.feet.0) || track.len() < 2 {
+                track.push((m.feet.0, c.static_pushed_out, c.steep_pushed_out));
+            }
+        }
+        assert_eq!(
+            watch.count(ViolationKind::Movement, Severity::Review),
+            0,
+            "{name}: {}",
+            watch.summary()
+        );
+        let speed = |i: usize| {
+            let (a, b) = (track[i - 1].0, track[i].0);
+            (b.x - a.x).hypot(b.z - a.z)
+        };
+        let seam = -3.0;
+        let near = |z: f64| (z - seam).abs() < 0.6;
+        // The steady speed: the moving ticks before the seam's neighbourhood, after the start.
+        let moving: Vec<usize> = (1..track.len()).filter(|&i| speed(i) > 1e-3).collect();
+        assert!(moving.len() > 30, "{name}: {} moving ticks", moving.len());
+        let steady = speed(
+            moving[moving.len() / 4]
+                .max(moving[0] + 20)
+                .min(*moving.last().unwrap()),
+        );
+        let (mut worst_dy, mut worst_loss, mut pushes) = (0.0f64, 0.0f64, 0u32);
+        let along = name.starts_with("along");
+        for &i in &moving[moving.len() / 4..] {
+            let (a, b) = (track[i - 1].0, track[i].0);
+            if along || near(a.z) || near(b.z) {
+                worst_dy = worst_dy.max((b.y - a.y).abs());
+                worst_loss = worst_loss.max(1.0 - speed(i) / steady);
+                // The floor re-seats a pose the 2⁻¹⁰ m wire grid put under the skin, straight up,
+                // on every tick on or off the seam; anything across, steep or larger is the seam's.
+                let (st, steep) = (track[i].1, track[i].2);
+                pushes += u32::from(
+                    st.x.hypot(st.z) > 1e-6 || st.y > 1.0 / 1024.0 || steep != euc_math::Vec3::ZERO,
+                );
+            }
+        }
+        let crossed = track.iter().any(|t| t.0.z > seam + 0.5) && track[0].0.z < seam - 0.5;
+        println!(
+            "{name}: steady {steady:.6} m/tick, worst |dy| {worst_dy:.3e} m, worst speed loss {:.4}%, ticks with a static push at the seam other than the floor re-seating {pushes}, crossed {crossed}",
+            worst_loss * 100.0
+        );
+        assert!(along || crossed, "{name}: never crossed the seam");
+        assert!(worst_dy <= 1e-4, "{name}: vertical displacement {worst_dy}");
+        assert!(worst_loss <= 0.01, "{name}: speed loss {worst_loss}");
+        assert_eq!(pushes, 0, "{name}: a static push at the seam");
+    }
+}
+
 /// R91, R101 and R103: pawn 0 against the wall, overlapped where it stands, as a correction
 /// would leave it. Layout 0: a pawn abreast 1 cm inside it; layout 1: abreast 3 cm inside;
 /// layout 2: abreast 1 cm, and two more 3 cm inside behind it, straight and at a slant;
