@@ -9,6 +9,13 @@
 //! server stops a child that passes its session's wall time or memory limit, and kills every
 //! child it started when it drops; a child also exits when its stdin closes, so none outlives a
 //! killed server.
+//!
+//! What a caller can make the server start is bounded. Process sessions count against the same
+//! cap as sessions in this process ([`MAX_SESSIONS`](crate::sessions::MAX_SESSIONS) together).
+//! Warm children are kept for at most [`MAX_POOL_KEYS`] plugin and memory limit pairs: opening
+//! with one more pair stops the children of the pair used longest ago. Every tool call first
+//! stops the process sessions whose wall time has passed, so an idle session does not keep its
+//! child or its place. A plugin library must be inside the project folder.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Write};
@@ -156,6 +163,14 @@ pub use euc_verify_scenes::process::EXIT_MEMORY;
 /// Ended process sessions whose reason the server keeps.
 const MAX_ENDED: usize = 64;
 
+/// The most game plugin and memory limit pairs the server keeps warm children for. A caller
+/// chooses both, so without a limit each new pair would leave `mcp.session_pool_size` children
+/// running for good.
+pub const MAX_POOL_KEYS: usize = 4;
+
+/// Where process sessions read the time from: the system's, or a test's.
+pub(crate) type Clock = fn() -> Instant;
+
 /// An open process session.
 struct Live {
     child: Child,
@@ -169,6 +184,10 @@ struct Live {
 struct ProcessSessions {
     config: ProcessConfig,
     idle: BTreeMap<PoolKey, VecDeque<Child>>,
+    /// The keys of `idle`, the one used longest ago first; at most [`MAX_POOL_KEYS`].
+    pool_order: VecDeque<PoolKey>,
+    /// The time, for wall-time limits.
+    now: Clock,
     live: BTreeMap<String, Live>,
     /// Why each process session that closed without `session_close` ended.
     ended: BTreeMap<String, String>,
@@ -178,10 +197,12 @@ struct ProcessSessions {
 }
 
 impl ProcessSessions {
-    fn new(config: ProcessConfig) -> Self {
+    fn new(config: ProcessConfig, now: Clock) -> Self {
         Self {
             config,
             idle: BTreeMap::new(),
+            pool_order: VecDeque::new(),
+            now,
             live: BTreeMap::new(),
             ended: BTreeMap::new(),
             next_id: 1,
@@ -202,6 +223,52 @@ impl ProcessSessions {
             self.udp.remove(&id);
             self.remember_ended(&id, format!("session {id} ended: its {why}"));
         }
+    }
+
+    /// Stops every process session whose wall time has passed, keeping why. A call on a session
+    /// checks its own deadline; this covers the ones nobody calls.
+    fn sweep(&mut self) {
+        let now = (self.now)();
+        let expired: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(_, live)| now >= live.deadline)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            if let Some(mut live) = self.live.remove(&id) {
+                live.child.kill();
+            }
+            self.remember_ended(&id, format!("session {id} ended: it passed its wall time"));
+        }
+    }
+
+    /// Whether one more session may open: sessions in children and in this process share the
+    /// one cap `session_open` describes.
+    fn room(&self, store: &SessionStore) -> Result<(), ToolError> {
+        let max = crate::sessions::MAX_SESSIONS;
+        if self.live.len() + store.plain_count() >= max {
+            return Err(ToolError::failed(format!(
+                "{max} sessions are open; close one with session_close"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `key`'s pool of warm children, marked as the one used last. Pools beyond
+    /// [`MAX_POOL_KEYS`] are dropped, the one used longest ago first, and their children stopped.
+    fn pool(&mut self, key: &PoolKey) -> &mut VecDeque<Child> {
+        self.pool_order.retain(|other| other != key);
+        self.pool_order.push_back(key.clone());
+        while self.pool_order.len() > MAX_POOL_KEYS {
+            let Some(old) = self.pool_order.pop_front() else {
+                break;
+            };
+            for mut child in self.idle.remove(&old).into_iter().flatten() {
+                child.kill();
+            }
+        }
+        self.idle.entry(key.clone()).or_default()
     }
 
     fn remember_ended(&mut self, id: &str, message: String) {
@@ -312,22 +379,11 @@ impl ProcessSessions {
         store: &SessionStore,
     ) -> Result<ToolOutput, ToolError> {
         let net = tool == "netsim_open";
-        let plugin = args["plugin"].as_str().map(|path| {
-            let path = Path::new(path);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                self.config.root.join(path)
-            }
-        });
-        if let Some(path) = &plugin
-            && !path.is_file()
-        {
-            return Err(ToolError::invalid(
-                "/plugin",
-                format!("no plugin library at {}", path.display()),
-            ));
-        }
+        let plugin = match args["plugin"].as_str() {
+            Some(path) => Some(plugin_in_project(&self.config.root, Path::new(path))?),
+            None => None,
+        };
+        self.room(store)?;
         // Refused settings take no child from the pool; the child checks them again.
         store.check_settings(args.get("settings"))?;
         let memory_mb = args["memory_mb"].as_u64().unwrap_or(self.config.memory_mb);
@@ -391,10 +447,9 @@ impl ProcessSessions {
 
     /// Starts children until `key`'s pool holds `pool_size`.
     fn fill(&mut self, key: &PoolKey) {
-        let pool = self.idle.entry(key.clone()).or_default();
-        while pool.len() < self.config.pool_size {
+        while self.pool(key).len() < self.config.pool_size {
             match Child::spawn(&self.config, key) {
-                Ok(child) => pool.push_back(child),
+                Ok(child) => self.pool(key).push_back(child),
                 Err(err) => {
                     eprintln!("eucalyptus-mcp: warm session not started: {err}");
                     break;
@@ -415,9 +470,10 @@ impl ProcessSessions {
                 if matches!(tool, "session_close" | "netsim_close") && result.is_ok() {
                     let live = self.live.remove(id).expect("open");
                     // The warmest child goes to the front; the pool keeps its size.
-                    let pool = self.idle.entry(live.key).or_default();
+                    let pool_size = self.config.pool_size;
+                    let pool = self.pool(&live.key);
                     pool.push_front(live.child);
-                    while pool.len() > self.config.pool_size {
+                    while pool.len() > pool_size {
                         if let Some(mut extra) = pool.pop_back() {
                             extra.kill();
                         }
@@ -428,16 +484,42 @@ impl ProcessSessions {
             Err(why) => {
                 self.live.remove(id);
                 let message = format!("session {id} ended: {why}");
-                if self.ended.len() >= MAX_ENDED {
-                    self.ended.pop_first();
-                }
-                self.ended.insert(id.to_string(), message.clone());
+                self.remember_ended(id, message.clone());
                 Err(ToolError::failed(format!(
                     "{message}. Open a new one with session_open."
                 )))
             }
         }
     }
+}
+
+/// The plugin library `path` names (relative to the project `root`, or absolute), which must be
+/// a file inside the project folder once links and `..` are resolved: a caller may load the
+/// project's own game, never any library on the machine.
+fn plugin_in_project(root: &Path, path: &Path) -> Result<PathBuf, ToolError> {
+    let joined = root.join(path);
+    let missing = || {
+        ToolError::invalid(
+            "/plugin",
+            format!("no plugin library at {}", joined.display()),
+        )
+    };
+    let real = joined.canonicalize().map_err(|_| missing())?;
+    if !real.is_file() {
+        return Err(missing());
+    }
+    let inside = root.canonicalize().is_ok_and(|root| real.starts_with(root));
+    if !inside {
+        return Err(ToolError::invalid(
+            "/plugin",
+            format!(
+                "the plugin library {} is outside the project folder {}",
+                joined.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(real)
 }
 
 impl Drop for ProcessSessions {
@@ -463,10 +545,14 @@ pub(crate) struct SessionRouter {
 }
 
 impl SessionRouter {
-    pub(crate) fn new(sessions: Arc<SessionStore>, processes: Option<ProcessConfig>) -> Self {
+    pub(crate) fn new(
+        sessions: Arc<SessionStore>,
+        processes: Option<ProcessConfig>,
+        now: Clock,
+    ) -> Self {
         Self {
             sessions,
-            processes: processes.map(ProcessSessions::new),
+            processes: processes.map(|config| ProcessSessions::new(config, now)),
             pending: None,
         }
     }
@@ -482,6 +568,7 @@ impl CallRouter for SessionRouter {
     ) -> Option<Result<ToolOutput, ToolError>> {
         self.pending = None;
         if let Some(processes) = self.processes.as_mut() {
+            processes.sweep();
             if tool == "netsim_open" && args["transport"] == "udp" {
                 return Some(processes.open_udp(args, &self.sessions));
             }
@@ -500,6 +587,12 @@ impl CallRouter for SessionRouter {
             // One in this process counts against the same cap as the children do.
             if tool == "netsim_open"
                 && let Err(full) = processes.net_room(&self.sessions)
+            {
+                return Some(Err(full));
+            }
+            // One in this process counts against the same cap as the children do.
+            if tool == "session_open"
+                && let Err(full) = processes.room(&self.sessions)
             {
                 return Some(Err(full));
             }
@@ -559,6 +652,25 @@ impl CallRouter for SessionRouter {
     }
 }
 
+/// The tools that may open a replayed session.
+const REPLAY_OPEN_TOOLS: [&str; 2] = ["session_open", "netsim_open"];
+
+/// What a registry that replays `log` is granted: opening a session, reading and changing its
+/// world and reading the catalogue, plus the network simulation for a networked session's log.
+/// A log is a file from anywhere, so replaying one must not be able to change the project.
+pub fn replay_grants(log: &Value) -> euc_agent_surface::Grants {
+    let mut grants = vec![
+        Permission::SessionManage,
+        Permission::WorldRead,
+        Permission::WorldWrite,
+        Permission::CatalogueRead,
+    ];
+    if log["open_tool"] == "netsim_open" {
+        grants.push(Permission::NetSimulate);
+    }
+    euc_agent_surface::Grants::only(grants)
+}
+
 /// Runs a session's call log (`session_call_log`'s result) on a fresh session of `registry`,
 /// opened with the `session_open` arguments `open`, and says whether it ends at the same tick
 /// with the same state hash.
@@ -571,7 +683,15 @@ pub fn replay_calls(registry: &mut Registry, log: &Value, open: &Value) -> Resul
     let calls: Vec<RecordedCall> = serde_json::from_value(log["calls"].clone())
         .map_err(|err| format!("a call log has `calls`: {err}"))?;
     // A networked session's log names the tool that opens it.
-    let open_tool = log["open_tool"].as_str().unwrap_or("session_open");
+    let open_tool = match &log["open_tool"] {
+        Value::Null => "session_open",
+        Value::String(tool) if REPLAY_OPEN_TOOLS.contains(&tool.as_str()) => tool,
+        other => {
+            return Err(format!(
+                "a call log's `open_tool` is session_open or netsim_open, not {other}"
+            ));
+        }
+    };
     let opened = registry
         .call(open_tool, open, &ctx)
         .map_err(|err| err.to_string())?;

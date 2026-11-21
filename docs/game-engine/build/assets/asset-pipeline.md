@@ -85,20 +85,23 @@ plus a random-bytes robustness test per importer (10,000 cases, no panic).
 
 **Review.** New dependencies wrapped here only.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch3-ruling-b.md` B1; a fix on this
-WP, S, not a new WP):
-- `euc_asset_pipeline/src/obj_import.rs`:104 to 120: in the `f` arm, `face` grows with no bound and
-  the whole fan goes into `corners` before `MAX_OBJ_CORNERS` is checked, about 50 bytes allocated per
-  input byte, so a file under `MAX_OBJ_BYTES` can ask for tens of GiB and abort the cook or editor.
-  Refuse the line once `face.len()` or `corners.len() + 3 * (face.len() - 2)` would pass the cap,
-  before pushing.
-- :135 to 141: each `mtllib` line re-reads the file and `read_mtl` appends every material again (and
-  pushes another `references` entry, and in the cook another `read_files` entry), with no cap on the
-  material count. Read each distinct `mtllib` path once and cap the material count.
-- Tests: a face whose fan would pass the cap is refused before it is built (through an internal cap
-  parameter, so the test stays small), and a repeated `mtllib` loads its materials once.
-- Both break the Change's "Size limits checked before allocation". APIPE-03 and anything else that
-  depends on APIPE-02 stays blocked until this is fixed.
+Fixed after the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B1, PR #531, and its review
+`reviews/combo-pr531-review.md` Z1 to Z3, this change):
+- An OBJ face is fanned as its corners are read and refused at the triangle that would pass
+  `MAX_OBJ_CORNERS`, so no fan is built first.
+- Each `mtllib` path is read once; at most `MAX_OBJ_MATERIALS` distinct paths may be named, and
+  materials and `map_Kd` textures are capped at the same number.
+- `g`, `o` and `usemtl` lines with no face after them replace the empty run instead of adding one.
+- At most `MAX_OBJ_WARNINGS` (64) warnings are kept; the rest are counted in one last entry (OBJ
+  importer version 3). The `map_Kd` reference check uses a set, not a scan.
+- Tests in `obj_import.rs`: `a_face_whose_fan_would_pass_the_cap_is_refused_before_it_is_built`,
+  `a_repeated_mtllib_loads_its_materials_once`, `a_missing_mtllib_is_asked_for_and_warned_about_once`,
+  `materials_and_textures_past_the_cap_are_refused`,
+  `group_and_material_lines_with_no_face_after_them_make_no_runs`,
+  `warnings_past_the_cap_are_counted_in_one_entry`, `distinct_mtllib_names_past_the_cap_are_refused`,
+  and `long_lines_allocate_nothing_in_proportion`, which bounds the largest single allocation of a
+  long face, two million `g` lines and a million `usemtl` lines at 64 KiB (it runs itself alone in a
+  child process, since the counting allocator sees every thread).
 
 ### APIPE-03 Importer robustness runs
 
@@ -116,11 +119,16 @@ no allocation over 64 MiB per input.
 
 **Review.** Seeds are fixed and printed on failure.
 
+Note (XS, off the P3b to P4 gate; `reviews/apipe02-pr532-review.md` T7): on a case-insensitive file
+system each spelling of one `.mtl` name reads the file again, up to `MAX_OBJ_MATERIALS` spellings of a
+file of up to `MAX_OBJ_BYTES`. Memory stays bounded, but the reading can take hours. Cap the total
+`.mtl` bytes read per OBJ import (for example at `MAX_OBJ_BYTES`).
+
 ### APIPE-04 Read the remaining cook settings and add the agent surface
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `cook.max_memory_gb`, `cook.execution` and `cook.verify_sample_pct` take effect, and agents
 run cooks and read cache stats through `asset.cook`, `asset.cache_stats` and `asset.validate` tools.
@@ -135,18 +143,16 @@ cap); `verify_sample_rechecks_fraction`; contract tests for the three tools.
 
 **Review.** Mutating tools need `asset.write`.
 
-Still open (the done sweep's code read, `reviews/done-sweep/batch1-ruling-b.md` B3; a fix on this
-WP, M1, S, not a new WP):
-- A read tool must not change the project: `asset_validate` is `asset.read` but opens the folder
-  with the writing `AssetDb::open` (`agent_surface/mod.rs`:351), which can rewrite a `.meta`
-  (`euc_asset_db/src/db.rs`:242) and writes the index cache (:258). Use `AssetDb::open_read_only`
-  (`db.rs`:184), and add a contract test: under `Grants::only([AssetRead])`, `asset_validate` over
-  a folder with two sidecars sharing an id leaves both `.meta` files byte-identical and writes no
-  `index.bin`.
-- `cook_respects_memory_cap` sleeps 20 ms (`cook_tests.rs`:1068, rule 11), and `waits >= 1`
-  (:1080) holds only if the threads overlap. Hold a permit on the test thread, observe the second
-  acquirer blocked through a `Barrier` or channel handshake, drop the permit, and assert
-  `waits == 1`, with no sleep.
+**Fix (done-sweep finding B3, `reviews/done-sweep/batch1-ruling-b.md`; review).** Both items of B3:
+- `asset_validate` (`asset.read`) opens the folder with `AssetDb::open_read_only`, so it writes
+  neither a `.meta` nor the index cache. `validate_changes_nothing_in_the_project` runs it under
+  `Grants::only([AssetRead])` over two sidecars that share an id, and checks that both `.meta` files
+  are byte-identical afterwards and that no `index.bin` or `.eucalyptus` folder appeared.
+- `cook_respects_memory_cap` no longer sleeps: the test thread holds a permit, waits until the
+  gate has counted the second step's wait (the count is raised under the gate's lock just before
+  the step blocks), lets go, and asserts `waits == 1` and a peak of 60.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/sweep-fixes-pr527-review.md` W1 and W2 ("Per WP after the merge"), which closes `reviews/done-sweep/batch1-ruling-b.md` B3, with APIPE-27 filed (W3); record `reviews/done-sweep/APIPE-04.md`; merged in #527 (82bd446b), with its logs `ci-logs/sweep-fixes-ci-62cda49.log`, `ci-logs/sweep-fixes-debug-on-62cda49.log`, `ci-logs/sweep-fixes-rhi-extra-62cda49.log`, `ci-logs/sweep-fixes-targeted-0769299.log`, `ci-logs/sweep-fixes-targeted-73324c8.log`, `ci-logs/sweep-fixes-apipe04-mutations.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### APIPE-05 FBX textures and morph targets
 
@@ -517,8 +523,6 @@ Differences from the text and choices:
   must be `'static`; the result order is the input order for any worker count.
 - No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.
 
-Provisional on: APIPE-04 (while it is at `review`).
-
 Still open:
 - Person check: approve the `euc_ddc` row in `engine/layers.ron`, a protected file.
 - Person check: review the cache key composition (`StepRunner::key`), the determinism harness and
@@ -679,7 +683,7 @@ format (it already uploads RGBA8). Every `match` on `TextureUsage` in the worksp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-22 | review |
+| P3c | M | REND-22 | done |
 
 **Goal.** A sprite sheet description (`.sheet.json`) exported from Aseprite, with its PNG, imports
 and cooks into an engine-owned sprite sheet: a regridded RGBA8 texture laid out as REND-22's
@@ -899,6 +903,21 @@ sheet quad mirrors the frame inside its rectangle, so with an anchor off the fra
 feet move by `frame width − 2 · anchor x`; a game that mirrors such a sheet places the quad at
 the mirrored anchor, and a `quad_flipped` on `SpriteSheet` is a possible follow-up. No golden
 changed.
+
+APIPE-20 has since retired part of what this paragraph describes: the regrid, `SHEET_GROWTH`,
+`SHEET_PIXEL_FLOOR`, `clips_and_directions_regrid_to_rend22_rows` and the `quad_flipped`
+follow-up. Its Built list (item 4, "Retired", below) says what replaced each.
+
+Every list in the description is bounded as it is read (done-sweep fix). `meta.frameTags` is read
+by a visitor that sums the tags' spans as they arrive and stops at `MAX_SHEET_RUN_ENTRIES`;
+`meta.slices` and a slice's `keys` stop at 65,536 items; a tag's `repeat` is a scalar-only type
+that reads past an array or an object without keeping it and is then refused as "not a count".
+Before, these were collected whole before any check, and a 16 MiB description could ask for
+256 MiB in one allocation. `long_lists_in_a_description_stay_within_the_allocation_bound`
+(`tests/robustness.rs`) fills a description to the 16 MiB limit with each such list in turn and
+holds the largest single allocation under 16 MiB.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combined-pr529-review.md` X3 ("Per WP after the merge"), which closes `reviews/done-sweep/batch7-ruling-a.md`'s item, with the qa-lead sign-off (delegated) for `engine/ci/pre-merge.ron` standing; record `reviews/done-sweep/APIPE-17.md`; merged in #529 (6d5dfd04), with its logs `ci-logs/sweep-batch-ci-79bd5c7c.log`, `ci-logs/sweep-batch-dbg-79bd5c7c.log`, `ci-logs/sweep-batch-targeted-7856e19f.log`, `ci-logs/sweep-batch-targeted-3c0fb178.log`, `ci-logs/sweep-batch-targeted-6dd66f74.log`, `ci-logs/sweep-batch-mutations-7856e19f.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### APIPE-18 Sprite sheets from a second pixel-art tool
 
@@ -1178,7 +1197,7 @@ a sheet is; the table check exists once; non-sheet cache keys are unchanged; no 
   follow-up): the PNG still cooks on its own beside the sheet's copy. `MSPR` could instead
   reference the cooked pixel texture; that is a v3 decision for this follow-up.
 
-Provisional on: REND-24, APIPE-17, APIPE-21 (while they are at `review`).
+Provisional on: REND-24, APIPE-21 (while they are at `review`).
 
 ### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
 
@@ -1310,7 +1329,7 @@ tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New te
 and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
-Provisional on: KERN-18, APIPE-17, REND-24 (while they are at `review`).
+Provisional on: KERN-18, REND-24 (while they are at `review`).
 
 ### APIPE-22 Object-store shared cache
 
@@ -1391,6 +1410,55 @@ fingerprint `build_id_fields` adds in a release cook.
 the collider fingerprint.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (build ids).
+
+### APIPE-27 The asset database's read tools open read-only
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | ADB-02, APIPE-04 | done |
+
+**Goal.** **On the P3b → P4 gate.** Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W3). `asset_get`,
+`asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents` and `asset_provenance`
+all need only `Permission::AssetRead`, and all open the database through `fn db`
+(`euc_asset_pipeline/src/agent_surface/asset_db.rs`:142), which calls the writing
+`AssetDb::open`. So a read grant can still rewrite a `.meta` and write `index.bin`: the defect
+APIPE-04 was held for, in six more tools. ADB-02 stays done; this WP carries the defect.
+
+**Change.** `fn db` uses `AssetDb::open_read_only`; `asset_record_write` (`AssetWrite`) keeps the
+writing open.
+
+**Tests.** One contract test over all six tools, as `validate_changes_nothing_in_the_project`
+is for `asset_validate`: with only the `AssetRead` grant, every file in the project is
+byte-identical afterwards and neither `index.bin` nor `.eucalyptus` appeared. It fails with the
+writing open put back.
+
+**Spec.** [asset-database.md](../../modules/assets/asset-database.md#agent-surface).
+
+Built (review): `fn db` opens the database with `AssetDb::open_read_only`, so the six read tools
+write nothing; `asset_record_write` keeps its writing open. `the_read_tools_change_nothing_in_the_project`
+(`agent_surface/asset_db.rs`) gives a registry only `asset.read`, sets up two sidecars that claim
+one id, calls each of the six tools in turn and, after each, compares every file and folder
+under the project root (path, size, modification time) with the state before; it fails on
+`asset_get` with the writing open put back.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): the Decision Maker's own read of #534's diff (one read-only open, with `asset_record_write` still writing; the snapshot test cannot pass vacuously; mutations a and b1 to b6 each fail), quoted in `reviews/done-sweep/APIPE-27.md`; merged in #534 (da44e716), with its logs `ci-logs/apipe27-ci-6fc5cb1.log` ("ci ok", no skips), `ci-logs/apipe27-debug-on-6fc5cb1.log`, `ci-logs/apipe27-targeted-427a2dc.log` and `ci-logs/apipe27-mutations.log`. Every dependency is `done`.
+
+### APIPE-28 `asset_validate` reports the database's problems
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
+- `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
+  one, is not indexed and not reported. Add the problems to the tool's output.
+- `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, mtime) of
+  the project root, so a stray temporary file also fails it.
+
+**Tests.** A sidecar with a newer `format` appears in `asset_validate`'s output; the contract
+test fails when the tool leaves any new file under the project root.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
 
 ## Module rules for implementers
 

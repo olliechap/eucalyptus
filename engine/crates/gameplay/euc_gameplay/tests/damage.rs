@@ -279,7 +279,9 @@ fn hit_zones_resolve_from_colliders() {
 
 #[test]
 fn effects_and_damage_share_the_tick() {
-    // A damage-over-time effect sends its damage as requests, so resistances apply to it too.
+    // Four hand-built requests marked `DamageSource::Effect` in one tick: resistances apply to
+    // each and they all land that tick. This does not show that effects use the pipeline:
+    // GAME-05's effects change attributes directly and send no request.
     let mut w = world();
     let target = body(
         &mut w,

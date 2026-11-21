@@ -170,7 +170,7 @@ are reserved as reflect `attr` keys.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-02 | review |
+| P4 | L | REFL-02 | done |
 
 **Goal.** A reflected type has a version, a change that old data cannot load through has a
 registered migration from each older version, and data stored with its versions loads through
@@ -182,9 +182,10 @@ errors `MissingMigration` and `FutureVersion`, REFL-D3, Testing (the migration r
 `from_binary`, `ReflectError`), `registry.rs` (`TypeInfo`, `TypeRegistry`),
 `euc_reflect_macros/src/lib.rs` (`type_attrs`).
 
-**Change.** `euc_reflect`: `src/migrate.rs` (new), `src/registry.rs` (`TypeInfo::version`),
-`src/lib.rs` (errors, exports), `tests/migrations.rs`. `euc_reflect_macros`: `version = N` on
-a type.
+**Change.** `euc_reflect`: `src/migrate.rs` (new), `src/registry.rs` (`TypeInfo::version`,
+`FieldInfo::type_info`), `src/lib.rs` (errors, exports), `tests/migrations.rs`,
+`tests/migrations_nested.rs`. `euc_reflect_macros`: `version = N` on a type, and each field's
+type recorded in its `FieldInfo`.
 
 **API.**
 
@@ -193,11 +194,30 @@ a type.
 pub struct TypeInfo { /* ... */ pub version: u16 }
 impl TypeInfo { pub const fn with_version(self, version: u16) -> Self; }
 
+// A field's own type, from the derive: how the versioned walk finds a nested type.
+pub struct FieldInfo { /* ... */
+    pub type_info: Option<fn() -> &'static TypeInfo>,
+    pub type_unrecorded: bool,                       // derived, names a generic parameter
+}
+impl FieldInfo {
+    pub const fn with_type_info(self, type_info: fn() -> &'static TypeInfo) -> Self;
+    pub const fn with_type_unrecorded(self) -> Self;
+    pub fn field_type(&self) -> Option<&'static TypeInfo>;
+}
+
+#[non_exhaustive]
 pub struct Migration {
     pub type_path: &'static str,
     pub from: u16,                                   // writes from + 1
     pub apply: fn(&mut Value) -> Result<(), ReflectError>,
     pub writes: &'static [(&'static str, u16)],      // nested values the step creates
+    pub drops: &'static [&'static str],              // types whose values the step removes
+}
+impl Migration {
+    pub const fn new(type_path: &'static str, from: u16,
+        apply: fn(&mut Value) -> Result<(), ReflectError>) -> Self;
+    pub const fn writes(self, writes: &'static [(&'static str, u16)]) -> Self;
+    pub const fn drops(self, drops: &'static [&'static str]) -> Self;
 }
 
 pub struct MigrationSet { /* steps by (type path, from) */ }
@@ -233,11 +253,21 @@ Migration(String),
 3. `check` is the review rule as a function: every registered type above version 1 has its
    whole chain, and no step names an unregistered type or a version the type has not reached.
 4. The versioned form: magic `MERV`, format, a sorted table of `(type path, version)` for the
-   root type and every registered struct type nested in its fields, then the value's binary
-   encoding. `decode_versioned` migrates the root, then walks the current layout's fields and
-   migrates each nested registered type from its stored version.
+   root type and every versioned type nested in the fields of structs and tuple structs, then
+   the value's binary encoding. A nested type is found by identity: the derive records each
+   field's type in its `FieldInfo`, so how the source spells the type does not matter. Such a
+   type must be registered; an unregistered one, and a derived field whose type names a generic
+   parameter of its holder, are errors when writing and when loading. A field described by
+   hand gives its type with `with_type_info`, or is matched to the registered paths by whole
+   trailing path segments, where more than one match is an error. `decode_versioned` migrates
+   the root, then walks the current layout's fields and migrates each nested type from its
+   stored version. After the walk, a type the file lists at another version than the build's,
+   of which no value was met, fails the load, unless a step that ran names it in `drops`.
 5. A step that creates a nested value (a new field of another versioned type) names the
    version it wrote in `writes`, so that value is migrated on as the nested type changes.
+   That version applies to the fields the chain added and to everything under them; a field
+   that was there before the chain keeps the file's version. A step that removes a nested
+   value of a versioned type names the type in `drops`.
 6. A field added with `#[reflect(default)]` needs no version bump: old data loads with the
    default, as it already did.
 
@@ -250,7 +280,23 @@ spec's v1 → v3 fixture, against a hand-written expectation),
 `a_migration_that_fails_stops_the_load`, `the_set_refuses_a_second_step_from_the_same_version`,
 `the_check_finds_a_version_bump_without_its_migration`, `damaged_bytes_never_panic` (every
 truncation and 20,000 mutations). `euc_reflect_macros`:
-`a_type_takes_one_version_starting_at_one`.
+`a_type_takes_one_version_starting_at_one`. `euc_reflect/tests/migrations_nested.rs`, on how a
+nested type is found and which version a nested value is read at:
+`the_derive_records_each_fields_type_however_it_is_spelt`,
+`a_qualified_or_shared_name_is_still_recorded_when_writing`,
+`a_qualified_or_shared_name_is_still_migrated_when_loading`,
+`a_nested_type_that_is_not_registered_is_an_error_both_ways`,
+`a_hand_written_field_resolves_by_whole_trailing_segments`,
+`a_hand_written_field_can_give_its_type_itself`,
+`a_hand_written_field_two_types_could_answer_to_is_an_error_both_ways`,
+`a_tuple_struct_is_walked_like_a_struct`,
+`a_generic_field_is_refused_both_ways_and_self_is_recorded`,
+`a_listed_type_below_its_version_that_no_value_was_found_for_is_refused`,
+`a_step_that_removes_the_only_value_of_an_old_type_is_refused`,
+`a_step_that_says_it_drops_a_type_may_remove_its_only_value`,
+`a_declared_drop_counts_only_when_its_step_ran`,
+`a_value_a_step_created_is_read_at_the_version_the_step_wrote`,
+`a_current_value_with_old_nested_values_reads_each_at_the_files_version`.
 
 **Settings.** None.
 
@@ -261,7 +307,7 @@ truncation and 20,000 mutations). `euc_reflect_macros`:
 over-allocate on any bytes. Nothing existing changes meaning: a type without `version` is at 1
 and encodes as before through `to_binary`.
 
-**Built (review).** As above. Provisional on: REFL-02 (review). Where this differs from the
+**Built (review).** As above. Where this differs from the
 module spec, each chosen here:
 - **The versioned form wraps today's `Value` encoding.** The spec's MERF (field ids, presence
   bits, a schema hash, nested blobs) is not built; `MERV` records versions beside the existing
@@ -269,18 +315,38 @@ module spec, each chosen here:
   carries the same versions.
 - **No process-wide registration.** The spec sketches `Migration::register`; a `MigrationSet`
   the loader owns keeps two worlds, a hot reload and tests apart, and needs no global state.
-- **Nested types are found through struct fields only.** A value inside `Vec<T>`, `Option<T>`
-  or an enum variant is not reached, because their `TypeInfo` does not name the element type
-  (ECS-21); until then the type that holds the container migrates such a change.
+- **Nested types are found through the fields of structs and tuple structs only.** A value
+  inside `Vec<T>`, `Option<T>` or an enum variant is not reached by either walk: a container's
+  `TypeInfo` does not name its element type, and the walks do not enter variant payloads. Until
+  REFL-14 the type that holds such a value migrates a change to it, and no format with a
+  versioned type inside a container or a variant should adopt this encoding.
+- **A nested type is found by identity, and must be registered** (done-sweep fix, PR #523). The
+  first build matched the field's type as written in source, so a field written with a module
+  path or an alias, or sharing a short name, was skipped silently. Registration is the
+  precondition because `MigrationSet::check` and the check after the walk can only cover types
+  the registry holds. A derived field whose type names a generic parameter of its holder is
+  refused: the type's description is a `static` and cannot name the parameter.
+- **The check after the walk.** A listed type at another version than the build's, of which the
+  walk met no value, fails the load: a value the walk could not reach looks the same as one
+  that is gone. A step that removes a value on purpose says so in `drops`, and only a step
+  that ran counts.
 - **`writes` on a step** is new: without it a value an old step creates could not be told
-  apart from a current one.
+  apart from a current one. A created field is told by its name being new after the chain,
+  which leaves two limits. A step that replaces a value under a field name that was already
+  there is read at the file's version of the type whenever the file lists it. A created field
+  whose type the step does not name in `writes` is read at the file's version, or at the
+  current one when the file does not list the type, which is the wrong layout once that type's
+  version goes up. Per-field `writes` (REFL-14) closes both.
+- **`Migration` is `#[non_exhaustive]`**, built with `Migration::new` and the `writes` and
+  `drops` builders, so a later field does not break the migrations games have written.
 - Nothing calls this yet: saves (`euc_gameplay`), scenes, the ECS's snapshots and the cook
   still write unversioned values. Each adopts it in its own work package (WPART-13 is the
   first), and `check` belongs in a registry-wide test once game crates register migrations.
 
 Still open:
-- Person check: migration code and the versioned header are human-reviewed (module spec,
-  Human review required).
+- Person check (delegated, Decision Maker, 2026-11-20): met, migrate.rs and the MERV header read in full at 32e6e6ed (reviews/refl05-pr523-review.md, F1 to F12 and Fix recheck G1 to G8)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/refl05-pr523-review.md` F1 to F12 and Fix recheck G1 to G8, which closes `reviews/done-sweep/batch5-ruling-a.md` A2, with REFL-13 and REFL-14 off the gate; record `reviews/done-sweep/REFL-05.md`; merged in #523 (ec3f397d), with its logs `ci-logs/refl05-fix-ci-5c23e170.log`, `ci-logs/refl05-fix-dbg-5c23e170.log`, `ci-logs/refl05-fix-mutations.log` and main's full ci after it, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### REFL-06 `LocKey` hashes and the collision check
 
@@ -462,6 +528,38 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 **Tests.** Nested structs declaring `u32::MAX` fields stay under a counting-allocator bound.
 
 **Spec.** [reflection.md](../../modules/core/reflection.md) (binary format).
+
+### REFL-14 The versioned walk reaches containers and enum payloads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-05 | todo |
+
+**Goal.** `encode_versioned` and `decode_versioned` reach every versioned value in a tree, not
+only those in the fields of structs and tuple structs. Today both walks skip a value inside
+`Option<T>`, `Vec<T>`, an array or an enum variant, and only the holder's own migration covers a
+change to it: this is the one path left where old data can load without its chain, and no other
+work package owns it (ECS-21 only records that a container's `TypeInfo` is a leaf). It must land
+before any save or scene format beyond WPART-13's leaf `CellDelta` adopts `encode_versioned`. Off
+the P3b → P4 gate. Filed by the REFL-05 fix review (`reviews/refl05-pr523-review.md` F11).
+
+**Scope.**
+1. A container's `TypeInfo` names its element type (module spec, Still to do).
+2. Both walks enter `Option`, `Vec` and array elements, and enum variant payloads. Variant
+   `FieldInfo`s already carry `field_type`.
+3. Per-field `writes` on a `Migration`, which closes the two limits REFL-05's Built paragraph
+   records for values a step creates (review F7).
+4. `TypeRegistry::register_nested::<T>()`, which registers `T` and every type reachable through
+   its fields, so an adopter does not register each nested type by hand (review F2).
+5. `drops` is judged per value. Today a `drops` declaration excuses its type for the whole
+   load, so once the walks reach containers and enum payloads it would also cover a value a step
+   moved into one instead of removing (review recheck).
+
+**Tests.** An old versioned value inside each of `Option`, `Vec`, an array and an enum variant
+loads migrated, and is listed when written; a step that replaces a value in place names its field
+and is read at the version it wrote; `register_nested` registers a three-level type.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md) (Versioning).
 
 ## Module rules for implementers
 
