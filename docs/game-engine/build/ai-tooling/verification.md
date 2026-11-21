@@ -41,7 +41,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M0 | S | ECS-01 | review |
+| M0 | S | ECS-01 | done |
 
 **Goal.** `cargo run -p xtask -- ci` runs the headless world from ECS-01 twice and fails if the state
 hashes differ, naming the first divergent tick through the determinism checker.
@@ -75,6 +75,8 @@ names the function systems that write the component. Until the done sweep's fix
 (`reviews/done-sweep/batch8-ruling-a.md` A3) the second run had no job system and only legacy
 systems, so both runs were serial. Both runs still share one process and binary; VER-14 owns the
 run built differently.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/ver01-pr533-review.md` V1 to V15, which closes `reviews/done-sweep/batch8-ruling-a.md` A3, with the qa-lead sign-off (delegated) for the `verify/gates/engine.ron` comment and VER-24 filed; record `reviews/done-sweep/VER-01.md`; merged in #533 (6074bad3), with its logs `ci-logs/ver01-ci-39f47bfb.log`, `ci-logs/ver01-dbg-39f47bfb.log`, `ci-logs/ver01-targeted-6c2307ba.log`, `ci-logs/ver01-mutation.log`, `ci-logs/ver01-mutations-cd-b84c5388.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### VER-02 Flake quarantine and finding retention
 
@@ -187,7 +189,13 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   can run it over UDP; `euc_verify_bots` re-exports it as `scenes`). A walled yard with the clients placed in pairs. Each client
   follows a 600-tick script that walks, strafes, turns, aims at the nearest remote pawn it
   draws, fires a rifle (`hitreg`'s arsenal) and walks into its partner. An idle soak fails:
-  the criteria need shots, corrections and pushes.
+  the criteria need shots, corrections and pushes. Partners start 2.4 m apart and walk head-on
+  (PHYS-25 PR B's R109): every player is pushed, about 2,600 pushed ticks per player at the
+  median over 10 minutes. With them, loopback seed 3, which the gate does not run, raises one
+  movement `Review` at tick 17385. It is PHYS-25's wall pop with no pawn push
+  (`ci-logs/phys25-prb/r125-loopback-seed3-246107c3-diag.log`). With `EUC_SOAK_PUSH_TRACE` set,
+  the soak prints each client's pushes and largest correction, and the window around every
+  movement `Review` on loopback and in the UDP server child.
 - **Limits come from the specs.** `SoakBudgets::from_specs` reads the budget rows by name:
   replication's "P3: downstream per client" (24 KB/s average, 48 KB/s peak) and prediction's
   "Misprediction visible snaps" (5 cm for 99%) and "Hit verdict latency"; the snap distance is
@@ -830,6 +838,10 @@ Still open:
 - Person check: WPART-12: run bench_sphere_query on the reference machine and record its baseline in verify/baselines/reference/euc_world.json (a protected path). If it misses the 4 µs target there, the next steps are a tighter node test (content bounds) and smaller entries.
 - Person check: TERR-01: bench_sample and bench_sample_batch medians on the reference machine against 30 ns / 0.15 ms targets.
 - Person check: ENV-03: cargo test -p euc_env_render on a real GPU, and the GPU timing budget.
+- Person check: TERR-04: measure terrain.draw on the reference GPU against the budget (0.6 ms, hard limit 1.0 ms) and the CPU cost of prepare and build against 0.2 ms; a software adapter cannot.
+- Person check: GEOM-13: run bench_geometry_cpu on the reference machine and record its samples (0.15 ms target, 0.3 ms hard limit).
+- Person check: ISO-02: run bench_iso_frame_500_prims on the reference machine and record its samples (4 ms target, 12 ms hard limit).
+- Person check: PHYS-17: run bench_snapshot_restore (in-memory) on the reference machine against 0.1 ms / 0.2 ms. A result over 0.2 ms reopens PHYS-17 as a defect; a result over 0.1 ms goes to a person as a budget question.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -902,6 +914,8 @@ Still open:
 - Person check: DIAG-06: the manual check from Done when, in a windowed game that has a UI tree, on a machine with a display. With `diag.overlay` at `off`, the overlay key (`diag.overlay_key`, F3 by default) cycles frame, memory, jobs, net and off. Each page draws its rows and sparklines over the game, and the frame page's fps and frame time change as the game runs. `diag.overlay` set to `frame` shows the frame page at start, and another key set in `diag.overlay_key` takes over. Record the game and the OS here.
 - Person check: MAT-10: confirm the share formula (TERRAIN_CONTRAST_POWER 8, TERRAIN_HEIGHT_POWER 16) by eye on real content, in a game whose terrain has painted layers with layer maps and contrast.
 - Person check: ENV-03: the sky across a day in a game, by eye.
+- Person check: TERR-04: look at the blend between levels in motion; popping is a matter of the eye, not of a test.
+- Person check: TERR-07: look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
 
 ## Module rules for implementers
 

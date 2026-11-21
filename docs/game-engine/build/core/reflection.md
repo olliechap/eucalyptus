@@ -170,7 +170,7 @@ are reserved as reflect `attr` keys.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REFL-02 | review |
+| P4 | L | REFL-02 | done |
 
 **Goal.** A reflected type has a version, a change that old data cannot load through has a
 registered migration from each older version, and data stored with its versions loads through
@@ -307,7 +307,7 @@ nested type is found and which version a nested value is read at:
 over-allocate on any bytes. Nothing existing changes meaning: a type without `version` is at 1
 and encodes as before through `to_binary`.
 
-**Built (review).** As above. Provisional on: REFL-02 (review). Where this differs from the
+**Built (review).** As above. Where this differs from the
 module spec, each chosen here:
 - **The versioned form wraps today's `Value` encoding.** The spec's MERF (field ids, presence
   bits, a schema hash, nested blobs) is not built; `MERV` records versions beside the existing
@@ -344,8 +344,9 @@ module spec, each chosen here:
   first), and `check` belongs in a registry-wide test once game crates register migrations.
 
 Still open:
-- Person check: migration code and the versioned header are human-reviewed (module spec,
-  Human review required).
+- Person check (delegated, Decision Maker, 2026-11-20): met, migrate.rs and the MERV header read in full at 32e6e6ed (reviews/refl05-pr523-review.md, F1 to F12 and Fix recheck G1 to G8)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/refl05-pr523-review.md` F1 to F12 and Fix recheck G1 to G8, which closes `reviews/done-sweep/batch5-ruling-a.md` A2, with REFL-13 and REFL-14 off the gate; record `reviews/done-sweep/REFL-05.md`; merged in #523 (ec3f397d), with its logs `ci-logs/refl05-fix-ci-5c23e170.log`, `ci-logs/refl05-fix-dbg-5c23e170.log`, `ci-logs/refl05-fix-mutations.log` and main's full ci after it, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### REFL-06 `LocKey` hashes and the collision check
 

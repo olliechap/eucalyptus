@@ -24,6 +24,10 @@ gamepads-gilrs = ["dep:gilrs"]
 # `PlatformUdp::force_recv_buffer` (SO_RCVBUFFORCE) for tests and benches only, enabled from
 # dev-dependencies; shipped code never overrides the administrator's cap (TRAN-27).
 test-net = []
+# The crash handler's test gate (`crash::set_crash_test_gate`): lets tests/crash.rs hold the
+# thread that writes a report and see each handler entry. Enabled from dev-dependencies only; a
+# normal build has no gate at all (PLAT-02).
+test-crash-gate = []
 
 [dependencies]
 libloading = { workspace = true }
@@ -48,8 +52,9 @@ gilrs = { workspace = true, optional = true }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-# The unit tests reach `force_recv_buffer` (TRAN-27).
-euc_platform = { path = ".", default-features = false, features = ["test-net"] }
+# The unit tests reach `force_recv_buffer` (TRAN-27), and tests/crash.rs the crash handler's
+# test gate (PLAT-02).
+euc_platform = { path = ".", default-features = false, features = ["test-net", "test-crash-gate"] }
 # tests/fp_environment.rs sets the FP control register and checks math's detector sees it.
 euc_math = { workspace = true }
 # tests/crash.rs reads the reports back with diagnostics' own reader.

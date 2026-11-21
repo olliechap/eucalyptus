@@ -211,7 +211,7 @@ third-party crate.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | ECS-03, KERN-03 | review |
+| M1 | L | ECS-03, KERN-03 | done |
 
 **Goal.** `ExecutorMode::Parallel` runs every system in a wave at the same time on the kernel's job
 pool; `ExecutorMode::Deterministic` stays single-threaded and in fixed order.
@@ -241,6 +241,8 @@ pool; `ExecutorMode::Deterministic` stays single-threaded and in fixed order.
 
 **Review.** This is the riskiest WP in the module: Claude reads every `unsafe` line. The planner, not
 the executor, decides what may overlap.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A2, with its 20 runs logged (`ci-logs/done-sweep/extra-b10.log`:2 to :23) and ECS-26 filed; record `reviews/done-sweep/ECS-04.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### ECS-05 Aligned chunks
 
@@ -864,7 +866,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-09 | review |
+| P3b | M | ECS-09 | done |
 
 **Goal.** `ChildOf`/`Children` upkeep runs on the ECS-09 hook table, so re-parenting and removing
 `ChildOf` unlink the old parent, the hierarchy can never hold a dead, self or cyclic parent, and
@@ -970,6 +972,8 @@ written like `EntityGuid`'s (a bare call, not `let _ =`) for consistency with `E
 both forms fail with `E0080` ("this component is immutable") under the default profile and
 `debug=0` (checked in review).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A1; record `reviews/done-sweep/ECS-16.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
 ### ECS-17 Public component hooks
 
 | Milestone | Size | Depends on | Status |
@@ -996,7 +1000,7 @@ A hooked mutable type cannot go in a `RollbackSet`: `RollbackSetBuilder::with` a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09 | review |
+| P3b | S | ECS-09 | done |
 
 **Goal.** Runtime guids that are minted deterministically and never re-issued, and instance guids derived the same way on every platform for as long as the format lives, so that saves, level instances, prefabs and server handoff share one identity scheme with no collisions between namespaces.
 
@@ -1075,13 +1079,15 @@ crate-private `finish_derived`), and `GuidMinter` with `GuidMinterState`. `EcsEr
 "inserted or removed" (ECS-16 refuses both). `blake3` moved to `[dependencies]` at the workspace
 pin. All eight golden vectors from the review matched the implementation on the first run. The
 new public API (`GuidMinter`, `GuidMinterState`, `derive`, `authored_from_bits`, the error
-variants) is for a person's review. Provisional on: ECS-09 (review).
+variants) was reviewed (delegated, Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A3, with the public API reviewed (delegated); record `reviews/done-sweep/ECS-18.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### ECS-19 Removal records by component id
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ECS-11 | review |
+| P3b | M | ECS-11 | done |
 
 **Goal.** A caller that knows components only by `ComponentId` can list the entities that lost them
 since a change tick, in removal order, without scanning entities and with a fixed memory cost, and
@@ -1306,6 +1312,8 @@ in `RemovalsUntracked`. `holds` in `src/guid.rs` became `pub(crate)` for `has_co
 `tests/removals.rs` (13), `tests/removals_alloc.rs`, `removal_stamps_past_u32_are_exact` in
 `src/tests.rs`, and `bench_despawn_tracked` with a 10,000-entity smoke run in
 `fixtures_run_in_smoke_mode`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A5, with the qa-lead's `bench_despawn_tracked` baseline sign-off cited from `reviews/ecs19-pr324-review.md`:95; record `reviews/done-sweep/ECS-19.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 ### ECS-20 Skip unchanged stamp blocks in change iteration
 
@@ -1714,6 +1722,28 @@ allocation per `iter` call after the first". Off the P3b → P4 gate. Filed by t
 nothing after warm-up.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (queries).
+
+### ECS-26 Parallel-wave sync order test
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | ECS-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
+has one command-buffering system, and the first wave has none, so nothing checks the property that
+makes the modes agree: two systems in one parallel wave whose commands apply in schedule order, not
+in finish order.
+- After a system panics, `run_wave` and `invoke` leave the placeholder `Body::Legacy(|_| {})` in
+  the system table, so a world whose schedule panicked silently runs no-ops if a caller catches the
+  panic and goes on. Either restore the bodies on unwind, or document that such a world must be
+  dropped.
+
+**Tests.** Two or more function systems in one wave each push commands that write the same resource
+or spawn entities. A job system whose finish order differs from schedule order (Shuffle, or a
+barrier that releases the later system first) must give the deterministic mode's snapshot and
+change ticks. Reverting the sort in `execute` must fail it.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (parallel execution).
 
 ## Module rules for implementers
 

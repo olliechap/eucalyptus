@@ -253,7 +253,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** `xtask ci` reads its steps from `engine/ci/pre-merge.ron` and writes a `CiReport` JSON, and
 `xtask ci --affected` runs tests only for crates a change reaches.
@@ -290,6 +290,8 @@ affected.
 Still open:
 - Signed off (delegated, qa-lead): `engine/ci/pre-merge.ron` as created in 865d76bc, which lists
   the old hard-coded steps in the old order and weakens no gate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/sweep-fixes-pr527-review.md` W4 to W6 ("Per WP after the merge"), which closes `reviews/done-sweep/batch2-ruling-b.md` B1, with the qa-lead sign-off (delegated) for `engine/xtask/src/{manifest,affected,sides,main}.rs` and 865d76bc's for `pre-merge.ron` standing; record `reviews/done-sweep/BUILD-08.md`; merged in #527 (82bd446b), with its logs `ci-logs/sweep-fixes-ci-62cda49.log`, `ci-logs/sweep-fixes-debug-on-62cda49.log`, `ci-logs/sweep-fixes-rhi-extra-62cda49.log`, `ci-logs/sweep-fixes-targeted-0769299.log`, `ci-logs/sweep-fixes-targeted-73324c8.log`, `ci-logs/sweep-fixes-build08-build21-mutations.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### BUILD-09 Hot builds and codegen hooks
 
@@ -621,7 +623,7 @@ success and on failure; the report names the debug setting.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Scope.** `deps_of` (`engine/xtask/src/sides.rs`, around line 212) reads dependency lines with
 `split_once('=')`, so a dotted key (`euc_x.workspace = true`) gives the name `euc_x.workspace`,
@@ -643,6 +645,8 @@ target table form and both rename forms each fail a shared crate's edge to a too
 does as a dev-dependency).
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides), BUILD-01.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/sweep-fixes-pr527-review.md` W4 to W6 ("Per WP after the merge"; it had no done-sweep record, and this review is its full read), with W4's follow-up filed as BUILD-23; merged in #527 (82bd446b), with its logs `ci-logs/sweep-fixes-ci-62cda49.log`, `ci-logs/sweep-fixes-debug-on-62cda49.log`, `ci-logs/sweep-fixes-rhi-extra-62cda49.log`, `ci-logs/sweep-fixes-targeted-0769299.log`, `ci-logs/sweep-fixes-targeted-73324c8.log`, `ci-logs/sweep-fixes-build08-build21-mutations.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### BUILD-22 Close the determinism lints' gaps
 
@@ -685,6 +689,25 @@ when xtask itself is reached.
   before a `#` inside a string.
 
 **Tests.** A changed member `Cargo.toml` under `--affected` selects `xtask`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
+### BUILD-24 Test-only features never reach a shipped game build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the Decision Maker's ruling on PR #538
+(`reviews/plat02-plat05-pr538-review.md` Q6, Q13). `xtask check-test-hooks` refuses test-only cargo
+features (such as `euc_platform`'s `test-crash-gate` and `test-net`) in the workspace's normal
+build, but nothing checks a game's own build: a game crate could turn one on and ship it.
+- Add the check where a game build is made, in xtask or the packaging step: resolve the features of
+  the build being packaged and refuse any test-only feature, naming the crate that turned it on.
+- Keep the list of test-only features in one place, read by both checks.
+
+**Tests.** A fixture game crate that turns on a test-only feature is refused; one that does not
+passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
 

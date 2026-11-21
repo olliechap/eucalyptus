@@ -203,7 +203,7 @@ loom model of the queue if the queue is lock-free.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-05 | review |
+| P3a | L | MCP-05 | done |
 
 **Goal.** A session can run a game plugin in a child process (crash isolated, memory capped), with a
 warm pool for fast starts, `run_until` and input injection, and call-log replay.
@@ -221,6 +221,8 @@ warm pool for fast starts, `run_until` and input injection, and call-log replay.
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Child processes are killed on server exit; no orphan survives a test.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/mcp06-nav12-pr528-review.md` Y1 to Y16, which closes `reviews/done-sweep/batch9-ruling-a.md` A3, with MCP-30 filed and the sign-off (delegated) for narrowing replay's grants; record `reviews/done-sweep/MCP-06.md`; merged in #528 (adc5c164), with its logs `ci-logs/mcp06-nav12-pr1-ci-0befb514.log`, `ci-logs/mcp06-nav12-pr1-dbg-0befb514.log`, `ci-logs/mcp06-nav12-pr1-targeted-cfd60ea1.log` and main's full ci at the merge, `ci-logs/done-sweep/main-ci-adc5c164.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
 ### MCP-07 Resource store and capture
 
@@ -360,7 +362,7 @@ for net scenarios and the 16-client soak (VER-05).
     needs a resumable form first.
   - N5 is open: a game plugin's networked scene, filed when a game's net plugin exists.
 - **Not built.** Real processes over UDP (MCP-23); snapshots (MCP-24).
-- Provisional on: MCP-06, MCP-09, MCP-22, NETC-19, ACHT-10 (review).
+- Provisional on: MCP-09, MCP-22, NETC-19, ACHT-10 (review).
 
 ### MCP-11 `ProcessGpu` sessions
 

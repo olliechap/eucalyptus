@@ -26,20 +26,59 @@ use crate::{mesh, AssetError, TextureUsage};
 pub const MAX_OBJ_BYTES: usize = 1 << 30;
 /// The most triangle corners one OBJ may make.
 pub const MAX_OBJ_CORNERS: usize = 1 << 26;
-/// The most materials, and the most textures, one OBJ's `.mtl` files may make.
+/// The most materials, and the most textures, one OBJ's `.mtl` files may make, and the most
+/// distinct `.mtl` files it may name.
 pub const MAX_OBJ_MATERIALS: usize = 1 << 16;
+/// The most warnings one import keeps. Past it they are counted in one last entry.
+pub const MAX_OBJ_WARNINGS: usize = 64;
 
 /// The caps an import runs under. Tests pass small ones.
 #[derive(Clone, Copy)]
 struct Caps {
     corners: usize,
     materials: usize,
+    warnings: usize,
 }
 
 const CAPS: Caps = Caps {
     corners: MAX_OBJ_CORNERS,
     materials: MAX_OBJ_MATERIALS,
+    warnings: MAX_OBJ_WARNINGS,
 };
+
+/// Warnings past the cap are counted, not kept, so a file of bad lines makes one entry more,
+/// not one per line.
+struct Warnings {
+    cap: usize,
+    more: usize,
+}
+
+impl Warnings {
+    fn push(&mut self, scene: &mut SceneIr, message: impl FnOnce() -> String) {
+        if scene.warnings.len() < self.cap {
+            scene.warnings.push(message());
+        } else {
+            self.more += 1;
+        }
+    }
+
+    fn finish(self, path: &str, scene: &mut SceneIr) {
+        if self.more > 0 {
+            scene
+                .warnings
+                .push(format!("{path}: {} more warnings left out", self.more));
+        }
+    }
+}
+
+/// Starts a submesh at `at`. A run that would have no triangles is replaced rather than kept, so
+/// `g`, `o` and `usemtl` lines with no face after them add nothing.
+fn start_run(runs: &mut Vec<(usize, Option<u32>)>, at: usize, material: Option<u32>) {
+    match runs.last_mut() {
+        Some(last) if last.0 == at => *last = (at, material),
+        _ => runs.push((at, material)),
+    }
+}
 
 fn err(message: impl std::fmt::Display) -> AssetError {
     AssetError::Mesh(format!("obj: {message}"))
@@ -85,6 +124,12 @@ fn import_obj_capped(
     let mut materials: BTreeMap<String, u32> = BTreeMap::new();
     // The `.mtl` paths already asked for, read or not.
     let mut libraries: BTreeSet<String> = BTreeSet::new();
+    // What `scene.references` holds, for a lookup that does not scan it.
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut warnings = Warnings {
+        cap: caps.warnings,
+        more: 0,
+    };
 
     for (number, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -152,7 +197,7 @@ fn import_obj_capped(
                         return Err(at(&format!("more than {} triangle corners", caps.corners)));
                     }
                     if count == 3 && runs.last().is_none_or(|(_, m)| *m != material) {
-                        runs.push((corners.len(), material));
+                        start_run(&mut runs, corners.len(), material);
                     }
                     corners.extend([a, b, next]);
                     previous = Some(next);
@@ -161,31 +206,45 @@ fn import_obj_capped(
                     return Err(at("a face needs three corners"));
                 }
             }
-            "g" | "o" => runs.push((corners.len(), material)),
+            "g" | "o" => start_run(&mut runs, corners.len(), material),
             "usemtl" => {
                 let name = line["usemtl".len()..].trim();
                 material = materials.get(name).copied();
                 if material.is_none() {
-                    scene
-                        .warnings
-                        .push(format!("{path}: material {name} is not in a loaded mtllib"));
+                    warnings.push(&mut scene, || {
+                        format!("{path}: material {name} is not in a loaded mtllib")
+                    });
                 }
-                runs.push((corners.len(), material));
+                start_run(&mut runs, corners.len(), material);
             }
             "mtllib" => {
                 for file in line["mtllib".len()..].split_whitespace() {
                     let rel = join_gltf_uri(path, file)?;
                     // A file named again adds nothing: it is read, and its materials made, once.
-                    if !libraries.insert(rel.clone()) {
+                    if libraries.contains(&rel) {
                         continue;
                     }
+                    // Spellings the path join does not merge (case, on a case-insensitive file
+                    // system) each count, so the files asked for stay bounded.
+                    if libraries.len() >= caps.materials {
+                        return Err(at(&format!("more than {} mtllib files", caps.materials)));
+                    }
+                    libraries.insert(rel.clone());
                     match read(&rel) {
                         Ok(bytes) if bytes.len() <= MAX_OBJ_BYTES => {
-                            scene.references.push(rel.clone());
-                            read_mtl(&rel, &bytes, &mut scene, &mut materials, caps.materials)?;
+                            if referenced.insert(rel.clone()) {
+                                scene.references.push(rel.clone());
+                            }
+                            let mut mtl = Mtl {
+                                names: &mut materials,
+                                referenced: &mut referenced,
+                                warnings: &mut warnings,
+                                cap: caps.materials,
+                            };
+                            read_mtl(&rel, &bytes, &mut scene, &mut mtl)?;
                         }
-                        Ok(_) => scene.warnings.push(format!("{rel} is too large")),
-                        Err(e) => scene.warnings.push(format!("{rel} skipped: {e}")),
+                        Ok(_) => warnings.push(&mut scene, || format!("{rel} is too large")),
+                        Err(e) => warnings.push(&mut scene, || format!("{rel} skipped: {e}")),
                     }
                 }
             }
@@ -202,11 +261,13 @@ fn import_obj_capped(
     };
     let has_uvs = corners.iter().all(|c| c.1.is_some());
     let has_normals = corners.iter().all(|c| c.2.is_some());
+    // One warning at most, so it is kept outside the cap, never only counted.
     if !has_uvs && corners.iter().any(|c| c.1.is_some()) {
         scene
             .warnings
             .push(format!("{path}: some faces have no UVs, so none are kept"));
     }
+    warnings.finish(path, &mut scene);
     let mut by_corner: BTreeMap<Corner, u32> = BTreeMap::new();
     for c in &corners {
         let key = (c.0, c.1.filter(|_| has_uvs), c.2.filter(|_| has_normals));
@@ -281,14 +342,22 @@ fn corner(word: &str, v: usize, vt: usize, vn: usize) -> Result<Corner, String> 
     Ok((position, uv, normal))
 }
 
+/// What one OBJ's `.mtl` files share as they are read.
+struct Mtl<'a> {
+    names: &'a mut BTreeMap<String, u32>,
+    referenced: &'a mut BTreeSet<String>,
+    warnings: &'a mut Warnings,
+    cap: usize,
+}
+
 /// Reads the materials of one `.mtl` file into the scene.
 fn read_mtl(
     path: &str,
     bytes: &[u8],
     scene: &mut SceneIr,
-    names: &mut BTreeMap<String, u32>,
-    cap: usize,
+    mtl: &mut Mtl,
 ) -> Result<(), AssetError> {
+    let cap = mtl.cap;
     let text = String::from_utf8_lossy(bytes);
     let mut current: Option<usize> = None;
     for raw in text.lines() {
@@ -309,7 +378,7 @@ fn read_mtl(
                 roughness: 1.0,
                 ..MaterialIr::default()
             });
-            names.insert(rest.to_string(), index as u32);
+            mtl.names.insert(rest.to_string(), index as u32);
             current = Some(index);
             continue;
         }
@@ -344,7 +413,8 @@ fn read_mtl(
                 let rel = match join_gltf_uri(path, file) {
                     Ok(rel) => rel,
                     Err(e) => {
-                        scene.warnings.push(format!("{path}: map_Kd {file}: {e}"));
+                        mtl.warnings
+                            .push(scene, || format!("{path}: map_Kd {file}: {e}"));
                         continue;
                     }
                 };
@@ -357,7 +427,7 @@ fn read_mtl(
                     source: TextureSource::External(rel.clone()),
                     usage: TextureUsage::Color,
                 });
-                if !scene.references.contains(&rel) {
+                if mtl.referenced.insert(rel.clone()) {
                     scene.references.push(rel);
                 }
                 scene.materials[index].base_color_texture = Some(TextureRef { texture, uv_set: 0 });
@@ -380,7 +450,11 @@ mod tests {
     use super::*;
 
     fn caps(corners: usize, materials: usize) -> Caps {
-        Caps { corners, materials }
+        Caps {
+            corners,
+            materials,
+            ..CAPS
+        }
     }
 
     fn no_files(_: &str) -> Result<Vec<u8>, AssetError> {
@@ -491,5 +565,148 @@ mod tests {
         let one = format!("mtllib a.mtl\n{TRIANGLE}f 1 2 3\n");
         let e = import_obj_capped("a.obj", one.as_bytes(), &mut read, caps(12, 2)).unwrap_err();
         assert!(e.to_string().contains("more than 2 textures"), "{e}");
+    }
+
+    #[test]
+    fn group_and_material_lines_with_no_face_after_them_make_no_runs() {
+        // Runs that would be empty are replaced, so the submeshes are those every face made.
+        let text = format!(
+            "{TRIANGLE}g a\no b\ng c\nf 1 2 3\ng d\ng e\nusemtl x\nusemtl y\nf 1 2 3\nf 1 2 3\ng f\ng g\n"
+        );
+        let scene = import_obj_capped("a.obj", text.as_bytes(), &mut no_files, CAPS).unwrap();
+        let runs: Vec<(u32, u32)> = scene.meshes[0]
+            .submeshes
+            .iter()
+            .map(|s| (s.first_index, s.index_count))
+            .collect();
+        assert_eq!(runs, [(0, 3), (3, 6)]);
+    }
+
+    #[test]
+    fn warnings_past_the_cap_are_counted_in_one_entry() {
+        let mut text = String::from(TRIANGLE);
+        for i in 0..100 {
+            text.push_str(&format!("usemtl m{i}\n"));
+        }
+        text.push_str("f 1 2 3\n");
+        let scene = import_obj_capped("a.obj", text.as_bytes(), &mut no_files, CAPS).unwrap();
+        assert_eq!(scene.warnings.len(), MAX_OBJ_WARNINGS + 1);
+        assert_eq!(
+            scene.warnings[0],
+            "a.obj: material m0 is not in a loaded mtllib"
+        );
+        assert_eq!(
+            scene.warnings.last().unwrap(),
+            &format!("a.obj: {} more warnings left out", 100 - MAX_OBJ_WARNINGS)
+        );
+        // Bad map_Kd paths in a `.mtl` count against the same cap.
+        let mut mtl = String::from("newmtl one\n");
+        for _ in 0..100 {
+            mtl.push_str("map_Kd ../../../out.png\n");
+        }
+        let mut read = |_: &str| Ok(mtl.clone().into_bytes());
+        let text = format!("mtllib a.mtl\n{TRIANGLE}f 1 2 3\n");
+        let scene = import_obj_capped("a.obj", text.as_bytes(), &mut read, CAPS).unwrap();
+        assert_eq!(scene.warnings.len(), MAX_OBJ_WARNINGS + 1);
+        assert!(
+            scene.warnings[0].contains("map_Kd ../../../out.png"),
+            "{:?}",
+            scene.warnings[0]
+        );
+    }
+
+    #[test]
+    fn distinct_mtllib_names_past_the_cap_are_refused() {
+        let mut reads = 0;
+        let mut read = |_: &str| {
+            reads += 1;
+            Err(AssetError::Mesh("no file".into()))
+        };
+        let mut text = String::new();
+        for i in 0..1000 {
+            text.push_str(&format!("mtllib a{i}.mtl\n"));
+        }
+        text.push_str(TRIANGLE);
+        text.push_str("f 1 2 3\n");
+        let e = import_obj_capped("a.obj", text.as_bytes(), &mut read, caps(12, 4)).unwrap_err();
+        assert!(
+            e.to_string().contains("line 5: more than 4 mtllib files"),
+            "{e}"
+        );
+        assert_eq!(reads, 4);
+    }
+
+    /// Set in the child that runs [`long_lines_allocate_nothing_in_proportion`] alone.
+    const ALONE: &str = "EUC_OBJ_IMPORT_ALLOCATION_ALONE";
+
+    // The test binary's allocator, so a test can read the largest single allocation.
+    #[global_allocator]
+    static COUNTING: euc_memory::CountingAllocator = euc_memory::CountingAllocator::new();
+
+    /// The most one import of the inputs below may allocate at once. The old code allocated
+    /// 40 MB for the long face, 32 MB of runs for the `g` lines and 24 MB of warnings for the
+    /// `usemtl` lines.
+    const BOUND: u64 = 64 * 1024;
+
+    #[test]
+    fn long_lines_allocate_nothing_in_proportion() {
+        if std::env::var_os(ALONE).is_none() {
+            // The allocator counts every thread, and the other tests in this binary allocate on
+            // theirs, so this test measures in a child that runs it alone.
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "obj_import::tests::long_lines_allocate_nothing_in_proportion",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("test result: ok. 1 passed"), "{stdout}");
+            return;
+        }
+        let largest = |text: &str, caps: Caps| {
+            COUNTING.reset_largest();
+            let result = import_obj_capped("a.obj", text.as_bytes(), &mut no_files, caps);
+            (result, COUNTING.largest_allocation())
+        };
+
+        // A face of two million corners against a cap of twelve.
+        let long = format!("{TRIANGLE}{}", face(2_000_000));
+        let (result, bytes) = largest(&long, caps(12, 4));
+        println!("long face: largest allocation {bytes} bytes");
+        assert!(
+            bytes <= BOUND,
+            "the long face allocated {bytes} bytes at once"
+        );
+        assert!(result.unwrap_err().to_string().contains("triangle corners"));
+
+        // Two million `g` lines, then one face.
+        let mut groups = String::from(TRIANGLE);
+        groups.push_str(&"g\n".repeat(2_000_000));
+        groups.push_str("f 1 2 3\n");
+        let (result, bytes) = largest(&groups, CAPS);
+        println!("g lines: largest allocation {bytes} bytes");
+        assert!(
+            bytes <= BOUND,
+            "the g lines allocated {bytes} bytes at once"
+        );
+        assert_eq!(result.unwrap().meshes[0].submeshes.len(), 1);
+
+        // A million unknown materials, then one face.
+        let mut switches = String::from(TRIANGLE);
+        switches.push_str(&"usemtl x\n".repeat(1_000_000));
+        switches.push_str("f 1 2 3\n");
+        let (result, bytes) = largest(&switches, CAPS);
+        println!("usemtl lines: largest allocation {bytes} bytes");
+        assert!(
+            bytes <= BOUND,
+            "the usemtl lines allocated {bytes} bytes at once"
+        );
+        assert_eq!(result.unwrap().warnings.len(), MAX_OBJ_WARNINGS + 1);
     }
 }
