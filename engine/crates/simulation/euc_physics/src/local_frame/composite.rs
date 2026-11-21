@@ -476,6 +476,64 @@ fn in_part_frame(
     hull_steps(&frame, shape, (pa, pb), r, prediction, handover, flat)
 }
 
+/// PHYS-25: part `i` of `shape2` alone, queried
+/// exactly as [`each_part_contact`] queries it (D3's centre, D4's clip, the per-part core), with
+/// no handover (`f32::NEG_INFINITY`, D28 above ε). `None` beyond `prediction`, or when `shape2`
+/// is not a composite or has no part `i`.
+pub(crate) fn one_part_contact(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape2: &dyn Shape,
+    i: u32,
+    prediction: f32,
+) -> Option<pq::Contact> {
+    let handover = f32::NEG_INFINITY;
+    let r = capsule.radius;
+    let (wa, wb) = segment_world(at, capsule);
+    let (_, la, lb) = Frame::of(pose2, wa, wb);
+    let centre = d(f([0, 1, 2].map(|i| (la[i] + lb[i]) * 0.5)));
+    let frame = Frame {
+        centre,
+        pose: *pose2,
+        part: None,
+    };
+    let seg = (sub(la, centre), sub(lb, centre));
+    let m = f64::from(r + prediction + M_DEEP);
+    let k: Box64 = (
+        [0, 1, 2].map(|i| seg.0[i].min(seg.1[i]) - m),
+        [0, 1, 2].map(|i| seg.0[i].max(seg.1[i]) + m),
+    );
+    let tri = |t: Triangle| {
+        let mut near: Option<pq::Contact> = None;
+        if triclips() {
+            clip_triangle(&t, centre, &k, &mut |piece| {
+                if let Some(c) = core_steps_with(&frame, &piece, seg, r, prediction, handover, true)
+                    && near.is_none_or(|b| c.dist < b.dist)
+                {
+                    near = Some(c);
+                }
+            });
+            near
+        } else {
+            let t = rebase_triangle(&t, centre);
+            core_steps_with(&frame, &t, seg, r, prediction, handover, true)
+        }
+    };
+    let got = if let Some(mesh) = shape2.as_trimesh() {
+        if i as usize >= mesh.indices().len() {
+            return None;
+        }
+        tri(mesh.triangle(i))
+    } else if let Some(field) = shape2.as_heightfield() {
+        tri(field.triangle_at_id(i)?)
+    } else {
+        let (pose, shape) = shape2.as_compound()?.shapes().get(i as usize)?;
+        part_contact(pose2, pose, &**shape, (la, lb), r, prediction, handover)
+    };
+    got.map(|c| pq::Contact { subshape2: i, ..c })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,7 +15,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
 ///
@@ -33,6 +33,7 @@ thread_local! {
     static CONTACT_QUERIES: Cell<u64> = const { Cell::new(0) };
     static WALL_CREDIT_OFF: Cell<bool> = Cell::new(before("credit"));
     static CREDIT_ZEROED: Cell<u64> = const { Cell::new(0) };
+    static CREDIT_OPPOSED: Cell<(u64, f32)> = const { Cell::new((0, 0.0)) };
     static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
     static CORE_QUERY_OFF: Cell<bool> = Cell::new(before("phys24"));
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
@@ -45,6 +46,7 @@ thread_local! {
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
     static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
+    static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -104,6 +106,18 @@ pub(crate) fn face_noise_off() -> bool {
     FACE_NOISE_OFF.with(Cell::get)
 }
 
+/// Restores the character controller before PHYS-25 PR B on this thread (`true`), or turns it
+/// back off: every swept query is a shape cast backed off by the skin, as main had it. Only for
+/// the A/B soaks and pins that show what the mover moved (ruling 7 of
+/// `reviews/phys24-pr443-review.md`).
+pub fn set_mover_off(off: bool) -> bool {
+    MOVER_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn mover_off() -> bool {
+    MOVER_OFF.with(Cell::get)
+}
+
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a
 /// wall it was pressed into (the rule's final check).
 pub fn credit_zeroed() -> u64 {
@@ -113,6 +127,20 @@ pub fn credit_zeroed() -> u64 {
 pub(crate) fn count_credit_zeroed() {
     CREDIT_ZEROED.with(|c| c.set(c.get() + 1));
     CREDIT_ZEROED_ALL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Takes this thread's credits that had a static push opposing the character push across (the
+/// rule's pass found a wall the push pointed into), and the longest such push, metres: the
+/// branch R104 of `reviews/phys25-prb-measurement-plan-review.md` asks a test to show ran.
+pub fn take_credit_opposed() -> (u64, f32) {
+    CREDIT_OPPOSED.with(|c| c.replace((0, 0.0)))
+}
+
+pub(crate) fn count_credit_opposed(len: f32) {
+    CREDIT_OPPOSED.with(|c| {
+        let (n, longest) = c.get();
+        c.set((n + 1, longest.max(len)));
+    });
 }
 
 /// The final-check zeroings on every thread since the process started.

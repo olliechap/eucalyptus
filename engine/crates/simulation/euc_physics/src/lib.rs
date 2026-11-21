@@ -44,8 +44,8 @@ mod world;
 #[cfg(feature = "tools")]
 pub use agent_surface::PhysicsSurface;
 pub use character::{
-    move_and_slide, CharacterShape, GroundInfo, KinematicCharacter, MoveHits, MoveResult,
-    MoveSettings,
+    move_and_slide, take_mover_counters, CharacterShape, GroundInfo, KinematicCharacter, MoveHits,
+    MoveResult, MoveSettings, MoverCounters,
 };
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};

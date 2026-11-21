@@ -1,0 +1,1447 @@
+//! PHYS-25 PR B: the character mover's advance and ground probe, with no shape cast. The design
+//! is the physics spec's "The character mover": every swept query is an advance whose stop is
+//! proven by certified lower bounds (PHYS-32's support lines and face-plane lines), checked at
+//! the pose the caller assigns.
+
+use std::cell::{Cell, RefCell};
+
+use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
+use rapier3d::parry::shape::Shape;
+
+use super::{clip, Ctx, GroundInfo, MoveHits, MoveResult, MoveSettings, Pushes, GROUND_PROBE, UP};
+use crate::convert::m3;
+use crate::local_frame::precise::{self, SLOPE_PAD};
+use crate::query::QueryEntry;
+use crate::query::SweepHit;
+use crate::types::ColliderHandle;
+
+/// The band under the skin a stop may end in: the level is `skin − TAU`.
+pub(crate) const TAU: f32 = 1e-4;
+/// The final check's margin over the level.
+pub(crate) const DELTA: f32 = 1e-6;
+/// Detection's queries per part (counting t = 0), the advance's shared final-check budget, and
+/// re-placement rounds.
+pub(crate) const K: u32 = 4;
+/// A part at or under the level at the start stops the move only if it approaches by more than
+/// this (u·dir under it).
+pub(crate) const TANGENT: f32 = -1e-4;
+/// The probe raises when the least walkable gap is under `skin − RAISE_EPS`.
+pub(crate) const RAISE_EPS: f32 = 1e-7;
+/// A placement within this of the skin is at the skin.
+pub(crate) const STOP_EPS: f32 = 1e-6;
+/// The `f64` rounding of moving a sample's line to another advance's axis (its offset and
+/// projection, at coordinates up to a few km): a constant far above it and far below δ.
+pub(crate) const REUSE_PAD: f64 = 1e-11;
+/// The values-only line's allowance for an uncertified sample's own error.
+const VALUES_PAD: f64 = 1e-6;
+
+/// Counters of the mover's outcomes on this thread, since the last [`take_counters`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MoverCounters {
+    /// Advances made.
+    pub advances: u64,
+    /// Depenetration's pushes out of static colliders (either controller), for R86's and R89's
+    /// "no static push".
+    pub static_pushes: u64,
+    /// Of them, pushes out of a steep (not walkable) static: a wall, never the floor's own
+    /// re-seating.
+    pub steep_static_pushes: u64,
+    /// Shape casts made by the controller before the mover (`faults::set_mover_off`), for the
+    /// cost row's "no more queries than today" (R84(2)).
+    pub casts: u64,
+    /// Part-queries made, and of them the ones PHYS-32 certified.
+    pub queries: u64,
+    pub certified: u64,
+    /// Parts detection cleared on face-plane and reused lines alone.
+    pub face_clears: u64,
+    /// Lines from earlier samples in the same call put in an advance's envelopes.
+    pub reused_lines: u64,
+    /// I1 screens and measurements.
+    pub screened: u64,
+    pub end_checks: u64,
+    /// Final-check failures, by class: cleared, placed, unresolved, band start, guarded.
+    pub final_triggers: [u64; 5],
+    /// Re-placement rounds and prefix stops.
+    pub rounds: u64,
+    pub prefix_stops: u64,
+    /// Start fallbacks, and those from a guarded part.
+    pub fallbacks: u64,
+    pub guard_fallbacks: u64,
+    /// Queries PHYS-32 could not certify, by class: cuboid, hull, triangle, field triangle,
+    /// capsule, other (a cylinder or cone).
+    pub uncertified: [u64; 6],
+    /// The ground probe: raises, raises a ceiling cut short, probes ending under the skin,
+    /// overlaps not raised out of.
+    pub probe_raises: u64,
+    pub raise_blocked: u64,
+    pub probe_under_skin: u64,
+    pub probe_overlap: u64,
+    /// The probe's start pass skipped on face-plane lines.
+    pub start_pass_screened: u64,
+    /// Advances that started overlapping another character (its gap under 0), and the deepest
+    /// such overlap in micrometres (R90).
+    pub pawn_start_overlaps: u64,
+    pub pawn_overlap_max_um: u64,
+}
+
+thread_local! {
+    static COUNTERS: Cell<MoverCounters> = Cell::new(MoverCounters::default());
+    /// Samples taken in this `move_and_slide` call, by (collider, part): every one bounds the
+    /// gap at any translated pose of the same capsule, so each seeds later advances' envelopes.
+    static CACHE: RefCell<Vec<(ColliderHandle, u32, Sample)>> = const { RefCell::new(Vec::new()) };
+    /// The envelope's break points, reused.
+    static BREAKS: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    /// Spare buffers, so a warm move allocates nothing (R84(1)): an advance's candidates and
+    /// part states (kept empty, their lifetimes renewed by [`recycle`]), and parts' lines and
+    /// samples.
+    static CANDS: Cell<Vec<(&'static QueryEntry, u32)>> = const { Cell::new(Vec::new()) };
+    static PARTS: Cell<Vec<PartState<'static>>> = const { Cell::new(Vec::new()) };
+    static LINES: RefCell<Vec<Vec<Line>>> = const { RefCell::new(Vec::new()) };
+    static SAMPLES: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An empty `Vec<U>` on `v`'s buffer, for an element type of the same layout (here the same type
+/// under another lifetime): the standard library collects a mapped `into_iter` in place, so the
+/// capacity is kept and nothing is allocated (`tests/mover_alloc.rs` counts it).
+fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
+}
+
+fn take_cands<'a>() -> Vec<(&'a QueryEntry, u32)> {
+    recycle(CANDS.with(Cell::take))
+}
+
+fn give_cands(v: Vec<(&QueryEntry, u32)>) {
+    CANDS.with(|c| c.set(recycle(v)));
+}
+
+fn take_parts<'a>() -> Vec<PartState<'a>> {
+    recycle(PARTS.with(Cell::take))
+}
+
+/// Puts a part state's buffers back.
+fn give_part(ps: PartState<'_>) {
+    let (mut l, mut s) = (ps.lines, ps.samples);
+    l.clear();
+    s.clear();
+    LINES.with(|p| p.borrow_mut().push(l));
+    SAMPLES.with(|p| p.borrow_mut().push(s));
+}
+
+/// Puts the part states' buffers back.
+fn give_parts(mut v: Vec<PartState<'_>>) {
+    v.drain(..).for_each(give_part);
+    PARTS.with(|c| c.set(recycle(v)));
+}
+
+/// This thread's counters since the last call, which resets them.
+pub fn take_counters() -> MoverCounters {
+    COUNTERS.with(|c| c.replace(MoverCounters::default()))
+}
+
+pub(super) fn count(f: impl FnOnce(&mut MoverCounters)) {
+    COUNTERS.with(|c| {
+        let mut v = c.get();
+        f(&mut v);
+        c.set(v);
+    });
+}
+
+// Mutations of the mover, for the tests that must catch them. Always 0 outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MUTANT: Cell<u8> = const { Cell::new(0) };
+}
+
+#[inline]
+fn mutant() -> u8 {
+    #[cfg(test)]
+    {
+        MUTANT.with(Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        0
+    }
+}
+
+/// Starts a `move_and_slide` call: the samples of the last call are dropped.
+pub(super) fn begin_call() {
+    if mutant() != 32 {
+        CACHE.with(|c| c.borrow_mut().clear());
+    }
+}
+
+/// One `f32` ulp of `x`.
+pub(crate) fn ulp(x: f32) -> f32 {
+    let a = x.abs();
+    f32::from_bits(a.to_bits() + 1) - a
+}
+
+/// ρ(n, P): the pose's rounding along `n` plus the query's error.
+pub(crate) fn rho(n: Vector, p: Vector) -> f32 {
+    (0..3).map(|i| n[i].abs() * ulp(p[i])).sum::<f32>() + 1e-6
+}
+
+/// The largest `f32` not above `x`.
+pub(crate) fn f32_down(x: f64) -> f32 {
+    let f = x as f32;
+    if f64::from(f) > x {
+        f32::from_bits(if f > 0.0 {
+            f.to_bits() - 1
+        } else {
+            f.to_bits() + 1
+        })
+    } else {
+        f
+    }
+}
+
+fn d3(v: Vector) -> [f64; 3] {
+    [f64::from(v.x), f64::from(v.y), f64::from(v.z)]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The pose at `t` along a move: the one `f32` expression the mover both checks and assigns.
+#[inline]
+pub(crate) fn pose_at(start: Vector, dir: Vector, t: f32) -> Vector {
+    start + dir * t
+}
+
+/// The point `start + dir·t` of the move's exact line, in `f64`.
+fn on_line(start: Vector, dir: Vector, t: f32) -> [f64; 3] {
+    [0, 1, 2].map(|i| f64::from(start[i]) + f64::from(dir[i]) * f64::from(t))
+}
+
+/// Whether the pose at `b` is the pose at `a`, or within one ulp of it on every axis.
+fn same_pose(start: Vector, dir: Vector, a: f32, b: f32) -> bool {
+    let (pa, pb) = (pose_at(start, dir, a), pose_at(start, dir, b));
+    (0..3).all(|i| (pb[i] - pa[i]).abs() < ulp(pa[i]))
+}
+
+// ---------- The envelope ----------
+
+/// One lower line of a part's gap along a move: `c + m·(x − t) − es·|x − t|`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Line {
+    pub t: f64,
+    pub c: f64,
+    pub m: f64,
+    pub es: f64,
+}
+
+impl Line {
+    pub(crate) fn at(&self, x: f64) -> f64 {
+        self.c + self.m * (x - self.t) - self.es * (x - self.t).abs()
+    }
+}
+
+/// The envelope (the largest line) at `x`; −∞ with no lines.
+pub(crate) fn env_at(lines: &[Line], x: f64) -> f64 {
+    lines
+        .iter()
+        .map(|l| l.at(x))
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// Every point of `[a, b]` where the envelope can change slope, with `a` and `b`, sorted, into
+/// the reused buffer, then `f` on it.
+fn with_breaks<R>(lines: &[Line], a: f64, b: f64, f: impl FnOnce(&[f64]) -> R) -> R {
+    BREAKS.with(|buf| {
+        let mut xs = buf.borrow_mut();
+        xs.clear();
+        xs.push(a);
+        xs.push(b);
+        let half = |l: &Line, k: usize| {
+            if k == 0 {
+                (l.m + l.es, l.c, l.t)
+            } else {
+                (l.m - l.es, l.c, l.t)
+            }
+        };
+        for (i, li) in lines.iter().enumerate() {
+            if li.t > a && li.t < b {
+                xs.push(li.t);
+            }
+            for ki in 0..2 {
+                let (si, ci, ti) = half(li, ki);
+                for lj in &lines[i..] {
+                    for kj in 0..2 {
+                        let (sj, cj, tj) = half(lj, kj);
+                        if si != sj {
+                            let x = (cj - ci + si * ti - sj * tj) / (si - sj);
+                            if x > a && x < b {
+                                xs.push(x);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        f(&xs)
+    })
+}
+
+/// The envelope's minimum over `[a, b]` and where it is reached (the first such point).
+pub(crate) fn env_min(lines: &[Line], a: f64, b: f64) -> (f64, f64) {
+    with_breaks(lines, a, b, |xs| {
+        let mut best = (f64::INFINITY, a);
+        for &x in xs {
+            let v = env_at(lines, x);
+            if v < best.0 {
+                best = (v, x);
+            }
+        }
+        best
+    })
+}
+
+/// The end of the proven prefix: the largest `x` in `[a, b]` with the envelope at least `thr` on
+/// all of `[a, x]`; `a` if it is under `thr` at `a`.
+pub(crate) fn env_prefix(lines: &[Line], a: f64, b: f64, thr: f64) -> f64 {
+    if env_at(lines, a) < thr {
+        return a;
+    }
+    with_breaks(lines, a, b, |xs| {
+        for w in xs.windows(2) {
+            let (x0, x1) = (w[0], w[1]);
+            let (v0, v1) = (env_at(lines, x0), env_at(lines, x1));
+            if v1 < thr {
+                // Linear on [x0, x1]. Where rounding puts the interpolated crossing under `thr`,
+                // bisect back between x0 and it, never to x0 itself.
+                let x = x0 + (v0 - thr) / (v0 - v1) * (x1 - x0);
+                if env_at(lines, x) >= thr {
+                    return x;
+                }
+                let (mut lo, mut hi) = (x0, x);
+                for _ in 0..64 {
+                    let m = 0.5 * (lo + hi);
+                    if env_at(lines, m) >= thr {
+                        lo = m;
+                    } else {
+                        hi = m;
+                    }
+                }
+                return lo;
+            }
+        }
+        b
+    })
+}
+
+// ---------- Samples ----------
+
+/// One query of a part with the capsule centred at `at` (`f64`, world-local).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sample {
+    pub at: [f64; 3],
+    /// Where on the current advance it was taken (0 for a sample from another pose).
+    pub t: f32,
+    /// The gap.
+    pub d: f32,
+    /// PHYS-32's certified lower bound; NaN when uncertified.
+    pub lo: f64,
+    /// The certificate's direction, world axes (unit), when certified.
+    pub u: [f64; 3],
+    /// The normal out of the part, `f32`.
+    pub n: Vector,
+    /// The witness on the part.
+    pub point: Vector,
+}
+
+impl Sample {
+    pub(crate) fn certified(&self) -> bool {
+        !self.lo.is_nan()
+    }
+
+    /// The sample's lower line along the move `start + dir·x`. A certified sample's L(u) shifts
+    /// by exactly u·v under a translation v of the capsule, so the gap at `start + dir·x` is at
+    /// least `lo + u·(start + dir·x − at) − SLOPE_PAD·|start + dir·x − at|`. With `t0` the
+    /// projection of `at` on the line and `w` its offset, that is the line below. Without a
+    /// certificate the gap is 1-Lipschitz in the pose.
+    pub(crate) fn line(&self, start: Vector, dir: Vector) -> Line {
+        let (s, v) = (d3(start), d3(dir));
+        let vv = dot3(v, v);
+        let rel = [self.at[0] - s[0], self.at[1] - s[1], self.at[2] - s[2]];
+        let t0 = dot3(v, rel) / vv;
+        let w = [0, 1, 2].map(|i| rel[i] - v[i] * t0);
+        let wn = dot3(w, w).sqrt();
+        let vn = vv.sqrt();
+        if self.certified() {
+            let pad = if mutant() == 27 { 0.0 } else { SLOPE_PAD };
+            Line {
+                t: t0,
+                c: self.lo - dot3(self.u, w) - SLOPE_PAD * wn - REUSE_PAD,
+                m: dot3(self.u, v),
+                es: pad * vn * (1.0 + 1e-12),
+            }
+        } else {
+            Line {
+                t: t0,
+                c: f64::from(self.d) - VALUES_PAD - wn,
+                m: 0.0,
+                es: vn * (1.0 + 1e-12),
+            }
+        }
+    }
+}
+
+/// The class of a part for the counters: cuboid, hull, triangle, field triangle, capsule, other.
+fn class_of(shape: &dyn Shape) -> usize {
+    if shape.as_cuboid().is_some() {
+        0
+    } else if shape.as_convex_polyhedron().is_some() {
+        1
+    } else if shape.as_trimesh().is_some() || shape.as_triangle().is_some() {
+        2
+    } else if shape.as_heightfield().is_some() {
+        3
+    } else if shape.as_capsule().is_some() {
+        4
+    } else if let Some(c) = shape.as_compound() {
+        let _ = c;
+        5
+    } else {
+        5
+    }
+}
+
+fn is_composite(s: &dyn Shape) -> bool {
+    s.as_trimesh().is_some() || s.as_heightfield().is_some() || s.as_compound().is_some()
+}
+
+/// What the advance knows about one part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// Proven at least the level over `[0, len]`, or beyond reach.
+    Clear,
+    /// Triggered and placed.
+    Placed,
+    /// Detection's budget ran out: resolved by the final check.
+    Unresolved,
+    /// Started under the level and not approaching: held to its start.
+    BandStart,
+    /// Skipped by the guard: resolved by the final check.
+    Guarded,
+}
+
+impl Kind {
+    fn class(self) -> usize {
+        match self {
+            Kind::Clear => 0,
+            Kind::Placed => 1,
+            Kind::Unresolved => 2,
+            Kind::BandStart => 3,
+            Kind::Guarded => 4,
+        }
+    }
+}
+
+/// One part in an advance.
+pub(super) struct PartState<'a> {
+    entry: &'a QueryEntry,
+    part: u32,
+    kind: Kind,
+    lines: Vec<Line>,
+    /// This advance's own samples, with their `t`.
+    samples: Vec<Sample>,
+    /// The face-plane lines and their normals, for I1's screen at P.
+    faces: [(Line, Vector); 3],
+    nfaces: usize,
+}
+
+impl PartState<'_> {
+    fn s0(&self) -> Option<&Sample> {
+        self.samples.iter().find(|s| s.t == 0.0)
+    }
+
+    /// The last sample before `t` above `skin`, else the first.
+    fn left_of(&self, t: f32, skin: f32) -> Option<Sample> {
+        self.samples
+            .iter()
+            .filter(|s| s.t < t && s.d > skin)
+            .max_by(|x, y| x.t.total_cmp(&y.t))
+            .or_else(|| self.samples.iter().min_by(|x, y| x.t.total_cmp(&y.t)))
+            .copied()
+    }
+}
+
+/// Where an advance stopped, and on what.
+#[derive(Clone, Copy)]
+pub(super) struct Stop<'a> {
+    pub t: f32,
+    pub at: Sample,
+    pub entry: &'a QueryEntry,
+    pub part: u32,
+}
+
+/// An advance's outcome: `t`, the pose `pose_at(start, dir, t)` the caller assigns, and the stop.
+#[derive(Clone, Copy)]
+pub(super) struct Adv<'a> {
+    pub t: f32,
+    pub pose: Vector,
+    pub stop: Option<Stop<'a>>,
+}
+
+enum Outcome {
+    Clear,
+    Trigger(Sample),
+    Prefix(f32),
+}
+
+impl<'a> Ctx<'a> {
+    /// The parts whose bounds meet `aabb`, in collider-then-part order.
+    fn candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) {
+        out.clear();
+        let query: &'a crate::query::SceneQuery = self.query;
+        for tree in query.trees() {
+            for found in tree.by_aabb(aabb).filter(|e| self.filter.passes(e)) {
+                // The iterator's entries borrow `aabb` too; the tree's own entry outlives it.
+                let Some(e) = tree.find(found.collider) else {
+                    continue;
+                };
+                if is_composite(&*e.shape) {
+                    let local = aabb.transform_by(&e.pose.inverse());
+                    let mut push =
+                        |i: u32, _: crate::local_frame::composite::Part| out.push((e, i));
+                    crate::local_frame::composite::for_each_part(&*e.shape, &local, &mut push);
+                } else {
+                    out.push((e, 0));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.collider.cmp(&b.0.collider).then(a.1.cmp(&b.1)));
+    }
+
+    /// One query of `part` with the capsule centred at `at64` (the `f32` pose `at32` for the
+    /// default mode). Recorded in the call's cache.
+    fn query_part(
+        &self,
+        e: &'a QueryEntry,
+        part: u32,
+        at64: [f64; 3],
+        at32: Vector,
+        prediction: f32,
+    ) -> Sample {
+        count(|c| c.queries += 1);
+        let part_of = is_composite(&*e.shape).then_some(part);
+        let cert = precise::contact_at(
+            at64,
+            Rotation::IDENTITY,
+            &self.capsule,
+            &e.pose,
+            &*e.shape,
+            part_of,
+        );
+        let s = match cert {
+            Some(c) => {
+                count(|k| k.certified += 1);
+                let u = c.normal;
+                Sample {
+                    at: at64,
+                    t: 0.0,
+                    d: c.dist,
+                    lo: if mutant() == 33 {
+                        c.dist_lo + f64::from(self.capsule.radius)
+                    } else {
+                        c.dist_lo
+                    },
+                    u,
+                    n: Vector::new(u[0] as f32, u[1] as f32, u[2] as f32),
+                    point: c.point,
+                }
+            }
+            None => {
+                let cls = class_of(&*e.shape);
+                count(|k| k.uncertified[cls] += 1);
+                let at = Pose::from_translation(at32);
+                let got = if let Some(c2) = e.shape.as_capsule() {
+                    let first = crate::query::query_first(&self.filter, e.body);
+                    crate::capsule_pair::contact(&at, &self.capsule, &e.pose, c2, prediction, first)
+                        .map(|c| (c.dist, c.normal, c.point))
+                } else if is_composite(&*e.shape) {
+                    crate::local_frame::composite::one_part_contact(
+                        &at,
+                        &self.capsule,
+                        &e.pose,
+                        &*e.shape,
+                        part,
+                        prediction,
+                    )
+                    .map(|c| (c.dist, c.normal2.normalize_or_zero(), c.point2))
+                } else {
+                    crate::query::core_contact(&at, &self.capsule, &e.pose, &*e.shape, prediction)
+                        .map(|c| (c.dist, c.normal2.normalize_or_zero(), c.point2))
+                };
+                let (d, n, point) = got.unwrap_or((prediction, Vector::ZERO, at32));
+                Sample {
+                    at: d3(at32),
+                    t: 0.0,
+                    d,
+                    lo: f64::NAN,
+                    u: [f64::NAN; 3],
+                    n,
+                    point,
+                }
+            }
+        };
+        CACHE.with(|c| c.borrow_mut().push((e.collider, part, s)));
+        s
+    }
+
+    /// The part's sample at `t` on the move's exact line.
+    fn sample_at(
+        &self,
+        ps: &mut PartState<'a>,
+        start: Vector,
+        dir: Vector,
+        t: f32,
+        prediction: f32,
+    ) -> Sample {
+        let s = Sample {
+            t,
+            ..self.query_part(
+                ps.entry,
+                ps.part,
+                on_line(start, dir, t),
+                pose_at(start, dir, t),
+                prediction,
+            )
+        };
+        ps.lines.push(s.line(start, dir));
+        ps.samples.push(s);
+        s
+    }
+
+    /// A part's state at the start of an advance: its face-plane lines and the lines of every
+    /// earlier sample of it in this call.
+    fn part_state(
+        &self,
+        e: &'a QueryEntry,
+        part: u32,
+        start: Vector,
+        dir: Vector,
+    ) -> PartState<'a> {
+        let mut ps = PartState {
+            entry: e,
+            part,
+            kind: Kind::Clear,
+            lines: LINES.with(|p| p.borrow_mut().pop()).unwrap_or_default(),
+            samples: SAMPLES.with(|p| p.borrow_mut().pop()).unwrap_or_default(),
+            faces: [(
+                Line {
+                    t: 0.0,
+                    c: f64::NEG_INFINITY,
+                    m: 0.0,
+                    es: 0.0,
+                },
+                Vector::ZERO,
+            ); 3],
+            nfaces: 0,
+        };
+        let part_of = is_composite(&*e.shape).then_some(part);
+        let (s64, v64) = (d3(start), d3(dir));
+        for fl in precise::face_lines(
+            s64,
+            Rotation::IDENTITY,
+            &self.capsule,
+            &e.pose,
+            &*e.shape,
+            part_of,
+        )
+        .iter()
+        .take(3)
+        {
+            let (m, es) = fl.support_line(v64);
+            let c = match mutant() {
+                #[cfg(test)]
+                28 => fl.wrong_side,
+                29 => fl.dist_lo + f64::from(self.capsule.radius),
+                _ => fl.dist_lo,
+            };
+            let l = Line { t: 0.0, c, m, es };
+            ps.lines.push(l);
+            ps.faces[ps.nfaces] = (
+                l,
+                Vector::new(
+                    fl.normal[0] as f32,
+                    fl.normal[1] as f32,
+                    fl.normal[2] as f32,
+                ),
+            );
+            ps.nfaces += 1;
+        }
+        if mutant() != 34 {
+            CACHE.with(|c| {
+                for (h, p, s) in c.borrow().iter() {
+                    if *h == e.collider && *p == part {
+                        ps.lines.push(s.line(start, dir));
+                        count(|k| k.reused_lines += 1);
+                    }
+                }
+            });
+        }
+        ps
+    }
+
+    /// Refines the part's envelope over `[a, b]` until it is at least `thr` (clear), a sample is
+    /// at or under `trig` (trigger), or `budget` runs out or the next pose repeats a sample's
+    /// (the end of the proven prefix). Each query is at the envelope's minimum over `[a, b]`.
+    #[allow(clippy::too_many_arguments)]
+    fn bound_part(
+        &self,
+        ps: &mut PartState<'a>,
+        start: Vector,
+        dir: Vector,
+        prediction: f32,
+        (a, b): (f32, f32),
+        thr: f32,
+        trig: f32,
+        budget: &Cell<u32>,
+    ) -> Outcome {
+        let (a64, b64, thr64) = (f64::from(a), f64::from(b), f64::from(thr));
+        loop {
+            let (m, xmin) = env_min(&ps.lines, a64, b64);
+            if m >= thr64 {
+                return Outcome::Clear;
+            }
+            let x = f32_down(xmin).clamp(a, b);
+            if budget.get() == 0 || ps.samples.iter().any(|s| same_pose(start, dir, s.t, x)) {
+                return Outcome::Prefix(
+                    f32_down(env_prefix(&ps.lines, a64, b64, thr64)).clamp(a, b),
+                );
+            }
+            budget.set(budget.get() - 1);
+            let s = self.sample_at(ps, start, dir, x, prediction);
+            if s.d <= trig {
+                return Outcome::Trigger(s);
+            }
+        }
+    }
+
+    /// Places a triggered part at the skin between `left` (above it) and `right` (under it), on
+    /// the samples' lower lines in `f64`, rounded down to `f32`, with the chord as the upper
+    /// bound. At most `K − used` queries.
+    #[allow(clippy::too_many_arguments)]
+    fn place(
+        &self,
+        ps: &mut PartState<'a>,
+        start: Vector,
+        dir: Vector,
+        mut left: Sample,
+        mut right: Option<Sample>,
+        used: &Cell<u32>,
+        prediction: f32,
+    ) -> Sample {
+        let skin = self.skin;
+        let skin64 = f64::from(skin);
+        loop {
+            if left.d - skin <= STOP_EPS {
+                return left;
+            }
+            let ll = left.line(start, dir);
+            let (dl, sl, esl) = (ll.at(f64::from(left.t)), ll.m, ll.es);
+            if sl >= f64::from(TANGENT) {
+                return left;
+            }
+            let mut t64 = f64::from(left.t) + (dl - skin64) / (esl - sl);
+            if let Some(r) = right {
+                let rl = r.line(start, dir);
+                let (dr, sr, esr) = (rl.at(f64::from(r.t)), rl.m, rl.es);
+                if sr + esr < 0.0 {
+                    t64 = t64.max(f64::from(r.t) + (dr - skin64) / (-sr - esr));
+                }
+                t64 = t64.min(f64::from(r.t));
+            }
+            let mut t = f32_down(t64).max(left.t);
+            if let Some(r) = right {
+                t = t.min(r.t);
+                // Both lines prove d(t) ≥ skin; the chord proves d(t) ≤ about it.
+                let chord =
+                    left.d + (r.d - left.d) * (t - left.t) / (r.t - left.t).max(f32::MIN_POSITIVE);
+                if chord - skin <= STOP_EPS {
+                    let along = dir - left.n * dir.dot(left.n);
+                    return Sample {
+                        t,
+                        d: skin,
+                        point: left.point + along * (t - left.t),
+                        ..left
+                    };
+                }
+            }
+            if same_pose(start, dir, left.t, t) || used.get() >= K {
+                return left;
+            }
+            used.set(used.get() + 1);
+            let s = self.sample_at(ps, start, dir, t, prediction);
+            if (s.d - skin).abs() <= STOP_EPS {
+                return s;
+            }
+            if s.d > skin {
+                left = s;
+            } else {
+                right = Some(s);
+            }
+        }
+    }
+
+    /// Detection on one part, then placement.
+    fn detect(
+        &self,
+        ps: &mut PartState<'a>,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+    ) -> Option<Sample> {
+        let skin = self.skin;
+        let level = skin - TAU;
+        let prediction = skin + len + 1e-3;
+        // Face-plane and reused lines alone keep the part at or above level + δ: clear.
+        let bar = if mutant() == 31 { level } else { level + DELTA };
+        if !ps.lines.is_empty() && env_min(&ps.lines, 0.0, f64::from(len)).0 >= f64::from(bar) {
+            count(|c| c.face_clears += 1);
+            ps.kind = Kind::Clear;
+            return None;
+        }
+        let s0 = self.sample_at(ps, start, dir, 0.0, prediction);
+        if ps.entry.character && s0.d < 0.0 {
+            let um = (f64::from(-s0.d) * 1e6).ceil() as u64;
+            count(|c| {
+                c.pawn_start_overlaps += 1;
+                c.pawn_overlap_max_um = c.pawn_overlap_max_um.max(um);
+            });
+        }
+        let approaching = s0.n.dot(dir) < TANGENT;
+        if s0.d <= level + STOP_EPS {
+            ps.kind = if approaching {
+                Kind::Placed
+            } else {
+                Kind::BandStart
+            };
+            return approaching.then_some(s0);
+        }
+        // Already at the skin and approaching: placement would return this sample.
+        if approaching && s0.d - skin <= STOP_EPS {
+            ps.kind = Kind::Placed;
+            return Some(s0);
+        }
+        let budget = Cell::new(K - 1);
+        match self.bound_part(
+            ps,
+            start,
+            dir,
+            prediction,
+            (0.0, len),
+            level,
+            level + STOP_EPS,
+            &budget,
+        ) {
+            Outcome::Clear => {
+                ps.kind = Kind::Clear;
+                None
+            }
+            Outcome::Prefix(_) => {
+                ps.kind = Kind::Unresolved;
+                None
+            }
+            Outcome::Trigger(hit) => {
+                let left = ps.left_of(hit.t, skin).unwrap_or(s0);
+                let right = (hit.d < skin).then_some(hit);
+                let used = Cell::new(K - budget.get());
+                let placed = if left.d <= skin {
+                    left
+                } else {
+                    self.place(ps, start, dir, left, right, &used, prediction)
+                };
+                ps.kind = Kind::Placed;
+                Some(placed)
+            }
+        }
+    }
+
+    /// One advance: the capsule centred at `start` moves `len` along the unit `dir`. `guard` is
+    /// the part the previous slide stopped on at t = 0: skipped in detection, never in the final
+    /// check.
+    pub(super) fn advance(
+        &self,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        guard: Option<(ColliderHandle, u32)>,
+    ) -> Adv<'a> {
+        count(|c| c.advances += 1);
+        let a = self.capsule.compute_aabb(&Pose::from_translation(start));
+        let b = self
+            .capsule
+            .compute_aabb(&Pose::from_translation(pose_at(start, dir, len)));
+        let mut cands = take_cands();
+        self.candidates(&a.merged(&b).loosened(self.skin), &mut cands);
+        let mut parts = take_parts();
+        let mut best: Option<Stop<'a>> = None;
+        for &(e, part) in &cands {
+            let mut ps = self.part_state(e, part, start, dir);
+            if guard == Some((e.collider, part)) {
+                ps.kind = Kind::Guarded;
+                parts.push(ps);
+                continue;
+            }
+            if let Some(at) = self.detect(&mut ps, start, dir, len)
+                && best.is_none_or(|b| at.t < b.t)
+            {
+                best = Some(Stop {
+                    t: at.t,
+                    at,
+                    entry: e,
+                    part,
+                });
+            }
+            parts.push(ps);
+        }
+        let t = best.map_or(len, |b| b.t);
+        let adv = self.final_check(start, dir, len, t, best, &mut parts);
+        give_parts(parts);
+        give_cands(cands);
+        adv
+    }
+
+    /// I1 at the assigned pose (screened by the envelope less ρ(P), else measured) and I2 by
+    /// `bound_part` for every part detection did not prove, with a shared budget of K; a prefix
+    /// moves `t` back as one round; a failure re-places the part over `[0, t]`; then the start.
+    fn final_check(
+        &self,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        mut t: f32,
+        mut stop: Option<Stop<'a>>,
+        parts: &mut [PartState<'a>],
+    ) -> Adv<'a> {
+        let level = self.skin - TAU;
+        let prediction = self.skin + len + 1e-3;
+        if mutant() == 1 {
+            return Adv {
+                t,
+                pose: pose_at(start, dir, t),
+                stop,
+            };
+        }
+        let shared = Cell::new(K);
+        // Guarded parts take their t = 0 sample here.
+        for ps in parts.iter_mut() {
+            if ps.kind == Kind::Guarded && ps.samples.is_empty() && mutant() != 8 {
+                count(|c| c.end_checks += 1);
+                self.sample_at(ps, start, dir, 0.0, prediction);
+            }
+        }
+        let mut rounds = 0u32;
+        loop {
+            let pose = pose_at(start, dir, t);
+            let checked = if mutant() == 2 {
+                pose_at(start, dir, len)
+            } else {
+                pose
+            };
+            // |P − E|: the assigned pose off the exact line's point.
+            let dev_p = {
+                let ex = on_line(start, dir, t);
+                (0..3)
+                    .map(|k| (f64::from(pose[k]) - ex[k]).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
+            let mut failed: Option<(usize, Sample)> = None;
+            let mut prefix: Option<(usize, f32)> = None;
+            for (i, ps) in parts.iter_mut().enumerate() {
+                let class = ps.kind.class();
+                let approaching = ps.s0().is_some_and(|s0| s0.n.dot(dir) < TANGENT);
+                if (mutant() == 4 && !approaching) || (mutant() == 5 && class == 4) {
+                    continue;
+                }
+                // A part that started under level + δ sinks no faster than its start sample's
+                // own support line (R55(3), restored by R82).
+                // I1 at P takes the line at t; I2 over [0, t] takes its least value there, at an
+                // end (the line is c + m·x − es·|x|, linear on x ≥ 0): taking the value at t
+                // over the whole interval failed a part the move leaves, whose line rises, at
+                // x = 0 (R90's overlapped pawn beside a wall locked).
+                let (thr, thr_over) = match ps.s0() {
+                    Some(s0) if s0.d < level + DELTA => {
+                        let line = s0.line(start, dir);
+                        let r = f64::from(rho(s0.n, pose));
+                        let at_t = line.at(f64::from(t));
+                        let least = if mutant() == 36 {
+                            at_t
+                        } else {
+                            at_t.min(line.at(0.0))
+                        };
+                        (f32_down(at_t - r), f32_down(least - r))
+                    }
+                    _ => (level + DELTA, level + DELTA),
+                };
+                let proven = class <= 1 || (mutant() == 9 && class == 2);
+                if proven {
+                    let r = |n: Vector| {
+                        if mutant() == 3 {
+                            0.0
+                        } else {
+                            f64::from(rho(n, pose))
+                        }
+                    };
+                    let n_p = ps
+                        .samples
+                        .last()
+                        .map_or(Vector::new(1.0, 1.0, 1.0), |s| s.n);
+                    let face = ps.faces[..ps.nfaces]
+                        .iter()
+                        .any(|(l, n)| l.at(f64::from(t)) - r(*n) > f64::from(thr));
+                    if face || env_at(&ps.lines, f64::from(t)) - r(n_p) > f64::from(thr) {
+                        count(|c| c.screened += 1);
+                        continue;
+                    }
+                }
+                count(|c| c.end_checks += 1);
+                let g = Sample {
+                    t,
+                    ..self.query_part(ps.entry, ps.part, d3(checked), checked, prediction)
+                };
+                let gd = if g.certified() { f32_down(g.lo) } else { g.d };
+                if gd < thr {
+                    failed = Some((i, g));
+                    break;
+                }
+                if proven {
+                    continue;
+                }
+                // I2 is proven on the exact line start → E; the real path to P is within |P − E|.
+                ps.lines.push(g.line(start, dir));
+                ps.samples.push(g);
+                let thr2 = if mutant() == 6 {
+                    thr_over
+                } else {
+                    f32_down(f64::from(thr_over) - dev_p)
+                };
+                match self.bound_part(ps, start, dir, prediction, (0.0, t), thr2, thr2, &shared) {
+                    Outcome::Clear => {}
+                    Outcome::Trigger(s) => {
+                        failed = Some((i, s));
+                        break;
+                    }
+                    Outcome::Prefix(p) => {
+                        prefix = Some((i, p));
+                        break;
+                    }
+                }
+            }
+            if failed.is_none() && prefix.is_none() {
+                return Adv { t, pose, stop };
+            }
+            let i = failed.map_or_else(|| prefix.map_or(0, |p| p.0), |f| f.0);
+            let class = if failed.is_some() {
+                parts[i].kind.class()
+            } else {
+                2
+            };
+            count(|c| c.final_triggers[class] += 1);
+            let (e, part) = (parts[i].entry, parts[i].part);
+            let fall_back = |g: Option<Sample>, guarded: bool| {
+                count(|c| {
+                    c.fallbacks += 1;
+                    if guarded {
+                        c.guard_fallbacks += 1;
+                    }
+                });
+                let at = g.map_or(
+                    Sample {
+                        at: d3(start),
+                        t: 0.0,
+                        d: 0.0,
+                        lo: f64::NAN,
+                        u: [f64::NAN; 3],
+                        n: -dir,
+                        point: start,
+                    },
+                    |g| Sample { t: 0.0, ..g },
+                );
+                Adv {
+                    t: 0.0,
+                    pose: start,
+                    stop: Some(Stop {
+                        t: 0.0,
+                        at,
+                        entry: e,
+                        part,
+                    }),
+                }
+            };
+            if class == 4 && failed.is_some() {
+                return fall_back(failed.map(|f| f.1), true);
+            }
+            if rounds >= K || t <= 0.0 {
+                return fall_back(
+                    failed.map(|f| f.1).or_else(|| parts[i].s0().copied()),
+                    false,
+                );
+            }
+            rounds += 1;
+            count(|c| c.rounds += 1);
+            if let (None, Some((_, p))) = (failed, prefix) {
+                count(|c| c.prefix_stops += 1);
+                if p <= 0.0 || same_pose(start, dir, p, t) {
+                    return fall_back(parts[i].s0().copied(), false);
+                }
+                let at = parts[i].left_of(p, f32::NEG_INFINITY).map_or(
+                    Sample {
+                        at: on_line(start, dir, p),
+                        t: p,
+                        d: level,
+                        lo: f64::NAN,
+                        u: [f64::NAN; 3],
+                        n: -dir,
+                        point: start,
+                    },
+                    |l| Sample { t: p, ..l },
+                );
+                t = p;
+                stop = Some(Stop {
+                    t,
+                    at,
+                    entry: e,
+                    part,
+                });
+                continue;
+            }
+            let (_, g) = failed.expect("a failure");
+            // A part cleared on its lines alone has no sample to re-place from: take its t = 0
+            // sample now.
+            if parts[i].samples.is_empty() && mutant() != 30 {
+                count(|c| c.end_checks += 1);
+                self.sample_at(&mut parts[i], start, dir, 0.0, prediction);
+            }
+            let Some(left) = parts[i].left_of(g.t.min(t), self.skin) else {
+                return fall_back(Some(g), false);
+            };
+            let right = (g.d < self.skin).then_some(g);
+            let used = Cell::new(0u32);
+            let placed = self.place(&mut parts[i], start, dir, left, right, &used, prediction);
+            let nt = placed.t.min(t);
+            if same_pose(start, dir, nt, t) {
+                return fall_back(Some(g), false);
+            }
+            t = nt;
+            stop = Some(Stop {
+                t,
+                at: placed,
+                entry: e,
+                part,
+            });
+        }
+    }
+
+    /// The probe's start pass: the least gap at `center` over walkable parts, with no query for
+    /// a part whose face-plane and reused lines already bound it at or above `skin − RAISE_EPS`.
+    /// `None` when every part is so bounded (no raise can be needed).
+    fn start_pass(&self, center: Vector, reach: f32) -> Option<Sample> {
+        let skin = self.skin;
+        let len = (reach - skin).max(0.0);
+        let a = self
+            .capsule
+            .compute_aabb(&Pose::from_translation(center + UP * skin));
+        let b = self
+            .capsule
+            .compute_aabb(&Pose::from_translation(center - UP * len));
+        let mut cands = take_cands();
+        self.candidates(&a.merged(&b).loosened(skin), &mut cands);
+        let bar = f64::from(skin - RAISE_EPS);
+        let mut least: Option<Sample> = None;
+        let mut screened = true;
+        for &(e, part) in &cands {
+            let ps = self.part_state(e, part, center, -UP);
+            let wrong = mutant() == 35;
+            let lower = if wrong {
+                ps.faces[..ps.nfaces]
+                    .iter()
+                    .map(|(l, _)| l.c + 1.0)
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                env_at(&ps.lines, 0.0)
+            };
+            give_part(ps);
+            if lower >= bar {
+                continue;
+            }
+            screened = false;
+            let s = self.query_part(e, part, d3(center), center, skin + len + 1e-3);
+            if self.walkable(s.n) && least.is_none_or(|l| s.d < l.d) {
+                least = Some(s);
+            }
+        }
+        give_cands(cands);
+        if screened {
+            count(|c| c.start_pass_screened += 1);
+        }
+        least
+    }
+
+    /// The probe's descent: an advance down over `reach − skin`. The gap (`t + skin`, or the
+    /// start gap for a part already inside the skin), the stop, and the pose.
+    pub(super) fn descend(&self, center: Vector, reach: f32) -> Option<(f32, Stop<'a>, Vector)> {
+        let len = (reach - self.skin).max(0.0);
+        let adv = self.advance(center, -UP, len, None);
+        let st = adv.stop?;
+        let gap = if st.t <= 0.0 && st.at.d < self.skin {
+            st.at.d
+        } else {
+            st.t + self.skin
+        };
+        Some((gap, st, adv.pose))
+    }
+
+    /// The ground probe that may move the capsule: the start pass, a raise out of the skin when
+    /// the least walkable gap is under it (unless that is an overlap), then the descent.
+    pub(super) fn probe_place(
+        &self,
+        center: Vector,
+        reach: f32,
+    ) -> Option<(f32, Stop<'a>, Vector)> {
+        let w = self.start_pass(center, reach);
+        let g_w = w.map_or(f32::INFINITY, |s| s.d);
+        // An overlap (under level − ρ: a restored save, a teleport, spawned geometry) is not
+        // raised out of; it is counted. The raise is then at most (τ + ρ)/cos.
+        let overlap = w.is_some_and(|s| g_w < self.skin - TAU - rho(s.n, center)) && mutant() != 25;
+        if overlap && g_w < self.skin - RAISE_EPS {
+            count(|c| c.probe_overlap += 1);
+        }
+        let (mut from, mut extra) = (center, 0.0f32);
+        if g_w < self.skin - RAISE_EPS && !overlap && mutant() != 21 {
+            count(|c| c.probe_raises += 1);
+            let h = (self.skin - g_w) / self.cos_max_slope;
+            let up = self.advance(center, UP, h, None);
+            if up.t < h {
+                count(|c| c.raise_blocked += 1);
+            }
+            from = up.pose;
+            extra = up.t;
+        }
+        let (gap, stop, pose) = self.descend(from, reach + extra)?;
+        if gap < self.skin - RAISE_EPS {
+            count(|c| c.probe_under_skin += 1);
+        }
+        Some((gap, stop, pose))
+    }
+}
+
+impl<'a> Ctx<'a> {
+    /// A stop as the hit `move_and_slide` reports, at `distance` along the move.
+    fn hit_of(&self, stop: &Stop<'_>, distance: f32) -> SweepHit {
+        let e = stop.entry;
+        SweepHit {
+            position: self.query.world(stop.at.point),
+            normal: m3(stop.at.n),
+            distance,
+            body: e.body,
+            collider: e.collider,
+            entity: e.entity,
+            material: e.material_of(stop.part),
+            user_tag: e.user_tag,
+            penetrating: stop.at.d < 0.0,
+        }
+    }
+
+    /// The ground under `center` within `reach` by the probe's descent: (gap, hit, walkable).
+    fn ground_probe(&self, center: Vector, reach: f32) -> Option<(f32, SweepHit, bool)> {
+        let (gap, stop, _) = self.descend(center, reach)?;
+        Some((gap, self.hit_of(&stop, gap), self.walkable(stop.at.n)))
+    }
+
+    /// Up, across, down, with no cast: the raise and the move across are advances, the descent
+    /// the probe. The new centre when the character ends on walkable ground higher than it
+    /// started.
+    fn step_up_mover(&self, center: Vector, across: Vector, step: f32) -> Option<Vector> {
+        let len = across.length();
+        if len < 1e-5 || step <= 0.0 {
+            return None;
+        }
+        let dir = across / len;
+        let r = self.advance(center, UP, step, None);
+        if r.t < 0.01 {
+            return None;
+        }
+        let f = self.advance(r.pose, dir, len, None);
+        if f.t < 1e-3 {
+            return None;
+        }
+        let (_, stop, landed) = self.probe_place(f.pose, r.t + self.skin)?;
+        if !self.walkable(stop.at.n) || (landed - center).dot(UP) < 1e-3 {
+            return None;
+        }
+        Some(landed)
+    }
+}
+
+/// `move_and_slide` with the mover: the steps of the controller before it, every shape cast an
+/// advance or the probe.
+pub(super) fn move_and_slide(
+    ctx: &Ctx<'_>,
+    start: Vector,
+    lift: Vector,
+    desired: Vector,
+    settings: &MoveSettings,
+    center_and_pushes: (Vector, Pushes),
+) -> MoveResult {
+    begin_call();
+    let (mut center, pushes) = center_and_pushes;
+    let was_grounded = ctx
+        .ground_probe(center, ctx.skin + GROUND_PROBE)
+        .is_some_and(|g| g.2);
+
+    let mut hits = MoveHits::default();
+    let mut hit_steep = false;
+    let mut stepped_up = false;
+    let mut remaining = desired;
+    let mut prev_normal: Option<Vector> = None;
+    let mut zero_hit: Option<(ColliderHandle, u32)> = None;
+    for _ in 0..settings.max_iterations.max(1) {
+        let len = remaining.length();
+        if len < 1e-6 {
+            break;
+        }
+        let dir = remaining / len;
+        let mut adv = ctx.advance(center, dir, len, None);
+        // The guard: a second time-0 stop on the same part in a row is resolved by passing it.
+        if let Some(s) = adv.stop
+            && s.t == 0.0
+        {
+            let key = (s.entry.collider, s.part);
+            if zero_hit == Some(key) {
+                adv = ctx.advance(center, dir, len, Some(key));
+            } else {
+                zero_hit = Some(key);
+            }
+        } else {
+            zero_hit = None;
+        }
+        let Some(stop) = adv.stop else {
+            center = adv.pose;
+            break;
+        };
+        let n = stop.at.n;
+        let travel = adv.t.clamp(0.0, len);
+        center = adv.pose;
+        hits.push(ctx.hit_of(&stop, travel));
+        remaining = dir * (len - travel);
+        let walkable = ctx.walkable(n);
+        if !walkable {
+            let across = remaining - UP * remaining.dot(UP);
+            if was_grounded
+                && !stepped_up
+                && let Some(raised) = ctx.step_up_mover(center, across, settings.step_height)
+            {
+                center = raised;
+                stepped_up = true;
+                remaining = Vector::ZERO;
+                continue;
+            }
+            hit_steep = true;
+        }
+        remaining = clip(remaining, n, walkable);
+        if let Some(pn) = prev_normal
+            && remaining.dot(pn) < -1e-6
+        {
+            let crease = pn.cross(n).normalize_or_zero();
+            remaining = crease * remaining.dot(crease);
+        }
+        prev_normal = Some(n);
+    }
+
+    // Settle onto the ground: the probe places at the skin, down by up to `snap_down` or up out
+    // of it.
+    let snap = settings.snap_down.max(0.0) + ctx.skin;
+    if was_grounded
+        && desired.dot(UP) <= 1e-6
+        && let Some((gap, stop, placed)) = ctx.probe_place(center, snap)
+        && ctx.walkable(stop.at.n)
+        && gap <= snap
+    {
+        center = placed;
+    }
+
+    let grounded = ctx
+        .ground_probe(center, ctx.skin + GROUND_PROBE)
+        .filter(|g| g.2 && g.0 <= ctx.skin + GROUND_PROBE)
+        .map(|(gap, hit, _)| GroundInfo {
+            normal: hit.normal,
+            position: hit.position,
+            distance: gap,
+            body: hit.body,
+            collider: hit.collider,
+            entity: hit.entity,
+            material: hit.material,
+            user_tag: hit.user_tag,
+        });
+
+    let feet = center - lift;
+    MoveResult {
+        position: ctx.query.world(feet),
+        displacement: m3(feet - start),
+        character_push: m3(pushes.character),
+        mover_push: m3(pushes.mover),
+        grounded,
+        hit_steep,
+        stepped_up,
+        hits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(t: f64, c: f64, m: f64) -> Line {
+        Line { t, c, m, es: 0.0 }
+    }
+
+    #[test]
+    fn two_lines_meet_at_their_crossing() {
+        let ls = [line(0.0, 1.0, -1.0), line(1.0, 1.0, 1.0)];
+        let (v, x) = env_min(&ls, 0.0, 1.0);
+        assert!(
+            (x - 0.5).abs() < 1e-12 && (v - 0.5).abs() < 1e-12,
+            "{v} {x}"
+        );
+        assert!((env_prefix(&ls, 0.0, 1.0, 0.75) - 0.25).abs() < 1e-12);
+        assert_eq!(env_prefix(&ls, 0.0, 1.0, 0.25), 1.0);
+    }
+
+    #[test]
+    fn the_slope_error_lowers_both_sides() {
+        let ls = [Line {
+            t: 0.5,
+            c: 0.99,
+            m: 0.0,
+            es: 0.1,
+        }];
+        assert!((env_at(&ls, 0.0) - 0.94).abs() < 1e-12);
+        assert!((env_at(&ls, 1.0) - 0.94).abs() < 1e-12);
+        assert!((env_min(&ls, 0.0, 1.0).0 - 0.94).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_minimum_is_clamped_to_the_interval() {
+        let ls = [line(0.0, 1.0, -1.0)];
+        let (v, x) = env_min(&ls, 0.0, 0.3);
+        assert!((x - 0.3).abs() < 1e-12 && (v - 0.7).abs() < 1e-12);
+    }
+
+    #[test]
+    fn f32_down_never_rounds_up() {
+        for x in [0.1f64, -0.1, 1.0 / 3.0, -2.0 / 3.0, 1e-30, 1_088.000_000_1] {
+            assert!(f64::from(f32_down(x)) <= x, "{x}");
+        }
+    }
+}

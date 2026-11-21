@@ -123,7 +123,7 @@ impl QueryFilter {
         self
     }
 
-    fn passes(&self, e: &QueryEntry) -> bool {
+    pub(crate) fn passes(&self, e: &QueryEntry) -> bool {
         if !self.layers.contains(e.layer) {
             return false;
         }
@@ -461,7 +461,7 @@ pub(crate) fn core_contact(
 /// Orders a query against a collider for two capsules whose segments meet: the query is first
 /// when its own body (the filter's first excluded body) has the lower handle, or it has none.
 /// The two are then pushed apart along `+X` and `-X` (PHYS-22, C4).
-fn query_first(filter: &QueryFilter, other: BodyHandle) -> bool {
+pub(crate) fn query_first(filter: &QueryFilter, other: BodyHandle) -> bool {
     filter.exclude[0].is_none_or(|own| own.to_bits() < other.to_bits())
 }
 
@@ -638,7 +638,7 @@ pub(crate) struct QueryEntry {
 
 impl QueryEntry {
     /// The material of triangle `index`, or the collider's.
-    fn material_of(&self, index: u32) -> PhysicsMaterialId {
+    pub(crate) fn material_of(&self, index: u32) -> PhysicsMaterialId {
         match &self.triangle_materials {
             Some(t) => t.get(index as usize).copied().unwrap_or(self.material),
             _ => self.material,
@@ -976,7 +976,7 @@ impl SceneQuery {
         self.origin.offset(m3(v))
     }
 
-    fn trees(&self) -> [&QueryTree; 2] {
+    pub(crate) fn trees(&self) -> [&QueryTree; 2] {
         [&self.statics, &self.dynamics]
     }
 
@@ -1334,18 +1334,20 @@ impl SceneQuery {
         out.sort_by_key(|h| h.collider);
     }
 
-    /// Penetration depth and push-out normal of `shape` against solids, deepest first.
+    /// Penetration depth and push-out normal of `shape` against solids, deepest first, into
+    /// `out` (cleared first), so a caller that keeps the buffer allocates nothing.
     pub(crate) fn contacts_local(
         &self,
         shape: &dyn Shape,
         at: &Pose,
         prediction: f32,
         filter: &QueryFilter,
-    ) -> Vec<(f32, Vector, ColliderHandle, PushSource)> {
+        out: &mut Vec<(f32, Vector, ColliderHandle, PushSource)>,
+    ) {
         #[cfg(feature = "test-faults")]
         crate::faults::count_contact_query();
         let aabb = shape.compute_aabb(at).loosened(prediction);
-        let mut out = Vec::new();
+        out.clear();
         for tree in self.trees() {
             for e in tree.by_aabb(&aabb) {
                 if !filter.passes(e) {
@@ -1364,7 +1366,6 @@ impl SceneQuery {
             }
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
-        out
     }
 
     /// Every collider surface in the box `min`..`max` as triangles, relative to `origin`, in

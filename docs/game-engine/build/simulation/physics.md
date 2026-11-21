@@ -985,7 +985,9 @@ within `skin` and stop short along the move, or cast far enough to cover the bac
 operations on every platform; an open field makes no extra query.
 
 **Pins.** Class B under PHYS-21's proof, with its own `test-faults` switch: pins with a
-character sliding along a wall move. Class A as in PHYS-21.
+character sliding along a wall move. Class A as in PHYS-21. PR B's pins and their classes follow R87 of
+`reviews/phys25-prb-measurement-plan-review.md`: old, new and attribution in
+`ci-logs/phys25-prb-pins.md`, every old value restored under `EUC_PHYSICS_BEFORE=phys25`.
 
 **Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
 squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
@@ -994,7 +996,9 @@ to `skin − τ` (C1 to C5), with the gate soaks. PR B depends on PHYS-29, and b
 final-check zeroing printed with tick and client, none within the validator window of a
 `Review`, plus the same A/B soak under `EUC_PHYSICS_BEFORE=phys25` (ruling 7 of
 `reviews/phys24-pr443-review.md`); PHYS-24's 0 `Review` does not stand in for PR B's own
-attribution of the two `Review`s at ticks 32234 and 13721.
+attribution of the two `Review`s at ticks 32234 and 13721. PR B's merge requires K1, H12 and J8 of
+`reviews/phys32-pr480-review.md` (ruled into R51 of
+`reviews/phys25-prb-measurement-plan-review.md`).
 
 **Built (PR A, the credit rule, C6).** The final check covers only steep opposing contacts
 (`StaticPush::steep`, set by `depenetrate` from the controller's walkable test), with tolerance
@@ -1525,6 +1529,41 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
 
+### PHYS-37 The character-pair collision policy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-25 | todo |
+
+**Goal.** A game chooses how its characters collide with each other, per pair. PHYS-25 PR B
+keeps today's documented policy (solid on approach, soft on overlap, statics hard): a pawn no
+longer squeezes past a pawn into a gap narrower than its width plus a skin on each side. Filed
+by R93 of `reviews/phys25-prb-measurement-plan-review.md`. **Off the P3b → P4 gate**; physics
+with gameplay.
+
+**Scope.**
+- A per-pair policy the game chooses: solid, pass-through (collision layers and `QueryFilter`,
+  documented as already possible) or soft. It sits on the character or the game mode, not as a
+  mover constant.
+- The soft mode's anti-cheat attribution: who moved into whom, so ACHT-11's premise holds.
+- Prediction parity: the client predicts the policy the server runs.
+- Whether character pairs should take a smaller target than the static skin, which would win
+  back the passing width PR B gave up.
+- A setting only if one is wanted, declared in the owning `*.settings.ron` without `live: true`
+  until the engine reads it.
+
+**Done when.** A plan ruling first. Then each policy in a pinch beside a wall and in the crowd
+rows, with 0 `Review` in the gameplay version, the client's prediction matching the server's,
+and `cargo run -p xtask -- ci`.
+
+## Module rules for implementers
+
+1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
+2. rapier types never appear in the public API or in cooked formats.
+3. Queries run on snapshots and never block the step.
+4. `unsafe` only in `euc_physics_simd`.
+5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
+
 ### PHYS-38 Hull vertex budget below six
 
 | Milestone | Size | Depends on | Status |
@@ -1545,11 +1584,3 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 `CookError::Input`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
-
-## Module rules for implementers
-
-1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
-2. rapier types never appear in the public API or in cooked formats.
-3. Queries run on snapshots and never block the step.
-4. `unsafe` only in `euc_physics_simd`.
-5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.

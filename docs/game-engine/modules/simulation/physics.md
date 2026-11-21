@@ -308,6 +308,90 @@ gameplay that needs post-step results runs its queries after `sync_physics_to_ec
    `BodyHandle`, collider `Entity`, `PhysicsMaterialId`, triangle/feature index and the collider's
    `user_tag` (gameplay stores hit zones there).
 
+### The character mover (PHYS-25 PR B)
+
+`move_and_slide` keeps its loop: up to `max_iterations` slides, then step-up and the ground probe. Every swept query is one **advance**: the capsule centred at `start` moves `len` along the unit `dir`. It returns three things:
+- t;
+- the pose P = `pose_at(start, dir, t)`, which the caller assigns exactly;
+- the part it stopped on.
+
+The slide, step-up's raise, across and descent, and the probe's raise and descent are all advances. The controller makes no shape cast.
+
+A **part** is one convex piece: a primitive, one triangle of a mesh or height field, or one convex child of a compound.
+
+**The envelope.** Each query of a part, in PHYS-32's precise mode, returns three things:
+- d;
+- a certified lower bound d_lo;
+- u, the certificate's direction in world axes.
+
+The certificate's L(u) is a support-function gap. Under any translation v of the capsule it shifts by exactly u·v, so a sample taken at x = t bounds the gap at any point x of the move:
+
+> d_lo + (u·dir)(x − t) − SLOPE_PAD·|dir|·|x − t|
+
+The same holds at any translated pose, so within one `move_and_slide` call every sample of a part seeds a line in every later advance's envelope for that part. The cache is keyed by (collider, part) and dropped at the end of the call.
+
+Each triangle or cuboid also gives **face-plane lines** at no query: the certificate along the plane's normal (along each of a cuboid's three axes, on the side facing the capsule), less its pad and the capsule's radius. A part with no certificate (cylinder, cone) gets the values-only line d − 1e-6 − |x − t|. It is counted by class in `uncertified`. A part's **envelope** is the largest of its lines.
+
+**`bound_part(part, [a, b], threshold)`** repeats three steps:
+1. If the envelope's minimum over [a, b] is at least the threshold, the part is **clear**.
+2. Otherwise, if the advance's shared budget is spent, or the next pose repeats a sample's to the ulp, it returns the **end of the proven prefix**. That is the largest x up to which the envelope stays at least the threshold. It is found on the envelope's linear pieces, and bisected back to a point at or above the threshold where rounding puts the crossing under it.
+3. Otherwise it queries at the envelope's minimum over [a, b]. A sample at or under the level **triggers**.
+
+**The advance.**
+1. **Candidates:** the parts whose bounds meet the swept box, in collider-then-part order. The part the previous slide stopped on at t = 0 is **guarded**: the advance skips it, and the final check still holds it at P.
+2. **Detection:**
+   - A part whose face lines alone stay at or above level + δ over [0, len] is clear.
+   - Otherwise it takes its t = 0 sample. At or under the level, it stops the move at 0 if it approaches (u·dir < TANGENT); otherwise it is a **band start**.
+   - Above the level, `bound_part` runs over [0, len] at the level.
+3. **Placement:** a triggered part is placed at the skin, between its last sample above the skin and the trigger. The placement is computed on the support lines in f64, then rounded down to f32. The advance's t is the least placed t, or len.
+4. **The final check, at the assigned P:**
+   - **I1:** each part is screened (its envelope at t, less ρ(P), at or above its threshold) or measured at P.
+   - **I2:** every unresolved, band-start or guarded part runs `bound_part` over [0, t] with the shared budget, against its threshold less |P − E|.
+   - A part's threshold is level + δ. A part that started under level + δ has its t = 0 sample's own support line at t, less ρ(P): a band start sinks no faster than that line allows.
+5. **Failures:**
+   - A prefix moves t back to the end of the prefix, as one round.
+   - A part under its threshold is re-placed over [0, t]. A face-cleared part takes its t = 0 sample first.
+   - The advance returns t = 0 and the start pose unchanged in three cases: after K rounds, when a round makes no progress to the ulp, or when a guarded part fails.
+
+| Outcome | Counter | What holds |
+|---|---|---|
+| Clear | `screened`, `end_checks`, `face_clears` | I1 at P; I2 for every part |
+| Triggered and placed | `final_triggers` by class | I1 at P; I2 up to the placed t |
+| Prefix stop | `prefix_stops`, `rounds` | I1 at the new P; I2 up to the prefix end |
+| Band start | `band_pops` | I1 and I2 against the start-relative threshold |
+| Start fallback | `fallbacks`, `guard_fallbacks` | t = 0: the start pose, unchanged |
+
+**I2:** each part's envelope over [0, t], less |P − E|, is at least its threshold, or t is the end of its proven prefix.
+
+**The ground probe.** It measures the start's least gap g_w over walkable parts (u·up ≥ cos(max_slope_rad)). Its start pass is screened by face lines: no query when they already prove g_w ≥ skin − RAISE_EPS.
+- If g_w is under skin − RAISE_EPS and at least level − ρ, the probe raises by (skin − g_w)/cos(max_slope_rad) as an advance (a ceiling stops it), then descends to the skin.
+- Under level − ρ is an overlap: there is no raise, and it is counted.
+- The call's final probe takes the snap probe's result at the same pose, with no query.
+
+Counters: `probe_raises`, `raise_blocked`, `probe_under_skin`, `probe_overlap`.
+
+**Constants.** These are proof constants, not settings.
+
+| Constant | Value | Use |
+|---|---|---|
+| skin, τ, δ | 0.02 m, 1e-4, 1e-6 | level = skin − τ |
+| K | 4 | detection's queries per part (counting t = 0); the advance's shared final-check budget; re-placement rounds |
+| P_max | K | placement's queries: what is left of detection's K, or a fresh K on re-placement |
+| TANGENT | −1e-4 | approach at a start under the level; the slide's clipping |
+| RAISE_EPS | 1e-7 | the probe's raise |
+| ρ(n, P) | Σ\|n_i\|·ulp(P_i) + 1e-6 | the pose's rounding |
+| SLOPE_PAD | (ROT_K + 8)·2⁻⁵², about 1.6e-14 | the support line's slope rounding, per metre |
+| PHYS-32's tolerance | 1e-14 relative | the certificate |
+
+**Limits.**
+- A pawn stays within 1,088 m of its region's origin. A region over 2,048 m gets a counted diagnostic at load.
+- Below 1,024 m, the rounding from the line to the f32 pose, at most √3·ulp/2 = 5.3e-5 along n, is absorbed by τ − δ = 9.9e-5. From 1,024 to 1,088 m it can reach 1.06e-4. There I1 fails, K rounds follow, and the move falls back to its start pose, counted in `fallbacks`. No pose under the level is assigned.
+- A band start's threshold is relative to its own start. The wedge test is the bar: the gap is never under min(start, level) − ρ(P) on any tick, and from the first tick at or above the level the minimum over ticks 601 to 36,000 equals the minimum over ticks 1 to 600, bit for bit.
+
+**Characters against characters (R86 and R88).** Another character's capsule is a part like any other, so the mover keeps pawns solid on approach: a pawn stops at the skin from another, as from a wall. Depenetration's push out of a character it already overlaps stays soft, and statics stay hard. That is today's documented policy. The behaviour change it declares: a pawn no longer squeezes past a pawn into a gap narrower than its width plus a skin on each side, which today's controller let it do by casting into the overlap, and the width a pawn needs to pass another grows by the skin. A start inside the band takes the non-deepening threshold (R90), so an overlapped start never locks. A per-pair policy the game chooses (solid, pass-through, soft) is PHYS-37's. A client and server built either side of PR B see corrections where pawns meet, and near walls where the mover's stops differ from the casts'; no wire, setting or handshake change.
+
+The plan and its rulings: `reviews/phys25-prb-measurement-plan-review.md`.
+
 ### Rewind for lag compensation
 
 Moving colliders tagged `HitRelevant` (player hitbox compounds, vehicle hulls, detached cover

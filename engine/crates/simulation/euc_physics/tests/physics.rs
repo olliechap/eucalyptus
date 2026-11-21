@@ -2889,3 +2889,36 @@ fn a_pinch_through_move_and_slide_never_credits_the_walls_pop_out_of_its_skin() 
     }
     assert_eq!(slanted, 384);
 }
+
+#[test]
+fn the_merged_credit_rule_changes_the_push_reported_and_never_the_position() {
+    // R102 of `reviews/phys25-prb-measurement-plan-review.md`: the credit rule only reports,
+    // so ACHT-12's mutation "the capsule moved by the difference" (K9) is caught by equality.
+    // Over the 384 slanted pinches through `move_and_slide` with the mover on, the merged rule
+    // (`set_wall_credit_off`) ends every pinch bit for bit where the per-wall rule does, and
+    // credits a different push in each of them, so the switch has something to change; in
+    // every pinch the rule's pass found the wall opposing the push (R107).
+    let was_mover = euc_physics::faults::set_mover_off(false);
+    let (mut slanted, mut differ) = (0, 0);
+    for (pusher, wall) in pinches() {
+        let n = wall.normal.normalize_or_zero();
+        if n.dot(pusher.from.normalize_or_zero()) > 0.9999 {
+            continue;
+        }
+        slanted += 1;
+        let _ = euc_physics::faults::take_credit_opposed();
+        let now = pinch(&[Pusher { ..pusher }], &[Wall { ..wall }], false);
+        let (opposed, _) = euc_physics::faults::take_credit_opposed();
+        assert!(opposed > 0, "no wall opposed the push: {now:?}");
+        let was = euc_physics::faults::set_wall_credit_off(true);
+        let merged = pinch(&[pusher], &[wall], false);
+        euc_physics::faults::set_wall_credit_off(was);
+        assert_eq!(now.position, merged.position, "{now:?} {merged:?}");
+        if now.character_push != merged.character_push {
+            differ += 1;
+        }
+    }
+    euc_physics::faults::set_mover_off(was_mover);
+    assert_eq!(slanted, 384);
+    assert_eq!(differ, 384);
+}
