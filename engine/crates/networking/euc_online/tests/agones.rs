@@ -212,7 +212,11 @@ fn the_calls_go_in_order_and_ready_is_said_once() {
     assert_eq!(agent.public_addr(), None);
     let before = sidecar.calls();
     // Simulated time alone orders them: the check, then `Ready`, health, a watch.
-    assert_eq!(before[..3], ["/ready", "/health", "/gameserver"], "{before:?}");
+    assert_eq!(
+        before[..3],
+        ["/ready", "/health", "/gameserver"],
+        "{before:?}"
+    );
     assert!(before.contains(&"/health".to_string()), "{before:?}");
     assert!(before.contains(&"/gameserver".to_string()), "{before:?}");
     sidecar.serve(Serving::Allocated);
