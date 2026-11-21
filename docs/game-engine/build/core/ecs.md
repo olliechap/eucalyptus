@@ -689,6 +689,14 @@ updated:
   `bench_rollback_restore_10k_x8` on the reference machine against their rows. The container
   measured capture at 0.32 to 0.38 ms against the 0.25 ms target.
 
+**Fixed after the done sweep (`reviews/done-sweep/batch11-ruling-a.md` A5.1).** An unscoped
+`restore_columns` wrote `pos_of` for every captured entity, so one whose index was past the end
+(after a whole-world restore that shrank the world, or a `rebind` to a reserved, unflushed id)
+panicked the restore. Only live captured entities are written now, and the others are counted in
+`ColumnRestore::dead` as the doc says. Tests:
+`a_restore_after_the_world_shrank_counts_the_vanished_entities_dead` and
+`a_restore_after_a_rebind_to_a_reserved_id_counts_it_dead`.
+
 ### ECS-11 Change iteration for replication
 
 | Milestone | Size | Depends on | Status |
