@@ -1074,7 +1074,7 @@ gate's `known_red` label for movement `Review`s came off with PR B (2317d7c1).
 
 **Built (PR B, review).** The mover, as the statement in the module spec ("The character
 mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
-`reviews/phys25-prb-measurement-plan-review.md` to Addendum 20. Evidence is in
+`reviews/phys25-prb-measurement-plan-review.md` to Addendum 21. Evidence is in
 `ci-logs/phys25-prb/`:
 - **Rows and grader.** All 17 rows pass, and the debug-on run passes (50 tests).
 - **Pins.** The R87 run passes with no pin moved (`ci-logs/phys25-prb-pins.md` §3c).
@@ -1102,15 +1102,32 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
     rise over 10% on all three seeds.
   - UDP seed 1 passes in both arms, with server tick p99 2.7 ms. An earlier UDP run that hit a
     181 ms host stall is kept as `-run1-host-stall`.
-- **Cost (R84, R164).** `bench-cost-79ae122f.log` (paired, with the per-class trace) and
-  `bench-shipped-0bed9799.log` (the shipped build's `mover-cost`).
-  - There are 0 warm allocations in every scene.
-  - The open field (≤ 8 µs, 3 part-queries) and the wall (≤ 15 µs) pass.
-  - **Open:** the crowds, at about 2 to 3× today's mean and p99 (4× for the all-axes crowd),
-    and stairs at 1,000 m (replay about 4×). The stairs are traced to the riser axis's `f32`
-    pose resolution taking s0 off the shortcut's 1e-6 gate. A wider gate removes the extra
-    queries but is not bit-identical, which Addendum 19 forbids. The ruling on these bars is
-    open.
+- **R168's gate (Addendum 21).** Approaching, with `reaches`, a part also stops at t = 0 when
+  every t up to where an upper bound reaches the skin assigns the start's pose. The bound uses
+  PHYS-32's `witness_rel`, a point of the part relative to the capsule's centre, so it carries no
+  pose-sized pad (9f9d99c4). Every gate stop is classed in the rows against detection without
+  it (`gate-differences-2ccb6e7d.md`): 0 at another pose or on a clear part in every row, the
+  rest the same stop or (γ) the same pose at another t, and 4 of R26's 100,000 paths (class ε)
+  where detection without the gate ends a proven prefix. The loopback soak's outputs are equal.
+  Mutant 45 (a fixed 6e-5) fails rows A, Q9 controller and R26; mutant 46 turns it off. It takes
+  the crowd of 16's capsule queries from 9.53 to 7.02 per pawn-tick at 0 m and from 11.51 to
+  8.45 at 1,000 m.
+- **Cost (R84, R164, R170)** at 9f9d99c4, at load under 1 (R167): `bench-cost-9f9d99c4.log`
+  (paired, the per-class trace and each run's ratio range) and `bench-shipped-9f9d99c4.log`
+  (the shipped `mover-cost`, which checks `euc_physics::TEST_FAULTS`). There are 0 warm
+  allocations in every scene. As multiples of today's (mean, p99, replay):
+  - **Valve uses (R170(1)), cause: capsule neighbours pressing at the skin go to `bound_part`
+    (no face lines):** the crowd of 16 at 0 m (2.79, 2.28, 1.82), the crowd of 150 at 0 m p99
+    (1.72, 2.10, 1.59), and the mean and p99 of the crowds at 1,000 m (16: 2.71, 2.25; 150:
+    2.10, 2.28).
+  - **Named exceptions (R170(2)), each removed by PHYS-39:** replay of the crowd of 16 at
+    1,000 m (2.56×) and of the crowd of 150 at 1,000 m (3.01×), capsule neighbours; stairs at
+    1,000 m p99 3.78× and replay 3.91× (mean 2.53×), the probe's descent starting off the skin
+    by the riser axis's `f32` resolution, where placement lands at a lower pose than the start.
+  - **Reported (R169):** the all-axes crowd (3.4 to 3.6× mean) and the 1,088 m rows.
+  - **The wall at 0 m's absolute bar.** Its ratio passes (1.33× replay), but its mean is 17.2 µs
+    paired and 17.5 µs shipped on this host, against 11.0 µs at 0bed9799; #552's own build
+    measures 10.9 to 17.5 µs on the same host in alternate runs. Open, for a quieter host.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
@@ -1627,3 +1644,28 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 `CookError::Input`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
+
+### PHYS-39 The mover's cost in crowds and at far origin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-25 | todo |
+
+**Goal.** PHYS-25 PR B's mover meets R84's cost bars in the crowd scenes and at far origin with
+no named exception. Filed by R171 of `reviews/phys25-prb-measurement-plan-review.md`. P4 is the
+first milestone with far-origin play. **Off the P3b → P4 gate**, and no later than the first
+gate that runs 150 participants (P6) if its milestone moves.
+
+**Scope.**
+- Closed-form certified capsule–capsule distance and support lines, so a capsule neighbour is
+  screened and placed without `bound_part` (capsules have no face lines today).
+- The pose-resolution cost at far origin beyond R168's gate: stairs at 1,000 m, where the probe's
+  descent starts off the skin by the riser axis's `f32` resolution.
+- A re-bench to R84's bars that removes every R170(2) exception PHYS-25 lists.
+- Not PHYS-37 (R93's pair policy), though both touch capsule pairs; each names the other.
+
+**Done when.** `phys25_cost` meets R84 at 0 m and at 1,000 m on x–z with no named exception, on
+a host whose three load figures are under 1 (R167), with the shipped `mover-cost` bin's absolute
+bars; the mover's rows pass; `cargo run -p xtask -- ci`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.
