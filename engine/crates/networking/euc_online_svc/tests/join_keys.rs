@@ -276,8 +276,16 @@ fn the_master_join_key_never_leaves_the_service() {
                 .end_session(as_caller(account, wire::EndSessionRequest {}))
                 .await
                 .unwrap();
-            // The release runs on its own task.
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            // The release runs on its own task: wait until the API has had it. The deadline
+            // only guards a hang.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while api.received().len() < 2 {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the release never reached the API"
+                );
+                tokio::task::yield_now().await;
+            }
             accounts
                 .delete_account(as_caller(
                     account,

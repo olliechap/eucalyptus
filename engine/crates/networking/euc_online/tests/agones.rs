@@ -7,13 +7,17 @@
 //! - A refused sidecar, a malformed game server and a sidecar that never answers each leave the
 //!   server's loop ticking; a malformed allocation gives no key and shuts the server down.
 //! - An allocated server nobody joins shuts down after its limit; one whose session ends too.
+//!
+//! The tests drive the agent inline, `driver.drive()` after each poll that leaves a call queued,
+//! so the calls and outcomes follow the simulated milliseconds and no test sleeps. That a poll
+//! never blocks (R9) is shown by structure: the driver sits inside a call the sidecar holds, on
+//! its own thread, while the test thread polls; no assertion reads the time.
 #![cfg(not(target_family = "wasm"))]
 #![allow(clippy::disallowed_methods)]
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,13 +37,18 @@ enum Serving {
     Ready,
     Allocated,
     AllocatedBadKey,
-    Hang,
+    /// Reads the request and keeps the connection without answering until [`Sidecar::release`].
+    Hold,
 }
+
+/// A guard against a hang only: no assertion compares a time with it.
+const HANG: Duration = Duration::from_secs(10);
 
 struct Sidecar {
     port: u16,
     calls: Arc<Mutex<Vec<String>>>,
     serving: Arc<Mutex<Serving>>,
+    held: Arc<Mutex<Vec<TcpStream>>>,
 }
 
 impl Sidecar {
@@ -48,7 +57,8 @@ impl Sidecar {
         let port = listener.local_addr().unwrap().port();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let serving = Arc::new(Mutex::new(serving));
-        let (log, state) = (calls.clone(), serving.clone());
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let (log, state, holding) = (calls.clone(), serving.clone(), held.clone());
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut tcp) = stream else { return };
@@ -72,11 +82,8 @@ impl Sidecar {
                 let path = line.split(' ').nth(1).unwrap_or_default().to_string();
                 log.lock().unwrap().push(path.clone());
                 let serving = *state.lock().unwrap();
-                if serving == Serving::Hang {
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_secs(3));
-                        drop(tcp);
-                    });
+                if serving == Serving::Hold {
+                    holding.lock().unwrap().push(tcp);
                     continue;
                 }
                 let reply = if path == "/gameserver" {
@@ -97,6 +104,32 @@ impl Sidecar {
             port,
             calls,
             serving,
+            held,
+        }
+    }
+
+    /// How many requests the sidecar holds unanswered.
+    fn holding(&self) -> usize {
+        self.held.lock().unwrap().len()
+    }
+
+    /// Whether every held request's caller is still connected, waiting for the answer: the
+    /// caller closes its end when it gives up.
+    fn callers_waiting(&self) -> bool {
+        self.held.lock().unwrap().iter().all(|tcp| {
+            tcp.set_nonblocking(true).unwrap();
+            let waiting =
+                matches!(tcp.peek(&mut [0u8; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock);
+            tcp.set_nonblocking(false).unwrap();
+            waiting
+        })
+    }
+
+    /// Answers every held request with `{}`.
+    fn release(&self) {
+        for mut tcp in self.held.lock().unwrap().drain(..) {
+            let _ = tcp
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
         }
     }
 
@@ -130,23 +163,21 @@ fn no_token() -> PathBuf {
     std::env::temp_dir().join(format!("euc_agones_no_token_{}", std::process::id()))
 }
 
-/// Runs the driver on its own thread, as a `Background` job would, until the flag drops.
-fn run_driver(mut driver: AgentDriver) -> Arc<AtomicBool> {
-    let on = Arc::new(AtomicBool::new(true));
-    let running = on.clone();
-    thread::spawn(move || {
-        while running.load(Ordering::SeqCst) {
-            driver.drive();
-            thread::sleep(Duration::from_millis(2));
-        }
-    });
-    on
+/// Waits, yielding, until `done`; the deadline only guards a hang.
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + HANG;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::yield_now();
+    }
 }
 
-/// Ticks `agent` with simulated time `step_ms` a tick until `until` says stop or `ticks` pass;
-/// each poll must return at once. Returns the events and the simulated time.
+/// Ticks `agent` with simulated time `step_ms` a tick until `until` says stop or `ticks` pass,
+/// making the queued sidecar call inline after each poll, as a `Background` job would between
+/// ticks. Returns the events and the simulated time.
 fn tick(
     agent: &mut FleetAgent,
+    driver: &mut AgentDriver,
     start_ms: u64,
     step_ms: u64,
     ticks: usize,
@@ -155,13 +186,7 @@ fn tick(
     let mut events = Vec::new();
     let mut now = start_ms;
     for _ in 0..ticks {
-        let before = Instant::now();
         let event = agent.poll(now);
-        assert!(
-            before.elapsed() < Duration::from_millis(50),
-            "poll blocked for {:?}",
-            before.elapsed()
-        );
         let stop = until(&event);
         if !matches!(event, AgentEvent::Idle) {
             events.push(event);
@@ -169,7 +194,9 @@ fn tick(
         if stop {
             break;
         }
-        thread::sleep(Duration::from_millis(3));
+        if agent.wants_drive() {
+            driver.drive();
+        }
         now += step_ms;
     }
     (events, now)
@@ -178,18 +205,18 @@ fn tick(
 #[test]
 fn the_calls_go_in_order_and_ready_is_said_once() {
     let sidecar = Sidecar::start(Serving::Ready);
-    let (mut agent, driver) = fleet_agent(sidecar.port, &no_token(), 60);
-    let on = run_driver(driver);
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &no_token(), 60);
     // Waiting for allocation: Ready once, then health and watches.
-    let (events, now) = tick(&mut agent, 0, 100, 60, |_| false);
+    let (events, now) = tick(&mut agent, &mut driver, 0, 100, 60, |_| false);
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(agent.public_addr(), None);
     let before = sidecar.calls();
-    assert_eq!(before[0], "/ready", "{before:?}");
+    // Simulated time alone orders them: the check, then `Ready`, health, a watch.
+    assert_eq!(before[..3], ["/ready", "/health", "/gameserver"], "{before:?}");
     assert!(before.contains(&"/health".to_string()), "{before:?}");
     assert!(before.contains(&"/gameserver".to_string()), "{before:?}");
     sidecar.serve(Serving::Allocated);
-    let (events, now) = tick(&mut agent, now, 100, 200, |e| {
+    let (events, now) = tick(&mut agent, &mut driver, now, 100, 200, |e| {
         matches!(e, AgentEvent::Allocated(_))
     });
     match events.as_slice() {
@@ -211,7 +238,7 @@ fn the_calls_go_in_order_and_ready_is_said_once() {
     agent.admitted();
     // Allocated: health continues, no more watches, never Ready again.
     let seen = sidecar.calls().len();
-    let (events, _) = tick(&mut agent, now, 500, 30, |_| false);
+    let (events, _) = tick(&mut agent, &mut driver, now, 500, 30, |_| false);
     assert!(events.is_empty(), "{events:?}");
     let after = &sidecar.calls()[seen..];
     assert!(after.iter().any(|c| c == "/health"), "{after:?}");
@@ -222,7 +249,6 @@ fn the_calls_go_in_order_and_ready_is_said_once() {
         "{:?}",
         sidecar.calls()
     );
-    on.store(false, Ordering::SeqCst);
 }
 
 #[test]
@@ -230,9 +256,8 @@ fn a_readable_service_account_token_stops_the_agent_before_ready() {
     let sidecar = Sidecar::start(Serving::Ready);
     let token = std::env::temp_dir().join(format!("euc_agones_token_{}", std::process::id()));
     std::fs::write(&token, b"not a real token").unwrap();
-    let (mut agent, driver) = fleet_agent(sidecar.port, &token, 60);
-    let on = run_driver(driver);
-    let (events, _) = tick(&mut agent, 0, 100, 100, |e| {
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &token, 60);
+    let (events, now) = tick(&mut agent, &mut driver, 0, 100, 100, |e| {
         matches!(e, AgentEvent::Shutdown)
     });
     assert!(
@@ -245,22 +270,22 @@ fn a_readable_service_account_token_stops_the_agent_before_ready() {
         ),
         "{events:?}"
     );
-    thread::sleep(Duration::from_millis(100));
+    // The shutdown call goes out on the next ticks, and `Ready` never does.
+    tick(&mut agent, &mut driver, now, 100, 20, |_| false);
+    assert_eq!(sidecar.calls(), ["/shutdown"]);
     assert!(
         !sidecar.calls().contains(&"/ready".to_string()),
         "{:?}",
         sidecar.calls()
     );
-    on.store(false, Ordering::SeqCst);
     let _ = std::fs::remove_file(token);
 }
 
 #[test]
 fn a_malformed_allocation_gives_no_key_and_shuts_down() {
     let sidecar = Sidecar::start(Serving::AllocatedBadKey);
-    let (mut agent, driver) = fleet_agent(sidecar.port, &no_token(), 60);
-    let on = run_driver(driver);
-    let (events, now) = tick(&mut agent, 0, 100, 200, |e| {
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &no_token(), 60);
+    let (events, now) = tick(&mut agent, &mut driver, 0, 100, 200, |e| {
         matches!(e, AgentEvent::Shutdown)
     });
     assert!(
@@ -273,90 +298,118 @@ fn a_malformed_allocation_gives_no_key_and_shuts_down() {
         ),
         "{events:?}"
     );
-    tick(&mut agent, now, 100, 50, |_| false);
+    tick(&mut agent, &mut driver, now, 100, 50, |_| false);
     assert_eq!(
         sidecar.calls().last().map(String::as_str),
         Some("/shutdown")
     );
-    on.store(false, Ordering::SeqCst);
 }
 
 #[test]
-fn a_refused_or_hung_sidecar_never_stalls_the_loop() {
+fn a_refused_sidecar_never_stalls_the_loop() {
     // Nothing listening: every call fails and is tried again; the loop ticks on.
     let closed = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = closed.local_addr().unwrap().port();
     drop(closed);
-    let (mut agent, driver) = fleet_agent(port, &no_token(), 60);
-    let on = run_driver(driver);
-    let (events, _) = tick(&mut agent, 0, 100, 100, |_| false);
+    let (mut agent, mut driver) = fleet_agent(port, &no_token(), 60);
+    let (events, _) = tick(&mut agent, &mut driver, 0, 100, 100, |_| false);
     assert!(events.is_empty(), "{events:?}");
-    on.store(false, Ordering::SeqCst);
+}
 
-    // A sidecar that accepts and never answers holds the driver's job, never the loop.
-    let sidecar = Sidecar::start(Serving::Hang);
-    let (mut agent, driver) = fleet_agent(sidecar.port, &no_token(), 60);
-    let on = run_driver(driver);
-    let started = Instant::now();
-    let (events, _) = tick(&mut agent, 0, 100, 200, |_| false);
-    assert!(events.is_empty(), "{events:?}");
-    // 200 ticks ran while each sidecar call waited out its deadline.
-    assert!(started.elapsed() < Duration::from_secs(3));
-    assert!(!sidecar.calls().is_empty());
-    on.store(false, Ordering::SeqCst);
+/// Polls the agent `POLLS` times while the driver, on its own thread, sits inside a `/ready`
+/// call the sidecar holds. Each poll must return `Idle` and make no call of its own. Returns
+/// whether the driver's call was still waiting on the sidecar before and after every poll, which
+/// shows no poll waited for it; it is false only if the test thread stalled past the call's
+/// deadline, and the caller then runs it again.
+fn polls_while_a_call_is_held() -> bool {
+    const POLLS: usize = 1_000;
+    let sidecar = Sidecar::start(Serving::Hold);
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &no_token(), 60);
+    // The credential check runs inline; the next call, `Ready`, goes to the sidecar.
+    assert!(matches!(agent.poll(0), AgentEvent::Idle));
+    driver.drive();
+    assert!(matches!(agent.poll(100), AgentEvent::Idle));
+    assert!(agent.wants_drive());
+    let job = thread::spawn(move || driver.drive());
+    wait_for("the sidecar never held the driver's call", || {
+        sidecar.holding() == 1
+    });
+    let mut now = 200;
+    let mut held_throughout = true;
+    for _ in 0..POLLS {
+        held_throughout &= sidecar.callers_waiting();
+        let event = agent.poll(now);
+        assert!(matches!(event, AgentEvent::Idle), "{event:?}");
+        held_throughout &= sidecar.callers_waiting();
+        now += 100;
+    }
+    // No poll called the sidecar itself, and nothing more was queued while the call ran.
+    assert_eq!(sidecar.calls(), ["/ready"]);
+    assert_eq!(sidecar.holding(), 1);
+    assert!(!agent.wants_drive());
+    sidecar.release();
+    job.join().unwrap();
+    held_throughout
+}
+
+#[test]
+fn a_poll_never_waits_for_a_held_sidecar_call() {
+    let deadline = Instant::now() + HANG;
+    while !polls_while_a_call_is_held() {
+        assert!(
+            Instant::now() < deadline,
+            "every run's held call ended before its polls did: a poll waits for the sidecar"
+        );
+    }
 }
 
 #[test]
 fn an_allocated_server_nobody_joins_shuts_down() {
     let sidecar = Sidecar::start(Serving::Allocated);
     // The limit: 2 s of simulated time.
-    let (mut agent, driver) = fleet_agent(sidecar.port, &no_token(), 2);
-    let on = run_driver(driver);
-    let (events, now) = tick(&mut agent, 0, 100, 200, |e| {
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &no_token(), 2);
+    let (events, now) = tick(&mut agent, &mut driver, 0, 100, 200, |e| {
         matches!(e, AgentEvent::Allocated(_))
     });
     assert!(matches!(events.as_slice(), [AgentEvent::Allocated(_)]));
     // Before the limit nothing; past it, Shutdown.
-    let (events, now) = tick(&mut agent, now, 100, 15, |_| false);
+    let (events, now) = tick(&mut agent, &mut driver, now, 100, 15, |_| false);
     assert!(events.is_empty(), "{events:?}");
-    let (events, now) = tick(&mut agent, now, 100, 20, |e| {
+    let (events, now) = tick(&mut agent, &mut driver, now, 100, 20, |e| {
         matches!(e, AgentEvent::Shutdown)
     });
     assert!(
         matches!(events.as_slice(), [AgentEvent::Shutdown]),
         "{events:?}"
     );
-    tick(&mut agent, now, 100, 50, |_| false);
+    tick(&mut agent, &mut driver, now, 100, 50, |_| false);
     assert_eq!(
         sidecar.calls().last().map(String::as_str),
         Some("/shutdown")
     );
-    on.store(false, Ordering::SeqCst);
 }
 
 #[test]
 fn a_joined_server_shuts_down_when_its_session_ends() {
     let sidecar = Sidecar::start(Serving::Allocated);
-    let (mut agent, driver) = fleet_agent(sidecar.port, &no_token(), 2);
-    let on = run_driver(driver);
-    let (_, now) = tick(&mut agent, 0, 100, 200, |e| {
+    let (mut agent, mut driver) = fleet_agent(sidecar.port, &no_token(), 2);
+    let (_, now) = tick(&mut agent, &mut driver, 0, 100, 200, |e| {
         matches!(e, AgentEvent::Allocated(_))
     });
     agent.admitted();
     // Past the unjoined limit: a joined server keeps running.
-    let (events, now) = tick(&mut agent, now, 100, 40, |_| false);
+    let (events, now) = tick(&mut agent, &mut driver, now, 100, 40, |_| false);
     assert!(events.is_empty(), "{events:?}");
     agent.session_ended();
-    let (events, now) = tick(&mut agent, now, 100, 5, |e| {
+    let (events, now) = tick(&mut agent, &mut driver, now, 100, 5, |e| {
         matches!(e, AgentEvent::Shutdown)
     });
     assert!(
         matches!(events.as_slice(), [AgentEvent::Shutdown]),
         "{events:?}"
     );
-    tick(&mut agent, now, 100, 50, |_| false);
+    tick(&mut agent, &mut driver, now, 100, 50, |_| false);
     let calls = sidecar.calls();
     assert_eq!(calls.last().map(String::as_str), Some("/shutdown"));
     assert_eq!(calls.iter().filter(|c| *c == "/ready").count(), 1);
-    on.store(false, Ordering::SeqCst);
 }

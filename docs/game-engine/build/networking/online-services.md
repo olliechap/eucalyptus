@@ -306,7 +306,7 @@ the burst at twice the rate, R4's bound allows at most 108 tokens a second at a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-04, PKG-03, ONLN-15 | review |
+| P3b | L | ONLN-04, PKG-03, ONLN-15, ONLN-16 | review |
 
 Resolution (delegated review, 2026-11-13; reviews/onln05-expansion-review.md): the outline row
 was about 2.5 L and is split in three. The beacon's reply cap, the region list and the live
@@ -422,9 +422,10 @@ module spec's Implementation status describes the code; this note gives what the
   `UnAllocated`, contention retry, malformed, timeout, two first joins allocate once, an
   allocation past the caller's wait kept for the retry, ending during allocation, a failed
   allocation then a retry, every end path releasing once, the allocation bucket, the selector
-  and annotations, the loopback guard), the fake sidecar (`euc_online/tests/agones.rs`, 6 tests:
-  call order, health continuing after `Allocated`, a refused connection, a malformed
-  `GameServer`, the token check, the unjoined shutdown), the annotation and reply readers'
+  and annotations, the loopback guard), the fake sidecar (`euc_online/tests/agones.rs`, 7 tests:
+  call order, health continuing after `Allocated`, a refused connection, a poll that never
+  waits for a held call, a malformed `GameServer`, the token check, the unjoined shutdown), the
+  annotation and reply readers'
   unit tests, the key-leak test and `the_agones_fleet_flags_are_checked`,
   `the_agones_fleet_needs_tools`.
 - **Mutations (R10)**, each caught by a test: `Ready` sent again after `Allocated`, a blocking
@@ -464,6 +465,24 @@ key-handling review against R1 found it sound apart from F1 and F2, both fixed a
 signed off `Cargo.lock` (`serde_json` edges for `euc_online` and `euc_online_svc`, no new crate,
 delegated role); the init image, the cgroup v1 warning, the two host-specific settings and the
 label selector are accepted as recorded above.
+
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-b.md` B2.1, rule 11): the
+  WP's tests no longer sleep or assert on wall time.
+  - `agones.rs` drives the agent inline (`driver.drive()` after a poll that leaves a call
+    queued), so calls and outcomes follow simulated milliseconds; the 50 ms per-poll and 3 s
+    thresholds are gone. That a poll never blocks is shown by structure: the fake sidecar holds
+    `/ready` unanswered while the driver waits inside it on its own thread, and 1,000 polls on
+    the test thread each return `Idle`, make no call and find the driver's call still waiting
+    before and after; a run whose call ended first (the test thread stalled past the call's
+    deadline) is run again, under a hang guard.
+  - `fleet.rs`'s `FakeFleet` tests run on a paused clock and assert virtual time exactly: a join
+    answers `STARTING` at its wait (50 ms, then 100 ms), the allocation ends and its server is
+    stored at the fleet's 300 ms, and a session that ended meanwhile has its server released at
+    the fleet's 200 ms. `settle` yields instead of sleeping.
+  - The fake-API tests and `join_keys.rs` wait for the release with a bounded poll on the
+    requests the API received, whose deadline only guards a hang; the 2 s check on a hung reply
+    is dropped, since the `Timeout` outcome is the assertion.
+  - ONLN-16 is added to Depends on (B2.2).
 
 **Still open (before any fleet beyond the local kind cluster).**
 - Zeroise `JoinKey` and `SessionJoinKey` on drop and wipe the transient key copies (ONLN-20).
