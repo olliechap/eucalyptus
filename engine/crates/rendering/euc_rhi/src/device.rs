@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -100,8 +100,6 @@ impl Default for DeviceDesc {
     }
 }
 
-const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
-
 /// The backend instance and the adapters it found.
 pub struct Instance {
     raw: wgpu::Instance,
@@ -109,23 +107,15 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Creates the instance and lists adapters. When none are found and the lavapipe software
-    /// Vulkan driver is installed, it points the Vulkan loader at it once and tries again.
+    /// Creates the instance and lists adapters.
     pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
-        let make = || {
-            let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            raw_desc.backends = desc.backend.backends();
-            if desc.api_validation {
-                raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
-            }
-            let raw = wgpu::Instance::new(raw_desc);
-            let adapters = pollster::block_on(raw.enumerate_adapters(desc.backend.backends()));
-            (raw, adapters)
-        };
-        let (mut raw, mut adapters) = make();
-        if adapters.is_empty() && software_fallback() {
-            (raw, adapters) = make();
+        let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        raw_desc.backends = desc.backend.backends();
+        if desc.api_validation {
+            raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
         }
+        let raw = wgpu::Instance::new(raw_desc);
+        let adapters = pollster::block_on(raw.enumerate_adapters(desc.backend.backends()));
         Ok(Instance { raw, adapters })
     }
 
@@ -192,22 +182,6 @@ impl Instance {
             .map(crate::Surface::new)
             .map_err(|err| RhiError::Surface(err.to_string()))
     }
-}
-
-/// Points the Vulkan loader at lavapipe once, when it is installed and nothing else was chosen.
-fn software_fallback() -> bool {
-    static DONE: OnceLock<bool> = OnceLock::new();
-    *DONE.get_or_init(|| {
-        if std::env::var_os("VK_DRIVER_FILES").is_none()
-            && std::env::var_os("VK_ICD_FILENAMES").is_none()
-            && std::path::Path::new(LAVAPIPE_ICD).exists()
-        {
-            euc_platform::env::set_startup_var("VK_DRIVER_FILES", LAVAPIPE_ICD);
-            true
-        } else {
-            false
-        }
-    })
 }
 
 /// Optional features the device turns on when the adapter has them.

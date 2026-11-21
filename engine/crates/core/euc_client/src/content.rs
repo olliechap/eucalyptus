@@ -9,7 +9,17 @@ use euc_asset_pipeline::{ContentSource, PACKAGE_FILE};
 /// package keeps beside the executable ([`packaged_content`]); else the folder `dev`, the
 /// crate's own `content/` when the game runs from cargo.
 pub fn content_source(env: &str, dev: impl Into<PathBuf>) -> ContentSource {
-    if let Some(path) = std::env::var_os(env) {
+    content_source_from(|name| std::env::var_os(name), env, dev)
+}
+
+/// [`content_source`], with the environment read through `lookup`, so a test can give the
+/// variable without writing the process environment.
+pub fn content_source_from(
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+    env: &str,
+    dev: impl Into<PathBuf>,
+) -> ContentSource {
+    if let Some(path) = lookup(env) {
         return ContentSource::at(PathBuf::from(path));
     }
     std::env::current_exe()
@@ -79,9 +89,9 @@ mod tests {
             content_source("EUC_CLIENT_TEST_UNSET_CONTENT", dev.clone()),
             ContentSource::Folder(dev.clone())
         );
-        euc_platform::env::set_startup_var("EUC_CLIENT_TEST_CONTENT", "/elsewhere");
+        let lookup = |name: &str| (name == "EUC_CLIENT_TEST_CONTENT").then(|| "/elsewhere".into());
         assert_eq!(
-            content_source("EUC_CLIENT_TEST_CONTENT", dev),
+            content_source_from(lookup, "EUC_CLIENT_TEST_CONTENT", dev),
             ContentSource::Folder(PathBuf::from("/elsewhere"))
         );
     }
