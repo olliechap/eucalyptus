@@ -287,16 +287,19 @@ pub fn scenes() -> Vec<Scene> {
         }
     }
     // The one all-axes row (addendum 20): the crowd of 16 with its origin at (1000, 1000, 1000),
-    // for tall worlds and aircraft. Cost only; the screen's soundness on all axes is the
-    // property test's.
-    out.push(crowd(
+    // for tall worlds and aircraft. Cost only, and reported, not barred (R169): every axis at
+    // 1,000 m is not a supported play space. The screen's soundness on all axes is the property
+    // test's.
+    let mut all_axes = crowd(
         16,
         1000.0,
         1000.0,
         "crowd of 16, all axes".into(),
         skin,
         &shape,
-    ));
+    );
+    all_axes.bar = Bar::Reported;
+    out.push(all_axes);
     let from = 1088.0 / std::f64::consts::SQRT_2;
     for kind in ["trimesh", "height field"] {
         out.push(Scene {

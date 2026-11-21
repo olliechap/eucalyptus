@@ -212,6 +212,25 @@ fn phys25_cost() {
                 }
             );
         }
+        // R167: each run's own ratio beside the median of 5; a row is judged on its median.
+        let range = |i: usize| {
+            let r: Vec<f64> = per[1]
+                .iter()
+                .zip(&per[0])
+                .map(|(m, t)| m[i] / t[i])
+                .collect();
+            let lo = r.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = r.iter().copied().fold(0.0, f64::max);
+            format!("{lo:.2}–{hi:.2}×")
+        };
+        println!(
+            "ratio per run, {} at {} m: mean {}, p99 {}, replay {}",
+            sc.name,
+            sc.off,
+            range(0),
+            range(1),
+            range(4)
+        );
         if !pass {
             failed.push(format!("{} at {} m", sc.name, sc.off));
         }
