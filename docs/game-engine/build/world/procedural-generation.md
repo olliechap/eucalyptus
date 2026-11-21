@@ -601,7 +601,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-05 | review |
+| P4 | L | PROC-05 | done |
 
 **Goal.** Thermal and hydraulic erosion as offline nodes: the bit-exact CPU reference a later GPU
 version must reproduce, tiled with exact halos.
@@ -692,8 +692,10 @@ against. Choices:
   unchanged to the bit (a `−0` stays `−0`).
 
 Still open:
-- Person check: approve the two pinned erosion hashes in `tests/erosion.rs` as the CPU reference.
-- Person check: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+- Person check (delegated, Decision Maker, 2026-11-21): the two pinned erosion hashes in tests/erosion.rs as the CPU reference a GPU version must reproduce: met; erosion_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-cf7150da.log L7218) and release (ci-logs/done-sweep/extra-b13-proc06.log:10, :16); only + − × ÷, min, max and sqrt per cell, single-threaded, fixed order; the halo is exact (erosion_passes_the_tiling_gate, L7220). reviews/done-sweep/batch13-ruling-c.md C4.
+- Carried to PROC-11 (delegated review, Decision Maker, 2026-11-21): PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C4 (sample, passed; held for evidence, now met), with the two pinned erosion hashes approved (delegated); the release run is `ci-logs/done-sweep/extra-b13-proc06.log`:10, :16, and the look and tuning are carried to PROC-11; record `reviews/done-sweep/PROC-06.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### PROC-07 Hydrology and biomes
 
@@ -959,6 +961,9 @@ orphan reports. Gate: the override survival test.
 with golden hashes. Game-specific graphs live in the game.
 
 **Spec.** Task slicing step 7.
+
+Still open:
+- Person check: PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
 
 ### PROC-12 Agent surface
 

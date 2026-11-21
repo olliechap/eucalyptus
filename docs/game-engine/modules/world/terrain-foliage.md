@@ -44,7 +44,7 @@ and draws CDLOD patches, selected on the CPU and blended between levels in the v
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
 `terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
 
-Streaming (TERR-02, review): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
+Streaming (TERR-02, done): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
 (`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's
 `Terrain` or `FoliageInstances` while its cell is active; far heightfields (a 129² tile over a
 cell of a higher level, the same `MTRT` payload) that `sample` falls back to with

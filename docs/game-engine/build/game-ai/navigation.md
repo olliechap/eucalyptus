@@ -163,7 +163,7 @@ lane golden; P4 traffic with zero lane departures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NAV-02, WPART-06 | review |
+| P4 | M | NAV-02, WPART-06, TERR-11, WPART-10 | review |
 
 **Goal.** Nav tiles stream with the world. A cell's tiles are cooked as one `"nav"` payload,
 world partition loads it with the cell, and the tiles go into the world's navmesh when the cell
@@ -353,9 +353,9 @@ person to confirm:
 - No settings: the layout takes `nav.tile_size_m` from the caller.
 
 Still open:
-- Person check: the third crate and the key scheme above against the module spec (its
-  Crate(s) row is updated; its API sketch still shows `NavTileKey { cell, … }`).
-- Person check: the `MNVC` version 1 layout.
+- Person check (delegated, Decision Maker, 2026-11-21): the third crate euc_nav_world (required to keep euc_nav out of the 2D starter's world-free tree; the euc_audio_world pattern) and global (x, z, layer) tile keys counted from the world's corner (NavCellLayout::new caps keys at i32::MAX; tile_origin is exact in f64): met, reviews/done-sweep/batch13-ruling-b.md B1. The module spec's API sketch shows the built key when NAV-07 is marked.
+- Person check (delegated, Decision Maker, 2026-11-21): MNVC version 1 (magic, u16 version, u64 cell bits, then .mnav version 2 tiles; header, version, trailing bytes, cell and layout checked before staging): met, reviews/done-sweep/batch13-ruling-b.md B1.
+- NAV-07 is marked once TERR-11 and WPART-10 are done, with no further read (reviews/done-sweep/batch13-ruling-b.md B1).
 - **Cost of a cell arriving grows with the loaded mesh**: `NavMesh::refresh` re-resolves
   every link and recomputes components over every loaded polygon. One refresh a cell is
   fine for the tests' worlds; the budget row (tile stream-in ≤ 0.3 ms) needs an incremental
@@ -532,6 +532,25 @@ only.
 not per expansion step beyond the heap and map growth.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch2-ruling-a.md` A7; record `reviews/done-sweep/NAV-14.md`, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
+
+### NAV-15 Streamed nav tiles: reclaim removed tiles' links; bound the detail check by the bytes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the NAV-07 ruling (`reviews/done-sweep/batch13-ruling-b.md` B1). Removing a tile marks its
+baked links `live = false` (`mesh.rs`:149 to :153), but `links` never shrinks or reuses entries,
+and `insert_tile` pushes every baked link again, so in a streamed world memory and `refresh` work
+grow with the session's history, not the loaded mesh. Reclaim or reuse removed tiles' link
+entries. The detail-triangle check (`tile.rs`:264 to :276) walks each polygon's range, and the
+ranges may overlap, so one tile can cost polygons × 65,535 checks: refuse overlapping ranges, or
+check in time linear in the tile's bytes.
+
+**Tests.** A long stream of cells keeps `links` bounded by the loaded tiles (counted, not timed);
+a tile with overlapping detail ranges is refused, or checked in time linear in its bytes.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (streaming).
 
 ## Module rules for implementers
 

@@ -920,8 +920,9 @@ refused.
     long for the peer to read;
   - 32 calls in flight per connection (`CALLS_PER_CONNECTION`).
 
-  The count, the idle close, the stalled write and the hard age are a wrapper around tonic's
-  `TcpIncoming` (`LimitedIncoming`, `LimitedConn`); tonic has none of them. After an accept
+  The count, the idle close, the stalled write and the hard age are an accept task and a wrapped
+  stream (`Acceptor`, `Incoming` and `LimitedConn`; ONLN-18 replaced `LimitedIncoming`); tonic has
+  none of them. After an accept
   error (out of descriptors) it waits 50 ms before it accepts again, so the loop does not spin.
   The over-limit warning is logged at most once a minute with a count and no address. On Linux
   the service refuses to start when `online.max_connections` plus 64 is over the soft "Max open
@@ -961,11 +962,14 @@ refused.
   `timeout` and `concurrency_limit_per_connection`.
 
 **Still open.**
-- One host can hold every slot. An unauthenticated peer can keep all 1,024 by trickling a byte
-  inside the idle time or by HTTP/2 pings, until the age; there is no per-source cap. The service
-  has no TLS and is never exposed without a terminating proxy, and behind a proxy a per-source
-  cap here would see only the proxy's addresses, so per-client limits belong at the ingress
-  (ONLN-18 inherits this).
+- One source can hold its share of slots until the age. ONLN-18 added a per-source cap
+  (`online.max_connections_per_source`, default 256, `Gate::claim`), but a peer under that cap
+  can still keep its slots by trickling a byte inside the idle time or by HTTP/2 pings, until
+  the age. Behind a proxy a per-source cap sees only the proxy's addresses, so per-client
+  limits belong at the ingress (ONLN-18 inherits this).
+- Held (`reviews/done-sweep/batch13-ruling-a.md` A7.1, rule 11): `tests/limits.rs`:624, :656
+  and :684 sleep, and :556, :625, :670, :671, :694, :709 and :716 assert on wall time. Run the
+  six connection tests on a paused current-thread runtime and assert the virtual-time facts.
 - **Person check, before any exposure beyond the local cluster:** the ingress enforces a
   per-client connection cap and header and idle timeouts.
 

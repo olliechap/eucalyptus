@@ -26,7 +26,7 @@ physics will have snapshots and the rewind buffer (PHYS-07, PHYS-08). Settings: 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-10 | review |
+| P3b | M | KERN-10 | done |
 
 **Goal.** `ClockSync`, the client's clock controller, steers the predicted lead by time dilation
 from the server's `ServerTimingReport` at a fixed 60 Hz. It owns the predicted tick, which never
@@ -263,6 +263,8 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 - Printed: connect settles in 0.00 s at every case; a 100 ms RTT step settles in 1.1 s at 0.05
   and 2.3 s at 0.02; σ = 4 ms jitter leaves 94% of frames at a scale of 1.0; a 30-tick server
   stall gives 29 holds.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A1, with the architect sign-off (delegated) for its `engine/layers.ron` row and edge and the qa-lead sign-off (delegated) for `verify/baselines/reference/euc_netcode.json`; record `reviews/done-sweep/NETC-01.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### NETC-02 Input sending and the server jitter buffer
 

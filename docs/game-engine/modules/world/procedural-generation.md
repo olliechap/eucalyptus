@@ -56,7 +56,7 @@ constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_heigh
 `mask.curvature@1` and `mask.distance@1` (exact Euclidean distance). `euc_procgen::gate::check_tiling`
 is the tiled-equals-whole check as a function; one test runs it over every built-in node.
 
-Erosion (PROC-06, review) is in `euc_procgen_nodes_offline`, offline only: `terrain.erode_thermal@1`
+Erosion (PROC-06, done) is in `euc_procgen_nodes_offline`, offline only: `terrain.erode_thermal@1`
 (material slides until no slope exceeds the talus angle) and `terrain.erode_hydraulic@1` (the
 virtual pipe model: rain, flow, erosion and deposition toward a capacity set by discharge and tilt,
 with outputs for the eroded height, where sediment settled, where water moved, and the soil still

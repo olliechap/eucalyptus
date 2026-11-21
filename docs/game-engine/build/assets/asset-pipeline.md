@@ -1207,7 +1207,7 @@ Provisional on: REND-24, APIPE-21 (while they are at `review`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-18, APIPE-17, REND-24 | review |
+| P3c | M | KERN-18, APIPE-17, REND-24 | done |
 
 **Goal.** A new L0 crate, `euc_asset_format`, holds the cooked records that runtime crates read, with no cook code. `euc_renderer` depends on it and stops depending on `euc_asset_pipeline` outside `tools` and tests. No cooked byte, cache key or build id changes.
 
@@ -1333,7 +1333,7 @@ tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New te
 and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
-Provisional on: KERN-18, REND-24 (while they are at `review`).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B3, with the architect sign-off (delegated) for its `engine/layers.ron` row, the `check_lean` change accepted, and APIPE-31 filed for the moved MTEX decode; the tree counts are `ci-logs/done-sweep/extra-b13.log`:2 to :6 and `starter-check 2d_top_down` :7 to :14; record `reviews/done-sweep/APIPE-21.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### APIPE-22 Object-store shared cache
 
@@ -1500,6 +1500,26 @@ fingerprint that does not depend on the `opus` feature, and fix the comment.
 build without `opus`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (shared cache).
+
+### APIPE-31 Bounded cooked texture decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | APIPE-21 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
+P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
+texel size in `usize`, and `CookedTexture::decode` accepts any non-zero `u32` width and height:
+at 2^31 × 2^31 (RGBA8, RGBA16F) or `u32::MAX` (BC) a debug build panics on overflow and a
+release build wraps and accepts an empty level, which `decode_blocks` then turns into an
+allocation near 2^64. The arithmetic came from 5e0f6c19 and APIPE-21 moved it unchanged. Cap
+width and height (16384, the cook's own limit, or the renderer's device limit), compute level
+sizes with checked `u64` arithmetic, and add MTEX to `tests/robustness.rs`.
+
+**Tests.** A crafted 2^31 × 2^31 `MTEX` is refused in debug and release; MTEX joins the
+robustness run.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked formats).
 
 ## Module rules for implementers
 

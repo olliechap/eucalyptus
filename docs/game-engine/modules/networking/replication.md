@@ -347,7 +347,7 @@ ruled on in `reviews/repl06-plan-review.md`:
 - **Not done here.** No game writes `NetOrigin`, `NetTeam` or `NetViews` yet (GNET-14). Scale
   verdicts reach priorities with REPL-07; the visibility policy is REPL-14.
 
-**Done (rejection totals for anti-cheat, ACHT-04, review).** `RpcRejections::totals()` counts
+**Done (rejection totals for anti-cheat, ACHT-04, done).** `RpcRejections::totals()` counts
 every refusal of each connected client since it connected, as `RpcRejectionTotals { protocol,
 rate_limited, invalid }`, including the ones past the 16 listed, and an entry goes once the client
 has left and the RPCs have been delivered. Anti-cheat diffs these for rates.

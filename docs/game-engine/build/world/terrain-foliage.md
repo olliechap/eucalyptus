@@ -321,7 +321,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-01, WPART-06 | review |
+| P4 | M | TERR-01, WPART-06 | done |
 
 **Goal.** Terrain arrives and leaves with its cells. World partition streams three kinds of
 terrain payload: a leaf cell's tile, a far heightfield over a cell of a higher level, and a leaf
@@ -467,7 +467,7 @@ prints a median under 0.3 ms.
 the world or staged. `FoliageCellData::decode` cannot panic or allocate past the bytes given.
 `euc_terrain` gained no dependency.
 
-**Built (review).** As above. Provisional on: TERR-01 (review), WPART-06 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **A far heightfield is the tile format on a higher-level cell**, not a format of its own:
@@ -497,10 +497,11 @@ confirm:
   shared crate does not have. On the build container the median was 0.011 ms.
 
 Still open:
-- Person check: approve the new `bench_tile_activation` row in
-  `verify/baselines/reference/euc_terrain.json` and the edited budget row (protected path).
-- Person check: the `MTFL` version 1 layout (the module spec asks for human review of payload
-  formats).
+- Person check (delegated, Decision Maker, 2026-11-21): the bench_tile_activation row in verify/baselines/reference/euc_terrain.json (0.15 ms target, 0.3 ms hard limit, equal to the module row) and the budget row naming it: met (qa-lead sign-off), ci-logs/done-sweep/extra-b13.log L19; reviews/done-sweep/batch13-ruling-b.md B2.
+- Person check (delegated, Decision Maker, 2026-11-21): MTFL version 1 (20-byte header with zero reserved field, 20-byte instances as the module spec lays them out, exact length, types ascending, finite offsets): met, reviews/done-sweep/batch13-ruling-b.md B2.
+- The terrain kinds do not implement the data-layer callbacks (WPART-10): a terrain payload in a data layer that arrives on a live cell replaces the base tile through `on_activate` until the cell goes. Nothing cooks terrain into a layer yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B2, with the qa-lead sign-off (delegated) for `verify/baselines/reference/euc_terrain.json` and both person checks met (delegated); the release bench is `ci-logs/done-sweep/extra-b13.log`:15 to :24 (median 0.0087 ms against 0.3 ms); record `reviews/done-sweep/TERR-02.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### TERR-03 Physics collider export
 

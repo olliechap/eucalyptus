@@ -231,7 +231,7 @@ warm pool for fast starts, `run_until` and input injection, and call-log replay.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MCP-06 | review |
+| P3a | M | MCP-06 | done |
 
 **Goal.** Large results (captures, traces, dumps) go to an `euc://` resource store with paging, and
 inline results never exceed `mcp.inline_result_max_bytes`.
@@ -241,6 +241,11 @@ inline results never exceed `mcp.inline_result_max_bytes`.
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Store size capped by `mcp.resource_store_max_mb`.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): Person check: MCP-07: run `bench_capture_1080p` (`cargo test --release -p euc_engine_mcp -- --ignored bench_capture_1080p`) on the reference GPU and record the capture's time and size.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A4, its must-fix A4.1 met by 52bebe08 (a cursor past the end gets an empty page; merged in #544, main 5648ef2d), with MCP-31 filed and the capture bench carried to VER-20; record `reviews/done-sweep/MCP-07.md`. The fix's logs: a full ci at d4e8f35b (the fix on main cf7150da), `ci-logs/overflow-b12-ci-d4e8f35b.log` ("ci ok", no skips), `ci-logs/overflow-b12-dbg-d4e8f35b.log`, `ci-logs/overflow-b12-targeted-6eccd08c.log` at 6eccd08c, whose tree is main 5648ef2d's, and `ci-logs/overflow-b12/overflow-mutations-52f71128.log`. Every dependency is `done`.
 
 ### MCP-08 Typed client
 
@@ -288,7 +293,7 @@ argument, `Registry::export_catalogue` and `eucalyptus-mcp catalogue`; `tests/co
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | MCP-06, KERN-10, REPL-03 | review |
+| P3b | L | MCP-06, KERN-10, REPL-03, MCP-09, MCP-22, NETC-19, ACHT-10 | review |
 
 **Scope.** A session that runs a server and N headless clients over loopback with a link conditioner,
 for net scenarios and the 16-client soak (VER-05).
