@@ -398,8 +398,12 @@ pub struct EndState {
     /// Clients whose players do not match the server's, with the worst distance in metres.
     pub mismatched: Vec<(usize, f64)>,
     pub max_distance_m: f64,
-    /// Players another pushed at least once (their running push total moved).
+    /// Players another pushed at least once (their running push total moved). Reported, not
+    /// judged: the mover holds pawns at the skin, so a meeting need not push (R150, R151).
     pub pushed_players: u64,
+    /// Players that met another pawn (pushed, or held at contact): pushed at least once, or a
+    /// contact tick, the nearest pawn within two radii, a skin and 1 cm (R149, R151(1)).
+    pub met_players: u64,
     /// Ticks on which a player's push total moved, the least, median and most over the players.
     /// Reported.
     pub pushed_ticks: [u64; 3],
@@ -407,6 +411,31 @@ pub struct EndState {
     /// The furthest any player walked from its start, metres: bots that never move pass nothing.
     pub min_travel_m: f64,
     pub min_turn_rad: f32,
+}
+
+impl SoakReport {
+    /// The soak's two claims on pawn contact (R151 of
+    /// `reviews/phys25-prb-measurement-plan-review.md`), judged by the test that asserts the
+    /// exercise: every player met another pawn, and the push path ran, with at least as many push
+    /// episodes in all as there are clients and a raw character push on some tick. The floor
+    /// comes from the client count, not from any run's figures. `Err` says which failed.
+    pub fn contact_claims(&self) -> Result<(), String> {
+        let clients = self.clients.len() as u64;
+        let (e, n) = (&self.end_state, &self.encounters);
+        if e.met_players != clients {
+            return Err(format!(
+                "{} of {clients} players met another pawn",
+                e.met_players
+            ));
+        }
+        if n.episodes_total < clients || n.raw_push_ticks == 0 {
+            return Err(format!(
+                "the push path: {} push episodes for {clients} clients, {} ticks with a raw character push",
+                n.episodes_total, n.raw_push_ticks
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// How often the players met, per client, reported (PHYS-25 PR B's R149): the soak's exposure to
@@ -704,7 +733,8 @@ impl SoakReport {
             self.anticheat.seats,
         );
         out += &format!(
-            "  players: {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            "  players: {} met another pawn, {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            self.end_state.met_players,
             self.end_state.pushed_players,
             self.end_state.pushed_ticks[0],
             self.end_state.pushed_ticks[1],
@@ -2059,6 +2089,10 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
     }
     report.end_state.pushed_players = tracks.iter().filter(|t| t.pushed_ever).count() as u64;
+    report.end_state.met_players = tracks
+        .iter()
+        .filter(|t| t.pushed_ever || t.contact_ticks > 0)
+        .count() as u64;
     let mut ticks_pushed: Vec<u64> = tracks.iter().map(|t| t.pushed_ticks).collect();
     ticks_pushed.sort_unstable();
     if let (Some(&least), Some(&most)) = (ticks_pushed.first(), ticks_pushed.last()) {
@@ -2357,12 +2391,12 @@ pub fn judge(report: &mut SoakReport) {
             );
         }
         let e = &report.end_state;
-        if e.min_travel_m < 1.0 || e.min_turn_rad < 0.1 || e.pushed_players == 0 {
+        if e.min_travel_m < 1.0 || e.min_turn_rad < 0.1 || e.met_players == 0 {
             fail(
                 "stability",
                 format!(
-                    "the players did not play: least travel {:.2} m, least turn {:.2} rad, {} pushed another",
-                    e.min_travel_m, e.min_turn_rad, e.pushed_players
+                    "the players did not play: least travel {:.2} m, least turn {:.2} rad, {} met another",
+                    e.min_travel_m, e.min_turn_rad, e.met_players
                 ),
             );
         }
