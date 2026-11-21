@@ -2090,6 +2090,16 @@ mod tests {
         let stats = server.connection(sid).unwrap().stats();
         assert_eq!(stats.replays_rejected, u32::MAX);
         assert_eq!(stats.malformed_packets, u32::MAX);
+        // A fresh datagram with its tag altered passes the window and fails the AEAD: the
+        // malformed count would step past u32::MAX there too.
+        let mut forged = capture(&mut client, &mut server, cid, now);
+        *forged.last_mut().unwrap() ^= 1;
+        client.io.send(now, to, &forged).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        assert!(ev.messages.is_empty());
+        let stats = server.connection(sid).unwrap().stats();
+        assert_eq!(stats.replays_rejected, u32::MAX);
+        assert_eq!(stats.malformed_packets, u32::MAX);
     }
 
     /// TRAN-17: from the client's own address, replays of a datagram already opened and
