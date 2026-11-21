@@ -117,6 +117,23 @@
 //! # impl euc_ecs::Component for Walker {}
 //! ```
 //!
+//! A predicted component is on the snapshot stream (NETC-31); the derive refuses the event
+//! stream:
+//!
+//! ```compile_fail
+//! # use euc_netcode::PredictedComponent;
+//! # use euc_reflect::Reflect;
+//! # use euc_replication::Replicated;
+//! # use euc_transport::NetCodec;
+//! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
+//! #[replicated(stream = event)]
+//! #[predicted]
+//! struct Badge {
+//!     n: u8,
+//! }
+//! # impl euc_ecs::Component for Badge {}
+//! ```
+//!
 //! `#[derive(Interpolated)]` (NETC-17) blends each field by the rule its written type gives
 //! (linear for floats, vectors and positions, slerp for `Quat`, step for `bool`, integers and
 //! `char`) or its `#[interpolate(..)]` says:

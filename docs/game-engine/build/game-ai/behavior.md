@@ -199,7 +199,7 @@ and `ai.*` tools to inspect a brain and replay its trace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BEH-07, KERN-10 | review |
+| P3b | M | BEH-07, KERN-10 | done |
 
 **Goal.** Bots run on the dedicated server as players with their own controllers, filling a 16-client
 session for the net soak.
@@ -322,6 +322,8 @@ conditions S1 to S4, I1 to I5, A1 to A5, R1 and R2).
   0.6 ms server-fill row and is carried to BEH-16; perception is most of it (BEH-05).
 
 **Review.** Bots carry the `BOT` input flag; anti-cheat treats them like players.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A4, with the security sign-off (delegated) for its `euc_anticheat` lines; the ten-minute release soak is `ci-logs/done-sweep/extra-b13.log`:58 to :74; record `reviews/done-sweep/BEH-10.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### BEH-11 Utility runtime and civilians
 

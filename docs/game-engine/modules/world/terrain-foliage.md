@@ -44,7 +44,7 @@ and draws CDLOD patches, selected on the CPU and blended between levels in the v
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
 `terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
 
-Streaming (TERR-02, review): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
+Streaming (TERR-02, done): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
 (`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's
 `Terrain` or `FoliageInstances` while its cell is active; far heightfields (a 129² tile over a
 cell of a higher level, the same `MTRT` payload) that `sample` falls back to with
@@ -64,7 +64,7 @@ Terrain-domain material instance the feature is given, or with `standard.terrain
 blend contrast now also weighs the material's height, so a layer with a height map wins where it
 stands high.
 
-Nav and surface exports (TERR-11, review): `HeightfieldTile::nav_grid` and `Terrain::nav_grid`
+Nav and surface exports (TERR-11, done): `HeightfieldTile::nav_grid` and `Terrain::nav_grid`
 give a leaf tile as a `TerrainNavGrid`, plain numbers for the navmesh builder: the tile's heights
 (exact in `f32` above the tile's height offset) and a `NavQuad` per quad, which is the
 `TerrainNavArea` of the quad's dominant layer (`Ground`, `Road`, `Sidewalk`, `Grass`, `Water`), a

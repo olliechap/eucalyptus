@@ -224,7 +224,7 @@ facing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-04 | review |
+| P3c | M | ISO-04 | done |
 
 **Scope.** Static scenery drawn once per world chunk into cached colour and depth rasters the
 first time a chunk comes near the view, kept (with a memory budget and eviction), and composed
@@ -258,6 +258,8 @@ shows seen ground, fogs unseen ground and dithers the falloff ring.
 The GPU path, ISO-07, was split on 2026-11-07, after Ollie decided the Open question (analytic: instanced quads with
 analytic depth in the fragment shader), into ISO-07a to ISO-07e below. The CPU path stays the
 reference: each part is checked against it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C1, with the architect sign-off (delegated) for the `("euc_iso", "euc_tilemap")` peer row in `engine/layers.ron` (8fdf0569), void if `euc_tilemap` ever depends on a rendering crate, and both module specs now naming the edge; record `reviews/done-sweep/ISO-06.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ISO-07a GPU primitives with analytic depth
 
@@ -447,7 +449,7 @@ still matches the CPU on them. ISO-13 brings the new features to the GPU.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-06 | review |
+| P3c | M | ISO-06 | done |
 
 **Goal.** A house, tree or car appears whole once the ground it stands on has been seen, and
 until then the ground behind it shows: a hidden roof never hides newly seen road.
@@ -521,6 +523,8 @@ rule both `raster_band` and `ChunkCache::compose` use; `draw_parallel` splits bo
 the same bands. A frame without the layer skips a texel that is not nearer before building it,
 as before. Tests as listed; every earlier test, golden and bench passes unchanged (GPU tests
 skipped here: no adapter).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C2 (sample, passed); record `reviews/done-sweep/ISO-08.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-09 Flutter and decals in baked chunks
 
@@ -600,7 +604,7 @@ listed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, ISO-03 | review |
+| P3c | S | ISO-06, ISO-03 | done |
 
 **Goal.** Textured terrain (grass, dirt, sand, road markings, water that moves) as the floor
 under everything, coloured per pixel by the game, live or baked.
@@ -659,6 +663,8 @@ impl ChunkCache {
 calls it once a pixel of its raster, at bake.
 
 **Built (review).** As above, in `ground.rs` and `bake.rs`. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C4; record `reviews/done-sweep/ISO-10.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-11 Cut-away and x-ray
 
@@ -982,7 +988,7 @@ sun needs a new cache.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, KERN-22 | review |
+| P3c | S | ISO-06, KERN-22 | done |
 
 **Goal.** `compose` split by row bands over the job pool, as `draw_parallel` is.
 
@@ -1013,6 +1019,8 @@ under and ground layers with flutter texels and baked shadows, in all four kerne
 cover it.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C6; record `reviews/done-sweep/ISO-17.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-18 Surface grain on ramp paint
 
@@ -1182,7 +1190,7 @@ fell from 5.9 to 12.2 ms to 1.5 to 2.5 ms, of which `compose_parallel` is 1.2 to
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-18, KERN-22 | review |
+| P3c | S | ISO-18, KERN-22 | done |
 
 **Goal.** `shade` by row bands over the job pool, as `light_parallel` is.
 
@@ -1211,6 +1219,8 @@ step offset, four kernel modes).
 **Done when.** As ISO-14.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C6; its clippy run is `ci-logs/done-sweep/extra-b12.log`:22 to :25, and `euc_iso` has not changed since; record `reviews/done-sweep/ISO-21.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ISO-22 Shading baked with the chunks
 

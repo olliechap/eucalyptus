@@ -1900,6 +1900,26 @@ pin in T17 unchanged; interleaved before-and-after bench runs judged under TRAN-
 **Review.** Plan ruled (TRAN-23's ruling). A codec change: networking code gets a person's
 review.
 
+### TRAN-29 The session builder maps `net.allow_insecure`, the first live `Session` setting
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-22, TRAN-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
+session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
+key. TRAN-04's Goal and the transport module spec say the session builder maps
+`net.allow_insecure` "once session values exist"; MCP-22's Built calls it the transport follow-up.
+Map it, and mark the setting `live: true`.
+
+**Tests.** A `tools` build's session opened with `net.allow_insecure` accepts an insecure dev
+token; any other build, a saved value or a remote config cannot turn it on.
+
+**Review.** It weakens security, so it needs a security read: only a `tools` build's session
+builder can turn it on, and no saved value, remote config or player can.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (insecure dev tokens).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

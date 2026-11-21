@@ -5,7 +5,7 @@
 | Module spec | [rendering/vfx.md](../../modules/rendering/vfx.md) |
 | Crates | `euc_vfx` (L3); `euc_vfx_graph` (L3, shared; the runtime depends on it) |
 | Level now | v1 partial: GPU sprite particles from module lists |
-| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4, VFX-12 in review), hero smoke (P5) |
+| Next level | impacts, tracers, decals and weapon FX for the 3D slice (P3a), competitive smoke (P3b), weather (P4, VFX-12 done), hero smoke (P5) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
@@ -37,7 +37,7 @@
   opacity along every sight line (VFX-11, review).
 - Weather particles: the `Wind` and `WrapVolume` modules, the frame's wind as one velocity or
   the environment's wind volume, a spawn scale on running effects, and `WeatherVfx`, which
-  runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, review).
+  runs a rain, a snow and a dust effect around the camera from a `WeatherDrive` (VFX-12, done).
 - **Missing:** module output links and per-effect layouts, CPU target, local-space emitters, volume renderers and meshes from the geometry module,
   mesh particle orientation state, low-res translucency, HZB culling, the `Decal` component,
   VFX lights, physics collision, async compute, a page-use view, the
@@ -527,7 +527,7 @@ spawn to stop and whether or not the heap has room for their particles. Deviatio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WTHR-05, VFX-04 | review |
+| P4 | M | WTHR-05, VFX-04 | done |
 
 **Goal.** Rain, snow and dust fall around the camera, as thick as the weather says and pushed by
 the wind: an effect can follow the wind field, stay in a box that travels with the camera, and
@@ -639,12 +639,12 @@ here, for a person to confirm:
 - The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
 
 Still open:
-- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read.
-- No GPU cost was measured: lavapipe only. The rain example holds 8,192 particles.
-- Person check: run `cargo test -p euc_vfx` on real GPU hardware and look at the three example
-  effects in a game, in wind and while moving fast.
-- Person check: confirm the intensity curves and that the weather data arrives through the
-  `Vfx` handle until the environment publishes `WetnessParams`.
+- Weather falls under roofs: no occlusion map (ENV-09). No splashes. No gust read. VFX-23 owns them.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
+- Person check (delegated, Decision Maker, 2026-11-21): confirm the intensity curves and that the weather data arrives through the Vfx handle until the environment publishes WetnessParams: met; the curves are documented, clamped constants (weather.rs:36 to :42, intensity_follows_the_rates_and_the_wind at ci L10211) a game can bypass with set_spawn_scale, and the handle keeps euc_vfx free of euc_weather and euc_env_render (layer check L13513). The hand-off to WetnessParams is recorded in ENV-09. reviews/done-sweep/batch14-ruling-c.md C3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C3 (sample, passed), with person check 2 met (delegated), check 1 carried to VER-23, the GPU cost carried to VER-20, VFX-23 filed and the hand-off added to ENV-09; record `reviews/done-sweep/VFX-12.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### VFX-20 Physics collision for particles
 
@@ -1136,12 +1136,12 @@ P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VFX-11 | todo |
+| P3b | S | VFX-11, GAME-47 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
 centre, extents or `core_depth`, a negative size or a non-unit rotation, on spawn and
-`set_occluder`, and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
+`set_occluder`, with `euc_math`'s `SightVolume` validity rule, the one gameplay applies (GAME-47), and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
 paint particles and a bound on the composite's per-pixel occluder loop (over the cap, paint drops
 and occluders stay). Free a view's `smoke_buffers` entry when the view goes away. GAME-32's done
 review reads this with it.
@@ -1150,6 +1150,24 @@ review reads this with it.
 opacity is unchanged against the twin; a dropped view frees its buffer.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
+
+### VFX-23 Weather under cover, splashes and gusts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VFX-12, ENV-09 | todo |
+
+**Goal.** Filed by the VFX-12 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C3), for the module's What to build item 13
+("environment occlusion depth map … splash spawns on surfaces"), which no WP held. Rain and snow
+are removed under the environment's top-down rain occlusion depth map (ENV-09); splashes spawn
+where rain meets a surface; the `Wind` module may read the volume's gust channel (ENV-12); and
+`set_wind` refuses a volume texture that is not a 3D `Rgba32Float`.
+
+**Tests.** No particle survives under a covered texel of the occlusion map; splashes spawn on a
+surface the rain meets; a gust in the volume changes the particles' velocity; a 2D or non-float
+wind texture is refused.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (item 13).
 
 ## Module rules for implementers
 

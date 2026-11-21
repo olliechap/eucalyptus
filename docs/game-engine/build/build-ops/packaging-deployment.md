@@ -82,7 +82,7 @@ run).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BUILD-07, KERN-10 | review |
+| P3b | M | BUILD-07, KERN-10 | done |
 
 **Goal.** `euc-package --target linux-server` builds a dedicated server from the `server-ship`
 profile into an OCI image descriptor (a Dockerfile-free layout: rootfs tarball, config JSON, the
@@ -130,6 +130,9 @@ the base image reference as a setting for that person to fill.
   read as dynamic), `a_binary_for_the_wrong_arch_is_refused` (machine and type checked with or
   without a base, and a crafted header is truncated, never a panic; review C1 of #405), `the_base_image_setting_is_declared_and_read`,
   `linux_server_names_the_dedicated_server_target`.
+- Person check (delegated, Decision Maker, 2026-11-09): base image and non-root user: met, reviews/pkg03-plan-review.md:8, :13; on main the user is 65532:65532 and the default base is scratch (tests/server_image.rs:242). A non-empty base named later is a new image, which needs its own review before it is used (`reviews/done-sweep/batch13-ruling-a.md` A6).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A6, with the Review line's base-image and non-root user checks recorded (delegated); record `reviews/done-sweep/PKG-03.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### PKG-04 Warm-up that lasts past the first launch
 

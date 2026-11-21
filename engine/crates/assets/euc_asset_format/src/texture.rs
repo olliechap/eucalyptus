@@ -10,6 +10,12 @@ use crate::FormatError;
 pub(crate) const MTEX_MAGIC: &[u8; 4] = b"MTEX";
 pub(crate) const MTEX_VERSION: u16 = 1;
 
+/// The most pixels a cooked texture's top level may have: the cook's own limit on an image
+/// (16384 x 16384, `euc_asset_pipeline::MAX_IMAGE_PIXELS`). [`CookedTexture::decode`] refuses
+/// a larger one, so no level's size can overflow and no decode asks for more than this many
+/// texels (APIPE-31).
+pub const MAX_TEXTURE_PIXELS: u64 = 16384 * 16384;
+
 /// Pixel format of a cooked texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureFormat {
@@ -56,14 +62,15 @@ impl TextureFormat {
         }
     }
 
-    /// Bytes one level of `width` x `height` takes.
-    pub fn level_bytes(self, width: u32, height: u32) -> usize {
-        let (w, h) = (width as usize, height as usize);
-        match self {
-            TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => w * h * 4,
-            TextureFormat::Rgba16F => w * h * 8,
-            _ => w.div_ceil(4) * h.div_ceil(4) * 16,
-        }
+    /// Bytes one level of `width` x `height` takes; `None` when that does not fit a `usize`.
+    pub fn level_bytes(self, width: u32, height: u32) -> Option<usize> {
+        let (w, h) = (u64::from(width), u64::from(height));
+        let bytes = match self {
+            TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => (w * h).checked_mul(4)?,
+            TextureFormat::Rgba16F => (w * h).checked_mul(8)?,
+            _ => (w.div_ceil(4) * h.div_ceil(4)).checked_mul(16)?,
+        };
+        usize::try_from(bytes).ok()
     }
 }
 
@@ -172,6 +179,9 @@ impl CookedTexture {
         if width == 0 || height == 0 || levels == 0 || levels > 32 {
             return Err(r.err("bad size or level count"));
         }
+        if u64::from(width) * u64::from(height) > MAX_TEXTURE_PIXELS {
+            return Err(r.err("larger than the cook's limit of 16384 x 16384 pixels"));
+        }
         let mut out = Self {
             name,
             format,
@@ -183,7 +193,7 @@ impl CookedTexture {
         for level in 0..levels {
             let mip = r.blob()?;
             let (w, h) = out.level_size(level);
-            if mip.len() != format.level_bytes(w, h) {
+            if Some(mip.len()) != format.level_bytes(w, h) {
                 return Err(r.err("mip size does not match its format"));
             }
             out.mips.push(mip);
@@ -203,9 +213,9 @@ impl CookedTexture {
         match self.format {
             TextureFormat::Rgba16F => Ok(data.clone()),
             TextureFormat::Bc6h => {
+                let mut out = vec![0u8; texel_bytes(w, h, 8)?];
                 let (w, h) = (w as usize, h as usize);
                 let bw = w.div_ceil(4);
-                let mut out = vec![0u8; w * h * 8];
                 for (index, bytes) in data.as_chunks::<16>().0.iter().enumerate() {
                     let texels = bc6h_decode_block(bytes)?;
                     let (bx, by) = (index % bw * 4, index / bw * 4);
@@ -266,18 +276,32 @@ impl CookedTexture {
     }
 }
 
+/// Bytes of `width` x `height` texels of `per` bytes each, refused past
+/// [`MAX_TEXTURE_PIXELS`]: a texture built in code is not checked by `decode` (APIPE-31).
+fn texel_bytes(width: u32, height: u32, per: u64) -> Result<usize, FormatError> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_TEXTURE_PIXELS {
+        return Err(FormatError::Texture(format!(
+            "{width} x {height} is larger than {MAX_TEXTURE_PIXELS} pixels"
+        )));
+    }
+    usize::try_from(pixels * per)
+        .map_err(|_| FormatError::Texture(format!("{width} x {height} does not fit in memory")))
+}
+
 fn decode_blocks(
     data: &[u8],
     width: u32,
     height: u32,
     block: impl Fn(&[u8]) -> Result<[[u8; 4]; 16], FormatError>,
 ) -> Result<Vec<u8>, FormatError> {
-    let (w, h) = (width as usize, height as usize);
-    let bw = w.div_ceil(4);
-    if data.len() != bw * h.div_ceil(4) * 16 {
+    let blocks = u64::from(width).div_ceil(4) * u64::from(height).div_ceil(4);
+    if blocks.checked_mul(16) != Some(data.len() as u64) {
         return Err(FormatError::Texture("block data size".into()));
     }
-    let mut out = vec![0u8; w * h * 4];
+    let mut out = vec![0u8; texel_bytes(width, height, 4)?];
+    let (w, h) = (width as usize, height as usize);
+    let bw = w.div_ceil(4);
     for (index, bytes) in data.as_chunks::<16>().0.iter().enumerate() {
         let texels = block(bytes)?;
         let (bx, by) = (index % bw * 4, index / bw * 4);
@@ -323,6 +347,59 @@ mod tests {
             CookedTexture::decode(&short.encode()),
             Err(FormatError::Format(_))
         ));
+    }
+
+    /// A header whose level sizes overflow, with one empty level: refused in a debug build and
+    /// a release build alike, never panicked on or read as a level of 0 bytes (APIPE-25).
+    #[test]
+    fn a_texture_too_large_to_size_is_refused() {
+        for format in TextureFormat::ALL {
+            for side in [1u32 << 31, u32::MAX] {
+                let texture = CookedTexture {
+                    name: "huge".into(),
+                    format,
+                    usage: TextureUsage::Color,
+                    width: side,
+                    height: side,
+                    mips: vec![Vec::new()],
+                };
+                let err = CookedTexture::decode(&texture.encode()).unwrap_err();
+                assert!(
+                    err.to_string().contains("larger than the cook's limit"),
+                    "{format:?} {side}: {err}"
+                );
+                // Built in code, it is not decoded. Reading a level gives back the stored
+                // bytes (none here) for a stored format, and refuses a block format before
+                // it allocates.
+                let none = |read: Result<Vec<u8>, FormatError>| match read {
+                    Ok(bytes) => bytes.is_empty() && !format.is_block(),
+                    Err(_) => true,
+                };
+                assert!(none(texture.level_rgba8(0)), "{format:?} {side}");
+                assert!(none(texture.level_rgba16f(0)), "{format:?} {side}");
+            }
+            assert_eq!(format.level_bytes(u32::MAX, u32::MAX), None, "{format:?}");
+        }
+        // At the cook's limit the size is checked against the level; one pixel over, the
+        // header is refused first.
+        let at_limit = |width: u32, height: u32| {
+            let texture = CookedTexture {
+                name: "edge".into(),
+                format: TextureFormat::Bc7,
+                usage: TextureUsage::Color,
+                width,
+                height,
+                mips: vec![Vec::new()],
+            };
+            CookedTexture::decode(&texture.encode())
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(16384 * 16384, MAX_TEXTURE_PIXELS);
+        assert!(at_limit(16384, 16384).contains("mip size does not match"));
+        assert!(at_limit(1 << 28, 1).contains("mip size does not match"));
+        assert!(at_limit(16385, 16384).contains("larger than the cook's limit"));
+        assert!(at_limit((1 << 28) + 1, 1).contains("larger than the cook's limit"));
     }
 
     #[test]

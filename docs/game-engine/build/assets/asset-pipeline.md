@@ -1207,7 +1207,7 @@ Provisional on: REND-24, APIPE-21 (while they are at `review`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-18, APIPE-17, REND-24 | review |
+| P3c | M | KERN-18, APIPE-17, REND-24 | done |
 
 **Goal.** A new L0 crate, `euc_asset_format`, holds the cooked records that runtime crates read, with no cook code. `euc_renderer` depends on it and stops depending on `euc_asset_pipeline` outside `tools` and tests. No cooked byte, cache key or build id changes.
 
@@ -1333,7 +1333,7 @@ tests, `frame_at_and_events_between` and `texture_usage_wire_round_trip`. New te
 and `scene_ir_refuses_an_embedded_image_of_the_wrong_size` (review R1).
 No `*_PROCESSOR_VERSION` or `*_IMPORTER_VERSION` changed.
 
-Provisional on: KERN-18, REND-24 (while they are at `review`).
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B3, with the architect sign-off (delegated) for its `engine/layers.ron` row, the `check_lean` change accepted, and APIPE-31 filed for the moved MTEX decode; the tree counts are `ci-logs/done-sweep/extra-b13.log`:2 to :6 and `starter-check 2d_top_down` :7 to :14; record `reviews/done-sweep/APIPE-21.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### APIPE-22 Object-store shared cache
 
@@ -1389,7 +1389,9 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | APIPE-31 | done |
+
+Duplicate of APIPE-31, which carries the fix (batch13-ruling-b B3, Decision Maker 2026-11-21).
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-06 done ruling (`reviews/done-sweep/batch7-ruling-b.md` B8). Cooked texture decode
 computes level sizes unchecked (`texture.rs`:65 and :208).
@@ -1399,6 +1401,8 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 **Tests.** A header of `u32::MAX` × `u32::MAX` with one empty mip is refused, not panicked on.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked textures).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21) as a duplicate of APIPE-31, the WP of record by the duplicate ruling (`reviews/done-sweep/batch13-ruling-b.md` B3), in the same change that marks APIPE-31 done: its Goal (`texture.rs`:65 and :208 unchecked) is what 66948c6 fixes, and `reviews/b13-fixes-pr547-review.md` (G12) approves closing it here; merged in #547 (main 0a6615c9), the Decision Maker's clearance at f83b4990 on 9a64816a. Every dependency is `done`.
 
 ### APIPE-26 Release-cook test that pins the collider wiring in `write_release`
 
@@ -1500,6 +1504,48 @@ fingerprint that does not depend on the `opus` feature, and fix the comment.
 build without `opus`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (shared cache).
+
+### APIPE-31 Bounded cooked texture decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3c | XS | APIPE-21 | done |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-21 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B3; P3c rather than
+P3b because APIPE-21 is P3c). `TextureFormat::level_bytes` multiplies width, height and the
+texel size in `usize`, and `CookedTexture::decode` accepts any non-zero `u32` width and height:
+at 2^31 × 2^31 (RGBA8, RGBA16F) or `u32::MAX` (BC) a debug build panics on overflow and a
+release build wraps and accepts an empty level, which `decode_blocks` then turns into an
+allocation near 2^64. The arithmetic came from 5e0f6c19 and APIPE-21 moved it unchanged. Cap
+width and height (16384, the cook's own limit, or the renderer's device limit), compute level
+sizes with checked `u64` arithmetic, and add MTEX to `tests/robustness.rs`.
+
+**Tests.** A crafted 2^31 × 2^31 `MTEX` is refused in debug and release; MTEX joins the
+robustness run.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cooked formats).
+
+**Built.** The same defect as APIPE-25, which this change also covers.
+- `euc_asset_format::MAX_TEXTURE_PIXELS` is 16384 × 16384, the cook's own limit on an image.
+  `euc_asset_pipeline::MAX_IMAGE_PIXELS` is now defined as it, so the two cannot drift.
+  `CookedTexture::decode` refuses a top level with more pixels before it reads a level. The cap
+  is on pixels, not on each side, because that is what the cook allows: a 32768 × 8192 image
+  cooks, and a per-side cap would refuse that cooked texture. Whether a device can create a
+  texture stays the renderer's check.
+- `TextureFormat::level_bytes` returns `Option<usize>`, computed in `u64` with `checked_mul`.
+  `None` never matches a level's length.
+- `level_rgba8`'s block decode and `level_rgba16f`'s BC6H decode size their output with checked
+  arithmetic, and refuse past the cap. This covers a `CookedTexture` built in code, which
+  `decode` never saw. The block decode's own size check is checked arithmetic too.
+- Tests:
+  - `a_texture_too_large_to_size_is_refused` (`euc_asset_format`): 2^31 × 2^31 and
+    `u32::MAX` × `u32::MAX` with one empty level, in every format, are refused by `decode`. A
+    level read then refuses, or returns the stored bytes. At the cap the header passes, and one
+    pixel over it is refused. The test passes in debug and release builds.
+  - MTEX joins `euc_asset_pipeline/tests/robustness.rs`: an uncompressed cook and a block cook,
+    each decoded and every level read.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): filed by `reviews/done-sweep/batch13-ruling-b.md` B3, its fix 66948c6 (MTEX sizes checked and capped at 16384 × 16384; MTEX in the robustness run) approved in `reviews/b13-fixes-pr547-review.md`; the old-code run fails as it should in debug (overflow) and release (accepted) (`ci-logs/b13-oldcode-66948c60.log`:34 to :67); merged in #547 (main 0a6615c9, parents 9a64816a and f83b4990, the Decision Maker's clearance at f83b4990 on 9a64816a), with the PR's logs `ci-logs/b13-ci-66948c60.log` (full gate, "ci ok", no skips), `ci-logs/b13-dbg-66948c60.log`, `ci-logs/b13-oldcode-66948c60.log`, `ci-logs/b13-mutations-66948c60.log` and `ci-logs/b13-targeted-f83b4990.log` at the merged head. Every dependency is `done`.
 
 ## Module rules for implementers
 

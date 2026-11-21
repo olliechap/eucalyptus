@@ -286,7 +286,6 @@ was checked to fail with the error its comment names. Three additions the API ab
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A4, with the architect's `layers.ron` sign-off cited from `reviews/repl01-pr288-review.md`:231 to :257; record `reviews/done-sweep/REPL-01.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
 
-
 ### REPL-02 Registry and `#[replicated]`
 
 | Milestone | Size | Depends on | Status |
@@ -885,7 +884,7 @@ the erased functions and the client decoders. Additions the steps do not list:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-03, ECS-11, ECS-19 | review |
+| P3b | L | REPL-03, ECS-11, ECS-19 | done |
 
 **Goal.** The server gathers only what changed (ECS-11 changes, ECS-19 removals), keeps each
 entity's recent encoded states in a state history shared by all clients, and sends each client
@@ -1274,11 +1273,10 @@ templates and how authored data spells a class moved to REPL-19.
   from 1.07 ms before the prune change above.
 
 Still open:
-- Person check: networking code review (module rule 4).
-- Person check: merging with `bench_repl_16x60` at 2.5 ms against the 0.4 ms hard limit (module
-  spec Testing: hard limits block merge), on the delegated report-not-gate ruling (Q5). Accepted
-  for REPL-04 by the delegated Decision Maker (2026-11-06); REPL-07 gates it at P3b, after
-  REPL-21 and REPL-20 (`reviews/repl04b-pr333-review.md`, "Ruling: REPL-07 scope").
+- Person check (delegated, Decision Maker, 2026-11-21): networking code review (module rule 4): met, reviews/repl04a-pr332-review.md:202, reviews/repl04b-pr333-review.md:567 and reviews/done-sweep/batch14-ruling-a.md A1 (a full read of the merged code on main 9a64816a).
+- Person check (delegated, Decision Maker, 2026-11-06, recorded 2026-11-21): merging with bench_repl_16x60 over the 0.4 ms hard limit, on the report-not-gate ruling (Q5): met. The gate moved unchanged to REPL-12 (REPL-07's Built note), not "REPL-07 gates it". At 9a64816a it measures 0.663 ms (ci-logs/done-sweep/extra-b14.log:17).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A1, marked with REPL-08; both person checks met (delegated); its release bench passed at 9a64816a (`ci-logs/done-sweep/extra-b14.log`:17 to :23, and alone :89 to :103), the parallel run's one failure being REPL-09's assertion (a before-done item there); VER-26 filed; record `reviews/done-sweep/REPL-04.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### REPL-05 RPCs and validators
 
@@ -1595,7 +1593,7 @@ miss ruled in its appendix. Profile: `reviews/repl07-gate-profile.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04 | review |
+| P3b | M | REPL-04 | done |
 
 **Goal.** The server changes ownership at a stamped tick, the client knows what it owns and from
 when, owned entities resend until acked, the owner slot carries netcode's report both ways, and a
@@ -1685,6 +1683,8 @@ progress.md; NETC-03's From REPL-08 note.
   a server system sees the owner a tick's simulation sees and client events flip.
 - Server `tests/alloc.rs` stays at 0 with 12 owned entities and every client's slot set every
   tick; the client receive is still reported (144 allocations), for REPL-23 to gate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A2, marked with REPL-04; N1 (`owner_due`) noted in REPL-23; record `reviews/done-sweep/REPL-08.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### REPL-09 Replay log
 
@@ -1808,6 +1808,7 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
   `ci-logs/repl09-mutations.log`).
 
 Still open:
+- Before done (batch14-ruling-a A1): `tests/bench.rs`:792 to :798's wall-clock `assert!`s become recorded samples judged by `gate.perf` (rule 11).
 - The golden was approved under delegated qa-lead sign-off, `reviews/repl09-plan-review.md`,
   and signed in `reviews/repl09-pr416-review.md`.
 - A host that never calls `finish_replay` loses the open chunk (up to 10 s) and the index; the
@@ -1955,6 +1956,8 @@ What it does is in the spec's Implementation status; the figures are here.
   next changes (N3); cargo-fuzz targets are REPL-34 (N4); the burst hook and `hello_version`
   go in the first WP that moves these pins for another reason, likely REPL-19 (N5); the
   `Budget` floor is carried to REPL-13 (N6).
+
+**From the REPL-04 done review** (`reviews/done-sweep/batch14-ruling-a.md` A1). `JoinProgress::take`'s `self.next += 1` (`client.rs`:195, :197) is a `u32` the server can advance with empty batches; it overflows in a debug client after 2^32 of them. Refuse a batch at `seq == u32::MAX`, or use `checked_add` (XS, for this WP's own done review).
 
 ### REPL-11 Tooling and agent surface
 
@@ -2516,6 +2519,8 @@ change). Not required by REPL-33.
 **From REPL-07.** Gather took 62 µs a tick on `bench_repl_16x60` at P3b, for 200 changes: about
 300 ns a change, shared by every client. Its cost sits in the gatherer and change iteration, so it
 is this WP's (arenas and change events), not the budgeter's.
+
+**From the REPL-08 done review** (`reviews/done-sweep/batch14-ruling-a.md` A2, N1). When the client replaces an entity's `pending` owner change, it does not remove the old `(old_at, net)` entry from `owner_due` (`client.rs`:1523). Fix when the file next changes (XS): `owner_due.remove(&(old_at, net))` when `pending` is replaced.
 
 ### REPL-24 Owned entities in every snapshot
 

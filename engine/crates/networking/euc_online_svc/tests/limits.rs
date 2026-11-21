@@ -4,10 +4,10 @@
 
 mod common;
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::future::Future;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::{mpsc, Arc};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{as_caller, START_MS};
@@ -397,164 +397,269 @@ fn the_descriptor_limit_is_checked() {
     assert!(check_descriptors(65_536, "").is_none());
 }
 
-/// The services on loopback with `limits`, until the value is dropped.
+// The connection limits run on a paused clock (rule 11). The server and its clients share one
+// current-thread runtime whose clock starts paused. A blocking task held for the whole test
+// stops tokio moving the clock on by itself while the runtime waits on sockets, so only
+// `tokio::time::advance` moves it. Every timer the server uses (`LimitedConn`'s idle, stalled
+// write and hard deadlines, tonic's age and call timeout, the accept backoff) is tokio's, so each
+// fires at an exact instant of that clock. The clients are non-blocking sockets used from the
+// same thread. A wait for the server yields to the runtime until a condition holds; its only
+// bound is a guard against a hang, and nothing is asserted on real time.
+
+/// How long a wait for the server may take in real time before the test fails as hung.
+const HANG: Duration = Duration::from_secs(10);
+
+/// The runtime turns [`settle`] gives the server at one instant of the paused clock.
+const SETTLE: usize = 64;
+
+/// Turns in a row in which the server takes no bytes, before [`never_reads`] counts it stalled.
+const QUIET: usize = 64;
+
+/// One millisecond of the paused clock: the timers' resolution.
+const MS: Duration = Duration::from_millis(1);
+
+/// Runs `test` on a current-thread runtime whose clock moves only when the test advances it.
+fn on_paused_clock<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _held = HoldClock::new();
+        test().await;
+    });
+}
+
+/// A blocking task that runs until this is dropped. While one runs, a current-thread runtime
+/// does not move its paused clock on by itself.
+struct HoldClock(#[allow(dead_code)] mpsc::Sender<()>);
+
+impl HoldClock {
+    fn new() -> Self {
+        let (release, released) = mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || {
+            let _ = released.recv();
+        }));
+        Self(release)
+    }
+}
+
+/// Yields to the runtime until `ready` gives a value. The real-time bound only stops a hang.
+async fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + HANG;
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Gives the server [`SETTLE`] turns at this instant of the paused clock.
+async fn settle() {
+    for _ in 0..SETTLE {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Moves the paused clock on by `by`, then lets the server act on it.
+async fn advance(by: Duration) {
+    tokio::time::advance(by).await;
+    settle().await;
+}
+
+/// What a read that does not wait finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Nothing,
+    Bytes,
+    End,
+    Reset,
+}
+
+/// Reads what has arrived on `tcp` into `into`, without waiting.
+fn read_now(mut tcp: &TcpStream, into: &mut Vec<u8>) -> Seen {
+    let mut buf = [0u8; 4096];
+    match tcp.read(&mut buf) {
+        Ok(0) => Seen::End,
+        Ok(n) => {
+            into.extend_from_slice(&buf[..n]);
+            Seen::Bytes
+        }
+        Err(err) if err.kind() == ErrorKind::WouldBlock => Seen::Nothing,
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ) =>
+        {
+            Seen::Reset
+        }
+        Err(err) => panic!("{err}"),
+    }
+}
+
+/// Whether the server has closed `tcp`, reading and dropping what has arrived first.
+fn is_closed(tcp: &TcpStream) -> bool {
+    is_closed_into(tcp, &mut Vec::new())
+}
+
+/// A non-blocking connection to `addr`.
+fn connect(addr: SocketAddr) -> TcpStream {
+    let tcp = TcpStream::connect(addr).unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    tcp
+}
+
+/// A non-blocking connection to `addr` from the loopback address `source`, which the server
+/// counts as a source of its own.
+async fn connect_from(addr: SocketAddr, source: Ipv4Addr) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::from((source, 0))).unwrap();
+    let tcp = socket.connect(addr).await.unwrap().into_std().unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    tcp
+}
+
+/// Writes all of `bytes`, yielding while the socket is full.
+async fn send(mut tcp: &TcpStream, bytes: &[u8]) {
+    let mut at = 0;
+    wait_for("the server took nothing", || loop {
+        match tcp.write(&bytes[at..]) {
+            Ok(n) => {
+                at += n;
+                if at == bytes.len() {
+                    return Some(());
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return None,
+            Err(err) => panic!("{err}"),
+        }
+    })
+    .await;
+}
+
+/// Reads until a reply's head has arrived, then what came with it; what was read.
+async fn reply(tcp: &TcpStream) -> Vec<u8> {
+    let mut got = Vec::new();
+    wait_for("no reply", || match read_now(tcp, &mut got) {
+        Seen::End | Seen::Reset => panic!("closed before a reply: {got:?}"),
+        _ if got.len() >= 9 => Some(()),
+        _ => None,
+    })
+    .await;
+    settle().await;
+    let _ = is_closed_into(tcp, &mut got);
+    assert!(
+        got.starts_with(b"HTTP/1.1 "),
+        "{}",
+        String::from_utf8_lossy(&got)
+    );
+    got
+}
+
+/// [`is_closed`], keeping what was read in `into`.
+fn is_closed_into(tcp: &TcpStream, into: &mut Vec<u8>) -> bool {
+    loop {
+        match read_now(tcp, into) {
+            Seen::Bytes => {}
+            Seen::Nothing => return false,
+            Seen::End | Seen::Reset => return true,
+        }
+    }
+}
+
+/// Reads until the server closes `tcp`: what was read, and whether the close was a clean end
+/// of stream rather than a reset.
+async fn read_to_close(tcp: &TcpStream) -> (Vec<u8>, bool) {
+    let mut got = Vec::new();
+    let clean = wait_for("never closed", || match read_now(tcp, &mut got) {
+        Seen::End => Some(true),
+        Seen::Reset => Some(false),
+        Seen::Nothing | Seen::Bytes => None,
+    })
+    .await;
+    (got, clean)
+}
+
+/// Whether a new connection is served: true when its reply comes, false when the server closes
+/// it first because no slot was free.
+async fn served(addr: SocketAddr) -> bool {
+    served_on(connect(addr)).await
+}
+
+/// [`served`], for a connection already made.
+async fn served_on(mut tcp: TcpStream) -> bool {
+    // Small enough for the socket's buffer: written whole, or refused with the connection.
+    let _ = tcp.write(PROBE);
+    let mut got = Vec::new();
+    wait_for("neither served nor closed", || {
+        let seen = read_now(&tcp, &mut got);
+        if got.len() >= 9 {
+            Some(got.starts_with(b"HTTP/1.1 "))
+        } else {
+            matches!(seen, Seen::End | Seen::Reset).then_some(false)
+        }
+    })
+    .await
+}
+
+/// Waits until a new connection is served (a slot is free), at this instant of the paused
+/// clock.
+async fn until_served(addr: SocketAddr, what: &str) {
+    let deadline = Instant::now() + HANG;
+    while !served(addr).await {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// The services on loopback with `limits`, on the paused runtime, until the value is dropped.
 struct Served {
     addr: SocketAddr,
-    stop: Option<mpsc::Sender<()>>,
-    thread: Option<thread::JoinHandle<()>>,
+    _stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Served {
-    fn start(limits: ServeLimits) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
+    async fn start(limits: ServeLimits) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (stop, stopped) = mpsc::channel::<()>();
-        let thread = thread::spawn(move || {
-            let rt = common::runtime();
-            rt.block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                let shutdown = async move {
-                    let _ = tokio::task::spawn_blocking(move || stopped.recv()).await;
-                };
-                serve_grpc_with(
-                    listener,
-                    Arc::new(MemoryStore::new()),
-                    Arc::new(ManualClock::at_ms(START_MS)),
-                    Platforms::new(),
-                    limits,
-                    shutdown,
-                )
-                .await
-                .unwrap();
-            });
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            serve_grpc_with(
+                listener,
+                Arc::new(MemoryStore::new()),
+                Arc::new(ManualClock::at_ms(START_MS)),
+                Platforms::new(),
+                limits,
+                async move {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+            .unwrap();
         });
-        Self {
-            addr,
-            stop: Some(stop),
-            thread: Some(thread),
-        }
+        Self { addr, _stop: stop }
     }
 
-    /// A connection that has sent one complete HTTP/1.1 request and read its reply's head,
-    /// so the server has accepted and served it; with when it connected and when the reply's
-    /// head arrived (its last activity: the rest of the reply was sent with it).
-    fn open(&self) -> (TcpStream, Instant, Instant) {
-        let connected = Instant::now();
-        let mut tcp = TcpStream::connect(self.addr).unwrap();
-        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        tcp.write_all(PROBE).unwrap();
-        let mut head = [0u8; 12];
-        tcp.read_exact(&mut head).unwrap();
-        let replied = Instant::now();
-        assert_eq!(
-            &head[..9],
-            b"HTTP/1.1 ",
-            "{}",
-            String::from_utf8_lossy(&head)
-        );
-        drain(&mut tcp);
-        (tcp, connected, replied)
+    /// A connection that has sent one complete HTTP/1.1 request and read its whole reply, so
+    /// the server has accepted and served it: its last activity is now.
+    async fn open(&self) -> TcpStream {
+        self.open_on(connect(self.addr)).await
     }
-}
 
-impl Drop for Served {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-        // After a failed assertion a connection the test meant to end may still be open, and
-        // the server waits for it at shutdown: leave the thread, so the failure is reported.
-        if thread::panicking() {
-            return;
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    /// [`Served::open`], for a connection already made.
+    async fn open_on(&self, tcp: TcpStream) -> TcpStream {
+        send(&tcp, PROBE).await;
+        reply(&tcp).await;
+        tcp
     }
 }
 
 /// A gRPC-Web call to an unknown path with no token: the authenticator answers it at once.
 const PROBE: &[u8] = b"POST /x.Y/Z HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/grpc-web+proto\r\ncontent-length: 0\r\n\r\n";
-
-/// Reads what the server has sent so far, without waiting for more.
-fn drain(tcp: &mut TcpStream) {
-    tcp.set_read_timeout(Some(Duration::from_millis(200)))
-        .unwrap();
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = tcp.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-    }
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-}
-
-/// Whether the server closed `tcp`: a read sees end of stream or a reset within `within`.
-fn closed_within(tcp: &mut TcpStream, within: Duration) -> bool {
-    tcp.set_read_timeout(Some(within)).unwrap();
-    let mut buf = [0u8; 64];
-    match tcp.read(&mut buf) {
-        Ok(0) => true,
-        Ok(_) => false,
-        Err(err) => matches!(
-            err.kind(),
-            std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-        ),
-    }
-}
-
-#[test]
-fn more_connections_than_the_limit_are_refused() {
-    let served = Served::start(ServeLimits {
-        max_connections: 2,
-        max_connections_per_source: 2,
-        ..ServeLimits::default()
-    });
-    let (first, ..) = served.open();
-    let (second, ..) = served.open();
-    // The third is accepted by the kernel and closed by the server before it reads a byte.
-    let mut third = TcpStream::connect(served.addr).unwrap();
-    let _ = third.write_all(PROBE);
-    assert!(closed_within(&mut third, Duration::from_secs(5)));
-    // A slot comes back when a connection closes.
-    drop(first);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut again = TcpStream::connect(served.addr).unwrap();
-        again
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let _ = again.write_all(PROBE);
-        let mut head = [0u8; 9];
-        if again.read_exact(&mut head).is_ok() && &head == b"HTTP/1.1 " {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the slot never came back");
-        thread::sleep(Duration::from_millis(20));
-    }
-    drop(second);
-}
-
-#[test]
-fn an_idle_connection_is_closed() {
-    let idle = Duration::from_millis(300);
-    let served = Served::start(ServeLimits {
-        idle_timeout: idle,
-        ..ServeLimits::default()
-    });
-    let mut tcp = TcpStream::connect(served.addr).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // The server's last activity is its reply, which comes after the request is written: the
-    // close comes at least the idle time after this.
-    let sent = Instant::now();
-    tcp.write_all(PROBE).unwrap();
-    let mut head = [0u8; 9];
-    tcp.read_exact(&mut head).unwrap();
-    assert_eq!(&head, b"HTTP/1.1 ");
-    drain(&mut tcp);
-    assert!(closed_within(&mut tcp, Duration::from_secs(5)));
-    let took = sent.elapsed();
-    assert!(took >= idle, "closed {took:?} after the request");
-}
 
 /// A request to `Login` with an empty body, which the server must read before it answers: the
 /// head and the body can be sent apart.
@@ -570,71 +675,138 @@ fn login_head() -> Vec<u8> {
 /// One empty message in a gRPC-Web frame.
 const EMPTY_FRAME: [u8; 5] = [0; 5];
 
-/// Whether a new connection is served (its slot is free) within `within`.
-fn served_within(addr: SocketAddr, within: Duration) -> bool {
-    let deadline = Instant::now() + within;
-    loop {
-        let mut tcp = TcpStream::connect(addr).unwrap();
-        tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let _ = tcp.write_all(PROBE);
-        let mut head = [0u8; 9];
-        if tcp.read_exact(&mut head).is_ok() && &head == b"HTTP/1.1 " {
-            return true;
+/// A connection whose peer sends pipelined requests and never reads a reply, through a small
+/// receive buffer, so the server's writes stall. It returns once the server has taken none of
+/// its bytes for [`QUIET`] turns in a row, all at this instant of the paused clock; the
+/// connection stays open while the value lives.
+async fn never_reads(addr: SocketAddr) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(4096).unwrap();
+    let mut tcp = socket.connect(addr).await.unwrap().into_std().unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    // One unbroken stream of requests, however the writes split it.
+    let many = PROBE.repeat(64);
+    let mut at = 0;
+    let mut quiet = 0;
+    let deadline = Instant::now() + HANG;
+    while quiet < QUIET {
+        match tcp.write(&many[at..]) {
+            Ok(n) => {
+                at = (at + n) % many.len();
+                quiet = 0;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                quiet += 1;
+                tokio::task::yield_now().await;
+            }
+            Err(err) => panic!("{err}"),
         }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(20));
+        assert!(
+            Instant::now() < deadline,
+            "the server never stopped taking bytes"
+        );
     }
+    tcp
 }
 
-/// A connection whose peer sends pipelined requests and never reads a reply, through a small
-/// receive buffer, so the server's writes stall. Its writer runs on its own thread until the
-/// server cuts it.
-fn never_reads(addr: SocketAddr) -> Instant {
-    let tcp = common::runtime().block_on(async {
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.set_recv_buffer_size(4096).unwrap();
-        socket.connect(addr).await.unwrap().into_std().unwrap()
+#[test]
+fn more_connections_than_the_limit_are_refused() {
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            max_connections: 2,
+            max_connections_per_source: 2,
+            ..ServeLimits::default()
+        })
+        .await;
+        let first = served.open().await;
+        let second = served.open().await;
+        // The third is accepted by the kernel and closed by the server before it reads a byte.
+        assert!(!self::served(served.addr).await, "a third was served");
+        // A slot comes back when a connection closes.
+        drop(first);
+        until_served(served.addr, "the slot never came back").await;
+        drop(second);
     });
-    tcp.set_nonblocking(false).unwrap();
-    let opened = Instant::now();
-    let mut writer = tcp;
-    thread::spawn(move || {
-        let many = PROBE.repeat(64);
-        while writer.write_all(&many).is_ok() {}
+}
+
+/// The total cap holds for connections from different sources, each under its source's cap.
+/// Linux routes all of `127.0.0.0/8` to loopback; other systems may not.
+#[cfg(target_os = "linux")]
+#[test]
+fn more_connections_than_the_limit_are_refused_across_sources() {
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            max_connections: 2,
+            max_connections_per_source: 2,
+            ..ServeLimits::default()
+        })
+        .await;
+        let from = |last| Ipv4Addr::new(127, 0, 0, last);
+        let first = served
+            .open_on(connect_from(served.addr, from(1)).await)
+            .await;
+        let second = served
+            .open_on(connect_from(served.addr, from(2)).await)
+            .await;
+        let third = connect_from(served.addr, from(3)).await;
+        assert!(!served_on(third).await, "a third source was served");
+        drop(first);
+        let deadline = Instant::now() + HANG;
+        while !served_on(connect_from(served.addr, from(3)).await).await {
+            assert!(Instant::now() < deadline, "the slot never came back");
+            tokio::task::yield_now().await;
+        }
+        drop(second);
     });
-    opened
+}
+
+#[test]
+fn an_idle_connection_is_closed() {
+    let idle = Duration::from_millis(300);
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            idle_timeout: idle,
+            ..ServeLimits::default()
+        })
+        .await;
+        // The server's last activity is its reply, at this instant.
+        let tcp = served.open().await;
+        advance(idle - MS).await;
+        assert!(!is_closed(&tcp), "closed before its idle time");
+        advance(2 * MS).await;
+        wait_for("open past its idle time", || is_closed(&tcp).then_some(())).await;
+    });
 }
 
 #[test]
 fn a_request_sent_just_before_the_age_gets_its_whole_reply() {
     let age = Duration::from_millis(500);
-    let served = Served::start(ServeLimits {
-        max_connection_age: age,
-        max_connection_age_grace: Duration::from_secs(5),
-        ..ServeLimits::default()
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            max_connection_age: age,
+            max_connection_age_grace: Duration::from_secs(5),
+            ..ServeLimits::default()
+        })
+        .await;
+        // Served once, so the server has the connection; then a call's head, with its body
+        // held back past the age: the call is in flight at the age.
+        let tcp = served.open().await;
+        send(&tcp, &login_head()).await;
+        settle().await;
+        advance(age + Duration::from_millis(100)).await;
+        assert!(!is_closed(&tcp), "closed at its age with a call in flight");
+        send(&tcp, &EMPTY_FRAME).await;
+        // The whole reply, then a clean close: the connection was shut down gracefully.
+        let (reply, clean) = read_to_close(&tcp).await;
+        let text = String::from_utf8_lossy(&reply);
+        assert!(clean, "a reset, not a clean end of stream: {text}");
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.contains("grpc-status"), "{text}");
+        assert!(
+            text.to_ascii_lowercase().contains("connection: close"),
+            "{text}"
+        );
     });
-    let mut tcp = TcpStream::connect(served.addr).unwrap();
-    let opened = Instant::now();
-    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    // The head at once, the body a second after the age: the call is in flight at the age,
-    // with a wide margin either side however loaded the machine is.
-    tcp.write_all(&login_head()).unwrap();
-    thread::sleep(age + Duration::from_secs(1));
-    assert!(opened.elapsed() > age);
-    tcp.write_all(&EMPTY_FRAME).unwrap();
-    // The whole reply, then a clean close: the connection was shut down gracefully.
-    let mut reply = Vec::new();
-    tcp.read_to_end(&mut reply)
-        .expect("a clean end of stream, not a reset");
-    let text = String::from_utf8_lossy(&reply);
-    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
-    assert!(text.contains("grpc-status"), "{text}");
-    assert!(
-        text.to_ascii_lowercase().contains("connection: close"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -649,69 +821,77 @@ fn a_connection_whose_peer_stops_reading_is_gone_by_its_age_and_grace() {
         idle_timeout: Duration::from_secs(60),
         ..ServeLimits::default()
     };
+    let age = limits.max_connection_age;
     let hard = limits.hard_close_after();
-    let served = Served::start(limits);
-    let opened = never_reads(served.addr);
-    // It holds the only slot before its age.
-    thread::sleep(Duration::from_millis(300));
-    assert!(
-        !served_within(served.addr, Duration::ZERO),
-        "the slot was free"
-    );
-    // And gives it back by its age and grace.
-    assert!(
-        served_within(
-            served.addr,
-            hard + Duration::from_secs(3) - opened.elapsed()
-        ),
-        "the slot never came back"
-    );
-    let took = opened.elapsed();
-    assert!(took >= limits.max_connection_age, "back after {took:?}");
-    assert!(took <= hard + Duration::from_secs(3), "back after {took:?}");
+    assert_eq!(hard, Duration::from_millis(1500));
+    on_paused_clock(|| async {
+        let served = Served::start(limits).await;
+        let _stalled = never_reads(served.addr).await;
+        // It holds the only slot before its age, at its age (a graceful close cannot finish
+        // while its writes are stalled), and until its grace is up.
+        assert!(!self::served(served.addr).await, "the slot was free");
+        advance(age).await;
+        assert!(!self::served(served.addr).await, "free at its age");
+        advance(hard - age - MS).await;
+        assert!(
+            !self::served(served.addr).await,
+            "free before its grace was up"
+        );
+        // And gives it back at its age and grace.
+        advance(2 * MS).await;
+        until_served(served.addr, "the slot never came back").await;
+    });
 }
 
 #[test]
 fn a_write_the_peer_never_takes_closes_after_the_idle_time() {
     let idle = Duration::from_millis(400);
-    let served = Served::start(ServeLimits {
-        max_connections: 1,
-        max_connections_per_source: 1,
-        idle_timeout: idle,
-        ..ServeLimits::default()
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            max_connections: 1,
+            max_connections_per_source: 1,
+            idle_timeout: idle,
+            ..ServeLimits::default()
+        })
+        .await;
+        // The server's writes stall now. Its age is 30 minutes: only the stalled write can end
+        // it.
+        let _stalled = never_reads(served.addr).await;
+        assert!(!self::served(served.addr).await, "the slot was free");
+        advance(idle - MS).await;
+        assert!(
+            !self::served(served.addr).await,
+            "free before the idle time"
+        );
+        advance(2 * MS).await;
+        until_served(served.addr, "the slot never came back").await;
     });
-    let opened = never_reads(served.addr);
-    thread::sleep(Duration::from_millis(150));
-    assert!(
-        !served_within(served.addr, Duration::ZERO),
-        "the slot was free"
-    );
-    // The connection's age is 30 minutes: only the stalled write can end it.
-    assert!(
-        served_within(served.addr, Duration::from_secs(10)),
-        "the slot never came back"
-    );
-    assert!(opened.elapsed() >= idle);
 }
 
 #[test]
 fn a_busy_connection_past_its_age_is_closed() {
-    let served = Served::start(ServeLimits {
-        max_connection_age: Duration::from_millis(300),
-        max_connection_age_grace: Duration::from_millis(100),
-        call_timeout: Duration::from_millis(100),
-        ..ServeLimits::default()
-    });
-    // Busy, so the idle timeout plays no part: a request every 50 ms until it is closed.
-    let (mut busy, opened, _) = served.open();
-    loop {
-        assert!(
-            opened.elapsed() < Duration::from_secs(5),
-            "a connection outlived its age"
-        );
-        if busy.write_all(PROBE).is_err() || closed_within(&mut busy, Duration::from_millis(50)) {
-            break;
+    let age = Duration::from_millis(300);
+    on_paused_clock(|| async {
+        let served = Served::start(ServeLimits {
+            max_connection_age: age,
+            max_connection_age_grace: Duration::from_millis(100),
+            call_timeout: Duration::from_millis(100),
+            ..ServeLimits::default()
+        })
+        .await;
+        // Busy, so the idle timeout plays no part: a request every 50 ms up to its age.
+        let busy = served.open().await;
+        let step = Duration::from_millis(50);
+        let mut at = Duration::ZERO;
+        while at + step < age {
+            advance(step).await;
+            at += step;
+            send(&busy, PROBE).await;
+            reply(&busy).await;
         }
-    }
-    assert!(opened.elapsed() >= Duration::from_millis(250));
+        advance(age - at - MS).await;
+        assert!(!is_closed(&busy), "closed before its age");
+        advance(2 * MS).await;
+        wait_for("open past its age", || is_closed(&busy).then_some(())).await;
+    });
 }

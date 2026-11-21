@@ -48,7 +48,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-14 | review |
+| P3b | M | ACHT-01, GAME-14 | done |
 
 **Goal.** Validators check movement speed per mode and fire rate against gameplay's published limits.
 
@@ -124,7 +124,9 @@ with an outside impulse (N2), the slack and the sweep.
   on `cross_continent`: 0 movement and 0 fire-rate findings at `Review` or above, 0 `Restrict`;
   movement excess 0 (unowned 0), fire overdraws 0, unmatched reviews 0, no events; stamps per
   pawn 67, 67, 67, 66, 66, 66, 66, 66, each exactly its 60 respawns and 6 or 7 warps, so every
-  other tick of every pawn was judged. For the Decision Maker to sign again.
+  other tick of every pawn was judged. Signed (delegated, Decision Maker, 2026-11-09,
+  `reviews/acht02-pr390-review.md`:216); rerun clean at cf7150da
+  (`ci-logs/done-sweep/extra-b13.log`:47, :52).
 - **Budget.** `bench_ac_16` and `bench_ac_150x60` in `euc_anticheat/tests/bench.rs` (release, this
   container): the three validators take a median 0.0017 ms (p99 0.0033 ms) a tick for 16 players
   against 0.15 ms, and 0.0179 ms (p99 0.0344 ms) for 150 players with 40 shots a tick against
@@ -145,6 +147,8 @@ with an outside impulse (N2), the slack and the sweep.
   possession yet, and nothing applies a damage impulse to a pawn, so those stamps are ahead of
   them: a game's launch, placement or warp calls `mark_discontinuity`, and a moving platform is
   caught by the moving-ground check.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A2, with the security sign-off (delegated) for its `euc_anticheat` changes; the ten-minute release soak is `ci-logs/done-sweep/extra-b13.log`:41 to :57 and the benches :25 to :40; record `reviews/done-sweep/ACHT-02.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ACHT-03 Visibility policy
 
@@ -221,7 +225,7 @@ spec's Risks: kill feed and minimap, smoke and particles, and sounds with no lou
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, REPL-05 | review |
+| P3b | M | ACHT-01, REPL-05 | done |
 
 **Goal.** Rate and shape checks on input frames and RPCs.
 
@@ -312,6 +316,8 @@ flood's cost is transport's poll, so the whole-tick gate moves to TRAN-17 (rulin
   Built note.
 - **Not done here.** The streak shape in `SYNTH_RATE`'s detail (N1) and the FNV code table (N2)
   wait for the case log. The lag-compensation signals are a follow-up on ACHT-07.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-a.md` A3, with the security sign-off (delegated) for its `euc_anticheat` changes; the release benches are `ci-logs/done-sweep/extra-b13.log`:25 to :40, and the whole-tick gate is TRAN-17's; record `reviews/done-sweep/ACHT-04.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### ACHT-05 Line-of-sight sampler
 
@@ -610,7 +616,7 @@ a person's to tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ACHT-02 | review |
+| P3b | S | ACHT-02 | done |
 
 **Goal.** A pawn pushed by another pawn is not a movement finding. The character controller's
 `depenetrate` (`euc_physics` `character.rs`) moves a capsule out of whatever it overlaps,
@@ -721,6 +727,8 @@ such as a pawn walking into a standing one at an angle.
     It is clean: 0 `Review` in the seat tally and among the clients' events, and every bot
     walked 134 m (bot 7, which the client bumps, 135 m). Before this change it gave 170. The
     hand-over test is clean too; before, it gave 7.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A4, with the security sign-off (delegated) for its `euc_anticheat` changes; record `reviews/done-sweep/ACHT-11.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ACHT-12 An honest pawn walking against another pawn gets no movement finding at the gate's scale
 

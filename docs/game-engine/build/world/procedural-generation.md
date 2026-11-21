@@ -601,7 +601,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-05 | review |
+| P4 | L | PROC-05 | done |
 
 **Goal.** Thermal and hydraulic erosion as offline nodes: the bit-exact CPU reference a later GPU
 version must reproduce, tiled with exact halos.
@@ -692,14 +692,16 @@ against. Choices:
   unchanged to the bit (a `−0` stays `−0`).
 
 Still open:
-- Person check: approve the two pinned erosion hashes in `tests/erosion.rs` as the CPU reference.
-- Person check: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+- Person check (delegated, Decision Maker, 2026-11-21): the two pinned erosion hashes in tests/erosion.rs as the CPU reference a GPU version must reproduce: met; erosion_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-cf7150da.log L7218) and release (ci-logs/done-sweep/extra-b13-proc06.log:10, :16); only + − × ÷, min, max and sqrt per cell, single-threaded, fixed order; the halo is exact (erosion_passes_the_tiling_gate, L7220). reviews/done-sweep/batch13-ruling-c.md C4.
+- Carried to PROC-11 (delegated review, Decision Maker, 2026-11-21): PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C4 (sample, passed; held for evidence, now met), with the two pinned erosion hashes approved (delegated); the release run is `ci-logs/done-sweep/extra-b13-proc06.log`:10, :16, and the look and tuning are carried to PROC-11; record `reviews/done-sweep/PROC-06.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### PROC-07 Hydrology and biomes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-06 | review |
+| P4 | M | PROC-06 | done |
 
 **Goal.** Graphs can find where water goes (lakes, catchments, rivers) over a whole domain and
 classify the land into biomes from temperature, moisture, slope and water.
@@ -770,7 +772,7 @@ through `every_built_in_node_passes_the_tiling_gate`.
 order; the biome table names no game's content; the global node's dependence on the region is
 stated where a graph author will read it.
 
-**Built (review).** Provisional on: PROC-06 (review). Five nodes, as above. Choices:
+**Built (review).** Five nodes, as above. Choices:
 
 - **Hydrology is one global, offline node.** Flow accumulation needs the whole catchment, so the node
   runs once over the requested region grown by its readers' margin, and tiled nodes read windows of
@@ -799,7 +801,9 @@ stated where a graph author will read it.
   and temperature from anything but altitude and latitude.
 
 Still open:
-- Person check: approve the two pinned hydrology hashes in `tests/hydrology.rs`.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the two pinned hydrology hashes in tests/hydrology.rs: met; hydrology_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-9a64816a.log L7236) and release (ci-logs/done-sweep/extra-b13-proc06.log:21, at efaf3d8f, with euc_procgen*, euc_math and euc_kernel unchanged to 9a64816a); the flood is ordered by total_cmp then cell index, catchments are summed in f64 in reverse flood order, and the node uses only + − × ÷, sqrt, ceil, min and max, single-threaded; its input is PROC-05's pinned noise. reviews/done-sweep/batch14-ruling-c.md C9. The `euc_procgen` release run is ci-logs/done-sweep/extra-b14.log:105 to :128.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C9, with its person check met (delegated); the release run of `euc_procgen` is `ci-logs/done-sweep/extra-b14.log`:105 to :128 at 9a64816a (`tests/climate.rs` :110, `tests/nodes.rs` :120) and of `euc_procgen_nodes_offline` `ci-logs/done-sweep/extra-b13-proc06.log`:2 to :27; record `reviews/done-sweep/PROC-07.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### PROC-08 Scatter nodes
 
@@ -959,6 +963,9 @@ orphan reports. Gate: the override survival test.
 with golden hashes. Game-specific graphs live in the game.
 
 **Spec.** Task slicing step 7.
+
+Still open:
+- Person check: PROC-06: look at eroded terrain once a preview exists and tune the hydraulic defaults.
 
 ### PROC-12 Agent surface
 

@@ -211,11 +211,15 @@ pub fn decode_ktx2(bytes: &[u8]) -> Result<CookedTexture, AssetError> {
     };
     for (level, data) in reader.levels().enumerate() {
         let (w, h) = out.level_size(level);
-        if data.data.len() != format.level_bytes(w, h) {
+        let expected = format.level_bytes(w, h);
+        if Some(data.data.len()) != expected {
             return Err(fail(format!(
                 "level {level} has {} bytes, not {}",
                 data.data.len(),
-                format.level_bytes(w, h)
+                expected.map_or_else(
+                    || "a size that fits in memory".to_string(),
+                    |n| n.to_string()
+                )
             )));
         }
         out.mips.push(data.data.to_vec());

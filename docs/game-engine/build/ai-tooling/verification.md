@@ -149,14 +149,14 @@ once per world, and keep one restoring bot per run.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VER-11, GAME-09 | review |
+| P3a | M | VER-11, GAME-09 | done |
 
 **Goal.** Scenarios fire scripted shots and swings at moving targets and assert hit, miss and damage
 outcomes exactly, offline first (P3a) and later over the network (P3b reuses them).
 
 **Tests.** A table of 20 shot cases with expected outcomes; run twice for determinism.
 
-**Done when.** `cargo test -p euc_verify -p euc_gameplay`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_verify_bots -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Expected outcomes are computed by hand in the test, not recorded from a run.
 
@@ -169,6 +169,8 @@ and `euc_physics` (all lower layers), so its tests run with `cargo test -p euc_v
 spare, run twice and matched to the bit) and `cases_round_trip_through_ron`. Shots go through
 `PawnInput` actions; the test writes only the target's transforms, as a scripted mover. Not
 built: the cases as files under `verify/scenarios/` and the networked run (P3b, VER-05).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C5; its Done when now names `euc_verify_bots`, where the scenarios are; record `reviews/done-sweep/VER-04.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### VER-05 16-client net soak
 
@@ -848,6 +850,9 @@ Still open:
 - Person check: GEOM-15: run bench_forest on reference hardware and confirm the new budget row (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its baseline in verify/baselines/reference/euc_geometry.json; lavapipe records nothing.
 - Person check: GEOM-15: the four batch passes on a real GPU with and without multi_draw_indirect_count. By reading, the path without it is sound: the RHI falls back to the maximum draw count (euc_rhi command.rs:1159 to :1185) and the batcher zeroes the args past its draws.
 - Person check: VFX-11: time vfx.smoke_paint and vfx.smoke_composite with four screen-filling occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms for all VFX). A result over budget goes to a person as a cost question (paint cap, VFX-22); it never changes opacity.
+- Person check: MCP-07: run `bench_capture_1080p` (`cargo test --release -p euc_engine_mcp -- --ignored bench_capture_1080p`) on the reference GPU and record the capture's time and size.
+- Person check: VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
+- Person check: MATH-12: run bench_frustum_batch on the reference machine and record its baseline in verify/baselines/reference/euc_math.json (the row exists, with no samples). If it is over the 2.5 ns hard limit there, as it is here, either the row is restated for SSE2 or intrinsic kernels are scheduled (they need euc_math on README §7.3's unsafe list).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -926,6 +931,9 @@ Still open:
 - Person check: VFX-11: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it.
 - Person check: GEOM-05: GEOM-05: run the_bake_is_the_same_bytes_in_any_frame_order (euc_geometry_build tests/impostor.rs) on an ARM machine and on Windows; the pinned hash must hold there. By reading, the bake uses f64 basic operations and IEEE sqrt only, with no libm.
 - Person check: WPART-08: WPART-08: the defaults of the three world.hlod_* settings, against real content, now that WPART-09 can draw a proxy.
+- Person check: VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
+- Person check: WPART-14: the overlay in a viewport once something draws DebugDraw in the game window, and whether the pop-in rule matches what a person sees on the P4 world.
+- Person check: MATH-12: run culling_results_are_pinned (euc_math src/query.rs) on an ARM machine and on Windows; GOLDEN_CULL must hold there.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -946,6 +954,49 @@ non-blocking items and its O(n) note, all still on main:
 lingers no tick; a session run twice gives the same report.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (playtest bots).
+
+### VER-26 Benchmarks time alone
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate, but it lands before VER-20's reference-machine runs record any
+baseline. Filed by the REPL-04 done ruling (`reviews/done-sweep/batch14-ruling-a.md` A1): `bench_replay_append` failed when the
+`euc_replication` benches ran in parallel and passed alone (`ci-logs/done-sweep/extra-b14.log`:2 to
+:57 and :89 to :103), and every bench a baseline records runs beside its binary's other benches.
+`euc_verify_harness::bench` gains a process-wide guard (for example `bench::exclusive() ->
+MutexGuard`) that every `bench_*` and `measure_*` test takes first; `record` panics when the calling
+thread does not hold it, so a new bench cannot forget it. Every `bench_*` and `measure_*` in the
+workspace takes the guard. `gate.perf` passes `--test-threads=1` for benches outside the harness, a
+protected `verify/gates` edit for the qa-lead.
+
+**Tests.** Two benches in one binary never overlap (each records its start and end under the
+guard, and the test checks the intervals are disjoint); `record` without the guard fails.
+
+**Done when.** `cargo test -p euc_replication --release --test bench -- --ignored` passes in its
+default parallel form, logged.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (benchmarks and budgets).
+
+### VER-27 SurfaceContract and DocFreshness gates over the catalogue export
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | MCP-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-09 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B1). The engine-mcp spec's
+item 16 makes each tool's examples "tests run by verification (`surface-contract` gate)", and
+MCP-09 hands that job and the `DocFreshness` consumer of the catalogue export to verification;
+`euc_verify` has `SurfaceContract` and `DocFreshness` only as `GateKind` names. Build both: run each
+tool's examples in a fresh session and check the output schemas, and check each module spec's
+agent-surface table against `catalogue.json`.
+
+**Tests.** A tool whose example's output breaks its output schema fails the gate; a module spec
+whose agent-surface table names a tool not in `catalogue.json` fails `DocFreshness`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md);
+[engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (item 16).
 
 ## Module rules for implementers
 

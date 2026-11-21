@@ -874,7 +874,6 @@ tests pass in spatial mode.
   - Document that the last pawn wins when several pawns share an owner.
   - REPL-12's critical-path measurement includes `gameplay_net.publish_interest`.
 
-
 ### GAME-42 Emit gameplay loudness
 
 | Milestone | Size | Depends on | Status |
@@ -946,7 +945,6 @@ footstep with the same server footsteps on two runs, a 120 m shot keeps its shoo
 behind a wall while a silent one does not, a half-speed walker (a step every 0.8 s) 10 m behind a
 wall is never dropped over 10 s and reaches client 0 at server tick 233, before its first
 footstep at 280, and the gather runs after both loudness systems.
-
 
 ### GAME-14 Anti-cheat validation data
 
@@ -1112,7 +1110,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | GAME-07, GAME-12, VER-04 | review |
+| P3b | M | GAME-07, GAME-12, VER-04 | done |
 
 **Goal.** A pawn has one eye, a pure function of its replicated state, and the first-person camera,
 every weapon delivery and bots' aim start from it, standing or crouched. Today the camera's eye is
@@ -1262,7 +1260,9 @@ and VER-04 checking every case's eye. Mutations caught: `eye_of` without the cro
 aiming from a fixed 1.6 m or ignoring `PawnEye`, the camera ignoring `PawnEye` on either
 presentation path, `eye_of` falling back to the camera's eye height, and shots from a fixed 1.6 m.
 The NETC-06 Review and GAME-13 Goal (pawn; its fire claims are GAME-38) now require the server to use `aim_of` on replicated pawn state
-and `PawnEye` to be replicated. Provisional on: VER-04 (review).
+and `PawnEye` to be replicated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C7; record `reviews/done-sweep/GAME-26.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### GAME-27 Interaction and bots' sight from the pawn's eye
 
@@ -1554,7 +1554,7 @@ and 10.6.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | VFX-11 | review |
+| P3b | M | VFX-11 | done |
 
 **Scope.** The gameplay authority VFX-11 draws (VFX-D6). A `SightBlocker` component holds an
 `euc_math::SightVolume` computed from replicated spawn data and the tick by one function the
@@ -1578,6 +1578,8 @@ The Scope's client emitter is only half built. `euc_gameplay` is `shared`, and t
 `euc_gameplay_net/src/sight.rs` adds `NetSightBlocker`, a snapshot component for all clients. Its centre is `f64` bits and its start tick an `i64`, since reflection has no `u64`; everything else is raw `f32` and `u32`. It also adds `make_networked_smoke` and the client's `gameplay_net.follow_sight_blockers`.
 
 In the bot test, the bot first sees its target at tick 78, the 38th tick of the 60-tick fade. That is the first tick at which the core line's depth, 6 × (ticks left) / 60, falls below −ln(0.1) ≈ 2.303. The gameplay tests (`a_bot_behind_smoke_does_not_see_its_target_until_it_thins`, `the_threshold_line_matches_the_opacity_vfx_draws_at_floor_one`, `a_volume_grows_holds_and_thins_by_tick`, `a_smoke_emitter_follows_its_volume`), `server_and_client_volumes_are_bit_equal_at_a_tick` (a sphere and a rotated box, every tick of their lives) and `smoke_spawn_data_round_trips_exactly` pass. The new public API (`SightBlocker`, `SmokeSpawn`, `SightBlocking`, `SightBlockers`, `EqsEnv::sight_blockers`, `NetSightBlocker`) is for a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C3 (sample, passed), with the API the Built paragraph names reviewed (delegated) and GAME-47 filed; both `sight` binaries pass on the efaf3d8f log; record `reviews/done-sweep/GAME-32.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### GAME-33 Top-down movement crate
 
@@ -2119,6 +2121,27 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 **Tests.** A burning effect against a fire resistance of 0.5 halves the damage and logs `Damaged`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (damage).
+
+### GAME-47 Smoke spawns share VFX's validity rule; the blocking depth through `det::ln`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | GAME-32 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-32 done ruling (`reviews/done-sweep/batch13-ruling-c.md` C3). Add one predicate in
+`euc_math` (for example `SightVolume::is_valid`): finite centre, size and `core_depth`, no
+negative size, and a unit rotation within a stated tolerance. `smoke_volume` returns `None` for a
+spawn whose volume fails it, so the volume neither blocks sight nor draws, and
+`NetSightBlocker::spawn` returns `None` for such a spawn. `SightBlocking::blocking_depth` uses
+`euc_math::det::ln`, not the platform's `f32::ln`, so a replay on another OS keeps its boundary
+ticks. Optional: `sight_blocked` reads the tick's `SightBlockers` resource instead of collecting
+and sorting the blockers again on every call. VFX-22 refuses with the same predicate.
+
+**Tests.** A spawn with an infinite `core_depth`, and one with a non-unit rotation, blocks nothing
+in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it empty;
+`blocking_depth` equals `-det::ln(1 − opacity)` to the bit in strict mode.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
 ## Module rules for implementers
 
