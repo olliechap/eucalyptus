@@ -912,11 +912,6 @@ impl<'a> Ctx<'a> {
             };
             return approaching.then_some(s0);
         }
-        // Already at the skin and approaching: placement would return this sample.
-        if approaching && s0.d - skin <= STOP_EPS {
-            ps.kind = Kind::Placed;
-            return Some(s0);
-        }
         let budget = Cell::new(K - 1);
         match self.bound_part(
             ps,
