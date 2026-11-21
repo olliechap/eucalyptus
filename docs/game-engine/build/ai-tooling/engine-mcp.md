@@ -1148,6 +1148,10 @@ the serving thread, with a cap on open connections per peer. This changes the se
 model: `TokenLedger` already raises the per-minute count in one hold of its lock, and image bytes
 and session time may then overrun by one call for each call running at the same moment.
 
+One connection with no token holds the thread for at most about 62 s: 30 s to send its head, up
+to 30 s to take its reply, and 2 s for the server to take a refused body
+(`reviews/mcp04-mcp27-pr530-review.md` S16); the test's figures use that.
+
 `serve` also returns on the first `accept` error. On macOS and the BSDs a peer that resets its
 connection before it is accepted makes `accept` return `ECONNABORTED`, so a client with no token
 can stop a `--token-key` server bound beyond loopback (`reviews/mcp04-mcp27-pr530-review.md` S6).

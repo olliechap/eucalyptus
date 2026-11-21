@@ -40,7 +40,8 @@
 //! time is dropped, while the time a call takes is never charged to the client. A request
 //! refused on its head gets its reply, then up to 64 KiB of its body is read and thrown away,
 //! within 2 s, before the connection closes: closing with bytes unread would reset it, and the
-//! client could lose the reply. At most 32 sessions are open (503); one idle for
+//! client could lose the reply. A refused body over 64 KiB is left partly unread, and its reply
+//! can still be lost that way. At most 32 sessions are open (503); one idle for
 //! `mcp.http_session_idle_s` is ended.
 //!
 //! # What this server does not do
@@ -1902,9 +1903,17 @@ mod tests {
     /// Sends `request` to `harness`'s port, lets the server answer it in full (it accepts,
     /// replies and closes before the client reads a byte), then reads the reply.
     fn over_tcp(harness: &mut Harness, request: &[u8]) -> io::Result<String> {
-        let mut client = TcpStream::connect(harness.server.local_addr()?)?;
-        client.write_all(request)?;
+        let addr = harness.server.local_addr()?;
+        let request = request.to_vec();
+        // The client sends from its own thread, so a request larger than the loopback buffers
+        // cannot leave both sides waiting on each other.
+        let client = std::thread::spawn(move || -> io::Result<TcpStream> {
+            let mut client = TcpStream::connect(addr)?;
+            client.write_all(&request)?;
+            Ok(client)
+        });
         harness.server.serve_one()?;
+        let mut client = client.join().expect("the client thread")?;
         let mut text = String::new();
         client.read_to_string(&mut text)?;
         Ok(text)
