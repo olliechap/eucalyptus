@@ -136,7 +136,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | GEOM-02, APIPE-09 | review |
+| P4 | L | GEOM-02, APIPE-09 | done |
 
 **Goal.** A cooked mesh and its materials become a cooked impostor: an octahedral atlas of the
 object seen from a grid of directions, with the albedo, normal, depth, roughness and metallic
@@ -400,15 +400,13 @@ Differences from the text and limits:
 Provisional on: GEOM-02, APIPE-09 (both at `review`).
 
 Still open:
-- Person check: look at a baked atlas of a real tree and a real building (the three planes at
-  each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh
-  here is a generated sphere, box or sheet.
-- Person check: run `the_bake_is_the_same_bytes_in_any_frame_order` on an ARM machine and on
-  Windows; the pinned hash must hold there.
-- Person check: the asset pipeline now depends on `euc_geometry_build` and
-  `euc_geometry_format` under its `mesh` feature (both L0; no `layers.ron` change).
+- Carried to GEOM-16 (delegated review, Decision Maker, 2026-11-21): GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): GEOM-05: run the_bake_is_the_same_bytes_in_any_frame_order (euc_geometry_build tests/impostor.rs) on an ARM machine and on Windows; the pinned hash must hold there. By reading, the bake uses f64 basic operations and IEEE sqrt only, with no libm.
+- Person check (delegated, Decision Maker, 2026-11-21): the asset pipeline's dependency on euc_geometry_build and euc_geometry_format under its mesh feature (both L0, no layers.ron change): met, ci-logs/done-sweep/main-ci-79325fa8.log L13505 (layer check) and L13510 (server check); reviews/done-sweep/batch12-ruling-b.md B3.
 - Whether foliage types and HLOD sources bake with the hemisphere or the sphere layout is
   theirs to choose when they call the step (TERR-13, world partition).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B3, with one person check met (delegated), the atlas look carried to GEOM-16, the ARM and Windows hash to VER-23, and GEOM-20 filed; its extra commands are in `ci-logs/done-sweep/extra-b12.log`:6 to :12; record `reviews/done-sweep/GEOM-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GEOM-06 Cluster DAG builder
 
@@ -754,7 +752,6 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B3 (sample, passed), with the qa-lead's `bench_geometry_cpu` baseline sign-off (delegated), GEOM-18 filed, and the reference bench carried to VER-20; record `reviews/done-sweep/GEOM-13.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
-
 ### GEOM-17 Meshlet cull past one dispatch
 
 | Milestone | Size | Depends on | Status |
@@ -804,6 +801,21 @@ a caster past `max_distance` (no test asserts the Review's last item today; the 
 occlusion and non-casters only).
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (instancing at volume).
+
+### GEOM-20 Impostor step asks the cook's memory gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | GEOM-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GEOM-05 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B3). The baker holds f32
+frames at about 40 B a texel, about 2.7 GB at the settings cap (an 8192 atlas), plus a sample
+buffer per worker, and the step does not ask the cook's memory gate. Reserve the estimated peak
+through the gate before baking.
+
+**Tests.** A step over the gate's limit waits or is refused, rather than allocating.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
 
 ## Module rules for implementers
 
@@ -1141,3 +1153,7 @@ to the G-buffer so it is lit like a mesh; `geo.imposters` live; a CPU twin of th
 against `frames_around`; world partition's `HlodImpostor` placements and foliage drawn through it.
 
 **Spec.** Imposters; GEO-D7; task slicing step 10.
+
+Still open:
+- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+

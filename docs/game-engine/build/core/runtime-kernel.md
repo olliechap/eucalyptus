@@ -367,7 +367,7 @@ step a headless session, through `kernel.*` tools.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-01, KERN-05 | review |
+| P3b | M | KERN-01, KERN-05 | done |
 
 **Goal.** A server or headless app sleeps to each tick deadline on an injected clock, runs
 `NetReceive`, `Tick`, `PostTick`, `NetSend` and `AgentSync`, drops deadlines instead of spiralling
@@ -543,14 +543,12 @@ compares 16 ticks with 4,096. Tests: `tests/server_loop.rs` (the fourteen above)
 slot tests in `server.rs`.
 
 **Still open.**
-- Thread CPU time per tick, which needs a thread CPU clock in `euc_platform`; `busy_ns` is wall
-  time until then.
-- The spec's server jitter row (≤ 0.2 ms p99, `server_tick_soak` at 128 Hz) needs a real-time
-  soak, which is not a unit test. If plain sleep misses it, a spin margin arrives with its own
-  setting in that WP.
-- Publishing `euc.kernel.server.*` metrics from `TickReport`, in diagnostics, as
-  `publish_latency` does for latency.
+- Filed as KERN-24 (`reviews/done-sweep/batch12-ruling-a.md` A2): thread CPU time per tick, the 128 Hz `server_tick_soak` against
+  the spec's jitter row (its reference-machine run carried to VER-20 through KERN-24), and
+  publishing `euc.kernel.server.*` metrics from `TickReport`.
 - The spec's open question on a kernel → platform edge stays open; this WP does not need it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A2, with the rule 11 lead at `tests/common/alone.rs`:52 ruled acceptable and KERN-24 filed; record `reviews/done-sweep/KERN-10.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### KERN-11 v2 job pool
 
@@ -991,6 +989,24 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 `JobMode::Deterministic`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
+
+### KERN-24 Server loop soak, thread CPU time and metrics
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | KERN-10 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
+open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
+reference machine (its Person check carried to VER-20 when this lands); `euc.kernel.server.*`
+metrics published from `TickReport`; `busy_ns` measured as thread CPU time once `euc_platform`
+has a thread clock. If plain sleep misses the jitter row, a spin margin arrives with its own
+setting here.
+
+**Tests.** The metrics appear in a headless session's metrics after N ticks on
+`ManualLoopClock`; the soak is an ignored release bench.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop).
 
 ## Module rules for implementers
 
