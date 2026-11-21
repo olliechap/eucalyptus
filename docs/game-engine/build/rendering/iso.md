@@ -116,7 +116,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-02 | review |
+| P3c | S | ISO-02 | done |
 
 **Scope.** `Ramp` (a few colour steps, built by hand or generated with a hue shift toward warm
 lights and cool shadows) and shading from the coarse normal and a sun direction into ramp steps,
@@ -140,6 +140,8 @@ and 3 shifts; shadows lean blue and lights yellow, and no shift stays grey; a sc
 whole pixels in four directions shades identically; the matrix holds each threshold once; a
 floor lit 0.4 of a step takes the upper step at exactly 6 of 16 pixels with dither and none
 without; hash goldens with dither on and off; the setting applies.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ISO-04 Shadows, edges and ambient occlusion
 

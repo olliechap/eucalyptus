@@ -51,7 +51,7 @@ cell of a higher level, the same `MTRT` payload) that `sample` falls back to wit
 `SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
 (`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
 
-Layers (TERR-05, review): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
+Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
 

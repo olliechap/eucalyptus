@@ -262,7 +262,7 @@ codec choice (Ollie closes the audio spec's open question).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | APIPE-04 | review |
+| P4 | L | APIPE-04 | done |
 
 **Goal.** A team shares cooked results: a cook reads through to the shared cache `ddc.shared_url`
 names and, on machines told to (`ddc.shared_write`), fills it. Bake steps in other modules (HLOD,
@@ -524,12 +524,11 @@ Differences from the text and choices:
 - No budget row changed: `bench_ddc_remote_batch` belongs to the object-store backend.
 
 Still open:
-- Person check: approve the `euc_ddc` row in `engine/layers.ron`, a protected file.
-- Person check: review the cache key composition (`StepRunner::key`), the determinism harness and
-  the shared-cache write policy, which the module spec lists under "Human review required".
-- Person check: run two real machines against one network share (one with `ddc.shared_write`),
-  and confirm the second cooks nothing; the tests stand in for the machines with two projects on
-  one disk.
+- Person check (delegated, Decision Maker, 2026-11-21): the euc_ddc row in engine/layers.ron: met, reviews/done-sweep/batch11-ruling-b.md B4.
+- Person check (delegated, Decision Maker, 2026-11-21): the cache key composition (StepRunner::key), the determinism harness and the shared-cache write policy: met, reviews/done-sweep/batch11-ruling-b.md B4; the per-host tag is APIPE-30.
+- Carried to APIPE-10 (delegated review, Decision Maker, 2026-11-21): run two real machines against one network share and confirm the second cooks nothing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B4 (doubled sample, read in full), with the architect's `layers.ron` sign-off (delegated), two person checks met (delegated), APIPE-30 filed, and the two-machine check carried to APIPE-10; `cargo test -p euc_asset_pipeline --no-default-features --lib` and the `euc_ddc` tree count are logged in `ci-logs/done-sweep/extra-b11.log`:2 to :8; record `reviews/done-sweep/APIPE-09.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read) and `main` c645b541 (`ci-logs/done-sweep/main-ci-c645b541.log`, "ci ok"), which holds the later changes to its crates. Every dependency is `done`.
 
 ### APIPE-10 Cook farm
 
@@ -541,6 +540,9 @@ Still open:
 fault injection tests.
 
 **Spec.** Task slicing step 12.
+
+Still open:
+- Person check: APIPE-09: run two real machines against one network share and confirm the second cooks nothing.
 
 ### APIPE-11 ASTC and terrain and heightmap import
 
@@ -1459,6 +1461,43 @@ under the project root (path, size, modification time) with the state before; it
 test fails when the tool leaves any new file under the project root.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+### APIPE-29 Bounded clip decode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | APIPE-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ANIM-06 ruling (`reviews/done-sweep/batch11-ruling-b.md` B2), like AUD-16.
+`content.rs` loads runtime content with `CompressedClip::decode(...)` and then `clip.to_ir()`.
+`decode` allows a `frame_count` up to `u32::MAX` with 0-bit channels, and `to_ir` allocates
+`frame_count` keys a track, so about 60 bytes can ask for about 16 GiB. Cap `frame_count` against
+duration × rate and the expansion against a budget.
+
+**Tests.** A crafted clip with a huge frame count and 0-bit channels is refused before it
+allocates.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (animation import).
+
+### APIPE-30 Per-host step keys use the full host triple and a maths fingerprint in every build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | APIPE-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-09 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B4). `Cooker::step_runner`
+builds the `PerHost` tag as `ARCH-OS host_math_hex()`, but its comment claims the host's triple and
+maths fingerprint. The tag leaves out the C runtime, which `host_triple()` includes and the audio
+and collider cooks use, so a gnu and a musl build on one architecture share keys while their libm
+can differ; and `host_math_hex()` is `none` without the `opus` feature. Use `host_triple()` and a
+fingerprint that does not depend on the `opus` feature, and fix the comment.
+- Doc nit for the same change: `double_cook` calls `register_sources`, so "writes no database
+  record" holds for cook records only.
+
+**Tests.** The per-host tag names the C runtime, and its maths fingerprint is not `none` in a
+build without `opus`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (shared cache).
 
 ## Module rules for implementers
 

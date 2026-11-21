@@ -385,7 +385,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-02, IO-01 | review |
+| P4 | M | WPART-02, IO-01 | done |
 
 **Goal.** `CellStreamer` moves every wanted cell of a manifest through `Unloaded → Requested →
 Loaded → Activating → Active` and every unwanted one back through `Deactivating → Unloading →
@@ -518,6 +518,8 @@ here:
 - A failed cell is not retried for ever: it waits for the planner to unwant and want it.
 - Payload bytes are owned `Vec<u8>` for now (`euc_io` hands them out that way); the spec's
   `StreamHandle` and frame-allocator staging come with WPART-06.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B1 (sample, passed), with WPART-23 filed; record `reviews/done-sweep/WPART-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-04 Streaming sources and the planner
 
@@ -2857,6 +2859,23 @@ origins in one pass, for replication at 150 clients. Gate: determinism on replay
 sets from replication's mesh, persistent online dirty state.
 
 **Spec.** Evolution path v3.
+
+### WPART-23 Test the due-tick to deadline and priority mapping
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-03 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B1).
+`due_ticks_become_deadlines_once_the_time_is_set` (`bridge.rs`) asserts only that the request ends
+`Ready`, so a mapping that always gives `(Near, None)` passes it. Factor the mapping into a pure
+function and assert the deadline and priority for set and unset times. The test's `settle` loop is
+unbounded with `yield_now`: give it an iteration bound in the same change.
+
+**Tests.** The mapping's deadline and priority for a set and an unset time; a mutation to
+`(Near, None)` fails.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
 
 ## Module rules for implementers
 
