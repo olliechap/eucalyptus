@@ -195,9 +195,10 @@ thread_local! {
     /// least measured margin of an α.
     pub(crate) static SCREEN_DIFF: Cell<([u64; 4], f64)> = const { Cell::new(([0; 4], f64::INFINITY)) };
     /// R168's difference list: the gate's stops classed against detection without it as [the
-    /// same stop, (γ) the same pose at another t, anything else], whether it is on, and the
+    /// same stop, (γ) the same pose at another t, another pose, no stop (clear), no stop (the
+    /// end of a proven prefix)], whether it is on, and the
     /// greatest t detection without the gate took.
-    pub(crate) static GAMMA: Cell<([u64; 3], bool, f32)> = const { Cell::new(([0; 3], false, 0.0)) };
+    pub(crate) static GAMMA: Cell<([u64; 5], bool, f32)> = const { Cell::new(([0; 5], false, 0.0)) };
 }
 
 /// The screen's hook: the part, P, the threshold.
@@ -1105,28 +1106,29 @@ impl<'a> Ctx<'a> {
         up(xl) <= f64::from(level)
     }
 
-    /// R168: the least `f32` t at or after where [`Self::upper`] first reaches the skin, when it
-    /// reaches the level within [0, len]. The gap is at most the bound, so the true first skin
-    /// crossing is at or before it.
-    fn upper_skin_crossing(
+    /// R168: the least `f32` t at or after where [`Self::upper`] first reaches `to`, when it
+    /// reaches the level within [0, len]. The gap is at most the bound, so the gap's own first
+    /// crossing of `to` is at or before it.
+    fn upper_crossing(
         &self,
         s0: &Sample,
         start: Vector,
         dir: Vector,
         len: f32,
         level: f32,
+        to: f32,
     ) -> Option<f32> {
         debug_assert!(s0.t == 0.0 && s0.at == d3(start));
         let (up, xl) = self.upper(s0, start, dir, len, true);
         if up(xl) > f64::from(level) {
             return None;
         }
-        let skin = f64::from(self.skin);
+        let skin = f64::from(to);
         if up(0.0) <= skin {
             return Some(0.0);
         }
-        // The bound is convex: over at 0, at or under the skin at xl, so it crosses once in
-        // between. Bisection keeps up(lo) > skin ≥ up(hi).
+        // The bound is convex: over `to` at 0, at or under it at xl, so it crosses once in
+        // between. Bisection keeps up(lo) > to ≥ up(hi).
         let (mut lo, mut hi) = (0.0f64, xl);
         for _ in 0..80 {
             let mid = 0.5 * (lo + hi);
@@ -1194,14 +1196,14 @@ impl<'a> Ctx<'a> {
             return Some(s0);
         }
         // R168: approaching, the path proven to reach the level within the step, and every t up
-        // to where the upper bound reaches the skin assigns the start's pose. The true first
-        // skin crossing is no later, and `pose_at` is monotone in t on every axis, so any stop
-        // placement could take assigns this same pose: the stop is t = 0.
+        // to where the upper bound reaches the skin assigns the start's pose (at once for a start
+        // under the skin). The gap's own crossing is no later, and `pose_at` is monotone in t on
+        // every axis, so any stop placement could take assigns this same pose: the stop is t = 0.
         if approaching && mutant() != 40 && mutant() != 46 {
             let gate = if mutant() == 45 {
                 s0.d - skin <= 6e-5 && self.reaches(&s0, start, dir, len, level)
             } else {
-                self.upper_skin_crossing(&s0, start, dir, len, level)
+                self.upper_crossing(&s0, start, dir, len, level, skin)
                     .is_some_and(|t| pose_at(start, dir, t) == pose_at(start, dir, 0.0))
             };
             if gate {
@@ -1236,8 +1238,20 @@ impl<'a> Ctx<'a> {
         let class = match old {
             Some(o) if o.t == 0.0 => 0,
             Some(o) if pose_at(start, dir, o.t) == pose_at(start, dir, 0.0) => 1,
-            _ => 2,
+            Some(_) => 2,
+            None if copy.kind == Kind::Clear => 3,
+            None => 4,
         };
+        if class >= 2 && std::env::var("EUC_GAMMA_TRACE").is_ok() {
+            let skin = self.skin;
+            println!(
+                "R168 outside γ: class {class}, old t {:?}, s0.d − skin {:.3e}, u·dir {:.3}, t_up {:?}, len {len:.4}, start {start:?}, dir {dir:?}",
+                old.map(|o| o.t),
+                s0.d - skin,
+                s0.n.dot(dir),
+                self.upper_crossing(&s0, start, dir, len, skin - TAU, skin)
+            );
+        }
         GAMMA.with(|g| {
             let (mut k, on, mut most) = g.get();
             k[class] += 1;

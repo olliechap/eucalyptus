@@ -939,7 +939,7 @@ impl RowMutant {
         }
         mover::MUTANT.with(|c| c.set(m));
         mover::SCREEN_DIFF.with(|d| d.set(([0; 4], f64::INFINITY)));
-        mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
+        mover::GAMMA.with(|g| g.set(([0; 5], true, 0.0)));
         RowMutant
     }
 }
@@ -953,10 +953,21 @@ impl Drop for RowMutant {
             k[0], k[1], w, k[2], k[3]
         );
         let (g, _, most) = mover::GAMMA.with(std::cell::Cell::get);
-        mover::GAMMA.with(|c| c.set(([0; 3], false, 0.0)));
+        mover::GAMMA.with(|c| c.set(([0; 5], false, 0.0)));
         println!(
-            "R168 gate stops against detection without the gate: the same stop {}, (γ) the same pose at another t {}, anything else {}; greatest t without the gate {:.3e}",
-            g[0], g[1], g[2], most
+            "R168 gate stops against detection without the gate: the same stop {}, (γ) the same pose at another t {}, anything else {} (another pose {}, clear {}, a prefix's end {}); greatest t without the gate {:.3e}",
+            g[0], g[1], g[2] + g[3] + g[4], g[2], g[3], g[4], most
         );
+        // R175(3): every row is a bar on R168's gate. A gate stop at another pose than detection
+        // without the gate would assign, or where it finds the part clear, fails the row (mutant
+        // 45 is caught here). A prefix's end is reported (R168's class ε, argued in the PR).
+        if !std::thread::panicking() {
+            assert!(
+                g[2] == 0 && g[3] == 0,
+                "R168: a gate stop at another pose ({}) or on a clear part ({})",
+                g[2],
+                g[3]
+            );
+        }
     }
 }

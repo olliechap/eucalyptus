@@ -355,15 +355,15 @@ fn the_pose_gate_stops_where_placement_assigns_the_same_pose() {
     let once = |f: &Outputs<'_>| {
         let _ = f();
     };
-    mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
+    mover::GAMMA.with(|g| g.set(([0; 5], true, 0.0)));
     over_paths_and_moves(&once);
     let (k, _, most) = mover::GAMMA.with(std::cell::Cell::get);
-    mover::GAMMA.with(|g| g.set(([0; 3], false, 0.0)));
+    mover::GAMMA.with(|g| g.set(([0; 5], false, 0.0)));
     println!(
-        "R168 gate stops: the same stop {}, (γ) the same pose at another t {}, anything else {}; greatest t without the gate {most:.3e}",
-        k[0], k[1], k[2]
+        "R168 gate stops: the same stop {}, (γ) the same pose at another t {}, anything else {:?}; greatest t without the gate {most:.3e}",
+        k[0], k[1], &k[2..]
     );
-    assert_eq!(k[2], 0, "a gate stop whose pose differs: {k:?}");
+    assert_eq!(k[2..], [0; 3], "a gate stop outside γ: {k:?}");
     assert!(k[1] > 100, "the gate took {k:?}");
 }
 
@@ -374,14 +374,17 @@ fn the_pose_gate_widened_to_a_fixed_width_is_caught() {
     let once = |f: &Outputs<'_>| {
         let _ = f();
     };
-    mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
+    mover::GAMMA.with(|g| g.set(([0; 5], true, 0.0)));
     mover::MUTANT.with(|c| c.set(45));
     over_paths_and_moves(&once);
     mover::MUTANT.with(|c| c.set(0));
     let (k, _, _) = mover::GAMMA.with(std::cell::Cell::get);
-    mover::GAMMA.with(|g| g.set(([0; 3], false, 0.0)));
+    mover::GAMMA.with(|g| g.set(([0; 5], false, 0.0)));
     println!("mutant 45's gate stops: {k:?}");
-    assert!(k[2] > 0, "mutant 45 not caught: {k:?}");
+    assert!(
+        k[2..].iter().sum::<u64>() > 0,
+        "mutant 45 not caught: {k:?}"
+    );
 }
 
 /// The outputs with mutant `on` and with mutant `arm` are bit for bit equal, and `arm` makes
