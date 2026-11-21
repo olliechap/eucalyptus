@@ -41,6 +41,11 @@ mod tick_interp;
 mod types;
 mod world;
 
+/// Whether this build of `euc_physics` has the `test-faults` feature: the shipped-build cost bin
+/// (`euc_verify_bots`' `mover-cost`, R172(1)) refuses to measure a build that has it.
+#[doc(hidden)]
+pub const TEST_FAULTS: bool = cfg!(feature = "test-faults");
+
 #[cfg(feature = "tools")]
 pub use agent_surface::PhysicsSurface;
 pub use character::{

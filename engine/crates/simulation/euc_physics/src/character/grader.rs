@@ -939,6 +939,7 @@ impl RowMutant {
         }
         mover::MUTANT.with(|c| c.set(m));
         mover::SCREEN_DIFF.with(|d| d.set(([0; 4], f64::INFINITY)));
+        mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
         RowMutant
     }
 }
@@ -950,6 +951,12 @@ impl Drop for RowMutant {
         println!(
             "R163(4) screen differences: α (ρ(n_p) passed, the shift measures) {}, of them measured under the threshold {}, least margin {:.3e}; β (the shift passes, ρ(n_p) measured) with the bound at P under the threshold {}, over it {}",
             k[0], k[1], w, k[2], k[3]
+        );
+        let (g, _, most) = mover::GAMMA.with(std::cell::Cell::get);
+        mover::GAMMA.with(|c| c.set(([0; 3], false, 0.0)));
+        println!(
+            "R168 gate stops against detection without the gate: the same stop {}, (γ) the same pose at another t {}, anything else {}; greatest t without the gate {:.3e}",
+            g[0], g[1], g[2], most
         );
     }
 }

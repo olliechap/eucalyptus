@@ -333,33 +333,87 @@ fn reuse_across_calls_and_a_shape_change_is_caught() {
 /// (mutant 40 turns it off). Over 20,000 of R26's property paths and the whole moves of an open
 /// field, a wall, stairs and a box's top edge, at 0 and 1,088 m: every advance's t, pose and stop,
 /// and every move's position, are equal; the shortcut saves queries.
+/// R159's shortcut is judged with R168's gate off in both arms (mutant 46 on, 40 off), since 40
+/// turns both off.
 #[test]
 fn the_proven_shortcut_changes_no_output() {
-    no_output_change(40);
+    no_output_change(46, 40);
 }
 
 /// The I1 screen with each line's own shift u·(P − E) changes no output against ρ(P)'s screen
 /// (mutant 42), over the same paths and moves.
 #[test]
 fn the_per_line_screen_changes_no_output() {
-    no_output_change(42);
+    no_output_change(0, 42);
 }
 
-fn no_output_change(arm: u8) {
-    let settings = MoveSettings::default();
-    let shape = CharacterShape::default();
+/// R168: every stop R168's pose-resolution gate takes, over the same paths and moves, is the
+/// stop detection without it takes, or (γ) one at another t with the same pose; nothing else.
+/// Each is classed on a copy of the part's state, with the hooks and counters restored.
+#[test]
+fn the_pose_gate_stops_where_placement_assigns_the_same_pose() {
+    let once = |f: &Outputs<'_>| {
+        let _ = f();
+    };
+    mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
+    over_paths_and_moves(&once);
+    let (k, _, most) = mover::GAMMA.with(std::cell::Cell::get);
+    mover::GAMMA.with(|g| g.set(([0; 3], false, 0.0)));
+    println!(
+        "R168 gate stops: the same stop {}, (γ) the same pose at another t {}, anything else {}; greatest t without the gate {most:.3e}",
+        k[0], k[1], k[2]
+    );
+    assert_eq!(k[2], 0, "a gate stop whose pose differs: {k:?}");
+    assert!(k[1] > 100, "the gate took {k:?}");
+}
+
+/// Mutant 45, R168's gate widened to a fixed 6e-5 in place of the pose condition, takes a stop
+/// at t = 0 where detection without the gate assigns another pose.
+#[test]
+fn the_pose_gate_widened_to_a_fixed_width_is_caught() {
+    let once = |f: &Outputs<'_>| {
+        let _ = f();
+    };
+    mover::GAMMA.with(|g| g.set(([0; 3], true, 0.0)));
+    mover::MUTANT.with(|c| c.set(45));
+    over_paths_and_moves(&once);
+    mover::MUTANT.with(|c| c.set(0));
+    let (k, _, _) = mover::GAMMA.with(std::cell::Cell::get);
+    mover::GAMMA.with(|g| g.set(([0; 3], false, 0.0)));
+    println!("mutant 45's gate stops: {k:?}");
+    assert!(k[2] > 0, "mutant 45 not caught: {k:?}");
+}
+
+/// The outputs with mutant `on` and with mutant `arm` are bit for bit equal, and `arm` makes
+/// more queries.
+fn no_output_change(on: u8, arm: u8) {
     let saved = std::cell::Cell::new(0i64);
-    let both = |f: &dyn Fn() -> Vec<u32>| {
+    let both = |f: &Outputs<'_>| {
         let _ = mover::take_counters();
-        let on = f();
+        mover::MUTANT.with(|c| c.set(on));
+        let first = f();
         let q_on = mover::take_counters().queries;
         mover::MUTANT.with(|c| c.set(arm));
         let off = f();
         mover::MUTANT.with(|c| c.set(0));
         let q_off = mover::take_counters().queries;
         saved.set(saved.get() + q_off as i64 - q_on as i64);
-        assert_eq!(on, off);
+        assert_eq!(first, off);
     };
+    over_paths_and_moves(&both);
+    println!("mutant {arm}'s arm took {} more queries", saved.get());
+    assert!(saved.get() > 1_000, "saved {} queries", saved.get());
+}
+
+/// One run's outputs as bits.
+type Outputs<'a> = dyn Fn() -> Vec<u32> + 'a;
+
+/// 20,000 of R26's property paths, one advance each, and the whole moves of an open field, a
+/// wall, stairs, a box's top edge and standing capsules at 0, 1,000 and 1,088 m: `both` runs
+/// each and gets its outputs as bits.
+fn over_paths_and_moves(both: &dyn Fn(&Outputs<'_>)) {
+    let settings = MoveSettings::default();
+    let shape = CharacterShape::default();
     let (mut seed, mut done) = (0u64, 0u32);
     while done < 20_000 {
         seed += 1;
@@ -437,8 +491,6 @@ fn no_output_change(arm: u8) {
             });
         }
     }
-    println!("mutant {arm}'s arm took {} more queries", saved.get());
-    assert!(saved.get() > 1_000, "saved {} queries", saved.get());
 }
 
 /// R163(3)(i): ρ(n_p)'s screen accepts a line the per-line shift rejects, where the certified
@@ -544,6 +596,8 @@ fn screen_case(rng: &mut Lcg, k: u64) -> (f64, f32, bool, bool) {
         u,
         n: Vector::new(u[0] as f32, u[1] as f32, u[2] as f32),
         point: Vector::ZERO,
+        w: [0.0; 3],
+        w_err: f64::INFINITY,
     };
     let line = sample.line(start, dir);
     let pose = pose_at(start, dir, t);

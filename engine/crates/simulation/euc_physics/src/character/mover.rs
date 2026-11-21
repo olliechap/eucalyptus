@@ -33,6 +33,9 @@ pub(crate) const STOP_EPS: f32 = 1e-6;
 /// The `f64` rounding of moving a sample's line to another advance's axis (its offset and
 /// projection, at coordinates up to a few km): a constant far above it and far below δ.
 pub(crate) const REUSE_PAD: f64 = 1e-11;
+/// R168: the error allowed on PHYS-32's `witness_rel` (each of its terms is under 1e-12 at
+/// coordinates and part sizes up to a few km).
+pub(crate) const WITNESS_ERR: f64 = 1e-9;
 /// The values-only line's allowance for an uncertified sample's own error.
 pub(crate) const VALUES_PAD: f64 = 1e-6;
 
@@ -57,6 +60,8 @@ pub struct MoverCounters {
     pub face_clears: u64,
     /// Lines from earlier samples in the same call put in an advance's envelopes.
     pub reused_lines: u64,
+    /// Stops at t = 0 taken by R168's pose-resolution gate.
+    pub pose_gate_stops: u64,
     /// I1 screens and measurements.
     pub screened: u64,
     pub end_checks: u64,
@@ -189,6 +194,10 @@ thread_local! {
     /// the threshold, β with the certified bound at P under the threshold, β over it], and the
     /// least measured margin of an α.
     pub(crate) static SCREEN_DIFF: Cell<([u64; 4], f64)> = const { Cell::new(([0; 4], f64::INFINITY)) };
+    /// R168's difference list: the gate's stops classed against detection without it as [the
+    /// same stop, (γ) the same pose at another t, anything else], whether it is on, and the
+    /// greatest t detection without the gate took.
+    pub(crate) static GAMMA: Cell<([u64; 3], bool, f32)> = const { Cell::new(([0; 3], false, 0.0)) };
 }
 
 /// The screen's hook: the part, P, the threshold.
@@ -510,6 +519,10 @@ pub(crate) struct Sample {
     pub n: Vector,
     /// The witness on the part.
     pub point: Vector,
+    /// A point of the part relative to `at`, `f64`, and its error bound: PHYS-32's
+    /// `witness_rel` (1e-9) when certified, else `point − at` with `point`'s rounding and 1e-6.
+    pub w: [f64; 3],
+    pub w_err: f64,
 }
 
 impl Sample {
@@ -609,6 +622,7 @@ impl Kind {
 }
 
 /// One part in an advance.
+#[derive(Clone)]
 pub(super) struct PartState<'a> {
     entry: &'a QueryEntry,
     part: u32,
@@ -738,6 +752,8 @@ impl<'a> Ctx<'a> {
                     u,
                     n: Vector::new(u[0] as f32, u[1] as f32, u[2] as f32),
                     point: c.point,
+                    w: c.witness_rel,
+                    w_err: WITNESS_ERR,
                 }
             }
             None => {
@@ -772,6 +788,8 @@ impl<'a> Ctx<'a> {
                     u: if claimed { d3(n) } else { [f64::NAN; 3] },
                     n,
                     point,
+                    w: [0, 1, 2].map(|i| f64::from(point[i]) - f64::from(at32[i])),
+                    w_err: (0..3).map(|i| f64::from(ulp(point[i]))).sum::<f64>() + 1e-6 + 1e-9,
                 }
             }
         };
@@ -1006,14 +1024,27 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Whether the capsule's gap to the part is proven to fall to `level` somewhere on
-    /// `start + dir·x`, x in [0, len], by an upper bound: the distance from the core segment to
-    /// the sample's witness (a point of the part), less the radius, plus the witness's `f32`
-    /// rounding and 1e-6. The distance from a point to a translated segment is convex in x, so it
-    /// is evaluated at the ends and at each piece's own minimiser; a missed minimum only loses
-    /// the shortcut.
-    fn reaches(&self, s0: &Sample, start: Vector, dir: Vector, len: f32, level: f32) -> bool {
-        let (c, d, p) = (d3(start), d3(dir), d3(s0.point));
+    /// An upper bound on the capsule's gap to the part along `start + dir·x`, x in [0, len]: the
+    /// distance from the core segment to the sample's witness (a point of the part), less the
+    /// radius, plus the witness's `f32` rounding and 1e-6. The distance from a point to a
+    /// translated segment is convex in x, so its least value over [0, len] is at the ends or at a
+    /// piece's own minimiser; the bound and the candidate with the least value are returned.
+    fn upper(
+        &self,
+        s0: &Sample,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        rel: bool,
+    ) -> (impl Fn(f64) -> f64 + use<>, f64) {
+        // R159's form: the `f32` witness against the segment at the start, in world `f64`. R168's
+        // (`rel`): the sample's witness relative to its centre (`at` is the start for t = 0),
+        // against the segment relative to the centre, with the witness's own error bound.
+        let (c, d, p) = if rel {
+            ([0.0; 3], d3(dir), s0.w)
+        } else {
+            (d3(start), d3(dir), d3(s0.point))
+        };
         let a = [0, 1, 2].map(|i| c[i] + f64::from(self.capsule.segment.a[i]));
         let b = [0, 1, 2].map(|i| c[i] + f64::from(self.capsule.segment.b[i]));
         let ab = [0, 1, 2].map(|i| b[i] - a[i]);
@@ -1021,8 +1052,14 @@ impl<'a> Ctx<'a> {
         let pa = [0, 1, 2].map(|i| p[i] - a[i]);
         let pb = [0, 1, 2].map(|i| p[i] - b[i]);
         let len = f64::from(len);
+        let radius = f64::from(self.capsule.radius);
+        let pad: f64 = if rel {
+            s0.w_err
+        } else {
+            (0..3).map(|i| f64::from(ulp(s0.point[i]))).sum::<f64>() + 1e-6
+        };
         // The distance at x: the witness, moved by −dir·x, to the segment at the start.
-        let at = |x: f64| {
+        let at = move |x: f64| {
             let w = [0, 1, 2].map(|i| pa[i] - d[i] * x);
             let k = if ab2 > 0.0 {
                 (dot3(w, ab) / ab2).clamp(0.0, 1.0)
@@ -1048,12 +1085,66 @@ impl<'a> Ctx<'a> {
                 xs[6] = (paab - ab2) / dab;
             }
         }
-        let least = xs
-            .iter()
-            .map(|x| at(x.clamp(0.0, len)))
-            .fold(f64::INFINITY, f64::min);
-        let pad: f64 = (0..3).map(|i| f64::from(ulp(s0.point[i]))).sum::<f64>() + 1e-6;
-        least - f64::from(self.capsule.radius) + pad <= f64::from(level)
+        let (mut least, mut xl) = (f64::INFINITY, 0.0);
+        for x in xs {
+            let x = x.clamp(0.0, len);
+            let v = at(x);
+            if v < least {
+                (least, xl) = (v, x);
+            }
+        }
+        let _ = least;
+        (move |x: f64| at(x) - radius + pad, xl)
+    }
+
+    /// Whether the capsule's gap to the part is proven to fall to `level` somewhere on
+    /// `start + dir·x`, x in [0, len], by [`Self::upper`]; a missed minimum only loses the
+    /// shortcut.
+    fn reaches(&self, s0: &Sample, start: Vector, dir: Vector, len: f32, level: f32) -> bool {
+        let (up, xl) = self.upper(s0, start, dir, len, false);
+        up(xl) <= f64::from(level)
+    }
+
+    /// R168: the least `f32` t at or after where [`Self::upper`] first reaches the skin, when it
+    /// reaches the level within [0, len]. The gap is at most the bound, so the true first skin
+    /// crossing is at or before it.
+    fn upper_skin_crossing(
+        &self,
+        s0: &Sample,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        level: f32,
+    ) -> Option<f32> {
+        debug_assert!(s0.t == 0.0 && s0.at == d3(start));
+        let (up, xl) = self.upper(s0, start, dir, len, true);
+        if up(xl) > f64::from(level) {
+            return None;
+        }
+        let skin = f64::from(self.skin);
+        if up(0.0) <= skin {
+            return Some(0.0);
+        }
+        // The bound is convex: over at 0, at or under the skin at xl, so it crosses once in
+        // between. Bisection keeps up(lo) > skin ≥ up(hi).
+        let (mut lo, mut hi) = (0.0f64, xl);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            if up(mid) > skin {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let t = hi as f32;
+        Some(if f64::from(t) < hi {
+            f32::from_bits(t.to_bits() + 1)
+        } else {
+            t
+        })
     }
 
     /// Detection on one part, then placement.
@@ -1102,6 +1193,73 @@ impl<'a> Ctx<'a> {
             ps.kind = Kind::Placed;
             return Some(s0);
         }
+        // R168: approaching, the path proven to reach the level within the step, and every t up
+        // to where the upper bound reaches the skin assigns the start's pose. The true first
+        // skin crossing is no later, and `pose_at` is monotone in t on every axis, so any stop
+        // placement could take assigns this same pose: the stop is t = 0.
+        if approaching && mutant() != 40 && mutant() != 46 {
+            let gate = if mutant() == 45 {
+                s0.d - skin <= 6e-5 && self.reaches(&s0, start, dir, len, level)
+            } else {
+                self.upper_skin_crossing(&s0, start, dir, len, level)
+                    .is_some_and(|t| pose_at(start, dir, t) == pose_at(start, dir, 0.0))
+            };
+            if gate {
+                #[cfg(test)]
+                self.shadow_gate(ps, start, dir, len, s0);
+                ps.kind = Kind::Placed;
+                count(|c| c.pose_gate_stops += 1);
+                return Some(s0);
+            }
+        }
+        self.detect_bounded(ps, start, dir, len, s0)
+    }
+
+    /// R168's difference list, in tests: the stop detection without the gate would have taken,
+    /// on a copy of the part's state with every hook and counter restored, classed as the same
+    /// stop, (γ) the same pose at another t, or anything else.
+    #[cfg(test)]
+    fn shadow_gate(&self, ps: &PartState<'a>, start: Vector, dir: Vector, len: f32, s0: Sample) {
+        if !GAMMA.with(|g| g.get().1) {
+            return;
+        }
+        let counters = COUNTERS.with(Cell::get);
+        let cache = CACHE.with(|c| c.borrow().len());
+        let grader = GRADER.with(|g| g.borrow_mut().take());
+        let lines = LINE_LOG.with(|g| g.borrow_mut().take());
+        let mut copy = ps.clone();
+        let old = self.detect_bounded(&mut copy, start, dir, len, s0);
+        COUNTERS.with(|c| c.set(counters));
+        CACHE.with(|c| c.borrow_mut().truncate(cache));
+        GRADER.with(|g| *g.borrow_mut() = grader);
+        LINE_LOG.with(|g| *g.borrow_mut() = lines);
+        let class = match old {
+            Some(o) if o.t == 0.0 => 0,
+            Some(o) if pose_at(start, dir, o.t) == pose_at(start, dir, 0.0) => 1,
+            _ => 2,
+        };
+        GAMMA.with(|g| {
+            let (mut k, on, mut most) = g.get();
+            k[class] += 1;
+            if let Some(o) = old {
+                most = most.max(o.t);
+            }
+            g.set((k, on, most));
+        });
+    }
+
+    /// Detection's bounded queries and placement, after the shortcuts.
+    fn detect_bounded(
+        &self,
+        ps: &mut PartState<'a>,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        s0: Sample,
+    ) -> Option<Sample> {
+        let skin = self.skin;
+        let level = skin - TAU;
+        let prediction = skin + len + 1e-3;
         let budget = Cell::new(K - 1);
         match self.bound_part(
             ps,
@@ -1380,6 +1538,8 @@ impl<'a> Ctx<'a> {
                         u: [f64::NAN; 3],
                         n: -dir,
                         point: start,
+                        w: [0.0; 3],
+                        w_err: f64::INFINITY,
                     },
                     |g| Sample { t: 0.0, ..g },
                 );
@@ -1419,6 +1579,8 @@ impl<'a> Ctx<'a> {
                         u: [f64::NAN; 3],
                         n: -dir,
                         point: start,
+                        w: [0.0; 3],
+                        w_err: f64::INFINITY,
                     },
                     |l| Sample { t: p, ..l },
                 );

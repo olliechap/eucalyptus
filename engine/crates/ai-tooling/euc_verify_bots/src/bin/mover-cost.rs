@@ -11,7 +11,8 @@
 //! ≤ 8 µs with at most 4 part-queries a pawn-tick (today's casts there), and the wall's mean
 //! ≤ 15 µs. The ratio bars need today's controller beside the mover, which only the
 //! `test-faults` build has: `euc_physics`'s `phys25_cost` test. Run it on a host at a load
-//! under 1; the exit status is 1 when a bar fails.
+//! under 1; the exit status is 1 when a bar fails, or when `euc_physics::TEST_FAULTS` says the
+//! build has `test-faults` (R172(1)).
 
 #[path = "../../../../simulation/euc_physics/tests/support/phys25_scenes.rs"]
 mod phys25_scenes;
@@ -49,6 +50,13 @@ fn main() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(5);
+    // R172(1): a dependency that turns `test-faults` on must fail loudly, not measure the
+    // wrong build.
+    println!("euc_physics::TEST_FAULTS = {}", euc_physics::TEST_FAULTS);
+    if euc_physics::TEST_FAULTS {
+        eprintln!("euc_physics was built with test-faults: this is not the shipped build");
+        std::process::exit(1);
+    }
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("load average at the start: {}", load.trim());
     println!("| scene | offset (m) | warm allocations | mean µs | p99 µs | worst µs | part-queries per pawn-tick | worst 15-tick replay, pawn 0 (ms) | bar | verdict |");

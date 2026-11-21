@@ -147,6 +147,13 @@ pub(crate) struct Certified {
     pub normal_err: f64,
     /// The witness on the part's surface, world.
     pub point: Vector,
+    /// R168: a point of the part relative to the capsule's centre, world axes, `f64`: the core
+    /// witness (a convex combination of the part's points) moved `round` towards the capsule
+    /// along u. It is formed in the query's frame, which holds no large number, so its error
+    /// is `lc`'s rigid shift, the points' rounding and the rotation's: each ε-sized times the
+    /// part's size or the centre's distance from the part's origin, under 1e-12 at sizes and
+    /// coordinates up to a few km. The mover's upper bound on the gap along a move uses it.
+    pub witness_rel: D3,
     pub feature: Feature,
     /// GJK's iterations and how it ended.
     pub iters: u32,
@@ -1349,6 +1356,7 @@ pub(crate) fn contact_tuned(
         .fold([0.0; 3], |acc, (k, w)| {
             add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
         });
+    let witness_rel = rotate(pose2.rotation, add(witness, scale(u, poly.round)), false);
     let witness = add(add(witness, frame.lc), scale(u, -poly.round));
     let mut ps = [usize::MAX; 4];
     kept.iter().enumerate().for_each(|(i, k)| ps[i] = k.p);
@@ -1369,6 +1377,7 @@ pub(crate) fn contact_tuned(
         normal: rotate(pose2.rotation, u, false),
         normal_err: b.normal_err,
         point: f(to_world(witness)),
+        witness_rel,
         feature,
         iters,
         stop,
