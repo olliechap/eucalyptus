@@ -139,13 +139,16 @@ impl InputHistory {
         }
     }
 
+    /// The oldest tick the ring can still hold (`u64::MAX` while it is empty).
+    fn oldest_held(&self) -> u64 {
+        self.newest
+            .map_or(u64::MAX, |n| n.saturating_sub(self.slots.len() as u64 - 1))
+    }
+
     /// The frames held for `from..=to_inclusive`, oldest first, skipping ticks with none.
     pub fn range(&self, from: u64, to_inclusive: u64) -> impl Iterator<Item = &InputFrame> {
         // Only ticks the ring can still hold, so a wide range costs at most the ring.
-        let oldest_held = self
-            .newest
-            .map_or(u64::MAX, |n| n.saturating_sub(self.slots.len() as u64 - 1));
-        let from = from.max(oldest_held);
+        let from = from.max(self.oldest_held());
         let to = to_inclusive.min(self.newest.unwrap_or(0));
         (from..=to).filter_map(move |tick| self.get(tick))
     }
@@ -245,8 +248,10 @@ impl InputSender {
         let mut sent = SendOutcome::default();
         // Unsent frames older than the newest 12: already past for the server, their claims
         // dropped.
+        // Only ticks the ring still holds: a resync can move the newest tick up to the wire's
+        // range past the last send (#553 P5), and older ticks have no claims left.
         if let (Some(l), Some(first)) = (last_sent, frames.first()) {
-            for tick in l.saturating_add(1)..first.tick {
+            for tick in l.saturating_add(1).max(history.oldest_held())..first.tick {
                 sent.claims_dropped += history.claims(tick).as_slice().len() as u32;
             }
         }
@@ -663,6 +668,32 @@ mod tests {
         assert_eq!(sent.claims_dropped, 8, "ticks 11 to 18");
         let ticks: Vec<u64> = carried(&out, &schema()).iter().map(|(t, _)| *t).collect();
         assert_eq!(ticks, (19..=30).collect::<Vec<u64>>());
+    }
+
+    /// #553 P5: a resync can put the newest tick up to the wire's range past the last send; the
+    /// dropped-claim count looks only at ticks the ring holds, so the send returns at once.
+    #[test]
+    fn a_resync_far_past_the_last_send_does_not_spin() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let sender = InputSender::new(3);
+            let mut h = InputHistory::new(64);
+            let newest = crate::MAX_WIRE_TICK - 1;
+            for tick in newest - 29..=newest {
+                h.push(frame(tick)).unwrap();
+                assert!(h.set_claims(tick, claims(1, tick as u8)));
+            }
+            let mut out = Vec::new();
+            let sent = sender
+                .encode_since(&h, &TransportStats::default(), &schema(), Some(0), &mut out)
+                .unwrap();
+            let _ = tx.send((sent.frames, sent.claims_dropped));
+        });
+        let (frames, dropped) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the send did not return: it walked every tick since the last send");
+        assert_eq!(frames, MAX_SENT_FRAMES);
+        assert_eq!(dropped, 18, "the held ticks below the newest 12");
     }
 
     /// The widest schema: 64 buttons, 16 axes of 16 bits.

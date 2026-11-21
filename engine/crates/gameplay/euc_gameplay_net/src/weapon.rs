@@ -452,13 +452,15 @@ impl Resource for HitClaims {}
 ///
 /// It is also the window [`PredictedEffects::claim_allowed`] covers (NETC-44, H11). A too-old
 /// snap replays the numbers fired between the state's tick and the client's: the client's lead
-/// (`netcode.max_lead_ms`, at most 1 s) plus the state's age when it arrived. At 60 Hz, the only
-/// tick rate accepted, 512 ticks is 8.5 s, so every replay is covered unless no state of the
-/// weapon arrived for over 7.5 s; past that a replayed claim is counted unmatched, as before.
-pub const LEDGER_TICKS: u64 = 512;
+/// (`netcode.max_lead_ms`, at most 1 s) plus the state's age when it arrived, which a live
+/// connection bounds by `net.timeout_s` (10 s by default; #553 P3). At 60 Hz, the only tick rate
+/// accepted, 720 ticks is 12 s, so every replay is covered at the default timeout; a game that
+/// raises the timeout past 11 s can see a replayed claim after a state gap that long, counted
+/// unmatched, as before.
+pub const LEDGER_TICKS: u64 = 720;
 const _: () = assert!(
-    LEDGER_TICKS * 1000 / 60 >= 1000 + 7500,
-    "H11: the replay window"
+    LEDGER_TICKS * 1000 / 60 >= 1000 + 10_000,
+    "H11: the replay window covers the lead and the default connection timeout"
 );
 
 /// The ticks [`NetWeapon::fired`] remembers. The client's prediction history must fit in it

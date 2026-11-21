@@ -916,7 +916,7 @@ starve lag compensation; a policy's drop does not wait.
 > **From GAME-38's review (PR #365).** Replace the hitscan in `fire_one` for networked weapons with
 > the `LagCompensator` check. Origin and direction come from the server's own step at the input
 > tick; a claim's origin is checked within a tolerance and never trusted. The server drains the
-> client's `HitClaims` outbox (bounded to 512 ticks today, with nothing sending it): add the message
+> client's `HitClaims` outbox (bounded to `LEDGER_TICKS` today, with nothing sending it): add the message
 > that carries them and send each claim once.
 
 > **From NETC-05's review (PR #370).** Remote entities' `WorldTransform` is their newest server
@@ -3514,9 +3514,10 @@ snap always goes to the newest state).
 - **A counter reset** (H9). A server state whose counter is below a number the server confirmed
   at or before its tick means the counter started again on that entity: those confirmed keys are
   dropped, so the new shots claim.
-- **The window** (H11). Keys are kept `LEDGER_TICKS` (512, 8.5 s at 60 Hz), past the client's
-  lead (`netcode.max_lead_ms`, at most 1 s) plus any state age under 7.5 s; a const assertion
-  holds it.
+- **The window** (H11). Keys are kept `LEDGER_TICKS` (720, 12 s at 60 Hz), past the client's
+  lead (`netcode.max_lead_ms`, at most 1 s) plus a state gap up to the default connection
+  timeout (`net.timeout_s`, 10 s; #553 P3); a const assertion holds it. A game that raises the
+  timeout past 11 s can see a replayed claim after a gap that long; a person confirms this bound.
 - **`resim_first`** (H1, H4, H11) is read only from the ledger's flag: a key first pushed in a
   re-simulation, which plays no effect. Confirmed ones go into the soak's send record with the
   weapon's corrections and `claims_suppressed`, client side only (H3).
