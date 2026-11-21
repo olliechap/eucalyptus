@@ -526,9 +526,13 @@ The engine's own proof of the 2D opt-outs stays its client-level steps and `LEAN
   only when `git cat-file -e <rev>^{commit}` says it is missing, so a starter used once works
   offline. Git runs with `GIT_TERMINAL_PROMPT=0`, a 120 s timeout and no token; its own
   credential helpers apply. A failure names the URL and commit and how to give git a credential.
-  One retry when git reports a lock. Reads are `ls-tree` and `show` of that exact commit. A game
+  One retry when git reports a lock. Reads are `ls-tree -z` and `show` of that exact commit. A game
   gets the starter's `Cargo.toml`, `src/`, `tests/`, `examples/` and `content/`, and nothing
-  else.
+  else. The fetch runs with `transfer.fsckObjects`, and a starter that lists any path that is
+  absolute or has an empty, `.`, `..` or `.git` component (or a backslash or colon) is refused
+  before anything is written, so a crafted tree cannot write outside the game's folder (done
+  sweep `reviews/done-sweep/batch10-ruling-b.md` B1; test
+  `a_starter_path_that_leaves_the_games_folder_is_refused_with_nothing_written`).
 - Engine commit rules. By default a game from a template with a source is pinned to the engine
   commit the starter pins (`source.engine`); other games keep MCP-17's default. A fetched starter
   whose manifest pins another commit than `new-game.ron` records is refused. An explicit

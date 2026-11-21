@@ -385,6 +385,10 @@ fn queries_validate() {
         "(name: \"a\", generator: Ring(around: Querier, min_m: 5.0, max_m: 2.0, count: 8), tests: [])",
         "(name: \"a\", generator: Ring(around: Querier, min_m: 0.0, max_m: 2.0, count: 0), tests: [])",
         "(name: \"a\", generator: Grid(around: Querier, half_m: 20.0, spacing_m: 1.0), tests: [])",
+        // Ratios that wrap or saturate in integer arithmetic.
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 4611686018427387904.0, spacing_m: 1.0), tests: [])",
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 1.0, spacing_m: 1e-30), tests: [])",
+        "(name: \"a\", generator: Grid(around: Querier, half_m: 3.0e38, spacing_m: 1e-38), tests: [])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 0.0), tests: [])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 5.0), tests: [(test: PathCost, mode: Filter(min: 3.0, max: 1.0))])",
         "(name: \"a\", generator: Cover(around: Querier, radius_m: 5.0), tests: [(test: InFacingCone(of: Target, half_angle_deg: 200.0), mode: Score(weight: 1.0))])",
@@ -514,4 +518,87 @@ fn unreachable_targets_stay_within_the_budget() {
     }
     assert_eq!(spent, whole.evaluations);
     assert_eq!(got.unwrap(), whole);
+}
+
+#[test]
+fn a_negative_cover_radius_finds_nothing() {
+    let s = Scene::new();
+    let mut out = vec![];
+    for radius in [-0.5, -100.0, f32::NEG_INFINITY] {
+        s.cover.query(wp(20.0, 12.0), radius, &[], &mut out);
+        assert!(out.is_empty(), "{radius}");
+    }
+    // A real radius still finds cover.
+    s.cover.query(wp(20.0, 12.0), 30.0, &[], &mut out);
+    assert!(!out.is_empty());
+}
+
+#[test]
+fn a_query_built_in_code_that_validation_refuses_ends_empty() {
+    let s = Scene::new();
+    let c = ctx(wp(6.0, 12.0), wp(36.0, 12.0));
+    let built = |generator| EqsQueryDef {
+        name: "built".into(),
+        generator,
+        tests: vec![],
+    };
+    let refused = [
+        built(EqsGenerator::Ring {
+            around: EqsContext::Querier,
+            min_m: 0.0,
+            max_m: 4.0,
+            count: EQS_MAX_CANDIDATES + 1,
+        }),
+        built(EqsGenerator::Grid {
+            around: EqsContext::Querier,
+            half_m: 20.0,
+            spacing_m: 1.0,
+        }),
+        built(EqsGenerator::Cover {
+            around: EqsContext::Querier,
+            radius_m: -5.0,
+        }),
+        built(EqsGenerator::Grid {
+            around: EqsContext::Querier,
+            half_m: 2f32.powi(62),
+            spacing_m: 1.0,
+        }),
+        built(EqsGenerator::Grid {
+            around: EqsContext::Querier,
+            half_m: 1.0,
+            spacing_m: 1e-30,
+        }),
+    ];
+    for def in refused {
+        assert!(def.validate().is_err(), "{def:?}");
+        // Through the library, as a run.
+        let mut lib = EqsLibrary::default();
+        lib.add(def.clone());
+        let got = EqsRun::run(lib.get("built").unwrap(), c, &s.env());
+        assert!(
+            got.candidates.is_empty() && got.best.is_none(),
+            "{def:?}: {got:?}"
+        );
+        // Through the scheduler.
+        let mut sched = EqsScheduler::default();
+        let t = sched.submit(Arc::new(def.clone()), c);
+        let mut done = Vec::new();
+        for _ in 0..10 {
+            done.extend(sched.tick(&s.env()));
+        }
+        let got = &done.iter().find(|(k, _)| *k == t).expect("finished").1;
+        assert!(
+            got.candidates.is_empty() && got.best.is_none(),
+            "{def:?}: {got:?}"
+        );
+    }
+    // The same shapes within the limits still produce candidates.
+    let fine = built(EqsGenerator::Ring {
+        around: EqsContext::Querier,
+        min_m: 0.0,
+        max_m: 4.0,
+        count: 16,
+    });
+    let got = EqsRun::run(Arc::new(fine), c, &s.env());
+    assert!(!got.candidates.is_empty(), "{got:?}");
 }

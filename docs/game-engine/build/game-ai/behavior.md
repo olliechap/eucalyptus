@@ -134,6 +134,14 @@ a small library (cover from threat, flank point, retreat).
 
 **Review.** Queries run in the decide budget, sliced across ticks.
 
+**Fixed in the done sweep** (`reviews/done-sweep/batch10-ruling-b.md` B4). `CoverIndex::query`
+takes its cell range from the clamped radius, so a negative radius finds nothing instead of
+panicking in `BTreeMap::range`. A query definition built in code, added with `EqsLibrary::add` or
+started with `EqsScheduler::submit`, is checked with `EqsQueryDef::validate` before it generates,
+and one the check refuses ends empty, so an oversized ring or grid never allocates in the tick.
+Tests: `a_negative_cover_radius_finds_nothing` and
+`a_query_built_in_code_that_validation_refuses_ends_empty` (`tests/cover.rs`).
+
 ### BEH-07 Squads, combat library and difficulty tiers
 
 | Milestone | Size | Depends on | Status |
