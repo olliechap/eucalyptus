@@ -30,6 +30,8 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The counting allocator for the morph decode bound (ANIM-06).
+euc_memory = { workspace = true }
 euc_verify_harness = { workspace = true }
 # tests/socket_alloc.rs counts allocations.
 euc_memory = { workspace = true }
