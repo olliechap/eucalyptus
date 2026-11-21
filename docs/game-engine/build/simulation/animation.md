@@ -15,9 +15,9 @@
   machines, eased parameters), pure `AnimGraphInstance::evaluate`, speed-synced in-place playback,
   root motion, notifies, `TwoBoneIk`, `FootIk` with sole clamp and support line, `AnimationPlugin`
   after physics. Hashes match across worker counts. Root-motion yaw turns the pawn, foot probes cast
-  as one batch grouped by filter, and `reset_on_enter` restarts nested machines (ANIM-01, review).
+  as one batch grouped by filter, and `reset_on_enter` restarts nested machines (ANIM-01, done).
   `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
-  goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, review).
+  goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, done).
   Far characters evaluate at half or quarter rate and blend between turns, by distance to the
   viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
@@ -31,7 +31,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Gameplay applies root-motion yaw as well as translation; foot probes go out as one batch per
 tick (grouped by filter); a state can mark its nested machine `reset_on_enter`.
@@ -45,11 +45,13 @@ tick (grouped by filter); a state can mark its nested machine `reset_on_enter`.
 
 **Review.** `reset_on_enter` defaults to the current behaviour.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C9; record `reviews/done-sweep/ANIM-01.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
+
 ### ANIM-02 Reflection, spans, debug views and agent surface
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | REFL-02 | review |
+| M1 | M | REFL-02 | done |
 
 **Goal.** Runtime types derive `Reflect` (inspector and agents can read graph state), evaluation has
 `euc.animation.*` spans, debug draw shows skeletons and IK goals, and `anim.*` tools read and set
@@ -60,6 +62,8 @@ parameters and dump a pose.
 **Done when.** `cargo test -p euc_animation -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** No allocation added to `evaluate`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B6, with KERN-25 filed; record `reviews/done-sweep/ANIM-02.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ANIM-03 Montages and slot nodes
 

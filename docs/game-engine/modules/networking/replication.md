@@ -153,7 +153,7 @@
   reordered), full-state requests, and client claims. Server `tests/alloc.rs` stays at 0 with
   owned entities and slots set.
 
-**Done (netcode sinks, REPL-22, review).** `ReplicationSink` (`accepts(&RegisteredComponent,
+**Done (netcode sinks, REPL-22, done).** `ReplicationSink` (`accepts(&RegisteredComponent,
 owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) and
 `ReplicationClient::add_sink`:
 - **Routes.** Each component has an owned and an unowned route, built at `add_sink`. The first
@@ -182,10 +182,10 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Sinks cannot fail.** One that despawns its proxy skips the rest of that proxy's state.
 - **Counts:** `routed` and `routed_removed`.
 
-**Done (dense records and the send path, REPL-21, review).** No wire or behaviour change; every earlier test passes unchanged and `tests/alloc.rs` still counts 0.
+**Done (dense records and the send path, REPL-21, done).** No wire or behaviour change; every earlier test passes unchanged and `tests/alloc.rs` still counts 0.
 - **Per-client records.** Each view's records are 16 bytes of hot fields in a compact list: the NetEntity, `acked` and `covered` as the low 32 bits of their ticks (read back against the newest tick sent), and flags. Every time the send tick moves 2^30 past the last sweep, at once on a jump, stored ticks older than 2^30 are raised to that age, so none can alias; raising rather than clearing keeps idle entities covered. An open-addressed index (linear probing, at most 3/4 full) maps a NetEntity index to its slot in O(1), with the generation checked on every lookup. The `events` bookkeeping sits in a cold side table that only entities with event-stream state or a pending `Spawn` use.
 - **Server tables.** The NetEntity table and the entity-to-NetEntity map are arrays by index. The serialise-once cache finds a change by index, not by searching the change list.
-- **The send path.** `write_snapshot` copies cached bodies 64 bits at a time. Candidates go round-robin in index order, so a message's plan is put in wire order (groups by offset, then index) by a counting pass, with no sort per flush.
+- **The send path.** `write_snapshot` copies cached bodies 64 bits at a time. Candidates go round-robin in index order, so a message's plan is put in wire order (groups by offset, then index) by a counting pass, with no sort per flush. REPL-07 replaced the counting pass with a sort of each message's plan, since priority order is not index order; its cost is REPL-35's.
 - **Order.** Spawns and despawns keep NetEntity order; `Snapshot::entities` is in index order. The per-client walk looks each side up in the other instead of merging two trees.
 - **Memory.** At the P6 shape (150 clients holding 8,000 of 60,000 indices each) the hot records are 19.2 MB; the lookup tables add 6.4 MB, 25.6 MB in all (21.3 bytes per entity), inside the 64 MB server budget.
 - **Pinned bytes.** `every_payload_sent_is_pinned` asserts a digest of every payload a seeded session sends (both modes, loss, spawns, despawns, index reuse, ownership, oversize), generated on `main` before REPL-21. REPL-20 and REPL-07 reuse it.
@@ -197,7 +197,7 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Measured.** `SendReport::reliable_visits` counts the entities the reliable path looks at: 0 on a quiet tick (`a_quiet_tick_visits_no_entity`), and only a new entity when one spawns.
 - **Budget.** `bench_repl_16x60` 0.6 ms a tick (0.62 ms mean, against 0.63 to 0.66 ms on `main` the same hour), split gather 0.10 ms, reliable checks 0.20 ms, snapshot send path 0.33 ms. The bench changes state, not membership, so the walk REPL-20 removes was already skipped there; what is left on the reliable path is each client's comparison of 200 changed entities with its records. REPL-07 takes on the 0.4 ms limit.
 
-**Done (owned entities in every snapshot, REPL-24, review).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
+**Done (owned entities in every snapshot, REPL-24, done).** Each entity a client owns is a candidate in every snapshot to that client, sent as an empty delta entry when unchanged, so its sink (prediction) gets a server state every tick. Up to 8 a client a tick go, in round-robin order; the rest count in `owned_resends_deferred`. No wire change; unowned entities keep the empty-delta skip.
 
 **Done (RPCs and validators, REPL-05, done).** Wire version 4 and schema encoding 2, on the
 plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:

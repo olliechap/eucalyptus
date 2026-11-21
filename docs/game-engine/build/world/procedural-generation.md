@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, review), noise and mask nodes (PROC-05, review), erosion (PROC-06, review), hydrology and biomes (PROC-07, review), scatter (PROC-08, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -809,7 +809,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-07 | review |
+| P4 | M | PROC-07 | done |
 
 **Goal.** Graphs can scatter props and foliage: evenly spaced points thinned by density and
 exclusion masks and by other scatters, filtered by rules, and turned into placements with stable
@@ -901,7 +901,7 @@ In `tests/scatter.rs`: `points_keep_their_spacing_and_fill_the_region`,
 **Review.** No point depends on the tile it was computed in; ids are unique within a set and do not
 contain the seed or the tile; nothing iterates a hashed container (the buckets are `BTreeMap`s).
 
-**Built (review).** Provisional on: PROC-07 (review). Point sets, placements and five scatter
+**Built (review).** PROC-07 is done. Point sets, placements and five scatter
 nodes. Choices:
 
 - **Stable ids name a cell of the node's own lattice, not a tile and a local index.** The module spec
@@ -928,9 +928,11 @@ nodes. Choices:
   blends before the scatter).
 
 Still open:
-- Person check: approve the stable-ID rule (ids from the node's lattice cell) against the module
-  spec's "Overrides and stable IDs", which a person must update or reject.
-- Person check: approve the pinned scatter hash in `tests/scatter.rs`.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the stable-ID rule (ids from the node's lattice cell) against the module spec's "Overrides and stable IDs": met; approved, and the spec now describes it. OutputElementId::in_cell (points.rs:27 to :34) mixes only the node's stable id, the lattice cell and an index, never the seed or the tile; SpatialSet::new refuses a repeated id (points.rs:162); a kept element keeps its id and position through a density or scale change (ids_name_lattice_cells_and_survive_a_parameter_change, ci-logs/done-sweep/main-ci-cd2c9ecc.log L7196) and the scatter is the same for any tiling and lattice resolution (L7206; release ci-logs/done-sweep/extra-b15.log:253). Patches keyed by these ids are scoped by PROC-10. reviews/done-sweep/batch15-ruling-c.md C4.
+- Person check (delegated, Decision Maker, 2026-11-21): approve the pinned scatter hash in tests/scatter.rs: met; scatter_output_is_pinned (229 points, 75593e45…15f66f4) passes in debug (ci-logs/done-sweep/main-ci-cd2c9ecc.log L7202) and release (ci-logs/done-sweep/extra-b15.log:248); the scene is one poisson node with no mask or noise, and its bits come from integer hashing (HashRng, mix64), IEEE + − × ÷ and floor, and BLAKE3 over canonical order, with powi(2) only in distance comparisons (filed as PROC-19). reviews/done-sweep/batch15-ruling-c.md C4.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C4, with both person checks met (delegated), the module spec's stable-ID rule updated, the cross-OS hash run carried to VER-23, and PROC-18 and PROC-19 filed; its release run is `ci-logs/done-sweep/extra-b15.log`:98 to :263; record `reviews/done-sweep/PROC-08.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### PROC-09 Spline and highway nodes
 
@@ -949,7 +951,10 @@ Still open:
 | P4 | L | PROC-04, ADB-06 | todo |
 
 **Scope.** Baking graph output to assets with provenance, hand overrides that survive re-bakes, and
-orphan reports. Gate: the override survival test.
+orphan reports. Gate: the override survival test. Patches are keyed by the bake (graph instance and
+region) and the element's `OutputElementId`: ids are unique only within one node's output over one
+world lattice (PROC-08), and they survive a reseed while the element moves within its cell, so a
+patch records the element's position and the orphan report flags one that moved beyond its cell.
 
 **Spec.** Task slicing step 6.
 
@@ -1029,6 +1034,38 @@ server agree; the runtime budget holds.
 surface, whole-world regeneration under 10 minutes, runtime generation for online updates.
 
 **Spec.** Evolution path v3.
+
+### PROC-18 Scatter alignment to the ground and clustering
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PROC-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4), for What to build item
+7's "alignment, clustering", which PROC-08 did not build. A placement can align to the ground's
+normal (a weight between up and normal); a clustered scatter places parents, then children within a
+radius, with ids from the parent's cell and the child's index (the `index` argument
+`OutputElementId::in_cell` already has).
+
+**Tests.** Both pass the tiling gate; an aligned placement's up vector follows the weight.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (item 7).
+
+### PROC-19 Scatter distances without `powi`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PROC-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4, C10). `euc_procgen` is a
+shared crate whose output is pinned; Rust documents `powi`'s precision as unspecified.
+`src/nodes/scatter.rs`:195, :259 and :459 use `d * d` in place of `.powi(2)`.
+
+**Tests.** `scatter_output_is_pinned` is unchanged.
+
+**Review.** Nothing in `euc_procgen` calls `powi` or a platform transcendental on an output path.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (determinism).
 
 ## Module rules for implementers
 

@@ -47,7 +47,7 @@ texture; `IsoGpuPasses` runs ramps with the dither, sun-view shadows, ambient oc
 on the GPU; `GpuChunkCache` keeps baked chunk rasters on the device and draws exploration masks.
 Each matches the CPU per pixel on lavapipe.
 
-On the CPU path, from the first game's second round of feedback (ISO-08 and ISO-10, done; ISO-09, ISO-11 and ISO-12, review), each
+On the CPU path, from the first game's second round of feedback (ISO-08 to ISO-11, done; ISO-12, review), each
 off by default so frames that do not use it are unchanged:
 - Anchors: a `Draw` built with `Draw::new(..).with_anchor(p)` gives its texels a ground point
   that decides whether the object is seen, and a frame or `ChunkCache` with an under layer keeps
@@ -65,7 +65,7 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
-On the CPU path, from the game's third round of feedback (ISO-14, ISO-17 and ISO-18, done; ISO-15, ISO-16 and ISO-19, review), each off by
+On the CPU path, from the game's third round of feedback (ISO-14, ISO-15 and ISO-17 to ISO-19, done; ISO-16, review), each off by
 default:
 - Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
   optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after
@@ -73,7 +73,7 @@ default:
 - `Draw::with_side_paint` for a box's walls, a roof's gable ends and a cylinder's side; ground
   texels flagged `Texel::GROUND`; `IsoFrame::shadows_with` with a `ShadowPass` that marks only
   the chosen `ShadowReceivers` (all, ground, or paints) and can keep the marks already made,
-  with the sun's view framed on the casters.
+  with the sun's view framed on the casters. Flat paints share one code, so `Paints` tells ramps apart, not flat colours; only the ground pass sets `Texel::GROUND`, so a ground made of boxes needs `Paints`.
 - `ChunkCache::with_baked_shadows`: each chunk bakes the shadows of its own scenery and its
   neighbours' within `shadow_reach`, so only moving casters need a pass each frame.
 - `ChunkCache::compose_parallel`: compose by row bands over the job pool, the same texels as

@@ -14,7 +14,7 @@
   (`.meta` sidecars), `provenance.rs`, `record.rs`, `search.rs` (BM25), `sources.rs`
   (`SourceList` import and check), `validate.rs` (rules, budget profiles). Placeholder fallbacks
   live in `euc_asset_pipeline` (`placeholder.rs`, `Content`) with the cook's refusal of missing
-  references (ADB-03, review). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
+  references (ADB-03, done). `cache.rs` is the on-disk index cache `AssetDb::open` reads.
 - `AssetDb::record_write` records an agent's write as provenance; the engine MCP server's
   `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`,
   `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, done).
