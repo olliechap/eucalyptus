@@ -125,7 +125,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-05, NAV-04 | review |
+| P3a | L | BEH-05, NAV-04 | done |
 
 **Goal.** A cover cook processor and `CoverIndex`, plus an EQS runtime (generate, filter, score) with
 a small library (cover from threat, flank point, retreat).
@@ -143,6 +143,8 @@ started with `EqsScheduler::submit`, is checked with `EqsQueryDef::validate` bef
 and one the check refuses ends empty, so an oversized ring or grid never allocates in the tick.
 Tests: `a_negative_cover_radius_finds_nothing` and
 `a_query_built_in_code_that_validation_refuses_ends_empty` (`tests/cover.rs`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch10-ruling-b.md` B4 and its addendum B15 (c529742d clamps the cover radius and refuses unvalidated queries in the tick; daf48925 bounds the grid's size in f64 before any cast), and the Decision Maker's acceptance of the B15 fix; record `reviews/done-sweep/BEH-06.md`; merged in #537 (81f84b32), with its logs `ci-logs/b10-ci-c529742d.log`, `ci-logs/b10-dbg-c529742d.log`, `ci-logs/b10-mutations-c529742d.log`, `ci-logs/b10-mutations-5649bbdd.log`, `ci-logs/b10-targeted-5649bbdd.log`, `ci-logs/b10-targeted-77160db6.log`, `ci-logs/b10-targeted-4700b06a.log`. Every dependency is `done`.
 
 ### BEH-07 Squads, combat library and difficulty tiers
 
