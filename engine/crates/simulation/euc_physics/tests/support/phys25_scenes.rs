@@ -5,7 +5,7 @@
 //! dense floors, and row M's floors 1,088 m from their own origin; and one all-axes row, the crowd
 //! of 16 at (1000, 1000, 1000).
 //!
-//! Every offset is along x and z only, with the height near 0: the far-field case of R162, where
+//! Every other offset is along x and z only, with the height near 0: the far-field case of R162, where
 //! the axes' ulps differ (R164(3)).
 
 #![allow(dead_code)]
