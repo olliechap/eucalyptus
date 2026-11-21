@@ -163,7 +163,7 @@ lane golden; P4 traffic with zero lane departures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NAV-02, WPART-06, TERR-11, WPART-10 | review |
+| P4 | M | NAV-02, WPART-06, TERR-11, WPART-10 | done |
 
 **Goal.** Nav tiles stream with the world. A cell's tiles are cooked as one `"nav"` payload,
 world partition loads it with the cell, and the tiles go into the world's navmesh when the cell
@@ -317,9 +317,8 @@ reads a file or blocks, and a failed `on_loaded` leaves nothing staged or in the
 `NavCellData::decode` cannot panic or allocate far past the bytes given. No hash-ordered
 container decides the order tiles enter the mesh.
 
-**Built (review).** As above. Provisional on: NAV-02 (review), WPART-06 (review); it also
-uses `HeightGrid` (TERR-11, review) in its tests and the data-layer callbacks of WPART-10
-(review). Choices the module spec leaves open or that differ from its text, made here and for a
+**Built (review).** As above. It uses `HeightGrid` (TERR-11) in its tests and the data-layer
+callbacks of WPART-10. Choices the module spec leaves open or that differ from its text, made here and for a
 person to confirm:
 - **A third crate, `euc_nav_world`.** The spec names two crates and says `euc_nav` implements
   `CellPayloadKind`. `euc_nav` cannot depend on `euc_world`: the 2D starter's gate is a
@@ -355,7 +354,6 @@ person to confirm:
 Still open:
 - Person check (delegated, Decision Maker, 2026-11-21): the third crate euc_nav_world (required to keep euc_nav out of the 2D starter's world-free tree; the euc_audio_world pattern) and global (x, z, layer) tile keys counted from the world's corner (NavCellLayout::new caps keys at i32::MAX; tile_origin is exact in f64): met, reviews/done-sweep/batch13-ruling-b.md B1. The module spec's API sketch shows the built key when NAV-07 is marked.
 - Person check (delegated, Decision Maker, 2026-11-21): MNVC version 1 (magic, u16 version, u64 cell bits, then .mnav version 2 tiles; header, version, trailing bytes, cell and layout checked before staging): met, reviews/done-sweep/batch13-ruling-b.md B1.
-- NAV-07 is marked once TERR-11 and WPART-10 are done, with no further read (reviews/done-sweep/batch13-ruling-b.md B1).
 - **Cost of a cell arriving grows with the loaded mesh**: `NavMesh::refresh` re-resolves
   every link and recomputes components over every loaded polygon. One refresh a cell is
   fine for the tests' worlds; the budget row (tile stream-in ≤ 0.3 ms) needs an incremental
@@ -370,6 +368,8 @@ Still open:
   `radius_scale`, which `CellPayloadKind` does not have) are not built.
 - The board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B1, marked with TERR-11 with no further read as B1 rules (WPART-10 done in #546; `reviews/done-sweep/batch14-ruling-b.md` B3); record `reviews/done-sweep/NAV-07.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### NAV-08 Hierarchical pathfinding
 

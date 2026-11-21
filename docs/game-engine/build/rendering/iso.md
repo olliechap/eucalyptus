@@ -449,7 +449,7 @@ still matches the CPU on them. ISO-13 brings the new features to the GPU.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-06 | review |
+| P3c | M | ISO-06 | done |
 
 **Goal.** A house, tree or car appears whole once the ground it stands on has been seen, and
 until then the ground behind it shows: a hidden roof never hides newly seen road.
@@ -523,6 +523,8 @@ rule both `raster_band` and `ChunkCache::compose` use; `draw_parallel` splits bo
 the same bands. A frame without the layer skips a texel that is not nearer before building it,
 as before. Tests as listed; every earlier test, golden and bench passes unchanged (GPU tests
 skipped here: no adapter).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C2 (sample, passed); record `reviews/done-sweep/ISO-08.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-09 Flutter and decals in baked chunks
 
@@ -602,7 +604,7 @@ listed.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, ISO-03 | review |
+| P3c | S | ISO-06, ISO-03 | done |
 
 **Goal.** Textured terrain (grass, dirt, sand, road markings, water that moves) as the floor
 under everything, coloured per pixel by the game, live or baked.
@@ -661,6 +663,8 @@ impl ChunkCache {
 calls it once a pixel of its raster, at bake.
 
 **Built (review).** As above, in `ground.rs` and `bake.rs`. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C4; record `reviews/done-sweep/ISO-10.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-11 Cut-away and x-ray
 
@@ -984,7 +988,7 @@ sun needs a new cache.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-06, KERN-22 | review |
+| P3c | S | ISO-06, KERN-22 | done |
 
 **Goal.** `compose` split by row bands over the job pool, as `draw_parallel` is.
 
@@ -1015,6 +1019,8 @@ under and ground layers with flutter texels and baked shadows, in all four kerne
 cover it.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C6; record `reviews/done-sweep/ISO-17.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### ISO-18 Surface grain on ramp paint
 

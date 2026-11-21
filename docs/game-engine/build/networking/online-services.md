@@ -1173,6 +1173,26 @@ two-poll case).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join tokens).
 
+### ONLN-24 Fleet deployment beyond the local kind cluster
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ONLN-05, ONLN-18, PKG-16, PKG-17 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ONLN-05 ruling (`reviews/done-sweep/batch14-ruling-b.md` B2.5), for two of ONLN-05's
+Still open items no WP owned: an image label in the Fleet selector and a registry that is not
+`docker.io` (the deployment WP that bullet names), and the expansion ruling's checks of the
+subjects that can get, list or watch gameservers, of etcd encryption at rest, and of the
+`agones.dev` audit level.
+
+**Tests.** A Fleet with an image label in its selector and a registry that is not `docker.io`; a
+recorded check of the gameserver subjects, of etcd encryption at rest and of the audit level.
+
+**Review.** Holds the person check ONLN-05 carries here at its marking (B2.6): deploying anywhere
+but a local kind cluster stays a person's step.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (fleet).
+
 ## Module rules for implementers
 
 1. No secrets, tokens or keys in the repository.

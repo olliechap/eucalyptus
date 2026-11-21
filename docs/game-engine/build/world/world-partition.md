@@ -634,7 +634,7 @@ inflated. Sorting uses scores and ids only, so the plan is the same for any sour
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04 | review |
+| P4 | M | WPART-04 | done |
 
 **Goal.** The planner looks ahead of a moving source: it samples where the source is expected
 to be over the next seconds, wants the cells within the load radius of each sample, and gives
@@ -714,7 +714,7 @@ air horizon has no setting yet.
 **Review.** The gate fails with look-ahead off. No radius grew. The cells examined per tick
 stay bounded at any speed (the straight drive asserts under 1,500).
 
-**Built (review).** As above. Provisional on: WPART-04 (review). Choices made here:
+**Built (review).** As above. Choices made here:
 - **Sources report acceleration.** The spec's ground model is constant acceleration; without
   it a launch from rest and a fast bend both outrun a straight-line guess. The owner of the
   entity (a vehicle, a character controller) knows it; zero is a valid answer.
@@ -733,6 +733,8 @@ stay bounded at any speed (the straight drive asserts under 1,500).
   verification bots on the P4 world; those, and the `world.pop_in` metric, are WPART-14's.
 - Prefetch hints for the 4 to 12 s band (streaming loop step 6) are not sent: `euc_io` takes
   them by manifest target, which the bridge does not have yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C10, with WPART-29 filed for the spread through `det::sin` (C11); record `reviews/done-sweep/WPART-05.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### WPART-06 Activation pipeline and payload kinds
 
@@ -1281,7 +1283,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-08, APIPE-09 | review |
+| P4 | M | WPART-08, APIPE-09 | done |
 
 **Goal.** `HlodCooker::cook` builds the same proxies as `build_hlod` through the derived-data
 cache. Each proxy is a cook step keyed by what it is built from, so a cook reads the proxies
@@ -1381,7 +1383,7 @@ bytes, and the mesh bytes are checked against it. No step output depends on the 
 or on what else is in the cache. The gate test fails if a proxy's key takes in anything
 outside its own children (the whole source list, say).
 
-**Built (review).** As above. Provisional on: WPART-08 (review), APIPE-09 (review). Choices
+**Built (review).** As above. Choices
 made here, for a person to confirm:
 - **Keyed by content hashes, not by mesh bytes.** `StepInputs` takes bytes, and hashing every
   mesh of the world on every cook would cost what the cache is meant to save. The recipe names
@@ -1404,10 +1406,10 @@ made here, for a person to confirm:
   cooks a world yet), and reporting why a proxy was rebuilt.
 
 Still open:
-- Person check: measure the incremental rebuild on the P4 world's cook and compare with the
-  budget row (20 s target, 60 s hard limit); it has no bench here.
-- Person check: confirm per-host keys for HLOD proxies, or show the simplifier agrees across
-  the hosts the team cooks on and make the step strict.
+- Carried to WPART-28 (delegated review, Decision Maker, 2026-11-21): measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+- Person check (delegated, Decision Maker, 2026-11-21): per-host keys for HLOD proxies confirmed (host tag ARCH-OS plus maths fingerprint, euc_asset_pipeline cook.rs:709 to :720); a strict step waits for a cross-host agreement run: met, reviews/done-sweep/batch14-ruling-b.md B4.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B4, with the per-host check met (delegated) and WPART-28 filed for the rebuild measurement; record `reviews/done-sweep/WPART-19.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### WPART-20 HLOD at level 2 and above: impostors by reference
 
@@ -2550,7 +2552,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09 | review |
+| P4 | M | WPART-09 | done |
 
 **Goal.** A game turns the partition on with one plugin and its settings file, and can see
 what streaming is doing: how many cells are in each state, how many bytes are in flight,
@@ -2660,7 +2662,7 @@ game).
 tracked cells and over the cells in the sources' load radii. The plugin takes its locks in one
 order (partition, IO, world).
 
-**Built (review).** As above. Provisional on: WPART-09 (review). Choices made here:
+**Built (review).** As above. Choices made here:
 - **The partition owns the origin.** WPART-07 left `OriginPolicy` for a client plugin to
   drive; one `update` that rebases, plans and streams in a fixed order is harder to get wrong
   than three calls a game must order itself.
@@ -2684,11 +2686,12 @@ order (partition, IO, world).
   `DebugDraw` has no circle yet), editor panels (world-editor WPs), settings applied live.
 
 Still open:
-- Person check: the overlay in a viewport once something draws `DebugDraw` in the game
-  window, and whether the pop-in rule matches what a person sees on the P4 world.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): WPART-14: the overlay in a viewport once something draws DebugDraw in the game window, and whether the pop-in rule matches what a person sees on the P4 world.
 - The `fly_500` and `drive_300` bots on the P4 world. VER-06 built them on a generated world
   (`euc_verify_bots::streaming`, from these stats); a nightly gate in `verify/gates/engine.ron`
   and the P4 world are left.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C5, with its person check carried to VER-23; record `reviews/done-sweep/WPART-14.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### WPART-21 Agent surface
 
@@ -2968,6 +2971,40 @@ screenshots.
 
 Still open:
 - Person check: WPART-09: a look at proxies fading in a viewport once a render feature draws them, and the golden screenshots (module spec, Testing).
+
+### WPART-28 Cook a world's HLOD from `eucalyptus-cook` through the Cooker's runner
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-19 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
+world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
+proxy was rebuilt, and test `unpack` on damaged and crafted bytes.
+
+**Tests.** A fixture world cooked twice from the command, all hits the second time; rebuild
+reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+Still open:
+- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+
+### WPART-29 Look-ahead spread through `det::sin`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-05 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C10, C11). `euc_world` is
+a shared crate, and the server runs the look-ahead planner, whose wanted set and due ticks decide
+which gameplay cells a server requests and activates; `planner.rs`:224 takes the platform
+`f64::sin` of `(turn_rate × t).min(π/2)` for an `Air` source's spread. The spread becomes
+`det::sin(x as f32)` (it is stored as `f32` anyway).
+
+**Tests.** With strict mode on, an `Air` source's spreads equal the `det::sin` formula to the bit.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (look-ahead).
 
 ## Module rules for implementers
 
