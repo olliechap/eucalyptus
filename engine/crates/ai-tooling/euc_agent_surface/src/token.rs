@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
 
@@ -301,23 +302,53 @@ struct Usage {
     session_us: u64,
 }
 
+/// What tokens have used against their quotas, by token id.
+///
+/// A registry has one of its own unless it is given a shared one
+/// ([`Registry::with_token_ledger`](crate::Registry::with_token_ledger)): a server that makes a
+/// registry for each connection gives them all the same ledger, so a token's use is one count
+/// however many connections present it, and ending a connection gives nothing back. Clones
+/// share the one ledger. Use lives in memory: a new ledger, such as after a restart, starts
+/// every token from zero.
+///
+/// Only a token whose signature checks gets an entry, so the issuer bounds its size.
+///
+/// The per-minute count is checked and raised in one hold of the lock, so registries on
+/// several threads cannot pass it together. Image bytes and session time are checked before a
+/// call and counted after it, so calls that run at the same moment can each go over those two
+/// quotas by one call, as one call can within a single registry.
+#[derive(Clone, Debug, Default)]
+pub struct TokenLedger(Arc<Mutex<BTreeMap<[u8; 16], Usage>>>);
+
+impl TokenLedger {
+    /// An empty ledger.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The map, also after a thread panicked while holding it: the counts are plain integers
+    /// with nothing a panic can leave half done.
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<[u8; 16], Usage>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A registry's view of its caller's token: the claims, and what each token has used.
 #[derive(Clone, Debug)]
 pub(crate) struct Authority {
     pub verifier: TokenVerifier,
     pub token: Result<TokenClaims, TokenError>,
     /// Usage by token id. It outlives a presentation, so presenting a token again, or another
-    /// token in between, never gives back what the token has used. Only a token whose signature
-    /// checks gets an entry, so the issuer bounds the map.
-    usage: BTreeMap<[u8; 16], Usage>,
+    /// token in between, never gives back what the token has used.
+    pub usage: TokenLedger,
 }
 
 impl Authority {
-    pub fn new(verifier: TokenVerifier) -> Self {
+    pub fn new(verifier: TokenVerifier, usage: TokenLedger) -> Self {
         Self {
             verifier,
             token: Err(TokenError::Missing),
-            usage: BTreeMap::new(),
+            usage,
         }
     }
 
@@ -359,7 +390,10 @@ impl Authority {
             });
         }
         let quotas = claims.quotas;
-        let usage = self.usage.entry(claims.token_id).or_default();
+        // One hold of the lock from the checks to the count, so two registries that share the
+        // ledger cannot both take a minute's last call.
+        let mut ledger = self.usage.lock();
+        let usage = ledger.entry(claims.token_id).or_default();
         if now_ms.saturating_sub(usage.window_start_ms) >= 60_000 {
             usage.window_start_ms = now_ms;
             usage.window_calls = 0;
@@ -400,7 +434,8 @@ impl Authority {
         let Ok(claims) = &self.token else {
             return;
         };
-        let usage = self.usage.entry(claims.token_id).or_default();
+        let mut ledger = self.usage.lock();
+        let usage = ledger.entry(claims.token_id).or_default();
         if let Some(output) = output {
             let bytes: usize = output.images.iter().map(|image| image.bytes.len()).sum();
             usage.capture_bytes += bytes as u64;

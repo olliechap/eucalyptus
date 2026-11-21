@@ -6,12 +6,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use euc_agent_surface::{AuditLog, CallContext, Grants, Permission, Registry, TokenVerifier};
+use euc_agent_surface::{
+    AuditLog, CallContext, Grants, Permission, Registry, TokenLedger, TokenVerifier,
+};
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
-    engine_registry, http_bind, load_audit_settings, process_registry, replay_calls, replay_grants,
-    serve_registry, DevIssuer, HttpServer, McpServer, ProcessConfig, StudioWatch, TokenSettings,
-    HTTP_PATH,
+    engine_registry, http_bind, http_session_idle_s, load_audit_settings, process_registry,
+    replay_calls, replay_grants, serve_registry, DevIssuer, HttpAuth, HttpServer, McpServer,
+    ProcessConfig, StudioWatch, TokenSettings, HTTP_PATH,
 };
 
 // Counts every allocation by tag, so `mem_report` and `mem_leak_diff` see the server's memory.
@@ -24,8 +26,9 @@ eucalyptus-mcp: the Eucalyptus engine's tools for agents
 Usage:
   eucalyptus-mcp serve [--root DIR] [--read-only] [TOKEN]   Serve MCP over stdio. Harnesses run this.
       [--http [ADDR]]                                       Serve streamable HTTP at ADDR/mcp instead
-                                                            (default: mcp.http_bind). Loopback only
-                                                            unless TOKEN is required.
+                                                            (default: mcp.http_bind). Loopback only,
+                                                            unless every client presents its own
+                                                            token (--token-key with no --token).
   eucalyptus-mcp tools [--root DIR] [--read-only] [TOKEN]   List the tools.
   eucalyptus-mcp call TOOL [JSON] [--root DIR] [TOKEN]      Run one tool and print its result.
   eucalyptus-mcp setup HARNESS [--root DIR]                 Print the config that connects a harness.
@@ -43,6 +46,18 @@ TOKEN runs every call under a capability token:
   --token-key HEX [--token TOKEN]   Check tokens from the issuer with this public key. Without
                                     --token, the client sends one in initialize _meta as
                                     eucalyptus/token.
+
+Over HTTP:
+  No TOKEN, --task, or --token-key with --token: no client presents anything, so anyone who can
+  reach the port has the server's grants. Loopback only; never forward the port.
+  --token-key with no --token: every client sends its own token as `Authorization: Bearer` on
+  initialize. For use from another machine, run this way, preferably on loopback behind a
+  tunnel you set up (SSH or WireGuard).
+  This server has no TLS. On an address other than loopback, the client's token and every
+  session id cross the network in clear: anyone on the path can take the token and use it,
+  against any server that trusts its key, until it expires (mcp.token_ttl_s). Bind beyond
+  loopback only on a network you trust, with a short token lifetime. Anyone who can reach the
+  port can also stall the server, which answers one request at a time.
 
 --root is the project folder (default: the current folder).
 --read-only hides tools that change the project, such as tasks_update, and every
@@ -162,23 +177,26 @@ struct TokenArgs {
     token: Option<String>,
 }
 
-/// How each served registry is made: the same audit sealer for the whole run, and the token
-/// mode the arguments ask for.
+/// How each served registry is made: the same audit sealer and the same count of token quota
+/// use for the whole run, and the token mode the arguments ask for.
 struct Maker {
     root: PathBuf,
     grants: Grants,
     sealer: Arc<DevIssuer>,
+    /// What each token has used, shared by every registry this run makes, so a token's quotas
+    /// are one count however many HTTP sessions use it (MCP-27).
+    ledger: TokenLedger,
     mode: TokenMode,
 }
 
 enum TokenMode {
     /// The server's grants alone.
     Open,
-    /// A key made for this run; each registry gets a token for `task` with `scopes`.
+    /// A key made for this run, and the one token it issued for the task: every registry runs
+    /// under that token.
     Task {
-        issuer: DevIssuer,
-        task: String,
-        scopes: Grants,
+        verifier: TokenVerifier,
+        token: String,
     },
     /// Tokens from the issuer with this key, given with `--token` or sent by the client.
     Key {
@@ -206,14 +224,27 @@ impl Maker {
                 TokenMode::Open
             }
             (Some(_), Some(_)) => return Err("use --task or --token-key, not both".into()),
-            (Some(task), None) => TokenMode::Task {
-                issuer: DevIssuer::generate()?,
-                task: task.clone(),
-                scopes: match &auth.grant {
+            (Some(task), None) => {
+                let scopes = match &auth.grant {
                     Some(list) => parse_scopes(list)?,
                     None => grants.clone(),
-                },
-            },
+                };
+                // One token for the task, however many registries the run makes.
+                let issuer = DevIssuer::generate()?;
+                let settings = TokenSettings::load(root);
+                let (token, claims) = issuer.issue(task, "eucalyptus-mcp", scopes, settings)?;
+                let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
+                eprintln!(
+                    "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
+                    claims.id_hex(),
+                    scopes.join(", "),
+                    settings.ttl_s
+                );
+                TokenMode::Task {
+                    verifier: issuer.verifier(),
+                    token,
+                }
+            }
             (None, Some(key)) => TokenMode::Key {
                 verifier: TokenVerifier::from_hex(key)
                     .ok_or("--token-key needs a 64-digit hex ed25519 public key")?,
@@ -224,13 +255,22 @@ impl Maker {
             root: root.to_path_buf(),
             grants,
             sealer: Arc::new(sealer),
+            ledger: TokenLedger::new(),
             mode,
         })
     }
 
-    /// Whether registries need a capability token.
-    fn token_required(&self) -> bool {
-        !matches!(self.mode, TokenMode::Open)
+    /// Who presents a token when the registries are served over HTTP. Only a server that
+    /// checks tokens and holds none itself has each client present its own; in every other
+    /// mode no client presents anything, so the server must stay on loopback.
+    fn http_auth(&self) -> HttpAuth {
+        match &self.mode {
+            TokenMode::Key {
+                verifier,
+                token: None,
+            } => HttpAuth::ClientToken(verifier.clone()),
+            TokenMode::Open | TokenMode::Task { .. } | TokenMode::Key { .. } => HttpAuth::Local,
+        }
     }
 
     /// A served registry, with a token verifier and token when the arguments ask for one.
@@ -242,29 +282,19 @@ impl Maker {
         }
         match &self.mode {
             TokenMode::Open => Ok(registry),
-            TokenMode::Task {
-                issuer,
-                task,
-                scopes,
-            } => {
-                let settings = TokenSettings::load(&self.root);
-                let (token, claims) =
-                    issuer.issue(task, "eucalyptus-mcp", scopes.clone(), settings)?;
-                let mut registry = registry.with_token_verifier(issuer.verifier());
+            TokenMode::Task { verifier, token } => {
+                let mut registry = registry
+                    .with_token_verifier(verifier.clone())
+                    .with_token_ledger(self.ledger.clone());
                 registry
-                    .present_token(&token)
+                    .present_token(token)
                     .map_err(|err| err.to_string())?;
-                let scopes: Vec<&str> = claims.scopes.iter().map(Permission::as_str).collect();
-                eprintln!(
-                    "eucalyptus-mcp: token {} for task {task}: {}; expires in {} s",
-                    claims.id_hex(),
-                    scopes.join(", "),
-                    settings.ttl_s
-                );
                 Ok(registry)
             }
             TokenMode::Key { verifier, token } => {
-                let mut registry = registry.with_token_verifier(verifier.clone());
+                let mut registry = registry
+                    .with_token_verifier(verifier.clone())
+                    .with_token_ledger(self.ledger.clone());
                 if let Some(token) = token {
                     registry
                         .present_token(token)
@@ -307,8 +337,8 @@ fn serve(
             "--http needs an address: pass --http 127.0.0.1:PORT or set mcp.http_bind in config/engine-mcp.ron",
         )?;
         let maker = Maker::new(root, grants, auth)?;
-        let token_required = maker.token_required();
-        let mut server = HttpServer::bind(&bind, token_required, move || maker.make())?;
+        let mut server = HttpServer::bind(&bind, maker.http_auth(), move || maker.make())?
+            .with_session_idle_s(http_session_idle_s(root));
         let addr = server.local_addr().map_err(|err| err.to_string())?;
         eprintln!(
             "eucalyptus-mcp: serving {} over HTTP at http://{addr}{HTTP_PATH}",
@@ -446,5 +476,169 @@ fn tidy(path: PathBuf) -> PathBuf {
     match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
         Some(plain) => PathBuf::from(plain),
         None => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use euc_agent_surface::Quotas;
+    use euc_engine_mcp::check_bind;
+
+    fn maker(task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
+        // A folder with no project: nothing is read from it or written to it.
+        let root = std::env::temp_dir().join(format!("euc_mcp_maker_{}", std::process::id()));
+        maker_at(&root, task, key, token)
+    }
+
+    fn maker_at(root: &Path, task: Option<&str>, key: Option<&str>, token: Option<&str>) -> Maker {
+        let auth = TokenArgs {
+            task: task.map(str::to_string),
+            grant: None,
+            key: key.map(str::to_string),
+            token: token.map(str::to_string),
+        };
+        Maker::new(root, Grants::all(), &auth).unwrap()
+    }
+
+    fn hex(key: [u8; 32]) -> String {
+        key.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The time the quota test's registries read: fixed, so no minute ends during the test.
+    static QUOTA_NOW_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn quota_now() -> u64 {
+        QUOTA_NOW_MS.load(Ordering::SeqCst)
+    }
+
+    /// Calls `engine_status` in each registry in turn until one is refused for the minute's
+    /// quota, and returns how many calls were let through.
+    fn calls_before_the_quota(registries: &mut [Registry]) -> usize {
+        for n in 0..1000 {
+            let registry = &mut registries[n % registries.len()];
+            let result = registry.call(
+                "engine_status",
+                &serde_json::json!({}),
+                &CallContext::new("t"),
+            );
+            if let Err(error) = result
+                && error.code() == "quota_exceeded"
+            {
+                assert!(
+                    error.to_string().contains("mcp.quota_calls_per_min"),
+                    "{error}"
+                );
+                return n;
+            }
+        }
+        panic!("no call was refused");
+    }
+
+    /// MCP-27: every registry a run makes counts against one ledger, so a client cannot get a
+    /// token's quota again by opening another session.
+    #[test]
+    fn a_runs_registries_share_one_ledger() {
+        #[allow(clippy::disallowed_methods)]
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        // A little after now, so the tokens issued below are already valid at that time.
+        QUOTA_NOW_MS.store(now_ms + 2000, Ordering::SeqCst);
+
+        // --token-key: two clients' registries, each given the same token of one call a minute.
+        let issuer = DevIssuer::generate().unwrap();
+        let settings = TokenSettings {
+            quotas: Quotas {
+                calls_per_min: 1,
+                ..Quotas::default()
+            },
+            ..TokenSettings::default()
+        };
+        let (token, _) = issuer
+            .issue("MCP-27", "test", Grants::all(), settings)
+            .unwrap();
+        let clients = maker(None, Some(&hex(issuer.verifier().key())), None);
+        let mut registries: Vec<Registry> = (0..2)
+            .map(|_| {
+                let mut registry = clients.make().unwrap().with_clock(quota_now);
+                registry.present_token(&token).unwrap();
+                registry
+            })
+            .collect();
+        assert_eq!(calls_before_the_quota(&mut registries), 1);
+
+        // --task: the run's own token, with the least quota the setting allows (10 a minute).
+        let root = std::env::temp_dir().join(format!("euc_mcp_maker_quota_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::write(
+            root.join("config/engine-mcp.ron"),
+            r#"{"mcp.quota_calls_per_min": 10}"#,
+        )
+        .unwrap();
+        let task = maker_at(&root, Some("MCP-27"), None, None);
+        let mut registries: Vec<Registry> = (0..2)
+            .map(|_| task.make().unwrap().with_clock(quota_now))
+            .collect();
+        assert_eq!(calls_before_the_quota(&mut registries), 10);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// M1: only `--token-key` with no `--token` has each client present its own token, so only
+    /// it may bind an address that is not loopback. The allowed case is checked here and not by
+    /// starting the binary, so no test listens on every interface.
+    #[test]
+    fn only_client_tokens_may_bind_beyond_loopback() {
+        let issuer = DevIssuer::generate().unwrap();
+        let key: String = issuer
+            .verifier()
+            .key()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (token, _) = issuer
+            .issue("MCP-04", "test", Grants::all(), TokenSettings::default())
+            .unwrap();
+        let local = [
+            ("no flags", maker(None, None, None)),
+            ("--task", maker(Some("MCP-04"), None, None)),
+            (
+                "--token-key with --token",
+                maker(None, Some(&key), Some(&token)),
+            ),
+        ];
+        for (mode, maker) in &local {
+            let auth = maker.http_auth();
+            assert!(matches!(auth, HttpAuth::Local), "{mode}");
+            for open in ["0.0.0.0:0", "[::]:0"] {
+                let refused = check_bind(open, &auth).unwrap_err();
+                assert!(refused.contains("token of its own"), "{mode}: {refused}");
+            }
+            assert!(check_bind("127.0.0.1:0", &auth).is_ok(), "{mode}");
+        }
+        let clients = maker(None, Some(&key), None);
+        let auth = clients.http_auth();
+        assert!(
+            matches!(&auth, HttpAuth::ClientToken(verifier) if verifier.key() == issuer.verifier().key())
+        );
+        for bind in ["0.0.0.0:0", "[::]:0", "127.0.0.1:0"] {
+            assert!(check_bind(bind, &auth).is_ok(), "{bind}");
+        }
+        // That server's registries check tokens and hold none: nothing is presented for a client.
+        let registry = clients.make().unwrap();
+        assert!(registry.needs_token() && registry.token().is_none());
+    }
+
+    /// MCP-27: `--task` issues its token once, and every registry of the run runs under it.
+    #[test]
+    fn a_task_run_has_one_token() {
+        let maker = maker(Some("MCP-27"), None, None);
+        let first = maker.make().unwrap().token().unwrap().token_id;
+        let second = maker.make().unwrap().token().unwrap().token_id;
+        assert_eq!(first, second);
     }
 }
