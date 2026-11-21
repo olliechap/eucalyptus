@@ -168,7 +168,8 @@ is ready (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
 `a_registry_that_does_not_check_the_token_is_never_served`, `idle_sessions_are_evicted`,
 `a_session_ends_when_its_token_expires`, `idle_setting_is_read`,
 `an_endless_header_line_is_refused_early`, `a_trickling_request_meets_the_deadline`,
-`a_slow_call_still_gets_its_reply`, `a_foreign_host_is_refused_in_local_mode`.
+`a_slow_call_still_gets_its_reply`, `a_refused_request_with_a_body_still_gets_its_reply`,
+`a_foreign_host_is_refused_in_local_mode`.
 
 **Settings.** `mcp.http_bind` and `mcp.http_session_idle_s` live.
 
@@ -1151,6 +1152,10 @@ pool of reader threads, each under the 30 s deadline, hands complete, authentica
 the serving thread, with a cap on open connections per peer. This changes the server's concurrency
 model: `TokenLedger` already raises the per-minute count in one hold of its lock, and image bytes
 and session time may then overrun by one call for each call running at the same moment.
+
+One connection with no token holds the thread for at most about 62 s: 30 s to send its head, up
+to 30 s to take its reply, and 2 s for the server to take a refused body
+(`reviews/mcp04-mcp27-pr530-review.md` S16); the test's figures use that.
 
 `serve` also returns on the first `accept` error. On macOS and the BSDs a peer that resets its
 connection before it is accepted makes `accept` return `ECONNABORTED`, so a client with no token
