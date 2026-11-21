@@ -325,3 +325,100 @@ fn reuse_across_calls_and_a_shape_change_is_caught() {
     assert_eq!(bad_under(0), 0);
     assert!(bad_under(32) > 0, "mutant 32 not caught");
 }
+
+/// Review addendum 19: detection's shortcut at the skin stops at t = 0 only when an upper bound
+/// proves the path reaches the level, and then its outputs are bit for bit the ones without it
+/// (mutant 40 turns it off). Over 20,000 of R26's property paths and the whole moves of an open
+/// field, a wall, stairs and a box's top edge, at 0 and 1,088 m: every advance's t, pose and stop,
+/// and every move's position, are equal; the shortcut saves queries.
+#[test]
+fn the_proven_shortcut_changes_no_output() {
+    let settings = MoveSettings::default();
+    let shape = CharacterShape::default();
+    let saved = std::cell::Cell::new(0i64);
+    let both = |f: &dyn Fn() -> Vec<u32>| {
+        let _ = mover::take_counters();
+        let on = f();
+        let q_on = mover::take_counters().queries;
+        mover::MUTANT.with(|c| c.set(40));
+        let off = f();
+        mover::MUTANT.with(|c| c.set(0));
+        let q_off = mover::take_counters().queries;
+        saved.set(saved.get() + q_off as i64 - q_on as i64);
+        assert_eq!(on, off);
+    };
+    let (mut seed, mut done) = (0u64, 0u32);
+    while done < 20_000 {
+        seed += 1;
+        let Some((w, c, dir, mv, _)) = super::rows::r26_prop_case(seed, &shape) else {
+            continue;
+        };
+        done += 1;
+        let q = w.query();
+        let ctx = ctx_of(&q, &shape, &settings);
+        both(&|| {
+            mover::begin_call();
+            let a = ctx.advance(c, dir, mv, None);
+            let mut v = vec![a.t.to_bits(), u32::from(a.stop.is_some())];
+            v.extend([a.pose.x, a.pose.y, a.pose.z].map(f32::to_bits));
+            if let Some(s) = a.stop {
+                v.push(s.t.to_bits());
+            }
+            v
+        });
+    }
+    for off in [0.0, 1088.0] {
+        let mut bodies = vec![(
+            wp(off, -0.5, off),
+            Quat::IDENTITY,
+            ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0)),
+        )];
+        bodies.push((
+            wp(off + 4.0, 2.0, off),
+            Quat::IDENTITY,
+            ShapeRef::cuboid(Vec3::new(0.5, 2.0, 10.0)),
+        ));
+        for i in 0..6 {
+            let h = 0.15 * f64::from(i + 1);
+            bodies.push((
+                wp(off - 6.0 - 0.5 * f64::from(i), h, off),
+                Quat::IDENTITY,
+                ShapeRef::cuboid(Vec3::new(0.25, h as f32, 3.0)),
+            ));
+        }
+        let w = world_of(&bodies);
+        let q = w.query();
+        for (from, step) in [
+            ((off, off), Vector::new(0.05, -0.05, 0.02)),
+            ((off + 2.0, off - 3.0), Vector::new(0.06, -0.03, 0.03)),
+            ((off - 3.0, off), Vector::new(-0.06, -0.06, 0.0)),
+            ((off + 1.0, off + 1.0), Vector::new(-0.04, 0.0, -0.05)),
+        ] {
+            both(&|| {
+                let (res, _, _) = run_ticks(
+                    &q,
+                    &shape,
+                    &settings,
+                    wp(from.0, f64::from(shape.skin), from.1),
+                    |i| {
+                        if (i / 100) % 2 == 0 {
+                            step
+                        } else {
+                            -step + Vector::Y * (2.0 * step.y)
+                        }
+                    },
+                    400,
+                );
+                res.iter()
+                    .flat_map(|m| [m.position.0.x, m.position.0.y, m.position.0.z])
+                    .flat_map(|x| [x.to_bits() as u32, (x.to_bits() >> 32) as u32])
+                    .collect()
+            });
+        }
+    }
+    assert!(
+        saved.get() > 1_000,
+        "the shortcut saved {} queries",
+        saved.get()
+    );
+}

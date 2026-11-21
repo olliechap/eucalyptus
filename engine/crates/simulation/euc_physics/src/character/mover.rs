@@ -132,6 +132,15 @@ fn take_parts<'a>() -> Vec<PartState<'a>> {
     recycle(PARTS.with(Cell::take))
 }
 
+/// A buffer from `pool`, with room for at least `room` items: the pool hands its buffers out in
+/// turn, so each is sized once for a busy part rather than grown again whenever a busy part
+/// draws a small one (R84(1)).
+fn pooled<T>(pool: &'static std::thread::LocalKey<RefCell<Vec<Vec<T>>>>, room: usize) -> Vec<T> {
+    let mut v = pool.with(|p| p.borrow_mut().pop()).unwrap_or_default();
+    v.reserve(room);
+    v
+}
+
 /// Puts a part state's buffers back.
 fn give_part(ps: PartState<'_>) {
     let (mut l, mut s) = (ps.lines, ps.samples);
@@ -702,8 +711,8 @@ impl<'a> Ctx<'a> {
             entry: e,
             part,
             kind: Kind::Clear,
-            lines: LINES.with(|p| p.borrow_mut().pop()).unwrap_or_default(),
-            samples: SAMPLES.with(|p| p.borrow_mut().pop()).unwrap_or_default(),
+            lines: pooled(&LINES, 16),
+            samples: pooled(&SAMPLES, 8),
             faces: [(
                 Line {
                     t: 0.0,
@@ -877,6 +886,56 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether the capsule's gap to the part is proven to fall to `level` somewhere on
+    /// `start + dir·x`, x in [0, len], by an upper bound: the distance from the core segment to
+    /// the sample's witness (a point of the part), less the radius, plus the witness's `f32`
+    /// rounding and 1e-6. The distance from a point to a translated segment is convex in x, so it
+    /// is evaluated at the ends and at each piece's own minimiser; a missed minimum only loses
+    /// the shortcut.
+    fn reaches(&self, s0: &Sample, start: Vector, dir: Vector, len: f32, level: f32) -> bool {
+        let (c, d, p) = (d3(start), d3(dir), d3(s0.point));
+        let a = [0, 1, 2].map(|i| c[i] + f64::from(self.capsule.segment.a[i]));
+        let b = [0, 1, 2].map(|i| c[i] + f64::from(self.capsule.segment.b[i]));
+        let ab = [0, 1, 2].map(|i| b[i] - a[i]);
+        let ab2 = dot3(ab, ab);
+        let pa = [0, 1, 2].map(|i| p[i] - a[i]);
+        let pb = [0, 1, 2].map(|i| p[i] - b[i]);
+        let len = f64::from(len);
+        // The distance at x: the witness, moved by −dir·x, to the segment at the start.
+        let at = |x: f64| {
+            let w = [0, 1, 2].map(|i| pa[i] - d[i] * x);
+            let k = if ab2 > 0.0 {
+                (dot3(w, ab) / ab2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let e = [0, 1, 2].map(|i| w[i] - ab[i] * k);
+            dot3(e, e).sqrt()
+        };
+        let mut xs = [0.0, len, dot3(pa, d), dot3(pb, d), 0.0, 0.0, 0.0];
+        let (dab, paab) = (dot3(d, ab), dot3(pa, ab));
+        if ab2 > 0.0 {
+            // The interior piece: the distance to the segment's line, a quadratic in x.
+            let dp = [0, 1, 2].map(|i| d[i] - ab[i] * dab / ab2);
+            let wp = [0, 1, 2].map(|i| pa[i] - ab[i] * paab / ab2);
+            let dp2 = dot3(dp, dp);
+            if dp2 > 0.0 {
+                xs[4] = dot3(wp, dp) / dp2;
+            }
+            // Where the nearest point leaves the interior, at either end.
+            if dab != 0.0 {
+                xs[5] = paab / dab;
+                xs[6] = (paab - ab2) / dab;
+            }
+        }
+        let least = xs
+            .iter()
+            .map(|x| at(x.clamp(0.0, len)))
+            .fold(f64::INFINITY, f64::min);
+        let pad: f64 = (0..3).map(|i| f64::from(ulp(s0.point[i]))).sum::<f64>() + 1e-6;
+        least - f64::from(self.capsule.radius) + pad <= f64::from(level)
+    }
+
     /// Detection on one part, then placement.
     fn detect(
         &self,
@@ -911,6 +970,17 @@ impl<'a> Ctx<'a> {
                 Kind::BandStart
             };
             return approaching.then_some(s0);
+        }
+        // Already at the skin, approaching, and the path proven to reach the level within the
+        // step by an upper bound on the gap (review addendum 19): placement would return this
+        // sample, so it is returned without the bound's queries.
+        if approaching
+            && s0.d - skin <= STOP_EPS
+            && mutant() != 40
+            && self.reaches(&s0, start, dir, len, level)
+        {
+            ps.kind = Kind::Placed;
+            return Some(s0);
         }
         let budget = Cell::new(K - 1);
         match self.bound_part(

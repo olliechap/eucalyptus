@@ -2368,7 +2368,7 @@ fn rows_r22_same_patch() {
 /// 1,088 m, a capsule placed at a drawn gap (above the skin, in the band, or well clear) on its
 /// front side, a random move towards it. Returns the world, the start (local), the move and the
 /// start class.
-fn r26_prop_case(
+pub(crate) fn r26_prop_case(
     seed: u64,
     shape: &CharacterShape,
 ) -> Option<(PhysicsWorld, Vector, Vector, f32, &'static str)> {
