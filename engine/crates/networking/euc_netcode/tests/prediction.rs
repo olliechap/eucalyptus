@@ -181,15 +181,15 @@ struct ShotTag {
 }
 impl Component for ShotTag {}
 
-/// A predicted component on the event stream (NETC-28): the server sends it only when it
-/// changes, so a change in a skipped state is never sent again. No system changes it.
+/// A predicted component on the snapshot stream that no system changes: only the server does
+/// (NETC-28, NETC-31). A predicted component on the event stream does not compile (NETC-31).
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = event, condition = All)]
+#[replicated(stream = snapshot, condition = All)]
 #[predicted]
-struct Badge {
+struct Rank {
     n: u8,
 }
-impl Component for Badge {}
+impl Component for Rank {}
 
 const FIRE_EVERY: u64 = 40;
 const SHOT_LIFE: u16 = 20;
@@ -258,7 +258,7 @@ fn prediction() -> Prediction {
     });
     p.register::<Shot>();
     p.register::<ShotTag>();
-    p.register::<Badge>();
+    p.register::<Rank>();
     p.add_system("fire", |world: &mut World, cx: &PredictionContext<'_>| {
         let Some(rules) = world.resource::<Shots>().copied() else {
             return;
@@ -452,7 +452,7 @@ fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register::<Shot>().unwrap();
     b.register::<SpawnKey>().unwrap();
     b.register::<ShotTag>().unwrap();
-    b.register::<Badge>().unwrap();
+    b.register::<Rank>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("shot", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
@@ -2872,33 +2872,46 @@ fn a_resync_mid_session_skips_the_states_in_flight() {
     );
 }
 
-/// NETC-28 N3: a predicted component on the event stream changes once, in a state the client
-/// skips, and the server never sends it again. The skipped value is kept and compared with the
-/// first state inside the history, so the client ends with the server's value.
+/// NETC-31, in place of NETC-28 N3's event-stream case, which the refusal at registration makes
+/// unreachable: a predicted component on the snapshot stream changes once, in a state the client
+/// skips. Every later state carries it again, so the first state inside the history compares it:
+/// the client ends with the server's value and, once it has it, never goes back to the old one.
 #[test]
-fn a_value_in_a_skipped_state_is_not_lost() {
+fn a_change_in_a_skipped_state_arrives_with_the_next_state() {
     let mut s = Scene::held(clean, PredictionConfig::default(), curves(), [u64::MAX, 0]);
     let pawn = s.pawns[0];
-    s.server_world.insert(pawn, Badge { n: 1 }).unwrap();
+    s.server_world.insert(pawn, Rank { n: 1 }).unwrap();
     s.run(20);
     let own = s.proxy(0, pawn).unwrap();
-    assert_eq!(s.clients[0].world.get::<Badge>(own), Some(&Badge { n: 1 }));
-    // Prediction starts; the server changes the badge on the next tick, a state the client
+    assert_eq!(s.clients[0].world.get::<Rank>(own), Some(&Rank { n: 1 }));
+    // Prediction starts; the server changes the rank on the next tick, a state the client
     // takes from before its history.
     s.clients[0].hold_until = 0;
     s.step();
-    s.server_world.insert(pawn, Badge { n: 7 }).unwrap();
-    let seen = watch(&mut s, 60);
+    s.server_world.insert(pawn, Rank { n: 7 }).unwrap();
+    let mut seen = Vec::new();
+    let mut values = Vec::new();
+    for _ in 0..60 {
+        seen.extend(watch(&mut s, 1));
+        values.push(s.clients[0].world.get::<Rank>(own).copied());
+    }
     let skipped_change = seen
         .iter()
         .position(|v| v.report.before_history > 0 && v.state_tick > Some(s.tick - 61))
         .is_some();
     assert!(skipped_change, "{seen:?}");
-    assert_eq!(s.clients[0].world.get::<Badge>(own), Some(&Badge { n: 7 }));
+    let first = values
+        .iter()
+        .position(|v| *v == Some(Rank { n: 7 }))
+        .unwrap_or_else(|| panic!("{values:?}"));
+    assert!(
+        values[first..].iter().all(|v| *v == Some(Rank { n: 7 })),
+        "{values:?}"
+    );
     let newest = s.clients[0].predict.newest_tick().unwrap();
     assert_eq!(
-        s.clients[0].predict.predicted_at::<Badge>(own, newest),
-        Some(Badge { n: 7 })
+        s.clients[0].predict.predicted_at::<Rank>(own, newest),
+        Some(Rank { n: 7 })
     );
 }
 
