@@ -224,12 +224,89 @@ impl Shared {
     }
 }
 
+/// What the child's loop does when it wakes `behind` its schedule (NETC-43, I12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CatchUp {
+    /// Ticks due now, run as one pass.
+    due: u32,
+    /// Of those, the ticks run more than a tick late.
+    late: u64,
+    /// Ticks skipped by a stall past [`MAX_CATCH_UP`].
+    skipped: u64,
+}
+
+impl CatchUp {
+    fn of(behind: Duration) -> Self {
+        let periods = behind.as_nanos() / PERIOD.as_nanos();
+        if behind > PERIOD * MAX_CATCH_UP {
+            // A stall (the host was descheduled): skip it rather than run a burst.
+            return Self {
+                due: 1,
+                late: 0,
+                skipped: periods as u64,
+            };
+        }
+        let due = periods as u32 + 1;
+        Self {
+            due,
+            late: u64::from(due - 1),
+            skipped: 0,
+        }
+    }
+}
+
+/// A client's catch-up: `due` ticks as one frame, as the kernel's own frame loop runs a slow
+/// frame's ticks, so it sends one input message for them, not one a tick (NETC-43, I12). A
+/// frame runs at most [`euc_kernel::MAX_TICKS_PER_ADVANCE`] ticks, so a longer catch-up is a
+/// frame per that many. One tick runs as `frames_per_tick` frames, as before.
+fn step_client(app: &mut euc_kernel::App, due: u32, frames_per_tick: u32) {
+    if due > 1 {
+        let mut left = due;
+        while left > 0 {
+            let k = left.min(euc_kernel::MAX_TICKS_PER_ADVANCE);
+            app.step_frames(1, DT * f64::from(k));
+            left -= k;
+        }
+        return;
+    }
+    let n = frames_per_tick.max(1);
+    for _ in 0..n {
+        app.step_frames(1, DT / f64::from(n));
+    }
+}
+
 impl Inner {
-    fn step(&mut self) {
+    /// Runs `due` ticks: the server one frame a tick, a client one frame for all of them.
+    fn step(&mut self, due: u32) {
         if let Some(idle) = self.idle.take() {
             soak::set_idle(idle);
         }
+        let due = due.max(1);
         match &mut self.part {
+            Part::Server { .. } => {
+                for _ in 0..due {
+                    self.step_server();
+                }
+            }
+            Part::Client { .. } => self.step_client(due),
+        }
+        self.tick += u64::from(due);
+        let value = self
+            .watch
+            .as_ref()
+            .filter(|w| w.done.is_none())
+            .map(|w| self.pawn_axis(w.player, w.axis));
+        if let (Some(watch), Some(value)) = (self.watch.as_mut(), value) {
+            let ran = self.tick - watch.from;
+            if watch.met(value) || ran >= watch.max_ticks {
+                watch.done = Some((watch.met(value), value, ran));
+            }
+        }
+    }
+
+    fn step_server(&mut self) {
+        match &mut self.part {
+            Part::Client { .. } => {}
             Part::Server {
                 part,
                 clients,
@@ -247,6 +324,12 @@ impl Inner {
                 keep_newest(&part.records.weapons);
                 keep_newest(&part.records.projectiles);
             }
+        }
+    }
+
+    fn step_client(&mut self, due: u32) {
+        match &mut self.part {
+            Part::Server { .. } => {}
             Part::Client {
                 client,
                 frames_per_tick,
@@ -254,10 +337,7 @@ impl Inner {
                 ready,
                 ..
             } => {
-                let n = (*frames_per_tick).max(1);
-                for _ in 0..n {
-                    client.app.step_frames(1, DT / f64::from(n));
-                }
+                step_client(&mut client.app, due, *frames_per_tick);
                 if let Some(SoakTrack::Client(track)) = &mut self.soak {
                     track.tick(client);
                 }
@@ -280,18 +360,6 @@ impl Inner {
                         *ready = true;
                     }
                 }
-            }
-        }
-        self.tick += 1;
-        let value = self
-            .watch
-            .as_ref()
-            .filter(|w| w.done.is_none())
-            .map(|w| self.pawn_axis(w.player, w.axis));
-        if let (Some(watch), Some(value)) = (self.watch.as_mut(), value) {
-            let ran = self.tick - watch.from;
-            if watch.met(value) || ran >= watch.max_ticks {
-                watch.done = Some((watch.met(value), value, ran));
             }
         }
     }
@@ -709,20 +777,18 @@ fn step_forever(
             std::thread::sleep(next - now);
             continue;
         }
-        let behind = now - next;
+        let catch_up = CatchUp::of(now - next);
         {
             let mut inner = shared.lock();
-            if behind > PERIOD * MAX_CATCH_UP {
-                // A stall (the host was descheduled): skip it rather than run a burst.
-                inner.skipped_ticks += (behind.as_nanos() / PERIOD.as_nanos()) as u64;
+            if catch_up.skipped > 0 {
+                inner.skipped_ticks += catch_up.skipped;
                 next = now;
-            } else if behind > PERIOD {
-                inner.late_ticks += 1;
             }
-            inner.step();
+            inner.late_ticks += catch_up.late;
+            inner.step(catch_up.due);
         }
         shared.ticked.notify_all();
-        next += PERIOD;
+        next += PERIOD * catch_up.due;
         if now.duration_since(checked) >= Duration::from_secs(1) {
             checked = now;
             if let Some(limit) = memory_mb
@@ -897,6 +963,84 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// NETC-43 (I12, I13): a child that wakes k ticks behind runs them as one pass, counts
+    /// k - 1 of them late, and skips a stall past `MAX_CATCH_UP`.
+    #[test]
+    fn a_catch_up_runs_as_one_pass() {
+        assert_eq!(
+            CatchUp::of(PERIOD / 2),
+            CatchUp {
+                due: 1,
+                late: 0,
+                skipped: 0
+            }
+        );
+        for k in 1..=12u32 {
+            let behind = PERIOD * (k - 1) + PERIOD / 3;
+            assert_eq!(
+                CatchUp::of(behind),
+                CatchUp {
+                    due: k,
+                    late: u64::from(k - 1),
+                    skipped: 0
+                },
+                "{k}"
+            );
+        }
+        let stall = CatchUp::of(PERIOD * (MAX_CATCH_UP + 5));
+        assert_eq!((stall.due, stall.late, stall.skipped), (1, 0, 65));
+    }
+
+    /// NETC-43 (I12, I13): a client's catch-up of k ticks is one frame, so its netcode sends
+    /// one message: the frame's phases run once, its ticks k times. One tick still runs as
+    /// `frames_per_tick` frames.
+    #[test]
+    fn a_client_catch_up_is_one_frame() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let mut app = euc_kernel::App::new(euc_kernel::AppDesc {
+            tick_rate: 60,
+            ..euc_kernel::AppDesc::default()
+        })
+        .unwrap();
+        let sends = Arc::new(AtomicU32::new(0));
+        let ticks = Arc::new(AtomicU32::new(0));
+        let (s, t) = (Arc::clone(&sends), Arc::clone(&ticks));
+        app.frame_loop_mut().add_phase_callback(
+            euc_kernel::FramePhase::NetSend,
+            0,
+            "test.sends",
+            move |_| {
+                s.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        app.frame_loop_mut().add_phase_callback(
+            euc_kernel::FramePhase::Tick,
+            0,
+            "test.ticks",
+            move |_| {
+                t.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        step_client(&mut app, 1, 1);
+        assert_eq!(
+            (sends.load(Ordering::Relaxed), ticks.load(Ordering::Relaxed)),
+            (1, 1)
+        );
+        for (k, frames) in [(4u32, 1u32), (8, 1), (12, 2), (20, 3)] {
+            let (s0, t0) = (sends.load(Ordering::Relaxed), ticks.load(Ordering::Relaxed));
+            step_client(&mut app, k, 1);
+            assert_eq!(sends.load(Ordering::Relaxed) - s0, frames, "{k}");
+            assert_eq!(ticks.load(Ordering::Relaxed) - t0, k, "{k}");
+        }
+        let s0 = sends.load(Ordering::Relaxed);
+        step_client(&mut app, 1, 4);
+        assert_eq!(
+            sends.load(Ordering::Relaxed) - s0,
+            4,
+            "a tick drawn as four frames"
+        );
+    }
 
     #[test]
     fn a_reconnect_needs_its_nth() {

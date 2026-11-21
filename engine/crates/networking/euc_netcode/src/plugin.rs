@@ -94,7 +94,7 @@ use crate::{
     ClockSyncConfig, FrameClaims, InputBufferConfig, InputHistory, InputSender, InterpolationClock,
     InterpolationConfig, LagCompensationConfig, LagCompensator, NetcodeChannels, NetcodeError,
     PredictedStep, Prediction, PredictionClient, PredictionConfig, PredictionServer, PressViews,
-    ServerInputBuffer, ShotView, TakenInput, ViewMeasure, VisualDecay,
+    SendOutcome, ServerInputBuffer, ShotView, TakenInput, ViewMeasure, VisualDecay,
 };
 
 /// The plugins' name in the kernel: a process is a client or a server.
@@ -341,6 +341,9 @@ pub struct SentInput {
     pub claims: Vec<(u64, FrameClaims)>,
     /// The newest frame's buttons.
     pub buttons: u64,
+    /// Claims that could not go with this message (NETC-43): on unsent frames older than the
+    /// newest [`crate::MAX_SENT_FRAMES`], or given up to keep it within its byte cap.
+    pub claims_dropped: u32,
 }
 
 struct ClientState {
@@ -358,6 +361,9 @@ struct ClientState {
     tick_dt: f64,
     /// Whether a tick was predicted since the last send.
     send: bool,
+    /// The newest tick of the last message sent: every frame after it goes in the next
+    /// (NETC-43).
+    last_sent: Option<u64>,
     counts: StepCounts,
     /// Each input message sent, while a soak records them (NETC-25); `None` records nothing.
     sent_log: Option<Vec<SentInput>>,
@@ -464,6 +470,7 @@ impl NetcodeClientPlugin {
             jobs: JobSystem::new(0),
             tick_dt: 1.0 / f64::from(hz),
             send: false,
+            last_sent: None,
             counts: StepCounts::default(),
             sent_log: None,
             press_buttons: config.view_press_buttons,
@@ -716,23 +723,32 @@ impl EnginePlugin for NetcodeClientPlugin {
                 st.message.clear();
                 let none = TransportStats::default();
                 let stats = endpoint.connection(conn).map_or(&none, |c| c.stats());
-                match st
-                    .sender
-                    .encode(&st.history, stats, &st.schema, &mut st.message)
-                {
-                    Ok(0) => {}
-                    Ok(frames) => {
+                match st.sender.encode_since(
+                    &st.history,
+                    stats,
+                    &st.schema,
+                    st.last_sent,
+                    &mut st.message,
+                ) {
+                    Ok(SendOutcome { frames: 0, .. }) => {}
+                    Ok(SendOutcome {
+                        frames,
+                        claims_dropped,
+                    }) => {
                         if let Some(c) = endpoint.connections_mut().find(|c| c.id() == conn) {
                             match c.send(st.input, &st.message) {
                                 Err(e) => tracing::warn!("netcode: input send failed: {e:?}"),
                                 Ok(_) => {
+                                    st.last_sent = st.history.newest_tick();
                                     if let Some(log) = &mut st.sent_log {
-                                        log.push(sent_input(
+                                        let mut sent = sent_input(
                                             &st.message,
                                             &st.schema,
                                             frames,
                                             st.sync.server_tick_estimate(),
-                                        ));
+                                        );
+                                        sent.claims_dropped = claims_dropped;
+                                        log.push(sent);
                                     }
                                 }
                             }
