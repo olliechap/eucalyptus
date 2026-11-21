@@ -141,18 +141,42 @@ harnesses that prefer HTTP and several clients at once can connect.
 **Read first.** Module spec Transports; `mcp.rs`.
 
 **Change.** Hand-written on std or an existing workspace HTTP dependency if one exists (check
-`Cargo.toml`); bind from `mcp.http_bind`, refusing anything but loopback unless a token is required.
+`Cargo.toml`); bind from `mcp.http_bind`. Who presents a token is `HttpAuth`, and only a server
+whose clients each present their own may bind beyond loopback:
 
-**Tests.** The stdio reference flow (`tests/stdio.rs`) repeated over HTTP; `non_loopback_without_token_refused`.
+| Started with | `HttpAuth` | Who presents a token | Who checks it | Not loopback |
+|---|---|---|---|---|
+| no token flags | `Local` | nobody | nothing | refused |
+| `--task ID` | `Local` | the server, the run's one token | the registry | refused |
+| `--token-key K --token T` | `Local` | the server, the operator's token | the registry | refused |
+| `--token-key K` | `ClientToken` | each client, as `Authorization: Bearer` | `HttpServer` at `initialize`, then the registry on every call | allowed |
 
-**Settings.** `mcp.http_bind` live.
+A request is decided on its head before any body is read; sessions are bound to their token,
+capped at 32 and at 4 a token, and ended when idle or when the token expires; request reads are
+bounded and under a deadline from the connection, and the reply has its own deadline from when it
+is ready (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
+`reviews/mcp04-mcp27-plan-review.md`, `reviews/mcp04-mcp27-pr530-review.md` S5).
+
+**Tests.** The stdio reference flow (`tests/stdio.rs`) repeated over HTTP;
+`non_loopback_without_token_refused` (each mode, in `http.rs` and through the binary),
+`only_client_tokens_may_bind_beyond_loopback`, `each_client_presents_its_own_token`,
+`client_token_mode_refuses_initialize_without_a_valid_token`,
+`tokenless_clients_cannot_fill_the_sessions`, `an_unauthenticated_body_is_never_read`,
+`meta_token_is_ignored_over_http_client_token_mode`,
+`initialize_inside_a_session_or_batch_is_refused`,
+`a_bearer_that_differs_from_the_sessions_token_is_refused`, `one_token_cannot_take_every_session`,
+`a_registry_that_does_not_check_the_token_is_never_served`, `idle_sessions_are_evicted`,
+`a_session_ends_when_its_token_expires`, `idle_setting_is_read`,
+`an_endless_header_line_is_refused_early`, `a_trickling_request_meets_the_deadline`,
+`a_slow_call_still_gets_its_reply`, `a_foreign_host_is_refused_in_local_mode`.
+
+**Settings.** `mcp.http_bind` and `mcp.http_session_idle_s` live.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** No TLS here; remote use goes through a person's tunnel. No new network use by the studio.
 
-Not to be marked done until MCP-27 (token quota use shared across HTTP sessions) is done, or
-MCP-04's own review rules otherwise (`reviews/mcp02-pr516-review.md` F4).
+MCP-04 and MCP-27 are marked in one commit once MCP-27's change has merged and been ruled.
 
 ### MCP-05 Sync lane on the kernel's `AgentSync` phase
 
@@ -468,7 +492,7 @@ A repository made this way from a local copy of the engine passed `cargo check -
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | review |
+| P3c | L | GAME-33, REND-22, KERN-16, KERN-17, AUD-12, MCP-17 | done |
 
 Revised after the starter-repository ruling (`reviews/mcp18-starter-repo-decision.md`): Ollie
 moved the 2D starter to `olliechap/eucalyptus-2d-starter` on 2026-10-30, so the engine keeps only
@@ -501,9 +525,13 @@ The engine's own proof of the 2D opt-outs stays its client-level steps and `LEAN
   only when `git cat-file -e <rev>^{commit}` says it is missing, so a starter used once works
   offline. Git runs with `GIT_TERMINAL_PROMPT=0`, a 120 s timeout and no token; its own
   credential helpers apply. A failure names the URL and commit and how to give git a credential.
-  One retry when git reports a lock. Reads are `ls-tree` and `show` of that exact commit. A game
+  One retry when git reports a lock. Reads are `ls-tree -z` and `show` of that exact commit. A game
   gets the starter's `Cargo.toml`, `src/`, `tests/`, `examples/` and `content/`, and nothing
-  else.
+  else. The fetch runs with `transfer.fsckObjects`, and a starter that lists any path that is
+  absolute or has an empty, `.`, `..` or `.git` component (or a backslash or colon) is refused
+  before anything is written, so a crafted tree cannot write outside the game's folder (done
+  sweep `reviews/done-sweep/batch10-ruling-b.md` B1; test
+  `a_starter_path_that_leaves_the_games_folder_is_refused_with_nothing_written`).
 - Engine commit rules. By default a game from a template with a source is pinned to the engine
   commit the starter pins (`source.engine`); other games keep MCP-17's default. A fetched starter
   whose manifest pins another commit than `new-game.ron` records is refused. An explicit
@@ -623,6 +651,11 @@ features as before.
 `docs/game-engine/new-game.ron`; GAME-33; REND-22; KERN-16; AUD-12; MCP-17.
 Background (optional, outside this repository): 2D note 03.
 
+Still open:
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): look at the game window that a game made by games_create opens, on a display; the shot in ci-logs/done-sweep/extra-b10.log:117 to :121 is the headless path only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch10-ruling-b.md` B1 and its addendum B14 (the starter path fix, 8a05e9ec, with the platform-alias hardening folded in, 6e656c9b), and the Decision Maker's acceptance of the B14 fixes; record `reviews/done-sweep/MCP-18.md`; merged in #537 (81f84b32), with its logs `ci-logs/b10-ci-c529742d.log`, `ci-logs/b10-dbg-c529742d.log`, `ci-logs/b10-mutations-c529742d.log`, `ci-logs/b10-mutations-5649bbdd.log`, `ci-logs/b10-targeted-5649bbdd.log`, `ci-logs/b10-targeted-77160db6.log`, `ci-logs/b10-targeted-4700b06a.log`; the http failure in the last is main's #530 flake, accepted and fixed separately. The game window on a display is carried to VER-23. Every dependency is `done`.
+
 ### MCP-19 Settings tools for a game in its own repository
 
 | Milestone | Size | Depends on | Status |
@@ -696,7 +729,7 @@ environment, preparing the check folder from a `file://` starter, a starter that
 fetched (failed, or skipped with `--skip-offline`) and a template with no starter;
 the real run against the working tree passed in about two minutes. Deviation: the cargo steps are not
 run on a `file://` fixture in a test, since a build of the engine inside a test would take
-minutes; preparing the folder from one is. Provisional on: MCP-18 (review).
+minutes; preparing the folder from one is.
 
 ### MCP-22 Session values in headless sessions
 
@@ -1045,7 +1078,7 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-04 | todo |
+| P3b | S | MCP-04 | review |
 
 **Goal.** A token's quota use is one ledger however many HTTP sessions present it. Today
 `HttpServer` builds a fresh registry, so a fresh `Authority` and an empty usage map, for every
@@ -1061,9 +1094,22 @@ F4 (MCP-02's quota fix, which covers the registry and stdio only).
 **Tests.** Two sessions with one token share the per-minute quota; DELETE plus re-`initialize` keeps
 the use.
 
+**Built.** `euc_agent_surface::TokenLedger` holds the usage map that was inside `Authority`;
+`Registry::with_token_ledger` shares one, and a registry without one keeps its own, so stdio and
+other callers are unchanged. `Authority::admit` checks and raises the per-minute count in one hold
+of the ledger's lock. `eucalyptus-mcp`'s `Maker` makes one ledger for the run and gives it to every
+registry, and in `--task` mode issues the run's token once, in `Maker::new`. Tests:
+`registries_sharing_a_ledger_share_a_tokens_quota` (`euc_agent_surface`),
+`two_sessions_with_one_token_share_the_minute_quota` and `delete_then_initialize_keeps_quota_use`
+(`http.rs`), `a_task_run_has_one_token` and `a_runs_registries_share_one_ledger` (the binary:
+two registries from one `Maker`, in `--token-key` and in `--task` mode, share a token's minute) and
+`a_task_run_has_one_token_across_sessions` (`tests/http.rs`). Plan and ruling: `plans/mcp04-mcp27-plan.md`,
+`reviews/mcp04-mcp27-plan-review.md` (P8).
+
 Still open:
 - Usage is in memory, so a harness that restarts a stdio server with the same token starts from zero.
   The spec does not ask for persisted usage; whether it should is a person's decision, not a defect.
+- Person check: decide whether quota use must survive a server restart.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (capability tokens).
 
@@ -1089,6 +1135,33 @@ Still open:
 timed-out calls with no frame running leave the queue bounded.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sync lane).
+
+### MCP-29 HTTP: read requests off the serving thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | M | MCP-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-04 with MCP-27 plan ruling
+(`reviews/mcp04-mcp27-plan-review.md` P7). `HttpServer::serve` handles one connection at a time on
+one thread. The 30 s request deadline bounds one slow client, but a client with no token that
+reconnects every 30 s, or opens many sockets that wait in the listen backlog, stalls every other
+client for as long as it likes: a denial of service with nothing stolen and nothing run. A bounded
+pool of reader threads, each under the 30 s deadline, hands complete, authenticated requests to
+the serving thread, with a cap on open connections per peer. This changes the server's concurrency
+model: `TokenLedger` already raises the per-minute count in one hold of its lock, and image bytes
+and session time may then overrun by one call for each call running at the same moment.
+
+`serve` also returns on the first `accept` error. On macOS and the BSDs a peer that resets its
+connection before it is accepted makes `accept` return `ECONNABORTED`, so a client with no token
+can stop a `--token-key` server bound beyond loopback (`reviews/mcp04-mcp27-pr530-review.md` S6).
+`serve` continues on errors that belong to one connection (`ConnectionAborted`,
+`ConnectionReset`) and stops only on the listener's own errors.
+
+**Tests.** 32 trickling connections do not delay a valid client's request beyond one read. With a
+fake listener, a connection error leaves `serve` serving and a listener error stops it.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (transports).
 
 ### MCP-30 A server-wide child budget across HTTP sessions
 

@@ -106,7 +106,7 @@ own failing test (invariant 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-06, INPUT-01 | review |
+| P3a | L | MCP-06, INPUT-01 | done |
 
 **Goal.** Bots drive a game through `InputFrame`s in a headless session: scripted bots follow a
 route, explorer bots maximise coverage, and detectors (stuck, fell out, soft lock, hitch, memory
@@ -126,6 +126,8 @@ detector lands.
 
 **Review.** Bots never write components directly except oracle kinds named in the scenario
 (invariant 4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B5, with the architect's `layers.ron` sign-off cited from `reviews/ver03-pr218-review.md`; record `reviews/done-sweep/VER-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read) and `main` c645b541 (`ci-logs/done-sweep/main-ci-c645b541.log`, "ci ok"), which holds the later changes to its crates. Every dependency is `done`.
 
 ### VER-11 Bots on headless sessions and the soft-lock detector
 
@@ -842,6 +844,8 @@ Still open:
 - Person check: GEOM-13: run bench_geometry_cpu on the reference machine and record its samples (0.15 ms target, 0.3 ms hard limit).
 - Person check: ISO-02: run bench_iso_frame_500_prims on the reference machine and record its samples (4 ms target, 12 ms hard limit).
 - Person check: PHYS-17: run bench_snapshot_restore (in-memory) on the reference machine against 0.1 ms / 0.2 ms. A result over 0.2 ms reopens PHYS-17 as a defect; a result over 0.1 ms goes to a person as a budget question.
+- Person check: GEOM-15: run bench_forest on reference hardware and confirm the new budget row (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its baseline in verify/baselines/reference/euc_geometry.json; lavapipe records nothing.
+- Person check: GEOM-15: the four batch passes on a real GPU with and without multi_draw_indirect_count. By reading, the path without it is sound: the RHI falls back to the maximum draw count (euc_rhi command.rs:1159 to :1185) and the batcher zeroes the args past its draws.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -916,6 +920,7 @@ Still open:
 - Person check: ENV-03: the sky across a day in a game, by eye.
 - Person check: TERR-04: look at the blend between levels in motion; popping is a matter of the eye, not of a test.
 - Person check: TERR-07: look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
+- Person check: MCP-18: look at the game window that a game made by games_create opens, on a display; the shot in ci-logs/done-sweep/extra-b10.log:117 to :121 is the headless path only.
 
 ## Module rules for implementers
 

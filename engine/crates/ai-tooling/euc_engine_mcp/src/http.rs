@@ -4,31 +4,63 @@
 //! `eucalyptus-mcp serve --http [ADDR]` listens on `ADDR`, else on `mcp.http_bind`, and serves
 //! one endpoint, `/mcp`:
 //!
-//! - `POST` carries a JSON-RPC message or batch. An `initialize` starts a session: the server
-//!   makes a registry for it and answers with an `Mcp-Session-Id` header, which every later
-//!   request carries (missing: 400, unknown or ended: 404). A reply comes back as
-//!   `application/json`; a notification or response gets 202 and no body.
+//! - `POST` carries a JSON-RPC message or batch. A `POST` with no `Mcp-Session-Id` must be one
+//!   `initialize` message, which starts a session: the server makes a registry for it and
+//!   answers with an `Mcp-Session-Id` header, which every later request carries (missing: 400,
+//!   unknown, ended or expired: 404, and the client initializes again). A reply comes back as
+//!   `application/json`; a notification or response gets 202 and no body. A session takes one
+//!   `initialize`: another inside it, or one inside a batch, is refused.
 //! - `DELETE` with a session id ends the session.
 //! - `GET` is 405: the server sends no messages of its own over HTTP, so a client lists tools
 //!   again when it wants a fresh list.
 //!
-//! Each session has its own registry, so a token one client presents (in `initialize` `_meta`,
-//! or as `Authorization: Bearer`) never authorises another. The server binds only loopback
-//! addresses unless the registry requires a token; there is no TLS, so use beyond this machine
-//! goes through a tunnel the person sets up. A request whose `Origin` is not a loopback host is
-//! refused (403), so a web page cannot reach the server through the person's browser.
+//! # Who presents a token ([`HttpAuth`])
+//!
+//! - **Local** (`serve --http` with no token flags, with `--task`, or with `--token-key` and
+//!   `--token`): no client presents anything. Every session runs under the server's grants, or
+//!   under the one token the server itself holds. The server binds only loopback addresses in
+//!   this mode, and answers only requests whose `Host` and `Origin` name this machine. Anyone
+//!   who can reach the port has the server's grants, so never forward it.
+//! - **Client tokens** (`--token-key` with no `--token`): every `initialize` must carry the
+//!   client's own capability token as `Authorization: Bearer`. The server checks its signature
+//!   and time before it reads the body, makes a registry or takes a session slot, and answers
+//!   401 otherwise, the same for every cause. The session is bound to that token: a token in
+//!   `initialize` `_meta` is ignored, a `Bearer` header on a later request must be the same
+//!   token, the registry checks the token's expiry, scopes and quotas on every call, and the
+//!   session ends when the token expires. One token holds at most
+//!   [`MAX_SESSIONS_PER_TOKEN`] sessions. This is the only mode that may bind an address that
+//!   is not loopback.
+//!
+//! # Limits
+//!
+//! A request's head is read through a limit (8 KiB a line, 64 KiB in all: 431), and its body
+//! only once the head has been accepted: 64 KiB for a request with no session, 8 MiB inside
+//! one (413). Reading the request must end within 30 s of the connection (408), and writing the
+//! reply within 30 s of the reply being ready, so a client that sends or takes a byte at a
+//! time is dropped, while the time a call takes is never charged to the client. At most 32
+//! sessions are open (503); one idle for `mcp.http_session_idle_s` is ended.
+//!
+//! # What this server does not do
+//!
+//! There is no TLS. On an address other than loopback, the client's token and every session id
+//! cross the network in clear: anyone on the path can take the token and use it, against any
+//! server that trusts its key, until it expires (`mcp.token_ttl_s`). Use a tunnel you set up
+//! (SSH or WireGuard) to a loopback bind with `--token-key`; bind beyond loopback only on a
+//! network you trust, with a short token lifetime.
 //!
 //! Requests are handled one at a time, one per connection (`Connection: close`), on the
-//! thread that calls [`HttpServer::serve`].
+//! thread that calls [`HttpServer::serve`]. The deadline bounds one slow client, but a client
+//! that keeps reconnecting can still hold that thread, with no token, so anyone who can reach
+//! the port can stall the server (MCP-29).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use euc_agent_surface::Registry;
+use euc_agent_surface::{Registry, TokenClaims, TokenVerifier};
 use euc_reflect::settings::Values;
 use serde_json::Value;
 
@@ -37,25 +69,85 @@ use crate::mcp::{McpServer, PROTOCOL_VERSIONS};
 /// The one endpoint.
 pub const HTTP_PATH: &str = "/mcp";
 
-/// Requests larger than this are refused (413).
+/// The largest body of a request inside a session (413 beyond it).
 const MAX_BODY: usize = 8 << 20;
+
+/// The largest body of a request with no session, which can only be an `initialize`.
+const MAX_PRE_SESSION_BODY: usize = 64 << 10;
+
+/// The longest request line or header line (431 beyond it).
+const MAX_LINE: u64 = 8 << 10;
+
+/// The largest request head: the request line and every header (431 beyond it).
+const MAX_HEAD: u64 = 64 << 10;
 
 /// Open sessions beyond this are refused (503) until one ends.
 const MAX_SESSIONS: usize = 32;
 
-/// How long a connection may take to send its request.
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most sessions one capability token holds at once (429 beyond it), so one token cannot
+/// take every session: enough for one harness run with retries.
+pub const MAX_SESSIONS_PER_TOKEN: usize = 4;
+
+/// How long one read or write on a connection may wait.
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a connection has, from accept, to send its request and take its reply.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a client has to take its reply, counted from when the reply is ready, so the time
+/// the server spent on the request is not the client's.
+const REPLY_DEADLINE: Duration = Duration::from_secs(30);
+
+/// `mcp.http_session_idle_s` when the project does not set it.
+pub const DEFAULT_SESSION_IDLE_S: u64 = 3600;
+
+/// What every refusal for want of a valid token says, whatever was wrong with it.
+const NEEDS_TOKEN: &str = "a valid capability token is required";
+
+/// Who presents a capability token to an HTTP server.
+#[derive(Clone, Debug)]
+pub enum HttpAuth {
+    /// No client presents anything. Every session's registry runs under the server's grants, or
+    /// under a token the server itself holds. Loopback only.
+    Local,
+    /// Every `initialize` must carry the client's own token, checked with this verifier. The
+    /// only mode that may bind an address that is not loopback.
+    ClientToken(TokenVerifier),
+}
+
+/// The system clock, in Unix milliseconds.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+fn project_values(root: &Path) -> Option<Values> {
+    let text = fs::read_to_string(root.join(crate::studio::LinkSettings::CONFIG_PATH)).ok()?;
+    Values::from_ron(&text).ok()
+}
 
 /// `mcp.http_bind` from `config/engine-mcp.ron` under `root`; `None` when unset or empty.
 pub fn http_bind(root: &Path) -> Option<String> {
-    let text = fs::read_to_string(root.join(crate::studio::LinkSettings::CONFIG_PATH)).ok()?;
-    let values = Values::from_ron(&text).ok()?;
+    let values = project_values(root)?;
     let bind = values.get("mcp.http_bind")?.as_str()?.trim().to_string();
     (!bind.is_empty()).then_some(bind)
 }
 
-/// The addresses `bind` names, refused when one is not loopback and no token is required.
-pub fn check_bind(bind: &str, token_required: bool) -> Result<Vec<SocketAddr>, String> {
+/// `mcp.http_session_idle_s` from `config/engine-mcp.ron` under `root`, within 60 to 86,400;
+/// [`DEFAULT_SESSION_IDLE_S`] when unset.
+pub fn http_session_idle_s(root: &Path) -> u64 {
+    project_values(root)
+        .and_then(|values| values.get("mcp.http_session_idle_s")?.as_f64())
+        .filter(|seconds| seconds.is_finite())
+        .map_or(DEFAULT_SESSION_IDLE_S, |seconds| {
+            (seconds.max(0.0) as u64).clamp(60, 86_400)
+        })
+}
+
+/// The addresses `bind` names, refused when one is not loopback and clients do not each
+/// present their own token.
+pub fn check_bind(bind: &str, auth: &HttpAuth) -> Result<Vec<SocketAddr>, String> {
     let addrs: Vec<SocketAddr> = bind
         .to_socket_addrs()
         .map_err(|err| format!("HTTP address `{bind}`: {err}"))?
@@ -63,29 +155,41 @@ pub fn check_bind(bind: &str, token_required: bool) -> Result<Vec<SocketAddr>, S
     if addrs.is_empty() {
         return Err(format!("HTTP address `{bind}` names no address"));
     }
-    if !token_required && let Some(open) = addrs.iter().find(|addr| !addr.ip().is_loopback()) {
+    if matches!(auth, HttpAuth::Local)
+        && let Some(open) = addrs.iter().find(|addr| !addr.ip().is_loopback())
+    {
         return Err(format!(
-            "HTTP address {open} is reachable from other machines, so it needs a token: \
-                 serve with --token-key, or bind 127.0.0.1"
+            "HTTP address {open} is reachable from other machines, so every client needs a \
+             token of its own: serve with --token-key and no --token, or bind 127.0.0.1"
         ));
     }
     Ok(addrs)
 }
 
-/// A parsed request: what the server reads of it.
-struct Request {
+/// A request's head: what the server decides on before it reads any body.
+struct Head {
     method: String,
     path: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
 }
 
-impl Request {
+impl Head {
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// The token of an `Authorization: Bearer` header. `Some(None)` when the header is there
+    /// but is not a bearer token.
+    fn bearer(&self) -> Option<Option<&str>> {
+        let value = self.header("authorization")?;
+        let token = value
+            .split_once(' ')
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim());
+        Some(token.filter(|token| !token.is_empty()))
     }
 }
 
@@ -119,6 +223,14 @@ impl Response {
         }
     }
 
+    /// The one answer to a missing, malformed, foreign, expired or mismatched token: a client
+    /// cannot tell which, and nothing of what it sent is repeated.
+    fn unauthorized() -> Self {
+        let mut response = Self::error(401, NEEDS_TOKEN);
+        response.headers.push(("WWW-Authenticate", "Bearer".into()));
+        response
+    }
+
     fn json(body: String) -> Self {
         Self {
             status: 200,
@@ -133,25 +245,22 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         202 => "Accepted",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         411 => "Length Required",
         413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
 
-/// Whether an `Origin` header names this machine.
-fn loopback_origin(origin: &str) -> bool {
-    let rest = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"));
-    let Some(rest) = rest else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
+/// Whether a host, with or without a port, names this machine.
+fn loopback_host(host: &str) -> bool {
     let host = if let Some(v6) = host.strip_prefix('[') {
         v6.split(']').next().unwrap_or("")
     } else {
@@ -163,61 +272,201 @@ fn loopback_origin(origin: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Request, Response> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let bad = |_| Response::error(400, "could not read the request");
-    reader.read_line(&mut line).map_err(bad)?;
-    let mut parts = line.split_whitespace();
+/// Whether an `Origin` header names this machine.
+fn loopback_origin(origin: &str) -> bool {
+    let rest = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    loopback_host(rest.split('/').next().unwrap_or(""))
+}
+
+/// A connection, and how long it has been open. The server reads time for the request
+/// deadline only through this, so a test's connection can keep its own.
+trait Conn: Read + Write {
+    /// Time since the connection was accepted.
+    fn elapsed(&self) -> Duration;
+
+    /// The longest the next read or write may wait.
+    fn set_timeout(&mut self, timeout: Duration) -> io::Result<()>;
+}
+
+/// A TCP connection, timed from when it was accepted.
+struct TcpConn {
+    stream: TcpStream,
+    accepted: Instant,
+}
+
+impl Read for TcpConn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.stream.read(buf)
+    }
+}
+
+impl Write for TcpConn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+impl Conn for TcpConn {
+    fn elapsed(&self) -> Duration {
+        self.accepted.elapsed()
+    }
+
+    fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.set_write_timeout(Some(timeout))
+    }
+}
+
+/// Holds the reads on a connection to [`REQUEST_DEADLINE`] from the connection, and the
+/// writes to [`REPLY_DEADLINE`] from when the reply is ready, with [`IO_TIMEOUT`] for each, so a
+/// client that sends or takes a byte at a time cannot hold the server past either.
+struct Deadline<'a, C: Conn> {
+    conn: &'a mut C,
+    /// When the reply was ready, on the connection's clock.
+    reply_ready: Option<Duration>,
+}
+
+impl<'a, C: Conn> Deadline<'a, C> {
+    fn new(conn: &'a mut C) -> Self {
+        Self {
+            conn,
+            reply_ready: None,
+        }
+    }
+
+    /// Starts the reply's own deadline.
+    fn reply_is_ready(&mut self) {
+        self.reply_ready = Some(self.conn.elapsed());
+    }
+
+    fn arm_write(&mut self) -> io::Result<()> {
+        let ready = self.reply_ready.unwrap_or_else(|| self.conn.elapsed());
+        self.arm(ready + REPLY_DEADLINE)
+    }
+
+    fn arm(&mut self, deadline: Duration) -> io::Result<()> {
+        let left = deadline
+            .checked_sub(self.conn.elapsed())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::TimedOut, "the request deadline passed")
+            })?;
+        self.conn.set_timeout(left.min(IO_TIMEOUT))
+    }
+}
+
+impl<C: Conn> Read for Deadline<'_, C> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.arm(REQUEST_DEADLINE)?;
+        self.conn.read(buf)
+    }
+}
+
+impl<C: Conn> Write for Deadline<'_, C> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.arm_write()?;
+        self.conn.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.arm_write()?;
+        self.conn.flush()
+    }
+}
+
+/// The reply to a request that could not be read.
+fn unread(error: &io::Error) -> Response {
+    match error.kind() {
+        // A socket whose timeout passed reports either, by platform.
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+            Response::error(408, "the request took too long")
+        }
+        _ => Response::error(400, "could not read the request"),
+    }
+}
+
+/// Reads one line of the head into `line`, without its line ending. At most [`MAX_LINE`]
+/// bytes, and what `head` has left, are taken from the connection.
+fn read_head_line<R: BufRead>(head: &mut io::Take<R>, line: &mut Vec<u8>) -> Result<(), Response> {
+    line.clear();
+    let cap = MAX_LINE.min(head.limit());
+    let read = head
+        .by_ref()
+        .take(cap)
+        .read_until(b'\n', line)
+        .map_err(|error| unread(&error))?;
+    if line.pop() != Some(b'\n') {
+        return Err(if read as u64 >= cap {
+            Response::error(431, "the request line or headers are too large")
+        } else {
+            Response::error(400, "the request ended before its headers did")
+        });
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Ok(())
+}
+
+/// Reads a request's head: at most [`MAX_HEAD`] bytes, and nothing of the body beyond what one
+/// buffer holds.
+fn read_head(reader: &mut impl BufRead) -> Result<Head, Response> {
+    let mut head = reader.take(MAX_HEAD);
+    let mut line = Vec::new();
+    read_head_line(&mut head, &mut line)?;
+    let malformed = || Response::error(400, "malformed request line");
+    let text = std::str::from_utf8(&line).map_err(|_| malformed())?;
+    let mut parts = text.split_whitespace();
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return Err(Response::error(400, "malformed request line"));
+        return Err(malformed());
     };
     let method = method.to_string();
     let path = target.split('?').next().unwrap_or("").to_string();
     let mut headers = Vec::new();
-    let mut header_bytes = 0;
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).map_err(bad)?;
-        header_bytes += n;
-        if n == 0 || header_bytes > 64 << 10 {
-            return Err(Response::error(400, "headers did not end"));
-        }
-        let line = line.trim_end();
+        read_head_line(&mut head, &mut line)?;
         if line.is_empty() {
             break;
         }
-        if let Some((key, value)) = line.split_once(':') {
+        let text = std::str::from_utf8(&line)
+            .map_err(|_| Response::error(400, "a header is not UTF-8"))?;
+        if let Some((key, value)) = text.split_once(':') {
             headers.push((key.trim().to_string(), value.trim().to_string()));
         }
     }
-    let request = Request {
+    Ok(Head {
         method,
         path,
         headers,
-        body: Vec::new(),
-    };
-    if request
-        .header("transfer-encoding")
-        .is_some_and(|te| !te.eq_ignore_ascii_case("identity"))
-    {
-        return Err(Response::error(411, "send the body with Content-Length"));
-    }
-    let length = match request.header("content-length") {
-        Some(text) => text
-            .parse::<usize>()
-            .map_err(|_| Response::error(400, "bad Content-Length"))?,
-        None => 0,
-    };
-    if length > MAX_BODY {
-        return Err(Response::error(413, "request too large"));
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).map_err(bad)?;
-    Ok(Request { body, ..request })
+    })
 }
 
-fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result<()> {
+/// Reads a body of exactly `length` bytes.
+fn read_body(reader: &mut impl BufRead, length: usize) -> Result<Vec<u8>, Response> {
+    let mut body = Vec::new();
+    reader
+        .take(length as u64)
+        .read_to_end(&mut body)
+        .map_err(|error| unread(&error))?;
+    if body.len() != length {
+        return Err(Response::error(
+            400,
+            "the body is shorter than its Content-Length",
+        ));
+    }
+    Ok(body)
+}
+
+fn write_response(stream: &mut impl Write, response: &Response) -> io::Result<()> {
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nConnection: close\r\n",
         response.status,
@@ -242,25 +491,82 @@ fn session_id() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// What the sessions map is keyed by: a hash of the session id, never the id. Looking a key up
+/// compares bytes one at a time, and the time that takes must say nothing about a secret.
+type SessionKey = [u8; 32];
+
+fn session_key(id: &str) -> SessionKey {
+    *blake3::hash(id.as_bytes()).as_bytes()
+}
+
+/// The token a session was opened with: its id, to hold later requests to it, and when it
+/// expires. The token itself is not kept.
+#[derive(Clone, Copy)]
+struct Bound {
+    token_id: [u8; 16],
+    expires_s: u64,
+}
+
+/// One client's session.
+struct Session {
+    server: McpServer,
+    /// When a request last used it, in the server's Unix milliseconds.
+    last_used_ms: u64,
+    /// The client's token, in [`HttpAuth::ClientToken`] mode.
+    bound: Option<Bound>,
+}
+
+/// What to do with a request, decided from its head alone.
+enum Plan {
+    /// Read a body of `length` and start a session, for the client whose verified token this is.
+    Initialize {
+        length: usize,
+        token: Option<(String, TokenClaims)>,
+    },
+    /// Read a body of `length` and hand it to the session.
+    Message { key: SessionKey, length: usize },
+}
+
 /// Serves MCP over HTTP, making a registry for each session with `factory`.
 pub struct HttpServer<F> {
     listener: TcpListener,
     factory: F,
-    sessions: BTreeMap<String, McpServer>,
+    auth: HttpAuth,
+    sessions: BTreeMap<SessionKey, Session>,
+    /// Unix milliseconds, for idle sessions and token times.
+    clock: fn() -> u64,
+    idle_ms: u64,
 }
 
 impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
-    /// Listens on `bind`, after [`check_bind`]. `token_required` says whether the registries
-    /// `factory` makes need a capability token.
-    pub fn bind(bind: &str, token_required: bool, factory: F) -> Result<Self, String> {
-        let addrs = check_bind(bind, token_required)?;
+    /// Listens on `bind`, after [`check_bind`]. `auth` says who presents a token. With
+    /// [`HttpAuth::ClientToken`], every registry `factory` makes must check tokens with the
+    /// same verifier and hold none of its own; a registry that does not is never served.
+    pub fn bind(bind: &str, auth: HttpAuth, factory: F) -> Result<Self, String> {
+        let addrs = check_bind(bind, &auth)?;
         let listener = TcpListener::bind(&addrs[..])
             .map_err(|err| format!("could not listen on {bind}: {err}"))?;
         Ok(Self {
             listener,
             factory,
+            auth,
             sessions: BTreeMap::new(),
+            clock: unix_ms,
+            idle_ms: DEFAULT_SESSION_IDLE_S * 1000,
         })
+    }
+
+    /// Ends a session no request has used for `seconds` (`mcp.http_session_idle_s`).
+    pub fn with_session_idle_s(mut self, seconds: u64) -> Self {
+        self.idle_ms = seconds.saturating_mul(1000);
+        self
+    }
+
+    /// Reads time from `clock` (Unix milliseconds) instead of the system clock, for tests. The
+    /// registries `factory` makes need the same clock.
+    pub fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -281,89 +587,270 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
 
     /// Accepts one connection and answers its request.
     pub fn serve_one(&mut self) -> io::Result<()> {
-        let (mut stream, _) = self.listener.accept()?;
-        stream.set_read_timeout(Some(READ_TIMEOUT))?;
-        let response = match read_request(&mut stream) {
-            Ok(request) => self.respond(&request),
-            Err(response) => response,
-        };
-        // A client that went away is not the server's failure.
-        let _ = write_response(&mut stream, &response);
+        let (stream, _) = self.listener.accept()?;
+        self.exchange(&mut TcpConn {
+            stream,
+            accepted: Instant::now(),
+        });
         Ok(())
     }
 
-    fn respond(&mut self, request: &Request) -> Response {
-        if request.path != HTTP_PATH {
-            return Response::error(404, "the MCP endpoint is /mcp");
+    /// Reads one request from `conn` within the request deadline, and writes its reply within
+    /// the reply deadline, which starts when the reply is ready.
+    fn exchange(&mut self, conn: &mut impl Conn) {
+        let mut reader = BufReader::new(Deadline::new(conn));
+        let response = self.answer(&mut reader);
+        reader.get_mut().reply_is_ready();
+        // A client that went away, or will not take its reply, is not the server's failure.
+        let _ = write_response(reader.get_mut(), &response);
+    }
+
+    fn answer(&mut self, reader: &mut impl BufRead) -> Response {
+        let head = match read_head(reader) {
+            Ok(head) => head,
+            Err(refused) => return refused,
+        };
+        self.sweep();
+        // Everything that can refuse a request without its body does so before the body is
+        // read, so a client with no token or session costs the server one head.
+        match self.decide(&head) {
+            Err(reply) => reply,
+            Ok(Plan::Initialize { length, token }) => match read_body(reader, length) {
+                Ok(body) => self.initialize(&head, token, &body),
+                Err(refused) => refused,
+            },
+            Ok(Plan::Message { key, length }) => match read_body(reader, length) {
+                Ok(body) => self.message(key, &body),
+                Err(refused) => refused,
+            },
         }
-        if let Some(origin) = request.header("origin")
+    }
+
+    /// Ends the sessions that have been idle too long, and the ones whose token has expired.
+    fn sweep(&mut self) {
+        let now_ms = (self.clock)();
+        let idle_ms = self.idle_ms;
+        self.sessions.retain(|_, session| {
+            now_ms.saturating_sub(session.last_used_ms) <= idle_ms
+                && session
+                    .bound
+                    .is_none_or(|bound| now_ms / 1000 < bound.expires_s)
+        });
+    }
+
+    /// The reply to a request that needs no body (`Err`), or what to read and do next.
+    fn decide(&mut self, head: &Head) -> Result<Plan, Response> {
+        if head.path != HTTP_PATH {
+            return Err(Response::error(404, "the MCP endpoint is /mcp"));
+        }
+        // A local server answers only as this machine: a forward that delivers another
+        // machine's requests here usually keeps the name they were sent to.
+        if matches!(self.auth, HttpAuth::Local)
+            && let Some(host) = head.header("host")
+            && !loopback_host(host)
+        {
+            return Err(Response::error(
+                403,
+                "this server answers only requests made to this machine",
+            ));
+        }
+        if let Some(origin) = head.header("origin")
             && !loopback_origin(origin)
         {
-            return Response::error(403, "requests from other origins are refused");
+            return Err(Response::error(
+                403,
+                "requests from other origins are refused",
+            ));
         }
-        if let Some(version) = request.header("mcp-protocol-version")
+        if let Some(version) = head.header("mcp-protocol-version")
             && !PROTOCOL_VERSIONS.contains(&version)
         {
-            return Response::error(400, &format!("unsupported MCP-Protocol-Version {version}"));
+            return Err(Response::error(
+                400,
+                &format!("unsupported MCP-Protocol-Version {version}"),
+            ));
         }
-        let session = request.header("mcp-session-id").map(str::to_string);
-        match request.method.as_str() {
-            "POST" => self.post(request, session),
-            "DELETE" => match session {
-                Some(id) if self.sessions.remove(&id).is_some() => Response::empty(200),
-                Some(_) => Response::error(404, "no such session"),
-                None => Response::error(400, "DELETE needs an Mcp-Session-Id"),
-            },
+        let session = head.header("mcp-session-id");
+        match head.method.as_str() {
+            "POST" => {}
+            "DELETE" => {
+                let Some(id) = session else {
+                    return Err(Response::error(400, "DELETE needs an Mcp-Session-Id"));
+                };
+                let key = self.session(id, head)?;
+                self.sessions.remove(&key);
+                return Err(Response::empty(200));
+            }
             _ => {
                 let mut response =
                     Response::error(405, "POST messages to /mcp; this server does not stream");
                 response.headers.push(("Allow", "POST, DELETE".into()));
-                response
+                return Err(response);
             }
         }
+        if head
+            .header("transfer-encoding")
+            .is_some_and(|te| !te.eq_ignore_ascii_case("identity"))
+        {
+            return Err(Response::error(411, "send the body with Content-Length"));
+        }
+        let length = match head.header("content-length") {
+            Some(text) => text
+                .parse::<usize>()
+                .map_err(|_| Response::error(400, "bad Content-Length"))?,
+            None => 0,
+        };
+        let too_large = || Response::error(413, "request too large");
+        if let Some(id) = session {
+            let key = self.session(id, head)?;
+            if length > MAX_BODY {
+                return Err(too_large());
+            }
+            return Ok(Plan::Message { key, length });
+        }
+        // No session: this can only be an `initialize`, which is checked once its body is read.
+        let token = match &self.auth {
+            HttpAuth::Local => None,
+            HttpAuth::ClientToken(verifier) => {
+                // Only the header counts. A body is not read to look for a token.
+                let token = head.bearer().flatten().ok_or_else(Response::unauthorized)?;
+                let claims = verifier
+                    .verify(token, (self.clock)() / 1000)
+                    .map_err(|_| Response::unauthorized())?;
+                Some((token.to_string(), claims))
+            }
+        };
+        if length > MAX_PRE_SESSION_BODY {
+            return Err(too_large());
+        }
+        if let Some((_, claims)) = &token {
+            let held = self
+                .sessions
+                .values()
+                .filter(|session| {
+                    session
+                        .bound
+                        .is_some_and(|bound| bound.token_id == claims.token_id)
+                })
+                .count();
+            if held >= MAX_SESSIONS_PER_TOKEN {
+                return Err(Response::error(
+                    429,
+                    "this token has too many open sessions; end one with DELETE",
+                ));
+            }
+        }
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(Response::error(
+                503,
+                "too many open sessions; end one with DELETE",
+            ));
+        }
+        Ok(Plan::Initialize { length, token })
     }
 
-    fn post(&mut self, request: &Request, session: Option<String>) -> Response {
-        let Ok(text) = std::str::from_utf8(&request.body) else {
-            return Response::error(400, "the body is not UTF-8");
+    /// The key of the open session `id`, for a request allowed to use it: in
+    /// [`HttpAuth::ClientToken`] mode a `Bearer` header, when there is one, must be the token
+    /// the session was opened with. Without the header the session id stands alone.
+    fn session(&self, id: &str, head: &Head) -> Result<SessionKey, Response> {
+        let key = session_key(id);
+        let Some(session) = self.sessions.get(&key) else {
+            return Err(Response::error(404, "no such session; initialize again"));
         };
-        let is_initialize = serde_json::from_str::<Value>(text)
-            .ok()
-            .is_some_and(|message| message.get("method") == Some(&Value::from("initialize")));
-        if is_initialize {
-            if self.sessions.len() >= MAX_SESSIONS {
-                return Response::error(503, "too many open sessions; end one with DELETE");
+        if let (HttpAuth::ClientToken(verifier), Some(bearer), Some(bound)) =
+            (&self.auth, head.bearer(), session.bound)
+        {
+            let same = bearer
+                .and_then(|token| verifier.verify_signature(token).ok())
+                .is_some_and(|claims| claims.token_id == bound.token_id);
+            if !same {
+                return Err(Response::unauthorized());
             }
-            let registry = match (self.factory)() {
-                Ok(registry) => registry,
-                Err(err) => return Response::error(500, &err),
-            };
-            let mut server = McpServer::new(registry);
-            if let Some(token) = request
-                .header("authorization")
-                .and_then(|value| value.strip_prefix("Bearer "))
-            {
-                server.present_token(token.trim());
-            }
-            let Some(reply) = server.handle_line(text) else {
-                return Response::error(400, "initialize needs an id");
-            };
-            let id = match session_id() {
-                Ok(id) => id,
-                Err(err) => return Response::error(500, &err),
-            };
-            self.sessions.insert(id.clone(), server);
-            let mut response = Response::json(reply);
-            response.headers.push(("Mcp-Session-Id", id));
-            return response;
         }
-        let Some(id) = session else {
+        Ok(key)
+    }
+
+    /// Starts a session from the body of a request that named none.
+    fn initialize(
+        &mut self,
+        head: &Head,
+        token: Option<(String, TokenClaims)>,
+        body: &[u8],
+    ) -> Response {
+        let message = std::str::from_utf8(body)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        // One `initialize` message, never a batch that holds one.
+        let Some(message) = message.filter(|message| {
+            message.is_object() && message.get("method") == Some(&Value::from("initialize"))
+        }) else {
             return Response::error(400, "send the Mcp-Session-Id from initialize");
         };
-        let Some(server) = self.sessions.get_mut(&id) else {
+        if message.get("id").is_none() {
+            return Response::error(400, "initialize needs an id");
+        }
+        let registry = match (self.factory)() {
+            Ok(registry) => registry,
+            Err(err) => return Response::error(500, &err),
+        };
+        let mut server = McpServer::new(registry).single_initialize();
+        let bound = match token {
+            Some((token, claims)) => {
+                // The client's token is the one the transport checked: nothing in the body
+                // replaces it, and the registry must be one that checks it too.
+                server = server.without_meta_token();
+                server.present_token(&token);
+                let held = server.registry().token().map(|held| held.token_id);
+                if !server.registry().needs_token() || held != Some(claims.token_id) {
+                    return Response::error(
+                        500,
+                        "this server's registry does not check its clients' tokens",
+                    );
+                }
+                Some(Bound {
+                    token_id: claims.token_id,
+                    expires_s: claims.expires_s,
+                })
+            }
+            None => {
+                // A local server's registry may still take a token, as it does over stdio.
+                if let Some(token) = head.bearer().flatten() {
+                    server.present_token(token);
+                }
+                None
+            }
+        };
+        let Some(reply) = server.handle(message) else {
+            return Response::error(400, "initialize needs an id");
+        };
+        let id = match session_id() {
+            Ok(id) => id,
+            Err(err) => return Response::error(500, &err),
+        };
+        self.sessions.insert(
+            session_key(&id),
+            Session {
+                server,
+                last_used_ms: (self.clock)(),
+                bound,
+            },
+        );
+        let mut response = Response::json(reply.to_string());
+        response.headers.push(("Mcp-Session-Id", id));
+        response
+    }
+
+    /// Hands a request's body to its session.
+    fn message(&mut self, key: SessionKey, body: &[u8]) -> Response {
+        let Ok(text) = std::str::from_utf8(body) else {
+            return Response::error(400, "the body is not UTF-8");
+        };
+        let now_ms = (self.clock)();
+        let Some(session) = self.sessions.get_mut(&key) else {
             return Response::error(404, "no such session; initialize again");
         };
-        match server.handle_line(text) {
+        session.last_used_ms = now_ms;
+        match session.server.handle_line(text) {
             Some(reply) => Response::json(reply),
             None => Response::empty(202),
         }
@@ -372,17 +859,332 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    use euc_agent_surface::{
+        issue, AgentSurface, Args, CallContext, Grants, Permission, Quotas, TokenLedger, ToolDesc,
+        ToolError, ToolOutput,
+    };
+    use serde_json::json;
+
     use super::*;
+    use crate::DevIssuer;
+
+    thread_local! {
+        /// The test's clock, in Unix milliseconds. Each test runs on its own thread.
+        static NOW_MS: Cell<u64> = const { Cell::new(2_000_000) };
+        /// The time the server has spent handling requests, which every connection's clock
+        /// sees, as a socket's would.
+        static WORK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    fn now() -> u64 {
+        NOW_MS.with(Cell::get)
+    }
+
+    fn advance_s(seconds: u64) {
+        NOW_MS.with(|now| now.set(now.get() + seconds * 1000));
+    }
+
+    /// One tool that reads, so a call counts against a token's quotas.
+    struct Probe;
+
+    impl AgentSurface for Probe {
+        fn namespace(&self) -> &'static str {
+            "probe"
+        }
+
+        fn summary(&self) -> &'static str {
+            "Test tools."
+        }
+
+        fn tools(&self) -> Vec<ToolDesc> {
+            vec![
+                ToolDesc::new("probe_read", "Read", "Reads.", Permission::CatalogueRead),
+                ToolDesc::new(
+                    "probe_slow",
+                    "Read slowly",
+                    "Reads for 40 s of the connection's time.",
+                    Permission::CatalogueRead,
+                ),
+            ]
+        }
+
+        fn call(
+            &mut self,
+            tool: &str,
+            _: Args<'_>,
+            _: &CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            if tool == "probe_slow" {
+                WORK.with(|work| work.set(work.get() + Duration::from_secs(40)));
+            }
+            Ok(ToolOutput::new(json!({ "tool": tool })))
+        }
+    }
+
+    /// A connection that is a script: the chunks a client sends, one a read, and its own time,
+    /// which moves only when the test's client is slow.
+    struct Fake {
+        input: VecDeque<Vec<u8>>,
+        output: Vec<u8>,
+        elapsed: Duration,
+        /// The server's work when the connection was made.
+        work_at_start: Duration,
+        /// Time each read and each write takes.
+        slow: Duration,
+        /// The most bytes one write takes.
+        write_chunk: usize,
+        reads: usize,
+        read_bytes: usize,
+        writes: usize,
+        timeouts: Vec<Duration>,
+    }
+
+    impl Fake {
+        fn new(chunks: impl IntoIterator<Item = Vec<u8>>) -> Self {
+            Self {
+                input: chunks.into_iter().collect(),
+                output: Vec::new(),
+                elapsed: Duration::ZERO,
+                work_at_start: WORK.with(Cell::get),
+                slow: Duration::ZERO,
+                write_chunk: usize::MAX,
+                reads: 0,
+                read_bytes: 0,
+                writes: 0,
+                timeouts: Vec::new(),
+            }
+        }
+
+        fn reply(&self) -> Reply {
+            let text = String::from_utf8(self.output.clone()).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").expect("a whole reply");
+            let mut lines = head.lines();
+            let status = lines
+                .next()
+                .unwrap()
+                .split(' ')
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            Reply {
+                status,
+                headers: lines
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(key, value)| (key.trim().to_lowercase(), value.trim().to_string()))
+                    .collect(),
+                body: body.to_string(),
+            }
+        }
+    }
+
+    impl Read for Fake {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            self.elapsed += self.slow;
+            let Some(mut chunk) = self.input.pop_front() else {
+                return Ok(0);
+            };
+            let n = chunk.len().min(buf.len());
+            buf[..n].copy_from_slice(&chunk[..n]);
+            if n < chunk.len() {
+                self.input.push_front(chunk.split_off(n));
+            }
+            self.read_bytes += n;
+            Ok(n)
+        }
+    }
+
+    impl Write for Fake {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.elapsed += self.slow;
+            let n = buf.len().min(self.write_chunk);
+            self.output.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Conn for Fake {
+        fn elapsed(&self) -> Duration {
+            self.elapsed + (WORK.with(Cell::get) - self.work_at_start)
+        }
+
+        fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+            self.timeouts.push(timeout);
+            Ok(())
+        }
+    }
+
+    struct Reply {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl Reply {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        }
+
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.body).unwrap()
+        }
+
+        fn session(&self) -> String {
+            assert_eq!(self.status, 200, "{}", self.body);
+            self.header("mcp-session-id").unwrap().to_string()
+        }
+    }
+
+    fn head(method: &str, headers: &[(&str, &str)], length: usize) -> Vec<u8> {
+        let mut head = format!("{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+        for (key, value) in headers {
+            head.push_str(&format!("{key}: {value}\r\n"));
+        }
+        head.push_str(&format!("Content-Length: {length}\r\n\r\n"));
+        head.into_bytes()
+    }
+
+    type Factory = Box<dyn FnMut() -> Result<Registry, String>>;
+
+    /// A server on a loopback port nothing connects to: the tests hand it connections.
+    struct Harness {
+        server: HttpServer<Factory>,
+        /// How many registries the factory has made.
+        made: Rc<Cell<usize>>,
+    }
+
+    impl Harness {
+        fn new(auth: HttpAuth, mut registry: impl FnMut() -> Registry + 'static) -> Self {
+            let made = Rc::new(Cell::new(0));
+            let count = Rc::clone(&made);
+            let factory: Factory = Box::new(move || {
+                count.set(count.get() + 1);
+                let mut registry = registry().with_clock(now);
+                registry.register(Probe).map_err(|err| err.to_string())?;
+                Ok(registry)
+            });
+            let server = HttpServer::bind("127.0.0.1:0", auth, factory)
+                .unwrap()
+                .with_clock(now);
+            Self { server, made }
+        }
+
+        /// A server no client presents a token to, with every grant.
+        fn local() -> Self {
+            Self::new(HttpAuth::Local, || Registry::new(Grants::all()))
+        }
+
+        /// A server whose clients each present a token from `issuer`, with one quota ledger.
+        fn client_tokens(issuer: &DevIssuer) -> Self {
+            let verifier = issuer.verifier();
+            let ledger = TokenLedger::new();
+            Self::new(HttpAuth::ClientToken(verifier.clone()), move || {
+                Registry::new(Grants::all())
+                    .with_token_verifier(verifier.clone())
+                    .with_token_ledger(ledger.clone())
+            })
+        }
+
+        fn exchange(&mut self, conn: &mut Fake) -> Reply {
+            self.server.exchange(conn);
+            conn.reply()
+        }
+
+        fn send(&mut self, method: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Reply {
+            let body = body.map(Value::to_string).unwrap_or_default();
+            let mut request = head(method, headers, body.len());
+            request.extend_from_slice(body.as_bytes());
+            self.exchange(&mut Fake::new([request]))
+        }
+
+        fn post(&mut self, headers: &[(&str, &str)], body: &Value) -> Reply {
+            self.send("POST", headers, Some(body))
+        }
+
+        /// `initialize` with `token` as the `Authorization: Bearer` header.
+        fn initialize(&mut self, token: Option<&str>) -> Reply {
+            let bearer = token.map(|token| format!("Bearer {token}"));
+            let headers: Vec<(&str, &str)> = bearer
+                .iter()
+                .map(|bearer| ("Authorization", bearer.as_str()))
+                .collect();
+            self.post(&headers, &initialize())
+        }
+
+        /// Calls the probe tool in `session`; whether it ran, and the reply.
+        fn call(&mut self, session: &str) -> (bool, Value) {
+            let reply = self.post(&[("Mcp-Session-Id", session)], &call());
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            let reply = reply.json();
+            (reply["result"]["isError"] == false, reply)
+        }
+    }
+
+    fn initialize() -> Value {
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" }
+        }})
+    }
+
+    fn call() -> Value {
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "probe_read"
+        }})
+    }
+
+    fn ping() -> Value {
+        json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" })
+    }
+
+    /// Claims valid at the test clock's start (2,000 s) and for an hour after.
+    fn claims(id: u8) -> TokenClaims {
+        TokenClaims {
+            token_id: [id; 16],
+            task: "MCP-04".into(),
+            caller: "test".into(),
+            scopes: Grants::all(),
+            quotas: Quotas::default(),
+            issued_s: 1_000,
+            expires_s: 4_600,
+        }
+    }
+
+    fn token(issuer: &DevIssuer, id: u8) -> String {
+        issue(&claims(id), issuer)
+    }
 
     #[test]
     fn non_loopback_without_token_refused() {
-        assert!(check_bind("127.0.0.1:0", false).is_ok());
-        assert!(check_bind("[::1]:0", false).is_ok());
-        let err = check_bind("0.0.0.0:0", false).unwrap_err();
-        assert!(err.contains("needs a token"), "{err}");
-        assert!(check_bind("0.0.0.0:0", true).is_ok());
+        let issuer = DevIssuer::generate().unwrap();
+        let clients = HttpAuth::ClientToken(issuer.verifier());
+        for loopback in ["127.0.0.1:0", "[::1]:0"] {
+            assert!(check_bind(loopback, &HttpAuth::Local).is_ok());
+            assert!(check_bind(loopback, &clients).is_ok());
+        }
+        for open in ["0.0.0.0:0", "[::]:0", "[::ffff:127.0.0.1]:0"] {
+            let err = check_bind(open, &HttpAuth::Local).unwrap_err();
+            assert!(err.contains("token of its own"), "{err}");
+            assert!(check_bind(open, &clients).is_ok(), "{open}");
+        }
         assert!(
-            HttpServer::bind("0.0.0.0:0", false, || Err::<Registry, _>("unused".into())).is_err()
+            HttpServer::bind("0.0.0.0:0", HttpAuth::Local, || Err::<Registry, _>(
+                "unused".into()
+            ))
+            .is_err()
         );
     }
 
@@ -418,5 +1220,595 @@ mod tests {
         .unwrap();
         assert_eq!(http_bind(&root).as_deref(), Some("127.0.0.1:7321"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The saved `mcp.http_session_idle_s` reaches the server, within the setting's range.
+    #[test]
+    fn idle_setting_is_read() {
+        let root = std::env::temp_dir().join(format!("euc_mcp_http_idle_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(http_session_idle_s(&root), DEFAULT_SESSION_IDLE_S);
+        fs::create_dir_all(root.join("config")).unwrap();
+        let save = |text: &str| fs::write(root.join("config/engine-mcp.ron"), text).unwrap();
+        save(r#"{"mcp.http_session_idle_s": 120}"#);
+        assert_eq!(http_session_idle_s(&root), 120);
+        save(r#"{"mcp.http_session_idle_s": 5}"#);
+        assert_eq!(http_session_idle_s(&root), 60);
+        save(r#"{"mcp.http_session_idle_s": 999999}"#);
+        assert_eq!(http_session_idle_s(&root), 86_400);
+        fs::remove_dir_all(&root).unwrap();
+
+        // The value the binary passes on is the one sessions are held to.
+        let mut harness = Harness::local();
+        harness.server = harness.server.with_session_idle_s(120);
+        let session = harness.initialize(None).session();
+        advance_s(120);
+        assert_eq!(
+            harness
+                .post(&[("Mcp-Session-Id", &session)], &ping())
+                .status,
+            200
+        );
+        advance_s(121);
+        assert_eq!(
+            harness
+                .post(&[("Mcp-Session-Id", &session)], &ping())
+                .status,
+            404
+        );
+    }
+
+    #[test]
+    fn client_token_mode_refuses_initialize_without_a_valid_token() {
+        let issuer = DevIssuer::generate().unwrap();
+        let stranger = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let expired = issue(
+            &TokenClaims {
+                expires_s: 1_500,
+                ..claims(1)
+            },
+            &issuer,
+        );
+        let early = issue(
+            &TokenClaims {
+                issued_s: 3_000,
+                ..claims(1)
+            },
+            &issuer,
+        );
+        let foreign = token(&stranger, 1);
+        let good = token(&issuer, 1);
+        let cut = &good[..good.len() - 4];
+        let mut bodies = Vec::new();
+        for (case, bearer) in [
+            ("no token", None),
+            ("not a token", Some("hello")),
+            ("another issuer's", Some(foreign.as_str())),
+            ("expired", Some(expired.as_str())),
+            ("not yet valid", Some(early.as_str())),
+            ("cut short", Some(cut)),
+        ] {
+            let reply = harness.initialize(bearer);
+            assert_eq!(reply.status, 401, "{case}");
+            assert_eq!(reply.header("www-authenticate"), Some("Bearer"), "{case}");
+            assert_eq!(reply.header("mcp-session-id"), None, "{case}");
+            bodies.push(reply.body);
+        }
+        // A header that is not a bearer token is no token.
+        let basic = harness.post(&[("Authorization", "Basic aGVsbG8=")], &initialize());
+        assert_eq!(basic.status, 401);
+        bodies.push(basic.body);
+        // One answer for every cause, with nothing of what was sent in it.
+        assert!(bodies.iter().all(|body| body == &bodies[0]), "{bodies:?}");
+        assert!(bodies[0].contains(NEEDS_TOKEN));
+        assert_eq!(harness.server.session_count(), 0);
+        assert_eq!(
+            harness.made.get(),
+            0,
+            "no registry is made for a refused client"
+        );
+
+        let session = harness.initialize(Some(&good)).session();
+        assert_eq!(harness.made.get(), 1);
+        assert!(harness.call(&session).0);
+    }
+
+    #[test]
+    fn tokenless_clients_cannot_fill_the_sessions() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        for _ in 0..100 {
+            assert_eq!(harness.initialize(None).status, 401);
+        }
+        assert_eq!(harness.server.session_count(), 0);
+        harness.initialize(Some(&token(&issuer, 1))).session();
+    }
+
+    #[test]
+    fn an_unauthenticated_body_is_never_read() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        // No token and a body as large as a session's may be: only the head is taken.
+        let mut conn = Fake::new([head("POST", &[], MAX_BODY), vec![b'x'; 4096]]);
+        let reply = harness.exchange(&mut conn);
+        assert_eq!(reply.status, 401);
+        assert_eq!(conn.reads, 1, "one read, for the head");
+        assert_eq!(conn.input.len(), 1, "the body was left unread");
+        // Nor is the body of a request for a session that does not exist.
+        let mut conn = Fake::new([
+            head("POST", &[("Mcp-Session-Id", "nope")], MAX_BODY),
+            vec![b'x'; 4096],
+        ]);
+        assert_eq!(harness.exchange(&mut conn).status, 404);
+        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        // A client with a token may send an `initialize`, which is small.
+        let bearer = format!("Bearer {}", token(&issuer, 1));
+        let mut conn = Fake::new([
+            head(
+                "POST",
+                &[("Authorization", &bearer)],
+                MAX_PRE_SESSION_BODY + 1,
+            ),
+            vec![b'x'; 4096],
+        ]);
+        assert_eq!(harness.exchange(&mut conn).status, 413);
+        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        // Inside a session the larger limit holds, and is checked before the body too.
+        let session = harness.initialize(Some(&token(&issuer, 1))).session();
+        let mut conn = Fake::new([
+            head("POST", &[("Mcp-Session-Id", &session)], MAX_BODY + 1),
+            vec![b'x'; 4096],
+        ]);
+        assert_eq!(harness.exchange(&mut conn).status, 413);
+        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        assert_eq!(harness.made.get(), 1);
+    }
+
+    #[test]
+    fn meta_token_is_ignored_over_http_client_token_mode() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let with_meta = |meta: &str| {
+            let mut message = initialize();
+            message["params"]["_meta"] = json!({ "eucalyptus/token": meta });
+            message
+        };
+        // A valid token in `_meta` alone opens nothing: the header is the only place.
+        let good = token(&issuer, 1);
+        let reply = harness.post(&[], &with_meta(&good));
+        assert_eq!(reply.status, 401);
+        assert_eq!(harness.server.session_count(), 0);
+        // With a valid header, whatever `_meta` holds changes nothing: not a bad token, and not
+        // another valid one, which would otherwise take the session over.
+        let bearer = format!("Bearer {good}");
+        let narrow = issue(
+            &TokenClaims {
+                scopes: Grants::only([Permission::Capture]),
+                ..claims(2)
+            },
+            &issuer,
+        );
+        for meta in ["not a token", narrow.as_str()] {
+            let session = harness
+                .post(&[("Authorization", &bearer)], &with_meta(meta))
+                .session();
+            let (ran, reply) = harness.call(&session);
+            assert!(ran, "the header's token still stands: {reply}");
+        }
+    }
+
+    #[test]
+    fn initialize_inside_a_session_or_batch_is_refused() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let good = token(&issuer, 1);
+        let bearer = format!("Bearer {good}");
+        let auth = [("Authorization", bearer.as_str())];
+        // A batch cannot open a session, with `initialize` in it or not.
+        for batch in [json!([initialize()]), json!([initialize(), ping()])] {
+            assert_eq!(harness.post(&auth, &batch).status, 400);
+        }
+        assert_eq!((harness.server.session_count(), harness.made.get()), (0, 0));
+
+        let session = harness.initialize(Some(&good)).session();
+        let inside = [("Mcp-Session-Id", session.as_str())];
+        // A second `initialize` in the session, alone or in a batch, naming another token.
+        let narrow = issue(
+            &TokenClaims {
+                scopes: Grants::only([Permission::Capture]),
+                ..claims(2)
+            },
+            &issuer,
+        );
+        let mut again = initialize();
+        again["params"]["_meta"] = json!({ "eucalyptus/token": narrow });
+        let alone = harness.post(&inside, &again).json();
+        assert!(
+            alone["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("already initialized")),
+            "{alone}"
+        );
+        let batch = harness.post(&inside, &json!([again, ping()])).json();
+        assert!(batch[0]["error"].is_object(), "{batch}");
+        assert!(
+            batch[1]["result"].is_object(),
+            "the rest of the batch runs: {batch}"
+        );
+        // The session still runs under the token it was opened with.
+        assert!(harness.call(&session).0);
+        assert_eq!(harness.server.session_count(), 1);
+
+        // The same holds on a local server.
+        let mut local = Harness::local();
+        let session = local.initialize(None).session();
+        let again = local
+            .post(&[("Mcp-Session-Id", &session)], &initialize())
+            .json();
+        assert!(again["error"].is_object(), "{again}");
+        assert_eq!(local.post(&[], &json!([initialize()])).status, 400);
+    }
+
+    #[test]
+    fn a_bearer_that_differs_from_the_sessions_token_is_refused() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let (mine, other) = (token(&issuer, 1), token(&issuer, 2));
+        let session = harness.initialize(Some(&mine)).session();
+        let with = |bearer: &str| format!("Bearer {bearer}");
+        for (case, bearer, status) in [
+            ("the session's own token", with(&mine), 200),
+            ("another valid token", with(&other), 401),
+            ("not a token", with("hello"), 401),
+            ("another scheme", "Basic aGVsbG8=".to_string(), 401),
+        ] {
+            let headers = [
+                ("Mcp-Session-Id", session.as_str()),
+                ("Authorization", bearer.as_str()),
+            ];
+            let reply = harness.post(&headers, &ping());
+            assert_eq!(reply.status, status, "{case}");
+            if status == 401 {
+                assert!(!reply.body.contains(&session) && reply.body.contains(NEEDS_TOKEN));
+                // Nor may it end the session.
+                assert_eq!(harness.send("DELETE", &headers, None).status, 401, "{case}");
+            }
+        }
+        // Without the header, the session id stands alone.
+        assert_eq!(
+            harness
+                .post(&[("Mcp-Session-Id", &session)], &ping())
+                .status,
+            200
+        );
+        assert_eq!(harness.server.session_count(), 1);
+    }
+
+    #[test]
+    fn one_token_cannot_take_every_session() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let (greedy, other) = (token(&issuer, 1), token(&issuer, 2));
+        let mut sessions = Vec::new();
+        for _ in 0..MAX_SESSIONS_PER_TOKEN {
+            sessions.push(harness.initialize(Some(&greedy)).session());
+        }
+        let refused = harness.initialize(Some(&greedy));
+        assert_eq!(refused.status, 429, "{}", refused.body);
+        assert_eq!(harness.made.get(), MAX_SESSIONS_PER_TOKEN);
+        // Another token is not held up, and ending a session makes room for the first again.
+        harness.initialize(Some(&other)).session();
+        let ended = harness.send("DELETE", &[("Mcp-Session-Id", &sessions[0])], None);
+        assert_eq!(ended.status, 200);
+        harness.initialize(Some(&greedy)).session();
+        assert_eq!(harness.initialize(Some(&greedy)).status, 429);
+    }
+
+    #[test]
+    fn idle_sessions_are_evicted() {
+        let mut harness = Harness::local();
+        let mut sessions = Vec::new();
+        for _ in 0..MAX_SESSIONS {
+            sessions.push(harness.initialize(None).session());
+        }
+        assert_eq!(harness.initialize(None).status, 503, "every slot is taken");
+        // Half an hour on, one client is still at work.
+        advance_s(1_800);
+        let busy = sessions.pop().unwrap();
+        assert_eq!(
+            harness.post(&[("Mcp-Session-Id", &busy)], &ping()).status,
+            200
+        );
+        assert_eq!(
+            harness.initialize(None).status,
+            503,
+            "none has been idle an hour"
+        );
+        // Past the hour the abandoned sessions go, and the one in use stays.
+        advance_s(1_801);
+        let fresh = harness.initialize(None).session();
+        assert_eq!(harness.server.session_count(), 2);
+        assert_eq!(
+            harness
+                .post(&[("Mcp-Session-Id", &sessions[0])], &ping())
+                .status,
+            404,
+            "an evicted session tells its client to initialize again"
+        );
+        for kept in [&busy, &fresh] {
+            assert_eq!(
+                harness.post(&[("Mcp-Session-Id", kept)], &ping()).status,
+                200
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_ends_when_its_token_expires() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        // One token expires in ten minutes, the other in an hour.
+        let short = issue(
+            &TokenClaims {
+                expires_s: 2_600,
+                ..claims(1)
+            },
+            &issuer,
+        );
+        let brief = harness.initialize(Some(&short)).session();
+        let long = harness.initialize(Some(&token(&issuer, 2))).session();
+        advance_s(599);
+        assert!(harness.call(&brief).0);
+        advance_s(1);
+        let gone = harness.post(&[("Mcp-Session-Id", &brief)], &ping());
+        assert_eq!(gone.status, 404);
+        assert_eq!(harness.server.session_count(), 1);
+        assert!(harness.call(&long).0);
+        // The expired token opens no new session either.
+        assert_eq!(harness.initialize(Some(&short)).status, 401);
+    }
+
+    #[test]
+    fn two_sessions_with_one_token_share_the_minute_quota() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let limited = |id: u8| {
+            issue(
+                &TokenClaims {
+                    quotas: Quotas {
+                        calls_per_min: 3,
+                        ..Quotas::default()
+                    },
+                    ..claims(id)
+                },
+                &issuer,
+            )
+        };
+        let shared = limited(1);
+        let (first, second) = (
+            harness.initialize(Some(&shared)).session(),
+            harness.initialize(Some(&shared)).session(),
+        );
+        assert!(harness.call(&first).0);
+        assert!(harness.call(&second).0);
+        assert!(harness.call(&first).0);
+        for session in [&second, &first] {
+            let (ran, reply) = harness.call(session);
+            assert!(!ran, "three calls a minute between the two: {reply}");
+            assert!(reply.to_string().contains("quota_calls_per_min"), "{reply}");
+        }
+        // Another token's sessions have their own count.
+        let other = harness.initialize(Some(&limited(2))).session();
+        assert!(harness.call(&other).0);
+    }
+
+    #[test]
+    fn delete_then_initialize_keeps_quota_use() {
+        let issuer = DevIssuer::generate().unwrap();
+        let mut harness = Harness::client_tokens(&issuer);
+        let limited = issue(
+            &TokenClaims {
+                quotas: Quotas {
+                    calls_per_min: 2,
+                    ..Quotas::default()
+                },
+                ..claims(1)
+            },
+            &issuer,
+        );
+        let session = harness.initialize(Some(&limited)).session();
+        assert!(harness.call(&session).0);
+        assert!(harness.call(&session).0);
+        assert!(!harness.call(&session).0);
+        let ended = harness.send("DELETE", &[("Mcp-Session-Id", &session)], None);
+        assert_eq!(ended.status, 200);
+        let again = harness.initialize(Some(&limited)).session();
+        assert_ne!(again, session);
+        let (ran, reply) = harness.call(&again);
+        assert!(!ran, "a new session gives nothing back: {reply}");
+        // The minute passing does.
+        advance_s(60);
+        assert!(harness.call(&again).0);
+    }
+
+    #[test]
+    fn an_endless_header_line_is_refused_early() {
+        let mut harness = Harness::local();
+        let megabyte = || vec![b'a'; 1 << 20];
+        // A request line that never ends.
+        let mut conn = Fake::new([megabyte()]);
+        assert_eq!(harness.exchange(&mut conn).status, 431);
+        assert!(
+            conn.read_bytes <= 2 * MAX_LINE as usize,
+            "{}",
+            conn.read_bytes
+        );
+        // A header line that never ends.
+        let mut conn = Fake::new([b"POST /mcp HTTP/1.1\r\nX-Long: ".to_vec(), megabyte()]);
+        assert_eq!(harness.exchange(&mut conn).status, 431);
+        assert!(
+            conn.read_bytes <= 3 * MAX_LINE as usize,
+            "{}",
+            conn.read_bytes
+        );
+        // Headers that never end, each of them short.
+        let mut many = b"POST /mcp HTTP/1.1\r\n".to_vec();
+        while many.len() < 1 << 20 {
+            many.extend_from_slice(b"X-Filler: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
+        }
+        let mut conn = Fake::new([many]);
+        assert_eq!(harness.exchange(&mut conn).status, 431);
+        assert!(
+            conn.read_bytes <= MAX_HEAD as usize + MAX_LINE as usize,
+            "{}",
+            conn.read_bytes
+        );
+        // A head that stops short is not too large, only incomplete.
+        let mut conn = Fake::new([b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n".to_vec()]);
+        assert_eq!(harness.exchange(&mut conn).status, 400);
+        assert_eq!(harness.server.session_count(), 0);
+    }
+
+    #[test]
+    fn a_trickling_request_meets_the_deadline() {
+        let mut harness = Harness::local();
+        let body = initialize().to_string();
+        let mut request = head("POST", &[], body.len());
+        request.extend_from_slice(body.as_bytes());
+        assert!(request.len() > 100);
+        // A byte a second, by the connection's own clock: no timer runs.
+        let mut conn = Fake::new(request.iter().map(|byte| vec![*byte]));
+        conn.slow = Duration::from_secs(1);
+        let reply = harness.exchange(&mut conn);
+        assert_eq!(reply.status, 408);
+        assert_eq!(conn.reads, 30, "one read a second until the 30 s deadline");
+        assert_eq!(harness.server.session_count(), 0);
+        // Each read waits no longer than the time that is left.
+        assert_eq!(conn.timeouts[0], IO_TIMEOUT);
+        assert_eq!(conn.timeouts[29], Duration::from_secs(1));
+
+        // The same request sent at once is served.
+        let mut conn = Fake::new([request.clone()]);
+        assert_eq!(harness.exchange(&mut conn).status, 200);
+
+        // A client that takes its reply a byte a second is dropped too: one second for its
+        // request, then a write a second until 30 s after the reply was ready.
+        let mut conn = Fake::new([request]);
+        conn.slow = Duration::from_secs(1);
+        conn.write_chunk = 1;
+        harness.server.exchange(&mut conn);
+        assert_eq!(conn.writes, 30);
+        assert_eq!(conn.output.len(), 30, "the reply was cut off");
+    }
+
+    /// The time a call takes is the server's, not the client's: a reply that is ready 40 s
+    /// after the connection is still written whole, and a slow reader of it still meets the
+    /// reply's own deadline.
+    #[test]
+    fn a_slow_call_still_gets_its_reply() {
+        let mut harness = Harness::local();
+        let session = harness.initialize(None).session();
+        let slow = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "probe_slow"
+        }});
+        let body = slow.to_string();
+        let mut request = head("POST", &[("Mcp-Session-Id", &session)], body.len());
+        request.extend_from_slice(body.as_bytes());
+
+        let mut conn = Fake::new([request.clone()]);
+        conn.write_chunk = 64;
+        let reply = harness.exchange(&mut conn);
+        assert!(conn.elapsed() >= Duration::from_secs(40));
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["result"]["isError"], false, "{}", reply.body);
+        assert!(reply.body.contains("probe_slow"), "{}", reply.body);
+
+        // A reader that takes a byte a second still gets 30 s, from when the reply was ready.
+        let mut conn = Fake::new([request]);
+        conn.slow = Duration::from_secs(1);
+        conn.write_chunk = 1;
+        harness.server.exchange(&mut conn);
+        assert_eq!(conn.writes, 30);
+        assert_eq!(conn.output.len(), 30, "the reply was cut off");
+    }
+
+    #[test]
+    fn a_foreign_host_is_refused_in_local_mode() {
+        let mut harness = Harness::local();
+        let request = |host: &str| {
+            let body = initialize().to_string();
+            let mut request = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            request.extend_from_slice(body.as_bytes());
+            request
+        };
+        for foreign in [
+            "build.example.com",
+            "10.0.0.7:7860",
+            "localhost.example.com",
+        ] {
+            let reply = harness.exchange(&mut Fake::new([request(foreign)]));
+            assert_eq!(reply.status, 403, "{foreign}");
+        }
+        assert_eq!((harness.server.session_count(), harness.made.get()), (0, 0));
+        for local in ["localhost:7860", "127.0.0.1", "[::1]:7860"] {
+            let reply = harness.exchange(&mut Fake::new([request(local)]));
+            assert_eq!(reply.status, 200, "{local}");
+        }
+        // A server whose clients present tokens may be reached by any name.
+        let issuer = DevIssuer::generate().unwrap();
+        let mut clients = Harness::client_tokens(&issuer);
+        let bearer = format!("Bearer {}", token(&issuer, 1));
+        let body = initialize().to_string();
+        let mut named = format!(
+            "POST /mcp HTTP/1.1\r\nHost: build.example.com\r\nAuthorization: {bearer}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        named.extend_from_slice(body.as_bytes());
+        assert_eq!(clients.exchange(&mut Fake::new([named])).status, 200);
+    }
+
+    /// The guard behind `HttpAuth::ClientToken`: a factory wired wrongly, whose registries do
+    /// not check tokens or check another issuer's, is never served.
+    #[test]
+    fn a_registry_that_does_not_check_the_token_is_never_served() {
+        let issuer = DevIssuer::generate().unwrap();
+        let good = token(&issuer, 1);
+        let auth = || HttpAuth::ClientToken(issuer.verifier());
+        let mut open = Harness::new(auth(), || Registry::new(Grants::all()));
+        let other = DevIssuer::generate().unwrap().verifier();
+        let mut wrong = Harness::new(auth(), move || {
+            Registry::new(Grants::all()).with_token_verifier(other.clone())
+        });
+        for harness in [&mut open, &mut wrong] {
+            let reply = harness.initialize(Some(&good));
+            assert_eq!(reply.status, 500, "{}", reply.body);
+            assert_eq!(reply.header("mcp-session-id"), None);
+            assert_eq!(harness.server.session_count(), 0);
+        }
+    }
+
+    /// A token that passes the check but expires before its registry takes it gets no use:
+    /// presenting checks only the signature, so the session is made, but the next request
+    /// finds it ended with its token (404), and no call could run in it meanwhile.
+    #[test]
+    fn a_token_that_expires_while_its_session_is_made_gets_no_use() {
+        let issuer = DevIssuer::generate().unwrap();
+        let verifier = issuer.verifier();
+        // Valid from 1,000 s to 4,600 s; the factory takes the clock past the end.
+        let token = token(&issuer, 1);
+        let mut harness = Harness::new(HttpAuth::ClientToken(verifier.clone()), move || {
+            advance_s(4_601 - now() / 1000);
+            Registry::new(Grants::all()).with_token_verifier(verifier.clone())
+        });
+        let session = harness.initialize(Some(&token)).session();
+        let reply = harness.post(&[("Mcp-Session-Id", &session)], &call());
+        assert_eq!(reply.status, 404, "{}", reply.body);
+        assert_eq!(harness.server.session_count(), 0);
     }
 }

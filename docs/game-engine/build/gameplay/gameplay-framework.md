@@ -168,7 +168,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
 
@@ -178,11 +178,13 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 **Review.** No unseeded randomness.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B8 (read in full); record `reviews/done-sweep/GAME-08.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### GAME-09 Projectiles, ballistics and melee
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
 sweeps on animation notifies (the slice's melee weapon).
@@ -192,6 +194,8 @@ sweeps on animation notifies (the slice's melee weapon).
 **Done when.** `cargo test -p euc_gameplay_weapons -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Same sweep code on client and server.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/GAME-09.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-10 Interaction and pickups
 
@@ -1523,7 +1527,7 @@ in the engine pushes a settings change into it yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09, ECS-18 | review |
+| P3b | S | ECS-09, ECS-18 | done |
 
 **Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
 each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
@@ -1541,6 +1545,8 @@ section stores the minter state. Bump the save version, with a migration that ma
 and 10.6.
 
 **Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B7 (doubled sample, read in full); record `reviews/done-sweep/GAME-31.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-32 Sight-blocking volumes
 

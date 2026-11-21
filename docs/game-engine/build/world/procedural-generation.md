@@ -335,7 +335,7 @@ machine), against the 20 ms target. Choices:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PROC-02, KERN-03 | review |
+| P4 | L | PROC-02, KERN-03 | done |
 
 **Goal.** A compiled graph runs over a region tile by tile on kernel jobs, with results memoised in
 memory, and gives the same bits for any tile size, worker count and job order.
@@ -479,6 +479,8 @@ the API block says. Choices and differences from the module spec's sketch:
   tiles) needs resampling nodes and per-pin resolutions; that is not built.
 - `EvalMode::Runtime`'s budget is carried but not enforced: enforcing it needs kernel time and is the
   runtime payload's job (PROC-16). A runtime run does refuse offline-only nodes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/PROC-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### PROC-04 Proc DDC
 

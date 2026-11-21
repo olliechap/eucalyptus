@@ -230,8 +230,8 @@ impl CoverIndex {
     ) {
         out.clear();
         let r = radius_m.max(0.0);
-        let (x0, z0) = cell_of(center.offset(Vec3::new(-radius_m, 0.0, -radius_m)));
-        let (x1, z1) = cell_of(center.offset(Vec3::new(radius_m, 0.0, radius_m)));
+        let (x0, z0) = cell_of(center.offset(Vec3::new(-r, 0.0, -r)));
+        let (x1, z1) = cell_of(center.offset(Vec3::new(r, 0.0, r)));
         let mut ids: Vec<u32> = Vec::new();
         for (_, list) in self
             .cells
