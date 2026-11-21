@@ -817,7 +817,11 @@ pub fn move_and_slide(
     }
 }
 
+#[cfg(test)]
+mod grader;
 mod mover;
+#[cfg(test)]
+mod rows;
 pub use mover::{take_counters as take_mover_counters, MoverCounters};
 
 #[cfg(test)]

@@ -164,7 +164,37 @@ pub(super) fn count(f: impl FnOnce(&mut MoverCounters)) {
 #[cfg(test)]
 thread_local! {
     pub(crate) static MUTANT: Cell<u8> = const { Cell::new(0) };
+    /// Every line put in an envelope, while `Some`: the part, the move and the line (the
+    /// grader's soundness check, R79(4)).
+    pub(crate) static LINE_LOG: RefCell<Option<Vec<LineRec>>> = const { RefCell::new(None) };
+    /// Called on every part-query (the grader, R79(4)): the part, the centre the query was made at,
+    /// the prediction and the sample.
+    pub(crate) static GRADER: RefCell<Option<Grader>> = const { RefCell::new(None) };
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Which step of `move_and_slide` makes the queries that follow, for the grader: a move
+    /// iteration 0, the step-up's raise 1, its move across 2 and its descent 3, the probe for
+    /// `was_grounded` 4, the snap 5, the final ground probe 6.
+    pub(crate) static CALLER: Cell<u8> = const { Cell::new(0) };
+}
+
+#[inline]
+fn set_caller(c: u8) {
+    #[cfg(test)]
+    CALLER.with(|x| x.set(c));
+    #[cfg(not(test))]
+    let _ = c;
+}
+
+/// One recorded line: the part, the move's start and direction, and the line.
+#[cfg(test)]
+pub(crate) type LineRec = (ColliderHandle, u32, Vector, Vector, Line);
+
+/// The grader's hook on a part-query.
+#[cfg(test)]
+pub(crate) type Grader = Box<dyn FnMut(&QueryEntry, u32, [f64; 3], f32, &Sample)>;
 
 #[inline]
 fn mutant() -> u8 {
@@ -470,6 +500,19 @@ pub(super) struct PartState<'a> {
 }
 
 impl PartState<'_> {
+    /// Adds a line to the part's envelope (and, in tests, to the grader's record).
+    fn push_line(&mut self, start: Vector, dir: Vector, l: Line) {
+        #[cfg(test)]
+        LINE_LOG.with(|g| {
+            if let Some(v) = g.borrow_mut().as_mut() {
+                v.push((self.entry.collider, self.part, start, dir, l));
+            }
+        });
+        #[cfg(not(test))]
+        let _ = (start, dir);
+        self.lines.push(l);
+    }
+
     fn s0(&self) -> Option<&Sample> {
         self.samples.iter().find(|s| s.t == 0.0)
     }
@@ -605,6 +648,12 @@ impl<'a> Ctx<'a> {
             }
         };
         CACHE.with(|c| c.borrow_mut().push((e.collider, part, s)));
+        #[cfg(test)]
+        GRADER.with(|g| {
+            if let Some(f) = g.borrow_mut().as_mut() {
+                f(e, part, s.at, prediction, &s);
+            }
+        });
         s
     }
 
@@ -627,7 +676,7 @@ impl<'a> Ctx<'a> {
                 prediction,
             )
         };
-        ps.lines.push(s.line(start, dir));
+        ps.push_line(start, dir, s.line(start, dir));
         ps.samples.push(s);
         s
     }
@@ -695,7 +744,7 @@ impl<'a> Ctx<'a> {
                 _ => fl.dist_lo,
             };
             let l = Line { t: 0.0, c, m, es };
-            ps.lines.push(l);
+            ps.push_line(start, dir, l);
             ps.faces[ps.nfaces] = (
                 l,
                 Vector::new(
@@ -710,7 +759,7 @@ impl<'a> Ctx<'a> {
             CACHE.with(|c| {
                 for (h, p, s) in c.borrow().iter() {
                     if *h == e.collider && *p == part {
-                        ps.lines.push(s.line(start, dir));
+                        ps.push_line(start, dir, s.line(start, dir));
                         count(|k| k.reused_lines += 1);
                     }
                 }
@@ -1047,7 +1096,7 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 // I2 is proven on the exact line start → E; the real path to P is within |P − E|.
-                ps.lines.push(g.line(start, dir));
+                ps.push_line(start, dir, g.line(start, dir));
                 ps.samples.push(g);
                 let thr2 = if mutant() == 6 {
                     thr_over
@@ -1296,14 +1345,17 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let dir = across / len;
+        set_caller(1);
         let r = self.advance(center, UP, step, None);
         if r.t < 0.01 {
             return None;
         }
+        set_caller(2);
         let f = self.advance(r.pose, dir, len, None);
         if f.t < 1e-3 {
             return None;
         }
+        set_caller(3);
         let (_, stop, landed) = self.probe_place(f.pose, r.t + self.skin)?;
         if !self.walkable(stop.at.n) || (landed - center).dot(UP) < 1e-3 {
             return None;
@@ -1324,6 +1376,7 @@ pub(super) fn move_and_slide(
 ) -> MoveResult {
     begin_call();
     let (mut center, pushes) = center_and_pushes;
+    set_caller(4);
     let was_grounded = ctx
         .ground_probe(center, ctx.skin + GROUND_PROBE)
         .is_some_and(|g| g.2);
@@ -1340,6 +1393,7 @@ pub(super) fn move_and_slide(
             break;
         }
         let dir = remaining / len;
+        set_caller(0);
         let mut adv = ctx.advance(center, dir, len, None);
         // The guard: a second time-0 stop on the same part in a row is resolved by passing it.
         if let Some(s) = adv.stop
@@ -1390,6 +1444,7 @@ pub(super) fn move_and_slide(
     // Settle onto the ground: the probe places at the skin, down by up to `snap_down` or up out
     // of it.
     let snap = settings.snap_down.max(0.0) + ctx.skin;
+    set_caller(5);
     if was_grounded
         && desired.dot(UP) <= 1e-6
         && let Some((gap, stop, placed)) = ctx.probe_place(center, snap)
@@ -1399,6 +1454,7 @@ pub(super) fn move_and_slide(
         center = placed;
     }
 
+    set_caller(6);
     let grounded = ctx
         .ground_probe(center, ctx.skin + GROUND_PROBE)
         .filter(|g| g.2 && g.0 <= ctx.skin + GROUND_PROBE)

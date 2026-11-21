@@ -1293,8 +1293,9 @@ fn seam_script(_: usize, t: u64) -> &'static [&'static str] {
 /// walks and sprints across the seam at 0°, ±30° and ±60° to its normal, and slides along it
 /// with its feet on the seam. On the server, every tick: no vertical displacement over 1e-4 m,
 /// no horizontal speed lost over 1% against the steady speed before the seam, no static push at
-/// the seam (across, steep, or more than the floor's re-seating of the wire grid's 2⁻¹⁰ m, which
-/// every tick on flat floor has too), and no movement `Review`.
+/// the seam (none across it, none steep, and none over 2⁻¹⁰ m), and no movement `Review`. The
+/// floor's re-seat is expected and allowed: a static push straight up of about 0.00047 m every
+/// tick, on flat floor as much as at the seam, which the wire grid's 2⁻¹⁰ m rounding leaves.
 #[test]
 fn crossing_lane_ds_floor_seam_is_smooth_and_clean() {
     use std::f32::consts::{FRAC_PI_2, PI};
