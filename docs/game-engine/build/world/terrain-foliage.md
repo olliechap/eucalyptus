@@ -1129,7 +1129,7 @@ replicated event.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-02, NAV-02 | review |
+| P4 | S | TERR-02, NAV-02 | done |
 
 **Goal.** A cooked tile gives the navmesh builder its ground: the tile's triangles as plain
 numbers, each quad marked road, sidewalk, grass or water from its dominant layer and steep from
@@ -1265,7 +1265,7 @@ phase 4, live).
 The grid's triangles are the sampled surface, same diagonal. Nothing reads a file or blocks.
 The steep test uses no trigonometry.
 
-**Built (review).** As above. Provisional on: TERR-02 (review), NAV-02 (review).
+**Built (review).** As above.
 Choices the module spec leaves open or that differ from its text, made here and for a person to
 confirm:
 - **The export is a function of the cooked tile, not a second cooked blob.** Both specs say
@@ -1302,13 +1302,15 @@ confirm:
 - `euc_terrain` gained a dependency on `euc_reflect` (core) to read its setting.
 
 Still open:
-- Person check: the terrain-and-navigation contract above (plain grids through the caller,
-  no shared format) against the two specs' "cooked asset data, no crate edge".
-- Person check: `terrain.nav_steep_grade_pct`'s default of 60%.
+- Person check (delegated, Decision Maker, 2026-11-21): the terrain-and-navigation contract (nav_grid a function of the cooked tile and the layer table; HeightGrid of plain numbers; no crate edge, no second format; the world's nav cook names both): met, reviews/done-sweep/batch14-ruling-b.md B3.
+- Person check (delegated, Decision Maker, 2026-11-21): terrain.nav_steep_grade_pct's default of 60% (about 31°, under the default agent's 45° walkable slope, so steep stays walkable and is a hint; range 5 to 200): met as a starting default, reviews/done-sweep/batch14-ruling-b.md B3.
+- Nothing reads the steep bit or calls `TerrainNavConfig::from_values` outside tests until a world nav cook exists (NAV-07's Still open). That cook passes the game's resolved values and decides what a steep quad bakes as.
 - The spec's `terrain_city_roads` test terrain does not exist (it needs procgen); the gate
   test builds two cells of rolling ground with one road and one footpath instead.
 - The board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B3, with both person checks met (delegated); record `reviews/done-sweep/TERR-11.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### TERR-12 Editor data model, agent surface and debug views
 

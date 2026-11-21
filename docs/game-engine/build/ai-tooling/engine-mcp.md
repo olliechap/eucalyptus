@@ -273,7 +273,7 @@ three.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | MCP-01 | review |
+| P3a | M | MCP-01 | done |
 
 **Goal.** Every tool's examples become contract tests automatically, and the catalogue exports for
 verification's `DocFreshness` check.
@@ -288,6 +288,8 @@ verification's `DocFreshness` check.
 `ToolDesc::examples` and `#[agent_tool(example = ...)]`, examples on every tool with a required
 argument, `Registry::export_catalogue` and `eucalyptus-mcp catalogue`; `tests/contract.rs` with its
 `WAIVED` list (empty).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-b.md` B1, with VER-27 filed and the stale tool count dropped from the module spec; record `reviews/done-sweep/MCP-09.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### MCP-10 Networked sessions
 
@@ -696,7 +698,7 @@ on the game's own board, sessions) is listed; tools that need the engine's specs
 the pinned rev. No credential is written. Tests check the written `.mcp.json` names the same rev
 as `Cargo.toml`. The repository scaffold also writes `clippy.toml` (and `rustfmt.toml`) from the
 pinned commit, beside `rust-toolchain.toml`, so the determinism lists a starter's
-`disallowed_methods = "deny"` relies on hold in the game.
+`disallowed_methods = "deny"` relies on hold in the game. Sessions: when `--root` has no `docs/game-engine/modules/`, session settings are checked against the engine's own settings embedded at build time plus the project's modules, and the catalogue's load problems are printed to stderr once (from the MCP-22 review).
 
 **Spec.** The engine-mcp spec's server setup; `docs/agents.md`; `docs/games.md`; MCP-17.
 
@@ -743,7 +745,7 @@ minutes; preparing the folder from one is.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REFL-10 | review |
+| P3b | S | REFL-10 | done |
 
 **Goal.** `session_open` takes `settings` (`Session` keys only, checked as REFL-10 does) and process
 sessions pass them to the child; `session_set` changes a live `Session` setting without `restart` in
@@ -776,8 +778,7 @@ reads one (the transport follow-up that maps `net.allow_insecure` marks the firs
 `session_open_refuses_keys_the_session_cannot_take`,
 `a_restart_setting_is_fixed_once_the_session_opens` and, in `tests/process.rs`,
 `a_process_session_receives_its_settings`; `catalogue.json` is regenerated. Not built: the
-studio's Play passing the same map (SHELL-05) is in the studio's repository. Provisional on:
-REFL-10 (review).
+studio's Play passing the same map (SHELL-05) is in the studio's repository.
 
 **From the MCP-22 review.** A root with no `docs/game-engine/modules/` gets an empty catalogue, so
 every key is refused. That is the safe direction, but the server will run against a game's own
@@ -786,6 +787,8 @@ there. When the root has no engine modules, sessions should check against the en
 settings, embedded at build time as `euc_settings::ENGINE_SETTINGS` is, plus the project's own
 modules. File it as a WP when the first game repository runs the server. Also: print the
 catalogue's load problems to stderr once, when the registry is built.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-c.md` C1 (sample, passed), with TRAN-29 filed and the review note added to MCP-20's Scope; record `reviews/done-sweep/MCP-22.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### MCP-23 Networked sessions over real UDP processes
 

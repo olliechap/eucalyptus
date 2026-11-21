@@ -270,7 +270,7 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-01, INPUT-09 | review |
+| P3b | M | NETC-01, INPUT-09 | done |
 
 **Goal.** The client sends its unacked input frames with loss-adaptive redundancy on an
 `Unreliable` `input` channel. Per client, the server keeps a pure jitter buffer that:
@@ -280,8 +280,6 @@ pub enum NetcodeError { /* spec's */ MalformedTimingReport(&'static str), Unsupp
 - builds NETC-01's `ServerTimingReport`.
 
 Every count reaches anti-cheat.
-
-**Provisional on:** NETC-01 and INPUT-09 (both at review).
 
 **Read first.**
 - `reviews/netc02-expansion-review.md`, and `reviews/input09-expansion-review.md`: the channel
@@ -493,8 +491,7 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 - A person reviews it (module rule 3).
 
 **Still open.**
-- Transport: `Packet.received_at` is the poll's `now`, so with one poll per tick the margin is
-  quantised to a tick. A transport WP stamps each datagram at read time.
+- Transport: done by TRAN-15 (per-datagram receive time).
 - P6 (NETC-10): at 128 Hz, send every second tick, with each message still carrying every tick's
   frame, to meet the 10/11 KB/s upstream row.
 
@@ -522,6 +519,8 @@ sender, a lossy link with a delay, the server buffer taking each tick):
 - Printed: closed loop at 80 ms and σ = 4 ms connects in 0.00 s with no late tick, 94% (exact) and
   98% (quantised) of frames at a scale of 1.0; upstream 4.8 KB/s at 60 Hz; the worst-case message
   699 bytes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A3, with the qa-lead sign-off (delegated) for its `verify/baselines/reference/euc_netcode.json` row; the release bench is `ci-logs/done-sweep/extra-b14.log`:58 to :71 and `budgets-sync` :72 to :76; record `reviews/done-sweep/NETC-02.md`, on `main` 9a64816a (`ci-logs/done-sweep/main-ci-9a64816a.log`, "ci ok", no skips; the code was read at 9a64816a, and main to 54e23d2a changed docs only). Every dependency is `done`.
 
 ### NETC-03 Prediction and reconciliation
 
