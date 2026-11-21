@@ -15,10 +15,10 @@
   standard opaque/masked/translucent material, `MaterialFeature` into the G-buffer, permutation
   budgets, PSO manifest and `.mpso` blobs, `PsoPrewarmer`, `PsoCook`, the `euc-materials` binary,
   hot reload with last-good fallback, uber fallback while compiling, cut-out shadows from masked
-  materials in lighting's shadow maps (MAT-01, review), a device-free `MaterialLibrary` and the
-  `mat_*` agent tools (MAT-05, review), material occlusion in the G-buffer's albedo alpha with
+  materials in lighting's shadow maps (MAT-01, done), a device-free `MaterialLibrary` and the
+  `mat_*` agent tools (MAT-05, done), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, done), run-time removal of materials and
-  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, review). 10 of 11 settings live.
+  instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, done). 10 of 11 settings live.
 - Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
 - Visibility-buffer resolve (MAT-03, done): a resolve variant of every Surface material from the
@@ -45,16 +45,18 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Shadow depth passes use the masked permutation for masked materials, so foliage and fences
 cast cut-out shadows.
 
-**Tests.** A shadow golden with a masked quad; permutation count stays within budget.
+**Tests.** `masked_surfaces_cast_cut_out_shadows`, a numeric check accepted in place of a golden (`reviews/done-sweep/batch16-ruling-c.md` C3); `masked_shadow_pipelines_do_not_count_against_the_permutation_budget`.
 
 **Done when.** `cargo test -p euc_materials -p euc_lighting`; `cargo run -p xtask -- ci`.
 
 **Review.** Opaque shadow cost unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C3 (sample, passed), with its Tests line corrected and MAT-21 filed; record `reviews/done-sweep/MAT-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### MAT-02 Occlusion channel and second UV set
 
@@ -85,7 +87,7 @@ numeric ratio check accepted in place of a lighting golden with material AO (`re
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Materials and instances can be removed at run time (their parameter blocks and bind groups
 freed), and an entity can override a few parameters (tint, emissive) in the GPU scene without its
@@ -97,11 +99,13 @@ own instance.
 
 **Review.** No use-after-free of bind groups (deferred destruction).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C4 (class C read); record `reviews/done-sweep/MAT-04.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
+
 ### MAT-05 Material agent surface
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `mat.*` tools: list materials and instances, read and set parameters, compile a graph and
 return errors by node and pin, report permutation counts.
@@ -111,6 +115,8 @@ return errors by node and pin, report permutation counts.
 **Done when.** `cargo test -p euc_materials -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Writes need the asset write permission.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C1 (sample, passed; class C); record `reviews/done-sweep/MAT-05.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### MAT-03 Visibility-buffer classify and resolve
 
@@ -640,6 +646,22 @@ only MAT-10.
 Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (terrain domain).
+
+### MAT-21 Masked shadow casters grouped once per frame
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | MAT-01 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MAT-01 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C3).
+`euc_lighting/src/feature.rs`:1619 to :1640 groups casters in O(casters × masked²) every frame.
+Bucket casters by material in one pass (a `BTreeMap`), not `position()` per caster per group, with
+the same draws.
+
+**Tests.** `masked_surfaces_cast_cut_out_shadows` is unchanged; a test with many masked materials
+draws the same casters.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
 
 ## Module rules for implementers
 

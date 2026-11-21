@@ -14,7 +14,7 @@
   three tonemappers, CAS sharpening, colour-vision correction and simulation, the flash limiter,
   profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
-  MCP server (POST-01, review). The reduced-motion profile and profile combining, the stricter
+  MCP server (POST-01, done). The reduced-motion profile and profile combining, the stricter
   rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
@@ -35,7 +35,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Sharpening reads its neighbours before the grade (one LUT read a pixel), and `post.*` tools
 read the stack, exposure and pass timings and capture a stage.
@@ -45,6 +45,8 @@ read the stack, exposure and pass timings and capture a stage.
 **Done when.** `cargo test -p euc_post -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** CPU reference `cas_sharpen` updated if the order changes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C8, with the spec's "measured 0.044, bound 0.06" nit applied; record `reviews/done-sweep/POST-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### POST-02 Accessibility review packet
 

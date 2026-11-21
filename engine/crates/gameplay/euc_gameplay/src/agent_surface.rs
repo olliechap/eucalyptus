@@ -194,7 +194,7 @@ impl AgentSurface for GameplaySurface {
             ToolDesc::new(
                 "gameplay_run_scenario",
                 "Run a scenario",
-                "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run.",
+                "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run on this machine.",
                 Permission::SessionManage,
             )
             .input(json!({

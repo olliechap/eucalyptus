@@ -17,7 +17,7 @@
   `PhysicsPlugin` ECS sync; one `f64` origin per world; bit-identical snapshots and replays across
   worker counts. `physics.max_active_bodies` is enforced; `debug_draw` and `debug_ray` add
   collider, contact and query lines to `DebugDraw`; `physics_stats`, `physics_raycast`,
-  `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, review).
+  `physics_snapshot` and `physics_spawn_test_body` in the engine MCP server (PHYS-01, done).
   Triangle meshes carry a material per triangle, reported by ray, sweep and triangle queries
   (PHYS-02, done).
 - Body-state snapshots with a filter (all, moving, or listed bodies) and the versioned binary
@@ -44,7 +44,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `physics.backend` defaults to `rapier` (the value the build uses) with `engine` documented
 as later; `physics.max_active_bodies` is enforced; debug draw shows colliders, contacts and queries
@@ -58,6 +58,11 @@ contract tests.
 **Done when.** `cargo test -p euc_physics -p euc_engine_mcp`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Changing a setting default is noted in the PR for a person.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-21): the `physics.backend` default change (engine to rapier) noted in 14d90fb5 and accepted (`reviews/done-sweep/batch16-ruling-b.md` B8).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-b.md` B8, with its person check made (delegated); record `reviews/done-sweep/PHYS-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### PHYS-02 Per-triangle physical materials
 
@@ -168,7 +173,6 @@ from a pose with the pose's velocities, for deaths and knockdowns.
 **Done when.** `cargo test -p euc_physics -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Ragdolls are cosmetic or authoritative per game choice; the builder does not decide.
-
 
 ### PHYS-16 Load cooked colliders
 

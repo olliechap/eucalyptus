@@ -28,7 +28,7 @@
   (TRAN-02, review).
 - A connected flooder is shed before decryption: a per-connection receive budget
   (`net.recv_datagrams_per_s`) after the id, address, replay and ahead checks, and a per-source
-  budget on each IO thread at twice the rate (TRAN-17, review).
+  budget on each IO thread at twice the rate (TRAN-17, done).
 - **Missing:** the QUIC control plane, relays and NAT traversal. Settings: 20 keys, 16 live.
 - Packets are sealed and opened with ring's ChaCha20-Poly1305 through `euc_tls`'s `aead`
   feature, the wire unchanged; `bench_seal_send` and `bench_recv_open` exist, and a P3 row
@@ -857,7 +857,7 @@ the test naming the cause found.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-04 | review |
+| P3b | M | ACHT-04 | done |
 
 **Goal.** A connected client flooding the server costs the tick little. ACHT-04's release bench
 `bench_server_tick_150` measured one flooder at the per-poll cap (8192 datagrams a tick) adding
@@ -959,6 +959,11 @@ validators is ACHT-10's, now built.)
     (both counters at `u32::MAX`, then a replay and a forged tag),
     `a_full_table_still_budgets_a_new_source` and
     `a_flooding_source_keeps_its_budget_while_the_table_churns`.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch14-ruling-a.md` A5 and its addenda for PR #550 (A-P1 to A-P7, and the recheck of f2f29426 that clears A-P2), with the security sign-off (delegated) on the per-source budget; the fixes merged in #550 (a9241469). TRAN-02 is still at `review`, held for its Windows and macOS check: that check (`cargo test -p euc_transport` on Windows and macOS) also runs TRAN-17's `server_io` and `endpoint` tests, and a failure there reopens TRAN-17. The reference-machine gate run is carried to VER-20; record `reviews/done-sweep/TRAN-17.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fixes were read at f2f29426, merged as a9241469). Every dependency is `done`.
 
 ### TRAN-18 Bound a port-rotating flooder on the IO threads
 

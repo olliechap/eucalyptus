@@ -26,7 +26,7 @@
   logic; the codegen tools themselves are not built yet, so `codegen` names each missing one).
 - `.github/workflows/engine.yml` runs the same steps, but the repository's Actions minutes are used
   up, so `cargo run -p xtask -- ci` on a person's or agent's machine is the gate for now.
-- The workspace is on edition 2024 (BUILD-06, review). `rustfmt.toml` keeps the 2021 format
+- The workspace is on edition 2024 (BUILD-06, done). `rustfmt.toml` keeps the 2021 format
   style; the `collapsible_if` sites are let chains now and clippy denies every warning in the
   pre-merge pipeline, `gate.clippy` and the workflow alike. No engine library code or test
   writes the process environment; `euc_platform::env::set_startup_var` is an `unsafe fn` for a
@@ -207,7 +207,7 @@ person's approval.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | BUILD-04 | review |
+| M1 | L | BUILD-04 | done |
 
 **Goal.** The workspace builds on edition 2024 with no behaviour change.
 
@@ -234,6 +234,8 @@ code.
   - `euc_client::content_source_from` takes the environment as a lookup, and
     `euc_verify_harness::run_test_logged` takes the log path, so the two tests pass the
     values in; `euc_verify_harness` drops its `euc_platform` dev-dependency.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B3 and its addendum for PR #554 (B-P1 to B-P5), with the architect sign-off (delegated) for `euc_rhi/src/device.rs`; the B-P3 adapter evidence is `ci-logs/b15-gpu-adapter-547bb648.log` (llvmpipe found with no `VK_*` variable); merged in #554 as 459fcad3; record `reviews/done-sweep/BUILD-06.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the fix was read at 1d52936c). Every dependency is `done`.
 
 ### BUILD-07 Build profiles and a build-time baseline
 

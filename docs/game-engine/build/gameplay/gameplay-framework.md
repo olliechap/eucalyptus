@@ -14,7 +14,7 @@
   pawns and possession, `GameMode`, `MoveIntent`, `CharacterMovement` (walk to ladder),
   riding moving bodies, `MovementParams` from RON, root motion and animation parameters, third- and
   first-person cameras, checkpoints, respawn, versioned `SaveGame`, the scripted-input harness.
-- `euc_gameplay_grid` (GAME-01, review) holds top-down tile movement for 2D games (`GridMover`,
+- `euc_gameplay_grid` (GAME-01, done) holds top-down tile movement for 2D games (`GridMover`,
   `Wander`), moved out of `euc_gameplay` so the core framework has no genre code (RFC-002).
 - GAME-02 (review): `src/tags.rs` (`TagRegistry`, `TagSet`) and `src/attributes.rs`
   (`AttributeSet`, `aggregate`).
@@ -31,7 +31,7 @@
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
 - BEH-04 (review): `src/bots.rs`, the bot controller that drives pawns from behaviour's brain actions.
-- GAME-03 (review): `src/scenario.rs` (`.scenario.ron`, `run_scenario`, `validate_gameplay_assets`);
+- GAME-03 (done): `src/scenario.rs` (`.scenario.ron`, `run_scenario`, `validate_gameplay_assets`);
   engine-mcp's `gameplay_validate_assets` and `gameplay_run_scenario`.
 
 ## Work packages
@@ -40,7 +40,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `grid.rs` moves to `euc_gameplay_grid` (L4), following the module's sub-crate pattern, so the
 core framework has no genre code (RFC-002 "when touched" item).
@@ -54,6 +54,8 @@ core framework has no genre code (RFC-002 "when touched" item).
 `cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-a.md` A1, with the architect sign-off (delegated) for `engine/xtask/src/layers.rs`, whose row now lives in `engine/layers.ron`; record `reviews/done-sweep/GAME-01.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### GAME-02 Tags and attributes
 
@@ -79,7 +81,7 @@ queries.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `gameplay.*` tools: `gameplay.run_scenario` (scripted input harness headless) and
 `gameplay.validate_assets` (movement params and modes), plus the keys the code honours made live.
@@ -89,6 +91,8 @@ queries.
 **Done when.** `cargo test -p euc_gameplay -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Scenarios run on the fixed tick, deterministic.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-c.md` C7 (sample, passed), with the `gameplay_run_scenario` description corrected to "on this machine" and GAME-48 filed (C10); record `reviews/done-sweep/GAME-03.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### GAME-04 AI controller path
 
@@ -2142,6 +2146,22 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 `blocking_depth` equals `-det::ln(1 − opacity)` to the bit in strict mode.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
+
+### GAME-48 Movement on the tick through `euc_math::det`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-03 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C10). Movement is
+predicted on the client and simulated on the server, but uses platform transcendentals:
+`intent.rs` `forward`/`right` (`look_yaw.sin/cos`), `movement.rs` `yaw_of` (`atan2`) and the slope
+cosine, `look_angles`, and `interaction.rs`:201 to :203. Route them through `euc_math::det`, and then
+the `gameplay_run_scenario` description can drop "on this machine".
+
+**Tests.** In strict mode a scenario's trace hash is pinned and equals the `det::` formula.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
 ## Module rules for implementers
 

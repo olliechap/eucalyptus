@@ -21,7 +21,7 @@
   `InjectedFrames` hands queued frames to their ticks as an `InputSource`, and `InputOverlay` is
   the debug overlay's page. The engine MCP server's `input` surface lists actions, contexts and
   the schema, reads action values, injects, records, diffs recordings and shows the overlay page
-  (INPUT-03, review).
+  (INPUT-03, done).
 - `latch.rs`: `LookLatch` and `LatchedView`; `InputRuntime::look` and `late_latch`, run by
   `InputPlugin` in the kernel's new `LateLatch` phase, which marks `LatencyPoint::LateLatch`;
   `input.late_latch` live (INPUT-02, done).
@@ -82,7 +82,7 @@ events carry the latency markers KERN-06 measures.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | INPUT-01 | review |
+| M1 | S | INPUT-01 | done |
 
 **Goal.** `input.*` tools (list actions and bindings, inject actions, start and diff recordings) and a
 debug overlay page with live action values.
@@ -92,6 +92,8 @@ debug overlay page with live action values.
 **Done when.** `cargo test -p euc_input -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Injected input carries the `SYNTHESIZED` flag.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-b.md` B6, with INPUT-18 filed; record `reviews/done-sweep/INPUT-03.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### INPUT-04 Mouse sensitivity in cm/360
 
@@ -421,6 +423,23 @@ Still open:
 - Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
+
+### INPUT-18 Bound an input recording
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | INPUT-03 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the INPUT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B6).
+`InputFrameRecorder::record` appends without a limit (`frame_record.rs`:83), so an agent with
+`world.write` can call `input_inject` in a loop during a recording and grow memory by up to 3,600
+frames a call. Cap a recording (a setting, not live until read) and say so when it stops. Also fix
+the `input_diff_recordings` example (`agent_surface.rs`:527), which names files where the ids are
+`r1`, `r2`.
+
+**Tests.** A recording past the cap stops and reports it; memory stays bounded.
+
+**Spec.** [input.md](../../modules/gameplay/input.md) (agent surface).
 
 ## Module rules for implementers
 

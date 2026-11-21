@@ -276,7 +276,7 @@ per tag with `PressureScope`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | MEM-01 | review |
+| M1 | S | MEM-01 | done |
 
 **Scope.** A Miri job: under `cfg(miri)` the allocator's backend becomes `System`, and `xtask ci`
 runs `cargo +nightly miri test -p euc_memory --lib` when Miri is installed, skipping the `virtual`
@@ -289,6 +289,8 @@ drift. Update the module spec's line that Miri cannot run.
 
 **Spec.** Module spec invariants 1 and 5 and Testing; `reviews/mem01-04-protected-review.md`, MEM-01
 named fixes and the surviving mutants (follow-up F2).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-21, recording what `reviews/m1-batch-pr350-review.md` accepted). `cargo test -p euc_memory -p euc_kernel`; `cargo run -p xtask -- miri` passes with Miri on `MIRI_TOOLCHAIN` installed; `cargo run -p xtask -- ci` with its `miri` step run, not skipped. With that Miri missing, ci records the step as skipped, and fails it when the change touches `engine/crates/core/euc_memory/`, `euc_kernel/src` or the `MIRI_TOOLCHAIN` line.
 
 **Built (review).** As scoped. The nightly is `MIRI_TOOLCHAIN` in `xtask/src/main.rs`
 (`nightly-2026-11-01`); `xtask miri` runs it through `rustup run`, and the `miri` step in
@@ -305,6 +307,8 @@ instead when the change since `--base` touches `engine/crates/core/euc_memory/` 
 `MIRI_TOOLCHAIN` line, as does `xtask miri` run alone. `dealloc`'s `unreachable!` is an abort too;
 the `1 << 62` test is gated on 64-bit; `global.rs` notes that a target without native TLS would
 recurse.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch16-ruling-a.md` A2, with the architect sign-off (delegated) for MEM-10's `euc_memory` hunks of 063e0e74 and 6b264f1b and the qa-lead sign-off (delegated) for the `engine/ci/pre-merge.ron` `miri` step; the Done when line was added from `reviews/m1-batch-pr350-review.md`:234 to :251; MEM-17 filed; record `reviews/done-sweep/MEM-10.md`, on `main` 459fcad3 (`ci-logs/done-sweep/main-ci-459fcad3.log`, "ci ok", no skips; the code was read at cd2c9ecc, and none of its files changed by 459fcad3). Every dependency is `done`.
 
 ### MEM-11 VirtualRange commit fallback and tests
 
@@ -661,6 +665,23 @@ paths are reachable at any non-zero sample rate and are not under Miri.
 **Review.** `euc_memory` is protected: architect sign-off.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (leak sampler).
+
+### MEM-17 Test the Miri step's skip-or-fail rule
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | MEM-10 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MEM-10 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A2). `miri_required` guards
+the only check on the allocator's header arithmetic, and no test covers it. Split the path decision
+into a pure function over the changed files and the pin diff, and test it. Correct the
+`engine/ci/pre-merge.ron`:51 to :53 comment ("skipped when it is not installed") in the same change;
+that qa-lead path is signed in advance in the ruling.
+
+**Tests.** The function over a change to `euc_memory`, to `euc_kernel/src`, to the pin, to an
+unrelated file, and with git failing.
+
+**Spec.** [memory.md](../../modules/core/memory.md) (Testing).
 
 ## Module rules for implementers
 
