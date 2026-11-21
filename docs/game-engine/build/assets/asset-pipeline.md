@@ -68,7 +68,7 @@ that a BC7 texture samples within 2/255 of the CPU-decoded reference.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Free asset packs in these common formats import without conversion by hand.
 
@@ -102,6 +102,8 @@ Fixed after the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B1, PR #531,
   and `long_lines_allocate_nothing_in_proportion`, which bounds the largest single allocation of a
   long face, two million `g` lines and a million `usemtl` lines at 64 KiB (it runs itself alone in a
   child process, since the counting allocator sees every thread).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/combo-pr531-review.md` Z1 to Z3 and `reviews/apipe02-pr532-review.md` T1 to T7 (T7 filed on APIPE-03), which close `reviews/done-sweep/batch3-ruling-b.md` B1; merged in #532 (4952a0bd), with its logs `ci-logs/apipe02-pr532-ci-2532e7dd.log`, `ci-logs/apipe02-pr532-dbg-2532e7dd.log`, `ci-logs/apipe02-pr532-targeted-c3697bd6.log`, `ci-logs/apipe02-pr532-targeted-489fa40b.log`, `ci-logs/apipe02-z2-bite-1cfb7be9.log`, and main's full ci after the merge, `ci-logs/done-sweep/main-ci-c645b541.log` ("ci ok", no skips, the eight `obj_import::tests::` ok lines). Every dependency is `done`.
 
 ### APIPE-03 Importer robustness runs
 

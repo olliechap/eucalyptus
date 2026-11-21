@@ -83,7 +83,7 @@ external dependency boundary (RFC-002 R7). The client and studio behave exactly 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | L | DIAG-02 | review |
+| M1 | L | DIAG-02 | done |
 
 **Goal.** A crash (panic, segfault, access violation, abort) writes diagnostics' `CrashReport` with
 the crash tail and a stack, without allocating in the handler.
@@ -131,6 +131,8 @@ Checked for the macOS target with `cargo check` only; the macOS tests have never
   allocation, no lock, no allocating format; glibc backtrace warmed at install is the one documented
   exception; the concurrent-crash wait (batch5-ruling-b B3a) is a must-fix in the same WP; fixed in
   #538.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): the Unix half, on `reviews/plat02-plat05-pr538-review.md` Q1 to Q13 and the Decision Maker's split ruling (PLAT-21 owns the Windows half and Ollie's person check); merged in #538 (8f673b4e), with its logs `ci-logs/plat02-plat05-ci-10252cba.log`, `ci-logs/plat02-plat05-dbg-10252cba.log`, `ci-logs/plat02-plat05-targeted-4a2ab21a.log`, `ci-logs/plat02-plat05-mutants-4a2ab21a.log`, and main's full ci after the merge, `ci-logs/done-sweep/main-ci-c645b541.log`. Every dependency is `done`.
 
 ### PLAT-03 Hang watchdog
 
