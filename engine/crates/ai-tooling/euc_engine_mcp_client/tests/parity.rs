@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use euc_agent_surface::Grants;
-use euc_engine_mcp::{serve_registry, HttpServer, McpServer};
+use euc_engine_mcp::{serve_registry, HttpAuth, HttpServer, McpServer};
 use euc_engine_mcp_client::{args, Client, ClientError, Http, InProcess, Stdio, Transport};
 use serde_json::{json, Value};
 
@@ -45,7 +45,7 @@ fn http(root: &Path) -> (String, Http) {
     let root = root.to_path_buf();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut server = HttpServer::bind("127.0.0.1:0", false, move || {
+        let mut server = HttpServer::bind("127.0.0.1:0", HttpAuth::Local, move || {
             serve_registry(&root, Grants::all()).map_err(|e| e.to_string())
         })
         .unwrap();

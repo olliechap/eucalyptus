@@ -230,7 +230,7 @@ pub mod __private {
 pub use contract::{check_contract, contract_examples, ContractProblem};
 pub use schema::validate;
 #[cfg(feature = "host")]
-pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenVerifier};
+pub use token::{issue, Quotas, Signer, TokenClaims, TokenError, TokenLedger, TokenVerifier};
 
 /// What a tool needs before it may run. Scopes are coarse so a person can reason about them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
