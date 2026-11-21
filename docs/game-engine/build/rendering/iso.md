@@ -116,7 +116,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-02 | review |
+| P3c | S | ISO-02 | done |
 
 **Scope.** `Ramp` (a few colour steps, built by hand or generated with a hue shift toward warm
 lights and cool shadows) and shading from the coarse normal and a sun direction into ramp steps,
@@ -141,11 +141,13 @@ whole pixels in four directions shades identically; the matrix holds each thresh
 floor lit 0.4 of a step takes the upper step at exactly 6 of 16 pixels with dither and none
 without; hash goldens with dither on and off; the setting applies.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-04 Shadows, edges and ambient occlusion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-03 | review |
+| P3c | M | ISO-03 | done |
 
 **Scope.** Long hard shadows from one sun direction (casters projected onto the ground and onto
 other primitives through the depth buffer), depth-edge outlines and rims (`iso.edge_outlines`,
@@ -173,11 +175,13 @@ of a block in it, not open ground or the tower's top; a disc's sides are outline
 is a rim, its middle and the setting off are untouched; a wall's foot is occluded and open
 ground and a flat top are not; hash goldens with no pass, each pass alone and all three.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-04.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### ISO-05 Figures from bones
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-02 | review |
+| P3c | M | ISO-02 | done |
 
 **Scope.** A small rig (bones with lengths and primitives attached) posed per frame from keyed
 poses, drawn as ISO-02 primitives, so one rig gives every facing; timed notifies on clips (a
@@ -213,6 +217,8 @@ facing; bad bones and parts are refused; looping notifies fire once per crossing
 144 Hz and irregular steps, steps landing on markers fire once, a long step clamps its loops; a
 clip that does not loop fires its end once; a figure draws into a frame and differs by
 facing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/ISO-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ISO-06 Chunk baking
 
@@ -805,7 +811,7 @@ not use them are unchanged, byte for byte; ISO-13 brings them to the GPU.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-03 | review |
+| P3c | S | ISO-03 | done |
 
 **Goal.** Dusk and night over a run: the picture dims and cools, with soft pools of light round
 the player and each flare, given in world metres so the projection squashes them for free.
@@ -866,6 +872,8 @@ costs (the game measured 1.5 ms for its own on one thread).
 
 **Built (review).** As above, in `light.rs`. Tests as listed. The canvas's own 2D lights stay
 as they were; these are for an iso frame.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; its clippy run is `ci-logs/done-sweep/extra-b12.log`:22 to :25; record `reviews/done-sweep/ISO-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ISO-15 Side paint and shadow receivers
 
@@ -1010,7 +1018,7 @@ cover it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-03 | review |
+| P3c | S | ISO-03 | done |
 
 **Goal.** Planks along a wall, tile courses on a roof and bark from noise in the ramp-step choice,
 so ramp-painted surfaces do not read as an even checker.
@@ -1054,6 +1062,8 @@ impl IsoFrame {
 used it. A ramp without grain shades as before, bit for bit.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B8 (sample, passed); record `reviews/done-sweep/ISO-18.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### ISO-19 A ground layer under the two
 

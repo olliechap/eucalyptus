@@ -1770,14 +1770,19 @@ pub(crate) mod tests {
             button(2, MouseButton::Right, true),
             button(3, MouseButton::Right, false),
         ]);
+        // Wait for the three events to be in the ring itself, not for the thread's read count:
+        // the thread counts a read just before it pushes it. The loop is a bounded hang guard.
         for _ in 0..2000 {
-            if input.raw_mouse.as_ref().unwrap().read_count() >= 3 {
+            if input.raw_mouse.as_ref().unwrap().pending() >= 3 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        // The thread counts a read just before it pushes it.
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(
+            input.raw_mouse.as_ref().unwrap().pending(),
+            3,
+            "the raw input thread pushed the three events"
+        );
         // Focus goes before the next pump: what the thread read still arrives, then Left,
         // still down, is released; Right was released already.
         input.set_window_focused(false);

@@ -728,7 +728,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-04 | review |
+| P4 | M | TERR-04 | done |
 
 **Goal.** Painted ground shows. A world has a table of up to 16 `TerrainLayer`s, each tile
 blends up to eight of them by its weight maps, and the terrain feature writes the blend's
@@ -841,10 +841,10 @@ confirm:
   person's approval. The albedo is checked against the CPU blend instead.
 
 Still open:
-- Person check: golden views of painted terrain under lighting (`goldens` is a protected
-  area), for this WP and TERR-04.
-- Person check: confirm the inline layer surface as the stand-in until MAT-10's terrain
-  domain, and the weight-power contrast until layers have height maps.
+- Carried to TERR-15 (delegated review, Decision Maker, 2026-11-21): golden views of painted terrain under lighting (goldens is a protected area); TERR-15's Goal already names painted layers.
+- Person check (delegated, Decision Maker, 2026-11-21): the inline layer surface as the stand-in until MAT-10's terrain domain, and the weight-power contrast until layers have height maps: met, reviews/done-sweep/batch11-ruling-b.md B14. On main, MAT-10 has taken the blend over, and a layer without maps is its flat surface at middle height, where the share is the weight power.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B14, with one person check met (delegated) and the golden views carried to TERR-15; record `reviews/done-sweep/TERR-05.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### TERR-06 Virtual texture composer
 
@@ -1357,6 +1357,7 @@ ask for the same scene, so their rulers can carry theirs here.
 Still open:
 - Person check: MAT-10: golden views of textured terrain under lighting (goldens is a protected area), with TERR-04's and TERR-05's.
 - Person check: TERR-04: golden views of the CDLOD terrain across levels (goldens is a protected area).
+- Person check: TERR-05: golden views of painted terrain under lighting (goldens is a protected area); TERR-15's Goal already names painted layers.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
 

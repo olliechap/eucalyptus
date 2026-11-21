@@ -99,7 +99,10 @@ pub use euc_vfx::VfxSurface;
 pub use euc_weather::EnvSurface;
 pub use euc_world_cook::WorldSurface;
 pub use games::{create_game, CreatedGame, GameTarget, GamesSurface, TASK_ORIGIN};
-pub use http::{check_bind, http_bind, HttpServer, HTTP_PATH};
+pub use http::{
+    check_bind, http_bind, http_session_idle_s, HttpAuth, HttpServer, DEFAULT_SESSION_IDLE_S,
+    HTTP_PATH, MAX_SESSIONS_PER_TOKEN,
+};
 pub use mcp::{McpServer, PROTOCOL_VERSIONS};
 pub use net_session::{
     NetSimSurface, MAX_NET_CLIENTS, MAX_NET_SESSIONS, MAX_NET_STEP, NET_CALL_BUDGET_S,

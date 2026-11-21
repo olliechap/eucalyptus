@@ -428,6 +428,11 @@ impl RawMouseThread {
         )
     }
 
+    /// Events in the ring, waiting for [`Self::pop`].
+    pub fn pending(&self) -> usize {
+        self.consumer.len()
+    }
+
     /// Events read from devices, counted or not.
     pub fn read_count(&self) -> u64 {
         self.shared.read.load(Ordering::Relaxed)

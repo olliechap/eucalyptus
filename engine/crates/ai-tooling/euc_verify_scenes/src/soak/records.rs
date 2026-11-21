@@ -265,6 +265,7 @@ pub struct ServerTrack {
     refused0: IoRefused,
     end: Option<ServerRecord>,
     shots: ServerShotRecorder,
+    review: Option<super::review_trace::ReviewTrace>,
 }
 
 /// The connection client index `i` holds on the server: client id `i + 1`.
@@ -360,6 +361,10 @@ impl ServerTrack {
             refused0: IoRefused::default(),
             end: None,
             shots: ServerShotRecorder::new(clients),
+            review: super::review_trace::ReviewTrace::from_env(
+                clients,
+                euc_gameplay_net::harness::HZ,
+            ),
         }
     }
 
@@ -412,6 +417,17 @@ impl ServerTrack {
                         None => self.counts.serious_by_kind.push((kind, 1)),
                     }
                 }
+                if event.severity >= Severity::Review
+                    && event.kind == euc_anticheat::ViolationKind::Movement
+                    && let Some(trace) = &mut self.review
+                    && let Some(i) = client_of(ConnectionId(conn))
+                {
+                    trace.review(
+                        i,
+                        event.at_tick,
+                        &format!("{:?} {:?} {:?}", event.kind, event.subject, event.detail),
+                    );
+                }
                 if event.severity >= Severity::Review && self.counts.first.len() < MAX_FIRST {
                     let client =
                         client_of(ConnectionId(conn)).map_or("?".to_string(), |i| i.to_string());
@@ -423,6 +439,9 @@ impl ServerTrack {
             }
         }
         let mut world = lock(&part.world);
+        if let Some(trace) = &mut self.review {
+            trace.tick(&world, &part.pawns, &conns);
+        }
         // From `begin` on, and on past `end` for shots fired near it (NETC-25).
         self.shots
             .tick(&mut world, &conns, &part.pawns, Some(endpoint_now_us()));

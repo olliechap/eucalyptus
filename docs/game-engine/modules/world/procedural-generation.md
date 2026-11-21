@@ -39,7 +39,7 @@ node's halo in samples, a key per node (a hash of its type, id, parameters and t
 and `margins`, the halo propagation that says how far beyond a requested region each node must
 produce. Compiling a 500-node graph takes about 2.5 ms.
 
-The tiled evaluator (PROC-03, review) runs a compiled graph over a region. Each needed node's
+The tiled evaluator (PROC-03, done) runs a compiled graph over a region. Each needed node's
 rectangle (the region grown by its margin) is cut along the tile grid (`procgen.tile_size_m`) into
 pieces that run as kernel jobs, sources first; a piece's inputs are stitched from the upstream pieces
 covering it plus the node's halo; a `Global` node runs once. Results are memoised in an in-memory
@@ -49,7 +49,7 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
-The node library's first batch (PROC-05, review) is in `euc_procgen::nodes`: `terrain.noise@1` and
+The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
 constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`,
 `terrain.from_mask@1`), `terrain.blend@1` and `mask.blend@1`, `terrain.terrace@1`, `mask.slope@1`,

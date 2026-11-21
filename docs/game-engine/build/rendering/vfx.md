@@ -291,7 +291,7 @@ tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VFX-05 | review |
+| P3a | M | VFX-05 | done |
 
 **Goal.** A significance manager ranks emitters by distance, screen size and importance and changes
 LOD of running effects, so a spawn storm stays in budget.
@@ -302,11 +302,13 @@ LOD of running effects, so a spawn storm stays in budget.
 
 **Review.** Gameplay-relevant effects (smoke that blocks sight) are never culled by significance.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/VFX-10.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### VFX-11 Competitive smoke rules
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | VFX-10, VFX-18 | review |
+| P3b | L | VFX-10, VFX-18 | done |
 
 **Goal.** Smoke that blocks sight draws, on every client and whatever the player's tier or
 settings, exactly `vfx.competitive_smoke_floor` × the gameplay volume's opacity along every sight
@@ -507,20 +509,19 @@ default, range and scope do not change.
 - `optical_depth` is bit-identical across targets (no transcendental functions).
 
 Still open:
-- Person check: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the
-  gameplay volume's, and particles only paint colour inside it.
-- Person check: Ollie confirms rule 4's lighting: occluding smoke takes no shadows and no
-  tier-dependent lighting.
-- Person check: time `vfx.smoke_paint` and `vfx.smoke_composite` with four screen-filling
-  occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms
-  for all VFX).
+- Person check (delegated, Decision Maker, 2026-11-21): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it (rules 2 and 3), met: `fs_smoke`'s opacity is floor × (1 − exp(−τ)) from the occluders and scene depth only; `smoke_fairness_across_tiers`, `smoke_never_hides_more_than_its_volume` and `box_and_overlapping_volumes_match_the_twin` pass on lavapipe (L10347). Whether the look is right is a taste check, carried below.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): Person check: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it.
+- Person check (delegated, Decision Maker, 2026-11-21): rule 4's lighting, occluding smoke takes no shadows and no tier-dependent lighting, met: `plan_view` (`feature.rs`:2710 to :2727) draws every occluding run with the unlit pipeline on every tier, so no shadow cascade or tier path is bound; `occluding_paint_matches_across_tiers` passes (L10347).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): Person check: time vfx.smoke_paint and vfx.smoke_composite with four screen-filling occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms for all VFX). A result over budget goes to a person as a cost question (paint cap, VFX-22); it never changes opacity.
+- Sign-off (delegated, Decision Maker, 2026-11-21): rules 1 to 6 and the budget exemption, given: `reviews/done-sweep/batch12-ruling-a.md` A5.
 
 **Built.** `SightVolume` and `optical_depth` in `euc_math`; `Occluding` effects drawing an analytic
 volume through the smoke paint and composite passes, on every tier and whatever the budgets, from
 spawn to stop and whether or not the heap has room for their particles. Deviations: no serde on
 `SightVolume`, lit occluding paint draws unlit, the lavapipe composite is the CPU twin, and
-`StepJob::occluding` and `DrawKey::occluding` are public. Provisional on: VFX-10 (review), VFX-18
-(review).
+`StepJob::occluding` and `DrawKey::occluding` are public.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A5, with the delegated sign-off its Review line asks for (rules 1 to 6 and the budget exemption), two person checks met (delegated), the look carried to VER-23 and the timing to VER-20, and VFX-22 filed; record `reviews/done-sweep/VFX-11.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### VFX-12 Weather particles
 
@@ -1130,6 +1131,25 @@ proportion to 8,000 rather than to the high-water mark. Add a bench of an idle f
 40-effect frame with 8,000 reserved slots, measured against the 0.35 ms CPU-per-frame target
 (module spec, budgets). If the walk shows, keep a dense list of live slots and walk that. Off the
 P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-review.md` X6).
+
+### VFX-22 Validate occluders and cap occluding paint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VFX-11 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
+`reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
+centre, extents or `core_depth`, a negative size or a non-unit rotation, on spawn and
+`set_occluder`, and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
+paint particles and a bound on the composite's per-pixel occluder loop (over the cap, paint drops
+and occluders stay). Free a view's `smoke_buffers` entry when the view goes away. GAME-32's done
+review reads this with it.
+
+**Tests.** A NaN occluder is refused and the frame equals the frame with no smoke; over the cap,
+opacity is unchanged against the twin; a dropped view frees its buffer.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
 
 ## Module rules for implementers
 

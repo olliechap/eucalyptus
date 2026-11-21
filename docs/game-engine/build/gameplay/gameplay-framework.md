@@ -168,7 +168,7 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Deterministic recoil patterns and spread (seeded per shot), so the client and server agree.
 
@@ -178,11 +178,13 @@ query snapshot, ammo and reload, and fire events for VFX and audio.
 
 **Review.** No unseeded randomness.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B8 (read in full); record `reviews/done-sweep/GAME-08.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
+
 ### GAME-09 Projectiles, ballistics and melee
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | GAME-07 | review |
+| P3a | M | GAME-07 | done |
 
 **Goal.** Projectile weapons with gravity and drag on batched sweeps, and melee swings as shaped
 sweeps on animation notifies (the slice's melee weapon).
@@ -192,6 +194,8 @@ sweeps on animation notifies (the slice's melee weapon).
 **Done when.** `cargo test -p euc_gameplay_weapons -p euc_animation`; `cargo run -p xtask -- ci`.
 
 **Review.** Same sweep code on client and server.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/GAME-09.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-10 Interaction and pickups
 
@@ -948,7 +952,7 @@ footstep at 280, and the gather runs after both loudness systems.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-08 | review |
+| P3b | M | ACHT-01, GAME-08 | done |
 
 **Goal.** Weapons and movement publish the limits validators check (fire rate, spread bounds, max
 speeds per mode) as data.
@@ -980,7 +984,7 @@ xtask -- ci` (corrected by the plan ruling).
     compares before it writes, so it allocates only on a change, and every change bumps the
     generation in the same tick.
   - A decrease holds the previous envelope for the pawn's `stop_time` in ticks, rounded up, plus
-    one, counted by the system's own tick so it does not depend on what else the game installs.
+    one, counted in the server tick (`ServerInputs::tick`; ACHT-02, C1).
   - The tick rate is the physics world's; a change recomputes every tick count.
   - `envelope` per mode is lenient. Acceleration is the fastest of speeding up, braking and
     turning round (`2 × speed / turn_time`, which movement uses). Falling keeps a slide's speed,
@@ -1011,6 +1015,8 @@ xtask -- ci` (corrected by the plan ruling).
     - 1.5 times the base envelope after the hold is caught.
     - Shots 6 ticks apart at 600 rpm are clean, and 2 apart are caught.
     - A weapon with no limits gives three `Info` "no data" findings and no violation.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A6, with the security sign-off (delegated) for the `euc_anticheat` test-only changes; record `reviews/done-sweep/GAME-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-15 Vehicle seats, mounts and races
 
@@ -1523,7 +1529,7 @@ in the engine pushes a settings change into it yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-09, ECS-18 | review |
+| P3b | S | ECS-09, ECS-18 | done |
 
 **Scope.** `Persistent` becomes a marker and its `save_id: u64` is retired. `build_save` writes
 each persistent entity's `EntityGuid`, and `restore_save` matches with `World::guid_entity`
@@ -1541,6 +1547,8 @@ section stores the minter state. Bump the save version, with a migration that ma
 and 10.6.
 
 **Built (2026-11-09).** `src/save.rs`: `Persistent` is a unit marker; `PawnSave.guid` (an `EntityGuid`, written as its bits, 0 refused) replaces `save_id`; `GlobalSave.minter` holds `GuidMinter::state()`. `capture_save` refuses a guidless persistent entity with `SaveError::NoGuid`; `restore_save` matches with `World::guid_entity`, spawns missing entities with their saved guid, despawns live persistent entities minted by the save's minter that the save does not hold (a quickload removes what was spawned after the save; authored and derived guids stay), and returns `Restored { patched, spawned, despawned }`, and resumes the minter from the saved state or the live one when that is further on (a damaged state is `Corrupt`). `persist` mints from minter `SAVE_MINTER_ID` (0) and `persist_unidentified` runs before each save in the saves system. `SAVE_SCHEMA` is 2 with `MIGRATE_SAVE_IDS_TO_GUIDS` in `engine_migrations()`, which `SaveCodec::default` carries; a game building its own codec passes them first. The four named tests and `quickload_removes_entities_spawned_after_the_save` are in `tests/save_guids.rs`. The new public API (`persist`, `persist_unidentified`, `Restored`, `engine_migrations`, `SaveError::NoGuid`, `SaveError::Minter`) is for a person's review. Provisional on ECS-09 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B7 (doubled sample, read in full); record `reviews/done-sweep/GAME-31.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-32 Sight-blocking volumes
 
@@ -1997,7 +2005,7 @@ Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-31 | review |
+| P3b | S | GAME-31 | done |
 
 **Scope.** A save holds a tombstone list: the guids of authored or derived persistent entities
 destroyed before it was taken. When the level, or a streamed cell, loads, the entities on the
@@ -2037,6 +2045,8 @@ After review (`reviews/game43-pr402-review.md`):
   the save holds it, not as the level authored it. This is tested by
   `an_in_place_load_reports_entities_destroyed_after_the_save`.
 - WPART-13 now depends on GAME-43, because its cell deltas take the tombstones over.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B2; record `reviews/done-sweep/GAME-43.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-44 Client smoke follows its gameplay volume
 

@@ -106,7 +106,7 @@ own failing test (invariant 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MCP-06, INPUT-01 | review |
+| P3a | L | MCP-06, INPUT-01 | done |
 
 **Goal.** Bots drive a game through `InputFrame`s in a headless session: scripted bots follow a
 route, explorer bots maximise coverage, and detectors (stuck, fell out, soft lock, hitch, memory
@@ -127,11 +127,13 @@ detector lands.
 **Review.** Bots never write components directly except oracle kinds named in the scenario
 (invariant 4).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B5, with the architect's `layers.ron` sign-off cited from `reviews/ver03-pr218-review.md`; record `reviews/done-sweep/VER-03.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read) and `main` c645b541 (`ci-logs/done-sweep/main-ci-c645b541.log`, "ci ok"), which holds the later changes to its crates. Every dependency is `done`.
+
 ### VER-11 Bots on headless sessions and the soft-lock detector
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VER-03, MCP-06 | review |
+| P3a | M | VER-03, MCP-06 | done |
 
 **Scope.** A `BotWorld` over an engine-mcp headless session, the in-process bot observation API
 (the module spec's interface request), the soft-lock detector with `verify.detect.soft_lock_s`
@@ -140,6 +142,8 @@ finding. Align `BotObservation` and `wants_restore` with the spec sketch, run th
 once per world, and keep one restoring bot per run.
 
 **Spec.** Module spec Bots and Detectors, task slicing step 8.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B5, with the qa-lead's `bench_bot_act` baseline sign-off (delegated) and VER-25 filed; record `reviews/done-sweep/VER-11.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### VER-04 Hit-registration scenarios
 
@@ -189,7 +193,13 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   can run it over UDP; `euc_verify_bots` re-exports it as `scenes`). A walled yard with the clients placed in pairs. Each client
   follows a 600-tick script that walks, strafes, turns, aims at the nearest remote pawn it
   draws, fires a rifle (`hitreg`'s arsenal) and walks into its partner. An idle soak fails:
-  the criteria need shots, corrections and pushes.
+  the criteria need shots, corrections and pushes. Partners start 2.4 m apart and walk head-on
+  (PHYS-25 PR B's R109): every player is pushed, about 2,600 pushed ticks per player at the
+  median over 10 minutes. With them, loopback seed 3, which the gate does not run, raises one
+  movement `Review` at tick 17385. It is PHYS-25's wall pop with no pawn push
+  (`ci-logs/phys25-prb/r125-loopback-seed3-246107c3-diag.log`). With `EUC_SOAK_PUSH_TRACE` set,
+  the soak prints each client's pushes and largest correction, and the window around every
+  movement `Review` on loopback and in the UDP server child.
 - **Limits come from the specs.** `SoakBudgets::from_specs` reads the budget rows by name:
   replication's "P3: downstream per client" (24 KB/s average, 48 KB/s peak) and prediction's
   "Misprediction visible snaps" (5 cm for 99%) and "Hit verdict latency"; the snap distance is
@@ -641,7 +651,6 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the VER-12 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
 
-
 ### VER-13 Net soak: desync over every replicated component, and a run-level unfired-shot fault
 
 | Milestone | Size | Depends on | Status |
@@ -836,6 +845,9 @@ Still open:
 - Person check: GEOM-13: run bench_geometry_cpu on the reference machine and record its samples (0.15 ms target, 0.3 ms hard limit).
 - Person check: ISO-02: run bench_iso_frame_500_prims on the reference machine and record its samples (4 ms target, 12 ms hard limit).
 - Person check: PHYS-17: run bench_snapshot_restore (in-memory) on the reference machine against 0.1 ms / 0.2 ms. A result over 0.2 ms reopens PHYS-17 as a defect; a result over 0.1 ms goes to a person as a budget question.
+- Person check: GEOM-15: run bench_forest on reference hardware and confirm the new budget row (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its baseline in verify/baselines/reference/euc_geometry.json; lavapipe records nothing.
+- Person check: GEOM-15: the four batch passes on a real GPU with and without multi_draw_indirect_count. By reading, the path without it is sound: the RHI falls back to the maximum draw count (euc_rhi command.rs:1159 to :1185) and the batcher zeroes the args past its draws.
+- Person check: VFX-11: time vfx.smoke_paint and vfx.smoke_composite with four screen-filling occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms for all VFX). A result over budget goes to a person as a cost question (paint cap, VFX-22); it never changes opacity.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -910,6 +922,30 @@ Still open:
 - Person check: ENV-03: the sky across a day in a game, by eye.
 - Person check: TERR-04: look at the blend between levels in motion; popping is a matter of the eye, not of a test.
 - Person check: TERR-07: look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
+- Person check: MCP-18: look at the game window that a game made by games_create opens, on a display; the shot in ci-logs/done-sweep/extra-b10.log:117 to :121 is the headless path only.
+- Person check: VFX-11: Ollie confirms the look (rules 2 and 3): occluding smoke's opacity is exactly the gameplay volume's, and particles only paint colour inside it.
+- Person check: GEOM-05: GEOM-05: run the_bake_is_the_same_bytes_in_any_frame_order (euc_geometry_build tests/impostor.rs) on an ARM machine and on Windows; the pinned hash must hold there. By reading, the bake uses f64 basic operations and IEEE sqrt only, with no libm.
+- Person check: WPART-08: WPART-08: the defaults of the three world.hlod_* settings, against real content, now that WPART-09 can draw a proxy.
+
+### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | VER-11 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the VER-11 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B5) for the review's four
+non-blocking items and its O(n) note, all still on main:
+- `restore_failed` walks the whole archive (`explorer.rs`);
+- `LINGER_MAX_S` 600 has no margin;
+- `with_linger_s(0.0)` still lingers one tick;
+- `SessionWorld::restore` returns false when the restore succeeded but `refresh` failed, so the
+  bot's detectors are not reset after a real rewind;
+- no session double-run test.
+
+**Tests.** One per item: a restore whose refresh fails still resets the detectors; zero linger
+lingers no tick; a session run twice gives the same report.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (playtest bots).
 
 ## Module rules for implementers
 
