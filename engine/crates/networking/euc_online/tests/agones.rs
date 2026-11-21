@@ -347,6 +347,13 @@ fn polls_while_a_call_is_held() -> bool {
         held_throughout &= sidecar.callers_waiting();
         now += 100;
     }
+    if !held_throughout {
+        // The call ended first: its deadline passed while this thread was stalled, and the
+        // agent may have queued `Ready` again. Nothing below holds then; the caller runs again.
+        sidecar.release();
+        job.join().unwrap();
+        return false;
+    }
     // No poll called the sidecar itself, and nothing more was queued while the call ran.
     assert_eq!(sidecar.calls(), ["/ready"]);
     assert_eq!(sidecar.holding(), 1);

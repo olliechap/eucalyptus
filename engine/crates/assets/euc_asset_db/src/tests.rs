@@ -853,6 +853,38 @@ fn credits_lists_every_third_party_asset_once() {
     assert_eq!(list[4].author, "quaternius.itch.io");
 }
 
+/// An asset downloaded twice (a new version of the pack) and then edited is credited from the
+/// later download, marked adapted.
+#[test]
+fn an_edited_asset_is_credited_from_its_latest_download() {
+    let dir = Scratch::new("credits_latest");
+    let mut db = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+    let mut txn = db.write();
+    let mut v1 = third_party(b"rock v1", "https://example.org/rocks-1", "CC-BY-3.0");
+    v1.attribution = Some("Old Name".into());
+    v1.at_unix_ms = 1;
+    let mut v2 = third_party(b"rock v2", "https://example.org/rocks-2", "CC-BY-4.0");
+    v2.attribution = Some("New Name".into());
+    v2.at_unix_ms = 2;
+    let mut edit = human(b"rock, edited");
+    edit.at_unix_ms = 3;
+    dir.file("nature/rock.glb", b"nature/rock.glb");
+    txn.create(NewAsset {
+        path: "nature/rock.glb".into(),
+        type_id: types::SCENE.into(),
+        importer: importer("gltf"),
+        provenance: vec![v1, v2, edit],
+        ..Default::default()
+    });
+    txn.commit().unwrap();
+    let list = credits(&db);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].author, "New Name");
+    assert_eq!(list[0].licence, "CC-BY-4.0");
+    assert_eq!(list[0].source_url, "https://example.org/rocks-2");
+    assert!(list[0].adapted);
+}
+
 #[test]
 fn credits_markdown_matches_its_golden() {
     let dir = Scratch::new("credits_golden");

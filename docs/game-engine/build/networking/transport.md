@@ -229,7 +229,10 @@ more than an eighth of the inbox (120 datagrams at the defaults), so no single s
 most of the inbox it shares with every other peer on its thread
 (`reviews/tran17-pr384-review.md`, R1). The thread still parses no MNP. The drops count in `SocketInfo::io_source_drops`, which, like `io_dropped`,
 never reaches a connection, a ban or anti-cheat. The table holds 4,096 sources, probes 8 slots,
-expires a source idle for 2 s, and admits a source it has no room for (it fails open).
+expires a source idle for 2 s, and when a source's 8 slots all hold active sources, gives the
+one seen least recently to the new source, so no source is ever admitted without a budget
+(batch 14 done sweep, PR #550 A-P2; it failed open until then, and one address could fill the
+table from its own ports).
 
 ### TRAN-03 Path MTU discovery
 
@@ -945,9 +948,17 @@ validators is ACHT-10's, now built.)
   - The peer-driven `u32` counters `malformed_packets` and `replays_rejected` count with
     `saturating_add` on the connected path (`endpoint.rs` after `screen`, after `open` and in
     the body's two checks; `connection.rs` in `screen`), like `rate_limited_drops`.
-  - Tests: `a_sources_slots_come_from_a_keyed_hash` (two IO threads place one address apart),
-    `a_key_at_the_top_of_the_range_probes_across_the_wrap`, and `peer_driven_counters_saturate`
-    (both counters at `u32::MAX`, then a replay).
+  - A full probe window no longer fails open (PR #550 review, `batch14-ruling-a.md` addendum
+    A-P2): one address could fill the table from its own ports ahead of TRAN-18's per-IP
+    budget and then send unbudgeted from one more. The window's least recently seen entry now
+    gives way to the new source. A flooder refreshes its entry with every datagram, so it stays
+    the freshest in its window and keeps its budget; an evicted source returns with its burst
+    less one, which `source_rate` caps at an eighth of the inbox.
+  - Tests: `a_sources_slots_come_from_a_keyed_hash` (two binds place one address apart),
+    `a_key_at_the_top_of_the_range_probes_across_the_wrap`, `peer_driven_counters_saturate`
+    (both counters at `u32::MAX`, then a replay and a forged tag),
+    `a_full_table_still_budgets_a_new_source` and
+    `a_flooding_source_keeps_its_budget_while_the_table_churns`.
 
 ### TRAN-18 Bound a port-rotating flooder on the IO threads
 
@@ -963,8 +974,10 @@ backend** (`reviews/tran17-pr384-review.md`). In this order:
 1. A reserve, or priority, for confirmed sources when an inbox is full: the tick thread publishes
    its set of confirmed addresses to the IO threads, which still parse no MNP.
 2. An aggregate budget per IP for unconfirmed sources (IPv6 by /64, like TRAN-14), sized so that
-   many honest players behind one carrier-grade NAT address are never shed. It also bounds the
-   case where more than 4,096 sources arrive within 2 s and TRAN-17's source table fails open.
+   many honest players behind one carrier-grade NAT address are never shed. (It was also taken
+   to bound the case where TRAN-17's source table failed open; it does not, since it runs after
+   the source table and never applies to a confirmed source. PR #550 A-P2 removed that
+   fail-open: a full window now evicts its least recently seen source.)
 3. Consider a budget for a connection in `Challenged`, which goes through the screen and AEAD
    with no budget until its first good packet.
 

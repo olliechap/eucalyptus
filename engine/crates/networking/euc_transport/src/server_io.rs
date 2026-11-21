@@ -57,8 +57,11 @@ struct SourceEntry {
 /// TRAN-17's amendment to TRAN-02 (reviews/tran17-plan-review.md): a token bucket per exact
 /// source address (IP and port) on an IO thread, at twice `net.recv_datagrams_per_s`, with no
 /// MNP parsing. It only catches gross floods: an honest client sends at most half of it. Its
-/// drops count in `io_source_drops`, which never reaches a connection, a ban or anti-cheat. A
-/// table full of active sources admits the datagram (fail open).
+/// drops count in `io_source_drops`, which never reaches a connection, a ban or anti-cheat. No
+/// source is admitted without an entry: when every slot of its probe window holds an active
+/// source, the one seen least recently gives way (batch 14 done sweep, PR #550 A-P2). A
+/// flooding source refreshes its entry with every datagram, so it is the freshest in its
+/// window and keeps its budget; an evicted source comes back with a full bucket less one.
 struct SourceBudget {
     entries: Box<[Option<SourceEntry>]>,
     per_s: f64,
@@ -81,6 +84,8 @@ impl SourceBudget {
     fn admit(&mut self, key: u64, from: SocketAddr, at: Instant) -> bool {
         let start = key as usize;
         let mut free = None;
+        // The active entry seen least recently, taken over when the window has no free slot.
+        let mut oldest: Option<(usize, Instant)> = None;
         for i in 0..SOURCE_PROBES {
             let slot = start.wrapping_add(i) % SOURCE_SLOTS;
             match &mut self.entries[slot] {
@@ -97,19 +102,24 @@ impl SourceBudget {
                 Some(e) if at.saturating_duration_since(e.last) >= SOURCE_IDLE => {
                     free.get_or_insert(slot);
                 }
-                Some(_) => {}
+                Some(e) => {
+                    if oldest.is_none_or(|(_, last)| e.last < last) {
+                        oldest = Some((slot, e.last));
+                    }
+                }
                 None => {
                     free.get_or_insert(slot);
                 }
             }
         }
-        if let Some(slot) = free {
-            self.entries[slot] = Some(SourceEntry {
-                from,
-                tokens: self.burst - 1.0,
-                last: at,
-            });
-        }
+        let slot = free
+            .or(oldest.map(|(slot, _)| slot))
+            .expect("a window of SOURCE_PROBES slots");
+        self.entries[slot] = Some(SourceEntry {
+            from,
+            tokens: self.burst - 1.0,
+            last: at,
+        });
         true
     }
 }
@@ -1132,9 +1142,9 @@ mod tests {
         }
     }
 
-    /// Batch 14 done sweep, A5.1: the budget's slots come from the IO's keyed hash, so two IO
-    /// threads (two hashers) put one source in different slots, and nothing in the address
-    /// alone says where.
+    /// Batch 14 done sweep, A5.1: the budget's slots come from the IO's keyed hash, random at
+    /// bind, so two binds (two hashers) put one source in different slots, and nothing in the
+    /// address alone says where. Every IO thread of one bind shares its hasher.
     #[test]
     fn a_sources_slots_come_from_a_keyed_hash() {
         let t0 = Instant::now();
@@ -1223,14 +1233,65 @@ mod tests {
                 break;
             }
         }
-        // Past the table's slots, sources whose probes are all taken are admitted (fail open)
-        // without an entry: the table never grows.
+        // Past the table's slots, a source whose probes are all taken evicts the least recently
+        // seen source in its window, and is budgeted like any other: the table never grows.
         assert!(used >= SOURCE_SLOTS);
         assert_eq!(tiny.entries.len(), SOURCE_SLOTS);
+        let crowded = SocketAddr::from(([10, 0, 0, 4], 1));
+        assert!(tiny.admit_addr(crowded, t0));
+        assert!(tiny.entries.iter().flatten().any(|e| e.from == crowded));
         let late = t0 + SOURCE_IDLE;
         let fresh = SocketAddr::from(([10, 0, 0, 3], 1));
         assert!(tiny.admit_addr(fresh, late));
         assert!(tiny.entries.iter().flatten().any(|e| e.from == fresh));
+    }
+
+    /// Fills the table with active sources from the ports of one address, as one host can.
+    fn full_table(burst: u32, at: Instant) -> SourceBudget {
+        let mut b = SourceBudget::new(4000, burst);
+        for port in 0..u16::MAX {
+            b.admit_addr(SocketAddr::from(([10, 0, 0, 2], port)), at);
+            if b.entries.iter().all(Option::is_some) {
+                return b;
+            }
+        }
+        panic!("the table never filled");
+    }
+
+    /// PR #550 A-P2: in a table full of active sources, a new source is budgeted like any
+    /// other: of 3,000 datagrams at one instant it gets exactly its burst.
+    #[test]
+    fn a_full_table_still_budgets_a_new_source() {
+        let t0 = Instant::now();
+        let mut b = full_table(1000, t0);
+        let late = SocketAddr::from(([10, 0, 0, 9], 7));
+        let admitted = (0..3000).filter(|_| b.admit_addr(late, t0)).count();
+        assert_eq!(admitted, 1000, "its burst, no more");
+    }
+
+    /// PR #550 A-P2: a flooding source keeps its entry, and stays budgeted, while 10,000 fresh
+    /// sources churn the table around it.
+    #[test]
+    fn a_flooding_source_keeps_its_budget_while_the_table_churns() {
+        let t0 = Instant::now();
+        let mut b = full_table(1000, t0);
+        let flood = SocketAddr::from(([10, 0, 0, 8], 8));
+        let mut admitted = 0;
+        let mut at = t0;
+        for k in 0..10_000u32 {
+            at += Duration::from_micros(1);
+            let [_, _, hi, lo] = k.to_be_bytes();
+            let fresh = SocketAddr::from(([10, 1, hi, lo], 1));
+            assert!(b.admit_addr(fresh, at), "a fresh source has its burst");
+            if b.admit_addr(flood, at) {
+                admitted += 1;
+            }
+        }
+        // 10 ms at 4,000 a second refills 40; the burst is 1,000. Evicted even once, it would
+        // come back with a fresh burst and pass far more.
+        assert!(admitted <= 1000 + 40, "{admitted} admitted");
+        assert!(b.entries.iter().flatten().any(|e| e.from == flood));
+        assert!(!b.admit_addr(flood, at), "still past its budget");
     }
 
     #[test]
