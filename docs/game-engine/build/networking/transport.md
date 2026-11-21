@@ -935,6 +935,19 @@ validators is ACHT-10's, now built.)
     weakness exists on main without TRAN-17; TRAN-18 owns it.
 - **Not done here.** Wiring the counters into anti-cheat's validators was ACHT-10's (review):
   `Info` once per `anticheat.event_interval_s`, no threshold.
+- **Fixed in the done sweep** (`reviews/done-sweep/batch14-ruling-a.md` A5.1 and A5.2):
+  - `SourceBudget` hashed a source with unkeyed FNV-1a, so a connected client could compute 8
+    local ports that fill its own address's probe window and send its flood through the
+    fail-open path. It now takes the source's key under the IO thread's hasher, random at bind
+    (`source_key`, the key the confirmed set already used), computed once a datagram by
+    `Admission::source`. The probe uses `wrapping_add`, so a key near `u64::MAX` no longer
+    overflows it (a panic of the IO thread in a debug build).
+  - The peer-driven `u32` counters `malformed_packets` and `replays_rejected` count with
+    `saturating_add` on the connected path (`endpoint.rs` after `screen`, after `open` and in
+    the body's two checks; `connection.rs` in `screen`), like `rate_limited_drops`.
+  - Tests: `a_sources_slots_come_from_a_keyed_hash` (two IO threads place one address apart),
+    `a_key_at_the_top_of_the_range_probes_across_the_wrap`, and `peer_driven_counters_saturate`
+    (both counters at `u32::MAX`, then a replay).
 
 ### TRAN-18 Bound a port-rotating flooder on the IO threads
 

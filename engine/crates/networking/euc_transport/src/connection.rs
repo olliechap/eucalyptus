@@ -982,7 +982,7 @@ impl Connection {
         let highest = self.replay.highest();
         let seq = wire::reconstruct_seq(header.seq_low, highest.unwrap_or(0));
         if !self.replay.check(seq) {
-            self.stats.replays_rejected += 1;
+            self.stats.replays_rejected = self.stats.replays_rejected.saturating_add(1);
             return None;
         }
         if seq > highest.unwrap_or(0).saturating_add(MAX_SEQ_AHEAD) {

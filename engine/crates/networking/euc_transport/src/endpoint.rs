@@ -1307,7 +1307,7 @@ impl Endpoint {
         // own address can drain it. The budget refills by arrival time, so datagrams that
         // waited out a long tick are not shed for it.
         let Some(seq) = conn.screen(header, data) else {
-            conn.stats.malformed_packets += 1;
+            conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
             return false;
         };
         if self.role == EndpointRole::Server
@@ -1322,7 +1322,7 @@ impl Endpoint {
             return true;
         }
         let Some((seq, tag_at)) = conn.open(now, seq, header, data) else {
-            conn.stats.malformed_packets += 1;
+            conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
             return false;
         };
         let size = data.len();
@@ -1340,7 +1340,7 @@ impl Endpoint {
             }
             // Only a keep-alive may be a path MTU probe; the flag would hide a payload's blocks.
             PacketType::Payload if header.flags & FLAG_PROBE != 0 => {
-                conn.stats.malformed_packets += 1;
+                conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
                 false
             }
             _ => {
@@ -1357,7 +1357,7 @@ impl Endpoint {
                     )
                     .is_err()
                 {
-                    conn.stats.malformed_packets += 1;
+                    conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
                     return false;
                 }
                 true
@@ -2065,6 +2065,31 @@ mod tests {
         let (n, _) = server.io.recv(now, &mut datagram).unwrap().unwrap();
         datagram.truncate(n);
         datagram
+    }
+
+    /// Batch 14 done sweep, A5.2: the counters a peer drives without spending its budget
+    /// saturate instead of wrapping (or panicking a debug server) at `u32::MAX`.
+    #[test]
+    fn peer_driven_counters_saturate() {
+        let (mut client, mut server, cid, sid, mut now) = connected_pair_with(2000, 500);
+        let mut ev = TransportEvents::default();
+        now = now.add_millis(1000);
+        server.poll(now, &mut ev).unwrap();
+        let datagram = capture(&mut client, &mut server, cid, now);
+        let to = server.local_addr();
+        client.io.send(now, to, &datagram).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        assert_eq!(ev.messages.len(), 1);
+        let stats = &mut server.connection_mut(sid).unwrap().stats;
+        stats.replays_rejected = u32::MAX;
+        stats.malformed_packets = u32::MAX;
+        // A replay fails the window: both counters would step past u32::MAX.
+        client.io.send(now, to, &datagram).unwrap();
+        server.poll(now, &mut ev).unwrap();
+        assert!(ev.messages.is_empty());
+        let stats = server.connection(sid).unwrap().stats();
+        assert_eq!(stats.replays_rejected, u32::MAX);
+        assert_eq!(stats.malformed_packets, u32::MAX);
     }
 
     /// TRAN-17: from the client's own address, replays of a datagram already opened and
