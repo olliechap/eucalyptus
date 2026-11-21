@@ -421,8 +421,10 @@ impl McpServer {
             })
             .collect();
         let mut reply = json!({ "resources": resources });
-        if start + RESOURCE_PAGE < all.len() {
-            reply["nextCursor"] = Value::String((start + RESOURCE_PAGE).to_string());
+        // The cursor is the client's: past the end it gives an empty page, never an overflow.
+        let next = start.saturating_add(RESOURCE_PAGE);
+        if next < all.len() {
+            reply["nextCursor"] = Value::String(next.to_string());
         }
         reply
     }
@@ -942,6 +944,35 @@ mod tests {
         assert_eq!(body["total"], 120);
         assert_eq!(body["resources"].as_array().unwrap().len(), 20);
         assert_eq!(body["used_bytes"], 480);
+    }
+
+    /// A cursor is the client's, so one near the end of `usize` gets an empty last page, not
+    /// an overflow that would panic a debug server.
+    #[test]
+    fn a_cursor_past_the_end_gets_an_empty_page() {
+        let mut server = small_server(4096);
+        for i in 0..3u32 {
+            server
+                .resources()
+                .put("t", &format!("r{i}"), "text/plain", &i.to_le_bytes())
+                .unwrap();
+        }
+        for cursor in [
+            usize::MAX.to_string(),
+            (usize::MAX - 1).to_string(),
+            "3".into(),
+        ] {
+            let page = call(
+                &mut server,
+                json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list",
+                        "params": { "cursor": cursor } }),
+            );
+            assert_eq!(page["result"]["resources"], json!([]), "{cursor}: {page}");
+            assert!(
+                page["result"].get("nextCursor").is_none(),
+                "{cursor}: {page}"
+            );
+        }
     }
 
     #[test]
