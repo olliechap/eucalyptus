@@ -2470,7 +2470,12 @@ fn r26_prop_case(
 /// R31(c)'s soundness bar on recorded tangent lines: each line must lie at or under the part's
 /// exact gap along the move's exact line, at its own t and at t ± 0.01·k (k = 1 … 30). Returns
 /// (lines checked, lines over by more than 1e-12, the worst excess).
-fn unsound_lines(q: &SceneQuery, recs: &[mover::LineRec], hh: f64, r: f64) -> (u64, u64, f64) {
+pub(crate) fn unsound_lines(
+    q: &SceneQuery,
+    recs: &[mover::LineRec],
+    hh: f64,
+    r: f64,
+) -> (u64, u64, f64) {
     let (mut n, mut bad, mut worst) = (0u64, 0u64, 0f64);
     for (collider, part, start, dir, l) in recs {
         let Some(e) = q.trees().iter().find_map(|tr| tr.find(*collider)) else {

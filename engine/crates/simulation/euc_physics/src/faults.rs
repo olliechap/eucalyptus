@@ -5,6 +5,9 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use euc_math::Vec3;
+use rapier3d::math::Vector;
+
 /// Across every thread: the credit rule's final-check zeroings, and the largest allowance it
 /// used (as `f32` bits; non-negative floats order as their bits). For the soak's report.
 static CREDIT_ZEROED_ALL: AtomicU64 = AtomicU64::new(0);
@@ -477,4 +480,31 @@ pub fn precise_queries(per_class: u32) -> impl FnMut() -> (usize, usize) {
 /// buffer not cleared on take, 2 not put back. Returns the previous value.
 pub fn set_precise_buffer_mutant(m: u8) -> u8 {
     crate::local_frame::precise::BUFFER_MUTANT.with(|c| c.replace(m))
+}
+
+thread_local! {
+    static LAST_DEPENETRATION: Cell<Option<(crate::character::StaticPushes, Vector)>> =
+        const { Cell::new(None) };
+}
+
+pub(crate) fn record_depenetration(statics: crate::character::StaticPushes, raw: Vector) {
+    LAST_DEPENETRATION.with(|c| c.set(Some((statics, raw))));
+}
+
+/// One depenetration: its static pushes (unit normal, amount, steep) in order and its raw push.
+pub type Depenetration = (Vec<(Vec3, f32, bool)>, Vec3);
+
+/// Takes this thread's last depenetration: its pushes out of static bodies in the order it made
+/// them (unit normal, amount, steep) and its raw push out of characters, before the credit rule.
+/// R140 of `reviews/phys25-prb-measurement-plan-review.md` tests the move's report against it.
+pub fn take_depenetration() -> Option<Depenetration> {
+    LAST_DEPENETRATION.with(Cell::take).map(|(st, raw)| {
+        (
+            st.as_slice()
+                .iter()
+                .map(|s| (crate::convert::m3(s.normal), s.amount, s.steep))
+                .collect(),
+            crate::convert::m3(raw),
+        )
+    })
 }

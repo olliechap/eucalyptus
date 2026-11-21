@@ -600,6 +600,8 @@ impl Ctx<'_> {
         pushes.raw_character = pushes.character;
         pushes.character = credit(pushes.character, &statics);
         pushes.statics = statics;
+        #[cfg(feature = "test-faults")]
+        crate::faults::record_depenetration(statics, pushes.raw_character);
         (center, pushes)
     }
 
@@ -822,6 +824,8 @@ mod grader;
 mod mover;
 #[cfg(test)]
 mod rows;
+#[cfg(test)]
+mod unit;
 pub use mover::{take_counters as take_mover_counters, MoverCounters};
 
 #[cfg(test)]

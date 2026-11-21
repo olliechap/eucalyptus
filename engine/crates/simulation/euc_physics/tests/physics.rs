@@ -2922,3 +2922,57 @@ fn the_merged_credit_rule_changes_the_push_reported_and_never_the_position() {
     assert_eq!(slanted, 384);
     assert_eq!(differ, 384);
 }
+
+#[test]
+fn the_pushes_a_move_reports_are_its_depenetrations_own_bit_for_bit() {
+    // R140 of `reviews/phys25-prb-measurement-plan-review.md`: `MoveResult` reports the
+    // depenetration's pushes out of static bodies (walkable and steep apart) and its raw push out
+    // of characters. Over ACHT-12's pinches through `move_and_slide` with the mover on (the 576
+    // of the sweep, a wall taking back a push, two pushers), each report equals the sum of the
+    // depenetration's own pushes in its own order, bit for bit, and its raw push.
+    let was = euc_physics::faults::set_mover_off(false);
+    let mut cases: Vec<(Vec<Pusher>, Vec<Wall>)> = pinches()
+        .into_iter()
+        .map(|(p, w)| (vec![p], vec![w]))
+        .collect();
+    cases.push((vec![west(0.6)], vec![east_wall(-0.3)]));
+    cases.push((
+        vec![
+            west(0.1),
+            Pusher {
+                from: Vec3::new(1.0, 0.0, 0.0),
+                overlap: 0.1,
+            },
+        ],
+        vec![east_wall(-0.02)],
+    ));
+    let (mut steep_seen, mut raw_seen) = (0, 0);
+    let n = cases.len();
+    for (pushers, walls) in cases {
+        let _ = euc_physics::faults::take_depenetration();
+        let r = pinch(&pushers, &walls, false);
+        let (statics, raw) =
+            euc_physics::faults::take_depenetration().expect("the move depenetrated");
+        let (mut walkable, mut steep) = (Vec3::ZERO, Vec3::ZERO);
+        for (normal, amount, is_steep) in &statics {
+            if *is_steep {
+                steep += *normal * *amount;
+            } else {
+                walkable += *normal * *amount;
+            }
+        }
+        let bits = |v: Vec3| [v.x, v.y, v.z].map(f32::to_bits);
+        assert_eq!(bits(r.static_push), bits(walkable), "{statics:?} {r:?}");
+        assert_eq!(bits(r.steep_static_push), bits(steep), "{statics:?} {r:?}");
+        assert_eq!(bits(r.raw_character_push), bits(raw), "{r:?}");
+        steep_seen += usize::from(steep != Vec3::ZERO);
+        raw_seen += usize::from(raw != Vec3::ZERO);
+    }
+    euc_physics::faults::set_mover_off(was);
+    assert_eq!(n, 578);
+    // The equality has something to compare: walls pop the capsule and characters push it.
+    assert!(
+        steep_seen > 500 && raw_seen > 500,
+        "{steep_seen} {raw_seen}"
+    );
+}
