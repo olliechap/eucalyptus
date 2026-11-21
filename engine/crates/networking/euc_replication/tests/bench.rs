@@ -605,6 +605,12 @@ fn replay_fixture(
     let mut took = Vec::new();
     let mut keyframes = Vec::new();
     for t in 0..ticks {
+        // Before the tick, outside the timed region, the writer thread catches up: a live server
+        // at 60 Hz gives it most of each 16.7 ms, and a fixture that ran its ticks back to back
+        // would pass or fail by how the machine scheduled the writer (batch 15 ruling A4 H2).
+        // The wait never sits inside a measured tick, and `Stop` and the check after the loop
+        // stay: a writer that fails or a message dropped still fails the fixture.
+        writer_caught_up(&s);
         for (k, &e) in pawns.iter().enumerate() {
             // A pawn moves a little each tick, as one does.
             let mut m = s.server.world.get::<Motion>(e).cloned().unwrap();
@@ -644,6 +650,23 @@ fn replay_fixture(
     assert_eq!(manifest.ticks, ticks);
     let bytes = file.0.lock().unwrap().clone();
     (took, keyframes, bytes, manifest, s.server.registry)
+}
+
+/// Waits, yielding, until the replay writer has nothing pending or the recording stopped. The
+/// deadline only guards a hang; nothing is asserted about the time.
+fn writer_caught_up(s: &Session) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let status = s.server.core.replay_status().unwrap();
+        if status.pending == 0 || !status.recording {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the replay writer never caught up: {status:?}"
+        );
+        std::thread::yield_now();
+    }
 }
 
 /// TRAN-22: the bench fixture records the same file with every delta written by value as it
@@ -791,15 +814,21 @@ fn run_replay_append(name: &str, heavy: bool) {
         "s",
         &samples,
     );
-    if heavy {
-        return;
-    }
-    assert!(mean <= 0.0001, "the mean append is {:.4} ms", mean * 1e3);
-    assert!(
-        worst_least <= 0.0003,
-        "a tick's append took {:.3} ms in each of three runs (keyframe ticks: {} ms)",
-        worst_least * 1e3,
-        keys.join(", ")
+    // The worst-tick series, judged by `gate.perf` against the hard limit (rule 11; batch 15
+    // ruling A4 H1): per 60 ticks, the worst tick, each tick at its least over the three runs,
+    // so a tick the scheduler interrupted in one run does not count. Its largest sample is the
+    // worst tick printed above.
+    let worst: Vec<f64> = least
+        .as_chunks::<60>()
+        .0
+        .iter()
+        .take(samples_wanted)
+        .map(|c| c.iter().copied().fold(0.0, f64::max))
+        .collect();
+    euc_verify_harness::bench::record(
+        &format!("{}::{name}_worst", env!("CARGO_PKG_NAME")),
+        "s",
+        &worst,
     );
 }
 

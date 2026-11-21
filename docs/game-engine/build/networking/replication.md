@@ -1799,7 +1799,7 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
 - **Hostile files.** Memory is bounded by the caps. CPU is bounded only by the decompressed
   size, so a small file of highly compressible blocks can cost seconds of decompression;
   REPL-28's fuzz target tracks time per input.
-- **Tests.** `tests/replay.rs` (17), `tests/replay_alloc.rs` (1, its own binary so the engine
+- **Tests.** `tests/replay.rs` (19), `tests/replay_alloc.rs` (1, its own binary so the engine
   allocator counts the tick thread alone), `damaged_replay_files_allocate_no_more_than_a_block_and_a_message`
   in `tests/alloc.rs`, `the_plugin_records_only_with_the_setting_on_and_a_sink` in
   `tests/handshake.rs`, the unit tests of the name check, and the bench's smoke test. Golden:
@@ -1807,9 +1807,24 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
   `ci-logs/repl09-mutations.log`).
 
 Still open:
-- Before done (batch14-ruling-a A1; batch15-ruling-a A4 H1): `tests/bench.rs`:797 to :803's wall-clock `assert!`s become recorded samples judged by `gate.perf` (rule 11): record the worst-tick series (for example `euc_replication::bench_replay_append_worst`) against a new row with the module spec's 0.3 ms hard limit (a qa-lead `verify/baselines` sign-off), and drop both asserts.
-- Before done (batch15-ruling-a A4 H2, XS): `tests/bench.rs`:639 to :642: the replay fixture races its own writer, so pass or fail depends on scheduling, in the ignored benches and in the ci tests `bench_replay_fixture_is_the_same_by_value` and `bench_replay_fixture_smoke`. Before each tick, outside the timed region, wait for `replay_status().pending == 0` with a condition loop and `std::thread::yield_now()`, never a sleep. Keep `WhenBehind::Stop` and the assertion.
-- Before done (batch15-ruling-a A4 H3, XS): `src/replay/container.rs`:662, `tick + u64::from(chunk.ticks) - 1` on file values panics a debug build: use `checked_add` (falling back to the scan) or `saturating_add` as at :679, with a test that builds such a file and asserts `open` does not panic. In the same change, `ReplayReader::records(limit)` (`replay/mod.rs`:343 to :345) checks `limit` before each tick's 12-byte header too.
+- **Fixed in the done sweep** (`reviews/done-sweep/batch15-ruling-a.md` A4):
+  - H1 (rule 11): `tests/bench.rs`'s two wall-clock `assert!`s on the mean and the worst tick
+    are gone. `run_replay_append` records `euc_replication::bench_replay_append_worst` beside
+    the mean: per 60 ticks, the worst tick with each tick at its least over the three runs. Its
+    row is the module spec's new "Replay log write cost on server, worst tick" (0.3 ms hard
+    limit), synced into `verify/baselines/reference/euc_replication.json` by `budgets-sync`
+    (a `verify/baselines` edit for the qa-lead's sign-off). `gate.perf` judges the mean and
+    the worst.
+  - H2: `replay_fixture` waits, before each tick and outside the timed region, until the
+    writer has nothing pending (`writer_caught_up`: a condition loop with `yield_now`, a hang
+    guard and no sleep), as a live server's writer idles most of each 16.7 ms tick.
+    `WhenBehind::Stop` and the check after the loop stay, so a writer error or a dropped
+    message still fails the fixture, and no measured tick holds a wait.
+  - H3: `indexed` (`container.rs`) takes a chunk's last tick with `checked_add`, so an index
+    and chunk that agree on a first tick whose ticks run past `u64::MAX` are not trusted and
+    the scan reads the file (`a_chunk_whose_ticks_run_past_the_last_tick_never_panics`).
+    `ReplayReader::records` counts each tick's 12-byte header against `limit`
+    (`records_keep_to_their_limit_over_empty_ticks`). Both tests fail on the old code.
 - The golden was approved under delegated qa-lead sign-off, `reviews/repl09-plan-review.md`,
   and signed in `reviews/repl09-pr416-review.md`.
 - A host that never calls `finish_replay` loses the open chunk (up to 10 s) and the index; the

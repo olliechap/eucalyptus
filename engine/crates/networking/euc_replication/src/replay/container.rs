@@ -659,7 +659,9 @@ fn indexed(b: &[u8], body: usize) -> Option<Vec<ChunkAt>> {
         if chunk.first_tick != tick || last.is_some_and(|l| tick <= l) {
             return None;
         }
-        last = Some(tick + u64::from(chunk.ticks) - 1);
+        // File values: a chunk that would run past `u64::MAX` is not an index this reader
+        // trusts, so the scan reads the file instead.
+        last = Some(tick.checked_add(u64::from(chunk.ticks) - 1)?);
         expect = end;
         chunks.push(chunk);
     }

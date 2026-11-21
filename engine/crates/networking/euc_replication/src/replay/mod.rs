@@ -340,6 +340,13 @@ impl ReplayReader {
         for chunk in &self.layout.chunks {
             cursor.open(chunk);
             while let Some(tick) = cursor.next_tick(&self.file, &mut self.decoder)? {
+                // A tick's 12-byte header counts against the limit too: empty ticks are cheap in
+                // the file and must not grow the output past it.
+                if out.len() + 12 > limit {
+                    return Err(ReplicationError::ReplayFormat(
+                        "more records than the limit given".into(),
+                    ));
+                }
                 let at = out.len();
                 out.extend_from_slice(&tick.to_le_bytes());
                 out.extend_from_slice(&[0; 4]);
