@@ -952,7 +952,7 @@ footstep at 280, and the gather runs after both loudness systems.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ACHT-01, GAME-08 | review |
+| P3b | M | ACHT-01, GAME-08 | done |
 
 **Goal.** Weapons and movement publish the limits validators check (fire rate, spread bounds, max
 speeds per mode) as data.
@@ -984,7 +984,7 @@ xtask -- ci` (corrected by the plan ruling).
     compares before it writes, so it allocates only on a change, and every change bumps the
     generation in the same tick.
   - A decrease holds the previous envelope for the pawn's `stop_time` in ticks, rounded up, plus
-    one, counted by the system's own tick so it does not depend on what else the game installs.
+    one, counted in the server tick (`ServerInputs::tick`; ACHT-02, C1).
   - The tick rate is the physics world's; a change recomputes every tick count.
   - `envelope` per mode is lenient. Acceleration is the fastest of speeding up, braking and
     turning round (`2 × speed / turn_time`, which movement uses). Falling keeps a slide's speed,
@@ -1015,6 +1015,8 @@ xtask -- ci` (corrected by the plan ruling).
     - 1.5 times the base envelope after the hold is caught.
     - Shots 6 ticks apart at 600 rpm are clean, and 2 apart are caught.
     - A weapon with no limits gives three `Info` "no data" findings and no violation.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A6, with the security sign-off (delegated) for the `euc_anticheat` test-only changes; record `reviews/done-sweep/GAME-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-15 Vehicle seats, mounts and races
 
@@ -2003,7 +2005,7 @@ Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-31 | review |
+| P3b | S | GAME-31 | done |
 
 **Scope.** A save holds a tombstone list: the guids of authored or derived persistent entities
 destroyed before it was taken. When the level, or a streamed cell, loads, the entities on the
@@ -2043,6 +2045,8 @@ After review (`reviews/game43-pr402-review.md`):
   the save holds it, not as the level authored it. This is tested by
   `an_in_place_load_reports_entities_destroyed_after_the_save`.
 - WPART-13 now depends on GAME-43, because its cell deltas take the tombstones over.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B2; record `reviews/done-sweep/GAME-43.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### GAME-44 Client smoke follows its gameplay volume
 

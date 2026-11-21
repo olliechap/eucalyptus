@@ -49,7 +49,7 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
-The node library's first batch (PROC-05, review) is in `euc_procgen::nodes`: `terrain.noise@1` and
+The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
 constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`,
 `terrain.from_mask@1`), `terrain.blend@1` and `mask.blend@1`, `terrain.terrace@1`, `mask.slope@1`,

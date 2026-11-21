@@ -37,8 +37,12 @@
 //! only once the head has been accepted: 64 KiB for a request with no session, 8 MiB inside
 //! one (413). Reading the request must end within 30 s of the connection (408), and writing the
 //! reply within 30 s of the reply being ready, so a client that sends or takes a byte at a
-//! time is dropped, while the time a call takes is never charged to the client. At most 32
-//! sessions are open (503); one idle for `mcp.http_session_idle_s` is ended.
+//! time is dropped, while the time a call takes is never charged to the client. A request
+//! refused on its head gets its reply, then up to 64 KiB of its body is read and thrown away,
+//! within 2 s, before the connection closes: closing with bytes unread would reset it, and the
+//! client could lose the reply. A refused body over 64 KiB is left partly unread, and its reply
+//! can still be lost that way. At most 32 sessions are open (503); one idle for
+//! `mcp.http_session_idle_s` is ended.
 //!
 //! # What this server does not do
 //!
@@ -97,6 +101,13 @@ const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 /// How long a client has to take its reply, counted from when the reply is ready, so the time
 /// the server spent on the request is not the client's.
 const REPLY_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The most of a refused request's unread body the server takes, and throws away, before it
+/// closes: no more than it would read of a body with no session.
+const MAX_DRAIN: usize = MAX_PRE_SESSION_BODY;
+
+/// How long the server waits for that body once its reply is written.
+const DRAIN_WINDOW: Duration = Duration::from_secs(2);
 
 /// `mcp.http_session_idle_s` when the project does not set it.
 pub const DEFAULT_SESSION_IDLE_S: u64 = 3600;
@@ -291,6 +302,9 @@ trait Conn: Read + Write {
 
     /// The longest the next read or write may wait.
     fn set_timeout(&mut self, timeout: Duration) -> io::Result<()>;
+
+    /// Ends the server's side: the reply is complete.
+    fn shutdown_write(&mut self) -> io::Result<()>;
 }
 
 /// A TCP connection, timed from when it was accepted.
@@ -324,6 +338,10 @@ impl Conn for TcpConn {
         self.stream.set_read_timeout(Some(timeout))?;
         self.stream.set_write_timeout(Some(timeout))
     }
+
+    fn shutdown_write(&mut self) -> io::Result<()> {
+        self.stream.shutdown(std::net::Shutdown::Write)
+    }
 }
 
 /// Holds the reads on a connection to [`REQUEST_DEADLINE`] from the connection, and the
@@ -333,6 +351,8 @@ struct Deadline<'a, C: Conn> {
     conn: &'a mut C,
     /// When the reply was ready, on the connection's clock.
     reply_ready: Option<Duration>,
+    /// When reading a refused request's body to discard it must end.
+    drain_until: Option<Duration>,
 }
 
 impl<'a, C: Conn> Deadline<'a, C> {
@@ -340,7 +360,16 @@ impl<'a, C: Conn> Deadline<'a, C> {
         Self {
             conn,
             reply_ready: None,
+            drain_until: None,
         }
+    }
+
+    /// Ends the reply, and gives the rest of a refused request's body [`DRAIN_WINDOW`] to
+    /// arrive.
+    fn start_drain(&mut self) -> io::Result<()> {
+        self.conn.shutdown_write()?;
+        self.drain_until = Some(self.conn.elapsed() + DRAIN_WINDOW);
+        Ok(())
     }
 
     /// Starts the reply's own deadline.
@@ -366,7 +395,7 @@ impl<'a, C: Conn> Deadline<'a, C> {
 
 impl<C: Conn> Read for Deadline<'_, C> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.arm(REQUEST_DEADLINE)?;
+        self.arm(self.drain_until.unwrap_or(REQUEST_DEADLINE))?;
         self.conn.read(buf)
     }
 }
@@ -599,22 +628,41 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
     /// the reply deadline, which starts when the reply is ready.
     fn exchange(&mut self, conn: &mut impl Conn) {
         let mut reader = BufReader::new(Deadline::new(conn));
-        let response = self.answer(&mut reader);
+        let (response, unread) = self.answer(&mut reader);
         reader.get_mut().reply_is_ready();
         // A client that went away, or will not take its reply, is not the server's failure.
-        let _ = write_response(reader.get_mut(), &response);
+        if write_response(reader.get_mut(), &response).is_err() || unread == 0 {
+            return;
+        }
+        // The request was refused before its body was read. Closing with those bytes unread
+        // makes the kernel reset the connection, and a reset can reach the client before it
+        // reads the reply, which it then loses. So the reply is ended, and the body taken and
+        // thrown away, up to MAX_DRAIN and within DRAIN_WINDOW.
+        if reader.get_mut().start_drain().is_ok() {
+            let _ = io::copy(
+                &mut (&mut reader).take(unread.min(MAX_DRAIN) as u64),
+                &mut io::sink(),
+            );
+        }
     }
 
-    fn answer(&mut self, reader: &mut impl BufRead) -> Response {
+    /// The reply, and how many bytes of the request's body were left unread.
+    fn answer(&mut self, reader: &mut impl BufRead) -> (Response, usize) {
         let head = match read_head(reader) {
             Ok(head) => head,
-            Err(refused) => return refused,
+            Err(refused) => return (refused, 0),
         };
         self.sweep();
         // Everything that can refuse a request without its body does so before the body is
         // read, so a client with no token or session costs the server one head.
-        match self.decide(&head) {
-            Err(reply) => reply,
+        let reply = match self.decide(&head) {
+            Err(reply) => {
+                let unread = head
+                    .header("content-length")
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .unwrap_or(0);
+                return (reply, unread);
+            }
             Ok(Plan::Initialize { length, token }) => match read_body(reader, length) {
                 Ok(body) => self.initialize(&head, token, &body),
                 Err(refused) => refused,
@@ -623,7 +671,8 @@ impl<F: FnMut() -> Result<Registry, String>> HttpServer<F> {
                 Ok(body) => self.message(key, &body),
                 Err(refused) => refused,
             },
-        }
+        };
+        (reply, 0)
     }
 
     /// Ends the sessions that have been idle too long, and the ones whose token has expired.
@@ -941,6 +990,10 @@ mod tests {
         read_bytes: usize,
         writes: usize,
         timeouts: Vec<Duration>,
+        /// Whether the server ended its side.
+        shut: bool,
+        /// How many reads came before the first write: what the server read to decide.
+        reads_before_reply: Option<usize>,
     }
 
     impl Fake {
@@ -956,6 +1009,8 @@ mod tests {
                 read_bytes: 0,
                 writes: 0,
                 timeouts: Vec::new(),
+                shut: false,
+                reads_before_reply: None,
             }
         }
 
@@ -1001,6 +1056,7 @@ mod tests {
 
     impl Write for Fake {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.reads_before_reply.get_or_insert(self.reads);
             self.writes += 1;
             self.elapsed += self.slow;
             let n = buf.len().min(self.write_chunk);
@@ -1020,6 +1076,11 @@ mod tests {
 
         fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
             self.timeouts.push(timeout);
+            Ok(())
+        }
+
+        fn shutdown_write(&mut self) -> io::Result<()> {
+            self.shut = true;
             Ok(())
         }
     }
@@ -1329,19 +1390,34 @@ mod tests {
     fn an_unauthenticated_body_is_never_read() {
         let issuer = DevIssuer::generate().unwrap();
         let mut harness = Harness::client_tokens(&issuer);
-        // No token and a body as large as a session's may be: only the head is taken.
-        let mut conn = Fake::new([head("POST", &[], MAX_BODY), vec![b'x'; 4096]]);
+        // No token and a body as large as a session's may be: the reply is decided and written
+        // from the head alone. Only then is the body taken, to be thrown away, and no more of
+        // it than a request with no session may send.
+        let mut conn = Fake::new(
+            std::iter::once(head("POST", &[], MAX_BODY)).chain((0..64).map(|_| vec![b'x'; 4096])),
+        );
+        let head_len = conn.input[0].len();
         let reply = harness.exchange(&mut conn);
         assert_eq!(reply.status, 401);
-        assert_eq!(conn.reads, 1, "one read, for the head");
-        assert_eq!(conn.input.len(), 1, "the body was left unread");
+        assert_eq!(conn.reads_before_reply, Some(1), "one read, for the head");
+        assert!(conn.shut, "the reply was ended before the body was taken");
+        assert_eq!(
+            conn.read_bytes - head_len,
+            MAX_DRAIN,
+            "the drain stops at its cap"
+        );
+        assert_eq!(
+            conn.input.len(),
+            64 - MAX_DRAIN / 4096,
+            "the rest was left unread"
+        );
         // Nor is the body of a request for a session that does not exist.
         let mut conn = Fake::new([
             head("POST", &[("Mcp-Session-Id", "nope")], MAX_BODY),
             vec![b'x'; 4096],
         ]);
         assert_eq!(harness.exchange(&mut conn).status, 404);
-        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        assert_eq!(conn.reads_before_reply, Some(1));
         // A client with a token may send an `initialize`, which is small.
         let bearer = format!("Bearer {}", token(&issuer, 1));
         let mut conn = Fake::new([
@@ -1353,7 +1429,7 @@ mod tests {
             vec![b'x'; 4096],
         ]);
         assert_eq!(harness.exchange(&mut conn).status, 413);
-        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        assert_eq!(conn.reads_before_reply, Some(1));
         // Inside a session the larger limit holds, and is checked before the body too.
         let session = harness.initialize(Some(&token(&issuer, 1))).session();
         let mut conn = Fake::new([
@@ -1361,8 +1437,20 @@ mod tests {
             vec![b'x'; 4096],
         ]);
         assert_eq!(harness.exchange(&mut conn).status, 413);
-        assert_eq!((conn.reads, conn.input.len()), (1, 1));
+        assert_eq!(conn.reads_before_reply, Some(1));
         assert_eq!(harness.made.get(), 1);
+        // A client that sends its refused body a byte a second is not waited for past the
+        // drain window.
+        let mut conn =
+            Fake::new(std::iter::once(head("POST", &[], 100)).chain((0..100).map(|_| vec![b'x'])));
+        conn.slow = Duration::from_secs(1);
+        assert_eq!(harness.exchange(&mut conn).status, 401);
+        assert!(conn.reads <= 1 + 3, "{} reads", conn.reads);
+        // A request whose body was read leaves nothing to drain, and its reply is not cut
+        // short.
+        let mut conn = Fake::new([head("POST", &[("Mcp-Session-Id", &session)], 0)]);
+        harness.exchange(&mut conn);
+        assert!(!conn.shut);
     }
 
     #[test]
@@ -1810,5 +1898,52 @@ mod tests {
         let reply = harness.post(&[("Mcp-Session-Id", &session)], &call());
         assert_eq!(reply.status, 404, "{}", reply.body);
         assert_eq!(harness.server.session_count(), 0);
+    }
+
+    /// Sends `request` to `harness`'s port, lets the server answer it in full (it accepts,
+    /// replies and closes before the client reads a byte), then reads the reply.
+    fn over_tcp(harness: &mut Harness, request: &[u8]) -> io::Result<String> {
+        let addr = harness.server.local_addr()?;
+        let request = request.to_vec();
+        // The client sends from its own thread, so a request larger than the loopback buffers
+        // cannot leave both sides waiting on each other.
+        let client = std::thread::spawn(move || -> io::Result<TcpStream> {
+            let mut client = TcpStream::connect(addr)?;
+            client.write_all(&request)?;
+            Ok(client)
+        });
+        harness.server.serve_one()?;
+        let mut client = client.join().expect("the client thread")?;
+        let mut text = String::new();
+        client.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    /// A request refused on its head still gets its whole reply over a real socket. The server
+    /// takes the unread body (up to the cap) before it closes: closing with bytes unread makes
+    /// the kernel reset the connection, and the client loses the reply.
+    #[test]
+    fn a_refused_request_with_a_body_still_gets_its_reply() {
+        let issuer = DevIssuer::generate().unwrap();
+        let body = vec![b' '; MAX_PRE_SESSION_BODY];
+        let request = |headers: &[(&str, &str)]| {
+            let mut request = head("POST", headers, body.len());
+            request.extend_from_slice(&body);
+            request
+        };
+        // No token: 401, with the body it always has.
+        let mut harness = Harness::client_tokens(&issuer);
+        let text = over_tcp(&mut harness, &request(&[])).expect("the reply, not a reset");
+        assert!(text.starts_with("HTTP/1.1 401 "), "{text}");
+        assert!(text.contains(NEEDS_TOKEN), "{text}");
+        assert!(text.contains("WWW-Authenticate: Bearer"), "{text}");
+        // A foreign origin, and a session that does not exist.
+        let mut harness = Harness::local();
+        let text = over_tcp(&mut harness, &request(&[("Origin", "http://evil.example")]))
+            .expect("the reply, not a reset");
+        assert!(text.starts_with("HTTP/1.1 403 "), "{text}");
+        let text = over_tcp(&mut harness, &request(&[("Mcp-Session-Id", "nope")]))
+            .expect("the reply, not a reset");
+        assert!(text.starts_with("HTTP/1.1 404 "), "{text}");
     }
 }

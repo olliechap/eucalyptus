@@ -150,7 +150,7 @@ Tests: `a_negative_cover_radius_finds_nothing` and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | BEH-04, BEH-06 | review |
+| P3a | L | BEH-04, BEH-06 | done |
 
 **Goal.** Squad roles and attack tokens, combat trees, aim error and reaction-time models with
 difficulty tiers, so the slice has fair, readable bots.
@@ -160,6 +160,8 @@ difficulty tiers, so the slice has fair, readable bots.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** Difficulty only changes perception, reaction and aim error, never rules.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14 (held for evidence, now met), with its ten-minute release bot soak `bot_soak_ten_minutes` logged in `ci-logs/done-sweep/extra-b12-beh07.log`:7 to :9 (`test bot_soak_ten_minutes ... ok`, `1 passed`, ten simulated minutes in 3.30 s) and BEH-21 filed to run it nightly; record `reviews/done-sweep/BEH-07.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### BEH-08 State machines and the brain asset
 
@@ -449,6 +451,21 @@ Still open:
 - Person check: `bench_perceive` under 0.5 ms on the reference runner.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (perception).
+
+### BEH-21 Run the ten-minute bot soak in a nightly gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | BEH-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the BEH-07 ruling (`reviews/done-sweep/batch12-ruling-b.md` B9 to B14). `bot_soak_ten_minutes`
+(`euc_gameplay_weapons/tests/arena.rs`) is `#[ignore]`d and no ci step or nightly gate runs it
+(`verify/gates/engine.ron` runs only `bench_` and `robustness` ignored tests). Add it to a nightly
+gate in release.
+
+**Tests.** The nightly gate lists the soak, and a run records its result.
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (combat bots).
 
 ## Module rules for implementers
 

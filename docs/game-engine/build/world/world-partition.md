@@ -525,7 +525,7 @@ here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03 | review |
+| P4 | L | WPART-03 | done |
 
 **Goal.** `StreamingSource` marks what the world streams around, and `StreamingPlanner` decides
 each tick which cells the `CellStreamer` should hold: the cells of each level within that
@@ -627,6 +627,8 @@ inflated. Sorting uses scores and ids only, so the plan is the same for any sour
 - `StreamingSource` has position and velocity fields the spec's sketch does not. `layers` is a
   `Vec`, not a `SmallVec`: the workspace has no `smallvec`, and a source is not on a hot path.
 - Prefetch hints (streaming loop step 6) wait for the look-ahead band of WPART-05.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/WPART-04.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-05 Predictive look-ahead
 
@@ -736,7 +738,7 @@ stay bounded at any speed (the straight drive asserts under 1,500).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-03, ECS-06 | review |
+| P4 | L | WPART-03, ECS-06 | done |
 
 **Goal.** A loaded cell becomes live content and goes away again, a slice at a time: its
 entity payloads become entities with their guids and reflected components, every other payload
@@ -893,10 +895,11 @@ from the module spec's sketch, each chosen here:
   takes the world exclusively. The kernel plugin that owns it is WPART-14's.
 
 Still open:
-- Person check: the entity payload format (module spec, Human review required: format changes
-  invalidate cooks).
+- Person check (delegated, Decision Maker, 2026-11-21): the entity payload format (MCEL version 1: the 16-byte header with magic, version and zero padding; type paths sorted and unique; guids ascending and non-zero; counts refused before allocation; trailing bytes refused; one valid encoding): met, reviews/done-sweep/batch12-ruling-b.md B1. Values carry no type version and no cook key covers component layouts: WPART-26.
 - The activation budget bench (`euc.world.activate` ≤ 0.6 ms, 1.0 ms hard) is not measured
   here; it needs the span and the reference machine (WPART-14).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B1, with the entity payload format checked (delegated), WPART-24 filed, and WPART-26 filed for keying payload values by component layout; record `reviews/done-sweep/WPART-06.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-07 Origin rebasing
 
@@ -1075,7 +1078,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | WPART-02, APIPE-09 | review |
+| P4 | L | WPART-02, APIPE-09 | done |
 
 The outline "HLOD builder" was sized XL and is split in three, in this order: this WP (what a
 proxy is, and building one for every cell from the cells below it), WPART-19 (rebuilding only
@@ -1269,10 +1272,10 @@ uses none of its code, WPART-19 does). Choices made here, for a person to confir
   (WPART-14).
 
 Still open:
-- Person check: the proxy format (`MHLD` version 1, the two payload kinds, positions from the
-  cell centre): format changes invalidate cooks (module spec, Human review required).
-- Person check: the defaults of the three `world.hlod_*` settings, against real content once
-  WPART-09 can draw a proxy.
+- Person check (delegated, Decision Maker, 2026-11-21): the proxy format, MHLD version 1 as carried into version 2 (the header, the two payload kinds, sorted materials, positions from the cell centre, the exact length): met, reviews/done-sweep/batch12-ruling-b.md B4. The version 2 impostor record is WPART-20's own Person check.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): WPART-08: the defaults of the three world.hlod_* settings, against real content, now that WPART-09 can draw a proxy.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B4, with the MHLD format checked (delegated), the `world.hlod_*` defaults carried to VER-23, and WPART-25 filed; record `reviews/done-sweep/WPART-08.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### WPART-19 Incremental HLOD rebuild through the shared cache
 
@@ -2876,6 +2879,57 @@ unbounded with `yield_now`: give it an iteration bound in the same change.
 `(Near, None)` fails.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
+
+### WPART-24 Parse each entity payload once per activation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-06 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B1). `activate` calls
+`parse_entities` again on every tick while a cell is Activating and then skips to `live.next.1`,
+so a cell of N entities at budget B parses about N/B times (O(N²/B) in total). Keep the parsed
+payload in the activation state. The activation bench stays WPART-14's.
+
+**Tests.** A test that counts parses across a multi-tick activation (no timing): one per cell.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (activation).
+
+### WPART-25 HLOD cook: an empty level range that cannot panic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | WPART-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-08 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B4). `level_range`
+(`euc_world_cook/src/hlod.rs`) falls back to `CellId::from_bits(1)..=CellId::from_bits(0)` as "an
+empty range", but `BTreeMap::range` panics when start > end. It is unreachable today, since the
+loop runs over `1..=grid.top_level()`. Return early, or use an empty `Option`, and fix the comment.
+
+**Tests.** The fallback is exercised directly and gives no proxies, with no panic.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+### WPART-26 Key or version MCEL values by component layout
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
+are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
+no cook key covers entity payloads: `EntityPayloadBuilder` writes them directly, and the only
+`CookStep` in `euc_world_cook` is the HLOD proxy step. So a cooked world is not re-cooked when a
+component's reflected layout changes. The binary form is self-describing (type tags and field
+names), so a renamed or retyped field is refused at activation (`from_value` errors, the cell
+fails and undoes), not misread; a field added with `#[reflect(default)]` loads silently. Either
+key the cell cook by the reflected layouts of the components it writes (so a layout change
+re-cooks), or write each value with `encode_versioned` and migrate on load.
+
+**Tests.** A cooked cell whose component gains a required field is re-cooked (key) or migrated
+(version), never refused at activation in a cooked build.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
 
 ## Module rules for implementers
 

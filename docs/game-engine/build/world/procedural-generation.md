@@ -497,7 +497,7 @@ Gate: hit and invalidation tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-03, MATH-03 | review |
+| P4 | M | PROC-03, MATH-03 | done |
 
 **Goal.** The first batch of the node library: graphs can make noise terrain and masks, reshape and
 combine them, and measure slope, curvature and distance, each node proven against the tiling gate.
@@ -593,8 +593,9 @@ the pinned hashes.
   gate, the simplest ones fewer than five.
 
 Still open:
-- Person check: approve the two pinned noise hashes in `tests/nodes.rs` as the first goldens of the
-  node library.
+- Person check (delegated, Decision Maker, 2026-11-21): the two pinned noise hashes in tests/nodes.rs as the node library's first goldens: met; noise_output_is_pinned passes in debug (ci-logs/done-sweep/main-ci-79325fa8.log L7150) and release (extra-b12.log), and one_octave_of_noise_is_the_math_crates_noise_at_the_world_position ties them to euc_math; other CPUs are PROC-11's. reviews/done-sweep/batch12-ruling-b.md B6.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B6 (sample, passed), with the pinned noise hashes approved (delegated); the release run is `ci-logs/done-sweep/extra-b12.log`:2 to :5; record `reviews/done-sweep/PROC-05.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### PROC-06 Erosion
 

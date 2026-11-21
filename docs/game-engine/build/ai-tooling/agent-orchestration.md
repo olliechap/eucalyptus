@@ -197,7 +197,7 @@ literals (`euc_editor/src/collab.rs` and `euc_editor/src/people.rs`) need
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | AGENT-05 | review |
+| P3a | S | AGENT-05 | done |
 
 **Goal.** Verification golden proposals and asset review items carry a task id, and `euc_agents`
 lists a task's linked items (`TaskLinks`) for the studio's task page and `tasks_get` to show.
@@ -231,6 +231,8 @@ filed there as a studio WP; name it here once it exists, as AGENT-11 names WED-0
 
 **Review.** A task's `done` stays the one approval record (invariant 7); a link never approves
 anything by itself.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-b.md` B9 to B14; record `reviews/done-sweep/AGENT-06.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### AGENT-07 Plan review in the studio
 

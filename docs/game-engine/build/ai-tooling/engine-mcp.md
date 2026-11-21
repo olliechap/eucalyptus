@@ -133,7 +133,7 @@ closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MCP-02 | review |
+| M1 | M | MCP-02 | done |
 
 **Goal.** `eucalyptus-mcp --http` serves the same registry over MCP streamable HTTP on loopback, so
 harnesses that prefer HTTP and several clients at once can connect.
@@ -168,7 +168,8 @@ is ready (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
 `a_registry_that_does_not_check_the_token_is_never_served`, `idle_sessions_are_evicted`,
 `a_session_ends_when_its_token_expires`, `idle_setting_is_read`,
 `an_endless_header_line_is_refused_early`, `a_trickling_request_meets_the_deadline`,
-`a_slow_call_still_gets_its_reply`, `a_foreign_host_is_refused_in_local_mode`.
+`a_slow_call_still_gets_its_reply`, `a_refused_request_with_a_body_still_gets_its_reply`,
+`a_foreign_host_is_refused_in_local_mode`.
 
 **Settings.** `mcp.http_bind` and `mcp.http_session_idle_s` live.
 
@@ -177,6 +178,8 @@ is ready (`reviews/done-sweep/batch9-ruling-a.md` A4 M1 to M3,
 **Review.** No TLS here; remote use goes through a person's tunnel. No new network use by the studio.
 
 MCP-04 and MCP-27 are marked in one commit once MCP-27's change has merged and been ruled.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21), together with MCP-27 in one commit: `reviews/mcp04-mcp27-pr530-review.md` S1 to S13, its addendum at 76ba5d2b and its "Addendum: PR #540" (S14 to S19), with the security sign-off (delegated) for token handling; merged in #530 (48a92003) and #540 (8d323723), with their logs `ci-logs/mcp04-mcp27-pr2-ci-c0381014.log`, `ci-logs/mcp04-mcp27-pr2-dbg-c0381014.log`, `ci-logs/mcp04-mcp27-pr2-targeted-b70a5a5e.log`, `ci-logs/mcp04-mcp27/mcp04-mutations-b7772d0e.log`, `ci-logs/mcp04-mcp27/mcp04-mutations-s4s5-02ac4d9b.log`, `ci-logs/mcp04-rst-ci-2acd45d1.log`, `ci-logs/mcp04-rst-dbg-2acd45d1.log`, `ci-logs/mcp04-rst-targeted-ed2e21f2.log`. The full ci at 2acd45d1 ends "ci ok" with no skips and shows `a_refused_request_with_a_body_still_gets_its_reply`, `an_unauthenticated_body_is_never_read` and `a_harness_session_over_http` ok. MCP-29 and MCP-30 are filed. Every dependency is `done`.
 
 ### MCP-05 Sync lane on the kernel's `AgentSync` phase
 
@@ -1078,7 +1081,7 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-04 | review |
+| P3b | S | MCP-04 | done |
 
 **Goal.** A token's quota use is one ledger however many HTTP sessions present it. Today
 `HttpServer` builds a fresh registry, so a fresh `Authority` and an empty usage map, for every
@@ -1112,6 +1115,8 @@ Still open:
 - Person check: decide whether quota use must survive a server restart.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (capability tokens).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21), together with MCP-04 in one commit: `reviews/mcp04-mcp27-pr530-review.md` S1 to S13, its addendum at 76ba5d2b and its "Addendum: PR #540" (S14 to S19), with the security sign-off (delegated) for token handling; merged in #530 (48a92003) and #540 (8d323723), with their logs `ci-logs/mcp04-mcp27-pr2-ci-c0381014.log`, `ci-logs/mcp04-mcp27-pr2-dbg-c0381014.log`, `ci-logs/mcp04-mcp27-pr2-targeted-b70a5a5e.log`, `ci-logs/mcp04-mcp27/mcp04-mutations-b7772d0e.log`, `ci-logs/mcp04-mcp27/mcp04-mutations-s4s5-02ac4d9b.log`, `ci-logs/mcp04-rst-ci-2acd45d1.log`, `ci-logs/mcp04-rst-dbg-2acd45d1.log`, `ci-logs/mcp04-rst-targeted-ed2e21f2.log`. The full ci at 2acd45d1 ends "ci ok" with no skips and shows `a_refused_request_with_a_body_still_gets_its_reply`, `an_unauthenticated_body_is_never_read` and `a_harness_session_over_http` ok. MCP-29 and MCP-30 are filed. Every dependency is `done`.
 
 ### MCP-28 Sync lane: a call that started reports its outcome; abandoned calls do not pile up
 
@@ -1152,6 +1157,10 @@ the serving thread, with a cap on open connections per peer. This changes the se
 model: `TokenLedger` already raises the per-minute count in one hold of its lock, and image bytes
 and session time may then overrun by one call for each call running at the same moment.
 
+One connection with no token holds the thread for at most about 62 s: 30 s to send its head, up
+to 30 s to take its reply, and 2 s for the server to take a refused body
+(`reviews/mcp04-mcp27-pr530-review.md` S16); the test's figures use that.
+
 `serve` also returns on the first `accept` error. On macOS and the BSDs a peer that resets its
 connection before it is accepted makes `accept` return `ECONNABORTED`, so a client with no token
 can stop a `--token-key` server bound beyond loopback (`reviews/mcp04-mcp27-pr530-review.md` S6).
@@ -1186,6 +1195,23 @@ properties), so the test passes under `Grants::all()`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
 alongside MCP-04's M2 by its reviewer.
+
+### MCP-31 Resource store reads by range and robust paging
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-07 ruling (`reviews/done-sweep/batch12-ruling-a.md` A4). `read_range` seeks and
+reads the range, not `fs::read` of the whole file per page; file names keep a per-kind name rather
+than the URI's last `/` segment; `sweep_stale` cannot delete the directory of a live store
+(another server's); `resources/read` takes a `u64` offset; a text page can never make zero
+progress on a multi-byte boundary.
+
+**Tests.** A 64 MB resource read in pages allocates at most one page per read; two stores in one
+directory survive each other's sweep; a page cut inside a UTF-8 sequence still advances.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (resources).
 
 ## Module rules for implementers
 
