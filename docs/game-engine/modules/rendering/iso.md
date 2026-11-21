@@ -15,14 +15,14 @@
 | Group | rendering |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_iso` |
-| Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md) |
+| Depends on | [renderer](renderer.md) (peer: the pixel canvas, its textures, quads and HUD), [math](../core/math.md), [tilemap](../world/tilemap.md) (peer: exploration masks drawn as a dither, ISO-06) |
 | Used by | 2D games drawn in a fixed projected view: isometric and dimetric pixel art, pixel dioramas, tactics maps. The first ask came from a 2D isometric game in its own repository (2026-11-07), which built a CPU version of most of this module itself |
 | Phase first needed | P3c (2D games), Ollie 2026-11-07 |
 | Status | Design |
 
 ## Implementation status
 
-**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-05, done; ISO-06, review):
+**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-06, done):
 - The projection (`IsoProjection`: yaw, pitch, pixels a metre and origin; `world_to_screen`,
   `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`; 2:1 dimetric and top-down
   presets) and `IsoCamera`, which a game drives with `FollowCamera2d` in screen pixels and which
@@ -84,7 +84,7 @@ default:
   ground pass under the top and under layers, so `reveal_anchors` and `cut_away` always fall
   through to ground.
 
-On the CPU path, from the fourth round (ISO-20 to ISO-22, review), for speed:
+On the CPU path, from the fourth round (ISO-21, done; ISO-20 and ISO-22, review), for speed:
 - `compose` and `compose_parallel` read only a band's own swaying texels and the layers a pixel
   holds; `IsoFrame::repaint_animated_parallel` recolours moving ground over the job pool.
 - `IsoFrame::shade_parallel` and `shade_with_parallel`.

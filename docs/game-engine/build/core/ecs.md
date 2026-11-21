@@ -1772,6 +1772,22 @@ reuses a second it wraps in about fifty days of server uptime.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
 
+### ECS-28 `World::remove_value` by component path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
+Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
+so world partition can record a component the game removed (WPART-13) and a data layer's
+override can add a component and take it away again (WPART-10).
+
+**Tests.** A component removed by path and then restored. In the same change, WPART-10's
+overrides may add components, and WPART-13 may record removals.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.

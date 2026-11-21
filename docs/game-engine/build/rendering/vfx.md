@@ -1136,12 +1136,12 @@ P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VFX-11 | todo |
+| P3b | S | VFX-11, GAME-47 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
 centre, extents or `core_depth`, a negative size or a non-unit rotation, on spawn and
-`set_occluder`, and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
+`set_occluder`, with `euc_math`'s `SightVolume` validity rule, the one gameplay applies (GAME-47), and say "unit" in `SightShape`'s doc. Put a fixed, Game-scope cap on occluding
 paint particles and a bound on the composite's per-pixel occluder loop (over the cap, paint drops
 and occluders stay). Free a view's `smoke_buffers` entry when the view goes away. GAME-32's done
 review reads this with it.

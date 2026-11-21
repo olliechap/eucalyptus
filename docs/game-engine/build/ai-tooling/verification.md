@@ -149,14 +149,14 @@ once per world, and keep one restoring bot per run.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VER-11, GAME-09 | review |
+| P3a | M | VER-11, GAME-09 | done |
 
 **Goal.** Scenarios fire scripted shots and swings at moving targets and assert hit, miss and damage
 outcomes exactly, offline first (P3a) and later over the network (P3b reuses them).
 
 **Tests.** A table of 20 shot cases with expected outcomes; run twice for determinism.
 
-**Done when.** `cargo test -p euc_verify -p euc_gameplay`; `cargo run -p xtask -- ci`.
+**Done when.** `cargo test -p euc_verify_bots -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Expected outcomes are computed by hand in the test, not recorded from a run.
 
@@ -169,6 +169,8 @@ and `euc_physics` (all lower layers), so its tests run with `cargo test -p euc_v
 spare, run twice and matched to the bit) and `cases_round_trip_through_ron`. Shots go through
 `PawnInput` actions; the test writes only the target's transforms, as a scripted mover. Not
 built: the cases as files under `verify/scenarios/` and the networked run (P3b, VER-05).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-c.md` C5; its Done when now names `euc_verify_bots`, where the scenarios are; record `reviews/done-sweep/VER-04.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
 ### VER-05 16-client net soak
 
@@ -848,6 +850,7 @@ Still open:
 - Person check: GEOM-15: run bench_forest on reference hardware and confirm the new budget row (instance cull and batching over a million trees: target 0.2 ms, hard limit 0.35 ms) and its baseline in verify/baselines/reference/euc_geometry.json; lavapipe records nothing.
 - Person check: GEOM-15: the four batch passes on a real GPU with and without multi_draw_indirect_count. By reading, the path without it is sound: the RHI falls back to the maximum draw count (euc_rhi command.rs:1159 to :1185) and the batcher zeroes the args past its draws.
 - Person check: VFX-11: time vfx.smoke_paint and vfx.smoke_composite with four screen-filling occluders on one real GPU, at 1440p and 4K, against the competitive firefight budget (≤ 0.8 ms for all VFX). A result over budget goes to a person as a cost question (paint cap, VFX-22); it never changes opacity.
+- Person check: MCP-07: run `bench_capture_1080p` (`cargo test --release -p euc_engine_mcp -- --ignored bench_capture_1080p`) on the reference GPU and record the capture's time and size.
 
 ### VER-21 GPU tests fail when an adapter is required
 
