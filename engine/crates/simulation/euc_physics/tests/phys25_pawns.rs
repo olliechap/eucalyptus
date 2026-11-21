@@ -363,3 +363,92 @@ fn r88_passing_a_pawn_beside_a_wall_today_and_with_the_mover() {
         }
     }
 }
+
+/// R140 and R143: the move's report of its static and raw character pushes. A pawn walking
+/// along a wall with its wish 10° into it: with the mover off (today's controller), moves end
+/// inside the wall's skin and the next move reports the wall's pop as a steep static push;
+/// with the mover, none does. A pawn pressed into the wall by another pawn reports the push out
+/// of the other as raw, and what the credit rule kept as `character_push`. Pinned bit for bit.
+#[test]
+fn the_move_report_tells_a_wall_pop_from_a_pawn_press() {
+    let s = shape();
+    let (r, skin) = (f64::from(s.radius), f64::from(s.skin));
+    // The wall's face at z = 0, the pawn on its +z side.
+    let walls = [(wp(0.0, 1.25, -0.5), Vec3::new(20.0, 1.25, 0.5))];
+    let w = world(&walls, &[]);
+    let q = w.query();
+    let (sin, cos) = 10f32.to_radians().sin_cos();
+    let wish = Vec3::new(V * cos, -0.1, -V * sin);
+    let run = |mover_off: bool| {
+        let was = faults::set_mover_off(mover_off);
+        let mut at = wp(-3.0, skin, r + skin + 0.05);
+        let mut pops = Vec::new();
+        for _ in 0..60 {
+            let m = move_and_slide(
+                &q,
+                &s,
+                at,
+                wish,
+                &MoveSettings::default(),
+                &QueryFilter::default(),
+            );
+            assert_eq!(m.raw_character_push, Vec3::ZERO);
+            assert_eq!(m.character_push, Vec3::ZERO);
+            if m.steep_static_push != Vec3::ZERO {
+                pops.push(m.steep_static_push.z.to_bits());
+            }
+            at = m.position;
+        }
+        faults::set_mover_off(was);
+        (pops, at)
+    };
+    let (today, today_end) = run(true);
+    let (mover, mover_end) = run(false);
+    // Today: 55 of the 60 moves start inside the wall's skin and are popped out along +z, the
+    // first by 7.9 mm and the rest by 11.6 mm.
+    assert_eq!(today.len(), 55);
+    assert_eq!(f32::from_bits(today[0]), 0.007884253);
+    assert_eq!(f32::from_bits(today[54]), 0.011567015);
+    assert!(today
+        .iter()
+        .all(|&b| (0.0078..0.0116).contains(&f32::from_bits(b))));
+    assert_eq!(
+        (today_end.0.x, today_end.0.z),
+        (0.9392017722129822, 0.35842350125312805)
+    );
+    // The mover: no pop, and the pawn rides the wall's skin.
+    assert!(mover.is_empty());
+    assert_eq!(
+        (mover_end.0.x, mover_end.0.z),
+        (0.9392297863960266, 0.3700000047683716)
+    );
+
+    // Pressed: a pawn standing 1 cm inside the moving pawn, which stands at the wall's skin.
+    let z0 = r + skin;
+    let w = world(&walls, &[(0.0, z0 + 2.0 * r - 0.01)]);
+    let q = w.query();
+    let m = move_and_slide(
+        &q,
+        &s,
+        wp(0.0, skin, z0),
+        Vec3::new(V, -0.1, 0.0),
+        &MoveSettings::default(),
+        &QueryFilter::default(),
+    );
+    // The push out of the other pawn is reported in full as raw; the wall cancels it, so the
+    // credit rule keeps almost nothing, and the wall's push back is a steep static push.
+    assert_eq!(
+        m.raw_character_push,
+        Vec3::new(-4.001609e-10, 0.0, -0.0600001)
+    );
+    assert_eq!(m.character_push, Vec3::new(-1.880751e-8, 0.0, 0.0));
+    assert_eq!(
+        m.steep_static_push,
+        Vec3::new(-1.8407349e-8, -2.235178e-8, 0.0600001)
+    );
+    assert_eq!(m.static_push, Vec3::ZERO);
+    assert_eq!(
+        (m.position.0.x, m.position.0.z),
+        (0.06666664779186249, 0.3700000047683716)
+    );
+}

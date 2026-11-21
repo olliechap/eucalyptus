@@ -1386,10 +1386,14 @@ pub(super) fn move_and_slide(
         });
 
     let feet = center - lift;
+    let (static_push, steep_static_push) = pushes.static_sums();
     MoveResult {
         position: ctx.query.world(feet),
         displacement: m3(feet - start),
         character_push: m3(pushes.character),
+        raw_character_push: m3(pushes.raw_character),
+        static_push,
+        steep_static_push,
         mover_push: m3(pushes.mover),
         grounded,
         hit_steep,

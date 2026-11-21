@@ -132,6 +132,16 @@ pub struct MoveResult {
     /// between nothing and the push (ACHT-12, the 2026-11-15 rule; see `kept_character_push`).
     /// Only this report changes; where the capsule ends does not.
     pub character_push: Vec3,
+    /// [`Self::character_push`] before the credit rule: the whole push out of other characters'
+    /// colliders, whatever the walls did. Report only (PHYS-25's R140): it tells a pawn pressing
+    /// this one into a wall from a wall's pop out of its own skin.
+    pub raw_character_push: Vec3,
+    /// The depenetration's pushes out of static bodies the controller can walk on (floors,
+    /// ramps), summed. Report only (R140).
+    pub static_push: Vec3,
+    /// Its pushes out of static bodies too steep to walk on (walls), summed: a move that ended
+    /// inside a wall's skin is popped out by this much at the next move. Report only (R140).
+    pub steep_static_push: Vec3,
     /// The part that pushed it out of a kinematic body that is not a character (a door, a
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is
     /// the character's own move, as when it stands up into a low ceiling or shoves a prop.
@@ -182,9 +192,25 @@ fn static_last_off() -> bool {
 /// out of static bodies in order.
 #[derive(Default)]
 struct Pushes {
+    raw_character: Vector,
     character: Vector,
     mover: Vector,
     statics: StaticPushes,
+}
+
+impl Pushes {
+    /// The static pushes summed, walkable and steep apart (R140).
+    fn static_sums(&self) -> (Vec3, Vec3) {
+        let (mut walkable, mut steep) = (Vector::ZERO, Vector::ZERO);
+        for s in self.statics.as_slice() {
+            if s.steep {
+                steep += s.normal * s.amount;
+            } else {
+                walkable += s.normal * s.amount;
+            }
+        }
+        (m3(walkable), m3(steep))
+    }
 }
 
 /// One push out of a static body in a depenetration: the contact's unit normal (out of the
@@ -571,6 +597,7 @@ impl Ctx<'_> {
             }
         }
         CONTACTS.with(|c| c.set(contacts));
+        pushes.raw_character = pushes.character;
         pushes.character = credit(pushes.character, &statics);
         pushes.statics = statics;
         (center, pushes)
@@ -664,6 +691,9 @@ pub fn move_and_slide(
         position: from,
         displacement: Vec3::ZERO,
         character_push: Vec3::ZERO,
+        raw_character_push: Vec3::ZERO,
+        static_push: Vec3::ZERO,
+        steep_static_push: Vec3::ZERO,
         mover_push: Vec3::ZERO,
         grounded: None,
         hit_steep: false,
@@ -771,10 +801,14 @@ pub fn move_and_slide(
         });
 
     let feet = center - lift;
+    let (static_push, steep_static_push) = pushes.static_sums();
     MoveResult {
         position: query.world(feet),
         displacement: m3(feet - start),
         character_push: m3(pushes.character),
+        raw_character_push: m3(pushes.raw_character),
+        static_push,
+        steep_static_push,
         mover_push: m3(pushes.mover),
         grounded,
         hit_steep,

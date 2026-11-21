@@ -140,6 +140,17 @@ pub struct CharacterMovement {
     /// it is what the pawn kept of the push after the wall pushed back (ACHT-12).
     #[serde(skip)]
     pub pushed_out: Vec3,
+    /// The last step's report of what moved the pawn besides its own wish (PHYS-25's R140),
+    /// summed over its moves: the push out of other characters before the credit rule
+    /// ([`MoveResult::raw_character_push`]) and the pushes out of walkable and steep static
+    /// bodies ([`MoveResult::static_push`], [`MoveResult::steep_static_push`]). A report: no
+    /// system reads it to move anything; saves leave it out.
+    #[serde(skip)]
+    pub raw_pushed_out: Vec3,
+    #[serde(skip)]
+    pub static_pushed_out: Vec3,
+    #[serde(skip)]
+    pub steep_pushed_out: Vec3,
     /// The last step pushed the pawn out of a kinematic body that is not a character (a door, a
     /// platform the server moves): the server's motion record stamps a discontinuity, as for a
     /// carry. A dynamic prop's push is the pawn's own motion.
@@ -180,6 +191,9 @@ impl CharacterMovement {
             prev_jump: false,
             prev_crouch: false,
             pushed_out: Vec3::ZERO,
+            raw_pushed_out: Vec3::ZERO,
+            static_pushed_out: Vec3::ZERO,
+            steep_pushed_out: Vec3::ZERO,
             pushed_by_mover: false,
         }
     }
@@ -187,6 +201,9 @@ impl CharacterMovement {
     /// Adds one move's pushes out of characters and movers.
     fn add_pushes(&mut self, r: &MoveResult) {
         self.pushed_out += r.character_push;
+        self.raw_pushed_out += r.raw_character_push;
+        self.static_pushed_out += r.static_push;
+        self.steep_pushed_out += r.steep_static_push;
         self.pushed_by_mover |= r.mover_push != Vec3::ZERO;
     }
 
@@ -247,6 +264,9 @@ pub fn step_movement(
 ) -> WorldPos {
     let intent = intent.sanitized();
     m.pushed_out = Vec3::ZERO;
+    m.raw_pushed_out = Vec3::ZERO;
+    m.static_pushed_out = Vec3::ZERO;
+    m.steep_pushed_out = Vec3::ZERO;
     m.pushed_by_mover = false;
     let rm = if finite(root_motion) {
         root_motion

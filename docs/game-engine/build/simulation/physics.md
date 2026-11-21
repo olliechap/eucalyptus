@@ -1065,8 +1065,11 @@ no pawn push and real inputs (`r125-udp-9a647747-diag.log`). The first UDP run's
 loopback seed 3: tick 17385 clean with the mover and present bit for bit under `phys25`. It also
 gains the class of every UDP movement `Review`, traced with the soak's review window. PR B also makes `MoveResult` and
 `CharacterMovement` report, read-only, the depenetration's static pushes with their steep flags and
-the raw character push. With those, a wall pop can be told from a pawn pressing the client into a
-wall without a diagnostic (R140). If PR B slips, that report becomes its own PHYS WP. The UDP
+the raw character push (`MoveResult::raw_character_push`, `static_push` and `steep_static_push`,
+summed per step in `CharacterMovement`'s `raw_pushed_out`, `static_pushed_out` and
+`steep_pushed_out`). With those, a wall pop can be told from a pawn pressing the client into a
+wall without a diagnostic (R140). `phys25_pawns.rs`'s
+`the_move_report_tells_a_wall_pop_from_a_pawn_press` pins the report bit for bit (R143). If PR B slips, that report becomes its own PHYS WP. The UDP
 gate's `known_red` label for movement `Review`s comes off when PR B lands.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
