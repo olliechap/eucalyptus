@@ -954,7 +954,7 @@ fixed-input regression tests; no PR has to change them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | doing |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | review |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -976,7 +976,7 @@ the next step; when the wish turns away from the wall, the pop and the move add
 adc4e15a, a crouched walk 20° into a wall that then turns away, ends 11.7 mm inside the skin
 and reads 2.130 m/s, one `Review` (`ci-logs/phys25-glance-on-main.log`). `gate.net_soak` stays
 red until it lands. Its done criterion includes the movement `Review` row of `gate.net_soak_udp` (the soak
-over real UDP, MCP-23), which carries `known_red: "PHYS-25"` until then. Filed by the
+over real UDP, MCP-23), which carried `known_red: "PHYS-25"` until PR B took it off. Filed by the
 2026-11-15 addendum of `reviews/acht12-plan-review.md` (B3). PHYS-24 does not fix it: it
 changes the query's shape, not the controller's backoff.
 
@@ -1070,7 +1070,47 @@ summed per step in `CharacterMovement`'s `raw_pushed_out`, `static_pushed_out` a
 `steep_pushed_out`). With those, a wall pop can be told from a pawn pressing the client into a
 wall without a diagnostic (R140). `phys25_pawns.rs`'s
 `the_move_report_tells_a_wall_pop_from_a_pawn_press` pins the report bit for bit (R143). If PR B slips, that report becomes its own PHYS WP. The UDP
-gate's `known_red` label for movement `Review`s comes off when PR B lands.
+gate's `known_red` label for movement `Review`s came off with PR B (2317d7c1).
+
+**Built (PR B, review).** The mover, as the statement in the module spec ("The character
+mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
+`reviews/phys25-prb-measurement-plan-review.md` to Addendum 20. Evidence is in
+`ci-logs/phys25-prb/`:
+- **Rows and grader.** All 17 rows pass, and the debug-on run passes (50 tests).
+- **Pins.** The R87 run passes with no pin moved (`ci-logs/phys25-prb-pins.md` §3c).
+- **Mutations.** `mutations-3da60dc7.md`: every mutant is caught except 6, 8, 27 and 30, each
+  argued in writing. Mutant 30's equivalence argument rests on the ρ(P) bound, for the PR review.
+- **The proven shortcut (Addendum 19).** At the skin and approaching, a part stops the move
+  at t = 0 only when an upper bound proves the path reaches skin − τ within the step. It is
+  bit-identical to the build without it (mutant 40), and it keeps the open field at 3 part-queries.
+- **The I1 screen (R162, R163).** ρ(n_p, P) did not bound a line's shift when the axes' ulps
+  differ, so I1 could break by up to about 4e-5 m at x and z near 1,000 m. Each line now moves to
+  P by its own u·(P − E), less SLOPE_PAD·|P − E| and a derived ε of 1e-9 (41a3936a).
+  - Tests: a predicate test, a 100,000-case property test (0 bad accepts; the old screen makes
+    896), and mutants 3, 42, 43 and 44, each caught.
+  - The grader measures every screened part at P.
+  - Outputs are equal in every row and in the loopback soak; only cost counters moved
+    (`screen-differences-c1780e09.md`).
+- **Lever 3** (R84's third lever) is out of PR B, as ruled; its trace is `lever3-trace-d5b092c6.log`.
+- **Soaks** at 0bed9799, both arms:
+  - Loopback seeds 1 to 3 pass with the mover. Under `phys25`, seed 3 keeps tick 17385's
+    `Review` bit for bit, and with the mover it is clean.
+  - R149's test passes. The mover's push episodes are 82%, 87% and 80% of phys25's, and its
+    contact ticks 91%, 104% and 96%. The mover's steep pops are all pressed (0 unpressed over
+    1 mm), against 1,635 to 2,612 unpressed in phys25.
+  - Correction p99 is 0.484, 0.463 and 0.489 m against 0.421, 0.435 and 0.400 m, which does not
+    rise over 10% on all three seeds.
+  - UDP seed 1 passes in both arms, with server tick p99 2.7 ms. An earlier UDP run that hit a
+    181 ms host stall is kept as `-run1-host-stall`.
+- **Cost (R84, R164).** `bench-cost-79ae122f.log` (paired, with the per-class trace) and
+  `bench-shipped-0bed9799.log` (the shipped build's `mover-cost`).
+  - There are 0 warm allocations in every scene.
+  - The open field (≤ 8 µs, 3 part-queries) and the wall (≤ 15 µs) pass.
+  - **Open:** the crowds, at about 2 to 3× today's mean and p99 (4× for the all-axes crowd),
+    and stairs at 1,000 m (replay about 4×). The stairs are traced to the riser axis's `f32`
+    pose resolution taking s0 off the shortcut's 1e-6 gate. A wider gate removes the extra
+    queries but is not bit-identical, which Addendum 19 forbids. The ruling on these bars is
+    open.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
