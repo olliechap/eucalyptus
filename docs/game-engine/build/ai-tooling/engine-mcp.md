@@ -1196,6 +1196,23 @@ properties), so the test passes under `Grants::all()`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
 alongside MCP-04's M2 by its reviewer.
 
+### MCP-31 Resource store reads by range and robust paging
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | MCP-07 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the MCP-07 ruling (`reviews/done-sweep/batch12-ruling-a.md` A4). `read_range` seeks and
+reads the range, not `fs::read` of the whole file per page; file names keep a per-kind name rather
+than the URI's last `/` segment; `sweep_stale` cannot delete the directory of a live store
+(another server's); `resources/read` takes a `u64` offset; a text page can never make zero
+progress on a multi-byte boundary.
+
+**Tests.** A 64 MB resource read in pages allocates at most one page per read; two stores in one
+directory survive each other's sweep; a page cut inside a UTF-8 sequence still advances.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (resources).
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

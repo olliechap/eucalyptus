@@ -22,7 +22,7 @@
 
 ## Implementation status
 
-**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01, ISO-02, done; ISO-03 to ISO-06, review):
+**Done.** In `euc_iso`, the CPU reference path of v1 (ISO-01 to ISO-05, done; ISO-06, review):
 - The projection (`IsoProjection`: yaw, pitch, pixels a metre and origin; `world_to_screen`,
   `depth`, `screen_to_plane(pixel, height)` over `euc_math::det`; 2:1 dimetric and top-down
   presets) and `IsoCamera`, which a game drives with `FollowCamera2d` in screen pixels and which
@@ -65,7 +65,7 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
-On the CPU path, from the game's third round of feedback (ISO-14 to ISO-19, review), each off by
+On the CPU path, from the game's third round of feedback (ISO-14 and ISO-18, done; ISO-15 to ISO-17 and ISO-19, review), each off by
 default:
 - Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
   optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after
