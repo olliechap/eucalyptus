@@ -25,11 +25,11 @@
   HZB) and rasterises survivors into `vis.ids` with indirect draws, records in `vis.clusters`;
   `meshlet_test` is the CPU twin, `MeshletReader` reads results back (GEOM-02, done). Skinned
   meshes stay on the instance path.
-- The visibility buffer under `visbuffer` (GEOM-13, review): both instance-cull passes and the
+- The visibility buffer under `visbuffer` (GEOM-13, done): both instance-cull passes and the
   meshlet cull write every kept instance's records at its LOD into one record space, drawn into
   `vis.ids` once per instance at `MaterialClassify`; the renderer classifies them. Per-instance
   CPU work runs only when the scene's slots change (`bench_geometry_cpu`).
-- The cluster builder (GEOM-06, review): `euc_geometry_build` turns a mesh into a `ClusterMesh`
+- The cluster builder (GEOM-06, done): `euc_geometry_build` turns a mesh into a `ClusterMesh`
   (`euc_geometry_format`, `MCLM` v1) of clusters at every level of detail, built by grouping,
   locked-boundary simplification and error propagation; any cut by the selection rule is
   watertight. Nothing draws or streams one yet.
@@ -38,11 +38,11 @@
   `geo.build.fallback_triangle_budget`) as a cached, per-host cook step with the groups of each
   level on the cook's workers, and a report row per mesh; `tests/cluster_quality.rs` renders a
   one-pixel cut against the full mesh at three distances.
-- The impostor baker (GEOM-05, review): `euc_geometry_build::impostor` draws a mesh from a grid
+- The impostor baker (GEOM-05, done): `euc_geometry_build::impostor` draws a mesh from a grid
   of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
   albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
   cached cook step. Nothing draws an impostor yet (GEOM-16).
-- Instancing at volume (GEOM-15, review): after each cull pass the batcher regroups every bin
+- Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software

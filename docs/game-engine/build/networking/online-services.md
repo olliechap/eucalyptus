@@ -23,18 +23,18 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   over the sans-IO HTTP/1.1 reader (`http1`) and gRPC-Web framing (`grpc_web`), fuzzed.
 - The accounts service `euc_online_svc` (ONLN-02, done): tonic with gRPC-Web, an in-memory
   store, profile bytes, export and deletion, dev sign-in only in `tools` builds on loopback.
-- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, review): one
+- Parties, invites, presence and block lists on `Parties` and `Social` (ONLN-03, done): one
   rules module the fake and the service share, behind the same fail-closed authenticator, with
   the social record in the export and the deletion cascade.
-- Private sessions and join tokens on `Sessions` (ONLN-04, review): the party as the access
+- Private sessions and join tokens on `Sessions` (ONLN-04, done): the party as the access
   list, a join token under a per-session key in the connect token's `user_data`, `JoinGate` for
   dedicated servers, and per-account and per-server mint limits held within half of a server's
   used-token cache.
 - The beacon's reply caps, the `online-beacon` process, the `Regions` service and the first live
-  `online.*` settings (ONLN-15, review).
+  `online.*` settings (ONLN-15, done).
 - Per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and connection
   limits, a call timeout, a two-phase connection age and an idle close on the gRPC server, the
-  operator's limits as live settings (ONLN-16, review).
+  operator's limits as live settings (ONLN-16, done).
 - Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
   by digest, with the session's join key in the allocation (ONLN-05, review).
 - The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local

@@ -4,27 +4,27 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, review), cell payloads (TERR-02, review), CDLOD drawing (TERR-04, review), layers drawn (TERR-05, review), roads (TERR-07, review), nav and surface exports (TERR-11, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-The cooked tile is built (TERR-01, review): `HeightfieldTile` with its `MTRT` payload writer and
+The cooked tile is built (TERR-01, done): `HeightfieldTile` with its `MTRT` payload writer and
 reader, the `Terrain` resource with `sample` and `sample_batch`, and the cook's `SourceSet`, which
 quantises float source tiles so neighbours agree on their shared edge bit for bit. Roads are
-built at cook time (TERR-07, review): `SplineRoad` and its curve, the height conform and paint
+built at cook time (TERR-07, done): `SplineRoad` and its curve, the height conform and paint
 on source tiles, junctions, road and junction meshes per cell, and the `MTRD` road data (lane
-runs and junctions) per cell. Terrain draws (TERR-04, review): `euc_terrain_render`'s
+runs and junctions) per cell. Terrain draws (TERR-04, done): `euc_terrain_render`'s
 `TerrainFeature` mirrors resident tiles into a GPU tile pool and draws CDLOD patches into the
-G-buffer and shadow depth. Layers are drawn (TERR-05, review): a world's `TerrainLayer`
+G-buffer and shadow depth. Layers are drawn (TERR-05, done): a world's `TerrainLayer`
 table and each tile's weight maps blend per pixel into colour and roughness. The blend is drawn
 by a material (MAT-10, review, in materials' build spec): `TerrainFeature` takes the material
 runtime, its shader is the terrain domain's stage, layers can have colour, normal and surface
 maps, and the ground is drawn with a Terrain-domain material or `standard.terrain`. Terrain streams (TERR-02,
 review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, far heightfields
 and foliage instances into the world with their cells. The nav and surface exports are built
-(TERR-11, review): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
+(TERR-11, done): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
 `HeightGrid` source bakes from with no crate edge, a layer's `surface` and `nav_area`, and
 `Terrain::surface_at`. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a

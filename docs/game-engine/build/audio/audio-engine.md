@@ -22,7 +22,7 @@
 - **Missing:** vehicle loops, music state, reverb zones and baked acoustics, voice
   chat. Settings: 24 keys, 20 live. (Since built: `euc_audio_types`, ADPCM and Opus with
   streaming (AUD-01, APIPE-08), and `euc_audio_world` with an `AcousticQuery` over physics (AUD-05).)
-- AUD-04 (review): `capture.rs` (`capture`, `encode_wav16`), `AudioEngine::voices`, and engine-mcp's
+- AUD-04 (done): `capture.rs` (`capture`, `encode_wav16`), `AudioEngine::voices`, and engine-mcp's
   `audio_*` tools over a headless engine.
 
 ## Work packages
@@ -78,7 +78,7 @@ Add the crate to `LAYERS`, the workspace and the module spec's crate list.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `audio.*` tools (list voices and buses, post an event, read stats) and `audio.capture`,
 which records the mix to WAV in headless runs.
@@ -88,6 +88,8 @@ which records the mix to WAV in headless runs.
 **Done when.** `cargo test -p euc_audio -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Capture runs off the real-time thread.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-c.md` C1 (sample, passed), with AUD-18 filed; record `reviews/done-sweep/AUD-04.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### AUD-01 Compressed decoding and streaming
 
@@ -453,6 +455,23 @@ AUD-16; renumbered because `reviews/done-sweep/batch8-ruling-a.md` A6 took that 
 checked against `MAX_ALLOCATION`.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs).
+
+### AUD-18 The rest of the audio agent surface
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | AUD-04, AUD-11 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the AUD-04 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C1). What to build item 21
+asks for setting parameters, golden audio compare and mix snapshots, and no WP owns them: add
+`audio_stop`, `audio_set_param` and `audio_golden_compare` over the headless engine, and
+`audio_snapshot` once mix snapshots exist (AUD-08). Rewrite the module spec's Agent surface table to
+the built `audio_*` names, the `ms` input and the capture directory.
+
+**Tests.** Each tool through a `Registry`, with its permissions; the contract test covers the new
+tools.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (Agent surface).
 
 ## Module rules for implementers
 

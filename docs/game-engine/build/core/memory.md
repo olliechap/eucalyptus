@@ -19,7 +19,7 @@
   `FrameArena::virtual_backed` (MEM-03).
 - Pressure with hysteresis, subscribers, a report of every tag and pool guards (MEM-04).
 - `src/leak.rs`: `LeakTracker`, sampled call sites in a fixed live-set table, marks and diffs;
-  `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, review). Diagnostics' JSON
+  `EucAllocator` feeds it behind the `leak-sampling` feature (MEM-05, done). Diagnostics' JSON
   adapters and its `mem_*` surface (`MemorySurface`, behind diagnostics' `tools` feature) serve
   it; `euc_engine_mcp` registers the surface.
 - `src/cells.rs`: `CellArena` and `CellArenas`, an arena per streamed world cell released in one

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [core/math.md](../../modules/core/math.md) |
 | Crates | `euc_math` (L0) |
-| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, review); frustum, plane and sphere types and 8-wide SoA batch kernels (MATH-12, review) |
+| Level now | v1 partial plus phase 3 quantisers, bit packing and determinism helpers; `DAabb` and cell-relative `QuantizedWorldPos` (MATH-06, done); frustum, plane and sphere types and 8-wide SoA batch kernels (MATH-12, done) |
 | Next level | v1 complete (M1), deterministic transcendentals (P3b), `f64` world and SoA kernels (P4) |
 | Checked against | `main` at `7ae8947` |
 

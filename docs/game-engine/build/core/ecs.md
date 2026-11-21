@@ -248,7 +248,7 @@ the executor, decides what may overlap.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | ECS-02, MEM-02 | review |
+| M1 | S | ECS-02, MEM-02 | done |
 
 **Goal.** Archetype chunk columns are 64-byte aligned using `euc_memory`'s aligned allocation.
 
@@ -263,6 +263,8 @@ in 3 archetypes); existing storage tests still pass.
 **Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
 **Review.** Allocation goes through `euc_memory` with the `Ecs` tag, so budgets see it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch15-ruling-b.md` B7, with ECS-29 filed; record `reviews/done-sweep/ECS-05.md`, on `main` cd2c9ecc (`ci-logs/done-sweep/main-ci-cd2c9ecc.log`, "ci ok", no skips; the code was read at cd2c9ecc). Every dependency is `done`.
 
 ### ECS-06 Per-job command buffers and lock-free entity reservation
 
@@ -1787,6 +1789,21 @@ override can add a component and take it away again (WPART-10).
 overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
+
+### ECS-29 Run `euc_ecs`'s chunk tests under Miri
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
+`unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
+test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src/chunk.rs` or
+`storage.rs` require it.
+
+**Tests.** The Miri step runs the chunk tests when `chunk.rs` changes.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
 
 ## Module rules for implementers
 

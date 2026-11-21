@@ -15,20 +15,20 @@
   `WindProfile` from versioned RON; `set_gust_boost`.
 - `WorldClock`, `SeasonCalendar` and `WeatherPlugin` (WTHR-01, done): game time that moves only
   on the fixed tick by the nominal tick length, a derived calendar, and the kernel plugin.
-- `celestial` and `CelestialState` (WTHR-02, review): sun and moon directions, moon phase and
+- `celestial` and `CelestialState` (WTHR-02, done): sun and moon directions, moon phase and
   sidereal angle from the clock and a latitude, longitude and tilt, in deterministic maths,
   against a golden table.
 - `WeatherGrid`, `ClimateProfile`, `WeatherState` (WTHR-03, done): regions that each run a
   Markov chain over weather kinds, event-driven and counter-seeded so the result does not depend
   on update cadence; dwell times, ramped changes, bilinear `sample`.
-- `WeatherFront` and `WeatherOverride` (WTHR-04, review): up to 32 fronts that move in game time
+- `WeatherFront` and `WeatherOverride` (WTHR-04, done): up to 32 fronts that move in game time
   and blend the regions under them toward their weather, and a ranked override stack with holds,
   both inside the grid.
-- Weather-driven `WindField` (WTHR-05, review): a prevailing wind drawn from the climate's wind
+- Weather-driven `WindField` (WTHR-05, done): a prevailing wind drawn from the climate's wind
   rose each six game hours, scaled per region by the weather, cross-faded between epochs; pure.
-- `SurfaceWetness` (WTHR-07, review): per-region wetness, puddles, snow depth and mud that build
+- `SurfaceWetness` (WTHR-07, done): per-region wetness, puddles, snow depth and mud that build
   up under the grid's weather and dry under sun, wind and warmth; a pure `WetnessModel::step`.
-- `EnvSurface` (WTHR-08, review): eleven `env_*` tools over a host's sessions behind the `tools`
+- `EnvSurface` (WTHR-08, done): eleven `env_*` tools over a host's sessions behind the `tools`
   feature, registered by `euc_engine_mcp`.
 - **Missing:** the wetness clipmap and shelter, replication (WTHR-06). Settings: 15 keys, 7 live (there
   are no wind settings).

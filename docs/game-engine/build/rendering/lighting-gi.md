@@ -22,11 +22,11 @@
 - Rectangle, disc and triangle area lights shaded by LTC with a self-fitted table
   (`ltc.rs`, `ltc_fit.rs`, `examples/fit_ltc.rs`), emissive-mesh lights posed from the GPU scene
   (`emitters.rs`), `lighting.gi_source`, area lights in the reference, and
-  `bench_city_night_signs` (LGT-05, review).
+  `bench_city_night_signs` (LGT-05, done).
 - The forward light for translucent passes (REND-07, done): the directional lights and sky
   published to the renderer's `ForwardLight` each frame; translucent instances cast no shadows;
   and the forward-lighting contract filled per view: froxel lists, packed lights, sun cascades,
-  probes (LGT-14, review).
+  probes (LGT-14, done).
 - **Missing:** VSM and RT shadows, lightmaps, SDF and HWRT GI, ReSTIR,
   the path-traced reference, reflection captures (LGT-17) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, the bake crate split, most of the agent surface,

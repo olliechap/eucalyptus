@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | API skeleton and `VehicleDesc` schema (VEH-01, review); nothing simulates |
+| Level now | API skeleton and `VehicleDesc` schema (VEH-01, done); nothing simulates |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,7 +12,7 @@
 
 `euc_vehicles` holds the `VehicleDesc` schema (RON and cooked forms, validation, the checked-in
 schema export and four neutral example descriptions), `VehicleInput`, `Fidelity`, the `TyreModel`
-trait and `VehicleError` (VEH-01, review). Nothing simulates: it has no physics dependency yet.
+trait and `VehicleError` (VEH-01, done). Nothing simulates: it has no physics dependency yet.
 VEH-02 onward are outlines, to be expanded when the physics packages they wait on land. Settings:
 14 keys, none live.
 
