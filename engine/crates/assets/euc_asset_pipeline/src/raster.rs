@@ -6,8 +6,9 @@ use std::io::Cursor;
 use crate::ir::{Pixels, TextureIr};
 use crate::AssetError;
 
-/// The largest image the importers accept, in pixels (16384 x 16384).
-pub const MAX_IMAGE_PIXELS: u64 = 16384 * 16384;
+/// The largest image the importers accept, in pixels (16384 x 16384): the largest cooked
+/// texture `CookedTexture::decode` reads back (APIPE-31).
+pub const MAX_IMAGE_PIXELS: u64 = euc_asset_format::MAX_TEXTURE_PIXELS;
 
 /// True when the bytes start with the OpenEXR magic number.
 pub fn is_exr(bytes: &[u8]) -> bool {

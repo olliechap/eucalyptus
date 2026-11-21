@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use euc_asset_pipeline::{
     cook_texture, decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_texture,
     decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png, import_gltf_scene,
-    import_obj, import_sprite_sheet, make_glb, AssetError, Compression, FbxWorker, Pixels, SceneIr,
-    SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
+    import_obj, import_sprite_sheet, make_glb, AssetError, Compression, CookedTexture, FbxWorker,
+    Pixels, SceneIr, SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 
@@ -384,6 +384,29 @@ fn every_importer(scale: usize, fbx: usize) {
     run("sprite sheet v1 record", 0x5350_5235, scale, &v1, |b| {
         let _ = SpriteSheetIr::decode(b);
     });
+    // The cooked texture record, read back at run time (APIPE-25): an uncompressed cook and a
+    // block cook, each decoded and every level read.
+    for (name, seed, compression) in [
+        ("mtex", 0x4d54_4558, Compression::Uncompressed),
+        ("mtex block", 0x4d54_4542, Compression::Block),
+    ] {
+        let texture = TextureIr {
+            name: "grad".into(),
+            width: 8,
+            height: 8,
+            pixels: Pixels::Rgba8(gradient(8, 8)),
+            srgb: true,
+        };
+        let cooked = cook_texture(&texture, TextureUsage::Color, compression, true).unwrap();
+        run(name, seed, scale, &cooked.encode(), |b| {
+            if let Ok(texture) = CookedTexture::decode(b) {
+                for level in 0..texture.mips.len() {
+                    let _ = texture.level_rgba8(level);
+                    let _ = texture.level_rgba16f(level);
+                }
+            }
+        });
+    }
     // What the FBX worker hands back is read in this process; the FBX bytes go to the worker.
     let scene = import_gltf_scene("props/tri.glb", &glb_fixture(), &mut no_files).unwrap();
     run(

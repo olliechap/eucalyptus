@@ -180,7 +180,7 @@ fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb:
         TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
         TextureFormat::Bc6h => {
             let (w, h) = (w as usize, h as usize);
-            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32));
+            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32).unwrap_or(0));
             for by in 0..h.div_ceil(4) {
                 for bx in 0..w.div_ceil(4) {
                     let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
@@ -197,7 +197,7 @@ fn encode_level(level: &[[f32; 4]], w: u32, h: u32, format: TextureFormat, srgb:
         TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 => {
             let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
             let (w, h) = (w as usize, h as usize);
-            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32));
+            let mut out = Vec::with_capacity(format.level_bytes(w as u32, h as u32).unwrap_or(0));
             for by in 0..h.div_ceil(4) {
                 for bx in 0..w.div_ceil(4) {
                     let texels: [[u8; 4]; 16] = std::array::from_fn(|i| {
