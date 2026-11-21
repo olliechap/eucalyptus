@@ -814,17 +814,11 @@ fn run_replay_append(name: &str, heavy: bool) {
         "s",
         &samples,
     );
-    // The worst-tick series, judged by `gate.perf` against the hard limit (rule 11; batch 15
-    // ruling A4 H1): per 60 ticks, the worst tick, each tick at its least over the three runs,
-    // so a tick the scheduler interrupted in one run does not count. Its largest sample is the
-    // worst tick printed above.
-    let worst: Vec<f64> = least
-        .as_chunks::<60>()
-        .0
-        .iter()
-        .take(samples_wanted)
-        .map(|c| c.iter().copied().fold(0.0, f64::max))
-        .collect();
+    // The session's worst tick, judged by `gate.perf` against the hard limit (rule 11; batch 15
+    // ruling A4 H1, A-P1): one sample, so the gate's median is that tick. Each tick is taken at
+    // its least over the three runs, so a tick the scheduler interrupted in one run does not
+    // count. It is the worst tick printed above.
+    let worst = [worst_least];
     euc_verify_harness::bench::record(
         &format!("{}::{name}_worst", env!("CARGO_PKG_NAME")),
         "s",

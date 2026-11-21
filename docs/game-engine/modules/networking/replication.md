@@ -1573,7 +1573,7 @@ Server measured on the dedicated-server reference VM; client on console baseline
 | Spawn-to-visible on client for a newly relevant entity | ≤ 1 RTT + 1 send interval | 2 RTT | Integration test |
 | Join-in-progress (150-participant session) full state | ≤ 2 s on 10 Mbit/s | 4 s | Integration test |
 | Replay log write cost on server | ≤ 0.1 ms per tick | 0.3 ms | `bench_replay_append` |
-| Replay log write cost on server, worst tick (each tick's least of three runs, worst per 60 ticks) | ≤ 0.3 ms per tick | 0.3 ms | `bench_replay_append_worst` |
+| Replay log write cost on server, worst tick of the session (each tick's least of three runs) | ≤ 0.3 ms per tick | 0.3 ms | `bench_replay_append_worst` |
 | Server meshing handoff (P7): added latency seen by the owning client during an authority switch | ≤ 1 tick | 1 tick | Mesh test (roadmap P7) |
 | Server meshing handoff (P7): protocol completion (`Prepare` to `Commit` acked) | ≤ 3 ticks | 8 ticks (else `Abort`) | Mesh test |
 | Server meshing: gateway CPU per client | ≤ 30 µs per send | 60 µs | `bench_gateway` |

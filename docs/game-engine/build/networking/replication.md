@@ -1799,7 +1799,7 @@ Resolution (delegated review, 2026-11-13): REPL-09 records inside `ReplicationSe
 - **Hostile files.** Memory is bounded by the caps. CPU is bounded only by the decompressed
   size, so a small file of highly compressible blocks can cost seconds of decompression;
   REPL-28's fuzz target tracks time per input.
-- **Tests.** `tests/replay.rs` (19), `tests/replay_alloc.rs` (1, its own binary so the engine
+- **Tests.** `tests/replay.rs` (20), `tests/replay_alloc.rs` (1, its own binary so the engine
   allocator counts the tick thread alone), `damaged_replay_files_allocate_no_more_than_a_block_and_a_message`
   in `tests/alloc.rs`, `the_plugin_records_only_with_the_setting_on_and_a_sink` in
   `tests/handshake.rs`, the unit tests of the name check, and the bench's smoke test. Golden:
@@ -1810,9 +1810,9 @@ Still open:
 - **Fixed in the done sweep** (`reviews/done-sweep/batch15-ruling-a.md` A4):
   - H1 (rule 11): `tests/bench.rs`'s two wall-clock `assert!`s on the mean and the worst tick
     are gone. `run_replay_append` records `euc_replication::bench_replay_append_worst` beside
-    the mean: per 60 ticks, the worst tick with each tick at its least over the three runs. Its
-    row is the module spec's new "Replay log write cost on server, worst tick" (0.3 ms hard
-    limit), synced into `verify/baselines/reference/euc_replication.json` by `budgets-sync`
+    the mean: one sample, the session's worst tick, with each tick at its least over the three
+    runs, so the gate's median is that tick (A-P1). Its row is the module spec's new "Replay
+    log write cost on server, worst tick of the session" (0.3 ms hard limit), synced into `verify/baselines/reference/euc_replication.json` by `budgets-sync`
     (a `verify/baselines` edit for the qa-lead's sign-off). `gate.perf` judges the mean and
     the worst.
   - H2: `replay_fixture` waits, before each tick and outside the timed region, until the
