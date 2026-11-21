@@ -224,7 +224,7 @@ reads them (KERN-05).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | KERN-04 | review |
+| M1 | S | KERN-04 | done |
 
 **Goal.** `App` takes `kernel.workers`, `kernel.tick_rate`, `kernel.max_catchup_ticks`,
 `kernel.max_frame_dt`, `kernel.max_time_scale_nudge`, `kernel.deterministic` and
@@ -243,6 +243,8 @@ reads them (KERN-05).
 **Done when.** `cargo run -p xtask -- check-settings`; `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
 
 **Review.** No key gets `live: true` that the code does not read.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-a.md` A2, with the architect's sign-off (delegated) for the peer edge `("euc_kernel", "euc_reflect")`, the two non-live Session keys accepted as built, and KERN-23 filed; record `reviews/done-sweep/KERN-05.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### KERN-06 Latency markers
 
@@ -965,6 +967,30 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 `parallel_rows_rejects_buffers_of_different_lengths`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-a.md` A8 (read as Class C); record `reviews/done-sweep/KERN-22.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
+
+### KERN-23 Boot apps from resolved kernel settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | S | KERN-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
+has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
+literal, so a game's `config/runtime-kernel.ron` setting `kernel.tick_rate` changes nothing,
+although the studio shows the row live. The scaffolded game's `app()` and its `PieGame` tick rate,
+`euc_client`'s boot and the session hosts that make an `App` build their `AppDesc` with
+`AppDesc::from_settings` over the game's resolved settings (and the session's values).
+- `kernel.deterministic` and `kernel.shuffle_seed` become `live: true`, since REFL-10 lets a
+  Session row be live once read.
+- Until this lands, either take `live` off the five Game rows, or say in `runtime-kernel.md` that
+  they reach only an `App` built through `from_settings`. When it lands, the module spec's
+  "until Play and headless sessions deliver session settings" goes.
+
+**Tests.** A scaffolded game whose `config/runtime-kernel.ron` sets `kernel.tick_rate: 60` runs
+Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs in
+`JobMode::Deterministic`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (settings).
 
 ## Module rules for implementers
 

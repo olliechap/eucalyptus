@@ -291,7 +291,7 @@ tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VFX-05 | review |
+| P3a | M | VFX-05 | done |
 
 **Goal.** A significance manager ranks emitters by distance, screen size and importance and changes
 LOD of running effects, so a spawn storm stays in budget.
@@ -301,6 +301,8 @@ LOD of running effects, so a spawn storm stays in budget.
 **Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Gameplay-relevant effects (smoke that blocks sight) are never culled by significance.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/VFX-10.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### VFX-11 Competitive smoke rules
 

@@ -88,7 +88,7 @@ the cooked loader.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03, GAME-04 | review |
+| P3a | M | BEH-03, GAME-04 | done |
 
 **Goal.** `BrainActions` (move to, aim at, fire, reload, use) become `MoveIntent` and actions through
 gameplay's AI controller, so an arena bot moves and fires exactly as a player does.
@@ -98,6 +98,8 @@ gameplay's AI controller, so an arena bot moves and fires exactly as a player do
 **Done when.** `cargo test -p euc_behavior -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** No direct writes to transforms or health from behaviour.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B9 to B14; record `reviews/done-sweep/BEH-04.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### BEH-05 Perception
 
@@ -161,7 +163,7 @@ difficulty tiers, so the slice has fair, readable bots.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-03 | review |
+| P3a | M | BEH-03 | done |
 
 **Goal.** Data-driven hierarchical state machines and one brain asset format holding trees, machines
 and blackboard layouts.
@@ -171,6 +173,8 @@ and blackboard layouts.
 **Done when.** `cargo test -p euc_behavior`; `cargo run -p xtask -- ci`.
 
 **Review.** The asset format is versioned.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch11-ruling-b.md` B6 (doubled sample, read in full); record `reviews/done-sweep/BEH-08.md`, on `main` 115ee4c0 (`ci-logs/done-sweep/main-ci-115ee4c0.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
 ### BEH-09 Debugger, traces and agent surface
 
