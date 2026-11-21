@@ -1389,7 +1389,9 @@ done ruling (`reviews/done-sweep/batch3-ruling-b.md` B2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | APIPE-31 | todo |
+
+Duplicate of APIPE-31, which carries the fix (batch13-ruling-b B3, Decision Maker 2026-11-21).
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-06 done ruling (`reviews/done-sweep/batch7-ruling-b.md` B8). Cooked texture decode
 computes level sizes unchecked (`texture.rs`:65 and :208).
