@@ -920,6 +920,7 @@ Still open:
 - Person check: ENV-03: the sky across a day in a game, by eye.
 - Person check: TERR-04: look at the blend between levels in motion; popping is a matter of the eye, not of a test.
 - Person check: TERR-07: look at a cooked road in a viewport now that TERR-04 draws terrain; no test judges how the paint edge, the shoulder or a junction pad look.
+- Person check: MCP-18: look at the game window that a game made by games_create opens, on a display; the shot in ci-logs/done-sweep/extra-b10.log:117 to :121 is the headless path only.
 
 ## Module rules for implementers
 
