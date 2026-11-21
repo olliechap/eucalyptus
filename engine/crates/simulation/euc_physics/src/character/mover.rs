@@ -196,6 +196,12 @@ pub(crate) type LineRec = (ColliderHandle, u32, Vector, Vector, Line);
 #[cfg(test)]
 pub(crate) type Grader = Box<dyn FnMut(&QueryEntry, u32, [f64; 3], f32, &Sample)>;
 
+/// R37's injected loose query (mutants 38 and 39): the certified lower bound off by this much.
+#[cfg(test)]
+const LOOSE: f64 = 1e-5;
+#[cfg(not(test))]
+const LOOSE: f64 = 0.0;
+
 #[inline]
 fn mutant() -> u8 {
     #[cfg(test)]
@@ -603,10 +609,11 @@ impl<'a> Ctx<'a> {
                     at: at64,
                     t: 0.0,
                     d: c.dist,
-                    lo: if mutant() == 33 {
-                        c.dist_lo + f64::from(self.capsule.radius)
-                    } else {
-                        c.dist_lo
+                    lo: match mutant() {
+                        33 => c.dist_lo + f64::from(self.capsule.radius),
+                        38 => c.dist_lo + LOOSE,
+                        39 => c.dist_lo - LOOSE,
+                        _ => c.dist_lo,
                     },
                     u,
                     n: Vector::new(u[0] as f32, u[1] as f32, u[2] as f32),
@@ -636,12 +643,13 @@ impl<'a> Ctx<'a> {
                         .map(|c| (c.dist, c.normal2.normalize_or_zero(), c.point2))
                 };
                 let (d, n, point) = got.unwrap_or((prediction, Vector::ZERO, at32));
+                let claimed = mutant() == 37 && n != Vector::ZERO;
                 Sample {
                     at: d3(at32),
                     t: 0.0,
                     d,
-                    lo: f64::NAN,
-                    u: [f64::NAN; 3],
+                    lo: if claimed { f64::from(d) } else { f64::NAN },
+                    u: if claimed { d3(n) } else { [f64::NAN; 3] },
                     n,
                     point,
                 }

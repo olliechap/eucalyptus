@@ -888,3 +888,27 @@ impl<const N: usize> Total for [u64; N] {
         self.iter().sum()
     }
 }
+
+/// R79(5): a row run under the mover mutant `EUC_ROWS_MUTANT` (0 when unset), restored to 0 when
+/// the row ends. A mutant is caught by a row whose bar then fails.
+pub(crate) struct RowMutant;
+
+impl RowMutant {
+    pub(crate) fn from_env() -> Self {
+        let m: u8 = std::env::var("EUC_ROWS_MUTANT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if m != 0 {
+            println!("## mover mutant {m}");
+        }
+        mover::MUTANT.with(|c| c.set(m));
+        RowMutant
+    }
+}
+
+impl Drop for RowMutant {
+    fn drop(&mut self) {
+        mover::MUTANT.with(|c| c.set(0));
+    }
+}

@@ -21,6 +21,7 @@ use crate::{BodyDesc, ColliderDesc, PhysicsWorld, ShapeRef};
 #[test]
 #[ignore = "a measurement"]
 fn rows_a_wall_slides() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let angles = [
         0.0f32, 0.1, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 14.0, 20.7, 25.0, 45.0, 90.0,
@@ -515,6 +516,7 @@ pub(crate) fn place_at_gap(
 #[test]
 #[ignore = "a measurement"]
 fn rows_b_noisy_floor() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let skin = shape.skin;
@@ -541,14 +543,6 @@ fn rows_b_noisy_floor() {
         ("skin+tau", skin + TAU),
     ];
     let only_kind = std::env::var("EUC_SCRATCH_B_KIND").ok();
-    let mutant: u8 = std::env::var("EUC_SCRATCH_PROP_MUTANT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    mover::MUTANT.with(|c| c.set(mutant));
-    if mutant != 0 {
-        println!("## mutant {mutant}");
-    }
     for kind in [
         "cuboid 5 m",
         "cuboid 500 m",
@@ -621,7 +615,6 @@ fn rows_b_noisy_floor() {
         }
     }
     uninstall();
-    mover::MUTANT.with(|c| c.set(0));
     println!("\nRow B failures: {}", fails.len());
     for f in fails.iter().take(30) {
         println!("  FAIL {f}");
@@ -649,6 +642,7 @@ fn rows_b_noisy_floor() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_r2_glancing_slides() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let step = 4.0f32 / 60.0;
     println!(
@@ -745,21 +739,28 @@ fn rows_r5_mutations() {
         f64::from(shape.skin),
     );
     let level = skin - f64::from(TAU);
-    let names = [
-        "none",
-        "no final check",
-        "check on start + dir·len",
-        "screen without ρ",
-        "approaching parts only",
-        "guard skips the check",
-        "I2 on P without |P − E| (envelope)",
-        "θ_q = 0 in the tangent lines",
-        "guarded part without its t = 0 sample",
-        "undecided part treated as proven",
-        "default mode in the bounds, θ_q claimed 0 (R37)",
-        "θ_q ignored on an injected loose query (R37)",
-        "|v| − r as d_lo (R37)",
-        "injected loose query, honest θ_q (control)",
+    // The final mover's mutant ids. R5's "θ_q = 0 in the tangent lines" maps to 27 (the slope
+    // pad 0): the mover has no θ_q, its lines' slope bound is the pad. R37's three map to 37 (a
+    // values-only sample claimed certified: the default mode in the bounds), 38 (a certified
+    // bound loose by 1e-5, not widened: θ_q ignored) and 33 (d_lo + r: an upper bound as d_lo);
+    // 39 is the control, the same loose query with an honest bound.
+    let names: [(u8, &str); 16] = [
+        (0, "none"),
+        (1, "no final check"),
+        (2, "check on start + dir·len"),
+        (3, "screen without ρ"),
+        (4, "approaching parts only"),
+        (5, "guard skips the check"),
+        (6, "I2 on P without |P − E| (envelope)"),
+        (27, "slope pad 0 in the lines (R5's θ_q = 0)"),
+        (8, "guarded part without its t = 0 sample"),
+        (9, "undecided part treated as proven"),
+        (37, "values-only sample claimed certified (R37)"),
+        (38, "loose certified bound, not widened (R37)"),
+        (33, "d_lo + r as d_lo, an upper bound (R37)"),
+        (36, "band-start floor at t only, not min(t, 0)"),
+        (31, "face clears at the level, not level + δ"),
+        (39, "loose certified bound, honest (control)"),
     ];
     let prop_n: u64 = std::env::var("EUC_SCRATCH_R5_PROP_N")
         .ok()
@@ -771,11 +772,11 @@ fn rows_r5_mutations() {
     let only: Option<usize> = std::env::var("EUC_SCRATCH_R5_ONLY")
         .ok()
         .and_then(|s| s.parse().ok());
-    for (m, name) in names.iter().enumerate() {
-        if only.is_some_and(|o| o != m) {
+    for &(m, name) in &names {
+        if only.is_some_and(|o| o != usize::from(m)) {
             continue;
         }
-        mover::MUTANT.with(|c| c.set(m as u8));
+        mover::MUTANT.with(|c| c.set(m));
         let mut tally: BTreeMap<&str, (u32, u32, f64, u64, u64, u64)> = BTreeMap::new();
         let mut judge_end = |row: &'static str,
                              q: &SceneQuery,
@@ -957,6 +958,7 @@ fn rows_r5_mutations() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_c_penetrating_starts() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let check = true;
     println!(
@@ -1086,6 +1088,7 @@ fn rows_c_penetrating_starts() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_d_probe() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -1172,6 +1175,7 @@ fn rows_d_probe() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_f_seam() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let check = true;
@@ -1262,6 +1266,7 @@ fn rows_f_seam() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_q9_thin_and_corners() {
+    let _mutant = RowMutant::from_env();
     let mut resolution: Vec<String> = Vec::new();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
@@ -1529,6 +1534,7 @@ pub(crate) fn run_ticks(
 #[test]
 #[ignore = "a measurement"]
 fn rows_q9_controller() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -1777,6 +1783,7 @@ fn rows_q9_controller() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_q9_crowds() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (r, skin) = (f64::from(shape.radius), f64::from(shape.skin));
@@ -1926,6 +1933,7 @@ fn rows_q9_crowds() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_m_far_origin() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -2173,6 +2181,7 @@ fn r22_floor(kind: &str, f: i64, pat: &[f32]) -> Vec<(WorldPos, Quat, ShapeRef)>
 #[test]
 #[ignore = "a measurement"]
 fn rows_r22_same_patch() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -2522,20 +2531,13 @@ fn r26_i1(q: &SceneQuery, shape: &CharacterShape, c: Vector, end: Vector) -> f64
 #[test]
 #[ignore = "a measurement"]
 fn rows_r26_property() {
+    let _mutant = RowMutant::from_env();
     let shape = CharacterShape::default();
     let settings = MoveSettings::default();
     let n: u64 = std::env::var("EUC_SCRATCH_PROP_N")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(100_000);
-    let mutant: u8 = std::env::var("EUC_SCRATCH_PROP_MUTANT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    mover::MUTANT.with(|c| c.set(mutant));
-    if mutant != 0 {
-        println!("## mutant {mutant}");
-    }
     let mut by: BTreeMap<&str, (u64, u64, f64, u64, u64)> = BTreeMap::new();
     let mut listed = Vec::new();
     let (mut seed, mut done) = (0u64, 0u64);
@@ -2654,12 +2656,11 @@ fn rows_d_probe_r47() {
             .map(|p| p.gap(e, hh, r).0 - (p.gap(c, hh, r).0.min(level) - 1e-6))
             .fold(f64::INFINITY, f64::min)
     };
-    let mutants: [(u8, &str); 6] = [
+    // The final probe has the raise (21) and the overlap guard (25); the scratch's 22 to 24
+    // (raise over every part, as a pose write, descent skipped) have no site in it.
+    let mutants: [(u8, &str); 3] = [
         (0, "none"),
         (21, "raise removed"),
-        (22, "raise over every part"),
-        (23, "raise as a pose write"),
-        (24, "descent skipped"),
         (25, "overlap guard removed"),
     ];
     println!("## R47: the probe's raise, then descend (check on, query at mover)");
@@ -2964,6 +2965,7 @@ fn rows_d_probe_r47() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_r45_wedge() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -3151,6 +3153,7 @@ fn rows_r45_wedge() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_r58_wedge() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r, skin) = (
@@ -3434,6 +3437,7 @@ fn dense_floor(kind: &str, edge: f32, off: f64) -> Vec<(WorldPos, Quat, ShapeRef
 #[test]
 #[ignore = "a measurement"]
 fn rows_dense_floors() {
+    let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let skin = f64::from(shape.skin);
