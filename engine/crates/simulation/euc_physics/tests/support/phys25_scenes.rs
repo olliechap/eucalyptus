@@ -3,6 +3,9 @@
 //! field, a wall, a 90° corner, a crease, stairs, a 2 m trimesh and crowds of 16 and 150, at
 //! 0 and 1,000 m; the reported ones (R84(7)): the same open field and wall at 1,088 m (R85),
 //! dense floors, and row M's floors 1,088 m from their own origin.
+//!
+//! Every offset is along x and z only, with the height near 0: the far-field case of R162, where
+//! the axes' ulps differ (R164(3)).
 
 #![allow(dead_code)]
 
@@ -368,6 +371,8 @@ pub struct Tick {
     pub queries: u64,
     pub advances: u64,
     pub probed: u64,
+    /// The move's counters.
+    pub c: MoverCounters,
 }
 
 /// Runs the scene `passes` times over in one world, each pass going on from where the last
@@ -405,6 +410,7 @@ pub fn run(sc: &Scene, passes: usize, probe: impl Fn() -> u64) -> Vec<Tick> {
                 queries: c.queries + c.casts,
                 advances: c.advances,
                 probed,
+                c,
             });
             feet[p] = position;
             if let Some(h) = handles.get(p) {

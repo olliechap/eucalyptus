@@ -85,6 +85,9 @@ pub struct MoverCounters {
     /// such overlap in micrometres (R90).
     pub pawn_start_overlaps: u64,
     pub pawn_overlap_max_um: u64,
+    /// By the part's shape class (cuboid, hull, triangle, field triangle, capsule, other):
+    /// part-queries, I1 measurements and I1 screens (R164(2)'s trace).
+    pub by_class: [[u64; 3]; 6],
 }
 
 /// A part's face-plane lines at one centre: (collider, part, the centre's bits, the lines).
@@ -704,7 +707,11 @@ impl<'a> Ctx<'a> {
         at32: Vector,
         prediction: f32,
     ) -> Sample {
-        count(|c| c.queries += 1);
+        let k = class_of(&*e.shape);
+        count(|c| {
+            c.queries += 1;
+            c.by_class[k][0] += 1;
+        });
         let part_of = is_composite(&*e.shape).then_some(part);
         let cert = precise::contact_at(
             at64,
@@ -1286,7 +1293,11 @@ impl<'a> Ctx<'a> {
                         alpha = old && !new;
                     }
                     if screened {
-                        count(|c| c.screened += 1);
+                        let k = class_of(&*ps.entry.shape);
+                        count(|c| {
+                            c.screened += 1;
+                            c.by_class[k][2] += 1;
+                        });
                         #[cfg(test)]
                         SCREENED.with(|h| {
                             if let Some(h) = h.borrow_mut().as_mut() {
@@ -1296,7 +1307,11 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                 }
-                count(|c| c.end_checks += 1);
+                let k = class_of(&*ps.entry.shape);
+                count(|c| {
+                    c.end_checks += 1;
+                    c.by_class[k][1] += 1;
+                });
                 let g = Sample {
                     t,
                     ..self.query_part(ps.entry, ps.part, d3(checked), checked, prediction)

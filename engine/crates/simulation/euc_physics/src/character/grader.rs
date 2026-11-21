@@ -882,6 +882,11 @@ pub(crate) fn add_counters(acc: &mut mover::MoverCounters, c: &mover::MoverCount
     acc.reused_faces += c.reused_faces;
     acc.pawn_start_overlaps += c.pawn_start_overlaps;
     acc.pawn_overlap_max_um = acc.pawn_overlap_max_um.max(c.pawn_overlap_max_um);
+    for (a, b) in acc.by_class.iter_mut().zip(c.by_class) {
+        for (x, y) in a.iter_mut().zip(b) {
+            *x += y;
+        }
+    }
 }
 
 /// The counters' summary cells: final-check triggers by class, rounds, start fallbacks (guard),

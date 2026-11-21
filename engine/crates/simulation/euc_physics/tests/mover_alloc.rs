@@ -3,6 +3,7 @@
 //! without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 use euc_memory::CountingAllocator;
+#[cfg(feature = "test-faults")]
 use euc_physics::faults;
 
 #[path = "support/phys25_scenes.rs"]
@@ -24,6 +25,7 @@ fn warm_allocations(sc: &phys25_scenes::Scene) -> u64 {
 }
 
 fn main() {
+    #[cfg(feature = "test-faults")]
     let was = faults::set_mover_off(false);
     let mut total = 0;
     for sc in scenes() {
@@ -34,6 +36,7 @@ fn main() {
         );
         total += n;
     }
+    #[cfg(feature = "test-faults")]
     faults::set_mover_off(was);
     assert_eq!(total, 0, "warm moves allocated");
 }
