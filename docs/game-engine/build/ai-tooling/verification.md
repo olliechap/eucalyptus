@@ -189,7 +189,13 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
   can run it over UDP; `euc_verify_bots` re-exports it as `scenes`). A walled yard with the clients placed in pairs. Each client
   follows a 600-tick script that walks, strafes, turns, aims at the nearest remote pawn it
   draws, fires a rifle (`hitreg`'s arsenal) and walks into its partner. An idle soak fails:
-  the criteria need shots, corrections and pushes.
+  the criteria need shots, corrections and pushes. Partners start 2.4 m apart and walk head-on
+  (PHYS-25 PR B's R109): every player is pushed, about 2,600 pushed ticks per player at the
+  median over 10 minutes. With them, loopback seed 3, which the gate does not run, raises one
+  movement `Review` at tick 17385. It is PHYS-25's wall pop with no pawn push
+  (`ci-logs/phys25-prb/r125-loopback-seed3-246107c3-diag.log`). With `EUC_SOAK_PUSH_TRACE` set,
+  the soak prints each client's pushes and largest correction, and the window around every
+  movement `Review` on loopback and in the UDP server child.
 - **Limits come from the specs.** `SoakBudgets::from_specs` reads the budget rows by name:
   replication's "P3: downstream per client" (24 KB/s average, 48 KB/s peak) and prediction's
   "Misprediction visible snaps" (5 cm for 99%) and "Hit verdict latency"; the snap distance is

@@ -3473,3 +3473,58 @@ a reviewer agrees.
 session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+### NETC-41 Server teleports a client accepts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** A server that moves a predicted pawn outside its movement step (a respawn, a
+teleport, a scripted placement) tells its client, so the client takes the new pose as a
+discontinuity and not as a misprediction. Today netcode cannot tell the two apart: the client
+reconciles to the new pose as a correction, and a move past `netcode.snap_distance_m` is
+judged a snap by VER-05's soak, so a respawn in the gate soak would fail it. Filed by PHYS-25
+PR B's measurement review (R110 of `reviews/phys25-prb-measurement-plan-review.md`), after
+the soak's script found it. Options to rule on: a teleport stamp in the predicted pawn's
+replicated state that reconcile reads (a sequence number, so a lost packet cannot hide it), or
+a reliable event; and whether the drawn pose snaps or fades. A soak excuse keyed to such a
+stamp is the fallback, not the plan: R108 ruled out excusing corrections by time window.
+
+**Done when.** A plan ruling first (a replicated-state change). Then a scenario where the server
+respawns and teleports a predicted pawn under 1% loss, with no correction or snap counted for
+it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
+
+**Review.** A replication and prediction change: networking code gets a person's review.
+
+### NETC-42 Predicting against remote pawns
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** A client's prediction stops treating another player's newest received pose as where
+that player is now. Each client predicts its own pawn against the other pawns' kinematic
+proxies at their newest server pose (NETC-03, NETC-05), which is about half a round trip plus
+the snapshot interval behind the server's present. When two pawns meet, the client's pawn
+stops at, or slides along, a pose the other pawn has already left, and the server, which has
+both in the present, moves it differently: the correction that follows can be large. In
+VER-05's gate soak (100 ms round trip, 1% loss) every client's largest correction has this
+signature on today's controller: no push and no synthesised input frame near it, and the client
+drawing its pawn at the skin (0.003 to 0.02 m) from a pawn the server had up to 0.54 m away;
+the largest is 0.888 m with the soak's old script and 1.522 m with its head-on pairs (PHYS-25
+PR B's measurement review, R111; `ci-logs/phys25-prb/script-old-mover-off-a68a28ac.log` and
+`script-new-mover-off-2bdb3700.log`, the push trace's correction lines). The real-socket
+soak's largest corrections, 1.29 to 1.48 m with the old script and 1.27 and 1.71 m in two runs
+with the head-on pairs (`script-udp-new-c8526fc1.log`, `script-udp-new-2bdb3700.log`), are
+within 0.75 m of `netcode.snap_distance_m`. Options to measure: extrapolating the proxies to the predicted tick,
+softening pawn-pawn contact on the client, or leaving remote pawns out of the owned pawn's
+prediction; each against prediction parity and anti-cheat's attribution (the per-pair pawn
+policy WP filed with PHYS-25 PR B).
+Whether PHYS-25 PR B's mover changes the figures is reported with PR B.
+
+**Done when.** A plan ruling first. Then the gate soak and the real-socket soak with the largest
+correction from this cause measured before and after, anti-cheat's movement findings unchanged,
+and `cargo run -p xtask -- ci`.
+
+**Review.** A prediction change: networking code gets a person's review.
