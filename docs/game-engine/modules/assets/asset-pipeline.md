@@ -89,6 +89,10 @@ The per-asset importer settings are `directions`, `direction_first` (radians, de
 
 **Done (mtl read cap, APIPE-32, review).** One OBJ import reads at most `MAX_OBJ_MTL_BYTES` of `.mtl` files in all, however many spellings name them.
 
+**Done (validate reports problems, APIPE-28, review).** `asset_validate` reports sidecars it could not index, and its read-only test watches the whole project tree.
+
+**Done (usage strictness and pinned keys, APIPE-35, review).** An unknown texture `usage` is refused, cache keys are pinned for a PNG, a scene and a sound, and the 2D top-down template cooks its pixel art exactly.
+
 **Still to do.** The partitioned BC7 and BC6H modes (four channels that vary independently reach about 34 dB with BC7 mode 6 alone, and HDR channels that cross reach a worst of half a stop with BC6H mode 11), ASTC, BC1 to BC3 and Basis KTX2 files, DDS, USD and Alembic. glTF morph targets are not imported; their weight tracks are. Audio import beyond WAV and loudness normalisation, the object-store shared cache (APIPE-22), the cook farm (so `auto` never sends a batch away), the determinism sandbox (the verify sample re-cooks in the same process) and coverage-guided fuzz jobs. OpenUSD is not a dependency. Its licence is not chosen. Generated tangents follow MikkTSpace's method but are not bit-identical to it, so a normal map baked against MikkTSpace can differ slightly at seams. `Content` loads whole assets and blocks until their reads finish, so a game loads before it plays; it does not stream texture mips or mesh levels by distance. `Content::texture` still decodes compressed textures to RGBA8 for CPU users; the GPU path uses `Content::cooked_texture`. The standard material's normal unpack reads three channels, so a BC5 normal map uploaded as blocks needs a two-channel unpack (`NormalMapUnpack { two_channel: true }`) in the material that samples it. Per-folder import defaults, so a project with 2D and 3D content need not mark its 3D textures `usage: "color"` in an `exact` project; folder reads that see the project default (a `Content` option, or per-folder defaults); mips for pixel textures on meshes.
 
 ## Purpose and scope

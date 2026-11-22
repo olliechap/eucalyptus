@@ -2168,7 +2168,7 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | GAME-32 | todo |
+| P4m | XS | GAME-32 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-32 done ruling (`reviews/done-sweep/batch13-ruling-c.md` C3). Add one predicate in
 `euc_math` (for example `SightVolume::is_valid`): finite centre, size and `core_depth`, no
@@ -2184,6 +2184,8 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 `blocking_depth` equals `-det::ln(1 − opacity)` to the bit in strict mode.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
+
+**Built (review).** `euc_math::SightVolume::is_valid` (finite centre, finite non-negative size and `core_depth`, unit rotation within `SIGHT_ROTATION_TOLERANCE` 1e-3) is the one rule. `smoke_volume` returns `None` for a spawn that fails it (`SmokeSpawn::is_valid`), and `NetSightBlocker::spawn` too. `blocking_depth` uses `det::ln`. VFX-22 is to use the same predicate. Tests: `tests/sight.rs::an_invalid_spawn_blocks_nothing_and_draws_nothing`, `tests/sight_strict.rs::the_blocking_depth_goes_through_det_ln` (fails on the old code), and the net round trip.
 
 ### GAME-48 Movement on the tick through `euc_math::det`
 
@@ -2205,7 +2207,7 @@ the `gameplay_run_scenario` description can drop "on this machine".
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-11 | todo |
+| P4m | S | GAME-11 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-11 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B2). `load_checkpoint_save`
 applies the slot before it looks at the journal inside, and checkpoint saves are written on a later
@@ -2217,6 +2219,8 @@ the mission and checkpoint before restoring it.
 is still pending.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (missions).
+
+**Built (review).** `retry_mission` reads and decodes the checkpoint slot and checks its journal (this mission, under way, at the checkpoint the failed journal last reached) before restoring it; otherwise the world stays and the journal rewinds as without a save. Tests: `euc_narrative/tests/mission.rs::a_retry_ignores_a_checkpoint_save_of_another_mission`, `a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint` (both fail on the old code).
 
 ### GAME-50 gameplay_* reads are capped and skip linked folders
 

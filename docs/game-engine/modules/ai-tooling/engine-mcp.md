@@ -79,6 +79,8 @@ This server has no TLS. On an address other than loopback, the client's token an
 
 **Done (bounded client replies, MCP-32, review).** The typed client refuses a reply over 64 MiB with `ClientError::Protocol`, bounds a whole HTTP reply by its 60 s timeout rather than each read, and connects with a timeout. So a tool call over HTTP whose reply takes longer than 60 s in all fails even if bytes keep coming (before, only a 60 s gap between bytes failed), and a name that resolves to several addresses tries each with the full timeout.
 
+**Done (session ids outside the closure, MCP-26, review).** `SessionAccess::ids` fails fast inside `with_session` instead of deadlocking, and a read-only part says so when written.
+
 **Still to do.** The typed client sending capability tokens. Token renewal and binding to a workspace and sessions; exporting dropped audit segments to the provenance index, the segment index file, and result hashes in entries. Paused sessions run on the server's thread; no live-world surface uses the sync lane yet. `ProcessGpu` and `Networked` sessions, and a session's config file. Session-scoped resource URIs (`euc://session/<id>/<kind>/<id>`) with a TTL per session, WebP thumbnails sent only to clients that declare image support, `euc://schema/*` and `euc://catalogue/*`, tool profiles, porting the remaining surfaces to `#[agent_tool]`, versioned schemas sent to clients, and server-sent events over HTTP. The studio runs agents' calls on its own frame within `mcp.sync_budget_us` and has yet to move to the sync lane at `AgentSync`, and PIE worlds are not served as sessions. Spec, symbol and decision search tools. Module surfaces outside these namespaces. No tool or studio page calls `new_game::refresh_readme` yet.
 
 ## Purpose and scope

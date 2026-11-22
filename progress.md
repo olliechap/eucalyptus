@@ -253,6 +253,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Agent surface (`kernel_*`, in `euc_kernel` behind `tools` since KERN-14, registered by `euc_engine_mcp`): each headless session's status, job stats, latency markers and plugins; pause, resume, step ticks or frames, tick rate and time scale (`session.manage`).
 - Server tick loop (`App::run_server`, KERN-10, done): sleeps to exact deadlines on an injected `LoopClock` (`SystemLoopClock`, `ManualLoopClock`), drops deadlines past `kernel.max_catchup_ticks` on the original grid, reports each tick's busy time, lateness and drops, and summarises a run with a whole-run busy histogram; nothing allocates per tick.
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`; with `gameplay-vfx`, smoke drawn at its gameplay volume (GAME-44, done).
+- profiler zones are not `Send` (KERN-25, review).
 
 **To do**
 - **P1 debt:** photon time and vendor low-latency hooks for the latency markers; `kernel_top_jobs`, per-priority wait times and `kernel_invariants`; `#[plugin]`, `job!`.
@@ -319,6 +320,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - Benchmarks (ECS-08): the budget table's `bench_*` rows as ignored perf-gate tests in `tests/bench.rs`, with the standard fixtures smoke-tested at 10,000 entities.
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 - `EntityGuid` (ECS-09, done): immutable persistent identity, a per-world index kept by a crate-private hook table, and a built-in snapshot column.
+- a snapshot restore decodes every row before it changes the world (ECS-31, review).
 
 **To do**
 - **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
@@ -368,6 +370,7 @@ Roadmap: P1 **v1** · P2 ↑ editor hints · P3 ↑ replication attributes · P4
 - Versions and migrations (REFL-05, done): `#[reflect(version = N)]`, `Migration` steps in a `MigrationSet`, `MissingMigration` and `FutureVersion` errors, a registry check for version bumps without a step, and `encode_versioned`/`decode_versioned`, which migrate the root type and the versioned types nested in its fields. A nested type is found by the field's own type (`FieldInfo::field_type`), not by its written name, through structs and tuple structs; an unregistered or ambiguous nested type, a generic field, and a listed type the load finds no value to migrate (unless a step that ran declares the drop) are errors. Values inside containers and enum variants are not reached yet (REFL-14). Nothing persistent calls it yet.
 - Replication attributes (REFL-04, done): `#[net(..)]` on fields and `#[replicated(..)]` on types stored as `net.<k>` and `replicated`/`replicated.<k>` attrs with canonical text values; placement and syntax errors at compile time.
 - `Value` with `I64`, `F64`, `Enum`; the `patch` module (diff, apply, invert, to and from JSON), used for editor undo.
+- `#[derive(Reflect)]` refuses duplicate reflected field and variant names (REFL-12, review).
 
 **To do**
 - **P1:** the studio's inspector reads `EditorHint` (SHELL-03; it reads settings schemas today).
@@ -422,6 +425,8 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - Mesh colliders: a scene's `collision` setting (`hull`, `decompose`, `trimesh`) cooks each mesh to a `.mphys` sub-asset through `euc_physics_cook` with the `physics.cook_*` budgets; hull and decompose keyed `PerHost`, `host_math_collider` in the report and manifest, the collider cooker in the build id; `Content::collider` (APIPE-15, done).
 - A cooked clip that would expand past 64 Mi values, or whose header the cook could not write, is refused before it allocates (APIPE-29, review).
 - An OBJ import reads at most 1 GiB of `.mtl` files in all (APIPE-32, review).
+- `asset_validate` reports the database's problems (APIPE-28, review).
+- unknown texture usages are refused; keys pinned; 2D top-down sets `cook.color_images: "exact"` (APIPE-35, review).
 
 **To do**
 - **P2–P3 (v1 window):** partitioned BC7 and BC6H modes; glTF morph targets; audio import beyond WAV (symphonia) and loudness normalisation; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.
@@ -774,6 +779,8 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - Loading cooked colliders (PHYS-16, done): `ShapeRef::Cooked(CookedShapeRef)` loads hulls without recomputing them, compounds, triangle meshes with cooked materials and height fields with holes; one backend shape per content hash in a world.
 - Statics in the rewind window (PHYS-20, review): every static removed or teleported is kept as cover at its old pose, hit-relevant or not, and a static attached or teleported inside the window is left out of views before it came, so a rewound view sees the statics that stood at its time.
 - Tick interpolation of the drawn pose (REND-17, done): `PreviousTransform` (sparse, in no state hash) and `TickAlpha`; root moving bodies tracked by default; `drawn_transform` blends below alpha 1 and is unchanged at 1; `shift` and `snap` for moves outside a tick; `TickInterpolationPlugin` for windowed clients, installed by nothing until GAME-29.
+- the ragdoll drive angle uses `det::atan2` (PHYS-40, review).
+- the collider cook refuses `max_hull_vertices` below 8 (PHYS-38, review).
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
@@ -942,6 +949,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - The `input_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (INPUT-14, done).
 - Pad motion from platform's SDL backend (PLAT-10, review): gyro automatic follows each pad's handheld flag, and raw `.mrec` is version 3 with device flags (older versions still read).
 - An input recording keeps at most 216,000 frames and says when it was capped (INPUT-18, review).
+- input schemas refuse empty, NUL and duplicate names (INPUT-16, review).
 
 **To do**
 - **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.
@@ -988,6 +996,8 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Interaction: focus by view and reach, use on press or hold through the pawn's input, toggles, and pickups into `Carried` that conserve items (GAME-10, done).
 - `euc_gameplay_weapons`: weapon assets, fire modes at the asset's rate, hitscan through the query snapshot into the damage pipeline, ammo and reload, fire events (GAME-07, done); seeded recoil patterns and spread that client and server agree on (GAME-08, done); projectiles under gravity and drag on batched sweeps, and melee swings whose hit window follows animation notifies (GAME-09, done).
 - `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
+- a mission retry checks the checkpoint save before loading it (GAME-49, review).
+- smoke spawns share `SightVolume::is_valid`; blocking depth through `det::ln` (GAME-47, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).
@@ -1038,6 +1048,8 @@ Roadmap: P1 S text, buttons · P2 **v1** menus, HUD · P3 ↑ mission HUD · P4 
 - Style transitions (opacity, transform, colours) with easing and delay, `transform` (translate and scale), `ui.reduced_motion`; a draw list and GPU instance buffer per screen layer; only the changed box of an atlas page uploads; paper white from the renderer on float (HDR) targets, with an HDR golden (UI-08, done).
 - `.mui` templates (`UiTemplate`, RON, a `.mui` asset format) with widget types, ids, classes, properties and bindings, typed at load against reflected components and resources and built through a `WidgetFactory`; a binding table whose extract reads a component field only when its change tick moved and writes it into a signal (UI-07, done).
 - A session browser and lobby: a model (rows, filter, sort, selection, party, ready check) and a menu screen with a golden; `euc_ui` makes no online call and `euc_client` converts online services' sessions and parties for it (UI-09, done).
+- AltGr characters type into text fields (UI-15, review).
+- the session browser's party row has a text cue and the leader keeps its label (UI-16, review).
 
 **To do**
 - **P2–P4 (v1):** style inheritance; box shadows; `em` units; MSDF glyphs; template components, slots, `ForEach` and `If`; keyframe animations and rotation; input glyph images; subtitle timing and line rules; captions; HDR10 (PQ) output; more goldens; a measured GPU budget; debug overlay.
@@ -1058,6 +1070,7 @@ Roadmap: P1 — · P2 **v1** display, presets, controls · P3 ↑ locks, look un
 - Controls page rebind rows (listen, conflict swap, bindings lock) and the `settings_*` player tools over a headless store (SET-01, done).
 - The `settings_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (SET-10, done).
 - First-launch values and options that are never offered (TELE-14, done): `telemetry.consent`'s `unasked` is written only on a true first launch, shown only while in force, and refused on every write, import and game-file path.
+- `settings_locks` is refused over a running game's store (SET-12, review).
 
 **To do**
 - **P2:** check the Ultra timed-pass band on a desktop card faster than the reference (the reference GPU and an integrated Iris Xe calibrated the rest, SET-02, done); first-launch card and brightness pattern; the `settings.applied` event; rebinding and whole-profile tools. Adapter memory waits on RHI v2 (P4).
@@ -1176,6 +1189,8 @@ Roadmap: P1–P2 — · P3 **v1** servers, private sessions · P4 ↑ race drop-
 - Key files read once and bounded: a file swapped in after the check is refused (ONLN-22, done).
 - The beacon's reply caps, the region list and live settings (ONLN-15, done): a beacon caps replies per source (an IPv4 address or an IPv6 /64) and in total with transport's keyed limiter, now `euc_transport::SourceLimiter`; the `online-beacon` process; `Regions.ListRegions` hands clients each region's beacon and a session runs in the region its leader picks; the services and the beacon read the game's saved `online.*` values by key, which turns eight settings live; `Client::region_choice` gives the client's pick.
 - The services' own TLS (ONLN-18, PR 1 of 2, doing): `euc_tls`'s `tokio` feature (`AsyncTlsServer`, `AsyncTlsClient`, no rustls type in the API, only `euc_online_svc` turns it on), `online-accounts --tls-cert/--tls-key` with gRPC and gRPC-Web over TLS and a loopback-only plain bind, a Secret-volume key reader and a 60 s content-compared reload that keeps the old pair on any failure, and an exact per-source connection cap, a pending-handshake cap and a handshake deadline before tonic sees a connection.
+- a connection replaced in its own poll never reaches the game (ONLN-23, review).
+- the join key load refuses FIFOs and, on Windows, swapped-in links (ONLN-25, review).
 
 **To do**
 - **P3 (v1):** two regions, 16-player sessions, accounts with export and deletion, parties, beacon deployment, dev entitlements.
@@ -1236,6 +1251,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - `xtask check-deps` refuses agent code in shipping and server builds: below L6, `euc_agent_surface` only as an optional dependency under `tools` (MCP-16, done).
 - Resource store: results over `mcp.inline_result_max_bytes` go to a capped `euc://` store (`mcp.resource_store_max_mb`) with a preview or a thumbnail inline, read through `resources/*` or paged with `resource_read`; `bench_capture_1080p` (MCP-07, done).
 - The typed client caps replies at 64 MiB, times a whole reply and connects with a timeout (MCP-32, review).
+- `SessionAccess::ids` fails fast inside `with_session` (MCP-26, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.
@@ -1330,6 +1346,7 @@ Roadmap: P1 S reads local crash reports · P2 ↑ · P3 **v1** uploads · P4 ↑
 - The spool is purged on consent withdrawal: one rule, run at once on every consent change, on the kill switch and when an uploader is attached, with `*.tmp` files removed and consent read again before every request and spool write; a crash neither sent nor spooled keeps its local report (TELE-15, done).
 - Crash reports before the player chooses (TELE-14, done): `Consent::Unasked`, written only by a true first launch and never offered, so a lost, reset or roamed value reads as `none`; a minimal crash (no message, no session) goes only while the signed config lists the account's region, and ingest stores it only under the region's signed `crashes_without_consent`; choosing Nothing removes what is spooled.
 - Network and session events (TELE-04, done): `net.stats`, `net.connect`, `net.disconnect`, `net.prediction`, `net.server`, `online.session` and `online.error`, every code-like prop a closed list checked at build and at ingest; a client reports its own link at `telemetry.perf_hz` under consent and a server reports all links together at 1 Hz with bots apart; the reporters take plain numbers, so telemetry links no networking crate without its `net` feature.
+- refused telemetry batches are dropped and counted, not spooled (TELE-21, review).
 
 **To do**
 - **P1 debt:** a crash-free figure across closed playtests that return their reports (needed for the P1 and P2 exit criteria).

@@ -782,7 +782,7 @@ machine's paths do not leave a device in a panic message.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Scope.** Today a 400 or 413 to an uploaded batch is spooled and resent like a transient
 failure, so a batch that can never succeed blocks the spool until `trim` drops it. Drop a batch
@@ -793,6 +793,8 @@ note 2 of `reviews/tele09-expansion-review.md` by the done ruling
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-09.
+
+**Built (review).** A batch the ingest refuses with 400 or 413 is dropped and counted in `UploadReport::rejected`, never held or spooled; send of held and spooled batches does the same, and a refused spool file is removed. Other failures are kept as before. Test: `tests/telemetry.rs::a_batch_ingest_refuses_is_dropped_not_spooled`.
 
 ## Module rules for implementers
 

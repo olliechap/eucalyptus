@@ -1839,7 +1839,7 @@ approved.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-22 | todo |
+| P4m | S | ECS-22 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-22 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A7, F1), from ECS-22's
 Still open item. A snapshot row that fails to decode after the name check stops a restore
@@ -1850,6 +1850,8 @@ when all of them decode.
 **Tests.** A snapshot whose last row is damaged fails, and the world is unchanged.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (snapshots).
+
+**Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
 
 ## Module rules for implementers
 
