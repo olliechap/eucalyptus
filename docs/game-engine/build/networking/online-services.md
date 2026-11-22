@@ -1161,7 +1161,7 @@ allocate, connect and admit (the step ONLN-18's plan moved here).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | ONLN-02 | todo |
+| P3b | XS | ONLN-02 | review |
 
 **Goal.** `join::read_key_file` (`euc_online/src/join.rs`:429 to 450) opens the key file once, with
 `O_NOFOLLOW` on unix, checks the mode with `fstat` on the open file, and reads at most 33 bytes. Today
@@ -1174,6 +1174,8 @@ the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
 **Tests.** A symlink swapped in after the check is refused; an oversized key file is refused.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (dev sign-in keys).
+
+**Built (review).** `read_key_file` looks at the path once without following it, opens the file once, then checks on the open file that it is the same device and inode the first look saw (so a file or symlink swapped in between is refused), checks the mode and that it is a regular file, and reads at most 33 bytes. It does this instead of `O_NOFOLLOW`, which would need `libc` in `euc_online`; the identity check refuses the same swaps. Tests: `a_file_swapped_in_after_the_check_is_refused` (a symlink and a renamed private file, swapped in through a test hook between the look and the open) and `an_oversized_key_file_is_refused_after_a_bounded_read` (1 MiB).
 
 ### ONLN-23 JoinGate: no disconnect for a connection replaced in its own poll
 
@@ -1214,6 +1216,24 @@ recorded check of the gameserver subjects, of etcd encryption at rest and of the
 but a local kind cluster stays a person's step.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (fleet).
+
+### ONLN-25 The key file swap check on Windows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ONLN-22 | todo |
+
+**Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P3). ONLN-22's
+identity check is Unix only, so on Windows a symlink swapped in between the check and the open is
+still followed. With std only: open with `OpenOptionsExt::custom_flags(0x0020_0000)`
+(`FILE_FLAG_OPEN_REPARSE_POINT`) and refuse when the open handle's metadata is a symlink. While
+there, check `is_file()` on the first metadata before the open, so a FIFO at the path is refused
+instead of blocking the open.
+
+**Tests.** On Windows, a symlink swapped in after the check is refused; on Unix, a FIFO at the path
+is refused without blocking.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys).
 
 ## Module rules for implementers
 

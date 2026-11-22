@@ -1315,6 +1315,133 @@ fn plugin_recording(enabled: bool, sink: bool, late: bool) -> (Option<u64>, Vec<
     (ticks, bytes)
 }
 
+/// REPL-30: a session ended by dropping its app (with the plugin that made the server) leaves
+/// a file with its last chunk and its index, which opens without being `recovered`.
+#[test]
+fn a_recording_is_finished_when_the_app_shuts_down() {
+    use euc_replication::{ReplayDesc, ReplayReader, ReplayRequest, ReplaySource, WhenBehind};
+    let net = LoopbackNet::new();
+    let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
+    let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
+    let class = registry.class("pawn").unwrap();
+    let host = ReplicationHost::new(
+        Arc::clone(&world),
+        Arc::clone(&endpoint),
+        Arc::clone(&events),
+        Arc::clone(&registry),
+    )
+    .unwrap();
+    let mut app = App::new(AppDesc {
+        tick_rate: 60,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    let start = NetClock::Simulated { start: START };
+    app.add_plugin(&TransportPlugin::new(endpoint, events, start))
+        .unwrap();
+    let plugin = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    app.add_plugin(&plugin).unwrap();
+    let file = ReplayFile::default();
+    {
+        let mut w = world.lock().unwrap();
+        let mut d = ReplayDesc::new(78);
+        d.when_behind = WhenBehind::Wait;
+        w.insert_resource(ReplayRequest::new(d, file.clone()));
+        let e = w.spawn();
+        let rep = euc_replication::NetReplicate {
+            class,
+            template: None,
+        };
+        w.insert(e, rep).unwrap();
+        w.insert(e, Position { x: 1.0, y: 2.0 }).unwrap();
+    }
+    app.step_frames(90, 1.0 / 60.0);
+    assert!(plugin
+        .server()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .replay_status()
+        .is_some());
+    // The session ends: nothing calls `finish_replay`.
+    drop(app);
+    drop(plugin);
+    let bytes = file.0.lock().unwrap().clone();
+    let reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), &registry).unwrap();
+    assert!(!reader.recovered(), "the index was written");
+}
+
+/// A replay file whose writes wait while its gate is shut.
+#[derive(Clone, Default)]
+struct GatedFile(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl GatedFile {
+    fn shut(&self, shut: bool) {
+        *self.0 .0.lock().unwrap() = shut;
+        self.0 .1.notify_all();
+    }
+}
+
+impl std::io::Write for GatedFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let (shut, open) = &*self.0;
+        let _guard = open.wait_while(shut.lock().unwrap(), |shut| *shut).unwrap();
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// REPL-30: finishing waits for the writer only as long as it is told to. A writer stuck in its
+/// sink is reported as an error and left to end on its own.
+#[test]
+fn a_stuck_replay_writer_is_reported_not_waited_on() {
+    use euc_replication::{ReplayDesc, ReplayRequest, ReplicationError, WhenBehind};
+    let net = LoopbackNet::new();
+    let (world, endpoint, events) = host_parts(true, &net, SERVER_PORT);
+    let registry = Arc::new(builder().finish(&mut world.lock().unwrap()).unwrap());
+    let host = ReplicationHost::new(
+        Arc::clone(&world),
+        Arc::clone(&endpoint),
+        Arc::clone(&events),
+        registry,
+    )
+    .unwrap();
+    let mut app = App::new(AppDesc {
+        tick_rate: 60,
+        ..AppDesc::default()
+    })
+    .unwrap();
+    let start = NetClock::Simulated { start: START };
+    app.add_plugin(&TransportPlugin::new(endpoint, events, start))
+        .unwrap();
+    let plugin = ReplicationPlugin::new(NetRole::DedicatedServer, host).unwrap();
+    app.add_plugin(&plugin).unwrap();
+    let file = GatedFile::default();
+    let mut d = ReplayDesc::new(79);
+    d.when_behind = WhenBehind::Wait;
+    world
+        .lock()
+        .unwrap()
+        .insert_resource(ReplayRequest::new(d, file.clone()));
+    app.step_frames(30, 1.0 / 60.0);
+    file.shut(true);
+    let server = plugin.server().unwrap();
+    let finished = server
+        .lock()
+        .unwrap()
+        .finish_replay_within(Some(std::time::Duration::from_millis(50)));
+    match finished {
+        Some(Err(ReplicationError::ReplayIo(why))) => {
+            assert!(why.contains("did not finish within 50 ms"), "{why}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // The detached writer ends once its sink lets it.
+    file.shut(false);
+}
+
 #[test]
 fn the_plugin_records_only_with_the_setting_on_and_a_sink() {
     let (ticks, bytes) = plugin_recording(true, true, false);

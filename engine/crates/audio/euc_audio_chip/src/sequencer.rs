@@ -32,6 +32,10 @@ const MAX_TAIL_FRAMES: u64 = 120;
 
 /// A pitch register value for each of the twelve notes, C to B, at the lowest octave. A note
 /// at octave `n` shifts it right `n - 1` places and adds 2048.
+///
+/// Provenance (AUD-14): equal-tempered pitch registers for C2 to B2, each within one of
+/// 2048 − 131072 / f, with f the note's frequency in Hz (A4 = 440 Hz), stored with the top five
+/// bits set. `note_table_is_equal_tempered` checks every entry against that formula.
 pub const NOTE_TABLE: [u16; 12] = [
     0xF82C, 0xF89D, 0xF907, 0xF96B, 0xF9CA, 0xFA23, 0xFA77, 0xFAC7, 0xFB12, 0xFB58, 0xFB9B, 0xFBDA,
 ];
@@ -1093,10 +1097,15 @@ mod tests {
             track(ChipChannel::Wave, 22),
             track(ChipChannel::Noise, 27),
         ];
-        s.waves = vec![[
-            0, 2, 4, 6, 8, 10, 12, 14, 15, 15, 15, 14, 14, 13, 13, 12, 12, 11, 10, 9, 8, 7, 6, 5,
-            4, 4, 3, 3, 2, 2, 1, 1,
-        ]];
+        // A computed triangle, 0 up to 15 and back down (AUD-14: no third party's wave data).
+        s.waves = vec![std::array::from_fn(|i| {
+            let i = i as u8;
+            if i < 16 {
+                i
+            } else {
+                31 - i
+            }
+        })];
         s.drums = vec![
             vec![
                 NoiseNote {
@@ -1124,6 +1133,22 @@ mod tests {
             ],
         ];
         s
+    }
+
+    #[test]
+    fn note_table_is_equal_tempered() {
+        for (i, register) in NOTE_TABLE.iter().enumerate() {
+            assert_eq!(
+                register >> 11,
+                0b11111,
+                "note {i}: the top five bits are set"
+            );
+            // C2 is 33 semitones below A4.
+            let f = 440.0 * 2f64.powf((i as f64 - 33.0) / 12.0);
+            let want = 2048.0 - 131072.0 / f;
+            let got = f64::from(register & 0x7ff);
+            assert!((got - want).abs() <= 1.0, "note {i}: {got} against {want}");
+        }
     }
 
     fn hash(samples: &[f32]) -> u64 {

@@ -425,23 +425,44 @@ impl JoinGate {
 pub struct KeyFileError(pub String);
 
 /// Reads a key file: exactly 32 raw bytes. A symlink is refused and, on Unix, so is a file any
-/// group or other bit can reach (ONLN-02's dev key rules).
+/// group or other bit can reach (ONLN-02's dev key rules). The file is opened once, the rules are
+/// checked on the open file, and at most 33 bytes are read (ONLN-22): on Unix, a path swapped for
+/// another file or a symlink between the first look and the open is refused, because the open
+/// file's device and inode must be the ones the first look saw.
 pub fn read_key_file(path: &Path) -> Result<[u8; JOIN_KEY_BYTES], KeyFileError> {
+    read_key_file_with(path, || {})
+}
+
+/// [`read_key_file`], calling `between` after the first look and before the open, so a test can
+/// swap the file there.
+fn read_key_file_with(
+    path: &Path,
+    between: impl FnOnce(),
+) -> Result<[u8; JOIN_KEY_BYTES], KeyFileError> {
     let fail = |what: &str| KeyFileError(format!("{}: {what}", path.display()));
-    let meta = std::fs::symlink_metadata(path).map_err(|err| fail(&err.to_string()))?;
-    if meta.file_type().is_symlink() {
+    let first = std::fs::symlink_metadata(path).map_err(|err| fail(&err.to_string()))?;
+    if first.file_type().is_symlink() {
         return Err(fail("is a symlink"));
     }
+    between();
+    let file = std::fs::File::open(path).map_err(|err| fail(&err.to_string()))?;
+    let meta = file.metadata().map_err(|err| fail(&err.to_string()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.dev(), meta.ino()) != (first.dev(), first.ino()) {
+            return Err(fail("changed while it was opened"));
+        }
         if meta.permissions().mode() & 0o077 != 0 {
             return Err(fail("others can read it; it must be mode 0600"));
         }
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_to_end(&mut bytes))
+    if !meta.is_file() {
+        return Err(fail("is not a regular file"));
+    }
+    let mut bytes = Vec::with_capacity(JOIN_KEY_BYTES + 1);
+    file.take(JOIN_KEY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| fail(&err.to_string()))?;
     bytes
         .as_slice()
@@ -696,6 +717,41 @@ mod tests {
             assert!(read_key_file(&link).unwrap_err().0.contains("symlink"));
         }
         assert!(read_key_file(&dir.join("missing.key")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_oversized_key_file_is_refused_after_a_bounded_read() {
+        let dir = temp("oversized");
+        let big = dir.join("big.key");
+        write_mode(&big, &vec![7; 1 << 20], 0o600);
+        let err = read_key_file(&big).unwrap_err();
+        assert!(err.0.contains("is not 32 bytes"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_in_after_the_check_is_refused() {
+        let dir = temp("swap");
+        let key = dir.join("swap.key");
+        let open = dir.join("open.key");
+        write_mode(&open, &[5; 32], 0o644);
+        // A symlink to a file others can read, swapped in after the first look.
+        write_mode(&key, &[9; 32], 0o600);
+        let err = read_key_file_with(&key, || {
+            std::fs::remove_file(&key).unwrap();
+            std::os::unix::fs::symlink(&open, &key).unwrap();
+        })
+        .unwrap_err();
+        assert!(err.0.contains("changed while it was opened"), "{err}");
+        // A private regular file swapped in is refused too: it is not the file that was checked.
+        std::fs::remove_file(&key).unwrap();
+        write_mode(&key, &[9; 32], 0o600);
+        let other = dir.join("other.key");
+        write_mode(&other, &[6; 32], 0o600);
+        let err = read_key_file_with(&key, || std::fs::rename(&other, &key).unwrap()).unwrap_err();
+        assert!(err.0.contains("changed while it was opened"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -22,6 +22,10 @@ serde_json = { workspace = true }
 ron = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+# tests/binary_alloc.rs bounds what a damaged input makes `from_binary` ask for (REFL-13).
+euc_memory = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

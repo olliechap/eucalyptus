@@ -151,6 +151,9 @@ pub struct PredictionStats {
     pub spawns_expired: u64,
     /// Predicted despawns a server state at or after the despawn tick overruled.
     pub despawns_overruled: u64,
+    /// Predicted bodies a rollback could not restore because they were gone by then (a server
+    /// despawn inside the window); the other bodies were restored (NETC-24).
+    pub bodies_gone: u64,
 }
 
 /// One predicted tick's history.
@@ -298,6 +301,9 @@ pub struct PredictionClient {
     mapped: Vec<u32>,
     late: u32,
     stats: PredictionStats,
+    /// The bodies of a history slot that still exist, for a restore (NETC-24); kept so a
+    /// rollback allocates nothing once it has grown.
+    present: PhysicsSnapshot,
     last: ReconcileReport,
     /// Before a rollback, for the visual error.
     before: ColumnSnapshot,
@@ -361,6 +367,7 @@ impl PredictionClient {
             mapped: Vec::new(),
             late: 0,
             stats: PredictionStats::default(),
+            present: PhysicsSnapshot::default(),
             last: ReconcileReport::default(),
             before: ColumnSnapshot::new(),
             bodies: Vec::new(),
@@ -1207,20 +1214,26 @@ impl PredictionClient {
             .unwrap_or_default()
     }
 
-    /// Puts the world's predicted components and bodies back to the history at `tick`.
-    fn restore(&self, world: &mut World, tick: u64) -> bool {
-        let Some(slot) = self.slot(tick) else {
+    /// Puts the world's predicted components and bodies back to the history at `tick`. A body
+    /// gone since that tick is left out and counted in `bodies_gone`; the others are restored
+    /// (NETC-24).
+    fn restore(&mut self, world: &mut World, tick: u64) -> bool {
+        let index = self.slot_index(tick);
+        let slot = &self.ring[index];
+        if slot.tick != Some(tick) {
             return false;
-        };
+        }
         if let Err(e) = world.restore_columns(&slot.columns) {
             tracing::warn!("netcode: prediction history restore failed: {e}");
             return false;
         }
         if slot.has_bodies
             && let Some(physics) = world.resource_mut::<PhysicsWorld>()
-            && let Err(e) = physics.restore(&slot.bodies)
         {
-            tracing::warn!("netcode: predicted bodies restore failed: {e}");
+            match physics.restore_present(&slot.bodies, &mut self.present) {
+                Ok(gone) => self.stats.bodies_gone += u64::from(gone),
+                Err(e) => tracing::warn!("netcode: predicted bodies restore failed: {e}"),
+            }
         }
         true
     }

@@ -551,9 +551,9 @@ mod tests {
 
     #[test]
     fn names_in_braces_are_filled_and_unknown_ones_stay() {
-        let d = Dialogue::line("{PLAYER}'s house, near {NOBODY}'s {")
-            .fill(|n| (n == "PLAYER").then(|| "ASH".to_string()));
-        assert_eq!(d.lines[0].text, "ASH's house, near {NOBODY}'s {");
+        let d = Dialogue::line("{PLAYER} waits by {NOBODY}'s {")
+            .fill(|n| (n == "PLAYER").then(|| "Player 1".to_string()));
+        assert_eq!(d.lines[0].text, "Player 1 waits by {NOBODY}'s {");
     }
 
     #[test]

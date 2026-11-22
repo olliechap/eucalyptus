@@ -51,7 +51,7 @@ pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
 pub use ir::{CapabilitySet, GraphProgram, HostCapability, PinRegister};
 pub use plugin::{
     GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
-    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC,
+    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC, PLUGIN_TYPE_NAME_SYMBOL,
 };
 
 /// Setting key: hot reload on or off.

@@ -278,10 +278,38 @@ pub struct DynLib {
     lib: libloading::Library,
 }
 
+/// The symbols a plugin library exports for [`DynLib::create_plugin`].
+#[derive(Clone, Copy, Debug)]
+pub struct PluginSymbols<'a> {
+    /// A [`PluginHeader`] static.
+    pub header: &'a [u8],
+    /// The entry point, `fn() -> Box<T>`.
+    pub create: &'a [u8],
+    /// `fn() -> &'static str`, returning `std::any::type_name::<T>()` as the library sees it.
+    pub type_name: &'a [u8],
+}
+
+/// A value made by a plugin library's entry point, holding that library. The value's code lives
+/// in the library: fields drop in declaration order, so the value always drops first, and no
+/// caller can keep it past the library.
+pub struct PluginInstance<T: ?Sized> {
+    value: Box<T>,
+    _lib: DynLib,
+}
+
+impl<T: ?Sized> std::ops::Deref for PluginInstance<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
 /// `PluginHeader::magic`: "EUCP".
 pub const PLUGIN_MAGIC: u32 = u32::from_le_bytes(*b"EUCP");
 
-/// The C-layout header a plugin library exports as a static, read before any of its code runs.
+/// The C-layout header a plugin library exports as a static, read before the host calls into the
+/// library (the loader has already run the library's initialisers by then).
 /// `abi_version` names the entry point's signature and `fingerprint` the build (toolchain,
 /// target, profile, flags and dependency lock), which must equal the host's.
 #[repr(C)]
@@ -324,20 +352,24 @@ impl DynLib {
         }
     }
 
-    /// Calls the Rust-ABI entry point `create`, `fn() -> Box<T>`, once the [`PluginHeader`]
-    /// named `header` matches `expected` exactly. The boxed value's code lives in this library:
-    /// drop it before `self`.
+    /// Calls the Rust-ABI entry point `symbols.create`, `fn() -> Box<T>`, once the
+    /// [`PluginHeader`] named `symbols.header` matches `expected` exactly and the library's
+    /// `symbols.type_name`, `fn() -> &'static str`, names the same `T` as the host's
+    /// [`std::any::type_name`]. The library moves into the returned [`PluginInstance`], which
+    /// drops the boxed value, whose code lives in the library, before the library (SCRIPT-13).
     ///
     /// A header proves the library was built by the same toolchain, flags and dependency lock
-    /// as the host, so Rust types have the same layout on both sides; `abi_version` fixes the
-    /// entry point's signature, so a caller names one `T` per ABI version.
+    /// as the host, so Rust types have the same layout and the same type names on both sides;
+    /// `abi_version` fixes the signatures of `create` and `type_name`. The type name check is
+    /// defence in depth beside the header: it compares names, which are not unique (two
+    /// versions of one crate in a lock give the same name), so it catches a caller naming a
+    /// different `T` by mistake but does not prove the types are one.
     pub fn create_plugin<T: ?Sized>(
-        &self,
-        header: &[u8],
-        create: &[u8],
+        self,
+        symbols: &PluginSymbols<'_>,
         expected: &PluginHeader,
-    ) -> Result<Box<T>, PlatformError> {
-        let found = self.plugin_header(header)?;
+    ) -> Result<PluginInstance<T>, PlatformError> {
+        let found = self.plugin_header(symbols.header)?;
         if found.magic != PLUGIN_MAGIC {
             return Err(PlatformError::Load("not a plugin header".into()));
         }
@@ -353,16 +385,34 @@ impl DynLib {
                     .into(),
             ));
         }
+        let host = std::any::type_name::<T>();
+        // SAFETY: the header matched, and its ABI version defines `type_name` as
+        // `fn() -> &'static str` built by the host's toolchain. The returned text lives in the
+        // library, which stays loaded while it is compared here, and is not kept.
+        let same_type = unsafe {
+            let symbol: libloading::Symbol<fn() -> &'static str> = self
+                .lib
+                .get(symbols.type_name)
+                .map_err(|err| PlatformError::Load(err.to_string()))?;
+            symbol() == host
+        };
+        if !same_type {
+            return Err(PlatformError::Load(format!(
+                "the plugin's entry point does not return {host}"
+            )));
+        }
         // SAFETY: the header matched: same toolchain, target, flags and dependency lock, and
-        // the ABI version that defines `create` as `fn() -> Box<T>` for this `T`. The library
-        // stays loaded for the lifetime of `self`, and the doc says the box must go first.
-        unsafe {
+        // the ABI version that defines `create` as `fn() -> Box<T>`; the library's own
+        // `type_name` names this `T`. The box moves into a `PluginInstance` beside the library,
+        // and its field order drops the box first.
+        let value = unsafe {
             let symbol: libloading::Symbol<fn() -> Box<T>> = self
                 .lib
-                .get(create)
+                .get(symbols.create)
                 .map_err(|err| PlatformError::Load(err.to_string()))?;
-            Ok(symbol())
-        }
+            symbol()
+        };
+        Ok(PluginInstance { value, _lib: self })
     }
 
     /// Calls a nullary `extern "C"` symbol that returns `u32`.

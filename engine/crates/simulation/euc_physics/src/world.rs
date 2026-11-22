@@ -2649,6 +2649,56 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// [`PhysicsWorld::restore`] of the bodies and joints of a body-state snapshot that still
+    /// exist with the same kind (NETC-24). A body or joint removed since the snapshot, such as
+    /// the body of an entity despawned inside a rollback window, is left out instead of refusing
+    /// the whole restore. What is restored is written to `present` first (cleared, keeping its
+    /// buffers, so a caller that keeps one allocates nothing once it has grown). Returns how many
+    /// bodies were left out. A full snapshot restores as [`PhysicsWorld::restore`] does and
+    /// leaves out none.
+    pub fn restore_present(
+        &mut self,
+        snapshot: &PhysicsSnapshot,
+        present: &mut PhysicsSnapshot,
+    ) -> Result<u32, PhysicsError> {
+        let Content::Bodies(states) = &snapshot.content else {
+            return self.restore(snapshot).map(|()| 0);
+        };
+        let mut kept = match std::mem::take(&mut present.content) {
+            Content::Bodies(kept) => kept,
+            Content::Full(_) => BodyStates::default(),
+        };
+        kept.bodies.clear();
+        kept.joints.clear();
+        let mut gone = 0u32;
+        for body in &states.bodies {
+            let same = self
+                .state
+                .body_meta
+                .get(&body.handle)
+                .is_some_and(|meta| meta.kind == body.kind)
+                && self.state.bodies.get(raw_body(body.handle)).is_some();
+            if same {
+                kept.bodies.push(*body);
+            } else {
+                gone += 1;
+            }
+        }
+        let joints = &self.state.impulse_joints;
+        kept.joints.extend(
+            states
+                .joints
+                .iter()
+                .copied()
+                .filter(|j| joints.get(raw_joint(*j)).is_some()),
+        );
+        present.tick = snapshot.tick;
+        present.layout = snapshot.layout;
+        present.content = Content::Bodies(kept);
+        self.restore(present)?;
+        Ok(gone)
+    }
+
     /// Checks every body and joint first, so a refused snapshot changes nothing; then sets each
     /// body's state. Both passes walk the body metadata beside the snapshot's bodies, which are
     /// in handle order, and reach the backend's bodies by arena index.

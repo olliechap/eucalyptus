@@ -1352,7 +1352,7 @@ Gate: the write-policy tests of APIPE-09 against a loopback server, and the remo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Scope.** `pub fn build_meshlets(mesh: &MeshIr)` (`mesh.rs`, around line 89) passes
 `mesh.indices` to `meshopt::build_meshlets` without `mesh.validate()`, and meshopt's safe
@@ -1364,6 +1364,8 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 (`reviews/done-sweep/batch1-ruling-b.md` B11).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (meshlets), APIPE-07.
+
+**Built (review).** `build_meshlets` returns an empty `Meshlets` when `MeshIr::validate` fails, so no index past the last vertex reaches meshoptimizer's C builder. It also skips a submesh whose index count is not whole triangles (4 + 2 passes `validate`, whose check is on the total), since meshoptimizer asserts it and the assert aborts debug and tool builds (review M1, `reviews/p3b-batch1-pr559-review.md`). Tests: `an_index_past_the_last_vertex_gives_no_meshlets`, `a_submesh_that_is_not_whole_triangles_is_skipped`.
 
 ### APIPE-24 Decoded-image budget per scene and a bounded worker read
 

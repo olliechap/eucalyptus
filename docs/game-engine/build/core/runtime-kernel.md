@@ -1029,7 +1029,7 @@ stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | KERN-08 | todo |
+| P3b | XS | KERN-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A5). `entered` and `exited`
 are single slots (`states.rs`:16 to :17), so two changes in one frame, such as `replace(Loading)`
@@ -1039,6 +1039,24 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 **Tests.** Two replaces in one frame report both exits and both entries in order.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 21).
+
+**Built (review).** `AppStates` keeps `entered` and `exited` and adds `entries()` and `exits()`, every state entered and exited this frame in order, cleared by `next_frame`. Test: `two_replaces_in_one_frame_report_both_exits_and_both_entries_in_order`.
+
+### KERN-27 A plugin shutdown hook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | KERN-26 | todo |
+
+**Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P5). Give `Plugin` a
+`shutdown` hook the app runs in reverse plugin order when it exits, within the spec's 2 s drain
+limit (item 15). REPL-30 finishes a running replay when `ReplicationServer` is dropped because no
+such hook exists; move that finish into the hook and keep the drop as a backstop.
+
+**Tests.** Plugins see `shutdown` once, in reverse order, on a normal exit; a replay recorded by a
+headless server is finished by the hook, not the drop.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 15).
 
 ## Module rules for implementers
 

@@ -3011,7 +3011,7 @@ the field; `exclude` and `public` each clear it; nested types are read.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-09 | todo |
+| P3b | S | REPL-09 | review |
 
 **Goal.** The server plugin calls `finish_replay` when the session or the app shuts down, with a
 bounded wait for the writer that never blocks for ever. Today a server that ends a match
@@ -3024,6 +3024,8 @@ is not `recovered`.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** The wait is bounded, and a writer that fails is reported, not waited on.
+
+**Built (review).** `ReplicationServer` finishes a running recording when it is dropped, which is how a session ends and how its app shuts down today: the kernel has no plugin shutdown hook yet (runtime kernel spec item 15). The wait is bounded by `REPLAY_SHUTDOWN_WAIT` (2 s, the kernel spec's hard limit on draining at shutdown) through the new `finish_replay_within(limit)`; a writer that failed or is still busy then is reported with a warning, and a busy one is left to end on its own (the writer thread closes a channel as it ends, which the finish waits on with `recv_timeout`). Tests: `a_recording_is_finished_when_the_app_shuts_down` (the app and the plugin are dropped with nothing calling `finish_replay`; the file opens and is not `recovered`; with the drop's finish taken out it is) and `a_stuck_replay_writer_is_reported_not_waited_on` (a sink that blocks: the finish returns `ReplayIo` "did not finish within 50 ms"). The limit covers the whole finish (review M2, `reviews/p3b-batch1-pr559-review.md`): in Wait mode the last chunk's hand-over does not wait for a free buffer either (with none free the recording stops, as in Stop mode), so a drained pool cannot block the drop; test `a_bounded_finish_does_not_wait_for_a_buffer` (with the hand-over's bound taken out it hangs). The kernel hook that should own this finish is KERN-27.
 
 ### REPL-31 Paced mass enter
 

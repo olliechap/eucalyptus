@@ -293,7 +293,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Scope.** The test `names_in_braces_are_filled_and_unknown_ones_stay`
 (`euc_narrative/src/dialogue.rs`:553 to 557) fills `{PLAYER}` with a game's default player name
@@ -304,6 +304,8 @@ tokens. The text predates NARR-01 (it came with an earlier side game's import). 
 Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 
 **Spec.** [narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) (dialogue).
+
+**Built (review).** The token-fill test uses neutral text: `"{PLAYER} waits by {NOBODY}'s {"` filled with `"Player 1"`, with the same filled and unfilled assertions.
 
 ## Module rules for implementers
 
