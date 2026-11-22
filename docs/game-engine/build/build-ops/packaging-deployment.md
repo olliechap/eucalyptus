@@ -472,7 +472,7 @@ them outside the project, and `executable` has no `starts_with(root)` check, so 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | PKG-20 | review |
+| P3b | XS | PKG-20 | done |
 
 **Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-20 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B8).
 `files_under` (`verify.rs`) lists a symlink as a file and `copy_in` (`pack.rs`) uses
@@ -482,6 +482,27 @@ any entry whose canonical path is not under the project root, or refuse links ou
 
 **Tests.** A link in `cooked/` to a file outside the project fails `package_pack`, and no copy of
 the host file is written.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B7, on #574 (merged as 92133822) with `ci-logs/pkg21-oldcode-f067433.log` (fails on the old code at log lines :6 to :8, the panic at `agent_surface.rs`:578) and `ci-logs/pkg21-targeted-e7a865c.log` (passes, with fmt, clippy and the `euc_package`, `euc_engine_mcp` and `euc_client` tests); PKG-22 filed; the Done when line added. Every dependency is `done`.
+
+### PKG-22 Package walk: directory links and notices reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | PKG-21 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PKG-21 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B7), from the decision
+maker's two notes on #574; they are outside PKG-21's threat model, so not security items.
+- A link to a directory inside the root is listed as a file, and `copy_in` then fails on it.
+  Either walk it, guarding against cycles, or refuse it with a clear error.
+- `notices.rs` reads dependency licence files from Cargo metadata with no containment check.
+  Bound those reads to the registry or the workspace.
+
+**Tests.** One per case.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 

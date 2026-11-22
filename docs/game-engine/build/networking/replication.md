@@ -1987,7 +1987,7 @@ What it does is in the spec's Implementation status; the figures are here. `Join
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-07 | review |
+| P3b | S | REPL-07 | done |
 
 **Goal.** `repl.*` tools (per-entity bandwidth, relevancy for a client, priorities) and per-component
 bandwidth goldens that flag outliers.
@@ -2022,6 +2022,8 @@ the Agent surface table's output to its shape.
   `per_component_bandwidth_golden_names_outliers`; the unit test of `bandwidth_outliers`.
 - **Left out.** `force_relevant`, `desync_report`, `encode_preview` and the replay commands
   (REPL-09), and `by_entity_top20`, which needs a per-entity count on the send path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A9, with REPL-37 filed and a line added to REPL-12; record `reviews/done-sweep/REPL-11.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### REPL-14 Visibility policy hook
 
@@ -2071,6 +2073,8 @@ policy, which keeps its own 150 ms hysteresis.
 
 **Scope.** Build packets in parallel, sharing REPL-04's per-tick serialise-once cache across workers. Gate:
 `bench_repl_150x60`, `bench_repl_48x128`.
+
+**From REPL-11** (delegated review, Decision Maker, 2026-11-22). Include REPL-11's per-component accounting in the critical-path measurement.
 
 **From REPL-04.** Per-client records are dense since REPL-21; keep them within the views memory budget at 150
 clients.
@@ -2955,6 +2959,24 @@ clock, keeps recording; one stalled past it stops once and says why.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
 
+### REPL-37 Replication tooling follow-ups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-11 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the REPL-11 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A9, F2), from three items
+REPL-11 left open.
+- The Goal's per-entity bandwidth (`by_entity_top20`), which was left out.
+- The PR #389 review's N1: release `bench_repl` figures before and after the always-on
+  per-component accounting.
+- Its N2: the last relevancy policy verdict per (client, entity), under `tools`.
+
+**Tests.** `client_stats` lists the top 20 entities by bytes; the verdict tool returns the last
+verdict for a known pair and an error for an unknown one; the bench figures are logged.
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (agent surface).
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.
@@ -3027,7 +3049,7 @@ the field; `exclude` and `public` each clear it; nested types are read.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-09 | review |
+| P3b | S | REPL-09 | done |
 
 **Goal.** The server plugin calls `finish_replay` when the session or the app shuts down, with a
 bounded wait for the writer that never blocks for ever. Today a server that ends a match
@@ -3042,6 +3064,8 @@ is not `recovered`.
 **Review.** The wait is bounded, and a writer that fails is reported, not waited on.
 
 **Built (review).** `ReplicationServer` finishes a running recording when it is dropped, which is how a session ends and how its app shuts down today: the kernel has no plugin shutdown hook yet (runtime kernel spec item 15). The wait is bounded by `REPLAY_SHUTDOWN_WAIT` (2 s, the kernel spec's hard limit on draining at shutdown) through the new `finish_replay_within(limit)`; a writer that failed or is still busy then is reported with a warning, and a busy one is left to end on its own (the writer thread closes a channel as it ends, which the finish waits on with `recv_timeout`). Tests: `a_recording_is_finished_when_the_app_shuts_down` (the app and the plugin are dropped with nothing calling `finish_replay`; the file opens and is not `recovered`; with the drop's finish taken out it is) and `a_stuck_replay_writer_is_reported_not_waited_on` (a sink that blocks: the finish returns `ReplayIo` "did not finish within 50 ms"). The limit covers the whole finish (review M2, `reviews/p3b-batch1-pr559-review.md`): in Wait mode the last chunk's hand-over does not wait for a free buffer either (with none free the recording stops, as in Stop mode), so a drained pool cannot block the drop; test `a_bounded_finish_does_not_wait_for_a_buffer` (with the hand-over's bound taken out it hangs). The kernel hook that should own this finish is KERN-27.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A10 (built in 96af1d93); record `reviews/done-sweep/REPL-30.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### REPL-31 Paced mass enter
 

@@ -390,7 +390,7 @@ music: each renders on its own chip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Scope.** The test fixture's wave table in `tests::tune()` (`euc_audio_chip/src/sequencer.rs`:1096
 to 1099) is a third-party game's data (all 32 nibbles of a published disassembly's first wave
@@ -401,7 +401,11 @@ Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/ba
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (chip synth, `euc_audio_chip`).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_audio_chip`; `cargo run -p xtask -- ci`.
+
 **Built (review).** The chip sequencer test's wave table is a computed triangle (0 to 15 and back); every test still passes on it. `NOTE_TABLE` carries its provenance (equal-tempered registers, 2048 − 131072 / f, C2 to B2), and `note_table_is_equal_tempered` checks every entry within one of the formula.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5 (built in 96af1d93), with the Done when line added; record `reviews/done-sweep/AUD-14.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### AUD-15 Stream ring bounds and budget
 

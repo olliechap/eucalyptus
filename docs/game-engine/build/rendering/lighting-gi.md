@@ -321,7 +321,7 @@ matches the capture's prefiltered radiance, and is sharper than the L2 SH run by
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | LGT-05 | review |
+| P3b | S | LGT-05 | done |
 
 **Goal.** A disc light gives a finite result and no more than its true form factor (within a stated
 bound) at points near its plane, on the GPU and the CPU twin. The design's guard ("when
@@ -344,7 +344,11 @@ N2's golden rule applies if a measured FLIP moves.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (area lights).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_lighting`; `cargo run -p xtask -- ci`.
+
 **Built (review).** Both twins have the design's guard: a disc gives 0 at points closer than `DISC_PLANE_GUARD_M` (1e-5 m) to its plane, in `ltc::integral` and WGSL `area_integral`. Measured against a new f64 twin of the disc path (`ltc.rs` tests, N2's sweep of 20,000 points per offset with the diffuse lobe and table lobes), the error band came from the cubic solver, not from where the guard sits: the trigonometric form gives the two small roots as differences against `shift`, and they cancel. Before, the largest |f32 − f64| was 8.6e-3 to 4.8e-2 at every offset from 0 to 1e-2 m. `cubic_roots` (both twins) now keeps the trigonometric root of largest magnitude and takes the other two from Vieta's formulas (their product −c0/R and sum (c1 − product)/R, solved stably). After that, the largest error is 1.3e-6 to 9.3e-6 at offsets from 3e-5 to 1e-3 m, 6.4e-5 at 1e-2 m and 5.9e-4 at 3e-3 m (one point near the horizon clip, about 0.1% of its value), with no non-finite results. So no guard scaled to `|c − p|` is proposed, and the binding 1e-5 m stays. Tests: `disc_in_its_plane_gives_zero` (a rotated disc, points within 1e-5 m of its plane, exactly 0 one- and two-sided through `area_radiance`), `disc_near_its_plane_tracks_f64` (offsets 1e-6 to 1e-2 m, finite and within the measured band × 1.3; the ignored `measure_disc_near_plane_band` prints it), and on the GPU test 6 (`area_lights_shade_as_the_cpu_twin_predicts`) asserts every floor pixel is finite. FLIP under N2's rule, lavapipe, before and after: rect_rough, rect_glossy, rect_metal and two_sided_vertical unchanged (full 0.0161, 0.0158, 0.0245, 0.0136; ROI 0.0226, 0.0243, 0.0402, 0.0220); disc_glossy full 0.0154 → 0.0157 (bound 0.021 holds, ×1.3 still rounds to it), ROI 0.0382 unchanged; the sign unchanged. No bound or tolerance moved.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/LGT-18.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ## Module rules for implementers
 

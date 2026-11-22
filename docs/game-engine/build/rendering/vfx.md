@@ -954,7 +954,7 @@ pub const EXAMPLE_VOLUME_EFFECT: &str; // `volume.example`, declares `volume_ext
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | REND-19 | review |
+| P3c | S | REND-19 | done |
 
 **Goal.** A 2D game spawns and steps sparks, debris, dust and smoke on its own tick from seeded
 streams, and pushes them to the canvas as pixel-snapped quads with REND-19's blend modes, from a
@@ -1127,6 +1127,8 @@ determinism lints (N2); launch headings use `euc_math::det` (N4). Added tests:
 `retiring_keeps_the_survivors_in_spawn_order` (N3). Follow-ups: an `euc_vfx_canvas` row in
 `server::LEAN` (N5); the floor rule in `euc_math`, shared by the camera, sprites and particles, a
 per-kind draw scale, and age offsets for spawns within one emitter step (N6).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A5, with the architect sign-off for `engine/layers.ron` (`reviews/vfx19-pr267-review.md`:9 and :164) and the commands outside ci in `ci-logs/done-sweep/extra-b22.log` (exit 0, clean); record `reviews/done-sweep/VFX-19.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### VFX-21 Measure the reserved instance pool
 

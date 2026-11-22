@@ -1367,7 +1367,7 @@ Gate: the write-policy tests of APIPE-09 against a loopback server, and the remo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Scope.** `pub fn build_meshlets(mesh: &MeshIr)` (`mesh.rs`, around line 89) passes
 `mesh.indices` to `meshopt::build_meshlets` without `mesh.validate()`, and meshopt's safe
@@ -1380,7 +1380,11 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (meshlets), APIPE-07.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
 **Built (review).** `build_meshlets` returns an empty `Meshlets` when `MeshIr::validate` fails, so no index past the last vertex reaches meshoptimizer's C builder. It also skips a submesh whose index count is not whole triangles (4 + 2 passes `validate`, whose check is on the total), since meshoptimizer asserts it and the assert aborts debug and tool builds (review M1, `reviews/p3b-batch1-pr559-review.md`). Tests: `an_index_past_the_last_vertex_gives_no_meshlets`, `a_submesh_that_is_not_whole_triangles_is_skipped`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5 (built in 96af1d93), with the Done when line added; record `reviews/done-sweep/APIPE-23.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### APIPE-24 Decoded-image budget per scene and a bounded worker read
 

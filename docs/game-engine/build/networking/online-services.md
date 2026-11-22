@@ -698,7 +698,7 @@ required; Everything needed to be fully operational (Sanctions, Keys).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02, TELE-10 | review |
+| P3b | S | ONLN-02, TELE-10 | done |
 
 **Goal.** Telemetry stores each account's data in that account's residency region, which online
 services owns. `LoginResponse` returns the account's data residency region beside the telemetry
@@ -758,6 +758,8 @@ the documented call; `FakeConfig::residency_region`; `euc_online::valid_residenc
 `residency_region_rule_matches_telemetry`. Debug output shows only whether a region is set. The
 contract suite gains four checks, run against the fake and the service, and the harness can set
 the region new accounts get.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A4, with its Review line's export and deletion check met (delegated; the design ruled in `reviews/onln13-expansion-review.md`:125, the code at `store.rs`:152 and :532) and the commands outside ci in `ci-logs/done-sweep/extra-b22.log` (exit 0, clean); record `reviews/done-sweep/ONLN-13.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### ONLN-14 Friends
 
