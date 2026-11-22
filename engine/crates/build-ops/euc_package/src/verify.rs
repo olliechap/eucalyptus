@@ -200,6 +200,14 @@ pub(crate) fn files_under(root: &Path) -> Result<Vec<String>, PackageError> {
                         root.display()
                     )));
                 }
+                // A link to a folder inside the root would be listed as one file and fail to
+                // copy; packages hold files, so it is refused by name (PKG-22).
+                if entry.path().is_dir() {
+                    return Err(PackageError::Invalid(format!(
+                        "{rel} in {} is a link to a folder; replace it with the folder itself",
+                        root.display()
+                    )));
+                }
             }
             out.push(rel);
         }

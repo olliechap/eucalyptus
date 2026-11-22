@@ -142,33 +142,57 @@ impl<T> Loaded<T> {
     }
 }
 
+/// The largest save [`load_or_quarantine`] reads: 16 MiB. A profile or settings file is a few
+/// KiB, so a larger file is damaged or not a save, and is set aside unread (PLAT-23).
+pub const MAX_SAVE_BYTES: u64 = 16 << 20;
+
 /// Reads a small save (a profile, a settings file) written with [`write_atomic`] and parses it
 /// with `parse`, setting aside a file that does not parse instead of failing (PLAT-14): a
-/// player whose save broke starts fresh and the broken file stays for a bug report. Read and
+/// player whose save broke starts fresh and the broken file stays for a bug report. A file over
+/// [`MAX_SAVE_BYTES`] is set aside the same way without being read whole (PLAT-23). Read and
 /// rename errors other than a missing file are returned. The format and its version field are
 /// the caller's: with RON, `parse` is `|b| ron::de::from_bytes::<Profile>(b)`.
 pub fn load_or_quarantine<T, E: std::fmt::Display>(
     path: &Path,
     parse: impl FnOnce(&[u8]) -> Result<T, E>,
 ) -> Result<Loaded<T>, PlatformError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
+    load_or_quarantine_capped(path, MAX_SAVE_BYTES, parse)
+}
+
+fn load_or_quarantine_capped<T, E: std::fmt::Display>(
+    path: &Path,
+    max_bytes: u64,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<Loaded<T>, PlatformError> {
+    use std::io::Read;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::Missing),
         Err(err) => return Err(PlatformError::io(path, err)),
     };
-    match parse(&bytes) {
-        Ok(v) => Ok(Loaded::Read(v)),
-        Err(err) => {
-            let mut bad = path.as_os_str().to_os_string();
-            bad.push(".bad");
-            let bad = PathBuf::from(bad);
-            fs::rename(path, &bad).map_err(|e| PlatformError::io(path, e))?;
-            Ok(Loaded::Quarantined {
-                reason: err.to_string(),
-                moved_to: bad,
-            })
+    // Read at most one byte past the cap: the length in the metadata can change under us, and a
+    // non-regular file has none, so the read itself is what is bounded.
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| PlatformError::io(path, err))?;
+    let reason = if bytes.len() as u64 > max_bytes {
+        Some(format!("the save is larger than {max_bytes} bytes"))
+    } else {
+        match parse(&bytes) {
+            Ok(v) => return Ok(Loaded::Read(v)),
+            Err(err) => Some(err.to_string()),
         }
-    }
+    };
+    drop(bytes);
+    let mut bad = path.as_os_str().to_os_string();
+    bad.push(".bad");
+    let bad = PathBuf::from(bad);
+    fs::rename(path, &bad).map_err(|e| PlatformError::io(path, e))?;
+    Ok(Loaded::Quarantined {
+        reason: reason.unwrap_or_default(),
+        moved_to: bad,
+    })
 }
 
 #[cfg(test)]
@@ -229,6 +253,37 @@ mod tests {
         let again = load_or_quarantine(&path, parse).unwrap();
         assert_eq!(again.or_else(|| 7), 7);
         assert_eq!(read_file(&bad).unwrap(), b"again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_save_is_set_aside_unread() {
+        let dir = scratch("oversize");
+        let path = dir.join("profile.ron");
+        let parsed = std::cell::Cell::new(false);
+        let parse = |_: &[u8]| -> Result<u32, String> {
+            parsed.set(true);
+            Ok(1)
+        };
+        write_atomic(&path, &[b'7'; 65]).unwrap();
+        let got = load_or_quarantine_capped(&path, 64, parse).unwrap();
+        let bad = dir.join("profile.ron.bad");
+        assert_eq!(
+            got,
+            Loaded::Quarantined {
+                reason: "the save is larger than 64 bytes".into(),
+                moved_to: bad.clone(),
+            }
+        );
+        assert!(!parsed.get(), "an oversized save must not reach the parser");
+        assert_eq!(read_file(&bad).unwrap().len(), 65);
+        // Exactly at the cap still reads.
+        write_atomic(&path, &[b'7'; 64]).unwrap();
+        assert_eq!(
+            load_or_quarantine_capped(&path, 64, parse).unwrap(),
+            Loaded::Read(1)
+        );
+        assert_eq!(MAX_SAVE_BYTES, 16 * 1024 * 1024);
         let _ = fs::remove_dir_all(&dir);
     }
 

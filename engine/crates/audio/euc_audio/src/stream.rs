@@ -20,6 +20,14 @@ pub(crate) struct StreamFeed {
     ended: Arc<AtomicBool>,
     /// The lead the ring is sized for, in frames.
     target_frames: usize,
+    /// The ring's and scratch buffer's bytes, charged to the audio memory budget while the
+    /// stream is open (AUD-15).
+    bytes: u64,
+}
+
+/// The ring frames a stream at `sample_rate` keeps for a lead of `buffer_ms`.
+fn ring_frames(sample_rate: u32, buffer_ms: u32) -> usize {
+    (u64::from(sample_rate) * u64::from(buffer_ms) / 1000).max(1) as usize
 }
 
 struct Fill {
@@ -32,6 +40,18 @@ struct Fill {
 }
 
 impl StreamFeed {
+    /// The bytes a stream of `channels` at `sample_rate` holds with a lead of `buffer_ms`:
+    /// its ring and its decode scratch, as `f32`.
+    pub fn bytes_for(channels: usize, sample_rate: u32, buffer_ms: u32) -> u64 {
+        let samples = (ring_frames(sample_rate, buffer_ms) + CHUNK_FRAMES) * channels;
+        samples as u64 * std::mem::size_of::<f32>() as u64
+    }
+
+    /// The bytes this stream holds, as [`StreamFeed::bytes_for`] counted them.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// A stream of `bytes` from frame `start`, filled before it returns, and the audio
     /// thread's end of it.
     pub fn open(
@@ -44,8 +64,7 @@ impl StreamFeed {
         let mut decoder = open_decoder(Arc::clone(bytes))?;
         let format = decoder.format();
         decoder.seek(start)?;
-        let target_frames =
-            (u64::from(format.sample_rate) * u64::from(buffer_ms) / 1000).max(1) as usize;
+        let target_frames = ring_frames(format.sample_rate, buffer_ms);
         let (producer, consumer) = channel(target_frames * format.channels);
         let ended = Arc::new(AtomicBool::new(false));
         let feed = Arc::new(Self {
@@ -60,6 +79,7 @@ impl StreamFeed {
             busy: AtomicBool::new(true),
             ended: Arc::clone(&ended),
             target_frames,
+            bytes: Self::bytes_for(format.channels, format.sample_rate, buffer_ms),
         });
         feed.refill();
         Ok((

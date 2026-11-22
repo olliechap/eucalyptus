@@ -17,7 +17,8 @@ use crate::AudioError;
 pub trait StreamDecoder: Send + 'static {
     fn format(&self) -> StreamFormat;
     /// Fills `out` with interleaved samples, whole frames only, and returns the frames
-    /// written. `Ok(0)` is the end of the media.
+    /// written. `Ok(0)` is the end of the media. `decode` must return the same frames however
+    /// `out` is sized; the soak's bit-identical guarantee depends on it.
     fn decode(&mut self, out: &mut [f32]) -> Result<usize, AudioError>;
     /// The next decode starts at `frame`, to the sample.
     fn seek(&mut self, frame: u64) -> Result<(), AudioError>;

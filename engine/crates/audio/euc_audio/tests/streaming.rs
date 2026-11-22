@@ -194,6 +194,33 @@ fn stream_soak_keeps_lead() {
 }
 
 #[test]
+fn rings_count_against_the_audio_budget() {
+    let stereo = encode_media(MediaCodec::ImaAdpcm, &signal(RATE as usize, 2, 5), 2, RATE).unwrap();
+    let encoded = stereo.len() as u64;
+    // 500 ms of 48 kHz stereo plus the 1,024-frame decode scratch, as f32.
+    let ring = ((RATE as u64 / 2 + 1024) * 2 * 4) as u64;
+    let config = AudioConfig {
+        max_streams: 8,
+        memory_budget_bytes: encoded * 2 + ring + ring / 2,
+        ..AudioConfig::default()
+    };
+    let (mut audio, _renderer) = AudioEngine::with_renderer(config).unwrap();
+    let music = audio.bus_named("music").unwrap();
+    let media = audio.load_media_streamed("loop", stereo, 0).unwrap();
+    audio.play_media(media, music, 0.5, true).unwrap();
+    audio.play_media(media, music, 0.5, true).unwrap();
+    audio.update();
+    let stats = audio.stats();
+    // One ring fits beside the media; the second voice waits virtual, not open.
+    assert_eq!((stats.streams, stats.virtual_voices), (1, 1), "{stats:?}");
+    assert_eq!(stats.stream_bytes, ring);
+    assert!(stats.media_bytes + stats.stream_bytes <= encoded * 2 + ring + ring / 2);
+    // With the ring open, a resident load that would only have fit without it is refused.
+    let tight = vec![0.0f32; (ring as usize) / 4];
+    assert!(audio.load_media("tight", &tight, 1, RATE).is_err());
+}
+
+#[test]
 fn streams_past_the_cap_wait_virtual_and_one_shots_end() {
     let (mut audio, mut renderer) = engine(2);
     let music = audio.bus_named("music").unwrap();

@@ -20,6 +20,13 @@ use serde_json::{json, Value};
 pub const GAMEPLAY_CONTENT_DIR: &str = "content";
 /// Deepest folder nesting searched under it.
 const MAX_DEPTH: usize = 16;
+/// The largest gameplay asset a tool reads: 1 MiB. Movement params and scenarios are a few KiB
+/// of RON (GAME-50).
+pub const MAX_GAMEPLAY_ASSET_BYTES: u64 = 1 << 20;
+
+fn is_gameplay_asset(name: &str) -> bool {
+    name.ends_with(MOVE_PARAMS_EXTENSION) || name.ends_with(SCENARIO_EXTENSION)
+}
 
 /// Gameplay tools over the project at `root`.
 pub struct GameplaySurface {
@@ -45,13 +52,17 @@ impl GameplaySurface {
                 if hidden {
                     continue;
                 }
-                if path.is_dir() {
+                // `file_type` does not follow links, so a linked folder is never walked into
+                // (GAME-50): no loop, and nothing outside `content/` is listed through it.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
                     if depth < MAX_DEPTH {
                         walk(&path, depth + 1, out);
                     }
-                } else {
-                    let name = path.to_string_lossy();
-                    if name.ends_with(MOVE_PARAMS_EXTENSION) || name.ends_with(SCENARIO_EXTENSION) {
+                } else if !kind.is_symlink() || path.is_file() {
+                    if is_gameplay_asset(&path.to_string_lossy()) {
                         out.push(path);
                     }
                 }
@@ -68,8 +79,19 @@ impl GameplaySurface {
         paths
     }
 
-    /// Reads a project-relative file, refusing paths that leave the root.
+    /// Reads a project-relative gameplay asset (`.move.ron` or `.scenario.ron`), refusing paths
+    /// that leave the root and files over [`MAX_GAMEPLAY_ASSET_BYTES`]. The checked, canonical
+    /// path is the one read (GAME-50).
     fn read(&self, relative: &str, pointer: &str) -> Result<String, ToolError> {
+        use std::io::Read;
+        if !is_gameplay_asset(relative) {
+            return Err(ToolError::invalid(
+                pointer,
+                format!(
+                    "a gameplay asset ends in `{MOVE_PARAMS_EXTENSION}` or `{SCENARIO_EXTENSION}`"
+                ),
+            ));
+        }
         let path = Path::new(relative);
         if !path
             .components()
@@ -93,7 +115,25 @@ impl GameplaySurface {
                 "the path leaves the project root",
             ));
         }
-        fs::read_to_string(&full).map_err(|e| ToolError::failed(format!("{relative}: {e}")))
+        if !is_gameplay_asset(&real.to_string_lossy()) {
+            return Err(ToolError::invalid(
+                pointer,
+                "the path links to a file that is not a gameplay asset",
+            ));
+        }
+        let failed = |e: std::io::Error| ToolError::failed(format!("{relative}: {e}"));
+        let file = fs::File::open(&real).map_err(failed)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_GAMEPLAY_ASSET_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > MAX_GAMEPLAY_ASSET_BYTES {
+            return Err(ToolError::invalid(
+                pointer,
+                format!("`{relative}` is larger than {MAX_GAMEPLAY_ASSET_BYTES} bytes"),
+            ));
+        }
+        String::from_utf8(bytes).map_err(|_| ToolError::failed(format!("{relative}: not UTF-8")))
     }
 
     fn validate(&self, args: Args<'_>) -> Result<Value, ToolError> {
@@ -305,6 +345,59 @@ mod tests {
         )
         .unwrap();
         assert_eq!(movement["checked"], 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oversize_assets_other_files_and_linked_folders_are_refused_or_skipped() {
+        let root = project("bounds");
+        let mut reg = registry(&root, Grants::only([Permission::SessionManage]));
+        // An oversize scenario is refused before it is parsed.
+        let big = "x".repeat(MAX_GAMEPLAY_ASSET_BYTES as usize + 1);
+        fs::write(root.join("content/scenarios/big.scenario.ron"), big).unwrap();
+        let err = call(
+            &mut reg,
+            "gameplay_run_scenario",
+            json!({ "scenario_asset": "content/scenarios/big.scenario.ron" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
+        // A file that is not a gameplay asset is not read.
+        fs::write(root.join("secret.txt"), "(not a scenario)").unwrap();
+        let err = call(
+            &mut reg,
+            "gameplay_run_scenario",
+            json!({ "scenario_asset": "secret.txt" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains(".scenario.ron"), "{err}");
+        fs::remove_file(root.join("content/scenarios/big.scenario.ron")).unwrap();
+        #[cfg(unix)]
+        {
+            // A link loop and a link out of `content/` are not walked into.
+            let outside = root.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("far.scenario.ron"), VAULT).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("content/out")).unwrap();
+            std::os::unix::fs::symlink(root.join("content"), root.join("content/chars/loop"))
+                .unwrap();
+            let mut readers = registry(&root, Grants::only([Permission::AssetRead]));
+            let listed = call(&mut readers, "gameplay_validate_assets", json!({})).unwrap();
+            assert_eq!(listed["checked"], 2, "{listed}");
+            // A link that names a gameplay asset but points at another file is refused.
+            std::os::unix::fs::symlink(
+                root.join("secret.txt"),
+                root.join("content/scenarios/sneaky.scenario.ron"),
+            )
+            .unwrap();
+            let err = call(
+                &mut reg,
+                "gameplay_run_scenario",
+                json!({ "scenario_asset": "content/scenarios/sneaky.scenario.ron" }),
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("not a gameplay asset"), "{err}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

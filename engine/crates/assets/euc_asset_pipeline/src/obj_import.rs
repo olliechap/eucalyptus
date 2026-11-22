@@ -38,12 +38,19 @@ struct Caps {
     corners: usize,
     materials: usize,
     warnings: usize,
+    mtl_bytes: usize,
 }
+
+/// The most `.mtl` bytes one OBJ import reads, over all its `mtllib` files: [`MAX_OBJ_BYTES`].
+/// On a case-insensitive file system each spelling of one name reads the file again, so
+/// without it `MAX_OBJ_MATERIALS` spellings of a large file could take hours (APIPE-32).
+pub const MAX_OBJ_MTL_BYTES: usize = MAX_OBJ_BYTES;
 
 const CAPS: Caps = Caps {
     corners: MAX_OBJ_CORNERS,
     materials: MAX_OBJ_MATERIALS,
     warnings: MAX_OBJ_WARNINGS,
+    mtl_bytes: MAX_OBJ_MTL_BYTES,
 };
 
 /// Warnings past the cap are counted, not kept, so a file of bad lines makes one entry more,
@@ -122,8 +129,9 @@ fn import_obj_capped(
     let mut runs: Vec<(usize, Option<u32>)> = Vec::new();
     let mut material: Option<u32> = None;
     let mut materials: BTreeMap<String, u32> = BTreeMap::new();
-    // The `.mtl` paths already asked for, read or not.
+    // The `.mtl` paths already asked for, read or not, and the bytes read for them.
     let mut libraries: BTreeSet<String> = BTreeSet::new();
+    let mut mtl_bytes = 0usize;
     // What `scene.references` holds, for a lookup that does not scan it.
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     let mut warnings = Warnings {
@@ -230,7 +238,17 @@ fn import_obj_capped(
                         return Err(at(&format!("more than {} mtllib files", caps.materials)));
                     }
                     libraries.insert(rel.clone());
-                    match read(&rel) {
+                    let got = read(&rel);
+                    if let Ok(bytes) = &got {
+                        mtl_bytes = mtl_bytes.saturating_add(bytes.len());
+                        if mtl_bytes > caps.mtl_bytes {
+                            return Err(at(&format!(
+                                "its mtllib files are more than {} bytes in all",
+                                caps.mtl_bytes
+                            )));
+                        }
+                    }
+                    match got {
                         Ok(bytes) if bytes.len() <= MAX_OBJ_BYTES => {
                             if referenced.insert(rel.clone()) {
                                 scene.references.push(rel.clone());
@@ -527,6 +545,29 @@ mod tests {
         );
         assert_eq!(scene.meshes[0].submeshes[0].material, Some(1));
         assert!(scene.warnings.is_empty(), "{:?}", scene.warnings);
+    }
+
+    #[test]
+    fn one_mtl_in_many_spellings_is_refused_once_the_total_read_passes_the_cap() {
+        let mtl = b"newmtl red\nKd 1 0 0\n".to_vec();
+        let mut reads = 0;
+        let mut read = |_: &str| {
+            reads += 1;
+            Ok(mtl.clone())
+        };
+        // Four spellings of one file; the cap allows three reads of it.
+        let text = format!("mtllib a.mtl A.mtl a.MTL A.MTL\n{TRIANGLE}f 1 2 3\n");
+        let limit = Caps {
+            mtl_bytes: mtl.len() * 3,
+            ..CAPS
+        };
+        let e = import_obj_capped("a.obj", text.as_bytes(), &mut read, limit).unwrap_err();
+        assert!(e.to_string().contains("mtllib files are more than"), "{e}");
+        assert_eq!(reads, 4);
+        let three = format!("mtllib a.mtl A.mtl a.MTL\n{TRIANGLE}f 1 2 3\n");
+        let mut read = |_: &str| Ok(mtl.clone());
+        assert!(import_obj_capped("a.obj", three.as_bytes(), &mut read, limit).is_ok());
+        assert_eq!(MAX_OBJ_MTL_BYTES, MAX_OBJ_BYTES);
     }
 
     #[test]
