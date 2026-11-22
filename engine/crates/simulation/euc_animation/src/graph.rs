@@ -105,6 +105,11 @@ pub struct ParamDecl {
     /// the value as set.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub ease_s: f32,
+    /// Sends a float parameter over the network ([`crate::AnimNetState`]) as an `i16` over
+    /// `[min, max]`: the value the graph reads (the eased value), clamped to the range. At
+    /// most [`crate::NET_PARAMS`] parameters may have one. None, the default, keeps it local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<[f32; 2]>,
 }
 
 impl ParamDecl {
@@ -114,12 +119,19 @@ impl ParamDecl {
             name: name.into(),
             kind,
             ease_s: 0.0,
+            net: None,
         }
     }
 
     /// The parameter eased over `ease_s` seconds (see [`ParamDecl::ease_s`]).
     pub fn eased(mut self, ease_s: f32) -> Self {
         self.ease_s = ease_s;
+        self
+    }
+
+    /// The parameter sent over the network over `[min, max]` (see [`ParamDecl::net`]).
+    pub fn networked(mut self, min: f32, max: f32) -> Self {
+        self.net = Some([min, max]);
         self
     }
 }
@@ -414,10 +426,16 @@ impl AnimGraph {
         euc_reflect::to_ron(self).map_err(|e| AnimError::Graph(e.to_string()))
     }
 
-    /// A stable hash of the graph's content, used as `graph_hash`.
+    /// A stable hash of the graph's content: 64-bit FNV-1a over its canonical RON
+    /// ([`AnimGraph::to_ron`]), so the same content gives the same hash on every build and
+    /// toolchain. (It was over the `Debug` output, which is not a stable format.)
     pub fn content_hash(&self) -> u64 {
         let mut h = Fnv::new();
-        h.bytes(format!("{self:?}").as_bytes());
+        match self.to_ron() {
+            Ok(text) => h.bytes(text.as_bytes()),
+            // A graph that does not serialise cannot be cooked or sent; hash its debug form.
+            Err(_) => h.bytes(format!("{self:?}").as_bytes()),
+        }
         h.0
     }
 
@@ -593,6 +611,27 @@ impl AnimGraph {
     ) -> Result<Arc<BoundGraph>, AnimError> {
         Binder::new(self, skeleton, &clips)?.finish()
     }
+
+    /// [`AnimGraph::bind`] for a graph whose instances are networked ([`crate::AnimNetState`]).
+    /// Besides the usual checks it refuses what the net state cannot carry: more than
+    /// [`crate::NET_MACHINES`] machines, more than one slot, more than [`crate::NET_PARAMS`]
+    /// networked parameters (or one that is not a float, or with an empty range), a state
+    /// whose node is not a clip, a blend space or a machine (its clips would not be locked to
+    /// the state's phase), a clip or blend space that plays outside a machine state (its phase
+    /// is not on the wire) and a `StateTime` condition (time in state is not on the wire).
+    /// Instances of the bound graph keep their networked values on the wire's grid each tick,
+    /// so a state restored from the wire carries on exactly as the sender's.
+    pub fn bind_net(
+        &self,
+        skeleton: Arc<Skeleton>,
+        clips: impl Fn(&str) -> Option<Arc<AnimClip>>,
+    ) -> Result<Arc<BoundGraph>, AnimError> {
+        let bound = self.bind(skeleton, clips)?;
+        let net = crate::net::NetLayout::check(&bound)?;
+        let mut bound = Arc::unwrap_or_clone(bound);
+        bound.net = Some(net);
+        Ok(Arc::new(bound))
+    }
 }
 
 /// What [`AnimGraph::check`] found in a graph that passed.
@@ -756,6 +795,8 @@ pub struct BoundGraph {
     pub(crate) scratch: usize,
     /// The rest pose, the reference for additive nodes.
     pub(crate) reference: Pose,
+    /// What the net state carries, for a graph bound with [`AnimGraph::bind_net`].
+    pub(crate) net: Option<crate::net::NetLayout>,
 }
 
 impl BoundGraph {
@@ -768,6 +809,20 @@ impl BoundGraph {
 
     pub fn param_names(&self) -> impl Iterator<Item = &str> {
         self.params.iter().map(|(n, _)| n.as_str())
+    }
+
+    /// The crossfade from state `from` to state `to` of machine `machine`: the first
+    /// transition between them (one from any state included), else the first into `to`, else
+    /// 0.2 s.
+    pub fn transition_duration(&self, machine: u16, from: u16, to: u16) -> f32 {
+        let Some(m) = self.machines.get(machine as usize) else {
+            return 0.2;
+        };
+        m.transitions
+            .iter()
+            .find(|t| t.to == to && t.from.is_none_or(|f| f == from))
+            .or_else(|| m.transitions.iter().find(|t| t.to == to))
+            .map_or(0.2, |t| t.duration)
     }
 
     pub fn machine_index(&self, name: &str) -> Option<u16> {
@@ -1375,6 +1430,7 @@ impl<'a> Binder<'a> {
             root,
             scratch,
             reference,
+            net: None,
         }))
     }
 }

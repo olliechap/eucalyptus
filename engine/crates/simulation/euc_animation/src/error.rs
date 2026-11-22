@@ -27,4 +27,8 @@ pub enum AnimError {
     },
     #[error("ik: {0}")]
     Ik(String),
+    #[error("net state is for graph {found:#018x}, not {expected:#018x}")]
+    NetGraphMismatch { expected: u64, found: u64 },
+    #[error("net state: {0}")]
+    NetState(String),
 }

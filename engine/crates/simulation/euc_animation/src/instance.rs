@@ -16,6 +16,10 @@ use crate::graph::{
     BCond, BMontage, BNode, BWeight, BoundGraph, ParamKind, MAX_BLEND_POINTS, MAX_SECTIONS,
     MAX_SYNC_RATE,
 };
+use crate::net::{
+    dequant_param, dequant_unit, quant_param, quant_unit, snap_param, snap_unit, AnimNetState,
+    NetMachine, NetMontage, NET_MACHINES, NET_PARAMS,
+};
 use crate::{AnimError, Pose};
 
 /// A parameter's current value.
@@ -169,6 +173,17 @@ pub struct AnimGraphInstance {
     last: Vec<Pose>,
     root_motion: RootMotionDelta,
     tick: u32,
+    /// After a [`Self::restore`]: the instance as it was before, still animating, and its
+    /// pose, which the drawn pose fades from.
+    ghost: Option<Box<(AnimGraphInstance, Pose)>>,
+    /// The restore fade's progress and length, seconds.
+    restore_t: f32,
+    restore_len: f32,
+    /// Notifies of replayed ticks, dropped.
+    muted: Vec<AnimNotify>,
+    /// The net state [`Self::follow`] pins the next tick's phases to; transitions do not run
+    /// while it is set.
+    followed: Option<AnimNetState>,
 }
 
 impl Component for AnimGraphInstance {}
@@ -215,6 +230,11 @@ impl AnimGraphInstance {
             last: vec![rest; graph.machines.len() + graph.slots.len()],
             root_motion: RootMotionDelta::default(),
             tick: 0,
+            ghost: None,
+            restore_t: 0.0,
+            restore_len: 0.0,
+            muted: Vec::new(),
+            followed: None,
             graph,
         }
     }
@@ -591,13 +611,171 @@ impl AnimGraphInstance {
         out: &mut Pose,
         notifies: &mut Vec<AnimNotify>,
     ) -> Result<(), AnimError> {
+        let dt = Self::tick_length(dt_s);
+        if let Some(ghost) = self.ghost.as_deref_mut() {
+            ghost.0.params.values.clone_from(&self.params.values);
+            ghost.0.root_motion_enabled = self.root_motion_enabled;
+        }
+        let result = self.step(dt, out, notifies);
+        if let Some(mut ghost) = self.ghost.take() {
+            // A restore crossfades from the instance as it was, which keeps animating with the
+            // same parameters (and fires nothing), so the drawn pose neither cuts nor stalls.
+            let (g, pose) = &mut *ghost;
+            let mut muted = std::mem::take(&mut g.muted);
+            let ghosted = g.step(dt, pose, &mut muted);
+            muted.clear();
+            g.muted = muted;
+            self.restore_t += dt;
+            let alpha = (self.restore_t / self.restore_len).clamp(0.0, 1.0);
+            if ghosted.is_ok() && alpha < 1.0 {
+                out.blend_toward(pose, 1.0 - alpha);
+                self.ghost = Some(ghost);
+            }
+        }
+        result
+    }
+
+    /// Drives a remote instance (one another peer simulates) to the net state drawn for it
+    /// this tick, for the next [`Self::evaluate`], which then shows that state. Its transitions
+    /// do not run: a machine whose state changed crossfades into the new one locally over the
+    /// graph's transition time between the two (or the first one into it), its phases are
+    /// pinned to the drawn ones after they advance (so its notifies fire as it plays, from
+    /// where it was), the networked parameters read the drawn values, and a montage that
+    /// appears blends in, one that goes blends out and one replaced by another cuts from the
+    /// slot's pose. Refuses, changing nothing, what [`Self::restore`] refuses.
+    pub fn follow(&mut self, state: &AnimNetState, graph_hash: u64) -> Result<(), AnimError> {
         let graph = Arc::clone(&self.graph);
-        let dt = if dt_s.is_finite() { dt_s.max(0.0) } else { 0.0 };
+        let net = Self::check_net(&graph, state, graph_hash)?;
+        for (m, slot) in state.machines.iter().enumerate().take(NET_MACHINES) {
+            let Some(s) = slot else { continue };
+            let rt = self.machines[m];
+            if rt.current == s.state {
+                continue;
+            }
+            let fade = graph.transition_duration(m as u16, rt.current, s.state);
+            let fading = (rt.previous.is_some() || rt.from_frozen) && rt.alpha() < 1.0;
+            let mut next = MachineRt {
+                current: s.state,
+                previous: None,
+                from_frozen: false,
+                fade: 0.0,
+                fade_len: fade,
+                time_in_state: 0.0,
+            };
+            if fade > 0.0 {
+                if fading {
+                    self.frozen[m].copy_from(&self.last[m]);
+                    next.from_frozen = true;
+                } else {
+                    next.previous = Some(rt.current);
+                }
+            }
+            self.machines[m] = next;
+            for n in &graph.machines[m].states[s.state as usize].subtree {
+                self.nodes[*n as usize] = NodeRt::default();
+            }
+        }
+        for (k, &(p, lo, hi)) in net.params.iter().enumerate().take(NET_PARAMS) {
+            let Some(q) = state.params[k] else { continue };
+            let v = dequant_param(q, lo, hi);
+            self.eased[p as usize] = v;
+            self.params.values[p as usize] = ParamValue::Float(v);
+        }
+        if !graph.slots.is_empty() {
+            let k = graph.machines.len();
+            match (self.montages[0], state.montage) {
+                (Some(st), Some(mt)) if st.montage == mt.montage => {}
+                (None, None) => {}
+                (Some(mut st), None) => {
+                    if !st.stopped {
+                        let m = &graph.montages[st.montage as usize];
+                        st.stopped = true;
+                        st.out_len_s = m.blend_out.max(f32::MIN_POSITIVE);
+                        st.out_elapsed_s = 0.0;
+                        self.montages[0] = Some(st);
+                    }
+                }
+                (old, Some(mt)) => {
+                    if old.is_some() {
+                        self.frozen[k].copy_from(&self.last[k]);
+                    }
+                    self.montages[0] = Some(MontageState {
+                        montage: mt.montage,
+                        section: mt.section,
+                        time_s: 0.0,
+                        elapsed_s: 0.0,
+                        out_len_s: 0.0,
+                        out_elapsed_s: 0.0,
+                        from_frozen: old.is_some(),
+                        started: true,
+                        stopped: false,
+                    });
+                }
+            }
+        }
+        self.followed = Some(*state);
+        Ok(())
+    }
+
+    /// Sets the phases and montage time a followed state carries, after they advanced.
+    fn pin(&mut self, graph: &BoundGraph, state: &AnimNetState) {
+        for (m, slot) in state.machines.iter().enumerate().take(graph.machines.len()) {
+            let Some(s) = slot else { continue };
+            if self.machines[m].current != s.state {
+                continue;
+            }
+            if let Some(n) = Self::phased_node(graph, m, s.state) {
+                self.nodes[n as usize].phase = dequant_unit(s.phase);
+            }
+        }
+        if let (Some(st), Some(mt)) = (
+            self.montages.first_mut().and_then(Option::as_mut),
+            state.montage,
+        ) && st.montage == mt.montage
+        {
+            let m = &graph.montages[mt.montage as usize];
+            st.section = mt.section;
+            st.time_s = dequant_unit(mt.time) * graph.clips[m.clip as usize].duration_s;
+        }
+    }
+
+    /// A tick re-simulated after a [`Self::restore`], on the way back to the present: the
+    /// same as [`Self::evaluate`] except that it fires no notifies (the ticks fired theirs
+    /// when they were first predicted, so no second footstep or `ActionFinished`), and the
+    /// pose it writes is not drawn, so a restore's fade neither advances nor applies (the
+    /// instance it fades from is already at the present).
+    pub fn evaluate_replay(&mut self, dt_s: f32, out: &mut Pose) -> Result<(), AnimError> {
+        let mut muted = std::mem::take(&mut self.muted);
+        let result = self.step(Self::tick_length(dt_s), out, &mut muted);
+        muted.clear();
+        self.muted = muted;
+        result
+    }
+
+    fn tick_length(dt_s: f32) -> f32 {
+        if dt_s.is_finite() {
+            dt_s.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn step(
+        &mut self,
+        dt: f32,
+        out: &mut Pose,
+        notifies: &mut Vec<AnimNotify>,
+    ) -> Result<(), AnimError> {
+        let graph = Arc::clone(&self.graph);
         self.tick = self.tick.wrapping_add(1);
         self.root_motion = RootMotionDelta::default();
         self.ease_params(&graph, dt);
         self.advance(&graph, graph.root, dt, 1.0, true, notifies);
         self.advance_montages(&graph, dt, notifies);
+        if let Some(state) = self.followed.take() {
+            self.pin(&graph, &state);
+        }
+        self.snap_to_net_grid(&graph);
         out.set_rest(&graph.skeleton);
         let mut scratch = std::mem::take(&mut self.scratch);
         let mut last = std::mem::take(&mut self.last);
@@ -610,6 +788,235 @@ impl AnimGraphInstance {
             }
         }
         result
+    }
+
+    // ----- Network -----
+
+    /// The phase-keeping node a machine's current state plays: its clip or blend space, or
+    /// `None` for a nested machine.
+    fn phased_node(graph: &BoundGraph, m: usize, state: u16) -> Option<u16> {
+        let node = graph.machines[m].states.get(state as usize)?.node;
+        matches!(
+            graph.nodes[node as usize],
+            BNode::Clip { .. } | BNode::Blend1D { .. } | BNode::Blend2D { .. }
+        )
+        .then_some(node)
+    }
+
+    /// Puts what the net state carries on its grid, so the sender's state after a tick is
+    /// exactly what a receiver restores.
+    fn snap_to_net_grid(&mut self, graph: &BoundGraph) {
+        if graph.net.is_none() {
+            return;
+        }
+        for m in 0..graph.machines.len() {
+            if let Some(n) = Self::phased_node(graph, m, self.machines[m].current) {
+                let rt = &mut self.nodes[n as usize];
+                rt.phase = snap_unit(rt.phase);
+            }
+        }
+        if let Some(st) = self.montages.first_mut().and_then(Option::as_mut) {
+            let m = &graph.montages[st.montage as usize];
+            let dur = graph.clips[m.clip as usize].duration_s;
+            if dur > 0.0 {
+                st.time_s = snap_unit(st.time_s / dur) * dur;
+            }
+        }
+    }
+
+    /// The instance's net state, for a graph bound with [`crate::AnimGraph::bind_net`]; `None`
+    /// for any other graph.
+    pub fn net_state(&self) -> Option<AnimNetState> {
+        let graph = &self.graph;
+        let net = graph.net.as_ref()?;
+        let mut out = AnimNetState::default();
+        for (m, slot) in out
+            .machines
+            .iter_mut()
+            .enumerate()
+            .take(graph.machines.len())
+        {
+            let state = self.machines[m].current;
+            let phase = Self::phased_node(graph, m, state)
+                .map_or(0, |n| quant_unit(self.nodes[n as usize].phase));
+            *slot = Some(NetMachine { state, phase });
+        }
+        for (k, &(p, lo, hi)) in net.params.iter().enumerate() {
+            out.params[k] = Some(quant_param(self.read(p), lo, hi));
+        }
+        out.montage = self.montages.first().copied().flatten().map(|st| {
+            let m = &graph.montages[st.montage as usize];
+            let dur = graph.clips[m.clip as usize].duration_s;
+            NetMontage {
+                montage: st.montage,
+                section: st.section,
+                time: if dur > 0.0 {
+                    quant_unit(st.time_s / dur)
+                } else {
+                    0
+                },
+            }
+        });
+        Some(out)
+    }
+
+    /// The graph's net layout, when `state` is a state of it.
+    fn check_net<'g>(
+        graph: &'g BoundGraph,
+        state: &AnimNetState,
+        graph_hash: u64,
+    ) -> Result<&'g crate::net::NetLayout, AnimError> {
+        let Some(net) = graph.net.as_ref() else {
+            return Err(AnimError::Graph(
+                "the graph was not bound for the network".into(),
+            ));
+        };
+        if graph_hash != net.hash {
+            return Err(AnimError::NetGraphMismatch {
+                expected: net.hash,
+                found: graph_hash,
+            });
+        }
+        let bad = |what: String| Err(AnimError::NetState(what));
+        for (m, slot) in state.machines.iter().enumerate() {
+            match (graph.machines.get(m), slot) {
+                (None, None) => {}
+                (Some(machine), Some(s)) if (s.state as usize) < machine.states.len() => {}
+                (Some(_), Some(s)) => return bad(format!("machine {m} has no state {}", s.state)),
+                (Some(_), None) => return bad(format!("machine {m} is missing")),
+                (None, Some(_)) => return bad(format!("the graph has no machine {m}")),
+            }
+        }
+        for (k, value) in state.params.iter().enumerate() {
+            if value.is_some() != (k < net.params.len()) {
+                return bad(format!("networked parameter {k} does not match the graph"));
+            }
+        }
+        if let Some(mt) = state.montage {
+            let ok = graph.slots.len() == 1
+                && graph
+                    .montages
+                    .get(mt.montage as usize)
+                    .is_some_and(|m| (mt.section as usize) < m.sections.len());
+            if !ok {
+                return bad(format!(
+                    "montage {} section {} is not in the graph",
+                    mt.montage, mt.section
+                ));
+            }
+        }
+        Ok(net)
+    }
+
+    /// Sets the instance to a net state another instance of the same graph sent, so that it
+    /// carries on as the sender does. Refuses (and changes nothing) a state for another graph
+    /// (`graph_hash` is not [`BoundGraph::net_hash`]) or with a machine, state, parameter,
+    /// montage or section the graph does not have. A state equal to [`Self::net_state`]
+    /// changes nothing. Otherwise the pose does not cut: for `fade_s` seconds
+    /// (`anim.net_restore_fade_s`) [`Self::evaluate`] crossfades from the instance as it was
+    /// before the restore, which keeps animating, to the restored one. (A pose frozen at the
+    /// restore would stall a moving character's limbs; the twin test in `tests/net.rs` shows
+    /// it.) A restore during that fade starts a new one from the instance as it is, without
+    /// its fade.
+    ///
+    /// What the net state carries is set; the rest stays local. A machine in the same state
+    /// keeps its crossfade and its time in state; one put in another state starts it, still
+    /// fading (from the pose it last showed) if it was fading. Networked parameters set the value the graph reads (the eased value of
+    /// an eased one; its value as set stays the caller's). A montage that carries on keeps its
+    /// blends.
+    pub fn restore(
+        &mut self,
+        state: &AnimNetState,
+        graph_hash: u64,
+        fade_s: f32,
+    ) -> Result<(), AnimError> {
+        let graph = Arc::clone(&self.graph);
+        let net = Self::check_net(&graph, state, graph_hash)?;
+        if self.net_state().as_ref() == Some(state) {
+            return Ok(());
+        }
+        self.ghost = None;
+        if fade_s > 0.0 && fade_s.is_finite() {
+            let before = self.clone();
+            let pose = Pose::rest(&graph.skeleton);
+            self.ghost = Some(Box::new((before, pose)));
+            self.restore_t = 0.0;
+            self.restore_len = fade_s;
+        }
+        for (m, slot) in state.machines.iter().enumerate().take(NET_MACHINES) {
+            let Some(s) = slot else { continue };
+            let rt = self.machines[m];
+            if rt.current != s.state {
+                // A machine that was fading keeps fading, from the pose it last showed, as a
+                // transition that interrupts a crossfade does.
+                let fading = (rt.previous.is_some() || rt.from_frozen) && rt.alpha() < 1.0;
+                if fading {
+                    self.frozen[m].copy_from(&self.last[m]);
+                }
+                self.machines[m] = MachineRt {
+                    current: s.state,
+                    previous: None,
+                    from_frozen: fading,
+                    fade: 0.0,
+                    fade_len: if fading { rt.fade_len } else { 0.0 },
+                    time_in_state: 0.0,
+                };
+                for n in &graph.machines[m].states[s.state as usize].subtree {
+                    self.nodes[*n as usize] = NodeRt::default();
+                }
+            }
+            if let Some(n) = Self::phased_node(&graph, m, s.state) {
+                self.nodes[n as usize] = NodeRt {
+                    phase: dequant_unit(s.phase),
+                    started: true,
+                    stamp: self.tick,
+                };
+            }
+        }
+        for (k, &(p, lo, hi)) in net.params.iter().enumerate().take(NET_PARAMS) {
+            let Some(q) = state.params[k] else { continue };
+            let v = dequant_param(q, lo, hi);
+            if graph.ease[p as usize] > 0.0 {
+                self.eased[p as usize] = v;
+            } else {
+                self.params.values[p as usize] = ParamValue::Float(v);
+            }
+        }
+        if !graph.slots.is_empty() {
+            self.montages[0] = state.montage.map(|mt| {
+                let m = &graph.montages[mt.montage as usize];
+                let time_s = dequant_unit(mt.time) * graph.clips[m.clip as usize].duration_s;
+                match self.montages[0] {
+                    Some(mut st) if st.montage == mt.montage => {
+                        st.section = mt.section;
+                        st.time_s = time_s;
+                        if !st.stopped {
+                            // Recomputed from the time on the next tick, as the sender does.
+                            st.out_len_s = 0.0;
+                            st.out_elapsed_s = 0.0;
+                        }
+                        st
+                    }
+                    _ => MontageState {
+                        montage: mt.montage,
+                        section: mt.section,
+                        time_s,
+                        // As far in as the time says; the restore's fade hides the rest.
+                        elapsed_s: if mt.section == 0 && m.rate > 0.0 {
+                            (time_s - m.sections[0].start).max(0.0) / m.rate
+                        } else {
+                            m.blend_in
+                        },
+                        out_len_s: 0.0,
+                        out_elapsed_s: 0.0,
+                        from_frozen: false,
+                        started: true,
+                        stopped: false,
+                    },
+                }
+            });
+        }
+        Ok(())
     }
 
     /// Moves every montage by `dt`: through its sections, firing its notifies once per crossing,
@@ -737,16 +1144,24 @@ impl AnimGraphInstance {
                 *eased = target;
             }
             *eased += (target - *eased) * (1.0 - (-dt / ease).exp());
+            if let Some((lo, hi)) = graph.net.as_ref().and_then(|n| n.ranges[i]) {
+                *eased = snap_param(*eased, lo, hi);
+            }
         }
     }
 
     /// What the graph reads for parameter `p`: an eased float's eased value, else its value.
+    /// A networked parameter reads its value on the wire's grid.
     fn read(&self, p: u16) -> f32 {
         let i = p as usize;
-        if self.graph.ease.get(i).is_some_and(|e| *e > 0.0) {
+        let v = if self.graph.ease.get(i).is_some_and(|e| *e > 0.0) {
             self.eased[i]
         } else {
             self.params.values[i].as_f32()
+        };
+        match self.graph.net.as_ref().and_then(|n| n.ranges[i]) {
+            Some((lo, hi)) => snap_param(v, lo, hi),
+            None => v,
         }
     }
 
@@ -1072,7 +1487,8 @@ impl AnimGraphInstance {
         let machine = &graph.machines[m as usize];
         // At most one transition a tick, the first in declaration order that holds.
         let current = self.machines[m as usize].current;
-        let fired = machine.transitions.iter().find(|t| {
+        let driven = self.followed.is_some();
+        let fired = machine.transitions.iter().filter(|_| !driven).find(|t| {
             let from_ok = match t.from {
                 Some(f) => f == current,
                 None => t.to != current,
