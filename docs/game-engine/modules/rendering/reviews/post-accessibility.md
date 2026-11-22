@@ -31,66 +31,85 @@ it inherits the metering mode's per-pixel weights (`metering_weight` in `cs_hist
 
 The CPU reference takes a mean it is given and has no weights.
 
-**What it does.** Each frame, if that value rises by more than `FLASH_MAX_RISE` = 0.1 (10%) over
-the value it allowed last frame, the frame is dimmed by a gain so it rises by exactly 10%. The gain
-scales the exposed image before tonemapping.
+**What it does** (tightened by POST-16, at Ollie's request after this packet's first version
+showed the per-frame limit failed at high frame rates). Two rules, each of which can dim a frame by
+a gain that scales the exposed image before tonemapping:
+
+1. **A rise limit per unit of time.** The value may rise by at most `FLASH_MAX_RISE` = 0.1 (10%)
+   per sixtieth of a second: a frame `dt` seconds after the last may rise by
+   `1.1^(60 × dt)`, with `dt` capped at 0.1 s so a hitch does not allow a large rise. The limit is
+   the same at every frame rate. At 60 fps it is the old 10% a frame; at 240 fps it is about 2.4% a
+   frame; at 30 fps it is 21% a frame, looser than the old per-frame rule there.
+2. **A flash count.** A rise or fall of the value by at least `FLASH_MIN_CHANGE` = 12.5% since the
+   last turning point counts as a change, half a flash. The limiter keeps the times of the last six
+   changes. When five fall within the last `FLASH_WINDOW_S` = 1 s and the value is not already
+   rising, a rise is held just under 12.5% above the lowest value since the last change, so no
+   rise and fall can complete a fourth flash in that second. 12.5% is 20 cd/m² over 160 cd/m², the
+   smallest share a change the guidelines count can be; the limiter sees relative values, not
+   cd/m².
+
+A reset (a camera cut or teleport that resets TAA history) turns off the rate limit for one
+frame, but not the flash count, so cutting back and forth between a dark and a bright view is
+counted.
 
 **What it does not do.**
 
 - Falls are never limited. A bright-to-dark change passes in one frame.
-- The limit is per frame, not per second, so it depends on the frame rate (table below).
 - Local flashes are not seen: a flash over part of the screen moves the trimmed mean little or not
   at all, and the brightest pixels are left out of the meter.
 - Red flashes are not treated apart from other flashes, and nothing looks at saturation.
 - Patterns (stripes, checkerboards) are not looked at.
-- The first frame after a reset (a camera cut or teleport that resets TAA history) is not
-  limited.
+- The first frame after a reset is not rate limited (the flash count still applies).
 - A black frame behaves differently on the two paths. On the CPU reference
   (`FlashLimiter::step`, which checks `last > 0.0`), a frame after a mean of exactly 0 is not
   limited. On the GPU a fully black frame never meters to 0: each pixel's luminance is floored at
   1e-10, so it falls into histogram bin 0, the metered value is that bin's EV, and `shown` is above
   0. The next frame is therefore limited on the GPU (`cs_exposure`, `src/shaders.rs`, the
   `state.flash_mean > 0.0` check).
-- It counts no flashes over time; a sequence that stays inside 10% a frame is never limited.
+- Changes under 12.5% are never counted, so a flicker that small is limited only by the rise
+  rate.
+- Up to three flashes a second pass, each at the rate limit's swing (about 2.6:1 at 3 Hz).
 - Eye adaptation (`adapt.z`, `adapt.w`) also slows brightness changes, but it runs before the
   limiter and is not part of it.
 
-**Numbers.** From the CPU reference's step (`FlashLimiter::step`, the same rule as the GPU's for
-frames that are not black), with the mean moving between 0.05 and 1.0 (a 20:1 square wave),
-measured after the first cycle. The swing is the brightest frame shown over the darkest:
+**Numbers.** From the CPU reference (`FlashLimiter::step`, the same rules as the GPU's for frames
+that are not black), with the mean moving between 0.05 and 1.0 (a 20:1 square wave), measured
+after the first two seconds. The swing is the brightest frame shown over the darkest; the flashes
+are the most changes of at least 12.5% in any one second, over two:
 
-| Square wave | Frame rate | Brightest frame shown | Darkest frame shown | Swing |
-|---|---|---|---|---|
-| 3 Hz | 30 fps | 0.081 | 0.05 | 1.6:1 |
-| 3 Hz | 60 fps | 0.130 | 0.05 | 2.6:1 |
-| 3 Hz | 144 fps | 0.492 | 0.05 | 9.8:1 |
-| 3 Hz | 240 fps | 1.0 | 0.05 | 20:1 (not limited) |
-| 5 Hz | 60 fps | 0.089 | 0.05 | 1.8:1 |
-| 5 Hz | 144 fps | 0.209 | 0.05 | 4.2:1 |
-| 5 Hz | 240 fps | 0.492 | 0.05 | 9.8:1 |
-| 10 Hz | 60 fps | 0.067 | 0.05 | 1.3:1 |
-| 10 Hz | 144 fps | 0.107 | 0.05 | 2.1:1 |
-| 10 Hz | 240 fps | 0.157 | 0.05 | 3.1:1 |
+| Square wave | Frame rate | Brightest frame shown | Darkest frame shown | Swing | Flashes a second | Before POST-16 |
+|---|---|---|---|---|---|---|
+| 3 Hz | 30 fps | 0.130 | 0.05 | 2.6:1 | 3 | 1.6:1 |
+| 3 Hz | 60 fps | 0.130 | 0.05 | 2.6:1 | 3 | 2.6:1 |
+| 3 Hz | 144 fps | 0.130 | 0.05 | 2.6:1 | 3 | 9.8:1 |
+| 3 Hz | 240 fps | 0.130 | 0.05 | 2.6:1 | 3 | 20:1 (not limited) |
+| 5 Hz | 60 fps | 0.089 | 0.05 | 1.8:1 | 3 | 1.8:1, 5 a second |
+| 5 Hz | 144 fps | 0.091 | 0.05 | 1.8:1 | 3 | 4.2:1, 5 a second |
+| 5 Hz | 240 fps | 0.089 | 0.05 | 1.8:1 | 3 | 9.8:1, 5 a second |
+| 10 Hz | 60 fps | 0.067 | 0.05 | 1.3:1 | 3 | 1.3:1, 10 a second |
+| 10 Hz | 144 fps | 0.069 | 0.05 | 1.4:1 | 3 | 2.1:1, 10 a second |
+| 10 Hz | 240 fps | 0.067 | 0.05 | 1.3:1 | 3 | 3.1:1, 10 a second |
 
-The worst cases are at high frame rates: at 240 fps a 3 Hz wave is not dimmed at all, since 40
-frames at 10% each allow a rise of about 45 times, and a 5 Hz wave still swings almost 10:1.
-
-A full-screen change to four times the brightness takes about 14.5 frames: 0.24 s at 60 fps, 0.48 s
-at 30 fps and 0.10 s at 144 fps. The values are relative, not cd/m²; what they mean on a display
+The swing no longer depends on the frame rate, and no wave gets more than three flashes a second
+through. A full-screen change to four times the brightness takes about 0.24 s at any frame rate.
+The values are relative, not cd/m²; what they mean on a display
 depends on the tonemapper, the grade and the display's peak brightness.
 
 **Compared with the Harding and ITU-R BT.1702 thresholds.** This compares the rule with those
 guidelines' definitions; it is not a compliance claim. They count a flash as a pair of opposing
 changes in luminance of at least 20 cd/m², where the darker state is below 160 cd/m², and fail
-more than three flashes a second over at least 25% of the screen. The limiter differs in four ways:
+more than three flashes a second over at least 25% of the screen. Before POST-16 the
+limit was per frame, so at 60 fps a 5 Hz full-screen wave passed five flashes a second of 1.78:1
+(each a change of 20 cd/m² or more wherever the dark phase was above about 26 cd/m²), and at 240 fps
+a 3 Hz wave was not limited at all. Since POST-16:
 
-- Its limit is relative (10% a frame), not absolute in cd/m², and per frame, not per second, so how
-  much it allows depends on the frame rate: a rise over n frames may reach 1.1ⁿ.
-- It is looser in general. At 60 fps a 5 Hz full-screen square wave still swings 1.78:1. Where the
-  dark phase is above about 26 cd/m² (0.78 × 26 ≈ 20), each half-cycle is a change of 20 cd/m² or
-  more, so five flashes a second pass the limiter. At 144 fps a 3 Hz wave reaches 0.492 from 0.05,
-  about 10:1.
-- Falls are not limited, while the guidelines count both directions of a flash.
+- The count holds a full-screen wave to three flashes a second at any frequency and frame rate,
+  counting any change of 12.5% or more, which includes every change the guidelines count. This is
+  the guidelines' frequency limit, met conservatively, for flashes the meter sees.
+- The limit is relative, not absolute in cd/m², so changes smaller than 20 cd/m² are counted too,
+  and the limiter cannot tell a dark state above 160 cd/m² (which the guidelines do not count).
+- Falls are not limited, but they are counted: a fall completes a flash, and the next rise is
+  held.
 - It reads a trimmed geometric mean of the whole (weighted) screen, so a flash over 25% to 50% of
   the screen moves the mean less and is dimmed only partly, where the guidelines count it in full.
 
@@ -104,25 +123,31 @@ analyser on a captured video, on the GPU path, at 60 fps and at 144 fps or more.
 4. A saturated red flash (linear `[1, 0, 0]`) over a dark grey field at 3 Hz.
 5. A slow ramp that rises 9% a frame for one second (stays under the limit throughout).
 6. A camera cut from a dark room to a bright sky (the limit is off for the first frame).
-7. A black frame between two bright frames. On the CPU reference a 0 mean turns the limit off for
-   the next frame. On the GPU the black frame meters to histogram bin 0, which is above 0, so the
+7. A black frame between two bright frames. On the CPU reference a 0 mean turns the rate limit off
+   for the next frame (the flash count still applies). On the GPU the black frame meters to histogram bin 0, which is above 0, so the
    next frame is limited; run this clip on the GPU path.
 8. A high-contrast moving stripe pattern at a constant mean.
 
-**How to reproduce.** `FlashLimiter::step` can be driven directly with a list of means. The GPU path
-is covered by `the_flash_limiter_dims_a_sudden_flash` in `euc_post/tests/gpu.rs`, which renders a
-dark frame then a bright one with the limiter on and off. The engine MCP server's `post_capture`
+**How to reproduce.** `FlashLimiter::step` can be driven directly with a list of means and frame
+times; the table above comes from the square waves in `access.rs`'s tests
+(`the_rise_limit_is_the_same_at_every_frame_rate`, `no_more_than_three_flashes_a_second_pass`). The
+GPU path is covered by `the_flash_limiter_dims_a_sudden_flash` in `euc_post/tests/gpu.rs`, which
+renders a dark frame then a bright one with the limiter on and off, and
+`the_gpu_flash_limiter_holds_at_every_frame_rate`, which draws 3 Hz and 10 Hz square waves at 60
+and 240 fps and reads the limiter's mean back each frame (`ExposureReadout::flash_mean`). The engine MCP server's `post_capture`
 writes one stage of a built-in scene as a PNG, and `post_pass_timings` reports the exposure reached;
 there is no tool yet that records a clip, so a video for an analyser has to be captured from a
 window.
 
 **Questions for the reviewer.**
 
-- Is a 10% rise a frame the right limit, and should it be per second rather than per frame?
+- Is 10% per sixtieth of a second the right rise rate, now that it is per unit of time? It is looser
+  than before at 30 fps.
+- Is 12.5% the right smallest change to count, and three a second the right cap?
 - Should falls be limited too, since a flash is a pair of opposing changes?
 - Should the limiter measure displayed (tonemapped) luminance in cd/m² rather than the metered
   scene mean, and without trimming the brightest pixels?
-- Does it need a local (tile) measure, a red-flash rule and a count of flashes per second?
+- Does it need a local (tile) measure and a red-flash rule?
 - Should the limiter meter the whole screen evenly whatever the exposure metering mode, since
   `Spot` and `CenterWeighted` hide flashes away from the centre?
 - Should a camera cut or a black frame still be limited?

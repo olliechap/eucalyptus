@@ -694,6 +694,93 @@ fn the_flash_limiter_dims_a_sudden_flash() {
     );
 }
 
+/// The flash limiter's mean each frame for a full-screen square wave between a dark and a bright
+/// field at `hz`, drawn at `fps` for `seconds`.
+fn flash_means(rig: &mut Rig, hz: f32, fps: f32, seconds: f32) -> Vec<f32> {
+    (0..(fps * seconds) as u32)
+        .map(|n| {
+            let bright = (n as f32 * hz / fps).fract() < 0.5;
+            let level = if bright { 3.0 } else { 0.2 };
+            rig.show(move |_, _| [level; 3]);
+            rig.render(1, 1.0 / fps);
+            rig.post
+                .exposure(rig.r.device(), ViewId(0))
+                .expect("exposure")
+                .flash_mean
+        })
+        .collect()
+}
+
+/// The most changes of at least `euc_post::FLASH_MIN_CHANGE` in any one second of `means`, after
+/// the first, counted apart from the limiter.
+fn most_changes_a_second(means: &[f32], fps: f32) -> usize {
+    let ratio = 1.0 + euc_post::FLASH_MIN_CHANGE;
+    let (mut peak, mut trough, mut dir, mut at) = (means[0], means[0], 0, Vec::new());
+    for (n, &v) in means.iter().enumerate() {
+        if dir >= 0 {
+            peak = peak.max(v);
+            if v * ratio < peak || (dir == 0 && v > trough * ratio) {
+                dir = if v * ratio < peak { -1 } else { 1 };
+                (peak, trough) = (v, v);
+                at.push(n);
+            }
+        } else {
+            trough = trough.min(v);
+            if v > trough * ratio {
+                dir = 1;
+                (peak, trough) = (v, v);
+                at.push(n);
+            }
+        }
+    }
+    let window = fps as usize;
+    at.iter()
+        .filter(|n| **n >= window)
+        .map(|n| at.iter().filter(|m| **m <= *n && *m + window > *n).count())
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn the_gpu_flash_limiter_holds_at_every_frame_rate() {
+    let rig = |limit: bool| {
+        let mut stack = manual(3.0);
+        stack.access.sharpen = 0.0;
+        stack.access.flash_limiter = limit;
+        Rig::new(true, stack)
+    };
+    let Some(mut free) = rig(false) else {
+        return;
+    };
+    // At 240 fps a 3 Hz wave swings 15:1 with the limiter off. Limited per frame it was not
+    // dimmed at all; limited per sixtieth of a second it swings about 2.6:1, as at 60 fps.
+    let swing = |means: &[f32], fps: f32| {
+        let settled = &means[(fps * 1.0) as usize..];
+        let max = settled.iter().copied().fold(0.0, f32::max);
+        let min = settled.iter().copied().fold(f32::MAX, f32::min);
+        max / min
+    };
+    let open = flash_means(&mut free, 3.0, 240.0, 2.0);
+    assert!(
+        swing(&open, 240.0) > 10.0,
+        "the wave itself: {}",
+        swing(&open, 240.0)
+    );
+    for fps in [60.0, 240.0] {
+        let mut limited = rig(true).expect("an adapter");
+        let means = flash_means(&mut limited, 3.0, fps, 2.0);
+        let s = swing(&means, fps);
+        assert!((2.3..2.9).contains(&s), "3 Hz at {fps} fps swings {s}:1");
+    }
+    // A 10 Hz wave: at most three flashes (six changes) in any second.
+    for fps in [60.0, 240.0] {
+        let mut limited = rig(true).expect("an adapter");
+        let means = flash_means(&mut limited, 10.0, fps, 2.5);
+        let most = most_changes_a_second(&means, fps);
+        assert!(most <= 6, "10 Hz at {fps} fps: {most} changes in a second");
+    }
+}
+
 #[test]
 fn the_competitive_profile_refuses_forbidden_settings() {
     let Some(mut rig) = Rig::new(true, manual(3.0)) else {
