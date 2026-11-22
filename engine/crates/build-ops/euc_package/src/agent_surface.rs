@@ -555,4 +555,55 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&host).unwrap();
     }
+
+    /// PKG-21: a link inside a packed folder to a host file outside it fails the pack, and no
+    /// copy of the host file is written; a link to a file inside the folder still packs.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_packed_folder_stays_in_it() {
+        let host = std::env::temp_dir().join(format!("euc_pkg_host21_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&host);
+        std::fs::create_dir_all(&host).unwrap();
+        let secret = b"a host file the agent must not pack";
+        std::fs::write(host.join("secret"), secret).unwrap();
+        for (folder, arg) in [("cooked", "content_dir"), ("runtime", "runtime_dir")] {
+            let root = project(&format!("inner_{folder}"));
+            std::fs::create_dir_all(root.join(folder).join("deep")).unwrap();
+            std::os::unix::fs::symlink(host.join("secret"), root.join(folder).join("deep/x"))
+                .unwrap();
+            let mut registry = Registry::new(Grants::all());
+            registry.register(PackageSurface::new(&root)).unwrap();
+            let mut args = json!({ "executable": "build/game", "product": "game" });
+            args[arg] = json!(folder);
+            let err = call(&mut registry, "package_pack", args).unwrap_err();
+            assert!(err.to_string().contains("outside"), "{arg}: {err}");
+            let packages = root.join(".eucalyptus/packages");
+            let leaked = packages.exists()
+                && walk(&packages)
+                    .iter()
+                    .any(|p| std::fs::read(p).is_ok_and(|b| b == secret));
+            assert!(!leaked, "{arg}: the host file was copied into the project");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        // A link that stays in the folder is packed as the file it names.
+        let root = project("inner_ok");
+        std::os::unix::fs::symlink(root.join("cooked/readme.txt"), root.join("cooked/alias"))
+            .unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        let packed = call(
+            &mut registry,
+            "package_pack",
+            json!({ "executable": "build/game", "product": "game", "content_dir": "cooked" }),
+        )
+        .unwrap();
+        let image = root.join(packed["image"].as_str().unwrap());
+        let alias = walk(&image)
+            .into_iter()
+            .find(|p| p.ends_with("alias"))
+            .unwrap();
+        assert_eq!(std::fs::read(alias).unwrap(), b"loose cooked file");
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
+    }
 }

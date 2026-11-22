@@ -159,8 +159,10 @@ pub fn install_root(executable: &Path) -> Option<PathBuf> {
 }
 
 /// Every file under `root` as a sorted `/`-separated relative path. Symlinks are reported as
-/// files and not followed.
+/// files and not walked into, and one whose target is not under `root` is refused (PKG-21):
+/// a packer that copies or reads what this lists never reaches a file outside the folder.
 pub(crate) fn files_under(root: &Path) -> Result<Vec<String>, PackageError> {
+    let mut real_root: Option<PathBuf> = None;
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
@@ -178,9 +180,28 @@ pub(crate) fn files_under(root: &Path) -> Result<Vec<String>, PackageError> {
                 .map_err(|err| PackageError::io(&entry.path(), err))?;
             if kind.is_dir() {
                 stack.push((entry.path(), rel));
-            } else {
-                out.push(rel);
+                continue;
             }
+            if kind.is_symlink() {
+                let real_root = match &real_root {
+                    Some(real) => real,
+                    None => real_root.insert(
+                        root.canonicalize()
+                            .map_err(|err| PackageError::io(root, err))?,
+                    ),
+                };
+                let inside = entry
+                    .path()
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(real_root.as_path()));
+                if !inside {
+                    return Err(PackageError::Invalid(format!(
+                        "{rel} in {} is a link to somewhere outside it",
+                        root.display()
+                    )));
+                }
+            }
+            out.push(rel);
         }
     }
     out.sort();
