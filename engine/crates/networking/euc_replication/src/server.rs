@@ -3,7 +3,7 @@
 
 mod record;
 
-pub use record::ReplayStatus;
+pub use record::{ReplayStatus, REPLAY_SHUTDOWN_WAIT};
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;

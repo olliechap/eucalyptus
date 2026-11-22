@@ -248,6 +248,8 @@ pub(crate) struct ChunkWriter {
     pool: Receiver<Vec<u8>>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<Totals>>,
+    /// Closed by the writer thread as it ends, so a finish can wait for it with a bound.
+    ended: Receiver<()>,
     wait: bool,
     stopped: Option<String>,
     /// Jobs handed to the writer.
@@ -290,9 +292,12 @@ impl ChunkWriter {
         }
         let shared = Arc::new(Shared::default());
         let theirs = Arc::clone(&shared);
+        let (ending, ended) = sync_channel::<()>(1);
         let thread = std::thread::Builder::new()
             .name("euc-replay-writer".into())
             .spawn(move || {
+                // Dropped as the thread ends, however it ends.
+                let _ending = ending;
                 let mut totals = Totals {
                     chunks: 0,
                     bytes: 0,
@@ -401,6 +406,7 @@ impl ChunkWriter {
             pool,
             shared,
             thread: Some(thread),
+            ended,
             wait,
             stopped: None,
             sent: 0,
@@ -554,12 +560,29 @@ impl ChunkWriter {
     /// Closes the last chunk, writes the index and joins the writer. `Err` with the first
     /// failure when the recording stopped early or the writer failed: the file then holds the
     /// chunks written before it and no index.
-    pub fn finish(mut self) -> Result<ReplayManifest, ReplicationError> {
+    ///
+    /// With `limit`, it waits at most that long for the writer thread (REPL-30): a writer still
+    /// busy then is left to end on its own, and the recording is an error; its file may lack the
+    /// index, and still opens.
+    pub fn finish_within(
+        mut self,
+        limit: Option<std::time::Duration>,
+    ) -> Result<ReplayManifest, ReplicationError> {
         self.check();
         self.end_chunk();
         if let Some(tx) = self.tx.take() {
             // Room is kept for this: the queue holds two jobs per buffer and two more.
             let _ = tx.send(Job::Finish);
+        }
+        if let Some(limit) = limit
+            && let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = self.ended.recv_timeout(limit)
+        {
+            // Detached: the thread ends when its write returns.
+            drop(self.thread.take());
+            return Err(ReplicationError::ReplayIo(format!(
+                "the writer did not finish within {} ms",
+                limit.as_millis()
+            )));
         }
         let totals = self
             .thread

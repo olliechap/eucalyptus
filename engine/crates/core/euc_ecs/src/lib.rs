@@ -1871,8 +1871,10 @@ impl World {
         Ok((restored, skipped))
     }
 
-    /// The names snapshots key component columns by, in registration order.
-    pub fn snapshot_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+    /// The names snapshots key component columns by, in registration order. A name a plugin
+    /// library registered lives in that library, so it is borrowed from the world, which drops
+    /// the plugin's columns before the library unloads (SCRIPT-13).
+    pub fn snapshot_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.codecs.iter().map(|codec| codec.name)
     }
 

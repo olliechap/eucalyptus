@@ -5,11 +5,12 @@
 //! [`export_plugin!`], and the host loads it with [`ScriptHost::load_plugin`] and swaps it with
 //! [`ScriptHost::swap_plugin`].
 //!
-//! The library exports two symbols: a C-layout [`PluginHeader`] static, read before any of its
-//! code runs, and a Rust-ABI `fn() -> Box<dyn GamePlugin>`. The header carries
-//! [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built against; the
-//! host calls the entry point only when both equal its own, so Rust types have one layout on
-//! both sides.
+//! The library exports three symbols: a C-layout [`PluginHeader`] static, read before the host
+//! calls into the library (the loader runs the library's initialisers first), a Rust-ABI
+//! `fn() -> Box<dyn GamePlugin>`, and a `fn() -> &'static str` naming the type it returns. The
+//! header carries [`PLUGIN_ABI`] and the [`BUILD_FINGERPRINT`] of the `euc_script` it was built
+//! against; the host calls the entry point only when both equal its own and the type name is
+//! its own, so Rust types have one layout on both sides.
 //!
 //! A swap runs between ticks with no system running. It loads and checks the new library
 //! first, so a library that fails to load leaves the old plugin running untouched. Then it
@@ -36,7 +37,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use euc_ecs::{World, WorldDesc};
-use euc_platform::DynLib;
+use euc_platform::{DynLib, PluginInstance, PluginSymbols};
 pub use euc_platform::{PluginHeader, PLUGIN_MAGIC};
 
 use crate::api::ApiVersion;
@@ -48,12 +49,15 @@ use crate::{ScriptError, ScriptHost};
 include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 
 /// Version of the plugin entry point: 1 is `fn() -> Box<dyn GamePlugin>` with
-/// `register`/`unregister` on an `euc_ecs::World`.
-pub const PLUGIN_ABI: u32 = 1;
+/// `register`/`unregister` on an `euc_ecs::World`; 2 adds [`PLUGIN_TYPE_NAME_SYMBOL`],
+/// `fn() -> &'static str` (SCRIPT-13).
+pub const PLUGIN_ABI: u32 = 2;
 /// Name of the header static [`export_plugin!`] writes.
 pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
 /// Name of the entry point [`export_plugin!`] writes.
 pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
+/// The `fn() -> &'static str` naming the type the entry point returns (SCRIPT-13).
+pub const PLUGIN_TYPE_NAME_SYMBOL: &[u8] = b"euc_plugin_type_name";
 
 /// The header this host accepts.
 pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
@@ -101,6 +105,11 @@ macro_rules! export_plugin {
         pub fn euc_plugin_create() -> ::std::boxed::Box<dyn $crate::GamePlugin> {
             ::std::boxed::Box::new($plugin)
         }
+
+        #[unsafe(no_mangle)]
+        pub fn euc_plugin_type_name() -> &'static str {
+            ::std::any::type_name::<dyn $crate::GamePlugin>()
+        }
     };
 }
 
@@ -124,10 +133,22 @@ pub struct PluginReport {
     pub swap_us: u64,
 }
 
-/// A running plugin. The plugin drops before the library that holds its code.
-pub(crate) struct LoadedPlugin {
-    plugin: Box<dyn GamePlugin>,
-    _lib: Option<DynLib>,
+/// A running plugin: statically linked, or made by a library it holds, which drops the plugin
+/// before the library ([`PluginInstance`]).
+pub(crate) enum LoadedPlugin {
+    Static(Box<dyn GamePlugin>),
+    Library(PluginInstance<dyn GamePlugin>),
+}
+
+impl std::ops::Deref for LoadedPlugin {
+    type Target = dyn GamePlugin;
+
+    fn deref(&self) -> &(dyn GamePlugin + 'static) {
+        match self {
+            Self::Static(plugin) => &**plugin,
+            Self::Library(plugin) => &**plugin,
+        }
+    }
 }
 
 /// The message a panic carried.
@@ -140,17 +161,15 @@ fn panic_text(err: &(dyn std::any::Any + Send)) -> String {
 
 fn open(path: &Path) -> Result<LoadedPlugin, ScriptError> {
     let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
+    let symbols = PluginSymbols {
+        header: PLUGIN_HEADER_SYMBOL,
+        create: PLUGIN_CREATE_SYMBOL,
+        type_name: PLUGIN_TYPE_NAME_SYMBOL,
+    };
     let plugin = lib
-        .create_plugin::<dyn GamePlugin>(
-            PLUGIN_HEADER_SYMBOL,
-            PLUGIN_CREATE_SYMBOL,
-            &HOST_PLUGIN_HEADER,
-        )
+        .create_plugin::<dyn GamePlugin>(&symbols, &HOST_PLUGIN_HEADER)
         .map_err(|err| ScriptError::Load(err.to_string()))?;
-    Ok(LoadedPlugin {
-        plugin,
-        _lib: Some(lib),
-    })
+    Ok(LoadedPlugin::Library(plugin))
 }
 
 fn register(plugin: &dyn GamePlugin, world: &mut World) -> Result<(), ScriptError> {
@@ -177,11 +196,10 @@ impl ScriptHost {
         }
     }
 
-    /// The running plugin's name and version.
-    pub fn plugin(&self) -> Option<(&'static str, u32)> {
-        self.plugin
-            .as_ref()
-            .map(|p| (p.plugin.name(), p.plugin.version()))
+    /// The running plugin's name and version. The name lives in the plugin's library, so it is
+    /// borrowed from the host (SCRIPT-13).
+    pub fn plugin(&self) -> Option<(&str, u32)> {
+        self.plugin.as_ref().map(|p| (p.name(), p.version()))
     }
 
     fn set_plugin(&mut self, loaded: LoadedPlugin, kind: ModuleKind) {
@@ -194,15 +212,15 @@ impl ScriptHost {
         };
         self.native = Some(ModuleInfo {
             id,
-            name: loaded.plugin.name().to_string(),
+            name: loaded.name().to_string(),
             kind,
-            version: loaded.plugin.version(),
+            version: loaded.version(),
             api: ApiVersion::default(),
             capabilities: CapabilitySet::default(),
             deterministic: false,
             status: ModuleStatus::Running,
         });
-        self.loaded_version = Some(loaded.plugin.version());
+        self.loaded_version = Some(loaded.version());
         self.generation = self.generation.saturating_add(1);
         self.plugin = Some(loaded);
     }
@@ -214,12 +232,7 @@ impl ScriptHost {
         plugin: Box<dyn GamePlugin>,
         world: &mut World,
     ) -> Result<PluginReport, ScriptError> {
-        self.install(
-            LoadedPlugin { plugin, _lib: None },
-            world,
-            ModuleKind::Native,
-            0,
-        )
+        self.install(LoadedPlugin::Static(plugin), world, ModuleKind::Native, 0)
     }
 
     /// Loads a plugin library and registers it into `world`. A library that fails its
@@ -255,7 +268,7 @@ impl ScriptHost {
         }
         let started = euc_kernel::Stopwatch::start();
         let snap = world.snapshot_ron().map_err(snapshot_err)?;
-        if let Err(err) = register(&*loaded.plugin, world) {
+        if let Err(err) = register(&*loaded, world) {
             // What `register` added before it panicked drops here, while its library is loaded.
             *world = self.fresh_world();
             drop(loaded);
@@ -263,8 +276,8 @@ impl ScriptHost {
             return Err(err);
         }
         let report = PluginReport {
-            name: loaded.plugin.name().into(),
-            version: loaded.plugin.version(),
+            name: loaded.name().into(),
+            version: loaded.version(),
             entities: world.alive_count(),
             load_us,
             swap_us: started.elapsed().as_micros() as u64,
@@ -304,12 +317,12 @@ impl ScriptHost {
         self.capture(&snap);
         let old = self.plugin.take();
         if let Some(old) = &old {
-            let _ = old.plugin.try_unregister(world);
+            let _ = old.try_unregister(world);
         }
         // Everything the old code put in the world drops here, while its library is loaded.
         *world = self.fresh_world();
         let policy = self.settings.migration_policy;
-        let outcome = register(&*new.plugin, world).and_then(|()| {
+        let outcome = register(&*new, world).and_then(|()| {
             let (migrated, migrations) = migrate_snapshot(world, &snap, policy)?;
             let (restored, dropped) = world.restore_ron_known(&migrated).map_err(snapshot_err)?;
             Ok((restored, dropped, migrations))
@@ -317,8 +330,8 @@ impl ScriptHost {
         match outcome {
             Ok((restored, dropped, migrations)) => {
                 let report = PluginReport {
-                    name: new.plugin.name().into(),
-                    version: new.plugin.version(),
+                    name: new.name().into(),
+                    version: new.version(),
                     types_restored: restored as u32,
                     types_dropped: dropped,
                     migrations,
@@ -334,7 +347,7 @@ impl ScriptHost {
                 *world = self.fresh_world();
                 drop(new);
                 if let Some(old) = old {
-                    if let Err(rollback) = register(&*old.plugin, world) {
+                    if let Err(rollback) = register(&*old, world) {
                         // The old plugin cannot come back. What its second `register` added
                         // drops here, before its library unloads, and no plugin runs.
                         *world = self.fresh_world();
@@ -362,7 +375,7 @@ impl ScriptHost {
             return Ok(());
         };
         let snap = world.snapshot_ron().map_err(snapshot_err)?;
-        let _ = old.plugin.try_unregister(world);
+        let _ = old.try_unregister(world);
         *world = self.fresh_world();
         drop(old);
         self.native = None;

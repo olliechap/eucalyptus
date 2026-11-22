@@ -382,7 +382,7 @@ music: each renders on its own chip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Scope.** The test fixture's wave table in `tests::tune()` (`euc_audio_chip/src/sequencer.rs`:1096
 to 1099) is a third-party game's data (all 32 nibbles of a published disassembly's first wave
@@ -392,6 +392,8 @@ an original or computed waveform, keeping what the tests assert. Add a provenanc
 Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/batch3-ruling-b.md` B5).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (chip synth, `euc_audio_chip`).
+
+**Built (review).** The chip sequencer test's wave table is a computed triangle (0 to 15 and back); every test still passes on it. `NOTE_TABLE` carries its provenance (equal-tempered registers, 2048 − 131072 / f, C2 to B2), and `note_table_is_equal_tempered` checks every entry within one of the formula.
 
 ### AUD-15 Stream ring bounds and budget
 

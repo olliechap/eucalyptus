@@ -200,7 +200,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | SCRIPT-01 | todo |
+| P3b | S | SCRIPT-01 | review |
 
 **Goal.** Close four soundness and fingerprint gaps in plugin loading. Off the P3b → P4 gate. Filed
 by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
@@ -222,6 +222,8 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
   runs"; `dlopen` runs the library's initialisers first. Reword as "before the host calls into it".
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
+
+**Built (review).** (a) `DynLib::create_plugin` takes the library by value and returns a `PluginInstance<T>`, which holds the box and the library in that field order, so the box always drops first; it also calls a third symbol, `fn() -> &'static str` (`PLUGIN_TYPE_NAME_SYMBOL`, exported by `export_plugin!`), and refuses a library whose `type_name::<T>()` differs from the host's, so a caller cannot pair a header with another `T`. `PLUGIN_ABI` is 2. `LoadedPlugin` is a `Static` box or a `Library` instance. (b) `ScriptHost::plugin` returns `(&str, u32)` borrowed from the host and `World::snapshot_names` yields `&str` borrowed from the world. (c) `build.rs` hashes the `Cargo.lock` of the workspace being built, found from `OUT_DIR` upward, falling back to the lock beside the checkout. (d) The docs say the header is read before the host calls into the library. Test: `library_with_wrong_fingerprint_is_refused_and_nothing_changes` gains a library whose header matches and whose type name does not; `tests/plugin_reload.rs` loads, swaps and refuses the real fixture library at ABI 2.
 
 ### SCRIPT-14 Plugin library lifetime guards
 

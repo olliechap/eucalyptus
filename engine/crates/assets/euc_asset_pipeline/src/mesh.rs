@@ -84,9 +84,14 @@ impl Meshlets {
 
 /// Splits each submesh (or the whole mesh, without submeshes) into meshlets of at most
 /// [`MESHLET_MAX_VERTICES`] vertices and [`MESHLET_MAX_TRIANGLES`] triangles, with bounds and
-/// normal cones. Deterministic for the same mesh.
+/// normal cones. Deterministic for the same mesh. A mesh that fails [`MeshIr::validate`] (an index
+/// past the last vertex, or a stream of the wrong length) gives no meshlets: meshopt's wrapper does
+/// not bound-check indices before its C call (APIPE-23).
 #[cfg(feature = "mesh")]
 pub fn build_meshlets(mesh: &MeshIr) -> Meshlets {
+    if mesh.validate().is_err() {
+        return Meshlets::default();
+    }
     let bytes: Vec<u8> = mesh
         .positions
         .iter()
@@ -1448,6 +1453,16 @@ mod tests {
         }
         // Deterministic.
         assert_eq!(build_meshlets(&mesh), m);
+    }
+
+    #[test]
+    fn an_index_past_the_last_vertex_gives_no_meshlets() {
+        let mut mesh = split_grid(4);
+        assert!(!build_meshlets(&mesh).meshlets.is_empty());
+        let past = mesh.positions.len() as u32 + 1_000_000;
+        mesh.indices[1] = past;
+        assert!(mesh.validate().is_err());
+        assert_eq!(build_meshlets(&mesh), Meshlets::default());
     }
 
     #[test]

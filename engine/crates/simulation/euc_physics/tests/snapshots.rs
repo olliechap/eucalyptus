@@ -532,3 +532,40 @@ fn bench_full_snapshot_restore() {
         snapshot.tick()
     });
 }
+
+/// NETC-24: a body-state snapshot naming a body that is gone since is refused whole by
+/// `restore`, and `restore_present` restores every body still here and counts the one left out.
+#[test]
+fn restore_present_leaves_out_a_body_that_is_gone() {
+    let jobs = JobSystem::new(0);
+    let mut s = scene();
+    run(&mut s, &jobs, 0, 30, &PhysicsSnapshotFilter::all());
+    let filter = PhysicsSnapshotFilter::only([s.faller, s.sleeper]);
+    let at_30 = s.world.snapshot_filtered(&filter).unwrap();
+    let want: Vec<BodyState> = at_30
+        .bodies()
+        .into_iter()
+        .filter(|b| b.handle == s.faller)
+        .collect();
+    run(&mut s, &jobs, 30, 20, &PhysicsSnapshotFilter::all());
+    s.world.destroy_body(s.sleeper).unwrap();
+    assert!(
+        s.world.restore(&at_30).is_err(),
+        "a whole restore is refused"
+    );
+    let mut present = PhysicsSnapshot::default();
+    assert_eq!(s.world.restore_present(&at_30, &mut present), Ok(1));
+    let now = s
+        .world
+        .snapshot_filtered(&PhysicsSnapshotFilter::only([s.faller]))
+        .unwrap()
+        .bodies();
+    assert_eq!(now, want, "the body still here is back at its state then");
+    assert_eq!(s.world.tick(), 30);
+    // Nothing is gone: the same as `restore`.
+    let at_30 = s
+        .world
+        .snapshot_filtered(&PhysicsSnapshotFilter::only([s.faller]))
+        .unwrap();
+    assert_eq!(s.world.restore_present(&at_30, &mut present), Ok(0));
+}

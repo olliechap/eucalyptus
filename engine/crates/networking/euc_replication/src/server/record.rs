@@ -435,6 +435,30 @@ pub struct ReplayStatus {
     pub pending: u64,
 }
 
+/// How long a server dropped with a recording running waits for the replay writer to write
+/// the last chunk and the index (REPL-30): the kernel spec's hard limit on draining at shutdown.
+pub const REPLAY_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A server that ends a session normally, or is dropped with its app, finishes a running
+/// recording so its file keeps the last chunk and the index (REPL-30). The wait is bounded by
+/// [`REPLAY_SHUTDOWN_WAIT`]; a writer that failed or does not finish in time is reported, not
+/// waited on.
+impl Drop for ReplicationServer {
+    fn drop(&mut self) {
+        match self.finish_replay_within(Some(REPLAY_SHUTDOWN_WAIT)) {
+            None => {}
+            Some(Ok(m)) => tracing::info!(
+                "replication: the replay was finished at shutdown: {} ticks, {} bytes",
+                m.ticks,
+                m.bytes
+            ),
+            Some(Err(e)) => {
+                tracing::warn!("replication: the replay was not finished at shutdown: {e}")
+            }
+        }
+    }
+}
+
 impl ReplicationServer {
     /// Starts recording a replay log to `sink`, from the next [`Self::send`] on (REPL-09). The
     /// log is the message stream of a viewer that owns nothing, has no team and sees every
@@ -537,12 +561,22 @@ impl ReplicationServer {
     /// or the writer failed; the file then holds the chunks written before that and no index,
     /// and still opens.
     pub fn finish_replay(&mut self) -> Option<Result<ReplayManifest, ReplicationError>> {
+        self.finish_replay_within(None)
+    }
+
+    /// [`Self::finish_replay`], waiting at most `limit` for the writer thread, which is then
+    /// left to end on its own and reported as `Err` (REPL-30). A server dropped with a
+    /// recording running finishes it this way, within [`REPLAY_SHUTDOWN_WAIT`].
+    pub fn finish_replay_within(
+        &mut self,
+        limit: Option<std::time::Duration>,
+    ) -> Option<Result<ReplayManifest, ReplicationError>> {
         let mut r = self.recorder.take()?;
         if let Some(why) = r.failed.take() {
             return Some(Err(ReplicationError::ReplayIo(why)));
         }
         Some(match r.writer.take() {
-            Some(w) => w.finish(),
+            Some(w) => w.finish_within(limit),
             // No tick was sent: the header alone.
             None => match r.pending.take() {
                 Some((mut header, sink, wait)) => {
@@ -551,7 +585,7 @@ impl ReplicationServer {
                         header.chunk_ticks =
                             u32::from(self.tick_rate) * crate::replay::KEYFRAME_SECONDS;
                     }
-                    ChunkWriter::start(&header, sink, wait).and_then(ChunkWriter::finish)
+                    ChunkWriter::start(&header, sink, wait).and_then(|w| w.finish_within(limit))
                 }
                 None => Err(ReplicationError::ReplayIo("nothing was recorded".into())),
             },

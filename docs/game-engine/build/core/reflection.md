@@ -518,7 +518,7 @@ done ruling (`reviews/done-sweep/batch4-ruling-a.md` A2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Goal.** Cap the up-front capacity `read_value` reserves for a list or struct (for example at 1,024
 elements, and the rest grows) so peak allocation is a small multiple of the input. Today it reserves
@@ -533,6 +533,8 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 **Tests.** Nested structs declaring `u32::MAX` fields stay under a counting-allocator bound.
 
 **Spec.** [reflection.md](../../modules/core/reflection.md) (binary format).
+
+**Built (review).** `from_binary` reserves at most 1,024 items (`MAX_RESERVED_ITEMS`) for a list or struct before reading them; the rest grow as they are read. `tests/binary_alloc.rs` (its own binary, with `euc_memory::CountingAllocator` as the global allocator, a dev-dependency) decodes 60 nested structs that each declare `u32::MAX` fields over 1 MiB of padding: the largest single reservation stays under 1/60 of 8 × the input, and everything is freed. With the cap removed the test fails on a 75 MB reservation (about 4.5 GB over the 60 levels).
 
 ### REFL-14 The versioned walk reaches containers and enum payloads
 

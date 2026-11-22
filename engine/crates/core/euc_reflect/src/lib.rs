@@ -912,9 +912,17 @@ fn read_str(bytes: &[u8], at: usize) -> Result<(String, usize), ReflectError> {
     Ok((text.to_string(), end))
 }
 
-/// Every encoded item takes at least one byte, so a count cannot exceed the bytes left.
+/// The most items a list or struct reserves before it reads them; the rest grow as they are read.
+const MAX_RESERVED_ITEMS: usize = 1024;
+
+/// Every encoded item takes at least one byte, so a count cannot exceed the bytes left. The
+/// reservation is also capped at [`MAX_RESERVED_ITEMS`]: each open ancestor keeps its own while
+/// the reader descends, so without the cap a damaged input of n bytes could reserve about
+/// n × 72 bytes at every level of nesting (REFL-13).
 fn capacity(len: u32, bytes: &[u8], at: usize) -> usize {
-    (len as usize).min(bytes.len().saturating_sub(at))
+    (len as usize)
+        .min(bytes.len().saturating_sub(at))
+        .min(MAX_RESERVED_ITEMS)
 }
 
 fn read_value(bytes: &[u8], at: usize, depth: u32) -> Result<(Value, usize), ReflectError> {

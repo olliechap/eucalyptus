@@ -37,8 +37,7 @@ fn main() {
         hash.update(f.as_bytes());
         hash.update(b"\n");
     }
-    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let lock = manifest.join("../../../Cargo.lock");
+    let lock = building_lock();
     println!("cargo:rerun-if-changed={}", lock.display());
     if let Ok(bytes) = std::fs::read(&lock) {
         hash.update(&bytes);
@@ -55,4 +54,23 @@ fn main() {
         ),
     )
     .unwrap_or_else(|err| panic!("write fingerprint: {err}"));
+}
+
+/// The `Cargo.lock` of the workspace being built (SCRIPT-13). A game that depends on the engine
+/// by git builds this crate from a checkout whose own lock is the engine's at that `rev`, not the
+/// game's resolved one, so the lock is found from the build's output folder instead: the nearest
+/// folder above `OUT_DIR` (`<workspace>/target/<profile>/build/euc_script-*/out`) that holds a
+/// `Cargo.lock`. Host and plugin built in one workspace find the same file. With a target folder
+/// outside any workspace, it falls back to the lock beside this crate's checkout.
+fn building_lock() -> PathBuf {
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
+    if let Some(lock) = out
+        .ancestors()
+        .map(|dir| dir.join("Cargo.lock"))
+        .find(|lock| lock.is_file())
+    {
+        return lock;
+    }
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    manifest.join("../../../Cargo.lock")
 }

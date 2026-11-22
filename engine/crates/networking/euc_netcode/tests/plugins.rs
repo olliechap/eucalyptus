@@ -1860,6 +1860,93 @@ fn a_replay_from_before_a_grenades_spawn_is_identical() {
     assert!(replayed[0] >= 3 && replayed[1] >= 3, "{replayed:?}");
 }
 
+/// NETC-24: the server despawns a predicted grenade with a body, and a rollback to a tick before
+/// the despawn follows. The grenade's body is gone, so it is left out of the restore and counted
+/// in `bodies_gone`; every other predicted body is restored to its state at that tick, so the
+/// re-simulation ends where the prediction already was, as in a run that never held the body.
+#[test]
+fn a_rollback_past_a_despawned_body_restores_the_bodies_still_here() {
+    let mut s = grenade_scene(0.0, 0.0, Throw::default());
+    s.connect();
+    s.own();
+    s.frames(240);
+    let mut seen: Vec<(BodyHandle, u64)> = Vec::new();
+    let mut checked = 0u32;
+    for _ in 0..400 {
+        s.frames(1);
+        s.clients[0]
+            .netcode
+            .inspect(|p, w, inputs| {
+                let Some(newest) = p.newest_tick() else {
+                    return;
+                };
+                let body_of =
+                    |w: &World, e: Entity| w.resource::<PhysicsWorld>().unwrap().body_of(e);
+                // The bodies of predicted grenades: the newest tick each was predicted at. A
+                // predicted despawn only takes `Predicted` off; the body goes when the server's
+                // despawn arrives (an adopted copy's body goes on with the server's entity).
+                let mut gone = Vec::new();
+                {
+                    let physics = w.resource::<PhysicsWorld>().unwrap();
+                    seen.retain(|(b, t)| {
+                        let here = physics.contains_body(*b);
+                        if !here {
+                            gone.push(*t);
+                        }
+                        here
+                    });
+                }
+                for e in predicted(w) {
+                    let Some(b) = body_of(w, e).filter(|_| w.get::<Grenade>(e).is_some()) else {
+                        continue;
+                    };
+                    match seen.iter_mut().find(|(s, _)| *s == b) {
+                        Some((_, t)) => *t = newest,
+                        None => seen.push((b, newest)),
+                    }
+                }
+                // The newest tick a despawned grenade was seen at, if a rollback can reach it.
+                let Some(from) = gone.into_iter().max().filter(|t| newest - t < 20) else {
+                    return;
+                };
+                let from = from - 1;
+                // Every predicted body's pose and velocity, and how many of them move.
+                let hash = |w: &World| {
+                    let physics = w.resource::<PhysicsWorld>().unwrap();
+                    physics
+                        .bodies()
+                        .into_iter()
+                        .filter(|b| {
+                            let e = physics.body_entity(*b).unwrap();
+                            w.get::<Predicted>(e).is_some()
+                        })
+                        .map(|b| {
+                            (
+                                physics.body_pose(b).unwrap(),
+                                physics.body_velocity(b).unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let before = hash(w);
+                let moving = before.iter().filter(|(_, (v, _))| v.length() > 0.5).count();
+                if moving == 0 {
+                    return;
+                }
+                let gone_before = p.stats().bodies_gone;
+                assert_eq!(p.resimulate(w, inputs, from), Some((newest - from) as u32));
+                assert!(
+                    p.stats().bodies_gone > gone_before,
+                    "the despawned body is counted"
+                );
+                assert_eq!(hash(w), before, "from {from}, newest {newest}");
+                checked += 1;
+            })
+            .unwrap();
+    }
+    assert!(checked >= 3, "{checked} despawns rolled back past");
+}
+
 /// The first `ticks` frames after the pawns are owned: the server's state of client 0's pawn
 /// at each tick, what client 0's history first held for it at each tick, and the tick of the
 /// first throw.

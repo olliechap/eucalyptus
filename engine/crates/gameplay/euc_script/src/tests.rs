@@ -1129,6 +1129,11 @@ fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
         ("fingerprint", header(other, PLUGIN_ABI)),
         ("abi", header(BUILD_FINGERPRINT, PLUGIN_ABI + 1)),
         (
+            "type",
+            header(BUILD_FINGERPRINT, PLUGIN_ABI)
+                + "#[no_mangle] pub fn euc_plugin_type_name() -> &'static str { \"dyn other::Plugin\" }\n",
+        ),
+        (
             "none",
             "#[no_mangle] pub extern \"C\" fn nothing() {}\n".to_string(),
         ),
@@ -1148,6 +1153,7 @@ fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
         match name {
             "fingerprint" => assert!(text.contains("fingerprint mismatch"), "{text}"),
             "abi" => assert!(text.contains("plugin ABI"), "{text}"),
+            "type" => assert!(text.contains("does not return"), "{text}"),
             _ => assert!(text.contains("EUC_PLUGIN_HEADER"), "{text}"),
         }
         assert_eq!(host.plugin(), Some(("static_game", 1)));
