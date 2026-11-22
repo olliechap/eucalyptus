@@ -877,7 +877,7 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P3b | S | — | review |
 
 **Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
 of that side game, and check each byte that survives on main (tables, sequences, drum values, names,
@@ -890,6 +890,20 @@ done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
 in this repository).
+
+**Built (review).** Audited on main at cb4b47cb; the record is `reviews/ver22-content-audit.md`.
+- **Scope:** both commits and the 20 later commits that touched the side game. The game itself left the repository in 8fe8b97f.
+- **Text:** a search for the source game's names and vocabulary over `engine/` and `docs/` found nothing left.
+- **Data and strings:** every constant table, numeric fixture and string literal in the surviving modules was read. That covers `euc_audio_chip`, `dialogue.rs`, `menu.rs`, `name_entry.rs`, `euc_gameplay_grid`, the canvas, `euc_tilemap`, `euc_voxel`, the `new_game` scaffold and `euc_client`.
+- **Replaced:**
+  - The sequencer test's drum kit. Its first drum matches the source game's noise instrument as remembered, and the disassembly is not here to compare against, so the whole kit is replaced.
+  - The name-entry test's default name "RED" and its length 7, now "ADA" and 8.
+- **Already replaced** (NARR-15, AUD-14): the opening text and the wave table.
+- **Kept, with the reason recorded:**
+  - The duty and noise-divisor tables, which are hardware facts.
+  - `NOTE_TABLE`, which is computed and tested against the formula.
+  - The song command set, which is an interface.
+  - The letter grid, the grid timings, and the synthetic tilemap, voxel and canvas fixtures.
 
 ### VER-24 Determinism step: a seeded wave-order run
 

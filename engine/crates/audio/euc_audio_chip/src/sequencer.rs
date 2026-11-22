@@ -1106,28 +1106,30 @@ mod tests {
                 31 - i
             }
         })];
+        // Drums chosen for this test (VER-22: no third party's drum kit): a short tick, and a
+        // longer hit that falls to a softer tail.
         s.drums = vec![
             vec![
                 NoiseNote {
-                    length: 1,
-                    volume: 12,
-                    fade: 1,
-                    poly: 0x33,
+                    length: 2,
+                    volume: 10,
+                    fade: 2,
+                    poly: 0x24,
                 },
                 Ret,
             ],
             vec![
                 NoiseNote {
-                    length: 3,
-                    volume: 8,
-                    fade: 4,
-                    poly: 0x37,
+                    length: 4,
+                    volume: 9,
+                    fade: 3,
+                    poly: 0x45,
                 },
                 NoiseNote {
                     length: 2,
-                    volume: 6,
-                    fade: 2,
-                    poly: 0x3a,
+                    volume: 5,
+                    fade: 1,
+                    poly: 0x56,
                 },
                 Ret,
             ],
