@@ -176,7 +176,8 @@ mod tests {
 
     #[test]
     fn the_case_key_types_lower_case_and_sits_on_the_last_row() {
-        let mut e = NameEntry::letters(7).with_name("RED");
+        // A neutral name and length (VER-22: no side game's default name).
+        let mut e = NameEntry::letters(8).with_name("ADA");
         for _ in 0..5 {
             e.step(0, 1);
         }
@@ -187,8 +188,8 @@ mod tests {
             e.step(0, -1);
         }
         assert_eq!(e.press(), EntryPress::Typed('a'));
-        assert_eq!(e.name(), "REDa");
-        let mut empty = NameEntry::letters(7);
+        assert_eq!(e.name(), "ADAa");
+        let mut empty = NameEntry::letters(8);
         assert_eq!(empty.delete(), EntryPress::Empty);
     }
 }
