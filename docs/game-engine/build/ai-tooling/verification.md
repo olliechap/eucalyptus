@@ -953,6 +953,7 @@ Still open:
 - Person check: MATH-12: run culling_results_are_pinned (euc_math src/query.rs) on an ARM machine and on Windows; GOLDEN_CULL must hold there.
 - Person check: PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
 - Person check: ISO-03: run cargo test -p euc_iso on Windows and on an ARM Mac; its hash goldens use palettes from Ramp::generate (shade.rs:100 to :135, platform powf, cbrt, atan2, sin and cos). A golden that differs there needs a WP that builds ramps through euc_math::det or pins the ramp bytes.
+- Person check: MAT-06: in a game's own repository, run `PrewarmGate` over a headless recording of its level with the PSO payload its package carries; record zero fallback draws and zero compiles after warm-up, with the game and its commit. The engine's acceptance does not rest on it.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

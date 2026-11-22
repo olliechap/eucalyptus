@@ -1445,7 +1445,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06 | review |
+| P3b | M | REPL-06 | done |
 
 **Goal.** Priority accumulation and a per-client budget (≤ 24 KB/s average downstream on the slice).
 
@@ -1588,10 +1588,9 @@ miss ruled in its appendix. Profile: `reviews/repl07-gate-profile.md`.
     the weight computed in the pass.
 - **Not done here.** A near-pawn tier was not needed. Bucketed priorities (option B) and
   parallel sends (D) are REPL-13's and REPL-12's.
-- **Person check** (from the plan review): design approved with R1 to R8. The gate miss was
-  accepted on condition that option A lands and is re-measured, and that the four records are
-  made; this PR makes them. The PR gets its own networking review, and a person marks the WP
-  done.
+- Person check (delegated, Decision Maker, 2026-11-22): met by `reviews/repl07-pr385-review.md` (approve; person checks of 2026-11-09) and `reviews/done-sweep/batch19-ruling-a.md` A6. From the plan review: design approved with R1 to R8; the gate miss was accepted on condition that option A lands and is re-measured, and that the four records are made, which this PR did.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A6, with its person check met (delegated); record `reviews/done-sweep/REPL-07.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### REPL-08 Ownership and the owner slot
 
@@ -2026,7 +2025,7 @@ the Agent surface table's output to its shape.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-06 | review |
+| P3b | S | REPL-06 | done |
 
 **Goal.** A `RelevancyPolicy` hook anti-cheat implements, so a client never receives an entity the
 policy drops.
@@ -2059,6 +2058,8 @@ policy, which keeps its own 150 ms hysteresis.
   multicast about a dropped entity), `a_policy_added_mid_session_drops_at_the_next_send` (queue
   and handle, cadence 64), `queued_policies_follow_the_servers_in_order_and_do_nothing_on_a_client`
   and `policy_state_is_per_client_and_per_policy_and_goes_with_the_client`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A8; record `reviews/done-sweep/REPL-14.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### REPL-12 Serialise-once cache and parallel packet build
 

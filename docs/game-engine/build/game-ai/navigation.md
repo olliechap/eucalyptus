@@ -438,7 +438,7 @@ counting allocator).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15, REFL-09 | review |
+| P3a | S | MCP-15, REFL-09 | done |
 
 **Scope.** The `nav_*` tools live in `euc_engine_mcp/src/nav.rs` today. Move them into `euc_nav`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -448,10 +448,14 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_engine_mcp --test nav`; `cargo run -p xtask -- ci`.
+
 **Note (2026-10-24).** The surface lives in `euc_nav_build`, not `euc_nav`: `nav_bake` runs the
 bake, and `euc_nav` never depends on its bake crate. `euc_nav_build`'s `tools` feature turns on
 `physics` and reads settings through reflection's files reader (REFL-09). Review:
 `/mnt/project-files/reviews/nav13-surface-home.md`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B6, with the Done when line added; record `reviews/done-sweep/NAV-13.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### NAV-14 Grid paths
 

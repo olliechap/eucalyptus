@@ -223,7 +223,7 @@ optimisation in the cook.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `io_*` tools live in `euc_engine_mcp/src/io.rs` today. Move them into `euc_io`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -232,6 +232,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_io --features tools`; `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A9, with the Done when line added; record `reviews/done-sweep/IO-11.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### IO-12 Decode stage for game reads
 

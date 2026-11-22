@@ -20,10 +20,10 @@
   (NARR-02, done).
 - `quest` checkpoint snapshots and `MissionJournal::restore`; the versioned journal save blob,
   keyed by authored ids so it loads into a patched mission, and `save::JournalSaves`,
-  gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, review).
+  gameplay's `SaveParticipant`, which finds each save's mission graph (NARR-03, done).
 - `tracks`: animation, sound, music, subtitle and gameplay-effect tracks, spline camera rails,
-  and skips that land on the played-through state (NARR-05, review).
-- `runner::MissionRunner` and the `narrative_*` agent surface behind `tools` (NARR-06, review).
+  and skips that land on the played-through state (NARR-05, done).
+- `runner::MissionRunner` and the `narrative_*` agent surface behind `tools` (NARR-06, done).
 - `mission`: missions in the world, fail rules and retry (GAME-11, review; the WP is in the
   gameplay framework's build spec).
 - `net`: the journal's wire form `NetJournal` on one replicated entity of a global class, the
@@ -83,7 +83,7 @@ dirty queue that evaluates gates and emits effects as events.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | review |
+| P3a | M | NARR-02 | done |
 
 **Goal.** The journal saves through gameplay's `SaveParticipant` and restores at checkpoints.
 
@@ -92,6 +92,8 @@ dirty queue that evaluates gates and emits effects as events.
 **Done when.** `cargo test -p euc_narrative -p euc_gameplay`; `cargo run -p xtask -- ci`.
 
 **Review.** Save format versioned.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A4; record `reviews/done-sweep/NARR-03.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### NARR-04 Dialogue runner, barks and subtitles
 
@@ -114,7 +116,7 @@ with sound events posted through ids (no mixer dependency).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | MATH-04 | review |
+| P3a | L | MATH-04 | done |
 
 **Goal.** Animation, audio, subtitle and event tracks beside camera shots, spline cameras, skip, for
 the slice's ending beat.
@@ -125,11 +127,13 @@ the slice's ending beat.
 
 **Review.** Sequences are deterministic on the tick.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B6; record `reviews/done-sweep/NARR-05.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
+
 ### NARR-06 Mission runner and agent surface
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | review |
+| P3a | M | NARR-02 | done |
 
 **Goal.** `narrative.*` tools (read the journal, set flags, skip to a checkpoint) and a mission runner
 that plays a sample mission headless with bots.
@@ -139,6 +143,8 @@ that plays a sample mission headless with bots.
 **Done when.** `cargo test -p euc_narrative -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Setting flags is a debug-only tool.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B3 (sample, passed); record `reviews/done-sweep/NARR-06.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### NARR-07 Replication hints
 
