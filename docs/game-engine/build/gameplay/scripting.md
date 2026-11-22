@@ -26,7 +26,7 @@
   game. Settings: 13 keys, 5 live.
 - SCRIPT-03 (review): `DiagnosticSite` on every diagnostic, `script.graph.interpret_in_pie` read
   (`GraphBackend`), and engine-mcp's `script_compile`, `script_errors` and `script_reload`.
-- SCRIPT-04 (review): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
+- SCRIPT-04 (done): `src/debug.rs`, breakpoints on nodes, pause and step on the tick boundary,
   pin values from `GraphProgram::pin_registers`, and the serde `DebugRequest`/`DebugResponse`
   protocol through `ScriptHost::debug`. No agent tool serves it yet.
 
@@ -99,7 +99,7 @@ is read, and `script.*` tools compile a graph, list errors and reload.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | SCRIPT-03 | review |
+| P3a | M | SCRIPT-03 | done |
 
 **Goal.** Breakpoints on nodes, stepping on the tick, and pin values over a protocol the studio's graph
 view and agents use.
@@ -109,6 +109,8 @@ view and agents use.
 **Done when.** `cargo test -p euc_script`; `cargo run -p xtask -- ci`.
 
 **Review.** Debugging never changes results (same hash with and without).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A7; record `reviews/done-sweep/SCRIPT-04.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### SCRIPT-05 `#[script_api]` and bindgen
 
@@ -188,7 +190,7 @@ audit.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `script_*` tools live in `euc_engine_mcp/src/script.rs` today. Move them into `euc_script`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -197,6 +199,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_script --features tools`; `cargo test -p euc_engine_mcp --test contract`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A8, with the Done when line added; record `reviews/done-sweep/SCRIPT-12.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### SCRIPT-13 Plugin loading soundness hardening
 

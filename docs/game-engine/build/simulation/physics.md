@@ -163,7 +163,7 @@ the mesh's diagonal; a sliver touching nothing is refused as `min_part_volume_fr
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** A ragdoll built from a skeleton and a capsule-per-bone profile with joint limits, spawned
 from a pose with the pose's velocities, for deaths and knockdowns.
@@ -174,11 +174,13 @@ from a pose with the pose's velocities, for deaths and knockdowns.
 
 **Review.** Ragdolls are cosmetic or authoritative per game choice; the builder does not decide.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6 and B7, with PHYS-40 filed; record `reviews/done-sweep/PHYS-05.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
+
 ### PHYS-16 Load cooked colliders
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PHYS-04 | review |
+| P3a | M | PHYS-04 | done |
 
 **Goal.** `ShapeRef::Cooked` puts `.mphys` shapes in a world without rebuilding hulls, and colliders
 that use one cooked shape share one backend shape.
@@ -202,6 +204,8 @@ determinism tests also run one scene of cooked shapes across 0, 1, 2 and 4 worke
 
 **Review.** `euc_physics` depends on `euc_physics_format`, never on `euc_physics_cook`; no
 allocation added to the step.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B5 (a full read); record `reviews/done-sweep/PHYS-16.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 ### PHYS-07 Binary snapshots and snapshot filters
 
 | Milestone | Size | Depends on | Status |
@@ -664,7 +668,7 @@ cross-platform deterministic rollback.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | review |
+| P3a | S | MCP-15 | done |
 
 **Scope.** The `physics_*` tools live in `euc_engine_mcp/src/physics.rs` today. Move them into `euc_physics`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -673,6 +677,10 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_physics --features tools`; `cargo test -p euc_engine_mcp --test physics`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A4, with the Done when line added; record `reviews/done-sweep/PHYS-15.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### PHYS-21 Depenetration resolves static contacts last
 
@@ -1357,7 +1365,7 @@ recheck before merge.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-29 | review |
+| P3b | S | PHYS-29 | done |
 
 **Goal.** A character capsule's contact with a single flat-faced shape is exact at its edges
 and vertices down to `CORE_EXACT_GAP` (3e-3 m) of core gap. Today PHYS-24 hands a flat-faced
@@ -1427,6 +1435,8 @@ loopback soak equal to main's, and the reviewer's recheck before merge.
   - **In the band (5e-3):** the head is 6 to 8 times faster, because the core replaces EPA there.
   - **Why the cost is unchanged:** in the shipped build the threshold is a constant passed by value, so the resting path runs the same code as main.
 - **Soak (V7, `ci-logs/phys30-soak.log`):** one loopback net soak, 10 minutes, 16 clients, seed 1, on main and on the head back to back. The `net_soak.json` reports are equal key for key, apart from the four wall-clock fields (`wall_s` and the server tick times).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/phys30-ver22-pr565-review.md` V12 to V16, on #568 (merged as a23930bc on e3dc3ebc), with `ci-logs/phys30-targeted-75f2c7e5.log` (a header, every step exit 0; nothing in `engine/` changes between 75f2c7e5 and a23930bc). Every dependency is `done`.
 
 ### PHYS-31 Edges and vertices below the exact gap, and segments inside a solid
 
@@ -1669,6 +1679,21 @@ with gameplay.
 **Done when.** A plan ruling first. Then each policy in a pinch beside a wall and in the crowd
 rows, with 0 `Review` in the gameplay version, the client's prediction matching the server's,
 and `cargo run -p xtask -- ci`.
+
+### PHYS-40 Ragdoll spawn velocities through `det::atan2`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | PHYS-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PHYS-05 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B7).
+`euc_animation/src/ragdoll.rs` computes `sin.atan2(d.w)` with the platform function, and that value
+seeds the ragdoll bodies' angular velocities; a game may make ragdolls authoritative, so this path
+must match across OSes. Use `euc_math::det::atan2`.
+
+**Tests.** With strict mode on, fixed poses give golden-bit angular velocities.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (ragdolls).
 
 ## Module rules for implementers
 

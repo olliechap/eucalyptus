@@ -27,7 +27,7 @@
 - Ribbons, beams and built-in mesh particles (VFX-06, done).
 - The impact table: cooked (kind, surface) lookups with fallbacks, refused on any uncovered
   physics surface, and an `ImpactEvent` drain that spawns the effect and decal in the hit's
-  frame and hands back the sound cue (VFX-09, review).
+  frame and hands back the sound cue (VFX-09, done).
 - Spawn parameters: an effect's user parameters set per spawn, per `Emitter` and on running
   instances through per-instance rows and a user block the fused kernel reads; the impact
   energy scale reaches effects (VFX-18, done).
@@ -264,7 +264,7 @@ that recycles the oldest within a budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | VFX-05, VFX-06, VFX-08, PHYS-02 | review |
+| P3a | M | VFX-05, VFX-06, VFX-08, PHYS-02 | done |
 
 **Goal.** An `ImpactTable` asset maps (surface type, impact kind) to effect, decal and sound, with a
 cook validation that every surface has an entry; muzzle flash, tracer and impact effects for the
@@ -290,6 +290,8 @@ renderers. The energy scale reaches effects through `energy_scale` (VFX-18). Not
 a `bench_impact_lookup` budget, the `vfx.*` impact validation tool and lookup log, and cooking
 tables in the asset pipeline. The VFX-06 review's nits 1 and 2 are fixed here: the stale
 `stages` comment, and a failed renderer registration is retried on the next prepare.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B2 (sample, passed), with VFX-24 filed; record `reviews/done-sweep/VFX-09.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### VFX-10 Significance and LOD for running effects
 
@@ -704,7 +706,7 @@ any VDB library before adding it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | review |
+| P3a | S | MCP-15 | done |
 
 **Scope.** The `vfx_*` tools live in `euc_engine_mcp/src/vfx.rs` today. Move them into `euc_vfx`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -713,6 +715,10 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_engine_mcp --test vfx`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B4 (sample, passed), with the Done when line added; record `reviews/done-sweep/VFX-16.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### VFX-17 Per-pixel lit particles and normal-mapped flipbooks
 
@@ -1172,6 +1178,23 @@ surface the rain meets; a gust in the volume changes the particles' velocity; a 
 wind texture is refused.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (item 13).
+
+### VFX-24 Impact table size limits and zero scales
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VFX-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the VFX-09 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B2), from the non-blocking
+notes 3 and 4 of `reviews/vfx09-pr225-review.md`. The `as u16` casts in `impact.rs` silently truncate
+past 65,535 cues or names, and index 65,535 equals `NONE`: refuse more than 65,534 of either
+(`ImpactTableIssue::TooLarge`). `curve_ok` allows a scale of 0, which `DecalPool::spawn_scaled` then
+refuses and counts as `failed`: refuse it in the cook, or treat 0 as "no mark".
+
+**Tests.** A table one entry over the limit is refused, and a zero-scale entry gives the chosen
+behaviour.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (impacts).
 
 ## Module rules for implementers
 

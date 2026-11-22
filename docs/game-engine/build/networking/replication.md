@@ -1848,7 +1848,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-06, TRAN-21 | review |
+| P3b | M | REPL-06, TRAN-21 | done |
 
 **Goal.** A client joining mid-session catches up with blob transfer of large state on the `blob`
 channel (`Reliable { ordered: false }`), in messages within the channel's limit (256 KB at most),
@@ -1890,7 +1890,7 @@ its merits in REPL-33's sweep.
 **Review.** Catch-up does not starve other clients' budgets.
 
 **Built (review).** Wire version 5; ruling `reviews/repl10-plan-review.md` (GO with C1 to C13).
-What it does is in the spec's Implementation status; the figures are here.
+What it does is in the spec's Implementation status; the figures are here. `JoinProgress::check` refuses a `seq` of `u32::MAX` (8eb084e6, batch19-ruling-a A7).
 
 - **Join time.** `tests/jip.rs`: 15 settled clients, 2,000 entities, 200 position changes a tick
   and a birth every half second, at the 64 KB/s and 128 KB/s defaults. The 16th client's join
@@ -1980,6 +1980,8 @@ What it does is in the spec's Implementation status; the figures are here.
   `Budget` floor is carried to REPL-13 (N6).
 
 **From the REPL-04 done review** (`reviews/done-sweep/batch14-ruling-a.md` A1). `JoinProgress::take`'s `self.next += 1` (`client.rs`:195, :197) is a `u32` the server can advance with empty batches; it overflows in a debug client after 2^32 of them. Refuse a batch at `seq == u32::MAX`, or use `checked_add` (XS, for this WP's own done review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B9, closing `reviews/done-sweep/batch19-ruling-a.md` A7 with #567 (8eb084e6, merged as e3dc3ebc), checked against `ci-logs/repl10-seq-oldcode-ee0fb23.log` (fails on the old code) and `ci-logs/repl10-seq-targeted-8eb084e.log` (passes, with fmt, clippy and every dependent's tests); record `reviews/done-sweep/REPL-10.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the fix was read at e3dc3ebc, whose tree equals 8eb084e6's). Every dependency is `done`.
 
 ### REPL-11 Tooling and agent surface
 
