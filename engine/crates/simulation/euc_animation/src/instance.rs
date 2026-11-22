@@ -181,9 +181,14 @@ pub struct AnimGraphInstance {
     restore_len: f32,
     /// Notifies of replayed ticks, dropped.
     muted: Vec<AnimNotify>,
-    /// The net state [`Self::follow`] pins the next tick's phases to; transitions do not run
-    /// while it is set.
+    /// The net state [`Self::follow`] pins the next tick's phases to.
     followed: Option<AnimNetState>,
+    /// Driven from the network ([`Self::follow`]) until [`Self::release`]: transitions do not
+    /// run, even on a tick with no new state.
+    driven: bool,
+    /// Set on a fade copy whose own restore fade was running when another restore began: its
+    /// blend holds where it was, so only one fade moves the drawn pose at a time.
+    fade_held: bool,
 }
 
 impl Component for AnimGraphInstance {}
@@ -235,6 +240,8 @@ impl AnimGraphInstance {
             restore_len: 0.0,
             muted: Vec::new(),
             followed: None,
+            driven: false,
+            fade_held: false,
             graph,
         }
     }
@@ -612,32 +619,39 @@ impl AnimGraphInstance {
         notifies: &mut Vec<AnimNotify>,
     ) -> Result<(), AnimError> {
         let dt = Self::tick_length(dt_s);
-        if let Some(ghost) = self.ghost.as_deref_mut() {
-            ghost.0.params.values.clone_from(&self.params.values);
-            ghost.0.root_motion_enabled = self.root_motion_enabled;
-        }
         let result = self.step(dt, out, notifies);
-        if let Some(mut ghost) = self.ghost.take() {
-            // A restore crossfades from the instance as it was, which keeps animating with the
-            // same parameters (and fires nothing), so the drawn pose neither cuts nor stalls.
-            let (g, pose) = &mut *ghost;
-            let mut muted = std::mem::take(&mut g.muted);
-            let ghosted = g.step(dt, pose, &mut muted);
-            muted.clear();
-            g.muted = muted;
-            self.restore_t += dt;
-            let alpha = (self.restore_t / self.restore_len).clamp(0.0, 1.0);
-            if ghosted.is_ok() && alpha < 1.0 {
-                out.blend_toward(pose, 1.0 - alpha);
-                self.ghost = Some(ghost);
-            }
-        }
+        self.blend_ghost(dt, out);
         result
     }
 
+    /// A restore crossfades from the instance as it was, which keeps animating with the same
+    /// parameters (and fires nothing), so the drawn pose neither cuts nor stalls. The copy
+    /// draws as it would have, its own restore's fade included.
+    fn blend_ghost(&mut self, dt: f32, out: &mut Pose) {
+        let Some(mut ghost) = self.ghost.take() else {
+            return;
+        };
+        let (g, pose) = &mut *ghost;
+        g.params.values.clone_from(&self.params.values);
+        g.root_motion_enabled = self.root_motion_enabled;
+        let mut muted = std::mem::take(&mut g.muted);
+        let ghosted = g.step(dt, pose, &mut muted);
+        muted.clear();
+        g.muted = muted;
+        g.blend_ghost(dt, pose);
+        if !self.fade_held {
+            self.restore_t += dt;
+        }
+        let alpha = (self.restore_t / self.restore_len).clamp(0.0, 1.0);
+        if ghosted.is_ok() && alpha < 1.0 {
+            out.blend_toward(pose, 1.0 - alpha);
+            self.ghost = Some(ghost);
+        }
+    }
+
     /// Drives a remote instance (one another peer simulates) to the net state drawn for it
-    /// this tick, for the next [`Self::evaluate`], which then shows that state. Its transitions
-    /// do not run: a machine whose state changed crossfades into the new one locally over the
+    /// this tick, for the next [`Self::evaluate`], which then shows that state. From the first
+    /// call until [`Self::release`] its transitions do not run, also on a tick with no new state: a machine whose state changed crossfades into the new one locally over the
     /// graph's transition time between the two (or the first one into it), its phases are
     /// pinned to the drawn ones after they advance (so its notifies fire as it plays, from
     /// where it was), the networked parameters read the drawn values, and a montage that
@@ -714,7 +728,19 @@ impl AnimGraphInstance {
             }
         }
         self.followed = Some(*state);
+        self.driven = true;
         Ok(())
+    }
+
+    /// Ends [`Self::follow`]'s driving: the instance runs its own transitions again.
+    pub fn release(&mut self) {
+        self.followed = None;
+        self.driven = false;
+    }
+
+    /// Whether [`Self::follow`] drives the instance.
+    pub fn is_driven(&self) -> bool {
+        self.driven
     }
 
     /// Sets the phases and montage time a followed state carries, after they advanced.
@@ -935,13 +961,20 @@ impl AnimGraphInstance {
         if self.net_state().as_ref() == Some(state) {
             return Ok(());
         }
-        self.ghost = None;
         if fade_s > 0.0 && fade_s.is_finite() {
-            let before = self.clone();
+            // A restore inside a running fade fades from what is drawn, the earlier fade
+            // included: the copy keeps its own copy, and only one level deeper is dropped.
+            if let Some(g) = self.ghost.as_deref_mut() {
+                g.0.ghost = None;
+            }
+            let mut before = self.clone();
+            before.fade_held = before.ghost.is_some();
             let pose = Pose::rest(&graph.skeleton);
             self.ghost = Some(Box::new((before, pose)));
             self.restore_t = 0.0;
             self.restore_len = fade_s;
+        } else {
+            self.ghost = None;
         }
         for (m, slot) in state.machines.iter().enumerate().take(NET_MACHINES) {
             let Some(s) = slot else { continue };
@@ -1143,9 +1176,23 @@ impl AnimGraphInstance {
             if !eased.is_finite() {
                 *eased = target;
             }
+            let before = *eased;
             *eased += (target - *eased) * (1.0 - (-dt / ease).exp());
             if let Some((lo, hi)) = graph.net.as_ref().and_then(|n| n.ranges[i]) {
                 *eased = snap_param(*eased, lo, hi);
+                // Near the target a tick's easing rounds back to the same grid step: it moves
+                // one step instead, so the eased value reaches the target's step rather than
+                // stalling a few steps short of it.
+                let goal = snap_param(target, lo, hi);
+                if *eased == before && goal != before {
+                    let step = (hi - lo) / 65535.0;
+                    let next = if goal > before {
+                        (before + step).min(goal)
+                    } else {
+                        (before - step).max(goal)
+                    };
+                    *eased = snap_param(next, lo, hi);
+                }
             }
         }
     }
@@ -1487,7 +1534,7 @@ impl AnimGraphInstance {
         let machine = &graph.machines[m as usize];
         // At most one transition a tick, the first in declaration order that holds.
         let current = self.machines[m as usize].current;
-        let driven = self.followed.is_some();
+        let driven = self.driven;
         let fired = machine.transitions.iter().filter(|_| !driven).find(|t| {
             let from_ok = match t.from {
                 Some(f) => f == current,

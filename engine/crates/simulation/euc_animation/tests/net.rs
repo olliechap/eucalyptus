@@ -408,8 +408,14 @@ fn the_graph_hash_is_stable_and_follows_skeleton_and_clips() {
 /// Across a restore, how much more each bone moves in a tick than in an uncorrected twin, with
 /// the fade and without it (m, rad). The server saw `bias` m/s more speed for the last
 /// `diverged` ticks; the client gets its state `LAG` ticks old, restores it at `restore_at`
-/// and replays to the present.
-fn restore_excess(restore_at: u32, diverged: u32, bias: f32) -> ((f32, f32), (f32, f32)) {
+/// and replays to the present. With `again`, the server keeps the bias and the client restores
+/// a second time that many ticks later, inside the first restore's fade.
+fn restore_excess(
+    restore_at: u32,
+    diverged: u32,
+    bias: f32,
+    again: Option<u32>,
+) -> ((f32, f32), (f32, f32)) {
     const LAG: u32 = 6;
     let graph = bind_net(GRAPH).unwrap();
     let mut server = Rig::new(&graph);
@@ -441,6 +447,23 @@ fn restore_excess(restore_at: u32, diverged: u32, bias: f32) -> ((f32, f32), (f3
     }
     assert_ne!(client.net(), twin.net(), "the correction changed nothing");
     for t in restore_at + 1..restore_at + 40 {
+        // The second correction comes, like the first, before the tick that draws it: the
+        // server state for LAG ticks ago, restored and replayed up to the last tick.
+        if again.is_some_and(|k| t == restore_at + k + 1) {
+            let past = confirmed[(t - 1 - LAG) as usize];
+            for (rig, fade) in [(&mut client, FADE), (&mut cut, 0.0)] {
+                let before = rig.net();
+                rig.inst.restore(&past, hash(&graph), fade).unwrap();
+                for r in t - LAG..t {
+                    rig.replay(r);
+                }
+                assert_ne!(rig.net(), before, "the second correction changed nothing");
+            }
+        }
+        if again.is_some_and(|k| t <= restore_at + k) {
+            server.tick(t, bias);
+            confirmed.push(server.net());
+        }
         client.tick(t, 0.0);
         twin.tick(t, 0.0);
         cut.tick(t, 0.0);
@@ -466,7 +489,7 @@ fn a_restore_fades_from_the_drawn_pose_within_the_bound() {
         (84, "mid-crossfade"),
         (66, "from a frozen pose"),
     ] {
-        let (faded, cut) = restore_excess(at, 12, 0.3);
+        let (faded, cut) = restore_excess(at, 12, 0.3, None);
         assert!(
             faded.0 <= 0.01 && faded.1 <= 2f32.to_radians(),
             "{label}: {:.4} m, {:.3} deg over the twin",
@@ -482,11 +505,26 @@ fn a_restore_fades_from_the_drawn_pose_within_the_bound() {
     }
 }
 
-/// The excess over the twin for larger corrections: the bound is the fade's slope times the
-/// correction, so it holds up to a size. `cargo test -p euc_animation --test net -- --ignored
-/// --nocapture` prints the table.
+/// The ruling's bound for any correction (R6 b): the faded excess is at most 1 cm or 30% of
+/// the cut's, whichever is larger, and likewise 2 degrees or 30% of the cut's angle.
+fn within_scaled_bound(label: &str, faded: (f32, f32), cut: (f32, f32)) {
+    println!(
+        "{label}: faded {:.4} m {:.3} deg, cut {:.4} m {:.3} deg",
+        faded.0,
+        faded.1.to_degrees(),
+        cut.0,
+        cut.1.to_degrees()
+    );
+    assert!(
+        faded.0 <= 0.01f32.max(0.3 * cut.0) && faded.1 <= 2f32.to_radians().max(0.3 * cut.1),
+        "{label}: faded {faded:?}, cut {cut:?}"
+    );
+}
+
+/// The excess over the twin for larger corrections: the fade's excess grows with the
+/// correction, and stays within the scaled bound. `cargo test -p euc_animation --test net
+/// restore_fade_sweep -- --nocapture` prints the table.
 #[test]
-#[ignore]
 fn restore_fade_sweep() {
     for (d, b) in [(9, 0.3), (12, 0.3), (12, 0.5), (24, 0.3), (50, 0.12)] {
         for (at, label) in [
@@ -494,17 +532,50 @@ fn restore_fade_sweep() {
             (84, "mid-crossfade"),
             (66, "from a frozen pose"),
         ] {
-            let (f, c) = restore_excess(at, d, b);
-            println!(
-                "{label:>18}, diverged {d:>2} ticks, +{b} m/s: faded {:.4} m {:.3} deg, \
-                 cut {:.4} m {:.3} deg",
-                f.0,
-                f.1.to_degrees(),
-                c.0,
-                c.1.to_degrees()
+            let (f, c) = restore_excess(at, d, b, None);
+            within_scaled_bound(
+                &format!("{label:>18}, diverged {d:>2} ticks, +{b} m/s"),
+                f,
+                c,
             );
         }
     }
+}
+
+#[test]
+fn a_restore_inside_a_fade_fades_from_what_is_drawn() {
+    // A second correction 2 to 6 ticks into the first one's fade: the drawn pose fades on
+    // from the first fade's blend, it does not cut to the second fade's start.
+    for k in 2..=6 {
+        for (at, label) in [(50, "steady"), (84, "mid-crossfade")] {
+            let (f, c) = restore_excess(at, 12, 0.3, Some(k));
+            within_scaled_bound(&format!("{label:>13}, again after {k} ticks"), f, c);
+        }
+    }
+}
+
+#[test]
+fn an_eased_networked_param_reaches_its_target() {
+    // Eased toward the same speed from below and from above, both land on the target's grid
+    // step: neither stalls a step short of it.
+    let graph = bind_net(GRAPH).unwrap();
+    let settle = |from: f32| {
+        let mut rig = Rig::new(&graph);
+        rig.inst.set_float("speed", from).unwrap();
+        for _ in 0..300 {
+            rig.inst
+                .evaluate(DT, &mut rig.pose, &mut rig.notifies)
+                .unwrap();
+        }
+        rig.inst.set_float("speed", 1.234_567).unwrap();
+        for _ in 0..600 {
+            rig.inst
+                .evaluate(DT, &mut rig.pose, &mut rig.notifies)
+                .unwrap();
+        }
+        rig.net().params[0]
+    };
+    assert_eq!(settle(0.0), settle(4.0));
 }
 
 #[test]
@@ -604,6 +675,25 @@ fn a_remote_follows_the_drawn_state_and_crossfades_locally() {
     };
     assert!(steps(&server) >= 2, "{}", steps(&server));
     assert!((steps(&server) - steps(&remote)).abs() <= 1);
+    // Driving holds until it is released: a tick with no new state runs no transitions,
+    // although `busy` set locally would fire one.
+    assert!(remote.inst.is_driven());
+    let held = remote.net().machines[0].map(|m| m.state);
+    remote.inst.set_bool("busy", true).unwrap();
+    for _ in 0..5 {
+        remote
+            .inst
+            .evaluate(DT, &mut remote.pose, &mut remote.notifies)
+            .unwrap();
+        assert_eq!(remote.net().machines[0].map(|m| m.state), held);
+    }
+    remote.inst.release();
+    assert!(!remote.inst.is_driven());
+    remote
+        .inst
+        .evaluate(DT, &mut remote.pose, &mut remote.notifies)
+        .unwrap();
+    assert_ne!(remote.net().machines[0].map(|m| m.state), held);
     // A state for another graph is refused and changes nothing.
     let now = remote.net();
     assert!(remote.inst.follow(&now, hash(&graph) ^ 1).is_err());
