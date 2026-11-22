@@ -28,7 +28,7 @@
   resolve into each material's selected G-buffer channels, with a normal merge; particle
   materials drawn by their caller over registered vertex stages, with a fallback while compiling;
   two permutation budgets.
-- Terrain domain (MAT-10, review): a Terrain material shades one layer of the ground at one
+- Terrain domain (MAT-10, done): a Terrain material shades one layer of the ground at one
   point; the terrain render feature's stage, registered with the runtime as VFX registers a
   particle stage, blends a point's layers by weight, contrast and the material's `height` and
   writes the G-buffer. `standard.terrain`, the nodes `material.terrain_layer` and
@@ -254,7 +254,7 @@ DXIL and MetalLib targets. Check Slang's licence before adding it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MAT-07, TERR-04, TERR-05 | review |
+| P4 | L | MAT-07, TERR-04, TERR-05 | done |
 
 **Goal.** The ground is drawn by a material. A Terrain-domain graph says how one layer of a
 world's terrain looks at one point; the terrain render feature blends the layers that have weight
@@ -462,6 +462,8 @@ Still open:
   are ENV-09's; the virtual texture composing these materials into pages is TERR-06's.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch8-ruling-b.md` B6, cleared by `reviews/done-sweep/batch23-ruling-a.md` Part 2 (TERR-04 and TERR-05 are done; no terrain code has changed since 9c05445d); record `reviews/done-sweep/MAT-10.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### MAT-16 Volume domain
 

@@ -2804,7 +2804,7 @@ up longer than that on `events` ends the same way. Built in REPL-33.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-32 | review |
+| P3b | M | REPL-32 | done |
 
 **Goal.** A client can never be counted as holding a state of an entity whose `Spawn` it has not
 applied. Before this, the client kept a state that overtook the `Spawn` for one second
@@ -2936,6 +2936,10 @@ seeds each: `ci-logs/repl33-seeds.log`. Seed 8 at 10% loss passes on its merits.
 `euc_verify_harness::bench::host_header` (CPU model line, core count, a fixed calibration loop)
 printed by the replication budget benches, and the REPL-09, TRAN-22 and TRAN-23 notes corrected
 to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_replication -p euc_transport`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A4, with the Done when line added; record `reviews/done-sweep/REPL-33.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### REPL-36 Replay writer headroom in seconds
 

@@ -133,14 +133,14 @@ VRR refresh-minus-3 default.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02 | review |
+| P3b | S | ONLN-02 | done |
 
 **Goal.** The game client moves roaming bytes to and from the account profile through the online
 client, with no crate edge between settings and online services.
 
 **Tests.** Round trip through a fake online client.
 
-**Done when.** `cargo test -p euc_settings -p euc_online`; `cargo run -p xtask -- ci`.
+**Done when** (corrected at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_settings -p euc_online -p euc_client --test roaming`; `cargo run -p xtask -- ci`.
 
 **Review.** Machine rows never roam.
 
@@ -174,6 +174,8 @@ client, with no crate edge between settings and online services.
   - roaming off makes no call.
 - The tests live in `euc_client`, the crate that holds the glue: `cargo test -p euc_client`
   rather than the Done line's `-p euc_settings -p euc_online`, whose tests are unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A2, with the architect sign-off for `engine/layers.ron` confirmed (delegated; `reviews/set05-pr355-review.md`:8) and its Done when corrected to `--test roaming`; record `reviews/done-sweep/SET-05.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### SET-06 Open-world graphics rows
 

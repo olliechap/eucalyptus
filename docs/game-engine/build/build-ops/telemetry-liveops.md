@@ -198,7 +198,7 @@ rollback; locked cvars stay locked.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PKG-01, PLAT-02, PKG-03 | review |
+| P3b | L | PKG-01, PLAT-02, PKG-03 | done |
 
 **Goal.** A crash from a shipped Linux client or dedicated server reads as function names. The
 packer publishes each binary's symbol table to a static store keyed by the binary's own GNU
@@ -346,17 +346,18 @@ shipping profile, the stripped-binary check dropped.
 
 Still open:
 
-- Person check: `engine/ci/profiles.ron` (protected) changes `strip` for the two shipping
-  profiles; approved in advance in reviews/tele06-plan-review.md, R2 (delegated, Decision Maker,
-  2026-11-13), to be confirmed on the PR.
-- Person check: the new goldens and the `rustc-demangle` and `llvm-tools` licence lines
-  (delegated, Decision Maker, 2026-11-13, R10 and R11), to be confirmed on the PR.
+- Person check (delegated, Decision Maker, 2026-11-22): `engine/ci/profiles.ron` (protected) changes `strip` for the two shipping
+  profiles: met, `reviews/done-sweep/batch7-ruling-a.md` sign-off table (R2 of reviews/tele06-plan-review.md).
+- Person check (delegated, Decision Maker, 2026-11-22): the new goldens and the `rustc-demangle` and `llvm-tools` licence lines
+  (R10 and R11): met, `reviews/done-sweep/batch7-ruling-a.md` sign-off table.
 - The PR review's sign-offs (both toolchain files, `profiles.ron` and `profile.rs` with F1,
   `rustc-demangle`, the goldens) are recorded in reviews/tele06-pr427-review.md.
-- Carried from PLAT-02 (provisional dependency): its two Person checks, the Windows run of
+- Carried from PLAT-02 (provisional dependency), now owned by PLAT-21 (`reviews/done-sweep/batch23-ruling-a.md` Part 2): its two Person checks, the Windows run of
   `cargo test -p euc_platform --test crash`, and the review of the signal path in
   `euc_platform/src/crash.rs`. This WP adds nothing between the handler's entry and the
   re-raise: the modules are gathered at install.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch7-ruling-a.md` A2, cleared by `reviews/done-sweep/batch23-ruling-a.md` Part 2 (PLAT-02 and PKG-03 are done; its files are unchanged since the A2 read), with its two Person checks met (delegated) and PLAT-02's carried checks pointed at PLAT-21; record `reviews/done-sweep/TELE-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### TELE-07 Alerts and regression tasks
 
@@ -539,7 +540,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ONLN-02 | review |
+| P3b | S | ONLN-02 | done |
 
 **Scope.** Telemetry stops keying on an account id. The account service issues a random
 per-account telemetry id at login (a new `LoginResponse` field in ONLN-02's protos) and destroys
@@ -553,6 +554,8 @@ id is the join key to online services" to match.
 **Spec.** `reviews/onln01-pr282-review.md` (ruling 2, follow-up F1) on the project mount; the
 online services spec's Resolution note on `AccountId`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_telemetry -p euc_online`; `cargo run -p xtask -- ci`.
+
 **Built.** The `LoginResponse::telemetry_id` field and the services' issue and destroy were
 already in (ONLN-02, ONLN-13); `OnlineClient::telemetry_id` exposes it. `euc_telemetry::AccountId`
 is renamed `TelemetryAccount(u64)`, documented as set only from that id; `AccountId` stays as a
@@ -560,12 +563,13 @@ deprecated alias so a game's code keeps building. Events, `rollout_bucket` and e
 key on it. The spec's "Ingest and privacy" sentence now says events carry the telemetry id, not
 the online account id. Ingest's consent lookup by it is TELE-11's.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A5, with the Done when line added; record `reviews/done-sweep/TELE-13.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### TELE-14 Crash reports without consent where a region allows it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | TELE-10, TELE-15 | review |
+| P3b | L | TELE-10, TELE-15 | done |
 
 **Goal.** A minimal crash report may go before the player chooses, only where the game's signed
 region policy and its signed config both allow it, and never after the player chose Nothing.
@@ -635,6 +639,8 @@ text is the review's RC7 wording.
 
 Still open:
 - Each game: its region policy entries, the legal basis for any switch it turns on, and its consent screen and privacy notice, signed in its own repository (not an engine check). The engine's person-only checks for this WP were ruled under Ollie's delegation in reviews/tele14-expansion-review.md.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A6; record `reviews/done-sweep/TELE-14.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### TELE-15 Purge the spool on consent withdrawal
 

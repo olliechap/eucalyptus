@@ -946,7 +946,7 @@ that owner's approval.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | RHI-09 | review |
+| P3b | S | RHI-09 | done |
 
 **Goal.** Destroying a stale handle of any kind the RHI can destroy (buffer, texture, texture view,
 sampler, bind group, timestamp pool), whether a second destroy or a destroy after the slot was
@@ -1032,6 +1032,8 @@ branch, as buffers and textures already did; all six carry the doc line. Tests i
 (the new view clears, the new sampler binds, the new bind group dispatches and writes, the new pool
 resolves and reads back, each with no error). Dropping any one of the four reports fails all three.
 No other crate's test newly logs `InvalidHandle` (`xtask ci`). Provisional on: RHI-09 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A1, with the architect sign-off for `euc_rhi` confirmed (delegated; `reviews/rhi24-pr238-review.md`:15) and the commands outside ci in `ci-logs/done-sweep/extra-b23.log` (no `InvalidHandle` line, exit 0, clean); record `reviews/done-sweep/RHI-24.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### RHI-25 Release superseded pipelines
 

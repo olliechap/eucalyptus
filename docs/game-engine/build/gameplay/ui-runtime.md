@@ -21,7 +21,7 @@
   dependency; `euc_ui` re-exports it.
 - UI-02 (done): `TextField` (caret, selection, IME preedit, clipboard) and `TextInput` from
   platform text events; `NameEntry` stays for controller-only grid entry.
-- The session browser and lobby (UI-09, review): `SessionBrowser` (the model: rows, filter, sort,
+- The session browser and lobby (UI-09, done): `SessionBrowser` (the model: rows, filter, sort,
   selection, party, ready check, commands out) and `SessionBrowserScreen`, with a golden; the game
   client passes online data in through `euc_client`'s conversions.
 - **Missing:** style inheritance, box shadows, `em`
@@ -191,7 +191,7 @@ atlas uploads, and paper white from the renderer on HDR targets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-04 | review |
+| P3b | M | ONLN-04 | done |
 
 **Goal.** A generic session browser and lobby screen model (list, filter, join, party members) over
 the online client.
@@ -227,6 +227,8 @@ party and its private session on `FakeOnline` reach the browser and its Join com
 sessions beyond the party's own (the services have no listing call until matchmaking, ONLN-08),
 a search text field on the screen (the model filters by `search`), invites and kick on the screen,
 and the `.mui` template form.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B4 (sample, passed), with UI-16 filed; record `reviews/done-sweep/UI-09.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### UI-10 Distance-field glyphs
 
@@ -301,6 +303,22 @@ are held.
 **Tests.** Ctrl+Alt then `Char('@')` inserts `@`.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text fields).
+
+### UI-16 Session browser: party cue and leader label
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | UI-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the UI-09 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B4), from the two nits in
+`reviews/ui09-pr410-review.md`, unfixed on main.
+- N1: the party row is marked by colour only (`.sessions-row-party`, `session_browser.rs`). Add a
+  text cue.
+- N2: a ready leader loses the "Leader" label. Show it independently of the ready state.
+
+**Tests.** The party row carries its text cue; a ready leader still shows "Leader".
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (session browser).
 
 ## Module rules for implementers
 

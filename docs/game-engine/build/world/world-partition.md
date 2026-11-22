@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/world-partition.md](../../modules/world/world-partition.md) |
 | Crates | `euc_world`, `euc_world_cook` |
-| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, review) |
+| Level now | the cell grid, the manifest, the cell state machine, the planner and look-ahead and activation (WPART-01 to WPART-06, done); the spatial index and queries (WPART-12, done); data layers and level instances (WPART-10 and WPART-11, done); persistence hooks (WPART-13, done); HLOD proxies as merged meshes and impostor placements, cached per cell (WPART-08, WPART-19 and WPART-20, done) |
 | Next level | v1 (P4), interiors and in-house index (P5), batched server membership (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -27,15 +27,15 @@ the cell unloads and applied as it loads; the save system's side is GAME-45. The
 one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and lists both in the
 manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
-with an impostor asset is placed in the descriptor, not merged (WPART-20, review); geometry's
+with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, done) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
 runs from the kernel's tick through `WorldPartitionPlugin` (WPART-14, done). A region can
 be pinned, and the `world_*` agent surface in `euc_world_cook` gives a headless session a
-generated world to stream, steer and read (WPART-21, review). Verification's streaming gates
-(VER-06, review) drive, fly and teleport a source through a generated 8 km city on this module and
+generated world to stream, steer and read (WPART-21, done). Verification's streaming gates
+(VER-06, done) drive, fly and teleport a source through a generated 8 km city on this module and
 pass the Target limits; in a release build the partition's update cost about 2.7 ms a tick there,
 which wants a profile before the P4 world. Memory's cell arenas (MEM-06, review) exist; staging a
 cell's data in one is WPART-22. Nav tiles stream as the `nav` payload kind from `euc_nav_world`
@@ -907,7 +907,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-04, MATH-06 | review |
+| P4 | M | WPART-04, MATH-06 | done |
 
 **Goal.** `OriginPolicy` owns the local origin every `f32` consumer on a client works in: it
 keeps the origin within `world.rebase_distance_m` of the primary streaming source, on a 1 km
@@ -1073,8 +1073,9 @@ unaffected) is met in parts, and what is left is named:
   and were not audited one by one for state kept across an origin change (the VFX feature was).
 
 Still open:
-- Person check: watch a shift on a real GPU in the P4 game once the plugin exists (the
-  lavapipe test compares still pictures, not motion).
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-22): watch a shift on a real GPU in the P4 game once the plugin exists (the lavapipe test compares still pictures, not motion).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B2 (sample, passed), with its Person check carried to VER-23; record `reviews/done-sweep/WPART-07.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### WPART-08 HLOD proxies: data model and merged meshes
 
@@ -1415,7 +1416,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-19 | review |
+| P4 | M | WPART-19 | done |
 
 **Goal.** From the impostor level up (level 2 by default), an object that has an impostor
 asset is drawn as that impostor: the proxy's descriptor lists where, and the merged mesh holds
@@ -1543,10 +1544,11 @@ person to confirm:
 - The descriptor moved to version 2 with no reader for version 1: nothing shipped version 1.
 
 Still open:
-- Person check: the `MHLD` version 2 format (the impostor record and the mesh-less proxy),
-  with WPART-08's format check.
-- Person check: once GEOM-05 bakes impostors, cook a world whose objects name them and look at
-  a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
+- Person check (delegated, Decision Maker, 2026-11-22): the `MHLD` version 2 format (the impostor record and the mesh-less proxy):
+  accepted, one valid encoding with its length checked against its counts (`reviews/done-sweep/batch23-ruling-b.md` B7).
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-22): once GEOM-05 bakes impostors, cook a world whose objects name them and look at a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B7, with one Person check made (delegated) and one carried to VER-23; record `reviews/done-sweep/WPART-20.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### WPART-09 HLOD runtime
 
@@ -2697,7 +2699,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-14 | review |
+| P4 | M | WPART-14 | done |
 
 **Goal.** An agent can put a streamed world in a headless session, steer it and read it:
 place and drive streaming sources, pin a region, switch a data layer, and read the cells, the
@@ -2809,8 +2811,11 @@ tools change only the session's world.
   holds no names).
 
 Still open:
-- Person check: read the tool descriptions as an agent would, in `surface_describe`.
-- Person check: `catalogue.json` grew by thirteen tools; the typed client is generated from it.
+- Person check (delegated, Decision Maker, 2026-11-22): the tool descriptions, read as an agent would: accepted (`reviews/done-sweep/batch23-ruling-b.md` B8).
+- Person check (delegated, Decision Maker, 2026-11-22): `catalogue.json` grew by thirteen tools; the typed client is generated from it: accepted
+  (`the_committed_catalogue_matches_the_server`; `reviews/done-sweep/batch23-ruling-b.md` B8).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B8, with both Person checks made (delegated) and the commands outside ci in `ci-logs/done-sweep/extra-b23.log` (exit 0, clean); record `reviews/done-sweep/WPART-21.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### WPART-22 Cell arenas for staged cell data
 
