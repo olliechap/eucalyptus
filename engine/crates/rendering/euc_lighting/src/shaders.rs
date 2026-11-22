@@ -67,6 +67,8 @@ const FLAG_NO_DRAWN_EMISSION: u32 = 512u;
 const KIND_SPOT: u32 = 1u;
 const KIND_QUAD: u32 = 2u;
 const KIND_DISC: u32 = 3u;
+// `ltc::DISC_PLANE_GUARD_M`: a disc gives 0 at points this close to its plane (metres).
+const DISC_PLANE_GUARD_M: f32 = 1e-5;
 const KIND_TRIANGLE: u32 = 4u;
 const AREA_TWO_SIDED: u32 = 1u;
 const AREA_DRAWN: u32 = 2u;
@@ -511,7 +513,9 @@ fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
     return v;
 }
 
-// The three real roots of x³ + c2 x² + c1 x + c0, smallest first (trigonometric form).
+// The three real roots of x³ + c2 x² + c1 x + c0, smallest first: the largest in magnitude by the
+// trigonometric form, the other two from Vieta's formulas, whose trigonometric values cancel
+// against `shift` (LGT-18).
 fn cubic_roots(c2: f32, c1: f32, c0: f32) -> vec3<f32> {
     let shift = c2 / 3.0;
     let p = c1 - c2 * shift;
@@ -526,7 +530,35 @@ fn cubic_roots(c2: f32, c1: f32, c0: f32) -> vec3<f32> {
     let r0 = 2.0 * m * cos(phi) - shift;
     let r1 = 2.0 * m * cos(phi - 2.0 * PI / 3.0) - shift;
     let r2 = 2.0 * m * cos(phi + 2.0 * PI / 3.0) - shift;
-    return vec3<f32>(r2, r1, r0);
+    var big = r2;
+    if (abs(r0) >= abs(r2)) {
+        big = r0;
+    }
+    if (big == 0.0) {
+        return vec3<f32>(r2, r1, r0);
+    }
+    let prod = -c0 / big;
+    let sum = (c1 - prod) / big;
+    var root = sqrt(max(sum * sum - 4.0 * prod, 0.0));
+    if (sum < 0.0) {
+        root = -root;
+    }
+    let t = 0.5 * (sum + root);
+    var s1 = 0.0;
+    var s2 = 0.0;
+    if (t != 0.0) {
+        s1 = t;
+        s2 = prod / t;
+    }
+    let lo = min(s1, s2);
+    let hi = max(s1, s2);
+    if (big <= lo) {
+        return vec3<f32>(big, lo, hi);
+    }
+    if (big <= hi) {
+        return vec3<f32>(lo, big, hi);
+    }
+    return vec3<f32>(lo, hi, big);
 }
 
 // The cosine-weighted share of a spherical cap of `form_factor` (sin² of its half-angle) at
@@ -672,6 +704,10 @@ fn area_integral(light: GpuLight, p: vec3<f32>, frame: mat3x3<f32>, minv: mat3x3
     let kind = light_kind(light);
     if (kind == KIND_DISC) {
         let n_l = area_normal(light);
+        // A point in the disc's plane sees it edge-on: the design's guard.
+        if (abs(dot(n_l, p - c)) < DISC_PLANE_GUARD_M) {
+            return 0.0;
+        }
         let tb = tangent_frame(n_l);
         let r = light.cone.x;
         let n = frame[2];

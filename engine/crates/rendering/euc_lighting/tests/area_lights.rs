@@ -139,7 +139,7 @@ fn cases() -> Vec<Case> {
             ),
             // Diffuse about 90 nits plus a highlight near 200.
             exposure: 1.0 / 300.0,
-            // Measured on lavapipe: full 0.0154, ROI 0.0382.
+            // Measured on lavapipe: full 0.0157 (0.0154 before LGT-18's root solver), ROI 0.0382.
             bounds: (0.021, 0.050),
         },
         Case {
