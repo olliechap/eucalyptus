@@ -1644,6 +1644,24 @@ inputs.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (textures).
 
+### APIPE-36 One `.mtl` read is bounded too
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | APIPE-32 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the review of PR #584 (`reviews/p4m-b1-pr584-review.md` S4). APIPE-32 bounds the total
+`.mtl` bytes one OBJ import reads, but each of the three `read` callbacks (`cook.rs`'s
+`std::fs::read`, `lib.rs`'s `vfs.read`, `content.rs`'s `fetch_path`) reads one `.mtl` whole
+before any size check, so one huge `.mtl` is still read whole once, and `load_mesh` appends every
+`.mtl` it reads to `extra`. Pass the bytes left under `MAX_OBJ_MTL_BYTES` into the callback, so
+each read stops at the limit, and keep `extra` within it.
+
+**Tests.** A single `.mtl` over the cap is refused without being read past the cap through each of
+the three callbacks.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (OBJ import).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

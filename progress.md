@@ -842,7 +842,7 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, done).
 - `euc_audio_world`: the listener and emitters follow their ECS entities, and occlusion rays go through physics' `SceneQuery` with an audio-owned surface transmission table, batched on kernel jobs outside the mixer; tested on a fake world and the door fixture (AUD-05, done).
 - The cue bar in the slice: a headless bot names 8/8 enemy shot sectors on headphones under its own fire, its own weapon ducks enemy cues by 3 dB in the competitive mix, and threat cues keep their HRTF whatever the voice budget (AUD-06, done).
-- Whole decodes are capped at ten minutes of 48 kHz stereo, and Opus output grows as it decodes (AUD-17, review).
+- Whole decodes are capped at about two minutes of 48 kHz stereo (largest allocation under 64 MiB), and Opus output grows as it decodes (AUD-17, review).
 - Media rates are 8 to 192 kHz, and stream rings count against the audio memory budget (AUD-15, review).
 
 **To do**
@@ -1300,7 +1300,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - A link inside a packed folder (runtime, content, PSO, notices) whose target is outside that folder fails the pack, and nothing is copied from it (PKG-21, done).
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
-- A link to a folder inside a packed folder is refused by name, and notices read licence files only from the crate or workspace (PKG-22, review).
+- A link to a folder inside a packed folder is refused by name, and notices read a dependency's licence file only from its own folder (PKG-22, review).
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; Epic adapter.

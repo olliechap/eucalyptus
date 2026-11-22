@@ -88,7 +88,8 @@ impl InputFrameRecorder {
         self.max_frames
     }
 
-    /// The running recording reached its frame limit and is taking no more frames.
+    /// The last recording reached its frame limit and took no more frames: set while it runs,
+    /// and kept after [`Self::stop`] until the next [`Self::start`].
     pub fn is_capped(&self) -> bool {
         self.capped
     }

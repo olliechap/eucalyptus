@@ -49,14 +49,16 @@ pub fn encode_media(
     euc_audio_codec::encode_media(codec, samples, channels, sample_rate).map_err(decode_error)
 }
 
-/// Decodes all of encoded media to interleaved f32.
+/// Decodes all of encoded media to interleaved f32: at most
+/// `euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES` samples, as the codec's own whole decode (AUD-17).
 pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError> {
     let format = media_format(bytes)?;
     let mut decoder = open_decoder(Arc::from(bytes))?;
     let total = usize::try_from(format.frames)
         .ok()
         .and_then(|f| f.checked_mul(format.channels))
-        .ok_or_else(|| bad("media too long to decode at once"))?;
+        .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
+        .ok_or_else(|| bad("media too long to decode at once; stream it"))?;
     let mut out = vec![0.0; total];
     let mut at = 0;
     while at < total {

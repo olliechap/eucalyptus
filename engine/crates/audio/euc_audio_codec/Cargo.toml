@@ -30,6 +30,8 @@ blake3 = { workspace = true, optional = true }
 # The unit tests encode.
 euc_audio_codec = { path = ".", features = ["encode"] }
 blake3 = { workspace = true }
+# `tests/whole_decode.rs` measures the largest allocation (AUD-17).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -126,9 +126,9 @@ pub enum Loaded<T> {
     Read(T),
     /// There is no file: a first run.
     Missing,
-    /// The file did not parse. It was renamed to `moved_to` (the same name with `.bad` added,
-    /// replacing an older one) so the next save does not overwrite it, and `reason` is the
-    /// parse error.
+    /// The file did not parse, or is larger than [`MAX_SAVE_BYTES`] and was not read (PLAT-23).
+    /// It was renamed to `moved_to` (the same name with `.bad` added, replacing an older one) so
+    /// the next save does not overwrite it, and `reason` is the parse error or the size limit.
     Quarantined { reason: String, moved_to: PathBuf },
 }
 

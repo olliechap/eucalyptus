@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::codec::{open_decoder, StreamDecoder};
-use crate::ring::{channel, Producer};
+use crate::ring::{channel, ring_slots, Producer};
 use crate::rt::StreamReader;
 use crate::AudioError;
 
@@ -43,7 +43,9 @@ impl StreamFeed {
     /// The bytes a stream of `channels` at `sample_rate` holds with a lead of `buffer_ms`:
     /// its ring and its decode scratch, as `f32`.
     pub fn bytes_for(channels: usize, sample_rate: u32, buffer_ms: u32) -> u64 {
-        let samples = (ring_frames(sample_rate, buffer_ms) + CHUNK_FRAMES) * channels;
+        // The ring's slots as `channel` allocates them (a power of two), and the scratch.
+        let samples =
+            ring_slots(ring_frames(sample_rate, buffer_ms) * channels) + CHUNK_FRAMES * channels;
         samples as u64 * std::mem::size_of::<f32>() as u64
     }
 
@@ -144,6 +146,36 @@ impl StreamFeed {
             restarted = false;
             fill.frames
                 .push_slice(&fill.scratch[..decoded * fill.channels]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{encode_media, MediaCodec};
+
+    /// `bytes_for` is what `open` allocates: the ring's slots and the scratch, at rates and
+    /// leads where the power-of-two rounding differs a lot (AUD-15).
+    #[test]
+    fn a_feeds_bytes_are_its_real_allocation() {
+        for (rate, channels, buffer_ms) in [
+            (48_000, 2, 500),
+            (44_100, 1, 250),
+            (8_000, 2, 1000),
+            (192_000, 2, 120),
+            (32_000, 1, 2000),
+        ] {
+            let pcm = vec![0.0f32; 4096 * channels];
+            let media: Arc<[u8]> = encode_media(MediaCodec::Pcm16, &pcm, channels, rate)
+                .unwrap()
+                .into();
+            let (feed, _reader) = StreamFeed::open(&media, 0, false, 0, buffer_ms).unwrap();
+            let fill = feed.fill.lock().unwrap();
+            let slots = fill.frames.slots() + fill.scratch.capacity();
+            let real = (slots * std::mem::size_of::<f32>()) as u64;
+            assert_eq!(feed.bytes(), real, "{rate} Hz x{channels}, {buffer_ms} ms");
+            assert_eq!(StreamFeed::bytes_for(channels, rate, buffer_ms), real);
         }
     }
 }

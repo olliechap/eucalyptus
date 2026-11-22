@@ -61,7 +61,7 @@ impl GameplaySurface {
                     if depth < MAX_DEPTH {
                         walk(&path, depth + 1, out);
                     }
-                } else if (!kind.is_symlink() || path.is_file())
+                } else if (kind.is_file() || (kind.is_symlink() && path.is_file()))
                     && is_gameplay_asset(&path.to_string_lossy())
                 {
                     out.push(path);
@@ -122,6 +122,13 @@ impl GameplaySurface {
             ));
         }
         let failed = |e: std::io::Error| ToolError::failed(format!("{relative}: {e}"));
+        // Only a regular file: a FIFO or device would block or never end the read.
+        if !fs::metadata(&real).map_err(failed)?.is_file() {
+            return Err(ToolError::invalid(
+                pointer,
+                "the path is not a regular file",
+            ));
+        }
         let file = fs::File::open(&real).map_err(failed)?;
         let mut bytes = Vec::new();
         file.take(MAX_GAMEPLAY_ASSET_BYTES + 1)
@@ -381,9 +388,23 @@ mod tests {
             std::os::unix::fs::symlink(&outside, root.join("content/out")).unwrap();
             std::os::unix::fs::symlink(root.join("content"), root.join("content/chars/loop"))
                 .unwrap();
+            // A FIFO named like an asset is neither listed nor opened, so nothing blocks.
+            let fifo = root.join("content/scenarios/pipe.scenario.ron");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
             let mut readers = registry(&root, Grants::only([Permission::AssetRead]));
             let listed = call(&mut readers, "gameplay_validate_assets", json!({})).unwrap();
             assert_eq!(listed["checked"], 2, "{listed}");
+            let err = call(
+                &mut reg,
+                "gameplay_run_scenario",
+                json!({ "scenario_asset": "content/scenarios/pipe.scenario.ron" }),
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("not a regular file"), "{err}");
             // A link that names a gameplay asset but points at another file is refused.
             std::os::unix::fs::symlink(
                 root.join("secret.txt"),

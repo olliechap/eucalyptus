@@ -594,3 +594,45 @@ impl AgentSurface for InputSurface {
         Ok(ToolOutput::new(value))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// INPUT-18 through the surface: inject reports the cap once it is reached, and stop says
+    /// the recording was capped and kept exactly the limit.
+    #[test]
+    fn inject_and_stop_report_a_capped_recording() {
+        let mut input = SessionInput::sandbox();
+        input.set_recording_limit(5);
+        let mut recordings = Recordings::default();
+        let mut call = |input: &mut SessionInput, tick: u64, tool: &str, args: Value| {
+            call_input(input, &mut recordings, tick, tool, Args(&args))
+        };
+        call(&mut input, 0, "input_record_start", json!({})).unwrap();
+        let under = call(
+            &mut input,
+            0,
+            "input_inject",
+            json!({ "actions": { "sandbox.jump": true }, "ticks": 5 }),
+        )
+        .unwrap();
+        assert!(under.get("recording_capped").is_none(), "{under}");
+        let over = call(
+            &mut input,
+            5,
+            "input_inject",
+            json!({ "actions": { "sandbox.jump": true }, "ticks": 2 }),
+        )
+        .unwrap();
+        assert!(
+            over["recording_capped"]
+                .as_str()
+                .is_some_and(|s| s.contains("limit of 5 frames")),
+            "{over}"
+        );
+        let stopped = call(&mut input, 7, "input_record_stop", json!({})).unwrap();
+        assert_eq!(stopped["capped"], true);
+        assert_eq!(stopped["frames"], 5);
+    }
+}
