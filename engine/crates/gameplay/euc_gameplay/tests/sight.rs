@@ -254,3 +254,58 @@ fn a_smoke_emitter_follows_its_volume() {
         }
     }
 }
+
+#[test]
+fn an_invalid_spawn_blocks_nothing_and_draws_nothing() {
+    let infinite = SmokeSpawn {
+        core_depth: f32::INFINITY,
+        ..smoke()
+    };
+    let skewed = SmokeSpawn {
+        shape: SmokeShape::Box {
+            half_extents: Vec3::new(2.0, 2.0, 2.0),
+            rotation: euc_math::Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 2.0,
+            },
+        },
+        ..smoke()
+    };
+    for bad in [infinite, skewed] {
+        assert!(!bad.is_valid());
+        assert_eq!(smoke_volume(&bad, 10), None);
+        let (mut w, bot, target) = arena();
+        let clouds: Vec<Entity> = w
+            .query::<(Entity, &SightBlocker)>()
+            .iter(&w)
+            .map(|(e, _)| e)
+            .collect();
+        for c in &clouds {
+            w.insert(*c, SightBlocker { spawn: bad }).unwrap();
+        }
+        w.run_fixed_ticks(5);
+        assert!(sees(&w, bot, target), "perception: {bad:?}");
+        assert!(w.resource::<SightBlockers>().unwrap().volumes.is_empty());
+        assert!(!sight_blocked(&w, wp(0.0, 1.6, 0.0), wp(10.0, 1.2, 0.0)));
+        for (_, volume) in smoke_volumes_at(&w, tick(&w)) {
+            assert_eq!(volume.core_depth, 0.0, "{bad:?}");
+            assert_eq!(volume.extinction(), 0.0);
+        }
+    }
+    // A unit rotation within the tolerance is valid.
+    let near = SmokeSpawn {
+        shape: SmokeShape::Box {
+            half_extents: Vec3::new(2.0, 2.0, 2.0),
+            rotation: euc_math::Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0004,
+            },
+        },
+        ..smoke()
+    };
+    assert!(near.is_valid());
+}

@@ -69,7 +69,8 @@ impl NetSightBlocker {
         }
     }
 
-    /// The spawn it carries; `None` for an unknown shape or a negative start tick.
+    /// The spawn it carries; `None` for an unknown shape, a negative start tick or a volume
+    /// that fails `SightVolume::is_valid` (GAME-47).
     pub fn spawn(&self) -> Option<SmokeSpawn> {
         let shape = match self.shape {
             0 => SmokeShape::Sphere {
@@ -99,6 +100,7 @@ impl NetSightBlocker {
             hold_ticks: self.hold_ticks,
             fade_ticks: self.fade_ticks,
         })
+        .filter(SmokeSpawn::is_valid)
     }
 }
 

@@ -32,7 +32,38 @@ impl SightShape {
     }
 }
 
+/// How far a box's rotation may be from unit length, as |x² + y² + z² + w² − 1|, and still be
+/// a valid [`SightVolume`].
+pub const SIGHT_ROTATION_TOLERANCE: f32 = 1e-3;
+
 impl SightVolume {
+    /// The one validity rule for a sight-blocking volume, shared by gameplay's spawns, their
+    /// replication and VFX (GAME-47): a finite centre, a finite and non-negative size and
+    /// `core_depth`, and a box rotation of unit length within [`SIGHT_ROTATION_TOLERANCE`]. A
+    /// volume that fails it neither blocks sight nor draws.
+    pub fn is_valid(&self) -> bool {
+        let c = self.centre.0;
+        let size_ok = |v: f32| v.is_finite() && v >= 0.0;
+        let shape_ok = match self.shape {
+            SightShape::Sphere { radius } => size_ok(radius),
+            SightShape::Box {
+                half_extents: h,
+                rotation: q,
+            } => {
+                let len2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+                size_ok(h.x)
+                    && size_ok(h.y)
+                    && size_ok(h.z)
+                    && (len2 - 1.0).abs() <= SIGHT_ROTATION_TOLERANCE
+            }
+        };
+        c.x.is_finite()
+            && c.y.is_finite()
+            && c.z.is_finite()
+            && size_ok(self.core_depth)
+            && shape_ok
+    }
+
     /// Extinction per metre: `core_depth` over the core line's length; 0 for an empty shape.
     pub fn extinction(&self) -> f32 {
         let core = self.shape.core_length();

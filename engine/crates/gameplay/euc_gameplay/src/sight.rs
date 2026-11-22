@@ -47,6 +47,27 @@ pub struct SmokeSpawn {
 }
 
 impl SmokeSpawn {
+    /// Whether the volume at full size and density passes [`SightVolume::is_valid`]. A spawn
+    /// that does not blocks nothing and draws nothing (GAME-47).
+    pub fn is_valid(&self) -> bool {
+        let shape = match self.shape {
+            SmokeShape::Sphere { radius } => SightShape::Sphere { radius },
+            SmokeShape::Box {
+                half_extents,
+                rotation,
+            } => SightShape::Box {
+                half_extents,
+                rotation,
+            },
+        };
+        SightVolume {
+            centre: self.centre,
+            shape,
+            core_depth: self.core_depth,
+        }
+        .is_valid()
+    }
+
     /// One past the last tick the volume exists.
     pub fn end_tick(&self) -> u64 {
         self.start_tick
@@ -65,10 +86,11 @@ pub struct SightBlocker {
 
 impl Component for SightBlocker {}
 
-/// The volume of `spawn` at `tick`, or `None` before it starts and from its end. Only + − × ÷ on
-/// `f32`, so the bits are the same on every target and every side.
+/// The volume of `spawn` at `tick`, or `None` before it starts, from its end, and for a spawn
+/// that fails [`SmokeSpawn::is_valid`]. Only + − × ÷ on `f32`, so the bits are the same on every
+/// target and every side.
 pub fn smoke_volume(spawn: &SmokeSpawn, tick: u64) -> Option<SightVolume> {
-    if tick < spawn.start_tick || tick >= spawn.end_tick() {
+    if tick < spawn.start_tick || tick >= spawn.end_tick() || !spawn.is_valid() {
         return None;
     }
     let age = tick - spawn.start_tick;
@@ -129,13 +151,15 @@ impl SightBlocking {
         Self { opacity }
     }
 
-    /// The optical depth whose opacity is [`Self::opacity`]: −ln(1 − opacity). An opacity at or
-    /// above 1 never blocks (infinite depth); at or below 0 blocks nothing.
+    /// The optical depth whose opacity is [`Self::opacity`]: −ln(1 − opacity), through
+    /// `euc_math::det::ln` so a replay on another platform keeps its boundary ticks in strict
+    /// mode. An opacity at or above 1 never blocks (infinite depth); at or below 0 blocks
+    /// nothing.
     pub fn blocking_depth(&self) -> f32 {
         if self.opacity.is_nan() || self.opacity <= 0.0 {
             return f32::INFINITY;
         }
-        -(1.0 - self.opacity.min(1.0)).ln()
+        -euc_math::det::ln(1.0 - self.opacity.min(1.0))
     }
 }
 
