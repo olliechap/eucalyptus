@@ -21,7 +21,7 @@
 - `euc_agent_surface/src/token.rs` and `euc_engine_mcp/src/token.rs`: ed25519 capability tokens,
   the registry's scope, expiry and quota checks, and the per-run dev issuer (MCP-02, done).
 - `euc_agent_surface/src/audit.rs`: hash-chained JSON Lines segments with signed seals,
-  `AuditLog::verify`, and `eucalyptus-mcp audit-verify` (MCP-03, review).
+  `AuditLog::verify`, and `eucalyptus-mcp audit-verify` (MCP-03, done).
 - `euc_agent_surface_macros` (`#[agent_tool]`) and `euc_agent_surface/src/reflect.rs`
   (`input_schema`, `args_from_json`, `unsupported_fields`); `ToolDesc::version`; the `engine_*`
   tools ported (MCP-01, done).
@@ -112,7 +112,7 @@ same `token_id` is presented again; `re_presenting_a_token_keeps_its_quota_use` 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** The audit log is written in segments, each entry chained by hash to the one before and each
 closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
@@ -144,6 +144,8 @@ closed segment signed, so a deleted or edited entry is detected (EMCP-D5).
   `a_last_seq_with_no_successor_starts_a_new_segment`.
 - B3: `mcp.audit_keep_segments`' help says the oldest segment is dropped, since export to the
   provenance index is not built yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch16-ruling-b.md` B1 to B3, with B1 and B2 fixed in #555 (f0b5a0a9) and cleared by the Decision Maker, merged as 90155bad; record `reviews/done-sweep/MCP-03.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the fix was read at #555's head, merged as 90155bad). Every dependency is `done`.
 
 ### MCP-04 Streamable HTTP transport
 

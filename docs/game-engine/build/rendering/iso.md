@@ -944,7 +944,7 @@ ground flag is set by the ground pass only, so a ground made of boxes needs `Pai
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-15, ISO-06 | review |
+| P3c | M | ISO-15, ISO-06 | done |
 
 **Goal.** Shadows of static props baked with each chunk, so only moving casters are drawn from
 the sun each frame.
@@ -989,6 +989,8 @@ not shaded by it unless the frame's pass lists the house too. The sun is fixed p
 sun needs a new cache.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B6 (sample, passed), its "As ISO-14" clippy run at e8dd633d in `ci-logs/done-sweep/extra-b17.log`:2 to :3; record `reviews/done-sweep/ISO-16.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### ISO-17 Compose over the job pool
 

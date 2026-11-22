@@ -17,7 +17,7 @@
   (VFX-02, review); the debug view is read by key but not marked live, since it is a session
   setting and the settings check refuses a live session setting. 10 of 15 settings live.
   Sprites draw interpolated toward the next step, and effects outside every view are not drawn
-  and sleep after a one-second grace time (VFX-01, review).
+  and sleep after a one-second grace time (VFX-01, done).
 - Sprites draw through the particle material domain in per-view runs back to front by emitter,
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
   that blend frames (VFX-07, done).
@@ -49,7 +49,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** Particles render interpolated between 60 Hz steps (smooth at 144 fps), and emitters
 outside every view skip drawing (and simulation past a grace time).
@@ -60,6 +60,8 @@ still passes.
 **Done when.** `cargo test -p euc_vfx`; `cargo run -p xtask -- ci`.
 
 **Review.** Simulation results unchanged by rendering frame rate.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7; record `reviews/done-sweep/VFX-01.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### VFX-02 Debug view and agent surface
 

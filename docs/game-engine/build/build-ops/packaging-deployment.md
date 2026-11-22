@@ -21,7 +21,7 @@
 - PKG-01 (done): manifest format 2 records each `.mpak`'s Merkle root and whether it is signed
   (`mpak_roots`); `verify_install` checks a `.mpak` through its root, blocks and signature instead
   of its whole-file hash, and format 1 manifests still verify. `euc_io` is no longer behind `tools`.
-- PKG-02 (review): a pipeline's `Package([...])` step runs `xtask package` under
+- PKG-02 (done): a pipeline's `Package([...])` step runs `xtask package` under
   `build.pre_merge_timeout_min` (`PipelineStep::time_limit`), and `xtask ci --pipeline <file>`
   runs a pipeline other than `pre-merge.ron`. The engine MCP server's `package` surface has
   `package_pack` (`asset.write`: a sideload image and zip for this machine, signed with a dev key
@@ -66,7 +66,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | BUILD-08 | review |
+| M1 | S | BUILD-08 | done |
 
 **Goal.** A pipeline can run a sideload pack of a game as a step, and agents can run a pack and
 verify an archive through `package_pack` and `package_verify` tools (with a dev key generated per
@@ -84,6 +84,8 @@ project, and the tool removed `out/image` there before packing. `product` must n
 folder name (not empty, no `/` or `\`, not `.` or `..`), and `out` must be inside the project
 before anything is removed. Tests: `a_product_cannot_leave_the_project` (a folder outside the
 project survives), `packing_needs_asset_write` (a read-only grant is refused).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch16-ruling-c.md` C2 and the sign-offs, with the path fix in #555 (5646d2f0) cleared by the Decision Maker, merged as 90155bad; the qa-lead acceptance (delegated) of `engine/xtask/src/main.rs`'s `ci --pipeline`; BUILD-27 filed; record `reviews/done-sweep/PKG-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the fix was read at #555's head, merged as 90155bad). Every dependency is `done`.
 
 ### PKG-03 Server container image
 

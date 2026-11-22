@@ -2240,7 +2240,7 @@ a game spawns its replicated level entities on the server only, and clients rece
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-21 | review |
+| P3b | M | REPL-21 | done |
 
 **Goal.** A server send does per-client work in proportion to what changed, on the reliable path too.
 - `Despawn`s come from the tick's retired list, `Spawn`s from the tick's new entities, and
@@ -2299,6 +2299,8 @@ spawned entity.
   REPL-07's From REPL-20 note names it as the first extra lever.
 - Not tested: the `TooBig`, `Failed` and encode-error retries (the test layout's `events` limit
   is 256 KB and nothing injects a send failure), and no bench measures spawn and despawn churn.
+  Since covered for `Failed` on `Spawn`, `Despawn`, `EventState` and `Ownership` by
+  `failed_reliable_sends_are_retried` (`tests/relevancy.rs`:604), through `faults::inject`.
 - Bench (release, the same container, the same hour): `bench_repl_16x60` median 0.6 ms (means
   0.62 ms, and 0.63 and 0.66 ms on `main`). The profile split, from temporary timers that are not
   committed: gather 0.10 ms, the reliable checks 0.20 ms, the snapshot send path 0.33 ms; client
@@ -2306,6 +2308,8 @@ spawned entity.
   REPL-21's epoch check and its reliable cost is the per-client compare of 200 changed entities'
   event streams with each client's records. It is under the 1.0 ms re-plan line, so REPL-07 keeps
   its scope.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A6; record `reviews/done-sweep/REPL-20.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### REPL-21 Dense per-client records and the snapshot send path
 
@@ -2677,12 +2681,14 @@ paths.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-21 | review |
+| P3b | S | REPL-21 | done |
 
 **Goal.** Under loss a client could end on a state the server's view no longer has, for good: a
 removed component kept, an owner-only one kept after ownership moved. Found by REPL-10 while
 widening `convergence_under_loss`; on the P3b → P4 gate. Plan and ruling:
 `reviews/repl32-plan.md`, `reviews/repl32-plan-review.md` (C1 to C9).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22, recording what `reviews/repl32-pr423-review.md` accepted). `cargo test -p euc_replication`, with `convergence_under_loss` at 160 seeds a rate and the six route tests at 48 seeds each; `cargo run -p xtask -- ci`.
 
 **Built (review).** The server keeps one invariant, stated in the code: never count an entity
 covered without a send while a state newer than `acked` may be in flight. Four holes broke it, each found by the seed named.
@@ -2779,6 +2785,8 @@ keeps a state at the `Despawn`'s own tick.
 
 **Not in this WP.** REPL-33: `prune` frees a buffered state after a second, so a `Spawn` held
 up longer than that on `events` ends the same way. Built in REPL-33.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A7, with the Done when line added from `reviews/repl32-pr423-review.md`; record `reviews/done-sweep/REPL-32.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### REPL-33 A snapshot counts only once its entity's `Spawn` is delivered
 

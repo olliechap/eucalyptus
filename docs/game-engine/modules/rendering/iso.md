@@ -65,7 +65,7 @@ off by default so frames that do not use it are unchanged:
 - `blend_poses`, `BoneMask` and `FigureClip::sample_over`: a keyed clip over part of a rig while
   code poses the rest.
 
-On the CPU path, from the game's third round of feedback (ISO-14, ISO-15 and ISO-17 to ISO-19, done; ISO-16, review), each off by
+On the CPU path, from the game's third round of feedback (ISO-14, ISO-15 and ISO-17 to ISO-19, done; ISO-16, done), each off by
 default:
 - Darkness and pools of light: `IsoLights` (an ambient colour and `PointLight`s in world metres,
   optionally cut into dithered bands) applied by `IsoFrame::light` or `light_parallel` after

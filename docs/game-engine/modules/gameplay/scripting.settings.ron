@@ -38,7 +38,7 @@
             section: "Hot reload",
             kind: Choice([
                 (value: "reject", name: "Reject the reload"),
-                (value: "default_init", name: "Reset the type to defaults"),
+                (value: "default_init", name: "Start unmigrated fields at zero"),
             ]),
             default: "reject",
             scope: Project,

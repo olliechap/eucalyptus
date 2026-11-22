@@ -18,7 +18,7 @@
 - `Device::create_texture_with_levels` makes a texture with every mip from cooked bytes, BC blocks
   included, checking each level's size first; `Format::block_size` is (width, height, bytes)
   (RHI-03, done).
-- No UI code (RHI-04, review): `gpu.rs` and the `egui` feature moved to the studio
+- No UI code (RHI-04, done): `gpu.rs` and the `egui` feature moved to the studio
   (`euc_editor::gpu`), which uses the `wgpu_*` interop calls and `euc_rhi::wgpu`. `src/sprites.rs`
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
 - The on-disk pipeline cache (RHI-05, done): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
@@ -124,7 +124,7 @@ pitches, so the asset pipeline stops decoding on the CPU (APIPE-01).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** `sprites.rs`, `gpu.rs` and the `egui` feature move to the studio, so the RHI has no UI or
 sprite code (RFC-002 "when touched" item).
@@ -139,10 +139,11 @@ dependencies. Anything the moved code needs from the RHI becomes public API with
 
 **Tests.** The moved tests pass in their new home; `cargo tree -p euc_rhi -i egui` is empty.
 
-**Done when.** `cargo test -p euc_rhi -p euc_editor`; `cargo run -p euc_editor` opens and draws;
-`cargo run -p xtask -- ci`.
+**Done when** (amended at marking by delegated review, Decision Maker, 2026-11-22: the studio left this repository, so its run is the studio's acceptance). `cargo test -p euc_rhi`, its interop cts tests included; `cargo tree -p euc_rhi -i egui` is empty; `cargo run -p xtask -- ci`.
 
 **Review.** No behaviour change in the studio; no new public RHI item without a use.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A2, with the architect sign-off (delegated) for its `euc_rhi` files; the Done when amended, because the studio left this repository and its window run is the studio's acceptance; record `reviews/done-sweep/RHI-04.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### RHI-05 On-disk pipeline cache
 
