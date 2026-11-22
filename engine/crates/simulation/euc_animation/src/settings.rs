@@ -7,8 +7,9 @@ use euc_reflect::CVarRegistry;
 use crate::AnimLodDistances;
 
 /// Settings this crate reads by key.
-pub const SETTING_KEYS: [&str; 6] = [
+pub const SETTING_KEYS: [&str; 7] = [
     "anim.root_motion",
+    "anim.net_restore_fade_s",
     "anim.ik_budget_per_tick",
     "anim.deterministic",
     "anim.lod_distances_m.full",
@@ -29,6 +30,9 @@ pub struct AnimConfig {
     pub deterministic: bool,
     /// `anim.lod_distances_m.*`: where the full, half and quarter rates end.
     pub lod: AnimLodDistances,
+    /// `anim.net_restore_fade_s`: seconds a networked instance fades from its drawn pose when
+    /// [`crate::AnimGraphInstance::restore`] corrects it.
+    pub net_restore_fade_s: f32,
 }
 
 impl Default for AnimConfig {
@@ -38,6 +42,7 @@ impl Default for AnimConfig {
             ik_budget_per_tick: 32,
             deterministic: false,
             lod: AnimLodDistances::default(),
+            net_restore_fade_s: 0.25,
         }
     }
 }
@@ -74,6 +79,12 @@ impl AnimConfig {
         }
         if let Some(on) = get("anim.deterministic").and_then(|v| v.as_bool()) {
             self.deterministic = on;
+        }
+        if let Some(s) = get("anim.net_restore_fade_s")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            self.net_restore_fade_s = s.clamp(0.0, 1.0) as f32;
         }
         for (key, slot) in [
             ("anim.lod_distances_m.full", &mut self.lod.full),

@@ -101,6 +101,18 @@
             spec: "What to build",
         ),
         (
+            key: "anim.net_restore_fade_s",
+            name: "Net restore fade",
+            help: "Seconds a networked character's pose fades from what was drawn when its animation state is corrected to the server's, so a correction never pops.",
+            section: "Network",
+            kind: Float(min: 0.0, max: 1.0),
+            default: 0.25,
+            unit: "s",
+            scope: Game,
+            phase: 3,
+            spec: "What to build",
+        ),
+        (
             key: "anim.physical_blend_default",
             name: "Physical blend",
             help: "Default weight of the ragdoll against the animated pose. 0 is pure animation and 1 is fully simulated.",

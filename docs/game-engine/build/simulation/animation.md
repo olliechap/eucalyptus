@@ -156,7 +156,7 @@ bots fill a match without the animation budget blowing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ANIM-03, REPL-02 | todo |
+| P3b | M | ANIM-03, REPL-02 | doing |
 
 **Goal.** `AnimNetState` (state ids, phases, set and eased parameter values, montage) replicates, and
 a client restores it after a correction without visible pops.
@@ -168,6 +168,15 @@ a client restores it after a correction without visible pops.
 **Done when.** `cargo test -p euc_animation -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Restore is exact (same hash as the server at that tick).
+
+**Resolution (delegated review, 2026-11-22), `reviews/anim08-plan.md`.** Not Decided.
+- **R1, exactness.** "Exact" means the owner's net state equals the server's bit for bit at every tick after a restore, and the pose is within 1 mm of the server's outside a blend; a pose hash is not the criterion. The owner keeps a ring of its own net states and restores only on a mismatch at the confirmed tick. A restore never cuts the drawn pose (`anim.net_restore_fade_s`; bound: no bone's per-tick change over an uncorrected twin's by more than 1 cm or 2 degrees). The wire carries each networked float's eased value. Net binding refuses states whose clips are not locked to the state's phase.
+- **R2, root motion.** Deferred to P4m (predicted root motion in `PredictionSet`). A networked pawn has root motion off on server and client, enforced at registration.
+- **R3, graph identity.** `NetAnimGraph { hash: u64, generation: u8 }` on the reliable stream; `NetAnim` carries the generation byte, no hash. The hash is over the canonical RON, the skeleton and the clips, not `Debug` output. A dev graph mismatch counts `anim.net_graph_mismatch`, applies nothing and never panics. `restore` returns `Result`. The budget test asserts encoded `MAX_BITS`; `NetAnim` has a priority below `NetPawn`.
+- **R4, layering.** `NetAnim` lives in `euc_gameplay_net` (a direct `euc_animation` edge); `euc_animation` has no edge to transport, replication or netcode.
+- **R5.** Remote phases interpolate forward; a remote crossfades locally on a state change; replayed ticks fire no notifies; the owner is never driven from `Drawn<NetAnim>`; the tests listed in the ruling. Split at the crate boundary if past M.
+
+**Built (part 1, `euc_animation`).** See the module spec's Implementation status. Against R1: the restore fade is a crossfade from the instance as it was before the restore, still animating, rather than a fade from a frozen copy of the drawn pose. A frozen pose stalls a walking character's limbs: measured against the twin it exceeded the bound by 3 to 5.5 cm per tick whatever the correction's size. The crossfade meets it for a 0.3 m/s misprediction caught after 12 ticks (7.4 mm, 0.68 degrees); the excess is the fade's slope times the correction, so larger corrections exceed it (`restore_fade_sweep`: 2 cm for 24 ticks of divergence). The review of PR #572 accepted this as R6 with a scaled bound for any correction (at most 1 cm or 30% of the cut's excess, and 2 degrees or 30% of the cut's angle), which `restore_fade_sweep` now asserts on every row. A restore inside a running fade fades from what is drawn: the fade copy keeps its own copy with that copy's blend held, which keeps a second correction 2 to 6 ticks into a fade within 8.2 mm (dropping the earlier copy gave up to 1.7 cm, and letting both fades move gave 1.09 cm). `follow` drives until `release`. An eased networked parameter steps one grid step when easing would round back to the same step. `StateTime` conditions are refused in net-bound graphs. Part 2 is the `NetAnim` mirror in `euc_gameplay_net`.
 
 Note from the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B7): a predicted pawn must
 evaluate at Full for restore to be exact; ANIM-18 ensures it. A world whose simulation must match

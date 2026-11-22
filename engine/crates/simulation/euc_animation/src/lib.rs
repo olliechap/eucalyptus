@@ -54,6 +54,7 @@ mod instance;
 mod lod;
 mod math;
 mod mclip;
+mod net;
 mod pose;
 mod ragdoll;
 mod rig;
@@ -97,6 +98,7 @@ pub use mclip::{
     cook_clip, Mclip, MclipHeader, MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES,
     MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK, MCLIP_VERSION,
 };
+pub use net::{AnimNetState, NetMachine, NetMontage, NET_MACHINES, NET_PARAMS};
 pub use pose::{BoneFlag, Placement, Pose, SkinningPalette};
 pub use ragdoll::{
     BonePose, BoneVelocity, CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig,
