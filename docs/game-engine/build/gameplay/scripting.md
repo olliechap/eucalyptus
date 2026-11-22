@@ -263,6 +263,24 @@ PR may do both WPs.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
 
+### SCRIPT-15 Names that outlive a plugin library
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-13 | todo |
+
+**Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P4). SCRIPT-13 made
+`LoadedPlugin::plugin()` and `snapshot_names` borrow, but `GamePlugin::name` and the `World`
+accessors `component_name`, `reflected_names`, `system_names`, `system_timings` and `conflicts`
+still return `&'static str`, which for a library plugin points into its mapped code. A caller that
+keeps one past an unload reads unmapped memory. Return borrowed or owned names, or copy each
+library name into the host when it is registered.
+
+**Tests.** A name taken from a library plugin's world is still readable after the library is
+unloaded.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

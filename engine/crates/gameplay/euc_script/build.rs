@@ -72,5 +72,12 @@ fn building_lock() -> PathBuf {
         return lock;
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    manifest.join("../../../Cargo.lock")
+    let fallback = manifest.join("../../../Cargo.lock");
+    println!(
+        "cargo:warning=euc_script: no Cargo.lock above the build's output folder; the plugin \
+         fingerprint uses the engine checkout's lock ({}), which may not be the lock this \
+         build resolved",
+        fallback.display()
+    );
+    fallback
 }

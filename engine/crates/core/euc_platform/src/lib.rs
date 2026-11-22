@@ -360,8 +360,10 @@ impl DynLib {
     ///
     /// A header proves the library was built by the same toolchain, flags and dependency lock
     /// as the host, so Rust types have the same layout and the same type names on both sides;
-    /// `abi_version` fixes the signatures of `create` and `type_name`, and the type name check
-    /// means a caller cannot name a `T` other than the one the library's entry point returns.
+    /// `abi_version` fixes the signatures of `create` and `type_name`. The type name check is
+    /// defence in depth beside the header: it compares names, which are not unique (two
+    /// versions of one crate in a lock give the same name), so it catches a caller naming a
+    /// different `T` by mistake but does not prove the types are one.
     pub fn create_plugin<T: ?Sized>(
         self,
         symbols: &PluginSymbols<'_>,

@@ -1217,6 +1217,24 @@ but a local kind cluster stays a person's step.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (fleet).
 
+### ONLN-25 The key file swap check on Windows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ONLN-22 | todo |
+
+**Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P3). ONLN-22's
+identity check is Unix only, so on Windows a symlink swapped in between the check and the open is
+still followed. With std only: open with `OpenOptionsExt::custom_flags(0x0020_0000)`
+(`FILE_FLAG_OPEN_REPARSE_POINT`) and refuse when the open handle's metadata is a symlink. While
+there, check `is_file()` on the first metadata before the open, so a FIFO at the path is refused
+instead of blocking the open.
+
+**Tests.** On Windows, a symlink swapped in after the check is refused; on Unix, a FIFO at the path
+is refused without blocking.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys).
+
 ## Module rules for implementers
 
 1. No secrets, tokens or keys in the repository.

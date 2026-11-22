@@ -116,7 +116,9 @@ pub fn build_meshlets(mesh: &MeshIr) -> Meshlets {
         let Some(indices) = mesh.indices.get(start..start + sub.index_count as usize) else {
             continue;
         };
-        if indices.len() < 3 || mesh.positions.is_empty() {
+        // meshopt asserts whole triangles, and its assert aborts in debug and tool builds:
+        // a submesh that is not whole triangles is skipped.
+        if indices.len() < 3 || !indices.len().is_multiple_of(3) || mesh.positions.is_empty() {
             continue;
         }
         let built = meshopt::build_meshlets(
@@ -1463,6 +1465,34 @@ mod tests {
         mesh.indices[1] = past;
         assert!(mesh.validate().is_err());
         assert_eq!(build_meshlets(&mesh), Meshlets::default());
+    }
+
+    #[test]
+    fn a_submesh_that_is_not_whole_triangles_is_skipped() {
+        let mut mesh = split_grid(4);
+        let n = mesh.indices.len() as u32;
+        assert!(n >= 12 && n.is_multiple_of(3));
+        // 4 + 2 indices at the end: the total is still whole triangles, so `validate` passes.
+        mesh.submeshes = vec![
+            Submesh {
+                first_index: 0,
+                index_count: n - 6,
+                material: None,
+            },
+            Submesh {
+                first_index: n - 6,
+                index_count: 4,
+                material: None,
+            },
+            Submesh {
+                first_index: n - 2,
+                index_count: 2,
+                material: None,
+            },
+        ];
+        let m = build_meshlets(&mesh);
+        assert!(!m.meshlets.is_empty());
+        assert!(m.meshlets.iter().all(|l| l.submesh == 0));
     }
 
     #[test]

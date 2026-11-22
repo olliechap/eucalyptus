@@ -251,6 +251,8 @@ pub(crate) struct ChunkWriter {
     /// Closed by the writer thread as it ends, so a finish can wait for it with a bound.
     ended: Receiver<()>,
     wait: bool,
+    /// Set by a bounded finish: a hand-over then does not wait for a buffer, as in Stop mode.
+    bounded: bool,
     stopped: Option<String>,
     /// Jobs handed to the writer.
     sent: u64,
@@ -408,6 +410,7 @@ impl ChunkWriter {
             thread: Some(thread),
             ended,
             wait,
+            bounded: false,
             stopped: None,
             sent: 0,
             chunk_first: None,
@@ -510,7 +513,7 @@ impl ChunkWriter {
         }
         let next = match self.pool.try_recv() {
             Ok(v) => Some(v),
-            Err(TryRecvError::Empty) if self.wait => self.pool.recv().ok(),
+            Err(TryRecvError::Empty) if self.wait && !self.bounded => self.pool.recv().ok(),
             Err(_) => None,
         };
         let Some(next) = next else {
@@ -561,13 +564,16 @@ impl ChunkWriter {
     /// failure when the recording stopped early or the writer failed: the file then holds the
     /// chunks written before it and no index.
     ///
-    /// With `limit`, it waits at most that long for the writer thread (REPL-30): a writer still
-    /// busy then is left to end on its own, and the recording is an error; its file may lack the
-    /// index, and still opens.
+    /// With `limit`, the whole finish takes at most that long (REPL-30): the last chunk's
+    /// hand-over does not wait for a free buffer even when the recording waits for its writer
+    /// (with none free the recording stops, as in Stop mode), and the writer thread is waited on
+    /// for `limit`. A writer still busy then is left to end on its own, and the recording is an
+    /// error; its file may lack the index, and still opens.
     pub fn finish_within(
         mut self,
         limit: Option<std::time::Duration>,
     ) -> Result<ReplayManifest, ReplicationError> {
+        self.bounded = limit.is_some();
         self.check();
         self.end_chunk();
         if let Some(tx) = self.tx.take() {
@@ -858,5 +864,75 @@ impl Cursor {
     /// The buffer [`Self::next_message`]'s range is into.
     pub fn bytes(&self, range: Range<usize>) -> &[u8] {
         &self.buf[range]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Condvar;
+    use std::time::Duration;
+
+    /// A sink that blocks every write while it is shut.
+    #[derive(Clone, Default)]
+    struct Gated(Arc<(Mutex<bool>, Condvar)>);
+
+    impl Gated {
+        fn shut(&self, shut: bool) {
+            *self.0 .0.lock().unwrap() = shut;
+            self.0 .1.notify_all();
+        }
+    }
+
+    impl Write for Gated {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let (shut, open) = &*self.0;
+            let _guard = open.wait_while(shut.lock().unwrap(), |shut| *shut).unwrap();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// REPL-30: a bounded finish is bounded as a whole. With the writer stuck and every
+    /// buffer handed to it, the last chunk's hand-over in Wait mode does not wait for a buffer.
+    #[test]
+    fn a_bounded_finish_does_not_wait_for_a_buffer() {
+        let header = ReplayHeader {
+            wire_version: 1,
+            registry_schema_hash: 0,
+            class_table_hash: 0,
+            tick_rate: 60,
+            ring_ticks: 64,
+            chunk_ticks: 1,
+            map: 0,
+            start_tick: 0,
+            replay_id: 7,
+            build_id: String::new(),
+        };
+        let sink = Gated::default();
+        sink.shut(true);
+        let mut writer = ChunkWriter::start(&header, Box::new(sink.clone()), true).unwrap();
+        // One chunk per buffer: each end_chunk takes a spare from the pool, and the stuck
+        // writer returns none.
+        for tick in 0..POOL as u64 {
+            writer.begin_tick(tick);
+            assert!(writer.message(1, &[0; 16], false));
+            writer.end_tick();
+            writer.end_chunk();
+        }
+        assert!(writer.pool.try_recv().is_err(), "the pool is drained");
+        writer.begin_tick(POOL as u64);
+        assert!(writer.message(1, &[0; 16], false));
+        writer.end_tick();
+        let finished = writer.finish_within(Some(Duration::from_millis(50)));
+        match finished {
+            Err(ReplicationError::ReplayIo(why)) => {
+                assert!(why.contains("did not finish within 50 ms"), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
+        sink.shut(false);
     }
 }
