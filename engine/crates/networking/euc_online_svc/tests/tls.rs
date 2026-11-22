@@ -5,7 +5,8 @@
 
 mod common;
 
-use std::io::{Read, Write};
+use std::future::Future;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::{mpsc, Arc};
 use std::thread;
@@ -262,29 +263,35 @@ fn the_per_source_cap_counts_exactly_and_gives_slots_back() {
 }
 
 /// C9: a handshake that never starts is closed at the deadline, and accept keeps serving others
-/// meanwhile.
+/// meanwhile. On a paused clock: open one tick before the deadline, closed one tick after it.
 #[test]
 fn a_stalled_handshake_is_closed_at_the_deadline_while_others_are_served() {
     let cert = self_signed(&["127.0.0.1"]).unwrap();
     let deadline = Duration::from_millis(600);
-    let served = Served::start(
-        ServeLimits {
-            tls_handshake_timeout: deadline,
-            ..limits()
-        },
-        &cert,
-    );
-    let opened = Instant::now();
-    let mut stalled = TcpStream::connect(served.addr).unwrap();
-    runtime()
-        .block_on(tls_h2(&cert, Ipv4Addr::new(127, 0, 0, 3), served.addr))
-        .expect("served while a handshake stalls");
-    assert!(closed_within(&mut stalled, Duration::from_secs(5)));
-    let took = opened.elapsed();
-    assert!(
-        took >= deadline,
-        "closed after {took:?}, before the deadline"
-    );
+    on_paused_clock(|| async move {
+        let addr = serve_paused(
+            ServeLimits {
+                tls_handshake_timeout: deadline,
+                ..limits()
+            },
+            &cert,
+        )
+        .await;
+        let stalled = connect_from(addr, Ipv4Addr::LOCALHOST).await;
+        // Accepted in order, so the stalled connection's deadline is running once this is served.
+        tls_h2(&cert, Ipv4Addr::new(127, 0, 0, 3), addr)
+            .await
+            .expect("served while a handshake stalls");
+        settle().await;
+        assert!(!is_closed(&stalled), "closed with no time gone by");
+        advance(deadline - MS).await;
+        assert!(!is_closed(&stalled), "closed before the deadline");
+        advance(2 * MS).await;
+        wait_for("not closed at the deadline", || {
+            is_closed(&stalled).then_some(())
+        })
+        .await;
+    });
 }
 
 /// The pending-handshake cap: past it a connection is closed before any TLS byte is read.
@@ -298,18 +305,139 @@ fn the_pending_handshake_cap_is_enforced() {
         ..ServeLimits::default()
     };
     assert_eq!(pending_handshakes(&limits), 2);
-    let served = Served::start(limits, &cert);
-    let held: Vec<TcpStream> = [1u8, 2]
-        .iter()
-        .map(|&d| tcp_from(Ipv4Addr::new(127, 0, 0, d), served.addr))
-        .collect();
-    thread::sleep(Duration::from_millis(100));
-    let mut third = tcp_from(Ipv4Addr::new(127, 0, 0, 3), served.addr);
-    assert!(
-        closed_within(&mut third, Duration::from_secs(2)),
-        "over the pending cap"
-    );
-    drop(held);
+    on_paused_clock(|| async move {
+        let addr = serve_paused(limits, &cert).await;
+        // The paused clock does not move, so neither held handshake can time out. The server
+        // accepts in order, so both hold a pending slot before it reaches the third.
+        let mut held = Vec::new();
+        for d in [1u8, 2] {
+            held.push(connect_from(addr, Ipv4Addr::new(127, 0, 0, d)).await);
+        }
+        let third = connect_from(addr, Ipv4Addr::new(127, 0, 0, 3)).await;
+        wait_for("not closed over the pending cap", || {
+            is_closed(&third).then_some(())
+        })
+        .await;
+        settle().await;
+        for tcp in &held {
+            assert!(!is_closed(tcp), "a held handshake under the cap was closed");
+        }
+    });
+}
+
+/// Starts the TLS listener on the current (paused) runtime and gives its address.
+async fn serve_paused(limits: ServeLimits, cert: &SelfSigned) -> SocketAddr {
+    let tls = AsyncTlsServer::from_pem(
+        cert.cert_pem.as_bytes(),
+        cert.key_pem.as_bytes(),
+        euc_online_svc::tls::ALPN,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        serve_grpc_tls(
+            listener,
+            Arc::new(MemoryStore::new()),
+            Arc::new(ManualClock::at_ms(START_MS)),
+            Platforms::new(),
+            limits,
+            tls,
+            std::future::pending::<()>(),
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+/// Stops a hung test; never a measure of the service's timing.
+const HANG: Duration = Duration::from_secs(10);
+/// Turns of the runtime that let the server act at one instant of the paused clock.
+const SETTLE: usize = 64;
+/// One tick of the timer wheel.
+const MS: Duration = Duration::from_millis(1);
+
+/// Runs `test` on a current-thread runtime whose clock moves only by [`advance`].
+fn on_paused_clock<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _held = HoldClock::new();
+        test().await;
+    });
+}
+
+/// A blocking task that runs until this is dropped. While one runs, a current-thread runtime
+/// does not move its paused clock on by itself.
+struct HoldClock(#[allow(dead_code)] mpsc::Sender<()>);
+
+impl HoldClock {
+    fn new() -> Self {
+        let (release, released) = mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || {
+            let _ = released.recv();
+        }));
+        Self(release)
+    }
+}
+
+/// Yields to the runtime until `ready` gives a value. The real-time bound only stops a hang.
+async fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let give_up = Instant::now() + HANG;
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < give_up, "{what}");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Gives the server [`SETTLE`] turns at this instant of the paused clock.
+async fn settle() {
+    for _ in 0..SETTLE {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Moves the paused clock on by `by`, then lets the server act on it.
+async fn advance(by: Duration) {
+    tokio::time::advance(by).await;
+    settle().await;
+}
+
+/// A non-blocking connection to `addr` from the loopback address `from`.
+async fn connect_from(addr: SocketAddr, from: Ipv4Addr) -> TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::new(IpAddr::V4(from), 0)).unwrap();
+    let tcp = socket.connect(addr).await.unwrap().into_std().unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    tcp
+}
+
+/// Whether the server has closed `tcp`, reading and dropping what has arrived, without waiting.
+fn is_closed(mut tcp: &TcpStream) -> bool {
+    let mut buf = [0u8; 4096];
+    loop {
+        match tcp.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return false,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                return true
+            }
+            Err(err) => panic!("{err}"),
+        }
+    }
 }
 
 #[test]
