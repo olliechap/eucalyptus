@@ -111,7 +111,6 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B7, with the architect's `layers.ron` and the qa-lead's `euc_iso` baseline sign-offs (delegated), and the reference bench carried to VER-20; record `reviews/done-sweep/ISO-02.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
-
 ### ISO-03 Ramps and dither
 
 | Milestone | Size | Depends on | Status |
@@ -736,7 +735,7 @@ it too.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-05 | review |
+| P3c | S | ISO-05 | done |
 
 **Goal.** A keyed clip (a reload, a bite) drives part of a figure, such as the arms, while code
 drives the rest, such as the legs.
@@ -787,6 +786,8 @@ the clip keys them, and posed leg tips match the code's).
 
 **Built (review).** As above, in `figure.rs`; `FigureClip::sample` now shares the per-track
 sampling with `sample_over`, unchanged in result. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/ISO-12.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### ISO-13 ISO-08 to ISO-11 and ISO-14 to ISO-19 on the GPU
 
@@ -1144,7 +1145,7 @@ functions are unchanged, byte for byte.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-17, ISO-19 | review |
+| P3c | S | ISO-17, ISO-19 | done |
 
 **Goal.** `compose_parallel` faster than `compose` on a frame of leaves and a ground layer, and
 moving water recoloured over the job pool.
@@ -1196,6 +1197,8 @@ fell from 5.9 to 12.2 ms to 1.5 to 2.5 ms, of which `compose_parallel` is 1.2 to
 
 **Built (review).** As above. Tests as listed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and B6 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/ISO-20.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### ISO-21 Shade over the job pool
 
 | Milestone | Size | Depends on | Status |
@@ -1236,7 +1239,7 @@ step offset, four kernel modes).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-16, ISO-18, ISO-21 | review |
+| P3c | M | ISO-16, ISO-18, ISO-21 | done |
 
 **Goal.** With a still sun, a baked chunk is shaded once, so a frame's `shade` only shades what
 was drawn over the composed chunks.
@@ -1291,6 +1294,8 @@ compose, repaint, the game's own reveal, shade and copy out) fell from 12.5 to 2
 6.9 ms on the container above.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and B6 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/ISO-22.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ## Module rules for implementers
 

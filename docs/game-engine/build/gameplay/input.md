@@ -378,7 +378,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | review |
+| P3c | XS | — | done |
 
 **Scope.** Menus step a selection on press, then repeat after a delay while the key or stick is
 held. `Trigger::Pulse` repeats at one interval from the press; add `Trigger::Repeat { delay_secs,
@@ -387,6 +387,8 @@ before the delay, then one fire per interval, then release.
 
 **Spec.** The input spec's triggers; `trigger.rs`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_input`; `cargo run -p xtask -- ci`.
+
 **Built (review).** `Trigger::Repeat { delay_secs, interval_secs }` in `trigger.rs`: `Triggered`
 on the press, again once held for `delay_secs`, then every `interval_secs`, `Ongoing` between,
 `Completed` on release. It serialises in RON like the other triggers. A `ui` context with
@@ -394,6 +396,8 @@ navigate, confirm and back bound to it is the game's data; the menu widget the f
 asked for is not added, since `euc_ui` draws menus.
 
 Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/INPUT-15.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### INPUT-16 `InputSchema` name checks
 

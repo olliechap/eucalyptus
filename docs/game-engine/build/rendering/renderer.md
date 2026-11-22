@@ -1095,7 +1095,7 @@ output), `bad_lights_are_skipped_like_light_at`, `a_trailing_ink_layer_is_lit` a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | REND-20 | review |
+| P3c | M | REND-20 | done |
 
 **Goal.** A canvas texture can hold palette indices; the game animates a 256-entry palette (a
 1 KB upload) instead of re-uploading a texture, and the same indices draw with any palette.
@@ -1205,6 +1205,8 @@ Follow-up (the review's R1 and R2): `indexed_src_past_the_texture_reads_the_edge
 shader's clamp, so a `src` reaching past its texture reads the edge texel on both paths;
 `indices_past_the_palette_are_transparent` and `turned_atlas_frames_never_show_their_neighbour`
 (six angles, flips and three sizes) join the suite.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B2 (sample, passed); record `reviews/done-sweep/REND-21.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### REND-22 Sprite sheets and a built-in debug font
 
@@ -1488,7 +1490,7 @@ From the REND-18 review (`reviews/rend18-pr251-review.md`, "The ordering questio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | review |
+| P3c | XS | — | done |
 
 **Scope.** `window_to_canvas` and `canvas_to_window` take a `&CanvasFrame` but read only its size
 and scale mode, so a game builds an empty frame each frame to convert the cursor. Add
@@ -1499,6 +1501,8 @@ pass through both forms; a cursor in the border gives `None`.
 
 **Spec.** The renderer spec's pixel canvas; `canvas/mod.rs`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_renderer canvas::tests`; `cargo test -p euc_client --test client_2d cursor_reads_as_a_canvas_pixel`, both with an adapter; `cargo run -p xtask -- ci`.
+
 **Built (review).** `CanvasLayout` in `canvas/mod.rs`, with `of`, `viewport`, `window_to_canvas`
 and `canvas_to_window`. The free functions over a `CanvasFrame` stay and call it, so callers are
 unchanged. `Canvas2d::layout()` reads the last submitted frame. `Client::cursor_canvas()` takes
@@ -1507,11 +1511,13 @@ The round-trip test runs both forms. A new test follows the submitted frame. `cl
 `cursor_reads_as_a_canvas_pixel` feeds mouse positions to a headless client and checks the
 pixel, the borders, and no frame giving `None`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-a.md` A5, with the Done when line added; record `reviews/done-sweep/REND-25.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### REND-26 A small built-in pixel font and outlined text
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | — | review |
+| P3c | S | — | done |
 
 **Scope.** `BitmapFont::new` takes any glyph size from a game's own texture, but the only
 built-in font is the 8×8 debug font, which is large on a 480×270 canvas, and text has no way to
@@ -1524,6 +1530,8 @@ ASCII, quad counts with each style, and a golden of one outlined string.
 
 **Spec.** The renderer spec's pixel canvas (fonts); `canvas/font.rs`; the UI runtime spec on HUD
 text.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_renderer canvas::font`; `cargo run -p xtask -- ci`.
 
 **Built (review).** In `canvas/font.rs`:
 - **Font.** `SMALL_GLYPHS` is 95 glyphs drawn for this engine, three bits by six rows each. No
@@ -1545,6 +1553,8 @@ Tests:
   box; the plain style equals `quads`; the box rectangle; no box without a `solid` cell.
 - `an_outlined_string_matches_its_golden`: a CPU raster of "Hi!" outlined, compared to an ASCII
   golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-a.md` A6, with the Done when line added; record `reviews/done-sweep/REND-26.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### REND-27 Streaming canvas textures
 
@@ -1593,7 +1603,6 @@ removed the normal stream draws, which the old code dropped. The RHI test device
 `write_texture` on demand, so the band retry has no test of its own.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the REND-27 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
-
 
 ### REND-28 Motion vectors across a tick-interpolation snap
 

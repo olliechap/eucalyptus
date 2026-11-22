@@ -1810,7 +1810,7 @@ reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's rul
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | review |
+| P3b | M | — | done |
 
 **Goal.** Find and fix why `a_shot_at_a_long_round_trip_is_confirmed_not_expired`
 (`euc_netcode/tests/prediction.rs`) failed for some builds of `main` and passed for others with
@@ -1932,6 +1932,7 @@ If this is the cause, the fault is in the evidence method, not the engine.
   - **VER-14:** its fresh-target and feature-set check (a second binary from another target directory with a neutral feature set) stays on the board at P4m, as filed.
 - **No engine change.** Nothing in replication, netcode or transport changed, and no pin, wire, schema or registry id moved.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B7, on #570 (merged as dae05ad7) with `ci-logs/netc27-fresh-main.log`, `ci-logs/netc27-stale-repro.log` and `ci-logs/netc27-targeted.log`; its `cargo test -p euc_netcode -p euc_replication` passes in `ci-logs/done-sweep/main-ci-bb187e10.log` ("ci ok", no skips), and those crates have not changed since. Every dependency is `done`.
 
 ### NETC-46 Interpolation follow-ups from NETC-05
 
@@ -3508,7 +3509,6 @@ off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
-
 
 ### NETC-44 Claims for shots fired on a re-simulated tick
 

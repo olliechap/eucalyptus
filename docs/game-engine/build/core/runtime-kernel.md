@@ -844,7 +844,7 @@ supersedes this WP's deferral; the Resolution line above is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-18 | review |
+| P3c | M | KERN-18 | done |
 
 **Scope.** With `euc_client`'s `default-features = false`, `cargo tree -i` still shows `euc_post`
 (through `euc_settings`, which depends on it unconditionally) and `euc_tls` with rustls and ring
@@ -859,6 +859,8 @@ PR.
 
 **Spec.** KERN-18 (the `world` feature and its check); the player-settings spec's dependency on
 post; the telemetry spec's transports (TELE-03); AGENTS.md on TLS.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo run -p xtask -- check-server` (the `euc_client` LEAN row includes `euc_post`, `euc_tls`, `rustls` and `ring`); `cargo run -p xtask -- ci`.
 
 **Built (review).** Provisional on: KERN-18 (review).
 - **Settings.** `euc_settings` has a `post` feature (`dep:euc_post`) gating
@@ -875,11 +877,13 @@ post; the telemetry spec's transports (TELE-03); AGENTS.md on TLS.
   (`euc_post` and `euc_tls` linked), after 213 s and 297 packages (neither). The 12 minutes in
   the scope was another machine; the share saved is about 7%.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-a.md` A3, with the Done when line added; record `reviews/done-sweep/KERN-19.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### KERN-20 Screenshots after play, several shots and replayed input
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | KERN-17 | review |
+| P3c | M | KERN-17 | done |
 
 **Scope.** `--shot PATH` saves one frame at start, so an agent checking anything that needs play
 (exploration, a menu three screens in) has to build an autopilot into its game. Extend
@@ -893,6 +897,8 @@ frame. Update the client usage string and `docs/games.md`.
 
 **Spec.** KERN-17 (offscreen shots); the input spec's recording and replay; the verification
 spec's screenshot comparisons.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_client`; `cargo run -p xtask -- ci`.
 
 **Built (review).** Provisional on: KERN-17 (review).
 - **Flags.** A lone `--shot PATH` stays the game's own settled shot, so existing games and the
@@ -911,13 +917,15 @@ spec's screenshot comparisons.
   recorded run did. `--record` runs input's recorder from the first sample, and
   `Client::finish_run` writes the `.mrec` for both the window and offscreen runs; a write
   failure fails the run.
-- **Tests.** `tests/frame_shots.rs`, in both builds: two shots at frames 3 and 7 in one run (the
+- **Tests.** `tests/frame_shots.rs`, in the default build (ci's `test` step; the game is a 2D canvas, so it needs no world feature): two shots at frames 3 and 7 in one run (the
   square's position in each PNG gives its frame; the run ends on frame 7; time is 8/60 s), a shot
   past the game's last frame fails, a game that skips its draw on the shot frame fails with
   `frame 3 was not drawn`, a replayed session presses on frames 5, 12 and 13 (a release
   and press on one sample included), its time follows the recording, what that run records
   replays to the same sequence, and an unreadable `.mrec` stops the client before the game. The
   flag parsing is unit-tested in `args.rs`. The usage string and `docs/games.md` are updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with its Tests line corrected (the default build only) and the Done when line added; record `reviews/done-sweep/KERN-20.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### KERN-21 A parallel-for over the job pool
 

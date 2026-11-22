@@ -746,7 +746,7 @@ DualSense or Switch Pro gyro on macOS.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | — | review |
+| P3c | XS | — | done |
 
 **Scope.** A small game's profile is saved with `write_atomic` into `known_dir(app,
 KnownDir::Saves)`, both of which exist; what a game still writes by hand is the load: a missing
@@ -758,6 +758,8 @@ replacing the first.
 
 **Spec.** The platform spec's file system section; `storage.rs`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_platform storage`; `cargo run -p xtask -- ci`.
+
 **Built (review).** `load_or_quarantine<T, E: Display>(path, parse: impl FnOnce(&[u8]) ->
 Result<T, E>) -> Result<Loaded<T>, PlatformError>` and `Loaded<T>` (with `or_else`) in
 `storage.rs`. A parse failure renames the file to its name plus `.bad`, replacing an older one,
@@ -765,6 +767,8 @@ and returns the parse error as `reason`; read and rename errors other than a mis
 returned. Exported from the crate root beside `known_dir` and `write_atomic`.
 
 Test (`storage.rs`): `a_save_that_does_not_parse_is_set_aside`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-a.md` A4, with PLAT-23 filed and the Done when line added; record `reviews/done-sweep/PLAT-14.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### PLAT-15 Windows stack capture and modules
 
@@ -860,6 +864,22 @@ crash report's `report*.json` slot.
 zone; stalls past the cap leave a crash report's slot free.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash and hang reports).
+
+### PLAT-23 load_or_quarantine caps the save it reads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | PLAT-14 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PLAT-14 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A4, F2). `fs::read(path)`
+reads a save of any size whole, so a corrupt or huge file in the save folder exhausts memory on
+every launch instead of being set aside. Check the file's length (or read with `take`) against a
+cap, for example 16 MiB or a `max_bytes` argument, and quarantine an oversized file with that
+reason.
+
+**Tests.** A file over the cap is set aside as `.bad` without being read whole.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
 ## Module rules for implementers
 
