@@ -87,18 +87,40 @@ fn derived_codecs_allocate_nothing() {
     ];
     let acts = [Act::Idle, Act::Walk(1.0), Act::Shoot { slot: 1, target: 2 }];
     let mut buf = [0u8; 256];
-    common::alone::wait_for_threads(1, "before counting");
-    let before = GLOBAL.report().allocations;
-    for _ in 0..100 {
-        exercise(&pawn, &other, &mut buf);
-        exercise(&squads[0], &squads[1], &mut buf);
-        for a in &acts {
-            for b in &acts {
-                exercise(a, b, &mut buf);
+    // One counted pass: the allocations it made and the largest one.
+    let mut pass = || {
+        GLOBAL.reset_largest();
+        let before = GLOBAL.report().allocations;
+        for _ in 0..100 {
+            exercise(&pawn, &other, &mut buf);
+            exercise(&squads[0], &squads[1], &mut buf);
+            for a in &acts {
+                for b in &acts {
+                    exercise(a, b, &mut buf);
+                }
             }
         }
-    }
-    let after = GLOBAL.report().allocations;
+        let made = GLOBAL.report().allocations - before;
+        (made, GLOBAL.largest_allocation())
+    };
+    common::alone::wait_for_threads(1, "before counting");
+    let (made, largest) = pass();
     common::alone::assert_threads(1, "after counting");
-    assert_eq!(after - before, 0, "derived codecs allocated");
+    if made == 0 {
+        return;
+    }
+    // Where the platform cannot count threads (`alone::live_threads` is `None` off Linux),
+    // another thread or a one-time lazy initialisation may have shared the count. A second pass
+    // tells the two apart in the failure message; the test fails either way.
+    let (again, again_largest) = pass();
+    panic!(
+        "derived codecs allocated: {made} allocation(s), the largest {largest} bytes; a second \
+         pass made {again} (largest {again_largest} bytes){}; threads counted: {}",
+        if again == 0 {
+            ", so the first was likely a one-time initialisation or another thread"
+        } else {
+            ", so the codecs allocate on every pass"
+        },
+        common::alone::live_threads().map_or("not on this platform".to_string(), |n| n.to_string()),
+    );
 }
