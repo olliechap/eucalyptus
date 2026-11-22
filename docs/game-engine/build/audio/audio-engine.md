@@ -382,7 +382,7 @@ music: each renders on its own chip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P3b | XS | — | todo |
 
 **Scope.** The test fixture's wave table in `tests::tune()` (`euc_audio_chip/src/sequencer.rs`:1096
 to 1099) is a third-party game's data (all 32 nibbles of a published disassembly's first wave

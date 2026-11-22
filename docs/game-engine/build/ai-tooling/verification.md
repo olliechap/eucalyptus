@@ -876,7 +876,7 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P3b | S | — | todo |
 
 **Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
 of that side game, and check each byte that survives on main (tables, sequences, drum values, names,

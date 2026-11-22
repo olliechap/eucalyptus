@@ -518,7 +518,7 @@ done ruling (`reviews/done-sweep/batch4-ruling-a.md` A2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P3b | XS | — | todo |
 
 **Goal.** Cap the up-front capacity `read_value` reserves for a list or struct (for example at 1,024
 elements, and the rest grows) so peak allocation is a small multiple of the input. Today it reserves
