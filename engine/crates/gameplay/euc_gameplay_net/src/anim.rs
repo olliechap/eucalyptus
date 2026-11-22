@@ -96,6 +96,9 @@ pub struct NetAnim {
 
 impl Component for NetAnim {}
 
+// R3 and R7: the encoded state is at most 23 bytes, checked when the crate builds.
+const _: () = assert!(NetAnim::MAX_BITS <= 23 * 8);
+
 impl NetAnim {
     /// `state` as sent: `None` when it does not fit the mirror (machines or parameters that
     /// are not a prefix, which no bound graph gives, or a section past 15).
@@ -762,8 +765,6 @@ mod tests {
         let mut s = AnimNetState::default();
         s.machines[1] = Some(NetMachine::default());
         assert!(NetAnim::capture(&s, 0).is_none());
-        // R3 and R7: the encoded size is at most 23 bytes.
-        assert!(NetAnim::MAX_BITS <= 23 * 8, "{} bits", NetAnim::MAX_BITS);
     }
 
     #[test]
