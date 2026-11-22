@@ -762,6 +762,19 @@ fn area_shading_matches(
         .filter(|l| !l.is_empty())
         .collect();
     assert_eq!(packed.len(), 3);
+    // LGT-18: the two-sided disc's plane (x = 1) crosses the floor; no floor pixel near it, or
+    // anywhere, may hold a non-finite value.
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if frame.depth(x, y) > 0.0 {
+                let hdr = frame.hdr(x, y);
+                assert!(
+                    hdr.iter().all(|c| c.is_finite()),
+                    "pixel {x},{y} is not finite: {hdr:?}"
+                );
+            }
+        }
+    }
     let eye = view.position.relative_to(WorldPos::ORIGIN);
     let mut cases = Vec::new();
     for y in (4..SIZE).step_by(6) {

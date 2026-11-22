@@ -128,7 +128,8 @@ pub fn polygon_integral(verts: &[Vec3]) -> f32 {
     sum.abs()
 }
 
-/// The three real roots of `x³ + c2 x² + c1 x + c0` (trigonometric form), smallest first.
+/// The three real roots of `x³ + c2 x² + c1 x + c0`, smallest first: the largest in magnitude by
+/// the trigonometric form, the other two from Vieta's formulas (LGT-18).
 fn cubic_roots(c2: f32, c1: f32, c0: f32) -> [f32; 3] {
     let shift = c2 / 3.0;
     let p = c1 - c2 * shift;
@@ -144,7 +145,26 @@ fn cubic_roots(c2: f32, c1: f32, c0: f32) -> [f32; 3] {
     let r1 = 2.0 * m * (phi - 2.0 * PI / 3.0).cos() - shift;
     let r2 = 2.0 * m * (phi + 2.0 * PI / 3.0).cos() - shift;
     // phi in [0, π/3]: r0 ≥ r1 ≥ r2.
-    [r2, r1, r0]
+    // The trigonometric form loses the small roots to cancellation against `shift`. Keep the
+    // root of largest magnitude and take the other two from Vieta's products: their product
+    // −c0/R and their sum (c1 − product)/R, solved stably.
+    let big = if r0.abs() >= r2.abs() { r0 } else { r2 };
+    if big == 0.0 {
+        return [r2, r1, r0];
+    }
+    let prod = -c0 / big;
+    let sum = (c1 - prod) / big;
+    let disc = (sum * sum - 4.0 * prod).max(0.0).sqrt();
+    let t = 0.5 * (sum + if sum >= 0.0 { disc } else { -disc });
+    let (s1, s2) = if t == 0.0 { (0.0, 0.0) } else { (t, prod / t) };
+    let (lo, hi) = (s1.min(s2), s1.max(s2));
+    if big <= lo {
+        [big, lo, hi]
+    } else if big <= hi {
+        [lo, big, hi]
+    } else {
+        [lo, hi, big]
+    }
 }
 
 /// The same over the ellipse center ± axis1, center ± axis2 (in the lobe's space): the form
@@ -243,6 +263,10 @@ fn axis(v: [f32; 4]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
 
+/// A disc gives 0 at points closer than this to its plane (metres), as `DISC_PLANE_GUARD_M` in
+/// the shaders.
+pub const DISC_PLANE_GUARD_M: f32 = 1e-5;
+
 /// The emitter's shape relative to the scene origin.
 enum Shape {
     Polygon([Vec3; 4], usize),
@@ -323,6 +347,10 @@ fn integral(shape: &Shape, p: Vec3, frame: (Vec3, Vec3, Vec3), lobe: &LtcLobe) -
         }
         Shape::Disc(c, a1, a2) => {
             let n_l = a1.cross(*a2).normalize_or_zero();
+            // A point in the disc's plane sees it edge-on: the design's guard.
+            if n_l.dot(p - *c).abs() < DISC_PLANE_GUARD_M {
+                return 0.0;
+            }
             let r = a1.length();
             let n = frame.2;
             let top = n.dot(*c - p) + r * (1.0 - n.dot(n_l).powi(2)).max(0.0).sqrt();
@@ -892,5 +920,369 @@ mod tests {
         let t = GpuLight::pack(&tri, WorldPos::ORIGIN).unwrap();
         assert!(on_emitter(&t, Vec3::new(0.2, 0.2, 0.0), 0.01));
         assert!(!on_emitter(&t, Vec3::new(0.6, 0.6, 0.0), 0.01));
+    }
+
+    /// The disc's integral in f64, term for term with `integral`'s disc branch and
+    /// `disc_integral`, for measuring the f32 error near a disc's plane.
+    mod f64_twin {
+        use std::f64::consts::PI;
+
+        #[derive(Clone, Copy, Debug)]
+        pub struct D3(pub f64, pub f64, pub f64);
+
+        impl D3 {
+            pub fn of(v: super::Vec3) -> Self {
+                Self(v.x as f64, v.y as f64, v.z as f64)
+            }
+            pub fn dot(self, o: Self) -> f64 {
+                self.0 * o.0 + self.1 * o.1 + self.2 * o.2
+            }
+            pub fn cross(self, o: Self) -> Self {
+                Self(
+                    self.1 * o.2 - self.2 * o.1,
+                    self.2 * o.0 - self.0 * o.2,
+                    self.0 * o.1 - self.1 * o.0,
+                )
+            }
+            pub fn scale(self, k: f64) -> Self {
+                Self(self.0 * k, self.1 * k, self.2 * k)
+            }
+            pub fn add(self, o: Self) -> Self {
+                Self(self.0 + o.0, self.1 + o.1, self.2 + o.2)
+            }
+            pub fn sub(self, o: Self) -> Self {
+                self.add(o.scale(-1.0))
+            }
+            pub fn length(self) -> f64 {
+                self.dot(self).sqrt()
+            }
+            pub fn normalize_or_zero(self) -> Self {
+                let l = self.length();
+                if l > 0.0 && l.is_finite() {
+                    self.scale(1.0 / l)
+                } else {
+                    Self(0.0, 0.0, 0.0)
+                }
+            }
+        }
+
+        fn cubic_roots(c2: f64, c1: f64, c0: f64) -> [f64; 3] {
+            let shift = c2 / 3.0;
+            let p = c1 - c2 * shift;
+            let q = 2.0 * shift * shift * shift - shift * c1 + c0;
+            let m = (-p / 3.0).max(0.0).sqrt();
+            if m <= 1e-300 {
+                let r = -q.cbrt() - shift;
+                return [r; 3];
+            }
+            let arg = (-q / (2.0 * m * m * m)).clamp(-1.0, 1.0);
+            let phi = arg.acos() / 3.0;
+            let r0 = 2.0 * m * phi.cos() - shift;
+            let r1 = 2.0 * m * (phi - 2.0 * PI / 3.0).cos() - shift;
+            let r2 = 2.0 * m * (phi + 2.0 * PI / 3.0).cos() - shift;
+            let big = if r0.abs() >= r2.abs() { r0 } else { r2 };
+            if big == 0.0 {
+                return [r2, r1, r0];
+            }
+            let prod = -c0 / big;
+            let sum = (c1 - prod) / big;
+            let disc = (sum * sum - 4.0 * prod).max(0.0).sqrt();
+            let t = 0.5 * (sum + if sum >= 0.0 { disc } else { -disc });
+            let (s1, s2) = if t == 0.0 { (0.0, 0.0) } else { (t, prod / t) };
+            let mut roots = [big, s1, s2];
+            roots.sort_by(f64::total_cmp);
+            roots
+        }
+
+        fn sphere_horizon_clip(form_factor: f64, cos_elevation: f64) -> f64 {
+            let s = form_factor.clamp(0.0, 1.0);
+            let z = cos_elevation.clamp(-1.0, 1.0);
+            if s <= 0.0 {
+                return 0.0;
+            }
+            let sigma = s.sqrt().asin();
+            let omega = z.acos();
+            if omega >= PI / 2.0 + sigma {
+                return 0.0;
+            }
+            let e = s * z;
+            if omega < PI / 2.0 - sigma {
+                return e;
+            }
+            let sin2_omega = 1.0 - z * z;
+            let cos2_sigma = 1.0 - s;
+            let sin_g = (cos2_sigma / sin2_omega.max(1e-300)).clamp(0.0, 1.0).sqrt();
+            let cos_g = (1.0 - sin_g * sin_g).max(0.0).sqrt();
+            let gamma = sin_g.asin();
+            let g = (-2.0 * (sin2_omega * cos2_sigma).sqrt() + sin_g) * cos_g + (PI / 2.0 - gamma);
+            let h = z
+                * (cos_g * (s - cos_g * cos_g).clamp(0.0, 1.0).sqrt()
+                    + s * (cos_g / s.sqrt()).clamp(0.0, 1.0).asin());
+            if omega < PI / 2.0 {
+                (e + (g - h) / PI).clamp(0.0, 1.0)
+            } else {
+                ((g + h) / PI).clamp(0.0, 1.0)
+            }
+        }
+
+        fn disc_integral(center: D3, axis1: D3, axis2: D3) -> f64 {
+            let (d11, d22, d12) = (axis1.dot(axis1), axis2.dot(axis2), axis1.dot(axis2));
+            let (mut a, mut b, v1, v2);
+            if d12.abs() / (d11 * d22).max(1e-300).sqrt() > 1e-4 {
+                let tr = d11 + d22;
+                let det = (d11 * d22 - d12 * d12).max(0.0).sqrt();
+                let u = 0.5 * (tr - 2.0 * det).max(0.0).sqrt();
+                let v = 0.5 * (tr + 2.0 * det).sqrt();
+                let (e_max, e_min) = ((u + v) * (u + v), (u - v) * (u - v));
+                let (p1, p2) = if d11 > d22 {
+                    (
+                        axis1.scale(d12).add(axis2.scale(e_max - d11)),
+                        axis1.scale(d12).add(axis2.scale(e_min - d11)),
+                    )
+                } else {
+                    (
+                        axis2.scale(d12).add(axis1.scale(e_max - d22)),
+                        axis2.scale(d12).add(axis1.scale(e_min - d22)),
+                    )
+                };
+                a = 1.0 / e_max;
+                b = 1.0 / e_min.max(1e-300);
+                v1 = p1.normalize_or_zero();
+                v2 = p2.normalize_or_zero();
+            } else {
+                a = 1.0 / d11.max(1e-300);
+                b = 1.0 / d22.max(1e-300);
+                v1 = axis1.scale(a.sqrt());
+                v2 = axis2.scale(b.sqrt());
+            }
+            let mut v3 = v1.cross(v2);
+            if center.dot(v3) < 0.0 {
+                v3 = v3.scale(-1.0);
+            }
+            let l = v3.dot(center);
+            if l == 0.0 {
+                return 0.0;
+            }
+            let x0 = v1.dot(center) / l;
+            let y0 = v2.dot(center) / l;
+            a *= l * l;
+            b *= l * l;
+            let c0 = a * b;
+            let c1 = a * b * (1.0 + x0 * x0 + y0 * y0) - a - b;
+            let c2 = 1.0 - a * (1.0 + x0 * x0) - b * (1.0 + y0 * y0);
+            let [e2, e1, e3] = cubic_roots(c2, c1, c0);
+            let avg = v1
+                .scale(a * x0 / (a - e2))
+                .add(v2.scale(b * y0 / (b - e2)))
+                .add(v3)
+                .normalize_or_zero();
+            let l1 = (-e2 / e3).max(0.0).sqrt();
+            let l2 = (-e2 / e1).max(0.0).sqrt();
+            let ff = l1 * l2 / ((1.0 + l1 * l1) * (1.0 + l2 * l2)).sqrt();
+            sphere_horizon_clip(ff, avg.2)
+        }
+
+        /// `integral`'s disc branch: the f64 answer for the same f32 inputs.
+        pub fn disc(
+            c: super::Vec3,
+            a1: super::Vec3,
+            a2: super::Vec3,
+            p: super::Vec3,
+            frame: (super::Vec3, super::Vec3, super::Vec3),
+            lobe: &super::LtcLobe,
+        ) -> f64 {
+            let (c, a1, a2, p) = (D3::of(c), D3::of(a1), D3::of(a2), D3::of(p));
+            let f = (D3::of(frame.0), D3::of(frame.1), D3::of(frame.2));
+            let m = lobe.minv.map(|r| D3(r[0] as f64, r[1] as f64, r[2] as f64));
+            let apply = |x: D3| {
+                let x = D3(f.0.dot(x), f.1.dot(x), f.2.dot(x));
+                D3(m[0].dot(x), m[1].dot(x), m[2].dot(x))
+            };
+            let n_l = a1.cross(a2).normalize_or_zero();
+            if n_l.dot(p.sub(c)).abs() < super::DISC_PLANE_GUARD_M as f64 {
+                return 0.0;
+            }
+            let r = a1.length();
+            let n = f.2;
+            let top = n.dot(c.sub(p)) + r * (1.0 - n.dot(n_l).powi(2)).max(0.0).sqrt();
+            if top <= 0.0 {
+                return 0.0;
+            }
+            disc_integral(apply(c.sub(p)), apply(a1), apply(a2))
+        }
+    }
+
+    /// A small deterministic generator for the near-plane sweep.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 40) as f32) / (1u64 << 24) as f32
+        }
+        fn unit(&mut self) -> Vec3 {
+            loop {
+                let v = Vec3::new(
+                    self.next() * 2.0 - 1.0,
+                    self.next() * 2.0 - 1.0,
+                    self.next() * 2.0 - 1.0,
+                );
+                let l = v.length();
+                if l > 0.1 && l <= 1.0 {
+                    return v / l;
+                }
+            }
+        }
+    }
+
+    /// One near-plane case: a disc, a receiver at `offset` metres from its plane, the
+    /// receiver's frame and a lobe (the identity or a table lobe).
+    struct NearPlane {
+        c: Vec3,
+        a1: Vec3,
+        a2: Vec3,
+        p: Vec3,
+        frame: (Vec3, Vec3, Vec3),
+        lobe: LtcLobe,
+    }
+
+    /// N2's sweep: random disc orientations, radii 0.1 to 1 m, centres about 3 m from the
+    /// origin, receivers 1.05 to 6 radii from the centre in the disc's plane plus `offset`
+    /// along either side of its normal, random receiver normals and views, the diffuse lobe
+    /// and a table lobe.
+    fn near_plane_cases(offset: f32, count: usize) -> Vec<NearPlane> {
+        let mut rng = Lcg(0x5eed_0000 ^ offset.to_bits() as u64);
+        (0..count)
+            .map(|k| {
+                let n_l = rng.unit();
+                let (t, b) = tangent_frame(n_l);
+                let r = 0.1 + 0.9 * rng.next();
+                let c = rng.unit() * (2.5 + rng.next());
+                let phi = rng.next() * std::f32::consts::TAU;
+                let rho = r * (1.05 + 4.95 * rng.next());
+                let side = if rng.next() < 0.5 { -1.0 } else { 1.0 };
+                let p = c + (t * phi.cos() + b * phi.sin()) * rho + n_l * (offset * side);
+                let n = rng.unit();
+                let mut v = rng.unit();
+                if v.dot(n) < 0.05 {
+                    v = (v - n * (v.dot(n) - 0.05 - rng.next() * 0.9)).normalize_or_zero();
+                }
+                let frame = view_frame(n, v);
+                let lobe = if k % 2 == 0 {
+                    LtcLobe::IDENTITY
+                } else {
+                    lookup(0.05 + 0.95 * rng.next(), n.dot(v).max(1e-4))
+                };
+                NearPlane {
+                    c,
+                    a1: t * r,
+                    a2: b * r,
+                    p,
+                    frame,
+                    lobe,
+                }
+            })
+            .collect()
+    }
+
+    /// The largest |f32 − f64| over N2's sweep at `offset`, and how many f32 results are not
+    /// finite.
+    fn near_plane_band(offset: f32) -> (f64, usize) {
+        let (mut worst, mut bad) = (0.0f64, 0);
+        for case in near_plane_cases(offset, 20_000) {
+            let shape = Shape::Disc(case.c, case.a1, case.a2);
+            let got = integral(&shape, case.p, case.frame, &case.lobe);
+            let want = f64_twin::disc(case.c, case.a1, case.a2, case.p, case.frame, &case.lobe);
+            if got.is_finite() {
+                worst = worst.max((got as f64 - want).abs());
+            } else {
+                bad += 1;
+            }
+        }
+        (worst, bad)
+    }
+
+    /// LGT-18's measured band: each offset from the plane (metres) with the largest f32 error
+    /// against the f64 twin over N2's sweep, on this code. The bound is the measurement × 1.3.
+    /// Before LGT-18's root solver the same sweep measured 8.6e-3 to 4.8e-2 at every offset.
+    const NEAR_PLANE_BAND: [(f32, f64); 8] = [
+        (1e-6, 0.0),
+        (3e-6, 0.0),
+        (3e-5, 1.72e-6),
+        (1e-4, 1.27e-6),
+        (3e-4, 2.77e-6),
+        (1e-3, 9.26e-6),
+        (3e-3, 5.88e-4),
+        (1e-2, 6.45e-5),
+    ];
+
+    #[test]
+    fn disc_near_its_plane_tracks_f64() {
+        for (offset, measured) in NEAR_PLANE_BAND {
+            let (worst, bad) = near_plane_band(offset);
+            assert_eq!(bad, 0, "offset {offset:e}: {bad} results are not finite");
+            assert!(
+                worst <= measured * 1.3,
+                "offset {offset:e}: |f32 - f64| reaches {worst:.3e}, measured {measured:.3e}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "measurement: prints LGT-18's band for NEAR_PLANE_BAND"]
+    fn measure_disc_near_plane_band() {
+        for offset in [0.0f32, 1e-6, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2] {
+            let (worst, bad) = near_plane_band(offset);
+            println!("offset {offset:e}: max |f32 - f64| {worst:.4e}, non-finite {bad}");
+        }
+    }
+
+    #[test]
+    fn disc_in_its_plane_gives_zero() {
+        let n_l = Vec3::new(0.3, -0.8, 0.52).normalize_or_zero();
+        let (t, b) = tangent_frame(n_l);
+        let centre = Vec3::new(0.4, 1.2, -0.3);
+        let surface = SurfaceParams {
+            base_color: [0.6; 3],
+            roughness: 0.3,
+            metallic: 0.2,
+        };
+        let mut rng = Lcg(18);
+        for two_sided in [false, true] {
+            let desc = LightDesc::disc(
+                WorldPos(euc_math::DVec3::new(0.4, 1.2, -0.3)),
+                n_l,
+                0.5,
+                2000.0,
+                20.0,
+            )
+            .with_two_sided(two_sided);
+            let light = GpuLight::pack(&desc, WorldPos::ORIGIN).unwrap();
+            let mut checked = 0;
+            for k in 0..400 {
+                let offset = [0.0f32, 1e-6, -1e-6, 5e-6, -5e-6, 9e-6, -9e-6][k % 7];
+                let phi = rng.next() * std::f32::consts::TAU;
+                let rho = 0.5 * (1.02 + 5.0 * rng.next());
+                let p = centre + (t * phi.cos() + b * phi.sin()) * rho + n_l * offset;
+                if n_l.dot(p - centre).abs() >= DISC_PLANE_GUARD_M {
+                    continue;
+                }
+                let n = rng.unit();
+                let v = (n + rng.unit() * 0.5).normalize_or_zero();
+                if n.dot(v) <= 0.05 {
+                    continue;
+                }
+                assert_eq!(
+                    area_radiance(&light, p, n, v, &surface),
+                    [0.0; 3],
+                    "two-sided {two_sided}, offset {offset:e}, point {p:?}"
+                );
+                checked += 1;
+            }
+            assert!(checked > 200, "only {checked} points checked");
+        }
     }
 }
