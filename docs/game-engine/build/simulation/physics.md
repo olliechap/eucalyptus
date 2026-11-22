@@ -1369,7 +1369,8 @@ the low end over their own edge and corner). Filed by D23 of `reviews/phys29-pla
 threshold change, PHYS-31 the rest. **Off the P3b → P4 gate.**
 
 **Scope (D30).**
-- Lower `CORE_HANDOVER` to `CORE_EXACT_GAP`, the one constant PHYS-29 named for composites
+- Lower the single-shape threshold to `CORE_EXACT_GAP` (E1 of `reviews/phys30-plan-review.md`),
+  the one constant PHYS-29 named for composites
   (`ci-logs/phys29-m4-epsilon.log`: every row passes at 1e-3; the first to miss below it is the
   hull at the 10 m cap, 0.11° to 0.18° at 5e-4). D23's first PR, under its own `test-faults`
   token, not PHYS-29's.
@@ -1380,11 +1381,14 @@ threshold change, PHYS-31 the rest. **Off the P3b → P4 gate.**
   corners, gaps 0.1 to ε, offsets 0 and 500 m, against an `f64` reference, at PR 1's bars
   (0.1° and 2e-7 m).
 
-**Pins.** Its own token moves the core-results and local-frame hashes and PHYS-24's
-tripwires; the PR lists every hash that moves and attributes each one to the token.
+**Pins (E6).** Its own token moves the core-results and local-frame hashes, each in a
+four-value form with `hullshift`; nothing else moves under any token combination (the trimesh
+core, composite-scene and shared-feature hashes, the wedge pinch, `capsule_pair`, and Class A).
 
-**Evidence.** Full CI on a fresh target, debug-on, mutations (threshold left at 1e-2; the
-token's path skipped), and the reviewer's recheck before merge.
+**Evidence.** Full CI on a fresh target, debug-on, the mutations of E8 (the threshold at 1e-3;
+left at 1e-2; each of the three sites left at 1e-2; the token's path skipped; PHYS-24's
+composite path given ε; `phys30` not implied by `rebase`), a cost bench at resting gaps, a
+loopback soak equal to main's, and the reviewer's recheck before merge.
 
 **Built (review).** `single_handover()` in `query.rs` is the handover for a single flat-faced shape: `CORE_EXACT_GAP` (3e-3 m), or `CORE_HANDOVER` (1e-2 m) under its own `test-faults` token `phys30` (`set_exact_handover_off`) and whenever `composite::rebases()` is off. That covers PHYS-24's and PHYS-29's tokens and a composite's PHYS-24 path below `CORE_EXACT_GAP` (D28), which stays as it was. It is used by the cuboid clip, the hull frame and the general path. The composite path's own `CORE_HANDOVER` is unchanged. The radius `debug_assert` stays at `r > 4 · CORE_HANDOVER`, stricter than 4ε, since the token path still uses 1 cm.
 - **Rows** (`local_frame/tests/phys30_rows.rs`): cuboids of 1, 10 × 1 × 10 and 100 × 40 × 100 m, box hulls of 1 m and 10 m (the cap), a round cuboid and a round hull (0.45 m plus 0.05 m). Each has its face, an edge and a corner, the core's low end over the feature at core gaps 0.1, 3e-2, 1e-2, 5e-3 and `CORE_EXACT_GAP` + 1e-4 m, 112 rotations, and offsets 0 and 500 m, graded against the box in `f64`. All 21 rows meet PR 1's bars, with worst normal 0.028° and worst |dist| 1.5e-7 m. The lowest gap sits 0.1 mm above ε because 500 m out the f32 placement (about 3e-5 m) can put the core under ε, where it hands over as at any threshold (at ε·1.01 the 1 m cube's and hull's corners did, at 2.3° and 2.9°).
@@ -1403,8 +1407,8 @@ token's path skipped), and the reviewer's recheck before merge.
 
 **Goal.** A capsule's contact is exact below `CORE_EXACT_GAP` (3e-3 m) of core gap, on single
 shapes and composite parts alike, and a segment inside a solid gets a depenetration result
-that never goes through. Until it lands, PHYS-29's composites keep main's behaviour between
-3e-3 m and 0: wrong by up to the measured angles at shared features, but never through
+that never goes through. Until it lands, single shapes (PHYS-30) and PHYS-29's composites keep
+main's behaviour between 3e-3 m and 0: wrong by up to the measured angles at shared features, but never through
 (`reviews/phys29-plan-review.md` D28, D33 and Amendment 3). Split from D23 by D30.
 
 **Scope (D23).**
