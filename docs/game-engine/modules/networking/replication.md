@@ -354,7 +354,7 @@ has left and the RPCs have been delivered. Anti-cheat diffs these for rates.
 `RpcRejections::record` lists and counts a refusal for a host that refuses an RPC some other way,
 or a test. `tests/rpc.rs` checks the totals after a flood and their pruning after a disconnect.
 
-**Done (the visibility policy hook, REPL-14, review).** No wire change, on the plan ruled in
+**Done (the visibility policy hook, REPL-14, done).** No wire change, on the plan ruled in
 `reviews/repl14-plan-review.md`. `RelevancyPolicy` has a typed `ClientState` passed to `filter`;
 replication keeps it behind an erased wrapper, so a policy never sees `Any`. A slot per (client,
 policy) is made on the client's first pass, a fresh one for a new connection that reuses an id,
@@ -372,7 +372,7 @@ about an entity a policy dropped for it; a policy added mid-session, through the
 handle, drops a relevant entity at the next send; queued order; and state per client and per
 policy, freed on disconnect.
 
-**Done (priorities and the bandwidth budget, REPL-07, review).** No wire change, on the plan
+**Done (priorities and the bandwidth budget, REPL-07, done).** No wire change, on the plan
 ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 - **Budget: not met at P3b; carried to REPL-12.** `bench_repl_16x60` 0.59 to 0.64 ms a tick
   (after option A, measured) against the 0.4 ms hard limit and 0.2 ms target, at the default

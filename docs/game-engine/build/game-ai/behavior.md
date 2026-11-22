@@ -184,7 +184,7 @@ and blackboard layouts.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BEH-07 | review |
+| P3a | M | BEH-07 | done |
 
 **Goal.** Per-brain traces (decisions, tree path, perception) recorded in headless runs, debug draw,
 and `ai.*` tools to inspect a brain and replay its trace.
@@ -194,6 +194,8 @@ and `ai.*` tools to inspect a brain and replay its trace.
 **Done when.** `cargo test -p euc_behavior -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Traces cost nothing when off.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B2, B2 fixed in #564 (eadbfd2b) and checked by the Decision Maker, with `ci-logs/agent19-beh09-targeted-6a85206.log` and the old-code log `ci-logs/agent19-beh09-oldcode-36011db.log`; record `reviews/done-sweep/BEH-09.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 7545d490 and the fix at #564's head). Every dependency is `done`.
 
 ### BEH-10 Server bot fill
 

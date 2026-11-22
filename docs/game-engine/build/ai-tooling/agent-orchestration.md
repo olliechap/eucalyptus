@@ -487,7 +487,7 @@ trailers, AGENT-03).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate (security). Filed by the AGENT-14 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A1, F1).
 `approval.rs`:59 `content_folders` joins `TaskMeta.game` into a path unchecked
@@ -499,6 +499,8 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 **Tests.** `..` and `a/b` are refused; an approval never touches a path outside `engine/games/`.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (tasks).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A1 F1, built in #564 (eadbfd2b) and checked by the Decision Maker (the game name is one plain path segment; every folder is checked against its root after canonicalising), with `ci-logs/agent19-beh09-targeted-6a85206.log` and `ci-logs/agent19-beh09-oldcode-36011db.log`; record `reviews/done-sweep/AGENT-19.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the fix was read at #564's head). Every dependency is `done`.
 
 ## Module rules for implementers
 
