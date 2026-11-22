@@ -197,7 +197,7 @@ doors and interiors.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `audio_*` tools live in `euc_engine_mcp/src/audio.rs` today. Move them into `euc_audio`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -206,6 +206,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_audio --features tools -p euc_engine_mcp`: `agent_surface::tests::load_post_list_and_capture` and `readers_cannot_post_or_capture` in `euc_audio`, and `every_tool_keeps_its_contract` in `euc_engine_mcp/tests/contract.rs`, unchanged; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7, with the Done when line added at marking; record `reviews/done-sweep/AUD-11.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### AUD-12 Opus behind a default feature
 

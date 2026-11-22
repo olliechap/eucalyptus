@@ -19,7 +19,7 @@
 - SCRIPT-01 (review): the `GamePlugin` ABI with `export_plugin!`, a build fingerprint and header
   check before any plugin code runs, and the full swap (load first, snapshot by name, fresh
   world, register, restore; rollback on a panicking `register`), tested on a fixture crate.
-- SCRIPT-02 (review): `src/migrate.rs` migrates reflected components on a swap (renames, added
+- SCRIPT-02 (done): `src/migrate.rs` migrates reflected components on a swap (renames, added
   defaults, declared removals, `script.migration_policy`) and reports lossy ones.
 - **Missing:** WASM, `#[script_api]` and bindgen, the Rust back end, the `HotReload` watcher and
   builder, migration across a real game crate's library build, the 2 s edit-to-running target on a
@@ -65,16 +65,18 @@ plugin-loading hardening items and SCRIPT-14 the library lifetime guards the fix
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | SCRIPT-01, REFL-02 | review |
+| M1 | M | SCRIPT-01, REFL-02 | done |
 
 **Goal.** Reload migrates component state across added, removed and renamed fields using reflection,
 following `script.migration_policy`.
 
-**Tests.** Add, remove and rename field tests on a fixture crate.
+**Tests.** Add, remove and rename field tests on in-process fixture plugins (`ScoreGame`); a real game crate's library build is SCRIPT-16 (`reviews/done-sweep/batch17-ruling-b.md` B1).
 
 **Done when.** `cargo test -p euc_script`; `cargo run -p xtask -- ci`.
 
 **Review.** Lossy migrations are reported, never silent.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B1, with its doc fixes and SCRIPT-16 filed (P4m); record `reviews/done-sweep/SCRIPT-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### SCRIPT-03 Diagnostics, settings and agent surface
 
@@ -280,6 +282,21 @@ library name into the host when it is registered.
 unloaded.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+### SCRIPT-16 Migrations across a dylib fixture crate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | SCRIPT-02 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the SCRIPT-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B1). It owns the build
+spec's Missing item "migration across a real game crate's library build". The fixture game crate
+gains a reflected component whose field is renamed, added and removed between builds, and
+`full_swap` asserts the `PluginReport::migrations` entry and the migrated values.
+
+**Tests.** As the Goal.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (hot reload).
 
 ## Module rules for implementers
 

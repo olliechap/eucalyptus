@@ -54,7 +54,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MATH-01 | review |
+| M1 | M | MATH-01 | done |
 
 **Goal.** The renderer, and every feature crate that uses `euc_renderer::math`, use `euc_math`'s
 `Mat4` and quaternion functions; `src/math.rs` keeps only renderer-specific helpers
@@ -72,11 +72,13 @@ compiling; switch every engine crate; delete the duplicate types.
 
 **Review.** No change in rendered goldens.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B4 (sample, passed); record `reviews/done-sweep/REND-01.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
+
 ### REND-02 Record passes in parallel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | KERN-03 | review |
+| M1 | M | KERN-03 | done |
 
 **Goal.** Independent passes record into separate command lists on kernel jobs and submit in graph
 order, cutting render-thread CPU time on scenes with many passes.
@@ -91,6 +93,8 @@ order, cutting render-thread CPU time on scenes with many passes.
 **Done when.** `cargo test -p euc_renderer`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Submission order never depends on job timing.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7; record `reviews/done-sweep/REND-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### REND-03 Extract into an owned render world
 

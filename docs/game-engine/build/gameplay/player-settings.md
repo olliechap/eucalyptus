@@ -15,7 +15,7 @@
   units, roaming export and import, `SettingsApplied`.
 - The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
   `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
-- Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, review).
+- Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, done).
 - SET-03 (review): the four look rows show and reach input's look latch, and the first-launch card
   with its brightness pattern shows until the player confirms it.
 - **Missing:** an Ultra-band check on a desktop card faster than the reference, the renderer
@@ -28,7 +28,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** The controls page lists actions with their bindings and rebinds them through input's
 `RebindTicket` with conflicts, and `settings.*` tools read and write rows (respecting locks).
@@ -39,11 +39,13 @@
 
 **Review.** Tools cannot bypass session locks.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B2, with SET-12 filed (P4m); record `reviews/done-sweep/SET-01.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
+
 ### SET-02 Calibrate the probe bands
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | XS | — | review |
+| M1 | XS | — | done |
 
 **Goal.** Measure the timed pass on the reference GPUs and set the bands in `timed_tier` from data.
 
@@ -56,6 +58,11 @@ WP's review.
 **Done when.** The bands and the measurements are in the module spec; `cargo test -p euc_settings`.
 
 **Review.** Measurements recorded with GPU, driver and date.
+
+Still open:
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): SET-02: the Ultra band checked with `gpu_probe` on a desktop card faster than the reference (the Missing line).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B3, with the Ultra-band check carried to VER-20; record `reviews/done-sweep/SET-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### SET-03 Look rows and the first-launch card
 
@@ -251,6 +258,22 @@ values.
 
 **Review.** Filed by the ONLN-15 review recheck (delegated review, 2026-11-13;
 `reviews/onln15-pr421-review.md`), when `online.max_rtt_ms` stayed not live for want of it.
+
+### SET-12 Settings tools keep a running game's session locks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | SET-01 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the SET-01 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B2). `settings_locks` needs
+the same `WorldWrite` as `settings_apply` and replaces the locks, so an agent could lift a lock and
+then write. Today the surface's store is in memory with no game's locks. If `SettingsSurface` is
+ever bound to a live game's store, `settings_locks` is refused, or needs a permission above
+`WorldWrite`.
+
+**Tests.** With a game-set lock, `settings_locks []` then `settings_apply` is refused.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (agent surface).
 
 ## Module rules for implementers
 

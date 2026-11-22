@@ -779,6 +779,20 @@ neutral name with a space.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md); README rules 2 and 3.
 
+### BUILD-27 `ci ok` names a non-default pipeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PKG-02 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PKG-02 done ruling (`reviews/done-sweep/batch16-ruling-c.md`, sign-offs). `xtask ci
+--pipeline <file>` runs another pipeline but ends with the same `ci ok`, so a log's evidence is its
+command and step list. Print `ci ok (pipeline <id>)` when the pipeline is not the default.
+
+**Tests.** A non-default pipeline's run ends with its id.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (ci).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
