@@ -1008,7 +1008,7 @@ refused.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ONLN-16 | todo |
+| P4m | M | ONLN-16 | todo |
 
 Filed from reviews/onln16-pr428-review.md (Follow-ups).
 
@@ -1179,7 +1179,7 @@ the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | ONLN-04 | todo |
+| P4m | XS | ONLN-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ONLN-04 done ruling (`reviews/done-sweep/batch6-ruling-b.md` B1a). `JoinGate::admit_events`
 documents (`euc_online/src/join.rs`:343) that disconnects are passed on only for connections the game

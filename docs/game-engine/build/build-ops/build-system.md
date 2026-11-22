@@ -631,7 +631,7 @@ is unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-08 | todo |
+| P4m | S | BUILD-08 | todo |
 
 Filed from reviews/onln16-pr428-review.md (evidence rule, 4). `xtask ci` runs with whatever
 debug setting the environment gives it, and a container that cannot fit a debug-on build runs
@@ -683,7 +683,7 @@ does as a dev-dependency).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-04 | todo |
+| P4m | S | BUILD-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-04 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A1, the qa-lead's five ways
 round the lints).
@@ -705,7 +705,7 @@ call, each failing clippy.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | BUILD-21 | todo |
+| P4m | XS | BUILD-21 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-08 and BUILD-21 fix review (`reviews/sweep-fixes-pr527-review.md` W4).
 `xtask/src/manifest.rs` never returns an error, so a dependency shape it misreads is caught only
@@ -746,7 +746,7 @@ passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | BUILD-05 | todo |
+| P4m | XS | BUILD-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B2.2). `check_layers_with`
 accepts an edge to a higher layer when it is listed in `peers` (the arm `(false, Some(edge))` at
@@ -762,7 +762,7 @@ different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that bo
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B5.2). A title grep cannot
 guard the engine without writing the titles into it, so an `xtask` check in `ci` refuses the shapes

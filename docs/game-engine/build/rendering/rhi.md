@@ -1062,7 +1062,7 @@ read sees the work recorded before it and not after; a frame's GPU timings add n
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** Readback refuses a range that overflows, and an in-place read cannot lose a submit or
 another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by the RHI-09 done ruling
@@ -1089,7 +1089,7 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | RHI-06 | todo |
+| P4m | S | RHI-06 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-06 conformance ruling (`reviews/done-sweep/conformance-ruling-4.md` N11, N12).
 - A fill that fails or panics never uploads bytes it did not write: the destination range gets zeros,
@@ -1113,7 +1113,7 @@ each entry point). A concurrent destroy test may be added if it is cheap (N12).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | RHI-02 | todo |
+| P4m | XS | RHI-02 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-02 fix review (`reviews/sweep-fixes-pr527-review.md` W9). The CTS readback and
 timestamp helpers spin on `yield_now` with no bound (`euc_rhi/tests/cts/readback.rs`:9 to :17 and

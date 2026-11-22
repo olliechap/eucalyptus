@@ -196,7 +196,7 @@ keeps capture folders from local gate runs (there is no hosted CI) and the studi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | DIAG-04 | todo |
+| P4m | S | DIAG-04 | todo |
 
 **Goal.** The `euc.diagnostics.aggregate` job, or the kernel's frame end, calls `Metrics::merge`;
 today nothing on main outside the crate's tests calls `Metrics::record` or `Metrics::merge`. Add

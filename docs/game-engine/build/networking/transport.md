@@ -1252,7 +1252,7 @@ ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** An investigation. In the `cross_continent` soaks (`euc_gameplay_net`'s
 `tests/anticheat.rs`, 8 bots), every honest connection's `malformed_packets` counter grows by
@@ -1710,7 +1710,7 @@ tick, with the least-of-three mean, the ratio, steal and the least-of-three wors
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TRAN-21 | todo |
+| P4m | S | TRAN-21 | todo |
 
 **Goal.** Filed by TRAN-21's ruling (N1). A connection's first sample comes from its first
 acked data packet, so on a route whose round trip is above the first loss limit (266 ms), the
@@ -1732,7 +1732,7 @@ sample (Karn).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-21 | todo |
+| P4m | M | TRAN-21 | todo |
 
 **Goal.** Filed by TRAN-21's ruling (N2). With TRAN-21, late samples reach `Congestion::on_rtt`.
 After a step from 40 ms to 300 ms round trip, the 10 s min-RTT window reads the step as 260 ms
@@ -1757,7 +1757,7 @@ rate) still cuts as today.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | TRAN-21 | todo |
+| P4m | S | TRAN-21 | todo |
 
 **Goal.** Filed by TRAN-21's review (F5, deviation 2). A reliable unit is resent after
 `srtt + 4 × rttvar`, with no allowance for the peer's ack delay (up to one tick), so a few units

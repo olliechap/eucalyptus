@@ -77,6 +77,7 @@ that same slice, then the streaming world.
 | **P3c** | 2D games | A top-down 2D game builds in its own repository without the 3D stack or libopus, collides, paths and moves on a cell grid, and draws rotated, shadowed and lit pixel art on the canvas; `2d_top_down` is a real starter | new (2D engine recommendations, 2026-10-30) | Every P3c WP `done`; the `2d_top_down` starter repository's checks (`cargo test`, clippy, `--shot` on lavapipe, `cargo tree -e normal,dev` free of the world crates and Opus) pass at the engine commit `new-game.ron` names; `xtask starter-check 2d_top_down` passes at the gate commit; and its sim tests pass without a GPU |
 | **P3b** | Multiplayer on the slice | The same game with 2 to 16 players over real UDP: replication, prediction and lag compensation, server validation, private sessions, multi-client Play, net soak | P3 ([plan](../archive/roadmap/phase-3-action-slice.md#p3a-and-p3b)), networked | Roadmap P3b → P4 gate (16 clients, 100 ms RTT, 1% loss) |
 | **P4** | Streaming world and vehicles | World partition, terrain, procedural generation v1, time and weather, vehicles, the lane graph | P4 | Roadmap P4 → P5 gate |
+| **P4m** | Phase 4 multiplayer | The follow-ups that review and the done sweeps filed against P3b and that neither block a P3b package nor fix a real security or correctness bug: hardening, budgets, test and tool gaps, small netcode, kernel, scripting and animation fixes. P4 stays on non-multiplayer work | P4 (beside it) | Every P4m WP `done` |
 | **P5** | Single-player open city | Population, behaviour v2, narrative v2, character rendering v2, destruction, GI v2 | P5 | Roadmap P5 → P6 gate |
 | **P6** | Sessions at scale | 150 participants, 128 Hz small sessions, anti-cheat v2, online services at fleet scale, live ops | P6 | Roadmap P6 → P7 gate |
 | **P7** | Persistent online | Every module at v3, server meshing, persistence | P7 | Roadmap P7 → ship |
@@ -86,6 +87,12 @@ engine work a 2D game in its own repository asked for on 2026-10-30 (decision re
 `reviews/2d-engine-recommendations-decision.md` on the project mount). Ollie chose on 2026-10-30 to
 do it before P3b finishes, so it sits before P3b in `xtask plan`'s order and `plan --ready` lists
 its work first.
+
+The **P4m** milestone (Phase 4 multiplayer) was opened on 2026-11-22 by Ollie's follow-up policy: a
+follow-up filed against P3b stays in P3b only if it blocks a P3b package from working correctly or
+is a real security or correctness bug; every other one goes to P4m, never to P4, which stays on
+non-multiplayer work. P4m sits after P4 in `xtask plan`'s order, so nothing in P3b or P4 may depend
+on a P4m package. Its packages keep their full text and are not outline WPs.
 
 Under option A (roadmap as written), P3a and P3b merge into one P3. Under option B (RFC-002 as
 written), P3b and the networking parts of P4 to P6 move after P5. Only the order changes; the WPs
@@ -121,7 +128,7 @@ Every WP starts with a heading and one metadata row, which `xtask plan` reads:
 
 - **Id**: the module's prefix (table below) and a two-digit number, unique and never reused. New WPs
   take the next free number; order within a milestone is by dependency, not by number.
-- **Milestone**: `M0`, `M1`, `P3a`, `P3c`, `P3b`, `P4`, `P5`, `P6` or `P7`.
+- **Milestone**: `M0`, `M1`, `P3a`, `P3c`, `P3b`, `P4`, `P4m`, `P5`, `P6` or `P7`.
 - **Size**: agent-days, including fixes after review. `XS` = 0.5, `S` = 1, `M` = 2, `L` = 4,
   `XL` = 8. An `XL` WP should be split before it starts.
 - **Depends on**: WP ids, comma-separated, or `—`. Cross-module dependencies are normal.

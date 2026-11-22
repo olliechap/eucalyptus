@@ -606,7 +606,7 @@ They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 paralle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MAT-07 | todo |
+| P4m | S | MAT-07 | todo |
 
 **Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
 written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list

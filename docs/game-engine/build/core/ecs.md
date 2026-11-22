@@ -1717,7 +1717,7 @@ diverges.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-02 | todo |
+| P4m | S | ECS-02 | todo |
 
 **Goal.** The sparse `&mut T` fetch takes rows from the dense column without collecting a `Vec` per
 iteration. Today `MutFetch::offer` (`euc_ecs/src/query.rs`:592 to :600) collects a
@@ -1736,7 +1736,7 @@ nothing after warm-up.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ECS-04 | todo |
+| P4m | S | ECS-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
 has one command-buffering system, and the first wave has none, so nothing checks the property that
@@ -1799,7 +1799,7 @@ overrides may add components, and WPART-13 may record removals.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
 `unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri

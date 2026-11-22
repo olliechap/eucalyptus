@@ -1584,7 +1584,7 @@ mover's proof.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P4m | M | — | todo |
 
 **Scope.** `bench_projectile_sweeps` measures about 24 ms on the 4-vCPU CI machine against the
 module spec's row (2,000 sweeps in 0.5 ms, hard limit 1.0 ms), and the nightly `gate.perf`
@@ -1636,7 +1636,7 @@ and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** `cook_convex` never returns a hull over `max_hull_vertices`. `check_budgets` accepts the
 budget from 4 (`euc_physics_cook/src/lib.rs`:307), but `limit_vertices` (`convex.rs`:375) always

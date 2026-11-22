@@ -657,7 +657,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VER-05 | todo |
+| P4m | S | VER-05 | todo |
 
 **Goal.** Two gaps the VER-05 PR review left as notes (reviews/ver05-pr424-review.md, N2 and N4)
 close, so that the soak's desync row and its unfired-shot tracker each have a run that fails
@@ -693,7 +693,7 @@ one; the new fault is test-only and changes nothing in a run without it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VER-01 | todo |
+| P4m | S | VER-01 | todo |
 
 **Goal.** The determinism step catches a result that depends on how the binary was built, not
 only on the run. Today its two runs share one binary, so anything ordered by `TypeId`, by a
@@ -821,7 +821,7 @@ prediction module spec (reconciliation), NETC-28 in the prediction build spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** Run each check carried here on the reference machine the verification spec names,
 record the numbers against their budget rows, and file a WP for any miss. Off the P3b → P4 gate
@@ -860,7 +860,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Scope.** GPU tests return early when the machine has no adapter, so a run with no adapter
 passes them silently and a test log cannot show they ran. When `EUC_REQUIRE_GPU=1` is set, the
@@ -894,7 +894,7 @@ in this repository).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VER-01 | todo |
+| P4m | S | VER-01 | todo |
 
 **Goal.** The determinism step catches by construction what it now catches only by chance:
 systems in one wave that share state the schedule cannot see (atomics, interior mutability,
@@ -911,7 +911,7 @@ wave's two systems starts first fails it on every run; `cargo run -p xtask -- ci
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** A person on a machine with a display (and the studio where a check names it) runs each
 check carried here, records the game, the studio commit and the OS against it, and files a WP for
@@ -943,7 +943,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VER-11 | todo |
+| P4m | S | VER-11 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VER-11 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B5) for the review's four
 non-blocking items and its O(n) note, all still on main:
@@ -963,7 +963,7 @@ lingers no tick; a session run twice gives the same report.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** Off the P3b → P4 gate, but it lands before VER-20's reference-machine runs record any
 baseline. Filed by the REPL-04 done ruling (`reviews/done-sweep/batch14-ruling-a.md` A1): `bench_replay_append` failed when the

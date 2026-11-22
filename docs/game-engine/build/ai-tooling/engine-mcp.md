@@ -1085,7 +1085,7 @@ the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Session access cannot hang or panic on a misuse, and a part's drop on `session_close` has a
 regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
@@ -1146,7 +1146,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-05 | todo |
+| P4m | S | MCP-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-05 done ruling (`reviews/done-sweep/batch6-ruling-a.md` A5a).
 - A call can run after its caller was told it timed out. `SyncTicket::wait`
@@ -1169,7 +1169,7 @@ timed-out calls with no frame running leave the queue bounded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | MCP-04 | todo |
+| P4m | M | MCP-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-04 with MCP-27 plan ruling
 (`reviews/mcp04-mcp27-plan-review.md` P7). `HttpServer::serve` handles one connection at a time on
@@ -1200,7 +1200,7 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-04, MCP-06 | todo |
+| P4m | S | MCP-04, MCP-06 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
 Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
@@ -1224,7 +1224,7 @@ alongside MCP-04's M2 by its reviewer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MCP-07 | todo |
+| P4m | S | MCP-07 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-07 ruling (`reviews/done-sweep/batch12-ruling-a.md` A4). `read_range` seeks and
 reads the range, not `fs::read` of the whole file per page; file names keep a per-kind name rather

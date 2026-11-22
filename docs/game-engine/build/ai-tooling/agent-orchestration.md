@@ -439,7 +439,7 @@ build-system BUILD-17.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | AGENT-03 | todo |
+| P4m | S | AGENT-03 | todo |
 
 **Scope.** 91 commits on main, all from October 2026, put `Task:`, `Harness:` and `Gates:` in a
 paragraph before the `Co-Authored-By` paragraph, where neither git nor `read_trailers` reads them
@@ -458,7 +458,7 @@ trailers, AGENT-03).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | AGENT-05 | todo |
+| P4m | S | AGENT-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AGENT-05 ruling (`reviews/done-sweep/batch7-ruling-b.md` B3).
 - Unsafe or public API in a file that does not end in `.rs` is not scanned; such a file can be
