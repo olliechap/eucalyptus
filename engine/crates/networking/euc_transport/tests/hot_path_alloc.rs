@@ -1,7 +1,7 @@
 //! The send and receive hot path allocates nothing after warm-up (TRAN-12; the module spec's
 //! "Allocations on send/receive hot path: 0" row), on the server and on clients. Exactly one
-//! test in its own binary with `harness = false`: the counting allocator counts every thread, and
-//! libtest's own main thread could allocate inside the counted window (`common::alone`).
+//! test in its own binary with `harness = false` (`common::alone`). It counts only this thread's
+//! allocations (`CountingAllocator::measure`, TRAN-30), since the whole hot path runs on it.
 //!
 //! `Endpoint`s are driven directly over `MemNet`, whose sockets copy into preallocated slots;
 //! no plugin, job system or tracing subscriber. Each endpoint keeps its own `TransportEvents`
@@ -92,16 +92,14 @@ fn steady_tick_allocates_nothing() {
     for _ in 0..WARM_UP {
         tick(&mut w, &mut server_ev, &mut client_ev);
     }
-    common::alone::wait_for_threads(1, "before counting");
-    let before = GLOBAL.report().allocations;
     let mut delivered = (0, 0);
-    for _ in 0..COUNTED {
-        let (s, c) = tick(&mut w, &mut server_ev, &mut client_ev);
-        delivered.0 += s;
-        delivered.1 += c;
-    }
-    let allocations = GLOBAL.report().allocations - before;
-    common::alone::assert_threads(1, "after counting");
+    let ((), allocations) = GLOBAL.measure(|| {
+        for _ in 0..COUNTED {
+            let (s, c) = tick(&mut w, &mut server_ev, &mut client_ev);
+            delivered.0 += s;
+            delivered.1 += c;
+        }
+    });
     assert_eq!(allocations, 0, "allocations in {COUNTED} steady ticks");
     assert!(
         delivered.0 >= 2 * CLIENTS * COUNTED,
@@ -143,15 +141,13 @@ fn steady_tick_allocates_nothing() {
         flood(&mut w);
         tick_from(1, &mut w, &mut server_ev, &mut client_ev);
     }
-    common::alone::wait_for_threads(1, "before counting the flood");
     let shed_before = w.server.counters().flood_drops;
-    let before = GLOBAL.report().allocations;
-    for _ in 0..COUNTED {
-        flood(&mut w);
-        tick_from(1, &mut w, &mut server_ev, &mut client_ev);
-    }
-    let allocations = GLOBAL.report().allocations - before;
-    common::alone::assert_threads(1, "after counting the flood");
+    let ((), allocations) = GLOBAL.measure(|| {
+        for _ in 0..COUNTED {
+            flood(&mut w);
+            tick_from(1, &mut w, &mut server_ev, &mut client_ev);
+        }
+    });
     assert_eq!(allocations, 0, "allocations in {COUNTED} flooded ticks");
     let shed = w.server.counters().flood_drops - shed_before;
     assert!(shed > 100 * COUNTED as u64, "{shed} shed");

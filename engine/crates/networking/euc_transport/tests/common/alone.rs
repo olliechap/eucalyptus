@@ -1,9 +1,12 @@
-//! Running an allocation-counting test alone. `CountingAllocator` counts every thread in the
-//! process, so a counting test runs in a binary of its own with `harness = false`: no libtest
-//! main thread does its own bookkeeping inside the counted window. It also checks, where the
-//! platform can say, that the process holds exactly the threads the test made around that
-//! window: it waits for that before the window, since Tracy's threads name themselves only
-//! once they run, and checks it strictly after.
+//! Running an allocation-counting test alone, in a binary of its own with `harness = false`, so
+//! libtest does no bookkeeping around it.
+//!
+//! A test whose measured code runs on its own thread counts only that thread
+//! (`CountingAllocator::measure`, TRAN-30) and needs nothing else here. `batched_io_alloc` also
+//! counts the server's IO thread, so it reads the process-wide count and uses the thread check
+//! below, which works only on Linux: it checks that the process holds exactly the threads the
+//! test made around the window, waiting before it, since Tracy's threads name themselves only
+//! once they run, and checking strictly after.
 
 /// The process's live threads on Linux, leaving out Tracy's (`Tracy Profiler` and its workers,
 /// started by the profiler client the dev-dependencies link), which allocate through Tracy's own
