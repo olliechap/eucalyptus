@@ -18,8 +18,8 @@ struct PostParams {
     bloom: vec4<f32>,
     // LUT scale, LUT offset, output encoding (0 linear, 1 sRGB, 2 scRGB, 3 HDR10), debug view.
     tone: vec4<f32>,
-    // Sharpen strength, flash limiter's most rise per frame (0 off), 1 to apply the colour
-    // filter, 0.
+    // Sharpen strength, flash limiter's most rise per sixtieth of a second (0 off), 1 to apply
+    // the colour filter, the flash limiter's smallest change counted as half a flash.
     access: vec4<f32>,
     // The colour-vision filter matrix, by rows (w unused).
     filter0: vec4<f32>,
@@ -55,6 +55,17 @@ struct ExposureState {
     // The flash limiter's gain this frame and the mean displayed luminance it allowed.
     flash_gain: f32,
     flash_mean: f32,
+    // The flash limiter's count (`access::FlashLimiter`): the brightest value since the last
+    // fall began, the darkest since the last rise began, the last change's direction (1, -1 or
+    // 0), how many changes are held, then the times of the last six on the limiter's own clock,
+    // newest last; then that clock, which only moves forward.
+    flash_peak: f32,
+    flash_trough: f32,
+    flash_dir: f32,
+    flash_count: f32,
+    flash_turns: array<f32, 6>,
+    flash_clock: f32,
+    flash_pad: f32,
 };
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 "#;
@@ -114,6 +125,46 @@ pub const EXPOSURE_WGSL: &str = r#"
 
 var<workgroup> bins: array<u32, 256>;
 
+// `access::FLASH_RISE_REFERENCE_HZ`, `FLASH_MAX_STEP_S` and `FLASH_WINDOW_S`; the six changes held
+// are `2 * FLASH_MAX_PER_WINDOW`.
+const FLASH_RISE_REFERENCE_HZ: f32 = 60.0;
+const FLASH_MAX_STEP_S: f32 = 0.1;
+const FLASH_WINDOW_S: f32 = 1.0;
+
+fn flash_turn(dir: f32, shown: f32, time: f32) {
+    state.flash_dir = dir;
+    state.flash_peak = shown;
+    state.flash_trough = shown;
+    for (var i = 0u; i < 5u; i = i + 1u) {
+        state.flash_turns[i] = state.flash_turns[i + 1u];
+    }
+    state.flash_turns[5] = time;
+    state.flash_count = min(state.flash_count + 1.0, 6.0);
+}
+
+// Counts a rise or fall of at least `ratio` since the last turning point
+// (`FlashLimiter::track`).
+fn flash_track(shown: f32, time: f32, ratio: f32) {
+    if (state.flash_peak <= 0.0) {
+        state.flash_peak = shown;
+        state.flash_trough = shown;
+        return;
+    }
+    if (state.flash_dir >= 0.0) {
+        state.flash_peak = max(state.flash_peak, shown);
+        if (shown * ratio < state.flash_peak) {
+            flash_turn(-1.0, shown, time);
+        } else if (state.flash_dir == 0.0 && shown > state.flash_trough * ratio) {
+            flash_turn(1.0, shown, time);
+        }
+    } else {
+        state.flash_trough = min(state.flash_trough, shown);
+        if (shown > state.flash_trough * ratio) {
+            flash_turn(1.0, shown, time);
+        }
+    }
+}
+
 @compute @workgroup_size(256)
 fn cs_exposure(@builtin(local_invocation_index) li: u32) {
     bins[li] = histogram[li];
@@ -162,15 +213,38 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
     state.ev100 = ev;
     state.exposure = 0.18 / (exp2(ev) * 0.125) * exp2(params.meter.z);
     // The flash limiter (`access::FlashLimiter`): the metered scene luminance times the new
-    // exposure is the mean displayed luminance; a rise past the limit dims this frame.
+    // exposure is the mean displayed luminance. A rise faster than the limit a sixtieth of a
+    // second, or one that would start a flash past the most a second allows, dims this frame.
     let shown = exp2(metered) * 0.125 * state.exposure;
     var gain = 1.0;
     let rise = params.access.y;
-    if (rise > 0.0 && state.valid > 0.5 && view_flags.flags.y == 0u && state.flash_mean > 0.0) {
-        let allowed = state.flash_mean * (1.0 + rise);
+    if (rise > 0.0) {
+        // A frame at the same time as the last, or earlier, allows no rise and does not age the
+        // count (`FlashLimiter::step` with a `dt` of 0): the limiter's clock only moves forward.
+        let step_s = max(time - state.time, 0.0);
+        let clock = state.flash_clock + step_s;
+        state.flash_clock = clock;
+        var allowed = 3.0e38;
+        if (state.valid > 0.5 && view_flags.flags.y == 0u && state.flash_mean > 0.0) {
+            // Per sixtieth of a second, and never more than `rise` in one frame.
+            let per_time = pow(1.0 + rise, min(step_s, FLASH_MAX_STEP_S) * FLASH_RISE_REFERENCE_HZ);
+            allowed = state.flash_mean * min(per_time, 1.0 + rise);
+        }
+        let held = u32(state.flash_count);
+        var recent = 0u;
+        for (var i = 0u; i < 6u; i = i + 1u) {
+            let age = clock - state.flash_turns[i];
+            if (i + held >= 6u && age >= 0.0 && age < FLASH_WINDOW_S) {
+                recent = recent + 1u;
+            }
+        }
+        if (state.flash_peak > 0.0 && state.flash_dir <= 0.0 && recent + 1u >= 6u) {
+            allowed = min(allowed, state.flash_trough * (1.0 + 0.99 * params.access.w));
+        }
         if (shown > allowed) {
             gain = allowed / shown;
         }
+        flash_track(shown * gain, clock, 1.0 + params.access.w);
     }
     state.flash_gain = gain;
     state.flash_mean = shown * gain;

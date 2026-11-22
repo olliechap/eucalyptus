@@ -8,9 +8,11 @@
 //! - Colour-vision filters as one 3x3 matrix in linear display RGB: a correction (daltonisation:
 //!   the colour a person with that vision cannot tell apart is shifted into channels they can) at
 //!   a strength, then an optional simulation for checking content.
-//! - The flash limiter: the mean displayed luminance may rise by at most a share per frame;
-//!   above that the frame is dimmed. Only rises are limited, and the first frame after a reset is
-//!   not.
+//! - The flash limiter: the mean displayed luminance may rise by at most a share per sixtieth of
+//!   a second, and never by more than that share in one frame, and once the last second holds
+//!   the most flashes allowed a
+//!   rise that would start another is held below a flash; above either the frame is dimmed. Only
+//!   rises are limited. The first frame after a reset skips the rate limit but not the count.
 
 use euc_reflect::settings::SettingValue;
 
@@ -25,10 +27,29 @@ pub const COLORBLIND_STRENGTH: &str = "r.post.colorblind_strength";
 /// `r.post.colorblind_simulation`: shows the image as a kind of colour vision sees it.
 pub const COLORBLIND_SIMULATION: &str = "r.post.colorblind_simulation";
 
-/// The most the mean displayed luminance may rise in one frame, as a share, with the flash
-/// limiter on. Chosen so a full-screen flash takes about a quarter of a second at 60 Hz to reach
-/// four times the brightness; the threshold needs a person's review against the Harding test.
+/// The most the mean displayed luminance may rise in a sixtieth of a second
+/// ([`FLASH_RISE_REFERENCE_HZ`]), as a share, with the flash limiter on. A frame may rise by
+/// `(1 + FLASH_MAX_RISE)^(dt × 60)`, and never by more than `1 + FLASH_MAX_RISE`: from 60 fps up
+/// the limit is the same at every frame rate (a full-screen change to four times the brightness
+/// takes about 0.24 s), and below 60 fps it stays the old 10% a frame, which a person must rule on
+/// before it is loosened (POST-16 review F6).
 pub const FLASH_MAX_RISE: f32 = 0.1;
+/// The rate [`FLASH_MAX_RISE`] is given at: a share per `1 / FLASH_RISE_REFERENCE_HZ` seconds.
+pub const FLASH_RISE_REFERENCE_HZ: f32 = 60.0;
+/// The longest frame time the rate limit counts, so a hitch does not allow a large rise.
+pub const FLASH_MAX_STEP_S: f32 = 0.1;
+/// The smallest relative change the limiter counts as half a flash: a rise or fall of the mean by
+/// 12.5%. The Harding test and ITU-R BT.1702 count a flash as a pair of opposing changes of at
+/// least 20 cd/m² with the darker state below 160 cd/m²; the limiter sees relative values, not
+/// cd/m², so it takes the smallest share such a change can be, 20 / 160.
+pub const FLASH_MIN_CHANGE: f32 = 0.125;
+/// How long the limiter counts flashes over, in seconds.
+pub const FLASH_WINDOW_S: f32 = 1.0;
+/// The most flashes the limiter lets through in [`FLASH_WINDOW_S`]. The guidelines fail more than
+/// three a second.
+pub const FLASH_MAX_PER_WINDOW: u32 = 3;
+/// The changes (half flashes) kept: the most a window can hold.
+const FLASH_TURNS: usize = 2 * FLASH_MAX_PER_WINDOW as usize;
 
 /// A kind of colour vision a filter corrects for or simulates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -284,35 +305,99 @@ pub fn cas_sharpen(image: &[[f32; 3]], width: u32, height: u32, strength: f32) -
     out
 }
 
-/// The flash limiter's state: the mean displayed luminance it last allowed.
+/// The flash limiter's state: the mean displayed luminance it last allowed, and the changes it
+/// let through, to count flashes. The GPU's exposure pass (`cs_exposure`) keeps the same state in
+/// the view's exposure buffer and runs the same step.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FlashLimiter {
+    /// The most the mean may rise in a sixtieth of a second, as a share.
     pub max_rise: f32,
     last: Option<f32>,
+    /// Seconds since the limiter was made.
+    time: f32,
+    /// The brightest value since the last fall began, and the darkest since the last rise began.
+    peak: f32,
+    trough: f32,
+    /// The direction of the last counted change: 1 a rise, -1 a fall, 0 none yet.
+    dir: i8,
+    /// When the last changes were counted, newest last, and how many are held.
+    turns: [f32; FLASH_TURNS],
+    count: usize,
 }
 
 impl FlashLimiter {
     pub fn new(max_rise: f32) -> Self {
         Self {
             max_rise: max_rise.max(0.0),
-            last: None,
+            ..Self::default()
         }
     }
 
-    /// The gain for a frame whose mean displayed luminance would be `mean`: 1, or less when it
-    /// rose faster than allowed. The GPU's exposure pass runs the same step.
-    pub fn step(&mut self, mean: f32) -> f32 {
-        let gain = match self.last {
-            Some(last) if last > 0.0 && mean > last * (1.0 + self.max_rise) => {
-                last * (1.0 + self.max_rise) / mean
-            }
-            _ => 1.0,
-        };
-        self.last = Some(mean * gain);
+    /// The gain for a frame `dt` seconds after the last whose mean displayed luminance would be
+    /// `mean`: 1, or less when it rose faster than allowed or would start a flash past the most a
+    /// second allows.
+    pub fn step(&mut self, mean: f32, dt: f32) -> f32 {
+        // A `dt` of 0 or less allows no rise and does not age the count.
+        self.time += dt.max(0.0);
+        let mut allowed = f32::INFINITY;
+        if let Some(last) = self.last.filter(|last| *last > 0.0) {
+            let frames = dt.clamp(0.0, FLASH_MAX_STEP_S) * FLASH_RISE_REFERENCE_HZ;
+            let per_time = (1.0 + self.max_rise).powf(frames);
+            allowed = last * per_time.min(1.0 + self.max_rise);
+        }
+        if self.peak > 0.0 && self.dir <= 0 && self.recent() + 1 >= FLASH_TURNS {
+            // One more change, a rise and the fall after it, would make a flash past the most a
+            // window allows: hold this frame just below a change.
+            allowed = allowed.min(self.trough * (1.0 + 0.99 * FLASH_MIN_CHANGE));
+        }
+        let gain = if mean > allowed { allowed / mean } else { 1.0 };
+        let shown = mean * gain;
+        self.last = Some(shown);
+        self.track(shown);
         gain
     }
 
-    /// Forgets the last frame (a cut or a history reset).
+    /// Changes counted in the last [`FLASH_WINDOW_S`].
+    fn recent(&self) -> usize {
+        self.turns[FLASH_TURNS - self.count..]
+            .iter()
+            .filter(|at| self.time - **at < FLASH_WINDOW_S)
+            .count()
+    }
+
+    /// Counts a rise or fall of at least [`FLASH_MIN_CHANGE`] since the last turning point.
+    fn track(&mut self, shown: f32) {
+        if self.peak <= 0.0 {
+            (self.peak, self.trough) = (shown, shown);
+            return;
+        }
+        let ratio = 1.0 + FLASH_MIN_CHANGE;
+        if self.dir >= 0 {
+            self.peak = self.peak.max(shown);
+            if shown * ratio < self.peak {
+                self.turn(-1, shown);
+            } else if self.dir == 0 && shown > self.trough * ratio {
+                self.turn(1, shown);
+            }
+        } else {
+            self.trough = self.trough.min(shown);
+            if shown > self.trough * ratio {
+                self.turn(1, shown);
+            }
+        }
+    }
+
+    fn turn(&mut self, dir: i8, shown: f32) {
+        self.dir = dir;
+        (self.peak, self.trough) = (shown, shown);
+        self.turns.rotate_left(1);
+        self.turns[FLASH_TURNS - 1] = self.time;
+        self.count = (self.count + 1).min(FLASH_TURNS);
+    }
+
+    /// Forgets the last frame (a cut or a history reset), so the next is not rate limited. The
+    /// flashes counted are kept: cutting back and forth between a dark and a bright view still
+    /// counts.
     pub fn reset(&mut self) {
         self.last = None;
     }
@@ -389,16 +474,172 @@ mod tests {
         assert!(!s.apply_setting(COLORBLIND_FILTER, &SettingValue::Text("x".into())));
     }
 
+    const AT_60: f32 = 1.0 / 60.0;
+
     #[test]
     fn the_flash_limiter_caps_rises_only() {
         let mut f = FlashLimiter::new(0.1);
-        assert_eq!(f.step(0.2), 1.0, "the first frame is not limited");
-        let g = f.step(2.0);
+        assert_eq!(f.step(0.2, AT_60), 1.0, "the first frame is not limited");
+        let g = f.step(2.0, AT_60);
         assert!((2.0 * g - 0.22).abs() < 1e-6, "dimmed to a 10% rise");
-        let g = f.step(2.0);
+        let g = f.step(2.0, AT_60);
         assert!((2.0 * g - 0.242).abs() < 1e-6, "and climbs 10% a frame");
-        assert_eq!(f.step(0.05), 1.0, "falls are not limited");
+        assert_eq!(f.step(0.05, AT_60), 1.0, "falls are not limited");
         f.reset();
-        assert_eq!(f.step(5.0), 1.0);
+        assert_eq!(
+            f.step(5.0, AT_60),
+            1.0,
+            "the frame after a reset is not rate limited"
+        );
+    }
+
+    /// The limited means of a full-screen square wave between 0.05 and 1.0 at `hz`, drawn at
+    /// `fps` for `seconds`.
+    fn square_wave(hz: f32, fps: f32, seconds: f32) -> Vec<f32> {
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        (0..(fps * seconds) as u32)
+            .map(|n| {
+                let bright = (n as f32 * hz / fps).fract() < 0.5;
+                let mean = if bright { 1.0 } else { 0.05 };
+                mean * f.step(mean, 1.0 / fps)
+            })
+            .collect()
+    }
+
+    /// The most changes of at least [`FLASH_MIN_CHANGE`] in any one second of `means`, after the
+    /// first, found apart from the limiter's own count.
+    fn most_changes_a_second(means: &[f32], fps: f32) -> usize {
+        let ratio = 1.0 + FLASH_MIN_CHANGE;
+        let (mut peak, mut trough, mut dir, mut at) = (means[0], means[0], 0, Vec::new());
+        for (n, &v) in means.iter().enumerate() {
+            if dir >= 0 {
+                peak = peak.max(v);
+                if v * ratio < peak || (dir == 0 && v > trough * ratio) {
+                    dir = if v * ratio < peak { -1 } else { 1 };
+                    (peak, trough) = (v, v);
+                    at.push(n);
+                }
+            } else {
+                trough = trough.min(v);
+                if v > trough * ratio {
+                    dir = 1;
+                    (peak, trough) = (v, v);
+                    at.push(n);
+                }
+            }
+        }
+        let window = fps as usize;
+        at.iter()
+            .filter(|n| **n >= window)
+            .map(|n| at.iter().filter(|m| **m <= *n && *m + window > *n).count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn the_rise_limit_is_the_same_at_every_frame_rate() {
+        // A 3 Hz full-screen square wave swings about 2.6:1 from 60 fps up. Limited per frame
+        // it swung 9.8:1 at 144 fps and was not limited at all at 240 fps.
+        for fps in [60.0, 144.0, 240.0] {
+            let means = square_wave(3.0, fps, 4.0);
+            let settled = &means[(fps * 2.0) as usize..];
+            let bright = settled.iter().copied().fold(0.0, f32::max);
+            assert!(
+                (2.4..2.8).contains(&(bright / 0.05)),
+                "{fps} fps: brightest {bright}, a swing of {}",
+                bright / 0.05
+            );
+        }
+        // Below 60 fps the old 10% a frame still holds: 1.6:1 at 30 fps, never looser (F6).
+        let means = square_wave(3.0, 30.0, 4.0);
+        let bright = means[60..].iter().copied().fold(0.0, f32::max);
+        assert!(bright / 0.05 < 1.65, "30 fps: a swing of {}", bright / 0.05);
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        f.step(0.2, 1.0 / 20.0);
+        let g = f.step(2.0, 1.0 / 20.0);
+        assert!(
+            (2.0 * g - 0.22).abs() < 1e-6,
+            "at most 10% in one frame, at 20 fps too"
+        );
+        // A single change to four times the brightness takes about a quarter of a second.
+        for fps in [60.0, 240.0] {
+            let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+            f.step(0.2, 1.0 / fps);
+            let frames = (1..)
+                .find(|_| 0.8 * f.step(0.8, 1.0 / fps) >= 0.8 * 0.999)
+                .unwrap();
+            let seconds = frames as f32 / fps;
+            assert!((0.22..0.27).contains(&seconds), "{fps} fps: {seconds} s");
+        }
+    }
+
+    #[test]
+    fn no_more_than_three_flashes_a_second_pass() {
+        for fps in [30.0, 60.0, 144.0, 240.0] {
+            for hz in [3.0, 4.0, 5.0, 10.0, 20.0] {
+                if hz * 2.0 > fps {
+                    continue;
+                }
+                let means = square_wave(hz, fps, 6.0);
+                let most = most_changes_a_second(&means, fps);
+                assert!(
+                    most <= 2 * FLASH_MAX_PER_WINDOW as usize,
+                    "{hz} Hz at {fps} fps: {most} changes in a second"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_at_the_same_time_allows_no_rise() {
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        f.step(0.2, AT_60);
+        assert!(
+            (0.8 * f.step(0.8, 0.0) - 0.2).abs() < 1e-6,
+            "no time, no rise"
+        );
+        assert!(
+            (0.8 * f.step(0.8, -1.0) - 0.2).abs() < 1e-6,
+            "nor going back"
+        );
+    }
+
+    #[test]
+    fn the_gpu_limiter_uses_the_same_numbers() {
+        let wgsl = crate::shaders::EXPOSURE_WGSL;
+        for line in [
+            format!("const FLASH_RISE_REFERENCE_HZ: f32 = {FLASH_RISE_REFERENCE_HZ:.1};"),
+            format!("const FLASH_MAX_STEP_S: f32 = {FLASH_MAX_STEP_S:.1};"),
+            format!("const FLASH_WINDOW_S: f32 = {FLASH_WINDOW_S:.1};"),
+        ] {
+            assert!(wgsl.contains(&line), "the exposure shader lacks {line}");
+        }
+        assert_eq!(FLASH_TURNS, 6, "the shader holds six changes");
+        assert!(crate::shaders::COMMON_WGSL.contains("flash_turns: array<f32, 6>,"));
+        assert_eq!(
+            crate::feature::EXPOSURE_BYTES,
+            80,
+            "20 f32s, the size of `ExposureState`"
+        );
+    }
+
+    #[test]
+    fn cutting_back_and_forth_still_counts_flashes() {
+        // A reset each frame turns the rate limit off, but not the count.
+        let fps = 60.0;
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        let means: Vec<f32> = (0..360)
+            .map(|n| {
+                f.reset();
+                let mean = if (n / 6) % 2 == 0 { 1.0 } else { 0.05 };
+                mean * f.step(mean, 1.0 / fps)
+            })
+            .collect();
+        let most = most_changes_a_second(&means, fps);
+        assert!(most <= 6, "{most} changes in a second");
+        assert!(
+            means.iter().any(|m| *m >= 0.99),
+            "a flash the count allows is shown in full"
+        );
     }
 }

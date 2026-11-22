@@ -30,7 +30,7 @@ use euc_rhi::{
     TextureRegion, TextureState, TextureUsage, ViewDimension,
 };
 
-use crate::access::FLASH_MAX_RISE;
+use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
 use crate::color::{ColorGrade, CubeLut, Lut3d};
 use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
@@ -44,9 +44,12 @@ use crate::timing::GpuTimer;
 use crate::volume::{blend_volumes, PostOverrides, PostVolume};
 use crate::PostError;
 
-/// Per-view exposure state (storage buffer, 32 bytes: EV100, exposure multiplier, time, valid,
-/// target EV100, metered EV100). Other features may read the exposure multiplier at offset 4.
+/// Per-view exposure state (storage buffer, [`EXPOSURE_BYTES`]: EV100, exposure multiplier, time,
+/// valid, target EV100, metered EV100, then the flash limiter's state). Other features may read
+/// the exposure multiplier at offset 4.
 pub const EXPOSURE: &str = "post.exposure";
+/// The size of the per-view exposure state: `ExposureState` in the shaders.
+pub const EXPOSURE_BYTES: u64 = 80;
 /// The luminance histogram (256 `u32` bins of EV100 from -10 to +20).
 pub const HISTOGRAM: &str = "post.histogram";
 /// Per-view TAA history (Rgba16Float: colour, history length in alpha). Read
@@ -105,6 +108,10 @@ pub struct ExposureReadout {
     pub exposure: f32,
     pub target_ev100: f32,
     pub metered_ev100: f32,
+    /// The flash limiter's gain this frame (1 when it let the frame through, or when it is off).
+    pub flash_gain: f32,
+    /// The mean displayed luminance the flash limiter allowed this frame.
+    pub flash_mean: f32,
 }
 
 /// Counters for tests and overlays.
@@ -259,6 +266,8 @@ impl PostHandle {
             exposure: f(1),
             target_ev100: f(4),
             metered_ev100: f(5),
+            flash_gain: f(6),
+            flash_mean: f(7),
         })
     }
 
@@ -500,7 +509,7 @@ impl PostFeature {
             a.sharpen,
             if a.flash_limiter { FLASH_MAX_RISE } else { 0.0 },
             if a.filters() { 1.0 } else { 0.0 },
-            0.0,
+            FLASH_MIN_CHANGE,
             m[0][0],
             m[0][1],
             m[0][2],
@@ -557,7 +566,7 @@ impl PostFeature {
         let exposure = device
             .create_buffer(&BufferDesc::new(
                 format!("post.exposure{}", view.id.0),
-                32,
+                EXPOSURE_BYTES,
                 usage,
             ))
             .ok()?;
