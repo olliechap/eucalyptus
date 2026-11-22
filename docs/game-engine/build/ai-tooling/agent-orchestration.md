@@ -334,7 +334,7 @@ playtest findings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | AGENT-06 | review |
+| P3a | S | AGENT-06 | done |
 
 **Scope.** `tasks_get` returns the task's `TaskLinks` (kind, id, summary, state), sorted as
 `task_links` sorts them, with `FsGoldenStore` as a source. Describe `links` in the tool's summary,
@@ -362,6 +362,8 @@ writes neither the index cache nor a `.meta`. `euc_engine_mcp` depends on `euc_v
 approved `layers.ron` peer edge. Tested in `euc_engine_mcp/tests/tasks_links.rs` (five tests:
 order, unknown task, nothing written, a failing source, a host's source) and
 `euc_asset_db`'s `read_only_open_writes_nothing`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A1, with the architect sign-off for `engine/layers.ron`:379 to :382 already given (`reviews/agent14-dependency-decision.md`:150 to :163) and confirmed on main; AGENT-19 filed; record `reviews/done-sweep/AGENT-14.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### AGENT-15 Provisional dependencies in the build plan
 
@@ -480,6 +482,23 @@ trailers, AGENT-03).
 **Review.** The gate map is a protected file: its change is a separate commit, reviewed.
 
 **Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (approval gates).
+
+### AGENT-19 A task's game is one path segment
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate (security). Filed by the AGENT-14 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A1, F1).
+`approval.rs`:59 `content_folders` joins `TaskMeta.game` into a path unchecked
+(`format!("engine/games/{}/content", game.trim())`), and `meta_schema` lets any `tasks_create` caller
+set it to free text; `asset_links`, `task_assets` and `approve_task_assets` (which writes approvals)
+use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta` creation and in
+`content_folders`.
+
+**Tests.** `..` and `a/b` are refused; an approval never touches a path outside `engine/games/`.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md) (tasks).
 
 ## Module rules for implementers
 

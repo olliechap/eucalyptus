@@ -20,7 +20,7 @@
   `asset_provenance` and `asset_record_write` tools sit on it (ADB-02, done).
 - The module spec's status records the P2 game's content as history (BUILD-03): the game was
   removed in October 2026 and its content went with it.
-- ADB-05 (review): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
+- ADB-05 (done): `registry.rs` writes and reads `.mreg`; the cook writes `content.mreg` and
   `Content::read_id` reads a package by id through it.
 - **Missing:** placeholders by asset id, semantic search, the rest of the agent surface (moves, merges, redirects, closure, licence report, schema). `credits.rs` and
   `eucalyptus-cook provenance credits` write `CREDITS.md` from the database (ADB-04, done).
@@ -125,7 +125,7 @@ cooks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | ADB-01 | review |
+| P3a | M | ADB-01 | done |
 
 **Goal.** Cooks write a compact registry (asset id → package entry, type, dependencies) and games
 resolve ids through it, so cooked content no longer needs path lookups.
@@ -138,6 +138,8 @@ row.
 **Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
 
 **Review.** Binary search or Eytzinger layout; no hashing that depends on platform.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B4 (sample, passed), with ADB-09 filed; record `reviews/done-sweep/ADB-05.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### ADB-06 Generated props and foliage at volume
 
@@ -171,6 +173,24 @@ Eytzinger `.mreg`, 5M-asset budgets.
 perceptual-hash duplicate detection.
 
 **Spec.** [Evolution path](../../modules/assets/asset-database.md#evolution-path) v3.
+
+### ADB-09 `.mreg` follow-ups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ADB-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ADB-05 done ruling (`reviews/done-sweep/batch18-ruling-b.md` B4), for the binding
+review's recheck follow-ups: a nightly `cargo fuzz` target on `RuntimeRegistry::from_bytes` (the spec's
+test table); a `bench_mreg_resolve` baseline in `verify/baselines/` (about 200 ns measured against a
+100 ns target, inside the 300 ns limit); a test of `Content::read_id`'s "in another package" path
+(`content.rs`:321); a test that cooks twice and compares the `.mreg`; and a design for layering the
+registries of several packages, patches and DLC at mount, which the spec leaves open (designed here,
+decided by a person).
+
+**Tests.** As listed.
+
+**Spec.** [asset-database.md](../../modules/assets/asset-database.md) (runtime registry).
 
 ## Module rules for implementers
 

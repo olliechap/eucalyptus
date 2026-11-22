@@ -1029,7 +1029,7 @@ stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | KERN-08 | review |
+| P3b | XS | KERN-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A5). `entered` and `exited`
 are single slots (`states.rs`:16 to :17), so two changes in one frame, such as `replace(Loading)`
@@ -1040,7 +1040,11 @@ runs. Keep `entered`/`exited`, and add ordered `entries()` and `exits()` cleared
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (item 21).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_kernel`; `cargo run -p xtask -- ci`.
+
 **Built (review).** `AppStates` keeps `entered` and `exited` and adds `entries()` and `exits()`, every state entered and exited this frame in order, cleared by `next_frame`. Test: `two_replaces_in_one_frame_report_both_exits_and_both_entries_in_order`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B9, with the Done when line added; record `reviews/done-sweep/KERN-26.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### KERN-27 A plugin shutdown hook
 

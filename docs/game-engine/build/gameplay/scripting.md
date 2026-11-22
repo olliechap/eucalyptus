@@ -202,7 +202,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | SCRIPT-01 | review |
+| P3b | S | SCRIPT-01 | done |
 
 **Goal.** Close four soundness and fingerprint gaps in plugin loading. Off the P3b → P4 gate. Filed
 by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
@@ -225,7 +225,11 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins and hot reload).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_script -p euc_platform`; `cargo run -p xtask -- ci`.
+
 **Built (review).** (a) `DynLib::create_plugin` takes the library by value and returns a `PluginInstance<T>`, which holds the box and the library in that field order, so the box always drops first; it also calls a third symbol, `fn() -> &'static str` (`PLUGIN_TYPE_NAME_SYMBOL`, exported by `export_plugin!`), and refuses a library whose `type_name::<T>()` differs from the host's, so a caller cannot pair a header with another `T`. `PLUGIN_ABI` is 2. `LoadedPlugin` is a `Static` box or a `Library` instance. (b) `ScriptHost::plugin` returns `(&str, u32)` borrowed from the host and `World::snapshot_names` yields `&str` borrowed from the world. (c) `build.rs` hashes the `Cargo.lock` of the workspace being built, found from `OUT_DIR` upward, falling back to the lock beside the checkout. (d) The docs say the header is read before the host calls into the library. Test: `library_with_wrong_fingerprint_is_refused_and_nothing_changes` gains a library whose header matches and whose type name does not; `tests/plugin_reload.rs` loads, swaps and refuses the real fixture library at ABI 2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B6 (a full read), with the Done when line added; record `reviews/done-sweep/SCRIPT-13.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### SCRIPT-14 Plugin library lifetime guards
 

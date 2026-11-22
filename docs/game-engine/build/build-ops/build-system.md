@@ -320,12 +320,16 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | BUILD-08, SCRIPT-01 | review |
+| P3a | M | BUILD-08, SCRIPT-01 | done |
 
 **Scope.** The hot-build driver for scripting's plugin crates, `check-hot-reload` lints, codegen
 stubs that exec missing tools with a clear error.
 
 **Spec.** Task slicing step 6.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_build -p xtask`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A7, with the Done when line added; record `reviews/done-sweep/BUILD-09.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### BUILD-10 Shared cache and warm snapshots
 

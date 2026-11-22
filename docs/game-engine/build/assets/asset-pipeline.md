@@ -18,7 +18,7 @@
   (CPU preview renderer), `image_import.rs` (JPEG, KTX2, sniffing) and `obj_import.rs`
   (APIPE-02, done), `bin/eucalyptus-cook.rs`.
 - APIPE-06 (review): BC6H mode 11 for HDR sources in block cooks, with a CPU decoder and a GPU check.
-- APIPE-08 (review): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
+- APIPE-08 (done): sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1)
   for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, keyed
   `PerHost` with a host math fingerprint.
 - **Missing:** partitioned BC7 and BC6H modes (APIPE-14), ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
@@ -218,7 +218,7 @@ for geometry's cluster culling (GEOM-02).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | L | AUD-01 | review |
+| P3a | L | AUD-01 | done |
 
 **Goal.** Music, dialogue, long ambiences and any sound past `snd.opus_min_ms` cook to Opus, which
 the audio engine streams through AUD-01's `StreamDecoder`, so packages stop shipping PCM for them.
@@ -258,6 +258,11 @@ and `short_sounds_stay_pcm` (under `snd.opus_min_ms`).
 **Review.** Licences checked (notices list `opusic-sys`'s libopus BSD text and `opus`'s
 MIT/Apache); no `opus` dependency outside `euc_audio_codec`; no new `unsafe`; a person approves the
 codec choice (Ollie closes the audio spec's open question).
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-22): codec choice approved: met, merge 239b06f4 (AGENTS.md "Opus is decided"; `modules/audio/audio-engine.md` Resolution).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A2, with the architect sign-off for `engine/layers.ron`:21 to :23 already given (`reviews/apipe08-audio-codec-decision.md`:417 to :427) and confirmed on main; the codec approval recorded (merge 239b06f4); APIPE-34 filed. The module spec's Open question stays Open; record `reviews/done-sweep/APIPE-08.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### APIPE-09 Shared DDC and the double-cook harness
 
@@ -570,7 +575,7 @@ about to need from task plans.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `asset_*` tools live in `euc_engine_mcp/src/assets.rs` today. Move them into `euc_asset_pipeline`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -579,6 +584,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_engine_mcp --test assets`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B9, with the Done when line added; record `reviews/done-sweep/APIPE-13.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### APIPE-14 BC6H partitioned modes and multi-mode BC7
 
@@ -604,7 +613,7 @@ Implementation status.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PHYS-04, APIPE-04 | review |
+| P3a | M | PHYS-04, APIPE-04 | done |
 
 **Goal.** A mesh's import settings choose `collision` (`none`, `hull`, `decompose`, `trimesh`), and
 the cook writes a `.mphys` sub-asset through `euc_physics_cook`, so packages carry cooked, budgeted
@@ -628,6 +637,8 @@ collider's bytes for `CookedShapeRef::decode`.
 
 **Review.** Mesh-sourced colliders are a built-in step (record 5.1); terrain, world and fracture
 cooks stay in their modules.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B9; record `reviews/done-sweep/APIPE-15.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### APIPE-16 Data images with exact texels
 
@@ -1583,6 +1594,24 @@ qa-lead in the ruling).
 **Tests.** A refused oversized request still raises `largest_allocation`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (robustness).
+
+### APIPE-34 Audio codec follow-ups from the APIPE-08 review
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-08 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A2, F2), for
+`reviews/apipe08-pr183-review.md`:16 to :26's follow-ups, unmet and untracked on main: 3, `audio_key`
+(`cook.rs`:1336) keys every audio output `PerHost`, not only Opus; 4, `kernel_table` is rebuilt on
+every call (`encode.rs`:337); 7, NaN and Inf reach `encode_float` (`encode.rs`:139); 9,
+`decode_adpcm_block` panics on a short `out`, and `OpusStream::decode` returns `Ok(0)` for a buffer
+shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_decode` fuzz target in
+`engine/fuzz` over `media_format`, `decode_media` and `OpusStream`.
+
+**Tests.** One per item; the fuzz target runs in the nightly fuzz job.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (audio cooking).
 
 ## Module rules for implementers
 

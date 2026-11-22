@@ -140,7 +140,7 @@ streams.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | AUD-05 | review |
+| P3a | M | AUD-05 | done |
 
 **Goal.** The P3 cue bar holds in the slice: HRTF for the nearest 64 voices, distance bands, 3 dB
 duck cap, direct-path occlusion, a 30 ms marker. Gate: the cue-sector test and the duck measurement.
@@ -150,6 +150,8 @@ duck cap, direct-path occlusion, a 30 ms marker. Gate: the cue-sector test and t
 **Done when.** `cargo test -p euc_audio -p euc_audio_world`; `cargo run -p xtask -- ci`.
 
 **Review.** No setting turns cues off in the competitive profile.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B8 (sample, passed); record `reviews/done-sweep/AUD-06.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### AUD-07 Vehicle loops and the early portal path
 

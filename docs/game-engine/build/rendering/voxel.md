@@ -19,7 +19,7 @@
   (VOX-02, done).
   `TileAnimator` swaps animated tiles' atlas images frame by frame and returns only the changed
   rectangles, which `Atlas::upload_rects` writes into the texture; `FigureParams` reads
-  `voxel.figure_depth` (VOX-04, review).
+  `voxel.figure_depth` (VOX-04, done).
   `VoxelLod` builds 2x2 and 4x4 block LODs (dominant height, averaged colour) and `upload_lods`
   registers them as the renderer's mesh LODs (VOX-03, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, run-time edits, a bake processor, the agent
@@ -91,7 +91,7 @@ averaged texel), registered with the renderer's mesh LODs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | VOX-02 | review |
+| M1 | S | VOX-02 | done |
 
 **Goal.** Animated tiles (water, flowers) animate in the 3D view by updating their atlas rectangles,
 and `voxel.figure_depth` sets sprite figure depth.
@@ -103,6 +103,8 @@ and `voxel.figure_depth` sets sprite figure depth.
 **Done when.** `cargo test -p euc_voxel`; `cargo run -p xtask -- ci`.
 
 **Review.** Updates only the changed rectangles.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B8 (sample, passed); record `reviews/done-sweep/VOX-04.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### VOX-05 Run-time edits and chunked rebuilds
 

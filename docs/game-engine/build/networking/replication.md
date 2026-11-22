@@ -1357,7 +1357,7 @@ items.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | REPL-20 | review |
+| P3b | L | REPL-20 | done |
 
 **Goal.** A spatial grid, relevancy classes, hysteresis and dormancy at 16 clients.
 
@@ -1435,6 +1435,11 @@ policy's `Drop` acts at once). The module spec's Implementation status has the w
   path, which is not gated here (REPL-23).
 - Tests: `tests/relevancy.rs` (15), mutation-checked for the team cache keyed on owns only, new
   candidates judged only on the policy's cadence, and an `EventState` failure not retried.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-09): networking review (module rule 4): met, `reviews/repl06-pr381-review.md`:86 and :92 (recheck at 544802df).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A6, with its networking person check recorded; record `reviews/done-sweep/REPL-06.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### REPL-07 Priorities and the bandwidth budgeter
 
