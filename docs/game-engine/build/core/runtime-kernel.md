@@ -972,7 +972,7 @@ Tests (`scope.rs`): `parallel_rows_splits_several_buffers_in_step`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | KERN-05 | todo |
+| P4m | S | KERN-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-05 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A2). `AppDesc::from_settings`
 has no caller outside its own tests: every `App::new` on main passes `AppDesc::default()` or a
@@ -996,7 +996,7 @@ Play at 60 Hz. A session opened with `kernel.deterministic: true` runs its jobs 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | KERN-10 | todo |
+| P4m | M | KERN-10 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-10 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A2) for KERN-10's Still
 open: a `server_tick_soak` at 128 Hz against the spec's jitter row (≤ 0.2 ms p99), run on the
@@ -1014,7 +1014,7 @@ setting here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
 `Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span

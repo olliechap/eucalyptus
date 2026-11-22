@@ -395,7 +395,7 @@ Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | INPUT-01 | todo |
+| P4m | XS | INPUT-01 | todo |
 
 **Goal.** `InputSchema::new` refuses empty, duplicate and NUL-containing button and axis names. With
 NUL, buttons `["a\0", "b"]` and `["a", "\0b"]` hash alike while their indices mean different
@@ -428,7 +428,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | INPUT-03 | todo |
+| P4m | S | INPUT-03 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B6).
 `InputFrameRecorder::record` appends without a limit (`frame_record.rs`:83), so an agent with

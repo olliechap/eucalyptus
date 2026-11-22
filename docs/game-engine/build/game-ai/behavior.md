@@ -433,7 +433,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | BEH-05 | todo |
+| P4m | M | BEH-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BEH-05 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A9, A12): `bench_perceive`
 measures about 0.93 ms, over the 0.5 ms hard limit, and `perceive` allocates every tick against the
@@ -458,7 +458,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | BEH-07 | todo |
+| P4m | XS | BEH-07 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BEH-07 ruling (`reviews/done-sweep/batch12-ruling-b.md` B9 to B14). `bot_soak_ten_minutes`
 (`euc_gameplay_weapons/tests/arena.rs`) is `#[ignore]`d and no ci step or nightly gate runs it

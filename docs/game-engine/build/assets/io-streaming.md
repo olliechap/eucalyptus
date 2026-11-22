@@ -610,7 +610,7 @@ them in `stats.cancelled` (reviews/ioadmit-pr316-review.md, N3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | IO-04 | todo |
+| P4m | M | IO-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the IO-04 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A4). `euc_engine_mcp`
 registers `IoSurface::new(root)`, an idle service of the server's own that no game reads through,

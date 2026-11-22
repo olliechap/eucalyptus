@@ -3143,13 +3143,13 @@ the ring, the capture's per-component tick) before code.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-19, VER-05 | todo |
+| P4m | M | NETC-19, VER-05 | todo |
 
 **Goal.** A compact hit confirm reaches the shooter in the first snapshot or reliable message
 after the tick that judged it, so a soak times its arrival directly instead of the tick it
 hears, and the latency criterion (NETC-25's Resolution) is judged by rows. Filed by NETC-25's
-plan ruling (`reviews/netc25-plan-review.md`, delegated review, 2026-11-19, C10). A P3b-milestone
-WP, off the P3b → P4 gate: ruled under "Revision 2 accepted" in `reviews/netc25-plan-review.md`
+plan ruling (`reviews/netc25-plan-review.md`, delegated review, 2026-11-19, C10). Moved from P3b to
+P4m on 2026-11-22 (follow-up policy); off the P3b → P4 gate: ruled under "Revision 2 accepted" in `reviews/netc25-plan-review.md`
 (delegated review, 2026-11-19).
 
 **Scope.** Either route moves a Class A pin, deliberately:

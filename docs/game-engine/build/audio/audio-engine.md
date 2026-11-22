@@ -382,7 +382,7 @@ music: each renders on its own chip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Scope.** The test fixture's wave table in `tests::tune()` (`euc_audio_chip/src/sequencer.rs`:1096
 to 1099) is a third-party game's data (all 32 nibbles of a published disassembly's first wave
@@ -397,7 +397,7 @@ Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/ba
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Goal.** A streamed voice's ring is bounded and counted. `StreamFeed::open` sizes the ring as
 `sample_rate × buffer_ms / 1000` frames (`euc_audio/src/stream.rs`:47 to :49), and `media_format`
@@ -422,7 +422,7 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | AUD-05 | todo |
+| P4m | S | AUD-05 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the AUD-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A6) for
 `reviews/aud05-pr185-review.md`'s follow-ups.
@@ -441,7 +441,7 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ADB-03 done ruling (`reviews/done-sweep/batch8-ruling-b.md` B11, where it was proposed as
 AUD-16; renumbered because `reviews/done-sweep/batch8-ruling-a.md` A6 took that id). `euc_audio_codec::decode_media` (`lib.rs`:207 to

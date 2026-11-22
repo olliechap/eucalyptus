@@ -2130,7 +2130,7 @@ change, so resistance, armour, `Damaged`, `Killed` and the `DamageLog` apply to 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | GAME-32 | todo |
+| P4m | XS | GAME-32 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-32 done ruling (`reviews/done-sweep/batch13-ruling-c.md` C3). Add one predicate in
 `euc_math` (for example `SightVolume::is_valid`): finite centre, size and `core_depth`, no

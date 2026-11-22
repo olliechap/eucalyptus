@@ -502,7 +502,7 @@ required). `Value` stays off the tick (REFL-D4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | REFL-02 | todo |
+| P4m | XS | REFL-02 | todo |
 
 **Goal.** Two fields, or two variants, with the same reflected name after `rename` are a spanned
 compile error naming both. Today nothing refuses them (`euc_reflect_macros/src/lib.rs`:413, :518):
@@ -518,7 +518,7 @@ done ruling (`reviews/done-sweep/batch4-ruling-a.md` A2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Cap the up-front capacity `read_value` reserves for a list or struct (for example at 1,024
 elements, and the rest grows) so peak allocation is a small multiple of the input. Today it reserves

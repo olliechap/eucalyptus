@@ -700,7 +700,7 @@ changes again (reviews/tele04-plan-review.md, R13).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-04 | todo |
+| P4m | M | TELE-04 | todo |
 
 **Scope.** TELE-04 built the reporters and nothing in the engine calls them. Wire them in:
 
@@ -772,7 +772,7 @@ machine's paths do not leave a device in a panic message.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | todo |
+| P4m | S | — | todo |
 
 **Scope.** Today a 400 or 413 to an uploaded batch is spooled and resent like a transient
 failure, so a batch that can never succeed blocks the spool until `trim` drops it. Drop a batch
