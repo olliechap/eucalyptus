@@ -161,6 +161,8 @@ bots fill a match without the animation budget blowing.
 **Goal.** `AnimNetState` (state ids, phases, set and eased parameter values, montage) replicates, and
 a client restores it after a correction without visible pops.
 
+- Register `AnimNetState` with `Prediction::interpolate_only` (carried from NETC-17's Goal; `reviews/done-sweep/batch18-ruling-a.md` A5).
+
 **Tests.** The reconcile integration test; size per character within budget.
 
 **Done when.** `cargo test -p euc_animation -p euc_replication`; `cargo run -p xtask -- ci`.
@@ -235,7 +237,7 @@ another peer's never sets `AnimLodViewer`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | review |
+| P3a | S | MCP-15 | done |
 
 **Scope.** The `anim_*` tools live in `euc_engine_mcp/src/anim.rs` today. Move them into `euc_animation`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -244,6 +246,10 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_engine_mcp --test anim`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/ANIM-15.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### ANIM-16 Pose rows between ticks
 

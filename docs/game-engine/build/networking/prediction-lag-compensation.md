@@ -1946,7 +1946,7 @@ seeding a buffer from the reconciler's states when an entity leaves prediction; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-05 | review |
+| P3b | M | NETC-05 | done |
 
 **Goal.** Remote props, doors, NPCs and animation state (`AnimNetState`) are drawn between their
 received states like remote pawns. NETC-05 interpolates only component types that are also
@@ -2055,6 +2055,8 @@ go up to 1 s without a state (58 ticks at p99 in `bandwidth_golden`), longer tha
 extrapolation cap, so it freezes. An interpolated class should set `min_hz` so that `1 / min_hz`
 is within the extrapolation cap. Near pawns are covered: within 100 m they waited at most 2
 ticks.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A5, with `AnimNetState`'s registration carried to ANIM-08; record `reviews/done-sweep/NETC-17.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### NETC-18 View time at the trigger press
 

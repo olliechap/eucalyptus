@@ -14,7 +14,7 @@
   depth collision, free lists, per-view bitonic sort, soft premultiplied sprites; seeded randomness
   (same particles at 60 and 144 fps); page heap sized against binding limits; tiers and category
   budgets. `vfx.debug_view` (overdraw, emitter bounds, budget panel) and the `vfx_*` agent tools
-  (VFX-02, review); the debug view is read by key but not marked live, since it is a session
+  (VFX-02, done); the debug view is read by key but not marked live, since it is a session
   setting and the settings check refuses a live session setting. 10 of 15 settings live.
   Sprites draw interpolated toward the next step, and effects outside every view are not drawn
   and sleep after a one-second grace time (VFX-01, done).
@@ -67,7 +67,7 @@ still passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** `vfx.debug_view` (overdraw, page use, emitter bounds) and `vfx.*` tools (list effects, spawn,
 read budgets).
@@ -79,6 +79,8 @@ read budgets).
 **Done when.** `cargo test -p euc_vfx -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Spawning through a tool needs the session write permission.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A8; record `reviews/done-sweep/VFX-02.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### VFX-03 Graph model
 

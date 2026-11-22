@@ -279,7 +279,7 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   the client's RPC decoders (`euc_replication::fuzz`, the fuzzers' entry points) with no panic
   and no allocation over 64 KB. Compile checks for the function form.
 
-**Done (interest management, REPL-06, review).** No wire change, on the plan the Decision Maker
+**Done (interest management, REPL-06, done).** No wire change, on the plan the Decision Maker
 ruled on in `reviews/repl06-plan-review.md`:
 - **Modes.** `ReplicationConfig::relevancy` (`with_relevancy`, not a setting) or
   `ReplicationServer::set_relevancy_mode` picks `RelevancyMode::Spatial`, the default, or

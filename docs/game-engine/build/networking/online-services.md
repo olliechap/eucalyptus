@@ -38,7 +38,7 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
 - Fleet allocation on a local Agones cluster in two regions, from the packed server image pinned
   by digest, with the session's join key in the allocation (ONLN-05, done).
 - The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local
-  kind cluster from the non-tools image (ONLN-18, review).
+  kind cluster from the non-tools image (ONLN-18, done).
 - **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every
   call (ONLN-17), and a production sign-in platform (ONLN-21).
 
@@ -1028,7 +1028,7 @@ account is served; `ExportAccount` runs dry on its own bucket; the closed list c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ONLN-05 | review |
+| P3b | L | ONLN-05 | done |
 
 Filed from reviews/onln05-expansion-review.md (Q2: in-cluster TLS and service-account sign-in
 are their own WP) and reviews/onln16-pr428-review.md (C6). P3b, on the gate (delegated review,
@@ -1043,6 +1043,8 @@ is) and a TLS handshake deadline.
 
 **Review.** Person check before any exposure beyond the local cluster: the ingress enforces a
 per-client connection cap and header and idle timeouts (ONLN-16's Still open).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22, recording `reviews/onln18-pr438-review.md` and `onln18-pr439-review.md`). `cargo test -p euc_tls --features tokio -p euc_online_svc`; `cluster/run.sh` from an empty Docker, logged (6 of 6 and 2 of 2, `run.sh: ok`); `cargo run -p xtask -- ci`.
 
 **Plan and ruling.** `reviews/onln18-plan.md`; GO with conditions C1 to C22 in
 `reviews/onln18-plan-review.md` (Resolution (delegated review, 2026-11-15)). Two PRs (C21).
@@ -1088,6 +1090,11 @@ and the cluster log shows both certificates loaded; test e searches every log fo
 join key and `run.sh` greps the whole run for it; `LocalCa` certificates expire (90 and 30
 days); `AgonesFleet::call` is private; the docs say the policy's `ipBlock` rule is for kind
 only.
+
+Still open:
+- Carried to ONLN-24 (delegated review, Decision Maker, 2026-11-22): Person check before any exposure beyond the local cluster: the ingress enforces a per-client connection cap and header and idle timeouts (ONLN-16's Still open).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A8, A8.1 fixed in #562 (test-only, cb4b47cb) and cleared by the Decision Maker, with its targeted log for `euc_online_svc` and `euc_online`; the licence-owner and crypto sign-offs (delegated) for `tokio-rustls` and `euc_tls/src/async_tls.rs`; the ingress person check carried to ONLN-24; record `reviews/done-sweep/ONLN-18.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at e8dd633d and the fix at #562's head, merged as cb4b47cb). Every dependency is `done`.
 
 ### ONLN-19 Fleet placement follows the game server
 
@@ -1161,7 +1168,7 @@ allocate, connect and admit (the step ONLN-18's plan moved here).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | ONLN-02 | review |
+| P3b | XS | ONLN-02 | done |
 
 **Goal.** `join::read_key_file` (`euc_online/src/join.rs`:429 to 450) opens the key file once, with
 `O_NOFOLLOW` on unix, checks the mode with `fstat` on the open file, and reads at most 33 bytes. Today
@@ -1175,7 +1182,11 @@ the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (dev sign-in keys).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_online`; `cargo run -p xtask -- ci`.
+
 **Built (review).** `read_key_file` looks at the path once without following it, opens the file once, then checks on the open file that it is the same device and inode the first look saw (so a file or symlink swapped in between is refused), checks the mode and that it is a regular file, and reads at most 33 bytes. It does this instead of `O_NOFOLLOW`, which would need `libc` in `euc_online`; the identity check refuses the same swaps. Tests: `a_file_swapped_in_after_the_check_is_refused` (a symlink and a renamed private file, swapped in through a test hook between the look and the open) and `an_oversized_key_file_is_refused_after_a_bounded_read` (1 MiB).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B7 (sample, passed), with the Done when line added; record `reviews/done-sweep/ONLN-22.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### ONLN-23 JoinGate: no disconnect for a connection replaced in its own poll
 
@@ -1210,7 +1221,7 @@ subjects that can get, list or watch gameservers, of etcd encryption at rest, an
 `agones.dev` audit level.
 
 **Tests.** A Fleet with an image label in its selector and a registry that is not `docker.io`; a
-recorded check of the gameserver subjects, of etcd encryption at rest and of the audit level.
+recorded check of the gameserver subjects, of etcd encryption at rest and of the audit level; the ingress's per-client connection cap and header and idle timeouts, recorded (carried from ONLN-18).
 
 **Review.** Holds the person check ONLN-05 carries here at its marking (B2.6): deploying anywhere
 but a local kind cluster stays a person's step.
