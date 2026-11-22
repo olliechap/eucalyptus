@@ -6760,7 +6760,7 @@
           },
           "name": "settings_locks",
           "permission": "world.write",
-          "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
+          "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all. Refused over a running game's store, whose locks are the game's.",
           "title": "Set session locks",
           "version": 1
         },
