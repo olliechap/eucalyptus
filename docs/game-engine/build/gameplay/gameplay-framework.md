@@ -1916,7 +1916,7 @@ is not a `CollisionWorld`; the existing tests pass unchanged.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-34 | review |
+| P3c | S | GAME-34 | done |
 
 **Scope.** When the goal cell is blocked, `GridPathFollower::plan` tries only its eight
 neighbours, so a goal in the middle of anything wider than a cell (a crate, a car, a building
@@ -1927,6 +1927,8 @@ Tests: a goal at the centre of a 3×3 blocked block is reached at its edge; a go
 enterable cell within the radius is `Unreachable`; ties are deterministic.
 
 **Spec.** The gameplay-framework spec's top-down section; `follower.rs`.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay_topdown`; `cargo run -p xtask -- ci`.
 
 **Built (review).** `plan_near` and a `nearest_enterable` helper in `follower.rs`. Ring `k`'s
 cells come out in a fixed order: the eight NAV-14 step directions scaled by `k` first, so ring 1
@@ -1942,11 +1944,13 @@ The existing follower tests pass unchanged. New tests:
   to three rings (this catches a search that stops at the first ring with a candidate);
 - `Unreachable` for rings 0 to 2 round a 5×5 block, and `Found` at 3.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/GAME-35.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### GAME-36 Shared stamina and a top-down sprint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-34 | review |
+| P3c | S | GAME-34 | done |
 
 **Scope.** `euc_gameplay` has sprint with stamina for 3D pawns; the top-down `Walker` has
 neither, so a game swaps two `WalkerParams` per tick and writes its own meter. Move stamina into
@@ -1957,6 +1961,8 @@ exhaustion holds until the threshold; the 3D movement tests pass unchanged.
 
 **Spec.** The gameplay-framework spec's movement and attributes sections, and its top-down
 section.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay_topdown`; `cargo run -p xtask -- ci`.
 
 **Built (review).** Moved from P4 to P3c after the second round of feedback from a 2D game
 (2026-11-07). In `euc_gameplay_topdown`:
@@ -1978,11 +1984,13 @@ Tests (`tests.rs`): `stamina_drains_waits_then_refills`,
 `stamina_exhaustion_holds_until_the_recovery_fraction`, `stamina_spend_and_bad_input`,
 `walker_step_scaled_by_one_is_step_and_a_sprint_is_faster`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with GAME-51 filed and the Done when line added; record `reviews/done-sweep/GAME-36.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### GAME-37 Top-down perception
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | GAME-34, TILE-06 | review |
+| P3c | S | GAME-34, TILE-06 | done |
 
 **Scope.** Top-down NPCs in every 2D game ask the same questions: can this guard see the player
 (range, a view cone, line of sight), who heard that shot (a radius), and how long before it
@@ -1994,6 +2002,8 @@ delay and the memory fade over fixed ticks; hearing through walls; deterministic
 
 **Spec.** The gameplay-framework spec's top-down section; the behaviour spec's perception (for
 the 3D model it does not replace).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay_topdown`; `cargo run -p xtask -- ci`.
 
 **Built (review).** `perception.rs`:
 - **`TopDownSight`**, the one query perception needs (`line_of_sight`), implemented for
@@ -2012,6 +2022,8 @@ the 3D model it does not replace).
 Tests (`tests.rs`): `sight_needs_range_cone_and_line_of_sight`,
 `awareness_waits_for_the_reaction_then_fades_from_memory`,
 `sounds_are_heard_within_their_radius_through_walls`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B3 (sample, passed; built in f825b5e5), with the Done when line added; record `reviews/done-sweep/GAME-37.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### GAME-43 Saves remember destroyed authored entities
 
@@ -2200,6 +2212,23 @@ project file whole, with no size cap or extension check, and reads `full` after 
 **Tests.** An oversize file and a link loop are refused or skipped.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (agent surface).
+
+### GAME-51 3D sprint stamina on the shared `Stamina`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-36 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-36 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B5): GAME-36's Scope said
+"with the 3D movement reading it unchanged", which was not done (`euc_gameplay`'s stamina is climb
+stamina; 3D sprint stamina is not built). When the 3D pawn gets sprint stamina, it uses one shared
+`Stamina` type, in a crate both `euc_gameplay` and `euc_gameplay_topdown` may depend on without
+pulling physics into the lean 2D client.
+
+**Tests.** The 3D movement goldens are unchanged with stamina off; drain and regen over fixed ticks
+match `euc_gameplay_topdown`'s.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
 
 ## Module rules for implementers
 

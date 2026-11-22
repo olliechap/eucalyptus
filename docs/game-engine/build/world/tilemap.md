@@ -373,7 +373,7 @@ Tests (`query_tests.rs`): `circle_overlap_counts_the_body_radius_in_slice_order`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | TILE-09 | review |
+| P3c | XS | TILE-09 | done |
 
 **Scope.** Bullets and pellets want "the first body this ray passes within r of, before the
 first wall". Add a ray-versus-circles query over TILE-09's `Body` slice, stopped by
@@ -381,6 +381,8 @@ first wall". Add a ray-versus-circles query over TILE-09's `Body` slice, stopped
 padding, ties, an origin inside a body.
 
 **Spec.** The tilemap spec's collision section.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_tilemap`; `cargo run -p xtask -- ci`.
 
 **Built (review).** `CollisionWorld::raycast_bodies(bodies, origin, dir, max_distance, pad,
 skip) -> Option<BodyHit>` (`query.rs`): the world's raycast bounds the ray, then each body's
@@ -391,11 +393,13 @@ distance and the entry point; an origin inside a body is a hit at 0.
 Tests (`query_tests.rs`): `ray_hits_the_nearest_body_before_the_wall`,
 `ray_ties_go_to_the_earlier_body_and_an_origin_inside_is_distance_zero`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/TILE-10.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### TILE-11 Draw-in and ragged edges for exploration masks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | TILE-08 | review |
+| P3c | S | TILE-08 | done |
 
 **Scope.** Newly seen ground should fill in over about a second, and the rim of what is seen
 should wobble rather than be a clean circle. Give `ExploreMask` an optional draw-in: reveals
@@ -404,6 +408,8 @@ term on the reveal falloff. Off by default, so existing masks behave as before. 
 rate over fixed ticks, turning draw-in off, snapshots saving targets, a repeatable ragged rim.
 
 **Spec.** The tilemap spec's exploration masks.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_tilemap`; `cargo run -p xtask -- ci`.
 
 **Built (review).** In `explore.rs`:
 - **Draw-in.** `set_draw_in(Some(rate))` keeps a target per value in each chunk; reveals raise
@@ -419,11 +425,13 @@ Tests (`stream_tests.rs`): `draw_in_rises_toward_the_target_at_its_rate`,
 `turning_draw_in_off_shows_every_target_and_snapshots_save_targets`,
 `edge_noise_makes_a_ragged_but_repeatable_rim`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/TILE-11.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### TILE-12 Streaming helpers for endless 2D maps
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | TILE-08 | review |
+| P3c | S | TILE-08 | done |
 
 **Scope.** A map with no edge generates regions round the player, adds their collision as they
 arrive (`CollisionWorld::insert_chunk` already takes any key), and keeps the reveal field only
@@ -434,6 +442,8 @@ Tests: load order, the hysteresis gap, unloads in key order, `forget`, bad layou
 and back keeps reveals made meanwhile.
 
 **Spec.** The tilemap spec's collision and exploration sections; the iso spec's chunk cache.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_tilemap`; `cargo run -p xtask -- ci`.
 
 **Built (review).**
 - **`StreamedGrid`** (`stream.rs`): square regions of `region_size` metres, loaded while any part
@@ -451,6 +461,8 @@ and back keeps reveals made meanwhile.
 Tests (`stream_tests.rs`): `chunks_leave_and_come_back_without_losing_reveals`,
 `streamed_regions_load_nearest_first_and_unload_past_the_gap`,
 `streamed_grid_rejects_bad_layouts`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/TILE-12.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ## Module rules for implementers
 

@@ -445,7 +445,7 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-12 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A6, F4); the
 code is PKG-02's. `PackageSurface::path` (`euc_package/src/agent_surface.rs`) refuses only absolute
@@ -456,6 +456,32 @@ them outside the project, and `executable` has no `starts_with(root)` check, so 
 `executable` and to `verify`'s path.
 
 **Tests.** A `RootDir` path is refused, and a `cfg(windows)` test refuses `C:x`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
+
+**Built.** `PackageSurface::path` accepts only `Normal` and `CurDir` components, `/`-separated, with no `\` or
+`:` on any OS, and `reaches_inside` requires the canonical path under the project root for
+`executable`, `runtime_dir`, `content_dir`, `out` and verify's path (#571). Tests:
+`windows_style_paths_are_refused_everywhere`, `a_link_out_of_the_project_is_not_packed`.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B8, on #571 (merged as d6ce5c29) with `ci-logs/pkg20-oldcode-a23930b.log` (fails on the old code) and `ci-logs/pkg20-targeted-c9a08ca.log` (passes, with fmt, clippy and the dependents; c9a08ca's `euc_package` tree equals d6ce5c29's); PKG-21 filed; the Built and Done when lines added. Every dependency is `done`.
+
+### PKG-21 Links inside a packed folder stay in the project
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | PKG-20 | todo |
+
+**Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-20 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B8).
+`files_under` (`verify.rs`) lists a symlink as a file and `copy_in` (`pack.rs`) uses
+`std::fs::copy`, which follows it, so a link placed inside `runtime_dir` or `content_dir` that
+points at a host file is packed into an image inside the project. Refuse, in both packed folders,
+any entry whose canonical path is not under the project root, or refuse links outright.
+
+**Tests.** A link in `cooked/` to a file outside the project fails `package_pack`, and no copy of
+the host file is written.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 

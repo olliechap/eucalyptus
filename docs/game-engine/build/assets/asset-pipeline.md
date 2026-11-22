@@ -953,7 +953,7 @@ gate does not wait on that description; it can move into P3c once the descriptio
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | APIPE-16 | review |
+| P3c | S | APIPE-16 | done |
 
 **Goal.** A colour image drawn on the pixel canvas (sprites, tile pages, fonts) reaches the game
 with its authored sRGB texels, in folder and packaged builds, on every cook target. Today a colour
@@ -1106,11 +1106,13 @@ project gets a `color-images` key input, because its stored warning would otherw
 `filtered` cook.
 Provisional on: APIPE-16 (review).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-a.md` A2, with APIPE-35 filed; record `reviews/done-sweep/APIPE-19.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
+
 ### APIPE-20 Packed Aseprite sheets through the frame table
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | L | REND-24, APIPE-17, APIPE-21 | review |
+| P3c | L | REND-24, APIPE-17, APIPE-21 | done |
 
 **Goal.** The Aseprite importer keeps the exported atlas instead of regridding it: the cooked
 texture is the decoded PNG, each exported frame is a rect in it with its trim offset folded into
@@ -1212,6 +1214,8 @@ a sheet is; the table check exists once; non-sheet cache keys are unchanged; no 
   reference the cooked pixel texture; that is a v3 decision for this follow-up.
 
 Provisional on: REND-24, APIPE-21 (while they are at `review`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5 and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/APIPE-20.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### APIPE-21 Runtime texture and sprite sheet formats in `euc_asset_format`
 
@@ -1612,6 +1616,25 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 **Tests.** One per item; the fuzz target runs in the nightly fuzz job.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (audio cooking).
+
+### APIPE-35 Texture usage strictness and a pinned cache key
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | APIPE-19 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the APIPE-19 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A2, F1), from the entry's
+follow-ups that guard correctness. (a) Refuse an unknown `usage` string (such as `"pixle"`) instead
+of falling back. (b) A golden-key test with fixed `.meta` ids that pins one key each for a PNG, a
+scene and a sound (PR #266 review N1). (c) Skip KTX2 jobs when `source_key` adds the
+`texture-usage` and `color-images` inputs (N2). (d) Confirm that the `2d_top_down` starter sets
+`cook.color_images: "exact"`, as the entry's MCP-18 follow-up names; nothing in `new-game.ron` or
+`euc_knowledge` sets it.
+
+**Tests.** An unknown usage is refused; the pinned keys hold; a KTX2 job is skipped under the new
+inputs.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (textures).
 
 ## Module rules for implementers
 

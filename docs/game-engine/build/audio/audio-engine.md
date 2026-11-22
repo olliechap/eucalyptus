@@ -328,7 +328,7 @@ the new step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | AUD-03 | review |
+| P3c | S | AUD-03 | done |
 
 **Goal.** A 2D game makes every effect on the chip at start, with no files, and plays it louder
 or quieter by distance and panned toward where it happened, with pitch variation.
@@ -383,6 +383,8 @@ computed on the game thread like every other voice's. Effects take no chip chann
 music: each renders on its own chip.
 
 **Built (review).** As above. Tests as listed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B4 (sample, passed; built in b8bdabe1) and the commands outside ci in `ci-logs/done-sweep/extra-b21.log` (exit 0, clean); record `reviews/done-sweep/AUD-13.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
 ### AUD-14 Original fixture data in the chip sequencer tests
 
