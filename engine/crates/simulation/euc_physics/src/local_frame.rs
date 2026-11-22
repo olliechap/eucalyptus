@@ -415,6 +415,7 @@ mod tests {
     use super::*;
 
     mod phys29_rows;
+    mod phys30_rows;
     mod phys32_precise;
     mod phys34_time;
 
@@ -1612,16 +1613,24 @@ mod tests {
         // T1: the frame change's outputs (the segment handed to parry, the sub-box, and the
         // contact brought back) over a seeded S5 set of cuboids and hulls, hashed bit for bit.
         // The same value in debug and release (and across builds once VER-14 lands). PHYS-29's
-        // moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
+        // moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's. PHYS-30's
+        // handover at `CORE_EXACT_GAP` moved it again; with `phys30` off it is PHYS-29's.
         assert_eq!(
             local_frames_hash(),
-            "54ade386bec24db510912d69bfe89a53478b719e99f92083c94269a580affd6d"
+            "6bc5fda18291ca4f2d251385d2f202d08f23407e8d2187c6b7fd8261c1853ce5"
         );
         #[cfg(feature = "test-faults")]
         {
+            let was30 = crate::faults::set_exact_handover_off(true);
+            let phys29 = local_frames_hash();
             let was = crate::faults::set_hullshift_off(true);
             let before = local_frames_hash();
             crate::faults::set_hullshift_off(was);
+            crate::faults::set_exact_handover_off(was30);
+            assert_eq!(
+                phys29,
+                "54ade386bec24db510912d69bfe89a53478b719e99f92083c94269a580affd6d"
+            );
             assert_eq!(
                 before,
                 "71716cee09ed7907c4e9c25174edb4ba1403c189906ced8b0fbb9ba211fa763d"

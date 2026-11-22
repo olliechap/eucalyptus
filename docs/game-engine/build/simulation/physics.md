@@ -1357,7 +1357,7 @@ recheck before merge.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-29 | todo |
+| P3b | S | PHYS-29 | review |
 
 **Goal.** A character capsule's contact with a single flat-faced shape is exact at its edges
 and vertices down to `CORE_EXACT_GAP` (3e-3 m) of core gap. Today PHYS-24 hands a flat-faced
@@ -1385,6 +1385,15 @@ tripwires; the PR lists every hash that moves and attributes each one to the tok
 
 **Evidence.** Full CI on a fresh target, debug-on, mutations (threshold left at 1e-2; the
 token's path skipped), and the reviewer's recheck before merge.
+
+**Built (review).** `single_handover()` in `query.rs` is the handover for a single flat-faced shape: `CORE_EXACT_GAP` (3e-3 m), or `CORE_HANDOVER` (1e-2 m) under its own `test-faults` token `phys30` (`set_exact_handover_off`) and whenever `composite::rebases()` is off. That covers PHYS-24's and PHYS-29's tokens and a composite's PHYS-24 path below `CORE_EXACT_GAP` (D28), which stays as it was. It is used by the cuboid clip, the hull frame and the general path. The composite path's own `CORE_HANDOVER` is unchanged. The radius `debug_assert` stays at `r > 4 · CORE_HANDOVER`, stricter than 4ε, since the token path still uses 1 cm.
+- **Rows** (`local_frame/tests/phys30_rows.rs`): cuboids of 1, 10 × 1 × 10 and 100 × 40 × 100 m, box hulls of 1 m and 10 m (the cap), a round cuboid and a round hull (0.45 m plus 0.05 m). Each has its face, an edge and a corner, the core's low end over the feature at core gaps 0.1, 3e-2, 1e-2, 5e-3 and `CORE_EXACT_GAP` + 1e-4 m, 112 rotations, and offsets 0 and 500 m, graded against the box in `f64`. All 21 rows meet PR 1's bars, with worst normal 0.028° and worst |dist| 1.5e-7 m. The lowest gap sits 0.1 mm above ε because 500 m out the f32 placement (about 3e-5 m) can put the core under ε, where it hands over as at any threshold (at ε·1.01 the 1 m cube's and hull's corners did, at 2.3° and 2.9°).
+- **With `phys30` off** (`with_the_handover_at_one_centimetre_the_edge_and_corner_rows_miss`): every edge and corner row of the cuboids and hulls misses, at 4.4° to 13.4° and up to 0.13 m. The round forms' rows do not move, because their core meets the inner shape 5 cm further out, past both thresholds.
+- **Re-proved at 3e-3:** PHYS-24's deep rows and `within_the_handover_the_push_is_along_the_face`, `the_two_paths_agree_where_one_hands_over_to_the_other` (now at `single_handover()`), the radius assert, and the physics suite with `test-faults`.
+- **Pins that moved, both attributed to `phys30`:**
+  - `the_core_results_hash_the_same_on_every_build`: dc932072… → c68535c6….
+  - `the_local_frames_hash_the_same_on_every_build`: 54ade386… → 6bc5fda1….
+  - Each test now asserts its old value with `phys30` off, and PHYS-24's with `phys30` and `hullshift` off.
 
 ### PHYS-31 Edges and vertices below the exact gap, and segments inside a solid
 
