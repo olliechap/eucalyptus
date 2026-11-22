@@ -1096,7 +1096,7 @@ changes, all made).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-18 | review |
+| P3b | M | TRAN-18 | done |
 
 **Goal.** One IO thread cannot hold 150 clients sending once a frame at the help's 1,000 fps
 bound: about 2,500 datagrams a 60 Hz drain against 960 inbox slots, even with no flood. Filed by
@@ -1251,6 +1251,8 @@ ruling).
   WP's Resolution said a loss reproduced on quiet hardware blocks TRAN-19; it reproduced, and the
   delegated review's Resolution above moves it to TRAN-27. The Open Resolution stays as written;
   TRAN-19 stays at `review` until a person marks it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A4, with the security sign-off (delegated) for `euc_anticheat/tests/bench.rs` (report-only, an ignored bench); record `reviews/done-sweep/TRAN-19.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### TRAN-20 Find the malformed packet every honest connection counts
 

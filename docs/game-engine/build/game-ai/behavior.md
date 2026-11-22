@@ -14,7 +14,7 @@
   `blackboard.rs` (BEH-02), `tree.rs` (BEH-03), `hsm.rs`, `asset.rs` and `runtime.rs` (BEH-08),
   `perception.rs` (BEH-05), `actions.rs` and `tasks.rs` (BEH-04); the bot controller is
   `euc_gameplay/src/bots.rs` and the arena test `euc_gameplay_weapons/tests/arena.rs`.
-- Bounded path cost in position queries (BEH-18, review): the `PathCost` test runs
+- Bounded path cost in position queries (BEH-18, done): the `PathCost` test runs
   `PathCostQuery` with a node limit and counts its expansions against the budget.
 - Cover and EQS (BEH-06), squads and combat (BEH-07) and the debugger (BEH-09) are in review.
 - **Missing:** threat maps, the studio's debugger panel, brains that request paths. Settings: the scheduler's three keys
@@ -402,7 +402,7 @@ on-device backend, replay recording. Gate: red-team suite, latency gate, a perso
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | NAV-12, BEH-06 | review |
+| P3a | S | NAV-12, BEH-06 | done |
 
 **Goal.** The EQS `PathCost` test uses navigation's bounded cost query, and counts the nodes it
 expands against `ai.eqs_evals_per_tick`, so one query cannot run an unbounded search inside the
@@ -415,11 +415,13 @@ stays within the budget; the scheduler's per-tick spend includes the nav expansi
 
 **Review.** Queries run in the decide budget, sliced across ticks.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A3, with the architect sign-off for its `engine/layers.ron` row already given (`reviews/done-sweep/batch9-ruling-a.md`:243 and :439) and confirmed on main; record `reviews/done-sweep/BEH-18.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
+
 ### BEH-19 Move the `ai_*` agent surface into `euc_behavior`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | review |
+| P3a | S | MCP-15 | done |
 
 **Scope.** The `ai_*` tools live in `euc_engine_mcp/src/ai.rs` today. Move them into `euc_behavior`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -428,6 +430,10 @@ its tests passing unchanged. The tools reach a session through the session acces
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_engine_mcp --test ai`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B5 (sample, passed), with the Done when line added; record `reviews/done-sweep/BEH-19.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### BEH-20 Perception within its budget
 
@@ -468,6 +474,21 @@ gate in release.
 **Tests.** The nightly gate lists the soak, and a run records its result.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (combat bots).
+
+### BEH-22 Bound the brain transition log
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the batch 18 done ruling (`reviews/done-sweep/batch18-ruling-b.md` B3), from the BEH-09 read.
+`BrainRuntime::transitions` (`runtime.rs`:154) pushes every state change for every brain, traced or
+not, and nothing drains it, so memory grows for a server session's life. Drain or cap it each
+think, with the trace taking what it needs first.
+
+**Tests.** Memory does not grow over 10,000 state changes.
+
+**Spec.** [behavior.md](../../modules/game-ai/behavior.md) (runtime).
 
 ## Module rules for implementers
 

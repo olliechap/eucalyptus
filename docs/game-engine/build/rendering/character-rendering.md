@@ -167,7 +167,7 @@ no view sees are not skinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | GEOM-04 | review |
+| P3a | S | GEOM-04 | done |
 
 **Goal.** Optional dual-quaternion skinning per mesh (no candy-wrapper twist at wrists), and `char.*`
 tools (list characters, LOD, drawn counts) with goldens.
@@ -190,6 +190,8 @@ draws its own scene. The goldens are the full responses written out in
 `euc_engine_mcp/tests/char.rs`; nothing was added under `verify/`. These choices came from the
 decision agent. Tests: `dq_skinning_preserves_volume_on_twist` (CPU oracles at 90° to 170°, and the
 GPU pass against the oracle), and the three contract tests.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B9 and B10; record `reviews/done-sweep/CHAR-06.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
 ### CHAR-07 Crowds with animation textures
 

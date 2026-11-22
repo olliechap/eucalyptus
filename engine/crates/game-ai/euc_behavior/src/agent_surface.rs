@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use crate::{
     inspect_brain, AttackTokens, Awareness, BbDyn, BbType, BehaviorPlugin, Blackboard, Brain,
-    BrainActions, BrainAsset, BrainAssetDef, BrainFlags, BrainLibrary, BrainScheduler, BrainTrace,
-    BtTaskRegistry, FactionId, Perceivable, Perception, PerceptionMemory, PerceptionStats, Squad,
-    SquadMember, Stimulus, StimulusKind, WakeReason,
+    BrainActions, BrainAsset, BrainAssetDef, BrainClock, BrainFlags, BrainLibrary, BrainScheduler,
+    BrainTrace, BtTaskRegistry, FactionId, Perceivable, Perception, PerceptionMemory,
+    PerceptionStats, Squad, SquadMember, Stimulus, StimulusKind, WakeReason,
 };
 use euc_agent_surface::session::{session_arg, SessionAccess, SessionMut};
 use euc_agent_surface::{
@@ -348,14 +348,21 @@ fn trace(session: &mut dyn SessionMut, args: Args<'_>) -> Result<Value, ToolErro
     let was = brain.flags.contains(BrainFlags::DEBUG_TRACE);
     brain.flags.set(BrainFlags::DEBUG_TRACE, true);
     world.insert(e, brain).map_err(failed)?;
-    let before = world.get::<BrainTrace>(e).map_or(0, |t| t.records.len());
+    // The trace keeps its last records and drops the oldest, so the window is chosen by the
+    // tick it started at, not by how many records there were before.
+    let from = world.resource::<BrainClock>().map_or(0, |c| c.tick);
     session.step_ticks(ticks);
     let world = world_of(session)?;
-    let mut records = world
+    let records: Vec<_> = world
         .get::<BrainTrace>(e)
-        .map(|t| t.records.clone())
+        .map(|t| {
+            t.records
+                .iter()
+                .filter(|r| r.tick >= from)
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
-    records.drain(..before.min(records.len()));
     if !was && let Some(mut b) = world.get::<Brain>(e).copied() {
         b.flags.set(BrainFlags::DEBUG_TRACE, false);
         world.insert(e, b).map_err(failed)?;
