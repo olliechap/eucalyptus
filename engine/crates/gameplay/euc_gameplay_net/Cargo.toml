@@ -17,6 +17,7 @@ default = []
 tools = ["dep:euc_kernel", "euc_netcode/tools"]
 
 [dependencies]
+euc_animation = { workspace = true }
 euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true }
 euc_gameplay_weapons = { workspace = true }
@@ -29,6 +30,7 @@ euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 euc_memory = { workspace = true }

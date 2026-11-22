@@ -1343,6 +1343,7 @@ dependencies = [
 name = "euc_gameplay_net"
 version = "0.1.0"
 dependencies = [
+ "euc_animation",
  "euc_anticheat",
  "euc_anticheat_integrity",
  "euc_audio_types",
@@ -1361,6 +1362,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "tracing",
 ]
 
 [[package]]

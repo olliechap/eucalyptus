@@ -156,7 +156,7 @@ bots fill a match without the animation budget blowing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ANIM-03, REPL-02 | doing |
+| P3b | M | ANIM-03, REPL-02 | review |
 
 **Goal.** `AnimNetState` (state ids, phases, set and eased parameter values, montage) replicates, and
 a client restores it after a correction without visible pops.
@@ -177,6 +177,12 @@ a client restores it after a correction without visible pops.
 - **R5.** Remote phases interpolate forward; a remote crossfades locally on a state change; replayed ticks fire no notifies; the owner is never driven from `Drawn<NetAnim>`; the tests listed in the ruling. Split at the crate boundary if past M.
 
 **Built (part 1, `euc_animation`).** See the module spec's Implementation status. Against R1: the restore fade is a crossfade from the instance as it was before the restore, still animating, rather than a fade from a frozen copy of the drawn pose. A frozen pose stalls a walking character's limbs: measured against the twin it exceeded the bound by 3 to 5.5 cm per tick whatever the correction's size. The crossfade meets it for a 0.3 m/s misprediction caught after 12 ticks (7.4 mm, 0.68 degrees); the excess is the fade's slope times the correction, so larger corrections exceed it (`restore_fade_sweep`: 2 cm for 24 ticks of divergence). The review of PR #572 accepted this as R6 with a scaled bound for any correction (at most 1 cm or 30% of the cut's excess, and 2 degrees or 30% of the cut's angle), which `restore_fade_sweep` now asserts on every row. A restore inside a running fade fades from what is drawn: the fade copy keeps its own copy with that copy's blend held, which keeps a second correction 2 to 6 ticks into a fade within 8.2 mm (dropping the earlier copy gave up to 1.7 cm, and letting both fades move gave 1.09 cm). `follow` drives until `release`. An eased networked parameter steps one grid step when easing would round back to the same step. `StateTime` conditions are refused in net-bound graphs. Part 2 is the `NetAnim` mirror in `euc_gameplay_net`.
+
+**Built (part 2, `euc_gameplay_net`).** See the module spec's Implementation status. Against the PR #572 addendum: R7, the tick byte is not on the wire. `net_anim_shares_its_entitys_state_tick` runs three clients at 60 ms and 10% loss under a 12 kbps budget, and the `NetAnim` each owner holds always equals the server's at the entity's `ServerStateTick`. That held over 656 frames and 64 skipped state ticks, so the owner dates the server's state by the entity's state tick. R8, the plugin is opt-in. A server that registers it and a client that does not are refused at connection. Root motion is off on networked pawns through `GameplayNetPlugin` (`gameplay_net.no_root_motion`), with or without the plugin. Two findings shaped the build:
+- **The two sides' movement differed.** A graph read the world's `CharacterMovement`, which differs between server and client in its low bits: the server holds the step's unsnapped result, and the client's has moved on. Networked pawns' parameters are now written from their mirrors, which both sides hold on one grid (`gameplay_net.anim_from_mirrors`).
+- **The server evaluated before the pawn step.** Nothing orders `anim.evaluate` after movement: `gameplay.anim_params` is anchored only before it. So the server evaluated tick T from tick T−1's movement. On the server, the plugin anchors its mirror system after `netcode.server.after`, so the server evaluates after the step. ANIM-21 is the general fix.
+
+After these changes, an owner on a clean link restores once, as its instance starts, and once more for a montage only the server plays. Under loss, an owner restores no more often than its movement is rolled back, because a replay reads each tick's mirrors as netcode re-simulated them.
 
 Note from the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B7): a predicted pawn must
 evaluate at Full for restore to be exact; ANIM-18 ensures it. A world whose simulation must match
@@ -331,6 +337,32 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (sockets),
 [vfx.md](../../modules/rendering/vfx.md) (attachment).
+
+### ANIM-20 Predicted root motion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ANIM-08 | todo |
+
+**Goal.** Networked pawns can move by root motion. Their animation state, and the root motion it makes, is predicted with the pawn's movement in the prediction step, so the client and the server apply the same displacement each tick. Until then, `gameplay_net.no_root_motion` drops root motion on every networked pawn (ANIM-08 R2). Filed by ANIM-08 (`reviews/anim08-plan.md` R2).
+
+**Tests.** A root-motion montage on an owned pawn moves it the same on server and client, with no rollbacks on a clean link. Under loss, a correction restores both the pawn and its animation.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (root motion, ANIM-08).
+
+### ANIM-21 Evaluate animation after the tick's movement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ANIM-03 | todo |
+
+**Goal.** `anim.evaluate` runs after the tick's movement and physics in every world, so a tick's animation reads that tick's movement. Today `gameplay.anim_params` is anchored only before `anim.evaluate`, and nothing anchors either after movement. In the ANIM-08 test server, the scheduler ran `anim.evaluate` ahead of netcode's pawn step (measured with probe systems). Nothing guarantees that any world's animation reads the tick's own movement. ANIM-08 orders it on a networked server only (`gameplay_net.anim_from_mirrors` after `netcode.server.after`). The owner may move this WP earlier. Filed by ANIM-08.
+
+**Tests.** A schedule test that `gameplay.anim_params` and `anim.evaluate` run after `physics.sync_out` in a world with `GameplayPlugin` and `AnimationPlugin`. A pawn that starts walking on tick T has a non-zero `speed` in the graph that evaluates on tick T.
+
+**Done when.** Every world runs `gameplay.anim_params` and `anim.evaluate` in one order, after `physics.sync_out`. `NetAnimPlugin`'s server anchor (`gameplay_net.anim_from_mirrors` after `netcode.server.after`) is removed, and `the_server_evaluates_after_the_tick_moves` in `euc_gameplay_net` still passes (`reviews/anim08-plan.md` R11).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
 
 ## Module rules for implementers
 
