@@ -1426,6 +1426,7 @@ loopback soak equal to main's, and the reviewer's recheck before merge.
   - **`core_contact` at resting gaps** (`phys30_cost`): the fastest of two medians, summed over the eight rows, is 90.7 ms on main and 86.5 ms on the head.
   - **In the band (5e-3):** the head is 6 to 8 times faster, because the core replaces EPA there.
   - **Why the cost is unchanged:** in the shipped build the threshold is a constant passed by value, so the resting path runs the same code as main.
+- **Soak (V7, `ci-logs/phys30-soak.log`):** one loopback net soak, 10 minutes, 16 clients, seed 1, on main and on the head back to back. The `net_soak.json` reports are equal key for key, apart from the four wall-clock fields (`wall_s` and the server tick times).
 
 ### PHYS-31 Edges and vertices below the exact gap, and segments inside a solid
 
