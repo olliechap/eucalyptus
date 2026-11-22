@@ -18,14 +18,19 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`) names `change`: every thread then starts with that change switched off, so
-/// a whole test run shows the values main had before it (the pin proof's matrix). The switches
-/// below still set it per thread.
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`) names
+/// `change`: every thread then starts with that change switched off, so a whole test run shows
+/// the values main had before it (the pin proof's matrix). The switches below still set it per
+/// thread.
 ///
 /// PHYS-29's four tokens nest. `rebase` off turns off the whole of PHYS-29: a composite takes
 /// PHYS-24's path, so `triclip`, `hullshift` and `handover` are off with it (each asks
 /// `rebases()` first). `triclip`, `hullshift` and `handover` each turn off only their own change,
 /// with the other two and the rebase on. PHYS-24's `phys24` and `clip` imply `rebase`.
+///
+/// PHYS-30's `phys30` puts a single flat-faced shape's handover back at `CORE_HANDOVER` (1 cm)
+/// from `CORE_EXACT_GAP`. Anything that turns off the rebase (`phys24`, `clip`, `rebase`) turns
+/// it off too, since the handover asks `rebases()` first.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -40,6 +45,7 @@ thread_local! {
     static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
     static CORE_QUERY_OFF: Cell<bool> = Cell::new(before("phys24"));
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
+    static HANDOVERS: Cell<u64> = const { Cell::new(0) };
     static CUBOID_CLIP_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip"));
     static CLIPPED: Cell<u64> = const { Cell::new(0) };
     static REBASE_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip") || before("rebase"));
@@ -48,6 +54,7 @@ thread_local! {
     static REBASED: Cell<u64> = const { Cell::new(0) };
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
     static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
+    static EXACT_HANDOVER_OFF: Cell<bool> = Cell::new(before("phys30"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
     static HULLSHIFT_OFF: Cell<bool> =
@@ -183,6 +190,18 @@ pub fn old_epa_queries() -> u64 {
 
 pub(crate) fn count_old_epa() {
     OLD_EPA.with(|c| c.set(c.get() + 1));
+}
+
+/// How many core contacts on this thread have handed a flat-faced shape over to parry's
+/// whole-capsule query (`core_contact`'s general path and the local frames' `core_steps`), for
+/// PHYS-30's path test (E8 of `reviews/phys30-plan-review.md`): which side of the threshold
+/// answered.
+pub fn handovers() -> u64 {
+    HANDOVERS.with(Cell::get)
+}
+
+pub(crate) fn count_handover() {
+    HANDOVERS.with(|c| c.set(c.get() + 1));
 }
 
 /// Turns PHYS-24's cuboid clip off on this thread (`true`), or back on: a cuboid is queried
@@ -507,4 +526,15 @@ pub fn take_depenetration() -> Option<Depenetration> {
             crate::convert::m3(raw),
         )
     })
+}
+
+/// Puts a single flat-faced shape's handover back at `CORE_HANDOVER` on this thread (`true`), or
+/// at PHYS-30's `CORE_EXACT_GAP` (`false`). Only for the pin proofs and the rows that show what
+/// PHYS-30 moved.
+pub fn set_exact_handover_off(off: bool) -> bool {
+    EXACT_HANDOVER_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn exact_handover_off() -> bool {
+    EXACT_HANDOVER_OFF.with(Cell::get)
 }

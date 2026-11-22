@@ -254,6 +254,23 @@ pub(crate) const CORE_HANDOVER: f32 = 1e-2;
 /// same constant for single shapes (D30).
 pub(crate) const CORE_EXACT_GAP: f32 = 3e-3;
 
+/// The core gap below which `core_contact` hands a single flat-faced shape over to parry's
+/// whole-capsule query (PHYS-30, D30 of `reviews/phys29-plan-review.md`, E1 of
+/// `reviews/phys30-plan-review.md`): `CORE_EXACT_GAP`, where the core is exact at faces, edges
+/// and corners. Between it and `CORE_HANDOVER` the whole-capsule query was 5° to 89° off at an
+/// edge or corner (`ci-logs/phys29-m1-mechanism.log`). A composite's PHYS-24 path below
+/// `CORE_EXACT_GAP` (D28) passes `CORE_HANDOVER` down itself, so the shipped build reads no
+/// switch here: the threshold is carried, not looked up, on the cuboid's hot path.
+/// `CORE_HANDOVER`, as before PHYS-30, under the `test-faults` switch `phys30`, and whenever
+/// PHYS-29 is off (`rebases()`: the `phys24`, `clip` and `rebase` switches imply `phys30`).
+pub(crate) fn single_handover() -> f32 {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::exact_handover_off() || !crate::local_frame::composite::rebases() {
+        return CORE_HANDOVER;
+    }
+    CORE_EXACT_GAP
+}
+
 /// Whether `core_contact` hands a deep contact against `shape` over to parry's general path.
 /// The rule: shapes with flat faces hand over, and every other shape stays on the core.
 /// - Flat-faced: a cuboid, a convex hull, their rounded forms, a triangle, a triangle mesh, a
@@ -302,9 +319,9 @@ fn core_query() -> bool {
 /// along `normal1`, onto the capsule's surface. GJK distance on the segment stays exact until
 /// the segment itself enters the shape; parry's query on the whole capsule runs EPA on a curved
 /// difference at any overlap and can be up to 90° off at a near touch (PHYS-24). Once the
-/// segment is within `CORE_HANDOVER` of the shape (the capsule nearly its radius deep), the
-/// whole capsule's query is used instead for a shape with flat faces (`hands_over`): against a
-/// box or hull it is exact there, and the segment's is not. In world
+/// segment is within `single_handover()` (`CORE_EXACT_GAP`, PHYS-30) of the shape (the capsule
+/// nearly its radius deep), the whole capsule's query is used instead for a shape with flat
+/// faces (`hands_over`): against a box or hull it is exact there, and the segment's is not. In world
 /// space: `normal2` points out of `shape2`, towards the capsule. `None` beyond `prediction`.
 ///
 /// The segment and radius are the capsule's own fields, which are what parry's
@@ -316,6 +333,20 @@ pub(crate) fn core_contact(
     pose2: &Pose,
     shape2: &dyn Shape,
     prediction: f32,
+) -> Option<pq::Contact> {
+    core_contact_within(at, capsule, pose2, shape2, prediction, single_handover())
+}
+
+/// [`core_contact`] with a single shape's handover given: `single_handover()` from a caller,
+/// `CORE_HANDOVER` on a composite's PHYS-24 path (D28, E1), and passed on unchanged to a round
+/// shape's inner shape and a compound's parts.
+fn core_contact_within(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape2: &dyn Shape,
+    prediction: f32,
+    handover: f32,
 ) -> Option<pq::Contact> {
     // The handover distance is absolute: a capsule of radius 1 cm or less would hand over at a
     // shallow overlap and bring back EPA at a near touch. Only the character capsule (0.33 m)
@@ -339,7 +370,7 @@ pub(crate) fn core_contact(
                 segment: capsule.segment,
                 radius: capsule.radius + border,
             };
-            let mut c = core_contact(at, &grown, pose2, inner, prediction)?;
+            let mut c = core_contact_within(at, &grown, pose2, inner, prediction, handover)?;
             c.point1 -= c.normal1 * border;
             c.point2 += c.normal2 * border;
             return Some(c);
@@ -351,14 +382,7 @@ pub(crate) fn core_contact(
     if let Some(b) = shape2.as_cuboid()
         && crate::local_frame::clips()
     {
-        return crate::local_frame::cuboid_contact(
-            at,
-            capsule,
-            pose2,
-            b,
-            prediction,
-            CORE_HANDOVER,
-        );
+        return crate::local_frame::cuboid_contact(at, capsule, pose2, b, prediction, handover);
     }
     // A triangle mesh, height field or compound: part by part in a frame centred on the query
     // (PHYS-29). Each part's core result while the nearest part's core is at least
@@ -379,7 +403,7 @@ pub(crate) fn core_contact(
             return match c {
                 Some(c) if c.dist + capsule.radius < CORE_EXACT_GAP => {
                     crate::local_frame::composite::as_pr1(|| {
-                        core_contact(at, capsule, pose2, shape2, prediction)
+                        core_contact_within(at, capsule, pose2, shape2, prediction, CORE_HANDOVER)
                     })
                 }
                 c => c,
@@ -391,14 +415,7 @@ pub(crate) fn core_contact(
         return c;
     }
     if crate::local_frame::rebases(shape2) {
-        return crate::local_frame::hull_contact(
-            at,
-            capsule,
-            pose2,
-            shape2,
-            prediction,
-            CORE_HANDOVER,
-        );
+        return crate::local_frame::hull_contact(at, capsule, pose2, shape2, prediction, handover);
     }
     if let Some(parts) = shape2.as_compound()
         && crate::local_frame::clips()
@@ -426,7 +443,7 @@ pub(crate) fn core_contact(
                 continue;
             }
             let pose = *pose2 * *part_pose;
-            if let Some(c) = core_contact(at, capsule, &pose, &**part, prediction)
+            if let Some(c) = core_contact_within(at, capsule, &pose, &**part, prediction, handover)
                 && best.is_none_or(|b| c.dist < b.dist)
             {
                 best = Some(pq::Contact {
@@ -444,8 +461,10 @@ pub(crate) fn core_contact(
         // The whole capsule overlaps: the general path reached EPA here.
         crate::faults::count_old_epa();
     }
-    if c.dist < CORE_HANDOVER && hands_over(shape2) {
-        // The segment is inside the shape, or within 1 cm of it: GJK on the segment loses its
+    if c.dist < handover && hands_over(shape2) {
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_handover();
+        // The segment is inside the shape, or within `CORE_EXACT_GAP` of it: GJK on the segment loses its
         // normal as it reaches the face (17.6° off 1e-5 m short of it) and EPA on the segment
         // against a polytope can push through the face (23 of 216 against a hull at 0.8 m),
         // where parry's general path on the whole capsule, overlapping by nearly its radius, is
@@ -1943,8 +1962,21 @@ mod core_tests {
         // PR #443's review, F9: the handover itself. With the segment within 1e-3 m of the face,
         // on either side, the core alone loses the face's normal (17.6° on a cuboid, 180° on a
         // hull, `ci-logs/phys24-handover-scan.txt`); the whole capsule's query does not. Covers
-        // `core_steps`' handover (cuboid, hull) and `core_contact`'s own (round cuboid).
-        for core_distance in [1e-3f32, 1e-4, 3e-5, 1e-5, -1e-5, -1e-4, -1e-3] {
+        // `core_steps`' handover (cuboid, hull) and `core_contact`'s own (round cuboid). PHYS-30's
+        // rows just under its threshold, `CORE_EXACT_GAP` less 1e-5, 1e-4 and 1e-3 (E4(a) of
+        // `reviews/phys30-plan-review.md`), where the whole capsule's query now takes over.
+        for core_distance in [
+            CORE_EXACT_GAP - 1e-5,
+            CORE_EXACT_GAP - 1e-4,
+            CORE_EXACT_GAP - 1e-3,
+            1e-3f32,
+            1e-4,
+            3e-5,
+            1e-5,
+            -1e-5,
+            -1e-4,
+            -1e-3,
+        ] {
             let round_hull: Box<dyn Shape> = Box::new(RoundShape {
                 inner_shape: ConvexPolyhedron::from_convex_hull(&box_points(Vector::new(
                     0.45, 2.0, 2.0,
@@ -1969,10 +2001,10 @@ mod core_tests {
 
     #[test]
     fn the_two_paths_agree_where_one_hands_over_to_the_other() {
-        // At the handover, where the core's distance crosses `CORE_HANDOVER`, the core and the
+        // At the handover, where the core's distance crosses `single_handover()`, the core and the
         // whole capsule's query agree within the C10 tolerance, so a pawn crossing it sees no
         // jump in its push.
-        let r = R - SKIN - CORE_HANDOVER;
+        let r = R - SKIN - single_handover();
         let rc = RoundCuboid {
             inner_shape: Cuboid::new(Vector::new(0.45, 2.0, 2.0)),
             border_radius: 0.05,
@@ -2474,7 +2506,7 @@ mod core_tests {
     }
 
     /// A seeded sweep of core contacts against `shapes` in turn, at depths on both sides of the
-    /// radius and of `CORE_HANDOVER` (both paths), hashed bit for bit: the distance, both
+    /// radius and of `single_handover()` (both paths), hashed bit for bit: the distance, both
     /// normals and both witness points.
     fn seeded_core_hash(shapes: &[(Box<dyn Shape>, f32)]) -> String {
         let mut seed = 0x0024_c0e5u32;
@@ -2505,7 +2537,7 @@ mod core_tests {
             } else {
                 shallow_side += 1;
             }
-            if (R - SKIN) - depth < CORE_HANDOVER {
+            if (R - SKIN) - depth < single_handover() {
                 handed_over += 1;
             } else {
                 on_core += 1;
@@ -2560,15 +2592,23 @@ mod core_tests {
             (Box::new(Cylinder::new(HH, 0.5)), 0.5),
         ];
         // PHYS-29's moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
+        // PHYS-30's handover at `CORE_EXACT_GAP` moved it again; with `phys30` off it is PHYS-29's.
         assert_eq!(
             seeded_core_hash(&shapes),
-            "dc93207221ff4341445270a0610f62af971b2386db2702d81c2b0a7d962d7468"
+            "c68535c624733bddb10f78615f901aca53cbfe62eef9e7e6f754c64cb56ebe56"
         );
         #[cfg(feature = "test-faults")]
         {
+            let was30 = crate::faults::set_exact_handover_off(true);
+            let phys29 = seeded_core_hash(&shapes);
             let was = crate::faults::set_hullshift_off(true);
             let before = seeded_core_hash(&shapes);
             crate::faults::set_hullshift_off(was);
+            crate::faults::set_exact_handover_off(was30);
+            assert_eq!(
+                phys29,
+                "dc93207221ff4341445270a0610f62af971b2386db2702d81c2b0a7d962d7468"
+            );
             assert_eq!(
                 before,
                 "94257fbf8274ce68e75614735b9429ceacf14d9f56ac107e502b47cf5a2a801d"
