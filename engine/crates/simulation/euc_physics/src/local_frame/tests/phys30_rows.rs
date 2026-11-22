@@ -8,15 +8,17 @@
 
 use super::*;
 use crate::query::CORE_EXACT_GAP;
-use rapier3d::parry::shape::{ConvexPolyhedron, RoundShape, Shape};
+use rapier3d::parry::shape::{ConvexPolyhedron, RoundShape, Shape, Triangle};
 
 /// Core gaps: 0.1 m down to 0.1 mm above `CORE_EXACT_GAP`. Nearer it, the f32 placement 500 m
 /// out (about 3e-5 m) can put the core under it, and such a case hands over, as at any threshold.
 const CORE_GAPS: [f32; 5] = [1e-1, 3e-2, 1e-2, 5e-3, CORE_EXACT_GAP + 1e-4];
 
-/// The core's low end `core_gap + border` from `feature` (box-local, on the inner box `half`)
-/// along `out`, the core running away from it, against `shape` at `pose` moved by `offset`,
-/// graded against the box `half` grown by `border` in `f64`.
+/// The core's low end `core_gap` from `feature` (box-local, on the inner box `half`) along
+/// `out`, the core running away from it, against `shape` at `pose` moved by `offset`, graded
+/// against the box `half` grown by `border` in `f64`. A round shape's core gap is to its inner
+/// shape, as `core_contact` measures it (the border goes on the capsule's radius), so its rows
+/// sit inside the border.
 #[allow(clippy::too_many_arguments)]
 fn grade_single(
     shape: &dyn Shape,
@@ -27,19 +29,20 @@ fn grade_single(
     out: Vector,
     core_gap: f32,
     offset: Vector,
+    prediction: f32,
     w: &mut Worst,
 ) {
     let fw = *pose * feature;
     let ow = pose.rotation * out;
     let up = if ow.y >= 0.0 { HH } else { -HH };
-    let at = Pose::from_translation(offset + fw + ow * (border + core_gap) + Vector::Y * up);
+    let at = Pose::from_translation(offset + fw + ow * core_gap + Vector::Y * up);
     let pose2 = Pose::from_parts(offset + pose.translation, pose.rotation);
     let capsule = Capsule::new_y(HH, R);
     let world = |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
     let (wa, wb) = (world(capsule.segment.a), world(capsule.segment.b));
     let (e, n) = exact(&pose2, half, wa, wb);
     let e = e - f64::from(border);
-    let Some(c) = crate::query::core_contact(&at, &capsule, &pose2, shape, PREDICTION) else {
+    let Some(c) = crate::query::core_contact(&at, &capsule, &pose2, shape, prediction) else {
         w.missed += 1;
         return;
     };
@@ -100,8 +103,21 @@ fn shapes() -> Vec<(String, Box<dyn Shape>, Vector, f32)> {
 }
 
 /// One row per shape and placement (face, edge, corner): the worst over the tilts, yaws and
-/// seeded rotations, every core gap and both offsets.
+/// seeded rotations, every core gap, both offsets and both predictions (the rows' 0.1 m, and
+/// 0.5 m: the mover's probe and step-up query with up to `snap_down + skin`, E4(e) of
+/// `reviews/phys30-plan-review.md`). Then the upright capsule beside a vertical edge
+/// ([`vertical_edge_rows`]) and a lone triangle ([`triangle_rows`]).
 fn rows() -> Vec<(String, Worst)> {
+    let mut rows = box_rows();
+    rows.extend(vertical_edge_rows());
+    rows.extend(triangle_rows());
+    rows
+}
+
+const PREDICTIONS: [f32; 2] = [PREDICTION, 0.5];
+
+/// Tilts 0 to 90° by 30°, 24 yaws each, and 16 seeded rotations.
+fn rotations() -> Vec<Rotation> {
     let mut rotations = Vec::new();
     for tilt in [0.0f32, 30.0, 60.0, 90.0] {
         for k in 0..24 {
@@ -110,6 +126,13 @@ fn rows() -> Vec<(String, Worst)> {
         }
     }
     rotations.extend(seeded_rotations(16));
+    rotations
+}
+
+const OFFSETS: [Vector; 2] = [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)];
+
+fn box_rows() -> Vec<(String, Worst)> {
+    let rotations = rotations();
     let mut rows = Vec::new();
     for (label, shape, half, border) in shapes() {
         let placements = [
@@ -127,13 +150,16 @@ fn rows() -> Vec<(String, Worst)> {
         ];
         for (place, feature, out) in placements {
             let mut w = Worst::default();
-            for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            for offset in OFFSETS {
                 for rot in &rotations {
                     let pose = Pose::from_parts(Vector::new(0.0, -half.y, 0.0), *rot);
                     for gap in CORE_GAPS {
-                        grade_single(
-                            &*shape, half, border, &pose, feature, out, gap, offset, &mut w,
-                        );
+                        for prediction in PREDICTIONS {
+                            grade_single(
+                                &*shape, half, border, &pose, feature, out, gap, offset,
+                                prediction, &mut w,
+                            );
+                        }
                     }
                 }
             }
@@ -143,9 +169,140 @@ fn rows() -> Vec<(String, Worst)> {
     rows
 }
 
+/// E5's upright capsule beside a vertical edge, its segment parallel to the edge (a building's
+/// outside corner, and GJK's degenerate case): boxes and hulls 4 m tall, yawed only, so the
+/// edge stays vertical, the core level with the edge's middle and `core_gap` off it
+/// horizontally.
+fn vertical_edge_rows() -> Vec<(String, Worst)> {
+    let mut rows = Vec::new();
+    for (label, shape, half, border) in shapes() {
+        let half_y = 2.0;
+        let tall = Vector::new(half.x, half_y, half.z);
+        let shape: Box<dyn Shape> = if label.starts_with("cuboid") {
+            Box::new(Cuboid::new(tall))
+        } else if label.starts_with("hull") {
+            Box::new(ConvexPolyhedron::from_convex_hull(&box_points(tall)).unwrap())
+        } else if label.starts_with("round cuboid") {
+            Box::new(RoundShape {
+                inner_shape: Cuboid::new(tall),
+                border_radius: border,
+            })
+        } else if label.starts_with("round hull") {
+            Box::new(RoundShape {
+                inner_shape: ConvexPolyhedron::from_convex_hull(&box_points(tall)).unwrap(),
+                border_radius: border,
+            })
+        } else {
+            unreachable!("{label}: {shape:?}", shape = shape.shape_type())
+        };
+        let mut w = Worst::default();
+        for offset in OFFSETS {
+            for k in 0..24 {
+                let rot = Rotation::from_rotation_y(k as f32 * std::f32::consts::TAU / 24.0);
+                let pose = Pose::from_parts(Vector::ZERO, rot);
+                // The core runs up from `HH` below the edge's middle to `HH` above it.
+                let feature = Vector::new(tall.x, -HH, tall.z);
+                let out = Vector::new(1.0, 0.0, 1.0).normalize();
+                for gap in CORE_GAPS {
+                    for prediction in PREDICTIONS {
+                        grade_single(
+                            &*shape, tall, border, &pose, feature, out, gap, offset, prediction,
+                            &mut w,
+                        );
+                    }
+                }
+            }
+        }
+        rows.push((format!("{label} 4 m tall, vertical edge"), w));
+    }
+    rows
+}
+
+/// A lone triangle (E5; `core_contact`'s general path, which no engine shape takes but which
+/// PHYS-30 changed): its face, an edge and a corner, the core `core_gap` off along a direction
+/// in the feature's normal cone, graded against `segment_triangle` in `f64`.
+fn triangle_rows() -> Vec<(String, Worst)> {
+    let tri = [
+        Vector::new(-1.0, 0.0, -1.0),
+        Vector::new(1.5, 0.0, -0.8),
+        Vector::new(-0.6, 0.0, 1.2),
+    ];
+    let shape = Triangle::new(tri[0], tri[1], tri[2]);
+    let edge = tri[1] - tri[0];
+    let perp = Vector::new(edge.z, 0.0, -edge.x).normalize();
+    let perp = if perp.dot(tri[2] - tri[0]) > 0.0 {
+        -perp
+    } else {
+        perp
+    };
+    let inward = (tri[1] - tri[0]).normalize() + (tri[2] - tri[0]).normalize();
+    let placements = [
+        ("face", (tri[0] + tri[1] + tri[2]) / 3.0, Vector::Y),
+        (
+            "edge",
+            (tri[0] + tri[1]) * 0.5,
+            (perp + Vector::Y).normalize(),
+        ),
+        (
+            "corner",
+            tri[0],
+            (Vector::Y - inward.normalize()).normalize(),
+        ),
+    ];
+    let rotations = rotations();
+    let mut rows = Vec::new();
+    for (place, feature, out) in placements {
+        let mut w = Worst::default();
+        for offset in OFFSETS {
+            for rot in &rotations {
+                let pose2 = Pose::from_parts(offset, *rot);
+                let fw = pose2 * feature;
+                let ow = rot * out;
+                let up = if ow.y >= 0.0 { HH } else { -HH };
+                let world_tri = tri.map(|v| add(reference(*rot, d(v), false), d(offset)));
+                for gap in CORE_GAPS {
+                    let at = Pose::from_translation(fw + ow * gap + Vector::Y * up);
+                    let capsule = Capsule::new_y(HH, R);
+                    let world =
+                        |p: Vector| add(reference(at.rotation, d(p), false), d(at.translation));
+                    let (wa, wb) = (world(capsule.segment.a), world(capsule.segment.b));
+                    let (e, p, q) = segment_triangle(wa, wb, world_tri);
+                    let n = scaled(sub(p, q), 1.0 / e);
+                    for prediction in PREDICTIONS {
+                        let Some(c) =
+                            crate::query::core_contact(&at, &capsule, &pose2, &shape, prediction)
+                        else {
+                            w.missed += 1;
+                            continue;
+                        };
+                        w.cases += 1;
+                        w.dist = w.dist.max((f64::from(c.dist) - (e - f64::from(R))).abs());
+                        let deg =
+                            f64::from(c.normal2.normalize_or_zero().dot(f(n)).clamp(-1.0, 1.0))
+                                .acos()
+                                .to_degrees();
+                        w.deg = w.deg.max(deg);
+                    }
+                }
+            }
+        }
+        rows.push((format!("lone triangle, {place}"), w));
+    }
+    rows
+}
+
 fn failures(rows: &[(String, Worst)]) -> Vec<String> {
     rows.iter()
-        .filter(|(_, w)| w.cases == 0 || w.missed > 0 || w.deg > 0.1 || w.dist > 2e-7)
+        .filter(|(label, w)| {
+            // E5's bars: 0.1° everywhere; 2e-7 m on boxes and hulls (PR 1's), 5e-7 m on the
+            // lone triangle, whose general path is graded at 2e-7 m with 1.97e-7 m measured.
+            let bar = if label.starts_with("lone triangle") {
+                5e-7
+            } else {
+                2e-7
+            };
+            w.cases == 0 || w.missed > 0 || w.deg > 0.1 || w.dist > bar
+        })
         .map(|(label, w)| {
             format!(
                 "{label}: {} cases, {} missed, {:.3}°, {:.2e} m",

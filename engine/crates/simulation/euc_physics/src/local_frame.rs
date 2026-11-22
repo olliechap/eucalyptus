@@ -304,6 +304,8 @@ fn core_steps_by(
     }
     if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_handover();
         return Some(frame.out(query(&Capsule::new(a, b, r), prediction)?));
     }
     c.dist -= r;
@@ -415,6 +417,9 @@ mod tests {
     use super::*;
 
     mod phys29_rows;
+    mod phys30_compound;
+    #[cfg(feature = "test-faults")]
+    mod phys30_paths;
     mod phys30_rows;
     mod phys32_precise;
     mod phys34_time;

@@ -18,9 +18,10 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`) names `change`: every thread then starts with that change switched off, so
-/// a whole test run shows the values main had before it (the pin proof's matrix). The switches
-/// below still set it per thread.
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`) names
+/// `change`: every thread then starts with that change switched off, so a whole test run shows
+/// the values main had before it (the pin proof's matrix). The switches below still set it per
+/// thread.
 ///
 /// PHYS-29's four tokens nest. `rebase` off turns off the whole of PHYS-29: a composite takes
 /// PHYS-24's path, so `triclip`, `hullshift` and `handover` are off with it (each asks
@@ -44,6 +45,7 @@ thread_local! {
     static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
     static CORE_QUERY_OFF: Cell<bool> = Cell::new(before("phys24"));
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
+    static HANDOVERS: Cell<u64> = const { Cell::new(0) };
     static CUBOID_CLIP_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip"));
     static CLIPPED: Cell<u64> = const { Cell::new(0) };
     static REBASE_OFF: Cell<bool> = Cell::new(before("phys24") || before("clip") || before("rebase"));
@@ -188,6 +190,18 @@ pub fn old_epa_queries() -> u64 {
 
 pub(crate) fn count_old_epa() {
     OLD_EPA.with(|c| c.set(c.get() + 1));
+}
+
+/// How many core contacts on this thread have handed a flat-faced shape over to parry's
+/// whole-capsule query (`core_contact`'s general path and the local frames' `core_steps`), for
+/// PHYS-30's path test (E8 of `reviews/phys30-plan-review.md`): which side of the threshold
+/// answered.
+pub fn handovers() -> u64 {
+    HANDOVERS.with(Cell::get)
+}
+
+pub(crate) fn count_handover() {
+    HANDOVERS.with(|c| c.set(c.get() + 1));
 }
 
 /// Turns PHYS-24's cuboid clip off on this thread (`true`), or back on: a cuboid is queried
