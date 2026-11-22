@@ -189,16 +189,19 @@ event points into by id.
 |---|---|---|---|
 | P3a | L | PLAT-01 | review |
 
-**Goal.** A dedicated input thread reads raw mouse and keyboard at device rate (up to 8 kHz) with
-timestamps on the same clock as `now_ns`, so aim feels the same at any frame rate.
+**Goal** (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1). A dedicated input thread reads raw mouse input at device rate (up to 8 kHz) on
+Linux (evdev) and Windows (Raw Input), timestamped on the same clock as `now_ns`, so aim feels the
+same at any frame rate. On other platforms, or when a backend cannot open, the client uses winit
+device events and reports the active backend (`RawInput::mouse_backend`).
 
 **Read first.** Module spec task slicing step 6, invariants 2 to 4.
 
-**Steps.** Windows Raw Input on a message-only window first, then Linux evdev, then macOS IOHID.
-Fall back to winit device events where a backend is missing, and report which is active.
+**Steps.** Windows Raw Input on a message-only window first, then Linux evdev. macOS IOHID is
+PLAT-18; raw keyboard and gamepads on the thread are PLAT-19. Fall back to winit device events where a backend is missing, and report which is active.
 
-**Tests.** `ring_never_coalesces_buttons` (property test with injected bursts); a manual check on
-Ollie's Windows machine that a 1 kHz mouse fills the ring at about 1,000 events a second.
+**Tests.** `ring_never_coalesces_buttons` (property test with injected bursts); a run on Ollie's
+Windows machine that a 1 kHz mouse fills the ring at about 1,000 events a second (the Person check
+below).
 
 **Done when.** `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
@@ -218,11 +221,12 @@ once, while the ring is full; motion coalesces there and presses never do. Backe
 `plat.mouse_raw` is now live (read at start, `restart: true`). The thread counts only while the
 cursor is captured and the window has focus, and the client then skips winit's mouse events.
 Still open:
-- Person check: the manual 1 kHz check on Ollie's Windows machine, comparing press and release
-  counts;
-- macOS IOHID;
-- raw keyboard;
-- gamepads on the thread.
+- Person check: on Ollie's Windows machine with a 1 kHz mouse, run
+  `cargo run --release -p euc_platform --example raw_mouse_rate -- --secs 15`, move the mouse and
+  click each button; it prints `PASS` when the median rate is at least 900 events a second and
+  presses equal releases for every button. Paste `raw_mouse_rate.log` here. Linux evdev is covered
+  by the tests.
+- Moved out (narrowed by delegated review, Decision Maker, 2026-11-22, `reviews/done-sweep/batch23-ruling-a.md` addendum D1): macOS IOHID is PLAT-18; raw keyboard and gamepads on the thread are PLAT-19.
 
 ### PLAT-06 Batched UDP and socket options
 
@@ -880,6 +884,40 @@ reason.
 **Tests.** A file over the cap is set aside as `.bad` without being read whole.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+### PLAT-18 Raw mouse on macOS (IOHID)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | PLAT-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw input
+thread reads the mouse through IOHID on macOS, at device rate, timestamped on the `now_ns` clock,
+and `RawInput::mouse_backend` reports `iohid`; winit device events stay the fallback.
+
+**Done when.** `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: on a Mac, `cargo run --release -p euc_platform --example raw_mouse_rate -- --secs 15`
+  reports backend `iohid`, with presses equal to releases for every button. If no Mac is
+  available, carry it to VER-20.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
+
+### PLAT-19 Raw keyboard and gamepads on the input thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | PLAT-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw
+input thread also reads the keyboard and gamepads, through the same ring, with the same
+timestamps, and never coalesces key or button changes.
+
+**Done when.** A test like `ring_never_coalesces_keys` shows that key-down and key-up order
+survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (input).
 
 ## Module rules for implementers
 
