@@ -70,7 +70,7 @@ pub use impact::{
     physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,
     ImpactOutcome, ImpactPlugin, ImpactResult, ImpactSound, ImpactStats, ImpactTable,
     ImpactTableError, ImpactTableIssue, ImpactTableSource, Impacts, ENERGY_SCALE,
-    EXAMPLE_IMPACT_TABLE, IMPACT_TABLE_VERSION,
+    EXAMPLE_IMPACT_TABLE, IMPACT_TABLE_VERSION, MAX_IMPACT_TABLE_ENTRIES,
 };
 pub use renderers::{
     beam_stage, mesh_stage, particle_stages, renderer_stage, ribbon_stage, BEAM_STAGE, MESH_STAGE,
