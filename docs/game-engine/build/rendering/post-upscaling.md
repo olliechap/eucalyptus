@@ -102,7 +102,7 @@ on lower GPUs.
 - Two fixes were needed for TAAU to beat bilinear, both only under render scale:
   - **A nearer surface than last frame is not a disocclusion.** When a jittered sample hit a thin wire it missed last frame, the depth test reset the history, so 4 to 15% of pixels had a history of one frame even with a still camera. TAAU now keeps that history and clips it.
   - **A thin-feature lock.** A ridge in the render samples locks the pixel's history against clipping and against reading a missed feature as a disocclusion. The lock decays 1/8 a frame and ends when the pixel's motion differs from the motion it was set with by over half an output pixel, so it does not trail a moving wire.
-- TAA and TAAU are one `fs_taa` since POST-14; scale 1.0 matches native bit for bit (`scale_one_matches_native_taa`). The lock lives in `post.taa_lock` (Rgba16Float), created only for a scaled view: 66 MB extra at a 4K output.
+- TAA and TAAU are one `fs_taa` since POST-14; scale 1.0 matches native bit for bit (`scale_one_matches_native_taa`). The lock lives in `post.taa_lock` (Rgba16Float), kept for every TAA view since POST-14, native included: 66 MB more at a 4K output.
 - Before and after the fixes, mean FLIP over the last 8 frames (each against its own 16x supersampled pose), TAAU against bilinear:
 
   | Scene | Scale | Before | After |
@@ -787,7 +787,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | POST-03 | review |
+| P3a | S | POST-03 | done |
 
 **Scope.** Run TAAU's nearer-surface rule, thin-feature lock and motion-divergence release at
 native resolution too, with one pipeline. Add the spec's temporal-stability test (still camera,
@@ -799,11 +799,20 @@ pan at 0.0246 to 0.0205, with the existing native TAA tests still passing.
 
 **Spec.** TAAU details; Testing.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_post`; `cargo run -p xtask -- ci`.
+
 **Built.** One `fs_taa` entry point for both paths; only the reconstruction filter depends on
 render scale. The lock history is kept at native too, and the reactive mask ends locks and sets
 none. Native thin wires 0.0157 FLIP and 0.00067 flicker, pan 0.0207, moving wire 0.0070 with
 0.54% ghosted pixels, all on lavapipe; the temporal-stability test, a reactive-mask rig and the
 native moving-wire and pan checks are in `tests/gpu.rs`.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-22): approved (`reviews/done-sweep/post03-ruling.md`, POST-14).
+  Bounds at `gpu.rs`:1545 to :1551 are the lavapipe measurements plus 27 to 34%, and the ghost
+  bound is the spec's 0.01. Loosening any needs a person.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/post03-ruling.md`, POST-14 (class C), with its bounds confirmed by the delegate, the Done when and Person check lines added, and POST-17 filed; record `reviews/done-sweep/POST-14.md`, on `main` f4e6484d (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the engine tree is unchanged since 24a8b6ca). Every dependency is `done`.
 
 ### POST-16 Flash limiter: a rise limit per unit of time and a flash count
 
@@ -862,6 +871,23 @@ floor do not change. Off the P3b → P4 gate. Filed from the KERN-16 review's ou
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (competitive profile),
 the player-settings module spec (session locks), KERN-16 in the runtime-kernel build spec.
+
+### POST-17 GPU memory rows for TAA history and the lock
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | POST-14 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the POST-14 done ruling (`reviews/done-sweep/post03-ruling.md`, POST-14). When post's
+memory budget is set, add GPU memory rows to the module spec's Performance budgets for the TAA
+history (`post.taa`, `post.taa_depth`) and the thin-feature lock (`post.taa_lock`, Rgba16Float,
+66 MB at a 4K output, kept for every TAA view since POST-14). Optional: a low-tier setting that
+skips the lock at native resolution, declared in `post-upscaling.settings.ron`.
+
+**Tests.** The budget rows are enforced or measured as the budgets check requires; with the
+optional setting on, a native TAA view creates no `post.taa_lock`.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
 ## Module rules for implementers
 
