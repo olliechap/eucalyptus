@@ -386,7 +386,7 @@ fn doc_text(attrs: &[Attribute]) -> String {
 }
 
 fn fields(fields: &Fields) -> Result<Vec<Field>> {
-    let mut out = Vec::new();
+    let mut out: Vec<Field> = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         let (member, mut name) = match &field.ident {
             Some(ident) => (syn::Member::Named(ident.clone()), ident.to_string()),
@@ -444,6 +444,23 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
                     "field `{field_name}` is `skip`, so it takes no other reflect or net attribute"
                 ),
             ));
+        }
+        // Two fields that reflect under one name would write two entries with it, and
+        // `from_value` would read the first for both (REFL-12).
+        if !parsed.skip {
+            if let Some(other) = out.iter().find(|f| !f.skip && f.name == name) {
+                let other = match &other.member {
+                    syn::Member::Named(ident) => ident.to_string(),
+                    syn::Member::Unnamed(index) => index.index.to_string(),
+                };
+                return Err(Error::new_spanned(
+                    field,
+                    format!(
+                        "field `{field_name}` reflects as `{name}`, the same name as field \
+                         `{other}`; rename one"
+                    ),
+                ));
+            }
         }
         parsed.name = name;
         out.push(parsed);
@@ -673,9 +690,20 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let mut infos = Vec::new();
             let mut to_arms = Vec::new();
             let mut from_arms = Vec::new();
+            let mut v_names: Vec<(String, String)> = Vec::new();
             for variant in &data.variants {
                 let v_ident = &variant.ident;
                 let v_name = variant_name(variant)?;
+                if let Some((_, other)) = v_names.iter().find(|(n, _)| *n == v_name) {
+                    return Err(Error::new_spanned(
+                        variant,
+                        format!(
+                            "variant `{v_ident}` reflects as `{v_name}`, the same name as \
+                             variant `{other}`; rename one"
+                        ),
+                    ));
+                }
+                v_names.push((v_name.clone(), v_ident.to_string()));
                 let parsed = fields(&variant.fields)?;
                 let v_fields = field_infos(&parsed, &holder);
                 infos.push(quote!(::euc_reflect::VariantInfo::new(#v_name, #v_fields)));

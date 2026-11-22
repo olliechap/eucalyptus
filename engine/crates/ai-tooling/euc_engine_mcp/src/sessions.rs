@@ -563,6 +563,12 @@ thread_local! {
 
 impl SessionAccess for SessionStore {
     fn ids(&self) -> Vec<String> {
+        // The store's lock is held while a session closure runs, so locking again would hang
+        // this thread for good (MCP-26).
+        assert!(
+            !IN_SESSION.get(),
+            "SessionAccess::ids called inside with_session: read the ids before the closure"
+        );
         self.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .open
@@ -1355,6 +1361,39 @@ mod tests {
         assert!(missing.to_string().contains("s1"), "{missing}");
         let kept = access.with_session("s1", |session| Ok(session.get::<u8>().copied()));
         assert_eq!(kept.unwrap(), Some(1), "a part stays with its session");
+    }
+
+    /// MCP-26: a session's parts are dropped with it on `session_close`.
+    #[test]
+    fn a_part_drops_with_its_session() {
+        let sessions = Sessions::sandbox();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let part = Arc::new(7u32);
+        let access: Arc<dyn SessionAccess> = sessions;
+        access
+            .with_session("s1", |session| {
+                session.insert_part(Box::new(part.clone()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(Arc::strong_count(&part), 2);
+        call(&mut registry, "session_close", json!({ "session": "s1" })).unwrap();
+        assert_eq!(Arc::strong_count(&part), 1, "the session's copy was dropped");
+    }
+
+    /// MCP-26: `ids` inside `with_session` fails at once with a named message, not a hang.
+    #[test]
+    #[should_panic(expected = "SessionAccess::ids called inside with_session")]
+    fn ids_inside_with_session_fails_fast() {
+        let sessions = Sessions::sandbox();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(SessionSurface(sessions.clone())).unwrap();
+        call(&mut registry, "session_open", json!({})).unwrap();
+        let access: Arc<dyn SessionAccess> = sessions;
+        let inner = access.clone();
+        let _ = access.with_session("s1", |_| Ok(inner.ids()));
     }
 
     /// GAME-29: a session world has no frame driver, so it presents cameras once a tick and

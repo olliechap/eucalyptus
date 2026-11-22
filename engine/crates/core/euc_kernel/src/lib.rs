@@ -136,10 +136,20 @@ pub trait ProfilerHooks: Send + Sync + 'static {
 }
 
 /// An open profiler zone; it closes when dropped. From [`JobSystem::zone`].
+///
+/// A zone closes the zone last opened on the thread that drops it, so it stays on the thread
+/// that opened it: it is neither `Send` nor `Sync` (KERN-25).
+///
+/// ```compile_fail
+/// let jobs = euc_kernel::JobSystem::new(0);
+/// let zone = jobs.zone("work");
+/// std::thread::spawn(move || drop(zone));
+/// ```
 #[must_use = "a zone closes when it is dropped"]
 pub struct Zone {
     name: &'static str,
     hooks: Option<Arc<dyn ProfilerHooks>>,
+    _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl Drop for Zone {
@@ -525,7 +535,11 @@ impl JobSystem {
         if let Some(hooks) = &hooks {
             hooks.zone_begin(name);
         }
-        Zone { name, hooks }
+        Zone {
+            name,
+            hooks,
+            _not_send: std::marker::PhantomData,
+        }
     }
 
     /// Tells the installed profiler a frame began.

@@ -165,6 +165,37 @@ fn an_outage_spools_batches_and_sends_them_first_later() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// TELE-21: a batch ingest refuses with 400 is dropped and counted, not spooled or resent, so it
+/// cannot block the spool; an outage still spools.
+#[test]
+fn a_batch_ingest_refuses_is_dropped_not_spooled() {
+    let server = IngestServer::start(
+        Arc::new(EventRegistry::engine().unwrap()),
+        SymbolIndex::new(),
+    )
+    .unwrap();
+    let dir = temp("rejected");
+    let spool = Spool::open(&dir, 8).unwrap();
+    let mut c = client(&server, Consent::Full, Some(spool.clone()));
+    // A spooled batch that can never succeed, ahead of a good one.
+    spool.push(SpoolKind::Events, b"this is not a batch").unwrap();
+    start(&c, 0.0);
+    let r = c.tick(0.0, ok).upload.unwrap();
+    assert_eq!(r.rejected, 1, "{r:?}");
+    assert_eq!((r.spool_sent, r.events_sent, r.spooled), (0, 1, 0), "{r:?}");
+    assert!(spool.pending().is_empty(), "the refused batch left the spool");
+    assert_eq!(server.store().events().len(), 1);
+    // A transport failure still spools, and the spooled batch goes next time.
+    server.fail_next(1);
+    start(&c, 1.0);
+    let r = c.tick(60.0, ok).upload.unwrap();
+    assert_eq!((r.rejected, r.spooled), (0, 1), "{r:?}");
+    let r = c.tick(120.0, ok).upload.unwrap();
+    assert_eq!((r.rejected, r.spool_sent), (0, 1), "{r:?}");
+    assert_eq!(server.store().events().len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn ingest_drops_unknown_and_personal_events() {
     let server = IngestServer::start(

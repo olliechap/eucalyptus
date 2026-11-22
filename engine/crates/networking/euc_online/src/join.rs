@@ -367,7 +367,12 @@ impl JoinGate {
                         && old != id
                     {
                         self.admitted.remove(&old);
-                        self.closing.insert(old);
+                        // The game hears of `old`'s disconnect only if it saw `old` connect:
+                        // one admitted earlier in this poll never reaches it (ONLN-23).
+                        let seen_now = connected.contains(&old);
+                        if !seen_now {
+                            self.closing.insert(old);
+                        }
                         endpoint.disconnect(old, DisconnectReason::Closed);
                         connected.retain(|c| *c != old);
                         report.replaced += 1;
@@ -444,9 +449,25 @@ fn read_key_file_with(
     if first.file_type().is_symlink() {
         return Err(fail("is a symlink"));
     }
+    // A FIFO or device would block the open or never end; refuse it before opening (ONLN-25).
+    if !first.is_file() {
+        return Err(fail("is not a regular file"));
+    }
     between();
-    let file = std::fs::File::open(path).map_err(|err| fail(&err.to_string()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a symlink swapped in after the first look as the
+        // link itself, so its metadata says so and it is refused below (ONLN-25).
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(path).map_err(|err| fail(&err.to_string()))?;
     let meta = file.metadata().map_err(|err| fail(&err.to_string()))?;
+    if meta.file_type().is_symlink() {
+        return Err(fail("changed while it was opened"));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -752,6 +773,50 @@ mod tests {
         write_mode(&other, &[6; 32], 0o600);
         let err = read_key_file_with(&key, || std::fs::rename(&other, &key).unwrap()).unwrap_err();
         assert!(err.0.contains("changed while it was opened"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ONLN-25: a FIFO at the key path is refused without blocking the open.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_key_path_is_refused_without_blocking() {
+        let dir = temp("fifo");
+        let fifo = dir.join("join.key");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("mkfifo is not available; skipped");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_key_file(&path));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a FIFO key path blocked");
+        assert!(got.unwrap_err().0.contains("not a regular file"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ONLN-25: on Windows a symlink swapped in after the first look is refused.
+    #[cfg(windows)]
+    #[test]
+    fn a_symlink_swapped_in_after_the_check_is_refused_on_windows() {
+        let dir = temp("swap_win");
+        let key = dir.join("swap.key");
+        let other = dir.join("other.key");
+        write_mode(&key, &[9; 32], 0o600);
+        write_mode(&other, &[5; 32], 0o600);
+        let linked = std::cell::Cell::new(true);
+        let err = read_key_file_with(&key, || {
+            std::fs::remove_file(&key).unwrap();
+            // Creating a symlink needs developer mode or admin rights on Windows.
+            linked.set(std::os::windows::fs::symlink_file(&other, &key).is_ok());
+        });
+        if linked.get() {
+            assert!(err.unwrap_err().0.contains("changed while it was opened"));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
