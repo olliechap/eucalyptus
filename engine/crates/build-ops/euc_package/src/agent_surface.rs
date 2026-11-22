@@ -5,7 +5,7 @@
 //! only: no key is read from or written to the repository, and nothing uploads. `package_verify`
 //! trusts that key, so it checks what this server packed.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::archive::{verify_archive, write_archive};
 use crate::codesign::CodeSignConfig;
@@ -36,23 +36,47 @@ impl PackageSurface {
         }
     }
 
-    /// A project-relative path, refused when it leaves the project.
+    /// A project-relative path, refused when it leaves the project (PKG-20). Only plain names
+    /// and `.` are accepted, `/`-separated: a root, a drive or UNC prefix, `..`, a `\` or a `:`
+    /// (`C:x.exe`, `\Windows\x.exe`, `\\?\C:\x`) is refused on every OS, since on Windows each
+    /// can resolve outside the project. What the path reaches through links must also be under
+    /// the project root.
     fn path(&self, args: Args<'_>, key: &str) -> Result<Option<PathBuf>, ToolError> {
         let Some(rel) = args.str(key) else {
             return Ok(None);
         };
+        let outside =
+            || ToolError::invalid(format!("/{key}"), "expected a path inside the project");
         let rel_path = Path::new(rel);
-        if rel_path.is_absolute()
-            || rel_path
+        if rel.is_empty()
+            || rel.contains(['\\', ':'])
+            || !rel_path
                 .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
+                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
         {
-            return Err(ToolError::invalid(
-                format!("/{key}"),
-                "expected a path inside the project",
-            ));
+            return Err(outside());
         }
-        Ok(Some(self.root.join(rel_path)))
+        let path = self.root.join(rel_path);
+        if !self.reaches_inside(&path) {
+            return Err(outside());
+        }
+        Ok(Some(path))
+    }
+
+    /// Whether `path`, or the nearest folder above it that exists, resolves (through any links)
+    /// to somewhere under the project root.
+    fn reaches_inside(&self, path: &Path) -> bool {
+        let Ok(root) = self.root.canonicalize() else {
+            return false;
+        };
+        let mut at = Some(path);
+        while let Some(p) = at {
+            if let Ok(real) = p.canonicalize() {
+                return real.starts_with(&root);
+            }
+            at = p.parent();
+        }
+        false
     }
 
     /// Makes the dev key on the first pack.
@@ -82,7 +106,7 @@ impl PackageSurface {
         let mut parts = Path::new(&product).components();
         if !matches!(
             (parts.next(), parts.next()),
-            (Some(std::path::Component::Normal(_)), None)
+            (Some(Component::Normal(_)), None)
         ) || product.contains(['/', '\\'])
         {
             return Err(ToolError::invalid(
@@ -95,9 +119,8 @@ impl PackageSurface {
             .path(args, "out")?
             .unwrap_or_else(|| self.root.join(PACKAGE_OUT_DIR).join(&product));
         if !out.starts_with(&self.root)
-            || out
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
+            || out.components().any(|c| matches!(c, Component::ParentDir))
+            || !self.reaches_inside(&out)
         {
             return Err(ToolError::invalid(
                 "/out",
@@ -433,5 +456,103 @@ mod tests {
         assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
         assert!(!root.join(".eucalyptus/packages").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// PKG-20: the paths Windows resolves outside the project are refused on every OS, for
+    /// every path argument, before anything is read or packed.
+    #[test]
+    fn windows_style_paths_are_refused_everywhere() {
+        let root = project("windows");
+        let mut registry = Registry::new(Grants::all());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        let windows = [
+            r"C:x.exe",
+            r"C:\Windows\System32\x.exe",
+            r"C:/Windows/x.exe",
+            r"\Windows\x.exe",
+            r"/Windows/x.exe",
+            r"\\?\C:\Windows\x.exe",
+            r"\\.\C:\x.exe",
+            r"\\server\share\x.exe",
+            r"build\..\..\x.exe",
+            r"build/..\..\x.exe",
+            r"build\game",
+            r"build/game:stream",
+            "",
+        ];
+        for bad in windows {
+            for (field, args) in [
+                (
+                    "executable",
+                    json!({ "executable": bad, "product": "game" }),
+                ),
+                (
+                    "content_dir",
+                    json!({ "executable": "build/game", "product": "game", "content_dir": bad }),
+                ),
+                (
+                    "runtime_dir",
+                    json!({ "executable": "build/game", "product": "game", "runtime_dir": bad }),
+                ),
+                (
+                    "out",
+                    json!({ "executable": "build/game", "product": "game", "out": bad }),
+                ),
+            ] {
+                let err = call(&mut registry, "package_pack", args).unwrap_err();
+                assert!(
+                    err.to_string().contains("inside the project"),
+                    "{field} {bad:?}: {err}"
+                );
+            }
+        }
+        assert!(
+            !root.join(".eucalyptus").exists(),
+            "nothing was packed or keyed"
+        );
+        // Verify takes a path too: pack once so a key exists, then try the same inputs.
+        call(
+            &mut registry,
+            "package_pack",
+            json!({ "executable": "build/game", "product": "game" }),
+        )
+        .unwrap();
+        for bad in windows {
+            let err = call(&mut registry, "package_verify", json!({ "path": bad })).unwrap_err();
+            assert!(
+                err.to_string().contains("inside the project"),
+                "{bad:?}: {err}"
+            );
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// PKG-20: a link inside the project to a host file outside it is not packed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_the_project_is_not_packed() {
+        let root = project("link");
+        let host = std::env::temp_dir().join(format!("euc_pkg_host_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&host);
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::write(host.join("secret"), b"a host file").unwrap();
+        std::os::unix::fs::symlink(host.join("secret"), root.join("build/linked")).unwrap();
+        std::os::unix::fs::symlink(&host, root.join("cooked/linked")).unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        for args in [
+            json!({ "executable": "build/linked", "product": "game" }),
+            json!({ "executable": "build/game", "product": "game", "content_dir": "cooked/linked" }),
+            json!({ "executable": "build/game", "product": "game", "out": "cooked/linked/out" }),
+        ] {
+            let err = call(&mut registry, "package_pack", args.clone()).unwrap_err();
+            assert!(
+                err.to_string().contains("inside the project"),
+                "{args}: {err}"
+            );
+        }
+        assert!(!host.join("out").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&host).unwrap();
     }
 }

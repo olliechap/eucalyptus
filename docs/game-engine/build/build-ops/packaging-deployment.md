@@ -445,7 +445,7 @@ handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress throu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-12 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A6, F4); the
 code is PKG-02's. `PackageSurface::path` (`euc_package/src/agent_surface.rs`) refuses only absolute
