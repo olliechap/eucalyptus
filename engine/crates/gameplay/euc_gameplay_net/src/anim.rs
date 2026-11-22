@@ -545,16 +545,12 @@ fn owner(
         .get::<NetAnim>(e)
         .copied()
         .zip(world.get::<ServerStateTick>(e).map(|s| s.tick));
-    let mut ring = world.get::<NetAnimRing>(e).cloned().unwrap_or_default();
-    let movement = world.get::<MovementParams>(e).cloned().or_else(|| {
-        world
-            .resource::<crate::NetPawnParams>()
-            .map(|p| p.0.clone())
-    });
-    let Some(instance) = world.get_mut::<AnimGraphInstance>(e) else {
-        return;
-    };
-    ring.pending.values.clone_from(&instance.params.values);
+    // The history is taken out of the entity and put back, never cloned (R11 S1).
+    let mut ring = world
+        .get_mut::<NetAnimRing>(e)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let mut restore = None;
     if let Some((server, at)) = server.filter(|(_, at)| ring.seen != Some(*at)) {
         ring.seen = Some(at);
         let state = server.state();
@@ -562,39 +558,57 @@ fn owner(
             Some(predicted) if server.generation == graph.generation => {
                 stats.owner_checked += 1;
                 if *predicted != state {
-                    if instance.restore(&state, graph.net_hash(), fade).is_ok() {
-                        stats.owner_restores += 1;
-                        let mut pose = Pose::default();
-                        let mirrors = &ring.mirrors;
-                        for (t, s, params) in ring.entries.iter_mut().filter(|(t, ..)| *t > at) {
-                            instance.params.values.clone_from(&params.values);
-                            // The movement as netcode now has it for that tick, which a
-                            // rollback may have corrected since it was first evaluated.
-                            if let (Some((_, pawn, motion)), Some(mp)) =
-                                (mirrors.iter().find(|m| m.0 == *t), movement.as_ref())
-                            {
-                                let m = load_movement(pawn, motion.as_ref(), mp);
-                                euc_gameplay::anim::write_anim_params(&m, instance);
-                            }
-                            let _ = instance.evaluate_replay(dt, &mut pose);
-                            if let Some(n) = instance.net_state() {
-                                *s = n;
-                            }
-                        }
-                        instance.params.values.clone_from(&ring.pending.values);
-                        if let Some(r) = ring.entries.iter_mut().find(|(t, ..)| *t == at) {
-                            r.1 = state;
-                        }
-                    } else {
-                        stats.refused += 1;
-                    }
+                    restore = Some((at, state));
                 }
             }
             Some(_) => stats.generation_skipped += 1,
             None => {}
         }
     }
-    let _ = world.insert(e, ring);
+    let movement = restore.and_then(|_| {
+        world.get::<MovementParams>(e).cloned().or_else(|| {
+            world
+                .resource::<crate::NetPawnParams>()
+                .map(|p| p.0.clone())
+        })
+    });
+    if let Some(instance) = world.get_mut::<AnimGraphInstance>(e) {
+        ring.pending.values.clone_from(&instance.params.values);
+        if let Some((at, state)) = restore {
+            if instance.restore(&state, graph.net_hash(), fade).is_ok() {
+                stats.owner_restores += 1;
+                let mut pose = Pose::default();
+                let mirrors = &ring.mirrors;
+                for (t, s, params) in ring.entries.iter_mut().filter(|(t, ..)| *t > at) {
+                    instance.params.values.clone_from(&params.values);
+                    // The movement as netcode now has it for that tick, which a rollback may
+                    // have corrected since it was first evaluated.
+                    if let (Some((_, pawn, motion)), Some(mp)) =
+                        (mirrors.iter().find(|m| m.0 == *t), movement.as_ref())
+                    {
+                        let m = load_movement(pawn, motion.as_ref(), mp);
+                        euc_gameplay::anim::write_anim_params(&m, instance);
+                    }
+                    let _ = instance.evaluate_replay(dt, &mut pose);
+                    if let Some(n) = instance.net_state() {
+                        *s = n;
+                    }
+                }
+                instance.params.values.clone_from(&ring.pending.values);
+                if let Some(r) = ring.entries.iter_mut().find(|(t, ..)| *t == at) {
+                    r.1 = state;
+                }
+            } else {
+                stats.refused += 1;
+            }
+        }
+    }
+    match world.get_mut::<NetAnimRing>(e) {
+        Some(slot) => *slot = ring,
+        None => {
+            let _ = world.insert(e, ring);
+        }
+    }
 }
 
 /// The owner's mirrors for `tick`, on each prediction of it, first or re-simulated.
@@ -638,11 +652,17 @@ fn record(world: &mut World) {
         };
         if let Some(ring) = world.get_mut::<NetAnimRing>(e) {
             ring.entries.retain(|(t, ..)| *t != now);
-            let params = ring.pending.clone();
+            // A full ring reuses its oldest entry's parameter storage.
+            let mut params = if ring.entries.len() >= ANIM_RING_TICKS {
+                ring.entries
+                    .pop_front()
+                    .map(|(.., p)| p)
+                    .unwrap_or_default()
+            } else {
+                ParamBlock::default()
+            };
+            params.values.clone_from(&ring.pending.values);
             ring.entries.push_back((now, state, params));
-            while ring.entries.len() > ANIM_RING_TICKS {
-                ring.entries.pop_front();
-            }
         }
     }
 }

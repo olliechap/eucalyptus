@@ -317,3 +317,30 @@ fn networked_pawns_have_no_root_motion() {
         assert!(moved < 1e-3, "anim {anim}: the pawn moved {moved} m");
     }
 }
+
+/// R11 S2: the server evaluates its graphs after the physics step and netcode's pawn step, so
+/// a tick's animation reads that tick's movement (until ANIM-21 orders every world so). The
+/// schedule's waves are its run order.
+#[test]
+fn the_server_evaluates_after_the_tick_moves() {
+    let scene = Scene::with(1, CLEAN, false, setup());
+    let w = scene.server_world.lock().unwrap();
+    let graph = w.system_graph_json();
+    let waves = &graph[graph.find("\"waves\":").unwrap()..];
+    let wave_of = |name: &str| {
+        let at = waves
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} is not scheduled"));
+        waves[..at].matches('[').count()
+    };
+    let (sync_out, step, params, evaluate) = (
+        wave_of(euc_physics::SYNC_OUT),
+        wave_of(euc_netcode::SERVER_AFTER),
+        wave_of(euc_gameplay_net::ANIM_FROM_MIRRORS),
+        wave_of(euc_animation::EVALUATE),
+    );
+    assert!(
+        sync_out < evaluate && step < params && params < evaluate,
+        "sync_out {sync_out}, server step {step}, params {params}, evaluate {evaluate}"
+    );
+}

@@ -360,6 +360,8 @@ dev-dependency, within 0.1 mm of `Skeleton::socket_world`.
 
 **Tests.** A schedule test that `gameplay.anim_params` and `anim.evaluate` run after `physics.sync_out` in a world with `GameplayPlugin` and `AnimationPlugin`. A pawn that starts walking on tick T has a non-zero `speed` in the graph that evaluates on tick T.
 
+**Done when.** Every world runs `gameplay.anim_params` and `anim.evaluate` in one order, after `physics.sync_out`. `NetAnimPlugin`'s server anchor (`gameplay_net.anim_from_mirrors` after `netcode.server.after`) is removed, and `the_server_evaluates_after_the_tick_moves` in `euc_gameplay_net` still passes (`reviews/anim08-plan.md` R11).
+
 **Spec.** [animation.md](../../modules/simulation/animation.md), [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md).
 
 ## Module rules for implementers
