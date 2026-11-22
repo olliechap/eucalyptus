@@ -26,7 +26,8 @@
 - **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
   generation, DRS, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
-  limiter against the Harding test and the colour-vision matrices, from the
+  limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
+  a second) and the colour-vision matrices, from the
   [review packet](../../modules/rendering/reviews/post-accessibility.md) (POST-02, review).
 
 ## Work packages
@@ -794,6 +795,46 @@ render scale. The lock history is kept at native too, and the reactive mask ends
 none. Native thin wires 0.0157 FLIP and 0.00067 flicker, pan 0.0207, moving wire 0.0070 with
 0.54% ghosted pixels, all on lavapipe; the temporal-stability test, a reactive-mask rig and the
 native moving-wire and pan checks are in `tests/gpu.rs`.
+
+### POST-16 Flash limiter: a rise limit per unit of time and a flash count
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| M1 | S | POST-02 | review |
+
+**Goal.** Ollie asked for the flash limiter to be tightened after the POST-02 packet showed its
+per-frame limit let a 3 Hz flash through undimmed at 240 fps and five flashes a second through at
+60 fps. The limit must hold at every frame rate against the Harding and ITU-R BT.1702 frequency
+limit as the packet states it.
+
+**Change.** `FlashLimiter::step(mean, dt)` and `cs_exposure`:
+- the rise limit is `FLASH_MAX_RISE` (10%) per sixtieth of a second (`FLASH_RISE_REFERENCE_HZ`),
+  `1.1^(60 × dt)` a frame with `dt` capped at `FLASH_MAX_STEP_S` (0.1 s), and never more than 10%
+  in one frame, so below 60 fps nothing is looser than before (review F6); a `dt` of 0 or less
+  allows no rise on both paths (F3);
+- a rise or fall of at least `FLASH_MIN_CHANGE` (12.5%, 20 over 160 cd/m²) since the last turning
+  point counts as a change; when five changes fall in the last `FLASH_WINDOW_S` (1 s), a rise is
+  held under a change, so at most `FLASH_MAX_PER_WINDOW` (3) flashes a second pass;
+- a reset skips the rate limit for one frame but keeps the count; the GPU counts on its own
+  clock (`flash_clock`), which only moves forward, so a view clock that goes back keeps the count
+  (F4);
+- the view's exposure state grows from 32 to 80 bytes (`EXPOSURE_BYTES`) for the count, and
+  `ExposureReadout` gains `flash_gain` and `flash_mean`; `params.access.w` carries
+  `FLASH_MIN_CHANGE`.
+
+**Tests.** `the_rise_limit_is_the_same_at_every_frame_rate`, `no_more_than_three_flashes_a_second_pass`,
+`cutting_back_and_forth_still_counts_flashes`, `a_frame_at_the_same_time_allows_no_rise`,
+`the_gpu_limiter_uses_the_same_numbers` (`access.rs`); `the_gpu_flash_limiter_holds_at_every_frame_rate`,
+`the_gpu_flash_limiter_allows_no_rise_without_time`, `the_gpu_flash_count_survives_time_going_back_and_cuts`,
+`the_gpu_flash_limiter_is_never_looser_than_ten_percent_a_frame` (`tests/gpu.rs`). Review:
+`reviews/post16-pr557-review.md`.
+
+**Review.** Module rule 3: the new numbers (10% per sixtieth of a second, 12.5%, three a second)
+are proposed, not approved. A person approves them with POST-02's review of the packet, and rules
+on whether the 10%-a-frame floor below 60 fps stays (F6). The thresholds are measured before the
+tonemapper (F10), which the packet asks the reviewer about.
+Local flashes, red flashes, falls, metering weights and absolute cd/m² are unchanged and still in
+the packet's "What it does not do".
 
 ### POST-15 Post's profile rules below `euc_post`
 

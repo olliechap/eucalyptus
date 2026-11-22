@@ -23,7 +23,8 @@ pub mod volume;
 
 pub use access::{
     cas_sharpen, cas_sharpen_hdr, sharpen_proxy, sharpen_unproxy, AccessSettings, ColorVision,
-    FlashLimiter, Mat3, FLASH_MAX_RISE,
+    FlashLimiter, Mat3, FLASH_MAX_PER_WINDOW, FLASH_MAX_RISE, FLASH_MAX_STEP_S, FLASH_MIN_CHANGE,
+    FLASH_RISE_REFERENCE_HZ, FLASH_WINDOW_S,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{PostSurface, MAX_POST_FRAMES};
@@ -37,8 +38,8 @@ pub use effects::{
 };
 pub use exposure::{ExposureMode, ExposureSettings, Metering, PhysicalCamera};
 pub use feature::{
-    ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, HISTOGRAM, POST_COLOR,
-    REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
+    ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, EXPOSURE_BYTES,
+    HISTOGRAM, POST_COLOR, REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
 };
 pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};
 pub use profile::{
