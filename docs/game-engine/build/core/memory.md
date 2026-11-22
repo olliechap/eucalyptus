@@ -119,7 +119,7 @@ impl AlignedBlock {
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | MEM-02 | review |
+| M1 | M | MEM-02 | done |
 
 **Goal.** `FrameArena` reserves address space once and commits pages as it grows, so a frame never
 copies or reallocates.
@@ -151,14 +151,18 @@ page), `commit_past_reserve_errors`, `frame_arena_reset_reuses_pages`.
 **Review.** Errors, never aborts, at the reserve limit (invariant 4).
 
 Still open:
-- Person check: on Ollie's Windows machine, `cargo test -p euc_memory` passes, including
-  `reserve_large_commit_small`, `commit_past_reserve_errors` and `frame_arena_reset_reuses_pages`.
-  That runs the `VirtualAlloc`/`VirtualFree` path in `src/virtual.rs`, which today only type-checks.
-  Record the machine and the result here, as Done when asks.
+- Person check (Ollie ran it; Decision Maker ruled, 2026-11-22): on a Microsoft Surface Pro, Windows,
+  `cargo test -p euc_memory` passes, including `reserve_large_commit_small`,
+  `commit_past_reserve_errors` and `frame_arena_reset_reuses_pages`, so the
+  `VirtualAlloc`/`VirtualFree` path in `src/virtual.rs` has run (`ci-logs/mem03-windows-surface.log`).
+  The source was a zip of main at or after f4452bb1 (euc_memory's last change), not a clone; the
+  PowerShell `NativeCommandError` lines in the log are cargo's stderr wrapped by `2>&1`.
 
 **Protected-area review.** Signed off with follow-ups by delegated review, 2026-10-30,
 `reviews/mem01-04-protected-review.md` (PR #63, `src/virtual.rs` Unix and Windows paths read;
 follow-up MEM-11). The Windows run check above stays open.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): the Decision Maker's ruling on Ollie's Windows run (`reviews/done-sweep/batch23-ruling-a.md` Part 2 held it for that run alone), with `ci-logs/mem03-windows-surface.log` (Microsoft Surface Pro, Windows; 61 tests ok, the three named ones among them; from a zip of main at or after f4452bb1, euc_memory's last change); record `reviews/done-sweep/MEM-03.md`; Linux is covered by `ci-logs/done-sweep/main-ci-24a8b6ca.log` ("ci ok", no skips). Every dependency is `done`.
 
 ### MEM-04 Pressure, budget reports and guards
 
