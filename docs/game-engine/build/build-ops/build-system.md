@@ -604,7 +604,7 @@ narrows and that target is checked like any other.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | BUILD-08 | review |
+| P3b | S | BUILD-08 | done |
 
 **Scope.** `xtask ci` fails when a step's `requires` tool is missing, unless the run passes
 `--allow-missing deny` (or a like opt-out, which also covers a machine that cannot reach the
@@ -619,6 +619,8 @@ required step. Optional: fail on a passed `review by` date in a `deny.toml` igno
 Implementation status (CI graph as data) and the tool table's `cargo-deny` row;
 `engine/ci/pre-merge.ron`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_build`; `cargo run -p xtask -- ci`, whose last line is exactly `ci ok`.
+
 **Built.** `xtask ci --allow-missing <tool>` (repeatable or comma-separated); without it a step
 whose `requires` tool is missing fails the run with the install command and the opt-out. cargo-deny
 below 0.20 counts as missing (`euc_build::tool_floor`, `tool_missing`). An opted-out step is
@@ -630,6 +632,8 @@ review (PR #395): `.github/workflows/engine.yml` pins cargo-deny 0.20.2 (a prote
 the Decision Maker as qa-lead, delegated), and `AGENTS.md`'s Checks paragraph says cargo-deny 0.20
 or newer must be installed. The optional `review by` check is a follow-up; `engine/ci/pre-merge.ron`
 is unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A1, with the architect sign-off (delegated) for `.github/workflows/engine.yml` beside the qa-lead's (`reviews/build19-pr395-review.md`:24), with the Done when line added; record `reviews/done-sweep/BUILD-19.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### BUILD-20 ci runs the debug-sensitive crates with debug info on
 

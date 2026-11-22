@@ -1455,7 +1455,7 @@ needs the `tools` feature, so a bare `cargo test -p euc_ecs` skips it; the works
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | ECS-11 | review |
+| P3b | L | ECS-11 | done |
 
 **Goal.** A reflected type has exactly one stable name, its path, so the world, snapshots,
 reflection lookups, UI bindings, the agent tools and replication agree whatever the init order. A
@@ -1656,9 +1656,11 @@ Downstream changes for the studio and games:
   columns by path with a text edit.
 - `ExtractStats` has a new `unresolved` field.
 
-**Still open.** A snapshot row that fails to decode after the name check stops a restore
+**Still open.** Filed as ECS-31 (delegated review, Decision Maker, 2026-11-22). A snapshot row that fails to decode after the name check stops a restore
 part-way, with the entity state already restored (predates ECS-22); it needs a decode pass before
 any change in its own WP.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A7, with ECS-31 filed; record `reviews/done-sweep/ECS-22.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### ECS-23 Whole-world rollback for `RollbackSession`
 
@@ -1832,6 +1834,22 @@ bring the row to a person with the numbers.
 approved.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
+
+### ECS-31 A restore decodes every row before it changes the world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ECS-22 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the ECS-22 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A7, F1), from ECS-22's
+Still open item. A snapshot row that fails to decode after the name check stops a restore
+part-way, with the entity state already restored. A save or snapshot is outside bytes, so a
+damaged one leaves the world half-restored. Decode every row first, and change the world only
+when all of them decode.
+
+**Tests.** A snapshot whose last row is damaged fails, and the world is unchanged.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (snapshots).
 
 ## Module rules for implementers
 

@@ -299,7 +299,7 @@ world.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Scope.** The test `names_in_braces_are_filled_and_unknown_ones_stay`
 (`euc_narrative/src/dialogue.rs`:553 to 557) fills `{PLAYER}` with a game's default player name
@@ -311,7 +311,11 @@ Filed by the NARR-01 done ruling (`reviews/done-sweep/batch2-ruling-a.md` A9).
 
 **Spec.** [narrative-cinematics.md](../../modules/gameplay/narrative-cinematics.md) (dialogue).
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_narrative`; `cargo run -p xtask -- ci`.
+
 **Built (review).** The token-fill test uses neutral text: `"{PLAYER} waits by {NOBODY}'s {"` filled with `"Player 1"`, with the same filled and unfilled assertions.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B2 (sample, passed; built in 96af1d93), with the Done when line added; record `reviews/done-sweep/NARR-15.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ## Module rules for implementers
 

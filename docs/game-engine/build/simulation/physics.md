@@ -839,7 +839,7 @@ moved: the workspace's tests pass unchanged. Evidence for the PR: `ci-logs/phys2
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-22 | review |
+| P3b | S | PHYS-22 | done |
 
 **Goal.** A capsule's contact with an upright cylinder of the same height, level with it, is
 exact. parry's general path (GJK then EPA) gives 152 of 360 cases wrong, up to 90° off
@@ -852,6 +852,10 @@ so it is off the P3b → P4 gate. Filed by PHYS-22's measurements (C5 of
 **Built (by PHYS-24).** The capsule's core segment against the cylinder is exact on every row
 of `phys22-measure.md`'s cylinder set (`ci-logs/phys24-core-measure.md`). A level cylinder
 whose axis lies inside the capsule is not exact on either path and is PHYS-26.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_physics --lib the_level_cylinder_is_exact_on_the_core`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5 (built by PHYS-24; `ci-logs/phys24-core-measure.md`:9 and :10), with the Done when line added; record `reviews/done-sweep/PHYS-23.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### PHYS-24 Capsule against a box or hull wall at a near touch
 
@@ -1579,7 +1583,7 @@ holds with the certificate. `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PHYS-32 | review |
+| P3b | S | PHYS-32 | done |
 
 **Goal.** PHYS-32's precise mode is cheap enough for PHYS-25 PR B's mover to make every swept
 query with it. Filed by R77 of `reviews/phys25-prb-measurement-plan-review.md`; the plan is
@@ -1612,11 +1616,13 @@ and after; G8's mutations caught, as amended (PR 507 review, (e): the pad cut to
 H8, the pad halved recorded as a survivor with its observed margin); `cargo run -p xtask -- ci`;
 a debug-on run (G9).
 
-**Follow-ups (not conditions).** The ball is the one class slower than main per query, 194 →
+**Follow-ups (not conditions).** Filed as PHYS-41 (delegated review, Decision Maker, 2026-11-22). The ball is the one class slower than main per query, 194 →
 247 ns at abac53d3 (197 → 235 at 88ab053c; `ci-logs/phys34/time-by-class-abac53d3.log`; N8);
 find why and bring it back to main's cost. A second golden digest on the
 production paths, so later changes see any bit change in the precise query, not only on the
 paths as cut (N11).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B4 (sample, read at C depth, passed), with its measured items from `ci-logs/phys34/` at abac53d3 and PHYS-41 filed; record `reviews/done-sweep/PHYS-34.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### PHYS-35 Dense floors' query cost
 
@@ -1694,6 +1700,24 @@ must match across OSes. Use `euc_math::det::atan2`.
 **Tests.** With strict mode on, fixed poses give golden-bit angular velocities.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (ragdolls).
+
+### PHYS-41 Precise query: the ball's cost and a production-path golden
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-34 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PHYS-34 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B4), from its two
+follow-ups.
+- N8: the ball class went from 194 to 247 ns per query
+  (`ci-logs/phys34/time-by-class-abac53d3.log`). Find why and bring it back to main's cost.
+- N11: a second golden digest on the production paths, so later changes see any bit change in
+  the precise query, not only on the paths as cut.
+
+**Tests.** The ball's time per query is within main's before PHYS-34, logged; the production-path
+digest is pinned.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (queries).
 
 ## Module rules for implementers
 

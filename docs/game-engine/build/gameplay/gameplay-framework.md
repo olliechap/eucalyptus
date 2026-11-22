@@ -256,7 +256,7 @@ swap, collision) for the slice.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-12 | review |
+| P3b | S | GAME-12 | done |
 
 **Goal.** Before the first public release, the root re-exports of the camera types in
 `euc_gameplay` are deprecated, so `euc_gameplay_camera` (or `euc_gameplay::camera` as a module) is
@@ -279,6 +279,8 @@ patterns that built before now fail without a warning, and the fix for each is t
 (`use euc_gameplay::CameraMode::ThirdPerson`, E0432), and a glob of `euc_gameplay::*` together with a
 glob of `euc_gameplay::camera::*` or `euc_gameplay_camera::*` (E0659, the name is ambiguous).
 Provisional on: GAME-12 (review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5; record `reviews/done-sweep/GAME-22.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-23 Active view arbiter and blending
 
@@ -884,7 +886,7 @@ tests pass in spatial mode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-07, GAME-09 | review |
+| P3b | S | GAME-07, GAME-09 | done |
 
 **Goal.** `euc_gameplay` emits `euc_audio_types::GameplayLoudness` for footsteps by gait, shots
 by weapon, landings and explosions, with `source` set to the pawn or the exploding entity, so
@@ -951,6 +953,8 @@ footstep with the same server footsteps on two runs, a 120 m shot keeps its shoo
 behind a wall while a silent one does not, a half-speed walker (a step every 0.8 s) 10 m behind a
 wall is never dropped over 10 s and reaches client 0 at server tick 233, before its first
 footstep at 280, and the gather runs after both loudness systems.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A2, with the security sign-off (delegated) for `engine/crates/networking/euc_anticheat/**` (641f91a0); record `reviews/done-sweep/GAME-42.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-14 Anti-cheat validation data
 
@@ -1278,7 +1282,7 @@ and `PawnEye` to be replicated.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-26 | review |
+| P3b | S | GAME-26 | done |
 
 **Scope.** `Interactor::eye_height_m` (focus) and bots' `Perception::eye_height_m` (sight) keep
 their own standing heights after GAME-26, so a crouched pawn focuses, and a crouched bot sees, from
@@ -1290,6 +1294,8 @@ a target beyond it.
 
 **Spec.** This module's spec, interaction; [behavior](../../modules/game-ai/behavior.md), perception.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay`; `cargo run -p xtask -- ci`.
+
 **Built.** `find_focus` and the reach check look from `eye_of`; `Interactor::eye_height_m` is
 `#[deprecated]` and not read. `BotsPlugin` runs `gameplay.bot_eyes` (`sync_bot_eyes`) before
 `ai.perceive`, setting each perceiving `Pawn`'s `Perception::eye_height_m` to `eye_of` less its
@@ -1298,6 +1304,8 @@ schedule, the eye is the one from last tick's crouch state. Tests: in `tests/int
 `a_crouched_pawn_focuses_what_its_crosshair_is_on` (two interactables, one ahead of each eye);
 `tests/bot_eye.rs` `a_crouched_bot_behind_a_low_wall_does_not_see_beyond_it` (the standing bot
 sees over the same wall) and `a_perceiver_that_is_not_a_pawn_keeps_its_eye`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B3 (sample, passed), with the Done when line added; record `reviews/done-sweep/GAME-27.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-28 Interpolated follow target for frame presentation
 
@@ -1411,7 +1419,7 @@ G5, G10, G11).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-24, GAME-28, KERN-07 | review |
+| P3b | S | GAME-24, GAME-28, KERN-07 | done |
 
 **Scope.** The engine, not each game, calls `present_cameras`. A driver registered by the windowed
 client (in `euc_client`, L5, which may depend on `euc_gameplay`; or a client feature of
@@ -1427,6 +1435,8 @@ headless client run gets per-frame views without game code; a headless world wit
 still gets tick views; the determinism double run is unchanged. The driver installs `TickInterpolationPlugin` (REND-17).
 
 **Spec.** This module's spec; input spec item 11 and "Late-latch look"; runtime-kernel "Game client".
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Built.** Plan and ruling: `reviews/game28-29-plan.md`, `reviews/game28-29-plan-review.md` (G6 to
 G11).
@@ -1491,19 +1501,21 @@ G11).
   That world is `euc_ecs`'s, which cannot name `CameraPresentation`; the tests cover the
   gameplay harness world and an agent session world instead.
 - **Still open.**
-  - KERN-07's person check carries here: in the studio, Play a game in Standalone; Pause
+  - Carried to VER-23 (batch5-ruling-a A3; `verification.md`, "Person check: KERN-07"): KERN-07's person check: in the studio, Play a game in Standalone; Pause
     stops its fixed ticks while the window keeps drawing and responding, Step advances
     exactly one step, Resume carries on, and Stop closes the window.
-  - Per-frame allocations (#422 review, optional): `PresentWatch` boxes a new value each tick
+  - Filed as GAME-52 (delegated review, Decision Maker, 2026-11-22). Per-frame allocations (#422 review, optional): `PresentWatch` boxes a new value each tick
     it counts, and `look_rig` and `present_cameras` collect into new lists each frame. They
     are small and bounded by the rig count; a cached query and scratch, as the record has,
     removes them.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5 and B6, with KERN-07's check carried to VER-23, GAME-52 filed and the Done when line added; record `reviews/done-sweep/GAME-29.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-30 Camera shake as a frame-rate cosmetic layer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-24 | review |
+| P3b | S | GAME-24 | done |
 
 **Scope.** `euc_gameplay_camera` gains additive shake (rotation, plus translation kept inside the
 collision sweep), as data on the rig: amplitude, frequency and decay per shake. Gameplay's
@@ -1517,6 +1529,8 @@ times; movement traces and `PawnInput` are bit-identical with and without shake;
 
 **Spec.** This module's spec (camera cosmetic layers, the Decided aim item); post-upscaling's
 reduced-motion profile; player-settings.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay -p euc_gameplay_camera`; `cargo run -p xtask -- ci`.
 
 **Built.** `euc_gameplay_camera::shake`: `Shake`, `RunningShake`, `ShakeOffset`, `shake_offset`
 (a pure function of presentation time: two seeded sines per channel under an exponential decay,
@@ -1532,8 +1546,10 @@ values. Tests: `tests/shake.rs` (60 vs 240 Hz within 1e-5; traces and `PawnInput
 with and without shake; scale 0 and reduced motion give none; targeting by pawn) and the unit
 tests in `shake.rs`.
 
-Still open: `ShakeSettings` is a resource the game refreshes from its resolved settings; nothing
+Still open (filed as GAME-52, delegated review, Decision Maker, 2026-11-22): `ShakeSettings` is a resource the game refreshes from its resolved settings; nothing
 in the engine pushes a settings change into it yet.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B5 and B6, with GAME-52 filed and the Done when line added; record `reviews/done-sweep/GAME-30.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-31 Saves key persistent entities by `EntityGuid`
 
@@ -2076,7 +2092,7 @@ After review (`reviews/game43-pr402-review.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | GAME-32 | review |
+| P3b | S | GAME-32 | done |
 
 **Scope.** A `gameplay-vfx` feature on `euc_client` turns on `euc_vfx` and an optional
 `euc_gameplay` dependency (downward, so no `layers.ron` change). With it, a client system sets
@@ -2088,6 +2104,8 @@ networked smoke from `euc_gameplay_net` and the occluder compared bit for bit wi
 
 **Spec.** Gameplay-framework "Done (sight-blocking volumes, GAME-32)"; VFX-11 (VFX-D6);
 `reviews/game32-pr399-review.md` F1.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo clippy -p euc_client --features gameplay-vfx --all-targets -- -D warnings`; `cargo test -p euc_client --features gameplay-vfx --test smoke`; `cargo run -p xtask -- ci`.
 
 **Built.** `euc_client`'s `gameplay-vfx` feature (off by default) turns on `euc_vfx`, `euc_gameplay`
 and `euc_ecs`. `src/smoke.rs` has `draw_smoke(world, tick)`, which sets the occluder volume of the
@@ -2104,6 +2122,8 @@ workspace crate turns `gameplay-vfx` on, so only two `ci/pre-merge.ron` steps co
 After review (`reviews/game44-pr401-review.md`): `draw_smoke` writes the occluder through
 `get_mut` instead of cloning the emitter. #401 left this WP's status at todo, and that is fixed
 here too.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-a.md` A3, with the qa-lead sign-off for `engine/ci/pre-merge.ron` (`reviews/game44-ci-ruling.md`:3), with the Done when line added; record `reviews/done-sweep/GAME-44.md`, on `main` f067433d (`ci-logs/done-sweep/main-ci-f067433d.log`, "ci ok", no skips; the code was read at 7a3d230c; main's later changes, #574 (`euc_package`) and #572 and #575 (`euc_animation`, `euc_gameplay_net`), are tested with their dependents in `ci-logs/pkg21-targeted-e7a865c.log` and `ci-logs/anim08-pr2-targeted-r2.log`). Every dependency is `done`.
 
 ### GAME-45 Cell deltas in save files
 
@@ -2229,6 +2249,24 @@ pulling physics into the lean 2D client.
 match `euc_gameplay_topdown`'s.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+### GAME-52 Frame presentation follow-ups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-29, GAME-30 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-29 and GAME-30 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B6), from
+their Still open items.
+- Remove the per-tick and per-frame allocations: `PresentWatch`'s box, and the lists built by
+  `look_rig` and `present_cameras`. Use a cached query and scratch buffers, and add them to the
+  `present_record_alloc` count.
+- Push resolved-setting changes into `ShakeSettings` without the game refreshing it.
+
+**Tests.** Zero allocations over 600 presented frames; a settings change reaches the shake in the
+next frame.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera).
 
 ## Module rules for implementers
 
