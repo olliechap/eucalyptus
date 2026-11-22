@@ -967,6 +967,7 @@ Still open:
 - Person check: WPART-07: watch a shift on a real GPU in the P4 game once the plugin exists (the lavapipe test compares still pictures, not motion).
 - Person check: REND-10: a look at a streaming world across an origin shift with TAA, shadows and GI on.
 - Person check: WPART-20: once GEOM-05 bakes impostors, cook a world whose objects name them and look at a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
+- Person check: POST-03: run the TAAU and native thin-feature lock bounds on a real GPU; the bounds in `euc_post/tests/gpu.rs` are lavapipe measurements (POST-03 and POST-14).
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

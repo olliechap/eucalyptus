@@ -84,7 +84,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** TAA upsamples from `r.post.scale` (50% to 100%) to the output, so the slice holds frame rate
 on lower GPUs.
@@ -102,7 +102,7 @@ on lower GPUs.
 - Two fixes were needed for TAAU to beat bilinear, both only under render scale:
   - **A nearer surface than last frame is not a disocclusion.** When a jittered sample hit a thin wire it missed last frame, the depth test reset the history, so 4 to 15% of pixels had a history of one frame even with a still camera. TAAU now keeps that history and clips it.
   - **A thin-feature lock.** A ridge in the render samples locks the pixel's history against clipping and against reading a missed feature as a disocclusion. The lock decays 1/8 a frame and ends when the pixel's motion differs from the motion it was set with by over half an output pixel, so it does not trail a moving wire.
-- Native TAA is bit-for-bit unchanged: it is its own entry point (`fs_taa`) with the scale steps compiled out; TAAU is `fs_taau`. The lock lives in `post.taa_lock` (Rgba16Float), created only for a scaled view: 66 MB extra at a 4K output.
+- TAA and TAAU are one `fs_taa` since POST-14; scale 1.0 matches native bit for bit (`scale_one_matches_native_taa`). The lock lives in `post.taa_lock` (Rgba16Float), created only for a scaled view: 66 MB extra at a 4K output.
 - Before and after the fixes, mean FLIP over the last 8 frames (each against its own 16x supersampled pose), TAAU against bilinear:
 
   | Scene | Scale | Before | After |
@@ -119,6 +119,7 @@ on lower GPUs.
 **Review.** Competitive rules (67% floor) still enforced.
 
 Still open:
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-22): run the TAAU and native thin-feature lock bounds on a real GPU; the bounds in `euc_post/tests/gpu.rs` are lavapipe measurements (POST-03 and POST-14).
 - Person check (delegated, Decision Maker, 2026-11-20): approved (`reviews/done-sweep/layer0-ruling.md`,
   question 3). On main, `euc_post/tests/gpu.rs`:
   - At 67% the bounds are 0.020 (thin wires, measured 0.0142) and 0.035 (pan, measured 0.0269).
@@ -134,6 +135,8 @@ Still open:
     changes.
 
   Loosening any of these needs a person.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/post03-ruling.md`, ruled on its own (the two-entry-point design is superseded by POST-14, which owns that departure), with `reviews/done-sweep/layer0-ruling.md` S2 and its delegated person check; record `reviews/done-sweep/POST-03.md`, on `main` c9d37374 (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; c9d37374 adds docs only); the real-GPU run of its bounds carried to VER-23. It has no dependencies.
 
 ### POST-04 Reduced-motion profile
 
