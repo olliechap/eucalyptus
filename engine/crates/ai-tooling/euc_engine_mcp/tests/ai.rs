@@ -139,6 +139,56 @@ fn the_same_trace_twice() {
     assert_eq!(run(), run());
 }
 
+/// A brain already traced to the cap (3,600 records, oldest dropped first): `ai_trace` still
+/// returns one record a think for the ticks it steps, and only those (batch18-ruling-b B2).
+#[test]
+fn a_full_trace_still_gives_the_window() {
+    let mut r = registry();
+    call(&mut r, "session_open", json!({})).unwrap();
+    let a = call(
+        &mut r,
+        "ai_spawn_brain",
+        json!({ "session": "s1", "asset": "example_soldier", "at": [0.0, 0.0, 0.0], "trace": true }),
+    )
+    .unwrap()["entity"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ticks = |traced: &Value| -> Vec<u64> {
+        traced["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rec| rec["tick"].as_u64().unwrap())
+            .collect()
+    };
+    let window = |r: &mut Registry, n: u64| {
+        call(
+            r,
+            "ai_trace",
+            json!({ "session": "s1", "entity": a, "ticks": n }),
+        )
+        .unwrap()
+    };
+    let filled = ticks(&window(&mut r, 3000));
+    assert_eq!(filled.len(), 3000);
+    // 3,000 already traced and 1,000 more: the trace drops 400 of the old ones.
+    let next = ticks(&window(&mut r, 1000));
+    let first = filled.last().unwrap() + 1;
+    assert_eq!(next, (first..first + 1000).collect::<Vec<_>>());
+    // The trace is full now: a window still holds its own ticks.
+    let last = ticks(&window(&mut r, 90));
+    let first = next.last().unwrap() + 1;
+    assert_eq!(last, (first..first + 90).collect::<Vec<_>>());
+    let inspected = call(
+        &mut r,
+        "ai_inspect",
+        json!({ "session": "s1", "entity": a }),
+    )
+    .unwrap();
+    assert_eq!(inspected["traced"], true, "tracing stays on when it was on");
+}
+
 #[test]
 fn blackboard_stimuli_and_validation() {
     let mut r = registry();

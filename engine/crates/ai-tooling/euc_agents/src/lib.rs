@@ -48,7 +48,8 @@ mod tasks;
 mod workspace;
 
 pub use approval::{
-    approve_task_assets, content_folders, is_person, task_assets, task_ref, AssetApproval,
+    approve_task_assets, content_folders, is_game_name, is_person, task_assets, task_ref,
+    AssetApproval,
 };
 pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
 pub use gates::{

@@ -548,6 +548,7 @@ impl TaskStore {
         author: &str,
         meta: TaskMeta,
     ) -> io::Result<Task> {
+        check_meta(&meta)?;
         let mut task = self.create(title, intent, kind, author)?;
         task.meta = meta;
         self.write(&task)?;
@@ -724,7 +725,24 @@ fn merge_meta(
             object.insert(key, field);
         }
     }
-    serde_json::from_value(value).map_err(|err| io::Error::new(ErrorKind::InvalidInput, err))
+    let meta: TaskMeta = serde_json::from_value(value)
+        .map_err(|err| io::Error::new(ErrorKind::InvalidInput, err))?;
+    check_meta(&meta)?;
+    Ok(meta)
+}
+
+/// Refuses fields no task may hold: a `game` that is not one plain folder name (AGENT-19).
+fn check_meta(meta: &TaskMeta) -> io::Result<()> {
+    if !meta.game.trim().is_empty() && !crate::approval::is_game_name(&meta.game) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "game `{}` is not a game's folder name: one name, with no `/`, `\\`, `.` or `..`",
+                meta.game
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn unix_ms() -> u64 {
