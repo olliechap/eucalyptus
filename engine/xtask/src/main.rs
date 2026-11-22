@@ -14,6 +14,7 @@ mod server;
 mod sides;
 mod soak;
 mod starter;
+mod target_guard;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -51,7 +52,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
-                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>]"
+                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
@@ -366,7 +367,9 @@ fn miri(args: Vec<String>) {
 /// a cargo tool that is missing (cargo-deny, or one older than 0.20) fails the run, unless
 /// `--allow-missing <tool>` skips it; the last line names every skipped step (BUILD-19). With `--affected` and
 /// `build.affected_tests` on, tests run only for the crates the change since `--base` (default
-/// `origin/main`) reaches. The report is written to `target/ci/report.json`.
+/// `origin/main`) reaches. The report is written to `target/ci/report.json`. A target directory
+/// that another checkout last ran `ci` in is refused, since cargo could link that checkout's
+/// crates (NETC-27, `target_guard`); `--shared-target` runs anyway and says so.
 fn ci(args: Vec<String>) {
     use euc_build::{run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, PRE_MERGE};
 
@@ -376,6 +379,8 @@ fn ci(args: Vec<String>) {
     let mut file = PRE_MERGE.to_string();
     // Tools a step `requires` that this run may go without (BUILD-19): `--allow-missing deny`.
     let mut allow_missing: Vec<String> = Vec::new();
+    // NETC-27: a target directory another checkout built into is refused unless this is set.
+    let mut shared_target = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -389,11 +394,20 @@ fn ci(args: Vec<String>) {
             },
             "--base" => base = args.next().unwrap_or(base),
             "--pipeline" => file = args.next().unwrap_or(file),
+            "--shared-target" => shared_target = true,
             other => {
                 eprintln!("ci: unknown argument {other}");
                 std::process::exit(2);
             }
         }
+    }
+    let target = target_guard::target_dir(&root);
+    if let Err(err) = target_guard::claim(&target, &root) {
+        if !shared_target {
+            eprintln!("ci: {err}");
+            std::process::exit(1);
+        }
+        println!("ci: --shared-target: {err}");
     }
     let pipeline = match CiPipeline::load(&root, &file) {
         Ok(pipeline) => pipeline,

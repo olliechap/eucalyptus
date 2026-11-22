@@ -1810,7 +1810,7 @@ reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's rul
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | — | todo |
+| P3b | M | — | review |
 
 **Goal.** Find and fix why `a_shot_at_a_long_round_trip_is_confirmed_not_expired`
 (`euc_netcode/tests/prediction.rs`) failed for some builds of `main` and passed for others with
@@ -1917,6 +1917,21 @@ If this is the cause, the fault is in the evidence method, not the engine.
      unproven with VER-14's fresh-target rule as the guard.
   3. This WP states which of the two holds, and VER-14's fresh-target and feature-set check is in
      `xtask ci` or on its board with an owner.
+
+**Built (review).** The cause is a stale build artefact, reproduced on purpose and proven. It is in how the evidence was gathered, not in the engine. This is C14's first outcome.
+- **The mechanism.** Cargo identifies a workspace crate by its path inside the workspace, not by the checkout's path, and judges it fresh by file modification times. So two checkouts of different commits built into one `CARGO_TARGET_DIR` produce the same artefact names, and a checkout whose files are older than the other's build reuses that build. A three-file workspace shows it: a worktree whose `lib` returns 2 printed 1, the other checkout's value, until its file was touched.
+- **The reproduction** (`ci-logs/netc27-stale-repro.log`).
+  - **Setup:** two checkouts of c6b08cd5, the commit of the failing runs. The first was written first. The second has REPL-10's `euc_replication` change applied (`git diff 181ac17f c002ea66`) and no TRAN-21. Debug info is off, as in the failing runs.
+  - **Steps 1 to 3:** the shot test built from the REPL-10 checkout into a shared target fails, with `predicted_ticks: 372, compared: 0`, every other counter 0, at line 1972. That is the recorded signature. The same command from the c6b08cd5 checkout, into the same target, runs the same binary (`prediction-435924d0bb3df0c2`) and fails with the identical signature, twice.
+  - **Steps 4 and 5:** into an empty target it passes. In the shared target it passes once `euc_replication`'s sources are touched.
+  - **What else this explains:** a feature set or another checkout path that passed forced a different artefact. The failure on REPL-10's branch itself was TRAN-21's lost-`Hello` defect.
+- **C14 item 1** (`ci-logs/netc27-fresh-main.log`): with TRAN-21 merged (done), the derived test passes on `main` a23930bc, three runs each into an empty target directory, with debug info off and on.
+- **C14 item 3, the guard.**
+  - **In `xtask ci`:** `xtask ci` now records the checkout that runs it in `<target>/.euc-checkout` (`xtask/src/target_guard.rs`). It refuses a target directory that another checkout last ran it in, naming both; `--shared-target` runs anyway and says so. The tests are `a_target_directory_another_checkout_built_is_refused` and `a_new_or_unmarked_target_directory_is_claimed`; the first fails with the check taken out.
+  - **What it does not catch:** a plain `cargo test` in another checkout. `docs/agents.md` ("Several agents at once") and `CONTRIBUTING.md` now say to keep one target directory per checkout.
+  - **VER-14:** its fresh-target and feature-set check (a second binary from another target directory with a neutral feature set) stays on the board at P4m, as filed.
+- **No engine change.** Nothing in replication, netcode or transport changed, and no pin, wire, schema or registry id moved.
+
 
 ### NETC-46 Interpolation follow-ups from NETC-05
 

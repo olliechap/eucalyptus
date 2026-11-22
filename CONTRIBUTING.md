@@ -41,7 +41,8 @@ cargo install cargo-deny --locked --version 0.20.2
 ```
 
 Build output goes to `engine/target/`. If the repository sits in a synced folder (OneDrive,
-Dropbox), point `CARGO_TARGET_DIR` outside it. `CARGO_PROFILE_DEV_DEBUG=0` and
+Dropbox), point `CARGO_TARGET_DIR` outside it. Give each checkout or worktree its own target directory: cargo
+can link one checkout's crates into another's build when they share one (NETC-27). `CARGO_PROFILE_DEV_DEBUG=0` and
 `CARGO_INCREMENTAL=0` keep the target folder small.
 
 ## Making a change

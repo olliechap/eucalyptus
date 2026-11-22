@@ -447,6 +447,12 @@ What worked, and what cost time:
 - **The board may be unreachable.** When the `eucalyptus` MCP server does not connect, the build
   spec's status and `**Built (review).**` paragraph are the record; say in the pull request that
   the board was not updated.
+- **One target directory per checkout.** Never point two checkouts or worktrees of different
+  commits at one `CARGO_TARGET_DIR`. Cargo identifies a workspace crate by its path inside the
+  workspace and judges it fresh by file times, so a checkout whose files are older than another's
+  build links that build's crates. NETC-27's "build-dependent" failure was this
+  (`ci-logs/netc27-stale-repro.log`). `xtask ci` refuses a target directory another checkout ran
+  it in (`--shared-target` overrides); a plain `cargo test` is not checked.
 - **Never name a model** in commit messages or pull request bodies.
 
 ## Not built yet
