@@ -78,9 +78,12 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     assert_eq!(first.clients.len(), 16);
     assert_eq!(first.ticks, SHORT_S * 60);
     assert_eq!(first.seconds.len() as u64, SHORT_S);
-    // The run exercised what it judges: everyone moved, turned, pushed and fired, the server
+    // The run exercised what it judges: everyone moved, turned, met another pawn and fired, the
+    // push path ran (R151's two claims; `pushed_players` is reported, not judged), the server
     // confirmed hits, prediction was corrected, and anti-cheat ran every engine validator.
-    assert_eq!(first.end_state.pushed_players, 16);
+    if let Err(e) = first.contact_claims() {
+        panic!("{e}\n{}", first.summary());
+    }
     assert!(first.end_state.min_travel_m > 2.0);
     assert!(first.end_state.confirmed_hits > 100);
     assert!(first.correction_distances.samples > 0);
@@ -213,7 +216,17 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
     fails_on(&first, "stability", |r| r.clients[2].resyncs = 1);
     fails_on(&first, "stability", |r| r.end_state.min_travel_m = 0.5);
     fails_on(&first, "stability", |r| r.end_state.min_turn_rad = 0.05);
-    fails_on(&first, "stability", |r| r.end_state.pushed_players = 0);
+    fails_on(&first, "stability", |r| r.end_state.met_players = 0);
+    // R151's claims catch a player that met no one, too few push episodes, and no raw push.
+    let mut broken = first.clone();
+    broken.end_state.met_players = 15;
+    assert!(broken.contact_claims().is_err());
+    let mut broken = first.clone();
+    broken.encounters.episodes_total = 15;
+    assert!(broken.contact_claims().is_err());
+    let mut broken = first.clone();
+    broken.encounters.raw_push_ticks = 0;
+    assert!(broken.contact_claims().is_err());
     // Prediction (NETC-28): every client compared inside its history, at least one state for
     // every two ticks after the warm-up, and never snapped after it; a snap after it, a client
     // stuck comparing nothing inside its history, one under the floor, one that never got past

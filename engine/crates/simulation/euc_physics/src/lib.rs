@@ -41,11 +41,16 @@ mod tick_interp;
 mod types;
 mod world;
 
+/// Whether this build of `euc_physics` has the `test-faults` feature: the shipped-build cost bin
+/// (`euc_verify_bots`' `mover-cost`, R172(1)) refuses to measure a build that has it.
+#[doc(hidden)]
+pub const TEST_FAULTS: bool = cfg!(feature = "test-faults");
+
 #[cfg(feature = "tools")]
 pub use agent_surface::PhysicsSurface;
 pub use character::{
-    move_and_slide, CharacterShape, GroundInfo, KinematicCharacter, MoveHits, MoveResult,
-    MoveSettings,
+    move_and_slide, take_mover_counters, CharacterShape, GroundInfo, KinematicCharacter, MoveHits,
+    MoveResult, MoveSettings, MoverCounters,
 };
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};

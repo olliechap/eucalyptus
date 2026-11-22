@@ -398,8 +398,12 @@ pub struct EndState {
     /// Clients whose players do not match the server's, with the worst distance in metres.
     pub mismatched: Vec<(usize, f64)>,
     pub max_distance_m: f64,
-    /// Players another pushed at least once (their running push total moved).
+    /// Players another pushed at least once (their running push total moved). Reported, not
+    /// judged: the mover holds pawns at the skin, so a meeting need not push (R150, R151).
     pub pushed_players: u64,
+    /// Players that met another pawn (pushed, or held at contact): pushed at least once, or a
+    /// contact tick, the nearest pawn within two radii, a skin and 1 cm (R149, R151(1)).
+    pub met_players: u64,
     /// Ticks on which a player's push total moved, the least, median and most over the players.
     /// Reported.
     pub pushed_ticks: [u64; 3],
@@ -407,6 +411,61 @@ pub struct EndState {
     /// The furthest any player walked from its start, metres: bots that never move pass nothing.
     pub min_travel_m: f64,
     pub min_turn_rad: f32,
+}
+
+impl SoakReport {
+    /// The soak's two claims on pawn contact (R151 of
+    /// `reviews/phys25-prb-measurement-plan-review.md`), judged by the test that asserts the
+    /// exercise: every player met another pawn, and the push path ran, with at least as many push
+    /// episodes in all as there are clients and a raw character push on some tick. The floor
+    /// comes from the client count, not from any run's figures. `Err` says which failed.
+    pub fn contact_claims(&self) -> Result<(), String> {
+        let clients = self.clients.len() as u64;
+        let (e, n) = (&self.end_state, &self.encounters);
+        if e.met_players != clients {
+            return Err(format!(
+                "{} of {clients} players met another pawn",
+                e.met_players
+            ));
+        }
+        if n.episodes_total < clients || n.raw_push_ticks == 0 {
+            return Err(format!(
+                "the push path: {} push episodes for {clients} clients, {} ticks with a raw character push",
+                n.episodes_total, n.raw_push_ticks
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// How often the players met, per client, reported (PHYS-25 PR B's R149): the soak's exposure to
+/// pawn pushes and to walls, and the move report's fields (R140).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Encounters {
+    /// Least, median and most over the clients: push episodes (runs of credited push ticks, a
+    /// new one after 60 ticks without), contact ticks (the nearest pawn within two radii, a skin
+    /// and 1 cm), start overlaps (a tick starting with the nearest pawn's gap under 0).
+    pub episodes: [u64; 3],
+    pub contact_ticks: [u64; 3],
+    pub start_overlaps: [u64; 3],
+    /// Totals over the clients.
+    pub episodes_total: u64,
+    pub contact_ticks_total: u64,
+    pub start_overlaps_total: u64,
+    /// Ticks on which the step reported a raw character push, a walkable static push, a steep
+    /// static push, and both a steep static and a character push (where ACHT-12's per-wall rule
+    /// acts), totalled over the clients.
+    pub raw_push_ticks: u64,
+    pub static_push_ticks: u64,
+    pub steep_push_ticks: u64,
+    pub static_and_character_ticks: u64,
+    /// Steep pushes with a character push in the same step, and without.
+    pub steep_pressed: u64,
+    pub steep_unpressed: u64,
+    /// Every steep push without a character push over 1 mm: (frame, client, metres); the first
+    /// 64.
+    pub unpressed_over_mm: Vec<(u64, usize, f32)>,
+    pub unpressed_over_mm_count: u64,
 }
 
 /// One shot a client predicted that drew no verdict (NETC-25, reported).
@@ -532,6 +591,7 @@ pub struct SoakReport {
     pub anticheat: AntiCheatRow,
     pub detectors: Vec<String>,
     pub end_state: EndState,
+    pub encounters: Encounters,
     pub verdict_ticks: VerdictTicks,
     pub unfired_shots: UnfiredShots,
     pub verdict_breakdown: VerdictBreakdown,
@@ -673,7 +733,8 @@ impl SoakReport {
             self.anticheat.seats,
         );
         out += &format!(
-            "  players: {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            "  players: {} met another pawn, {} pushed by another (ticks pushed: least {}, median {}, most {}), {} confirmed hits, least travel {:.1} m; end state within {:.3} m\n",
+            self.end_state.met_players,
             self.end_state.pushed_players,
             self.end_state.pushed_ticks[0],
             self.end_state.pushed_ticks[1],
@@ -682,6 +743,21 @@ impl SoakReport {
             self.end_state.min_travel_m,
             self.end_state.max_distance_m,
         );
+        let e = &self.encounters;
+        out += &format!(
+            "  encounters (reported, R149): push episodes least {} median {} most {} (total {}); contact ticks {} {} {} ({}); start overlaps {} {} {} ({}); ticks with a raw character push {}, a walkable static push {}, a steep static push {} (pressed {}, unpressed {}, of them over 1 mm {}), a steep static and a character push {}\n",
+            e.episodes[0], e.episodes[1], e.episodes[2], e.episodes_total,
+            e.contact_ticks[0], e.contact_ticks[1], e.contact_ticks[2], e.contact_ticks_total,
+            e.start_overlaps[0], e.start_overlaps[1], e.start_overlaps[2], e.start_overlaps_total,
+            e.raw_push_ticks, e.static_push_ticks, e.steep_push_ticks, e.steep_pressed,
+            e.steep_unpressed, e.unpressed_over_mm_count, e.static_and_character_ticks,
+        );
+        if !e.unpressed_over_mm.is_empty() {
+            out += &format!(
+                "  steep pushes over 1 mm with no character push (frame, client, m; the first 64): {:?}\n",
+                e.unpressed_over_mm
+            );
+        }
         out += &format!(
             "  interpolation: {} starved of {} frames (reported)\n",
             sum(&|r| r.interp_starved_frames),
@@ -780,6 +856,13 @@ struct Track {
     pushed: Option<[f64; 3]>,
     pushed_ever: bool,
     pushed_ticks: u64,
+    /// R149's figures for this client.
+    last_pushed_frame: Option<u64>,
+    episodes: u64,
+    contact_ticks: u64,
+    start_overlaps: u64,
+    /// Its nearest pawn's gap at the end of the last tick.
+    gap: Option<f64>,
 }
 
 /// The per-client push trace (PHYS-25 PR B's R97, R111 and R125 of
@@ -1314,6 +1397,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         anticheat: AntiCheatRow::default(),
         detectors: Vec::new(),
         end_state: EndState::default(),
+        encounters: Encounters::default(),
         verdict_ticks: VerdictTicks::default(),
         unfired_shots: UnfiredShots::default(),
         verdict_breakdown: VerdictBreakdown::default(),
@@ -1357,6 +1441,7 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
     }
     // T0.
     let mut tracks: Vec<Track> = (0..n).map(|_| Track::default()).collect();
+    let mut encounters = Encounters::default();
     let mut push_trace = PushTrace::new(n);
     for (i, t) in tracks.iter_mut().enumerate() {
         t.t0 = counters(&scene, i);
@@ -1744,8 +1829,58 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
                     if t.pushed.is_some_and(|last| last != pushed) {
                         t.pushed_ever = true;
                         t.pushed_ticks += 1;
+                        if t.last_pushed_frame.is_none_or(|f| frame > f + 60) {
+                            t.episodes += 1;
+                        }
+                        t.last_pushed_frame = Some(frame);
                     }
                     t.pushed = Some(pushed);
+                }
+                // R149: contact with the nearest pawn, overlaps at a tick's start, and the move
+                // report's pushes (R140).
+                {
+                    let (diameter, skin) = pawn_sizes();
+                    let gap = scene
+                        .pawns
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .filter_map(|(_, &e)| server.get::<WorldTransform>(e))
+                        .map(|o| (p[0] - o.position.0.x).hypot(p[2] - o.position.0.z) - diameter)
+                        .fold(f64::INFINITY, f64::min);
+                    if t.gap.is_some_and(|g| g < 0.0) {
+                        t.start_overlaps += 1;
+                    }
+                    if gap <= skin + 0.01 {
+                        t.contact_ticks += 1;
+                    }
+                    t.gap = Some(gap);
+                    if let Some(m) = server.get::<euc_gameplay::CharacterMovement>(pawn) {
+                        let e = &mut encounters;
+                        let raw = m.raw_pushed_out != euc_math::Vec3::ZERO;
+                        let walkable = m.static_pushed_out != euc_math::Vec3::ZERO;
+                        let steep = m.steep_pushed_out != euc_math::Vec3::ZERO;
+                        e.raw_push_ticks += u64::from(raw);
+                        e.static_push_ticks += u64::from(walkable);
+                        e.steep_push_ticks += u64::from(steep);
+                        // Steep only: the floor re-seats the pawn with a walkable push about
+                        // every tick, so counting it would make this the raw count.
+                        e.static_and_character_ticks += u64::from(raw && steep);
+                        if steep {
+                            if raw {
+                                e.steep_pressed += 1;
+                            } else {
+                                e.steep_unpressed += 1;
+                                let len = m.steep_pushed_out.length();
+                                if len > 1e-3 {
+                                    e.unpressed_over_mm_count += 1;
+                                    if e.unpressed_over_mm.len() < 64 {
+                                        e.unpressed_over_mm.push((frame, i, len));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 let buttons = soak::script(i, frame);
                 let on_ground = p[1] < 0.05;
@@ -1954,11 +2089,27 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
     }
     report.end_state.pushed_players = tracks.iter().filter(|t| t.pushed_ever).count() as u64;
+    report.end_state.met_players = tracks
+        .iter()
+        .filter(|t| t.pushed_ever || t.contact_ticks > 0)
+        .count() as u64;
     let mut ticks_pushed: Vec<u64> = tracks.iter().map(|t| t.pushed_ticks).collect();
     ticks_pushed.sort_unstable();
     if let (Some(&least), Some(&most)) = (ticks_pushed.first(), ticks_pushed.last()) {
         report.end_state.pushed_ticks = [least, ticks_pushed[ticks_pushed.len() / 2], most];
     }
+    let spread = |f: &dyn Fn(&Track) -> u64| {
+        let mut v: Vec<u64> = tracks.iter().map(f).collect();
+        v.sort_unstable();
+        match (v.first(), v.last()) {
+            (Some(&a), Some(&b)) => ([a, v[v.len() / 2], b], v.iter().sum()),
+            _ => ([0; 3], 0),
+        }
+    };
+    (encounters.episodes, encounters.episodes_total) = spread(&|t| t.episodes);
+    (encounters.contact_ticks, encounters.contact_ticks_total) = spread(&|t| t.contact_ticks);
+    (encounters.start_overlaps, encounters.start_overlaps_total) = spread(&|t| t.start_overlaps);
+    report.encounters = encounters;
     push_trace.print();
     report.end_state.confirmed_hits = confirmed_hits;
     report.end_state.min_travel_m = tracks
@@ -2240,12 +2391,12 @@ pub fn judge(report: &mut SoakReport) {
             );
         }
         let e = &report.end_state;
-        if e.min_travel_m < 1.0 || e.min_turn_rad < 0.1 || e.pushed_players == 0 {
+        if e.min_travel_m < 1.0 || e.min_turn_rad < 0.1 || e.met_players == 0 {
             fail(
                 "stability",
                 format!(
-                    "the players did not play: least travel {:.2} m, least turn {:.2} rad, {} pushed another",
-                    e.min_travel_m, e.min_turn_rad, e.pushed_players
+                    "the players did not play: least travel {:.2} m, least turn {:.2} rad, {} met another",
+                    e.min_travel_m, e.min_turn_rad, e.met_players
                 ),
             );
         }

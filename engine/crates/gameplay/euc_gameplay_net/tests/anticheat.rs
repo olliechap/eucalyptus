@@ -1182,14 +1182,20 @@ fn wall_script(i: usize, t: u64) -> &'static [&'static str] {
 }
 
 /// ACHT-12: an honest pawn squeezing along a wall past pawns that stand a little inside its
-/// line. The controller pushes it out of each pawn, at a slant, and the wall pushes it back in
-/// the same step; reporting the whole push out of the pawn left the wall's push back, and the
-/// slide along the wall, in its own motion (the 16-client net soak's six findings).
+/// line. The controller before PHYS-25 PR B (`faults::set_mover_off`, `EUC_PHYSICS_BEFORE=phys25`)
+/// pushes it out of each pawn, at a slant, and the wall pushes it back in the same step;
+/// reporting the whole push out of the pawn left the wall's push back, and the slide along the
+/// wall, in its own motion (the 16-client net soak's six findings). The pinch is 1 cm narrower
+/// than the pawn: today's cast passed into that overlap. The mover keeps pawns solid at
+/// skin − τ, so pawn 0 stops at the first pawn, clean (R86 of
+/// `reviews/phys25-prb-measurement-plan-review.md`); the push coverage is
+/// [`a_pawn_overlapped_against_a_wall_walks_out_clean`]'s.
 #[test]
 fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
-    let end = |static_last_off: bool, pair_off: bool| {
+    let end = |static_last_off: bool, pair_off: bool, mover_off: bool| {
         let was_static_last = euc_physics::faults::set_static_last_off(static_last_off);
         let was_pair = euc_physics::faults::set_capsule_pair_off(pair_off);
+        let was_mover = euc_physics::faults::set_mover_off(mover_off);
         let mut scene = Scene::with(
             4,
             CLEAN,
@@ -1208,38 +1214,352 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
         scene.frames(240);
         euc_physics::faults::set_static_last_off(was_static_last);
         euc_physics::faults::set_capsule_pair_off(was_pair);
-        let end = scene
-            .server_world
-            .lock()
-            .unwrap()
-            .get::<ServerMotion>(p)
-            .copied()
-            .unwrap();
-        (watch, end)
+        euc_physics::faults::set_mover_off(was_mover);
+        let w = scene.server_world.lock().unwrap();
+        let end = w.get::<ServerMotion>(p).copied().unwrap();
+        let first = w.get::<ServerMotion>(pawn(&scene, 1)).copied().unwrap();
+        drop(w);
+        (watch, (end, first))
     };
-    let (watch, now) = end(false, false);
-    // With the whole push reported, 12 samples were over (4.24 m/s against 4.2).
+    let _ = euc_physics::take_mover_counters();
+    let (watch, (now, first)) = end(false, false, false);
+    let counters = euc_physics::take_mover_counters();
     assert_eq!(
         watch.count(ViolationKind::Movement, Severity::Review),
         0,
         "{}",
         watch.summary()
     );
-    // ACHT-12 changed only what is reported, never where the pawn went (its C1). PHYS-21 moves
-    // it: the wall is resolved last, so the pawn ends each pinch outside the wall and squeezes
-    // past all three 1.2 cm less far. As main had it before PHYS-21 and PHYS-22 (the pin
-    // proof's switches) it ends where it did.
+    // R86: it stops at or beyond skin − τ of the first pawn, with no push out of the wall on any
+    // tick, on the server or in any client's prediction (the floor re-seats pawns whose height
+    // the 2⁻¹⁰ m wire grid puts under the skin, with or without the mover).
+    let shape = euc_physics::CharacterShape::default();
+    let (x1, z1) = (first.feet.0.x, first.feet.0.z);
+    let gap = (now.feet.0.x - x1).hypot(now.feet.0.z - z1) - 2.0 * f64::from(shape.radius);
+    assert!(
+        gap >= f64::from(shape.skin) - 1e-4 - 1e-6,
+        "end gap {gap} to the first pawn at {first:?}"
+    );
+    assert_eq!(counters.steep_static_pushes, 0, "{counters:?}");
+    // The mover: pawn 0 stops at the first pawn, at the skin, with no overlap to push out of.
     assert_eq!(
         (now.feet.0.x, now.feet.0.z),
-        (-3.4365234375, 0.0),
+        (-11.7041015625, 0.0),
         "{now:?}"
     );
-    let (_, before) = end(true, true);
+    // The controller before PR B, bit for bit (R86): ACHT-12 changed only what is reported;
+    // PHYS-21 resolves the wall last, so the pawn ends each pinch outside the wall and squeezes
+    // past all three 1.2 cm less far than before PHYS-21 and PHYS-22.
+    let (watch, (before, _)) = end(false, false, true);
+    assert_eq!(
+        watch.count(ViolationKind::Movement, Severity::Review),
+        0,
+        "{}",
+        watch.summary()
+    );
+    assert_eq!(
+        (before.feet.0.x, before.feet.0.z),
+        (-3.4365234375, 0.0),
+        "{before:?}"
+    );
+    let (_, (before, _)) = end(true, true, true);
     assert_eq!(
         (before.feet.0.x, before.feet.0.z),
         (-3.4248046875, 0.0),
         "{before:?}"
     );
+}
+
+/// The lane D crossing's case: its start, its yaw, and whether it sprints.
+static SEAM_CASE: std::sync::Mutex<(f64, f64, f32, bool)> =
+    std::sync::Mutex::new((0.0, -5.0, std::f32::consts::PI, false));
+
+fn seam_place(_: usize) -> (euc_math::WorldPos, f32) {
+    let (x, z, yaw, _) = *SEAM_CASE.lock().unwrap();
+    (euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z)), yaw)
+}
+
+fn seam_script(_: usize, t: u64) -> &'static [&'static str] {
+    let sprint = SEAM_CASE.lock().unwrap().3;
+    match (t, sprint) {
+        (0..20, _) => &[],
+        (_, false) => &["move_forward"],
+        (_, true) => &["move_forward", "sprint"],
+    }
+}
+
+/// R79(9) of `reviews/phys25-prb-measurement-plan-review.md`, the PHYS-25 WP's scripted seam
+/// crossing: lane D's floor meets the course's main floor flush at z = −3 (two cuboids). A pawn
+/// walks and sprints across the seam at 0°, ±30° and ±60° to its normal, and slides along it
+/// with its feet on the seam. On the server, every tick: no vertical displacement over 1e-4 m,
+/// no horizontal speed lost over 1% against the steady speed before the seam, no static push at
+/// the seam (none across it, none steep, and none over 2⁻¹⁰ m), and no movement `Review`. The
+/// floor's re-seat is expected and allowed: a static push straight up of about 0.00047 m every
+/// tick, on flat floor as much as at the seam, which the wire grid's 2⁻¹⁰ m rounding leaves.
+#[test]
+fn crossing_lane_ds_floor_seam_is_smooth_and_clean() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let yaws = [0.0f32, 30.0, -30.0, 60.0, -60.0];
+    let mut cases: Vec<(String, (f64, f64, f32, bool))> = Vec::new();
+    for sprint in [false, true] {
+        for d in yaws {
+            // Facing +Z is a yaw of π; the start is 2 m before the seam along the heading.
+            let yaw = PI + d.to_radians();
+            cases.push((
+                format!("across at {d}°, sprint {sprint}"),
+                (0.0, -5.0, yaw, sprint),
+            ));
+        }
+        cases.push((
+            format!("along the seam, sprint {sprint}"),
+            (-12.0, -3.0, -FRAC_PI_2, sprint),
+        ));
+    }
+    for (name, case) in cases {
+        *SEAM_CASE.lock().unwrap() = case;
+        let mut scene = Scene::with(
+            1,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: arm_server,
+                client: arm_client,
+                place: Some(seam_place),
+                script_for: Some(seam_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let p = pawn(&scene, 0);
+        let mut track: Vec<(euc_math::DVec3, euc_math::Vec3, euc_math::Vec3)> = Vec::new();
+        for _ in 0..140 {
+            scene.frames(1);
+            let w = scene.server_world.lock().unwrap();
+            let m = w.get::<ServerMotion>(p).copied().unwrap();
+            let c = w.get::<CharacterMovement>(p).unwrap();
+            if track.last().is_none_or(|l| l.0 != m.feet.0) || track.len() < 2 {
+                track.push((m.feet.0, c.static_pushed_out, c.steep_pushed_out));
+            }
+        }
+        assert_eq!(
+            watch.count(ViolationKind::Movement, Severity::Review),
+            0,
+            "{name}: {}",
+            watch.summary()
+        );
+        let speed = |i: usize| {
+            let (a, b) = (track[i - 1].0, track[i].0);
+            (b.x - a.x).hypot(b.z - a.z)
+        };
+        let seam = -3.0;
+        let near = |z: f64| (z - seam).abs() < 0.6;
+        // The steady speed: the moving ticks before the seam's neighbourhood, after the start.
+        let moving: Vec<usize> = (1..track.len()).filter(|&i| speed(i) > 1e-3).collect();
+        assert!(moving.len() > 30, "{name}: {} moving ticks", moving.len());
+        let steady = speed(
+            moving[moving.len() / 4]
+                .max(moving[0] + 20)
+                .min(*moving.last().unwrap()),
+        );
+        let (mut worst_dy, mut worst_loss, mut pushes) = (0.0f64, 0.0f64, 0u32);
+        let along = name.starts_with("along");
+        for &i in &moving[moving.len() / 4..] {
+            let (a, b) = (track[i - 1].0, track[i].0);
+            if along || near(a.z) || near(b.z) {
+                worst_dy = worst_dy.max((b.y - a.y).abs());
+                worst_loss = worst_loss.max(1.0 - speed(i) / steady);
+                // The floor re-seats a pose the 2⁻¹⁰ m wire grid put under the skin, straight up,
+                // on every tick on or off the seam; anything across, steep or larger is the seam's.
+                let (st, steep) = (track[i].1, track[i].2);
+                pushes += u32::from(
+                    st.x.hypot(st.z) > 1e-6 || st.y > 1.0 / 1024.0 || steep != euc_math::Vec3::ZERO,
+                );
+            }
+        }
+        let crossed = track.iter().any(|t| t.0.z > seam + 0.5) && track[0].0.z < seam - 0.5;
+        println!(
+            "{name}: steady {steady:.6} m/tick, worst |dy| {worst_dy:.3e} m, worst speed loss {:.4}%, ticks with a static push at the seam other than the floor re-seating {pushes}, crossed {crossed}",
+            worst_loss * 100.0
+        );
+        assert!(along || crossed, "{name}: never crossed the seam");
+        assert!(worst_dy <= 1e-4, "{name}: vertical displacement {worst_dy}");
+        assert!(worst_loss <= 0.01, "{name}: speed loss {worst_loss}");
+        assert_eq!(pushes, 0, "{name}: a static push at the seam");
+    }
+}
+
+/// R91, R101 and R103: pawn 0 against the wall, overlapped where it stands, as a correction
+/// would leave it. Layout 0: a pawn abreast 1 cm inside it; layout 1: abreast 3 cm inside;
+/// layout 2: abreast 1 cm, and two more 3 cm inside behind it, straight and at a slant;
+/// layout 3: pawn 0 1 cm inside the wall's skin and a pawn abreast 1 cm inside it, held by a
+/// second wall so pawn 0's step pushes it into the first. Pawn 0 walks out along the wall.
+static OVERLAP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static OVERLAP_SCENES: Mutex<()> = Mutex::new(());
+
+/// Layout 3's second wall: a 2 m block north of the partner, its face at the partner's skin,
+/// so the partner cannot give way and pawn 0's own step pushes it into the south wall.
+fn overlap_lane(world: &mut World) {
+    wall_lane(world);
+    if OVERLAP.load(std::sync::atomic::Ordering::SeqCst) == 3 {
+        let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+        let face = 0.68 + 0.37;
+        euc_gameplay::harness::GreyboxBuilder::new()
+            .block(wp(-15.0, 0.0, face), wp(-13.0, 2.5, face + 1.0), 0)
+            .spawn(world);
+    }
+}
+
+fn overlap_server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    overlap_lane(world);
+    arm_server(world, reg, pawns);
+}
+
+fn overlap_client(world: &mut World) {
+    overlap_lane(world);
+    arm_client(world);
+}
+
+fn overlap_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let wp = |x, z| euc_math::WorldPos(euc_math::DVec3::new(x, 0.0, z));
+    let face = euc_gameplay::harness::FACE_PLUS_X;
+    // Centre distances for 1 and 3 cm inside two radii, 0.70 m.
+    let slant = |dx: f64, d: f64| (d * d - dx * dx).sqrt();
+    match (OVERLAP.load(std::sync::atomic::Ordering::SeqCst), i) {
+        (3, 0) => (wp(-14.0, -0.01), face),
+        (3, 1) => (wp(-14.0, 0.68), face),
+        (_, 0) => (wp(-14.0, 0.0), face),
+        (1, 1) => (wp(-14.0, 0.67), face),
+        (0 | 2, 1) => (wp(-14.0, 0.69), face),
+        (2, 2) => (wp(-14.3, slant(0.3, 0.67)), face),
+        (2, _) => (wp(-14.67, 0.0), face),
+        // Layouts 0, 1 and 3 have one overlapping pawn; the rest stand well away.
+        (_, i) => (wp(-14.0 - 3.0 * i as f64, 6.0), face),
+    }
+}
+
+fn overlap_script(i: usize, t: u64) -> &'static [&'static str] {
+    match (i, t) {
+        (0, 0..120) => &["move_forward"],
+        _ => &[],
+    }
+}
+
+/// R91, R101 to R104: the push a correction leaves is credited by ACHT-12's rule. In each
+/// layout pawn 0 starts overlapped against the wall and walks out along it, with no `Review`,
+/// and ends at its pinned position. Each partner takes a push of at least 1 mm; pawn 0 does in
+/// layouts 2 and 3 (in layouts 0 and 1 its push is under the rule's 1e-6 m cutoff, so its credit
+/// is not exercised there, R104). The credit rule only reports (R102): with the merged rule
+/// (`set_wall_credit_off`) every pawn ends bit for bit where it did, and in layout 3 the two
+/// rules credit pawn 0 differently and the rule's pass found the wall opposing its push.
+/// Half again the walk on top (a raw write each step) is caught.
+#[test]
+fn a_pawn_overlapped_against_a_wall_walks_out_clean() {
+    let _scenes = OVERLAP_SCENES.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |gain: f32, credit_off: bool| {
+        let was = euc_physics::faults::set_wall_credit_off(credit_off);
+        let mut scene = Scene::with(
+            4,
+            CLEAN,
+            false,
+            with_anticheat(Setup {
+                server: overlap_server,
+                client: overlap_client,
+                place: Some(overlap_place),
+                script_for: Some(overlap_script),
+                ..Setup::pawn()
+            }),
+        );
+        scene.connect_and_own();
+        let watch = Watch::attach(&mut scene);
+        let p = pawn(&scene, 0);
+        let extra = gain * MovementParams::default().walk_speed / 60.0;
+        let mut pushed = [0.0f64; 4];
+        let _ = euc_physics::faults::take_credit_opposed();
+        for _ in 0..180 {
+            scene.frame();
+            let mut w = scene.server_world.lock().unwrap();
+            for (k, got) in pushed.iter_mut().enumerate() {
+                if let Some(m) = w.get::<ServerMotion>(pawn(&scene, k)) {
+                    *got = got.max(m.pushed.length());
+                }
+            }
+            if extra > 0.0
+                && let Some(mut n) = w.get::<NetPawn>(p).copied()
+            {
+                n.x += extra;
+                w.insert(p, n).unwrap();
+            }
+        }
+        euc_physics::faults::set_wall_credit_off(was);
+        let opposed = euc_physics::faults::take_credit_opposed();
+        let w = scene.server_world.lock().unwrap();
+        let end = w.get::<ServerMotion>(p).copied().unwrap();
+        let ends: Vec<_> = (0..4)
+            .map(|k| w.get::<ServerMotion>(pawn(&scene, k)).map(|m| m.feet))
+            .collect();
+        (watch, pushed, end, ends, opposed)
+    };
+    // Pawn 0's end in each layout, and how many pawns overlap it.
+    let pins = [
+        ((-6.0576171875, 0.0), 2),
+        ((-6.0576171875, 0.0), 2),
+        ((-6.0166015625, 0.0), 4),
+        ((-6.033203125, 0.0), 2),
+    ];
+    for (layout, &(pin, overlapping)) in pins.iter().enumerate() {
+        OVERLAP.store(layout, std::sync::atomic::Ordering::SeqCst);
+        let (watch, pushed, end, ends, opposed) = run(0.0, false);
+        assert_eq!(
+            watch.count(ViolationKind::Movement, Severity::Review),
+            0,
+            "layout {layout}: {}",
+            watch.summary()
+        );
+        // The partners have no wall, so their credit is their push: each at least 1 mm.
+        // Pawn 0's push, against the wall, is credited only along it, so its own `c` is
+        // checked through the rule's opposed branch below (layout 3).
+        for (k, got) in pushed.iter().enumerate().take(overlapping).skip(1) {
+            assert!(
+                *got >= 1e-3,
+                "layout {layout}: pawn {k} took a push of {got} m"
+            );
+        }
+        assert_eq!(
+            (end.feet.0.x, end.feet.0.z),
+            pin,
+            "layout {layout}: {end:?}"
+        );
+        let (watch, merged, _, merged_ends, _) = run(0.0, true);
+        assert_eq!(
+            watch.count(ViolationKind::Movement, Severity::Review),
+            0,
+            "layout {layout}, the merged rule: {}",
+            watch.summary()
+        );
+        assert_eq!(
+            ends, merged_ends,
+            "layout {layout}: the merged rule moved a pawn"
+        );
+        if layout == 3 {
+            assert!(
+                opposed.0 > 0 && opposed.1 >= 1e-3,
+                "layout 3: the opposed branch ran {} times, its longest push {} m",
+                opposed.0,
+                opposed.1
+            );
+            assert_ne!(
+                pushed[0], merged[0],
+                "layout 3: the rules credit pawn 0 alike"
+            );
+        }
+        let (watch, _, _, _, _) = run(0.5, false);
+        assert!(
+            watch.count(ViolationKind::Movement, Severity::Review) > 0,
+            "layout {layout}: the gain: {}",
+            watch.summary()
+        );
+    }
 }
 
 /// The abuse cases' geometry (ACHT-12's C4), chosen before a scene is built: 0 to 2 a pawn held

@@ -132,6 +132,16 @@ pub struct MoveResult {
     /// between nothing and the push (ACHT-12, the 2026-11-15 rule; see `kept_character_push`).
     /// Only this report changes; where the capsule ends does not.
     pub character_push: Vec3,
+    /// [`Self::character_push`] before the credit rule: the whole push out of other characters'
+    /// colliders, whatever the walls did. Report only (PHYS-25's R140): it tells a pawn pressing
+    /// this one into a wall from a wall's pop out of its own skin.
+    pub raw_character_push: Vec3,
+    /// The depenetration's pushes out of static bodies the controller can walk on (floors,
+    /// ramps), summed. Report only (R140).
+    pub static_push: Vec3,
+    /// Its pushes out of static bodies too steep to walk on (walls), summed: a move that ended
+    /// inside a wall's skin is popped out by this much at the next move. Report only (R140).
+    pub steep_static_push: Vec3,
     /// The part that pushed it out of a kinematic body that is not a character (a door, a
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is
     /// the character's own move, as when it stands up into a low ceiling or shoves a prop.
@@ -182,9 +192,25 @@ fn static_last_off() -> bool {
 /// out of static bodies in order.
 #[derive(Default)]
 struct Pushes {
+    raw_character: Vector,
     character: Vector,
     mover: Vector,
     statics: StaticPushes,
+}
+
+impl Pushes {
+    /// The static pushes summed, walkable and steep apart (R140).
+    fn static_sums(&self) -> (Vec3, Vec3) {
+        let (mut walkable, mut steep) = (Vector::ZERO, Vector::ZERO);
+        for s in self.statics.as_slice() {
+            if s.steep {
+                steep += s.normal * s.amount;
+            } else {
+                walkable += s.normal * s.amount;
+            }
+        }
+        (m3(walkable), m3(steep))
+    }
 }
 
 /// One push out of a static body in a depenetration: the contact's unit normal (out of the
@@ -263,6 +289,9 @@ pub(crate) fn kept_character_push(c: Vector, statics: &[StaticPush]) -> Vector {
         .iter()
         .fold(Vector::ZERO, |t, s| t + s.normal * s.amount);
     let (mut r, opposing) = across(Vector::new(c.x, 0.0, c.z), statics);
+    if opposing.contains(&true) {
+        count_credit_opposed(len);
+    }
     let zero = if face_noise_off() {
         let allowance = tilt_allowance(statics);
         note_allowance(allowance);
@@ -349,12 +378,30 @@ fn across(mut r: Vector, statics: &[StaticPush]) -> (Vector, [bool; 8]) {
 }
 
 #[cfg(feature = "test-faults")]
+fn count_credit_opposed(len: f32) {
+    crate::faults::count_credit_opposed(len);
+}
+
+#[cfg(not(feature = "test-faults"))]
+fn count_credit_opposed(_: f32) {}
+
+#[cfg(feature = "test-faults")]
 fn count_credit_zeroed() {
     crate::faults::count_credit_zeroed();
 }
 
 #[cfg(not(feature = "test-faults"))]
 fn count_credit_zeroed() {}
+
+#[cfg(feature = "test-faults")]
+fn mover_off() -> bool {
+    crate::faults::mover_off()
+}
+
+#[cfg(not(feature = "test-faults"))]
+fn mover_off() -> bool {
+    false
+}
 
 #[cfg(feature = "test-faults")]
 fn face_noise_off() -> bool {
@@ -414,6 +461,12 @@ fn credit(c: Vector, statics: &StaticPushes) -> Vector {
     kept_character_push(c, statics.as_slice())
 }
 
+thread_local! {
+    /// `depenetrate`'s contact buffer.
+    static CONTACTS: std::cell::Cell<Vec<(f32, Vector, ColliderHandle, PushSource)>> =
+        const { std::cell::Cell::new(Vec::new()) };
+}
+
 /// A ground probe: the surface below and the gap between it and the capsule.
 struct Ground {
     hit: SweepHit,
@@ -425,6 +478,7 @@ impl Ctx<'_> {
     /// Pure geometric sweep. The skin is kept by backing off from the hit, not by the cast,
     /// because casts that start inside a target distance are not reliable.
     fn cast(&self, center: Vector, dir: Vector, dist: f32) -> Option<SweepHit> {
+        mover::count(|c| c.casts += 1);
         self.query.sweep_local(
             &self.capsule,
             &Pose::from_translation(center),
@@ -473,15 +527,17 @@ impl Ctx<'_> {
         let mut statics = StaticPushes::default();
         let mut soft = 0.0f32;
         let mut used_all = true;
+        // The contact buffer is kept on the thread, so a warm move allocates nothing (R84(1)).
+        let mut contacts = CONTACTS.with(std::cell::Cell::take);
         for _ in 0..4 {
-            let contacts = self.query.contacts_local(
+            self.query.contacts_local(
                 &inner,
                 &Pose::from_translation(center),
                 want,
                 &self.filter,
+                &mut contacts,
             );
-            let Some((dist, n, _, source)) = contacts.into_iter().find(|c| c.0 < want - 1e-4)
-            else {
+            let Some(&(dist, n, _, source)) = contacts.iter().find(|c| c.0 < want - 1e-4) else {
                 used_all = false;
                 break;
             };
@@ -501,21 +557,28 @@ impl Ctx<'_> {
                     pushes.mover += n * push;
                     soft += push;
                 }
-                PushSource::Static => statics.push(n, push, !self.walkable(n)),
+                PushSource::Static => {
+                    mover::count(|c| {
+                        c.static_pushes += 1;
+                        c.steep_static_pushes += u64::from(!self.walkable(n));
+                    });
+                    statics.push(n, push, !self.walkable(n));
+                }
             }
         }
         if (soft > 0.0 || used_all) && !static_last_off() {
             let mut budget = budget + soft;
             for _ in 0..4 {
-                let contacts = self.query.contacts_local(
+                self.query.contacts_local(
                     &inner,
                     &Pose::from_translation(center),
                     want,
                     &self.filter,
+                    &mut contacts,
                 );
                 // Sorted by depth, then collider: the first static one is the deepest.
-                let Some((dist, n, _, _)) = contacts
-                    .into_iter()
+                let Some(&(dist, n, _, _)) = contacts
+                    .iter()
                     .find(|c| c.3 == PushSource::Static && c.0 < want - 1e-4)
                 else {
                     break;
@@ -526,11 +589,19 @@ impl Ctx<'_> {
                 }
                 center += n * push;
                 budget -= push;
+                mover::count(|c| {
+                    c.static_pushes += 1;
+                    c.steep_static_pushes += u64::from(!self.walkable(n));
+                });
                 statics.push(n, push, !self.walkable(n));
             }
         }
+        CONTACTS.with(|c| c.set(contacts));
+        pushes.raw_character = pushes.character;
         pushes.character = credit(pushes.character, &statics);
         pushes.statics = statics;
+        #[cfg(feature = "test-faults")]
+        crate::faults::record_depenetration(statics, pushes.raw_character);
         (center, pushes)
     }
 
@@ -622,6 +693,9 @@ pub fn move_and_slide(
         position: from,
         displacement: Vec3::ZERO,
         character_push: Vec3::ZERO,
+        raw_character_push: Vec3::ZERO,
+        static_push: Vec3::ZERO,
+        steep_static_push: Vec3::ZERO,
         mover_push: Vec3::ZERO,
         grounded: None,
         hit_steep: false,
@@ -648,6 +722,9 @@ pub fn move_and_slide(
     };
     let lift = UP * shape.center_height();
     let (mut center, pushes) = ctx.depenetrate(start + lift);
+    if !mover_off() {
+        return mover::move_and_slide(&ctx, start, lift, desired, settings, (center, pushes));
+    }
     let was_grounded = ctx
         .ground(center, ctx.skin + GROUND_PROBE)
         .is_some_and(|g| g.walkable);
@@ -726,10 +803,14 @@ pub fn move_and_slide(
         });
 
     let feet = center - lift;
+    let (static_push, steep_static_push) = pushes.static_sums();
     MoveResult {
         position: query.world(feet),
         displacement: m3(feet - start),
         character_push: m3(pushes.character),
+        raw_character_push: m3(pushes.raw_character),
+        static_push,
+        steep_static_push,
         mover_push: m3(pushes.mover),
         grounded,
         hit_steep,
@@ -737,6 +818,15 @@ pub fn move_and_slide(
         hits,
     }
 }
+
+#[cfg(test)]
+mod grader;
+mod mover;
+#[cfg(test)]
+mod rows;
+#[cfg(test)]
+mod unit;
+pub use mover::{take_counters as take_mover_counters, MoverCounters};
 
 #[cfg(test)]
 mod tests {

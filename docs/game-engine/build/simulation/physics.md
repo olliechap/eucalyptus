@@ -958,7 +958,7 @@ fixed-input regression tests; no PR has to change them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | doing |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | review |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -980,7 +980,7 @@ the next step; when the wish turns away from the wall, the pop and the move add
 adc4e15a, a crouched walk 20° into a wall that then turns away, ends 11.7 mm inside the skin
 and reads 2.130 m/s, one `Review` (`ci-logs/phys25-glance-on-main.log`). `gate.net_soak` stays
 red until it lands. Its done criterion includes the movement `Review` row of `gate.net_soak_udp` (the soak
-over real UDP, MCP-23), which carries `known_red: "PHYS-25"` until then. Filed by the
+over real UDP, MCP-23), which carried `known_red: "PHYS-25"` until PR B took it off. Filed by the
 2026-11-15 addendum of `reviews/acht12-plan-review.md` (B3). PHYS-24 does not fix it: it
 changes the query's shape, not the controller's backoff.
 
@@ -989,7 +989,9 @@ within `skin` and stop short along the move, or cast far enough to cover the bac
 operations on every platform; an open field makes no extra query.
 
 **Pins.** Class B under PHYS-21's proof, with its own `test-faults` switch: pins with a
-character sliding along a wall move. Class A as in PHYS-21.
+character sliding along a wall move. Class A as in PHYS-21. PR B's pins and their classes follow R87 of
+`reviews/phys25-prb-measurement-plan-review.md`: old, new and attribution in
+`ci-logs/phys25-prb-pins.md`, every old value restored under `EUC_PHYSICS_BEFORE=phys25`.
 
 **Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
 squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
@@ -998,7 +1000,9 @@ to `skin − τ` (C1 to C5), with the gate soaks. PR B depends on PHYS-29, and b
 final-check zeroing printed with tick and client, none within the validator window of a
 `Review`, plus the same A/B soak under `EUC_PHYSICS_BEFORE=phys25` (ruling 7 of
 `reviews/phys24-pr443-review.md`); PHYS-24's 0 `Review` does not stand in for PR B's own
-attribution of the two `Review`s at ticks 32234 and 13721.
+attribution of the two `Review`s at ticks 32234 and 13721. PR B's merge requires K1, H12 and J8 of
+`reviews/phys32-pr480-review.md` (ruled into R51 of
+`reviews/phys25-prb-measurement-plan-review.md`).
 
 **Built (PR A, the credit rule, C6).** The final check covers only steep opposing contacts
 (`StaticPush::steep`, set by `depenetrate` from the controller's walkable test), with tolerance
@@ -1065,9 +1069,73 @@ no pawn push and real inputs (`r125-udp-9a647747-diag.log`). The first UDP run's
 loopback seed 3: tick 17385 clean with the mover and present bit for bit under `phys25`. It also
 gains the class of every UDP movement `Review`, traced with the soak's review window. PR B also makes `MoveResult` and
 `CharacterMovement` report, read-only, the depenetration's static pushes with their steep flags and
-the raw character push. With those, a wall pop can be told from a pawn pressing the client into a
-wall without a diagnostic (R140). If PR B slips, that report becomes its own PHYS WP. The UDP
-gate's `known_red` label for movement `Review`s comes off when PR B lands.
+the raw character push (`MoveResult::raw_character_push`, `static_push` and `steep_static_push`,
+summed per step in `CharacterMovement`'s `raw_pushed_out`, `static_pushed_out` and
+`steep_pushed_out`). With those, a wall pop can be told from a pawn pressing the client into a
+wall without a diagnostic (R140). `phys25_pawns.rs`'s
+`the_move_report_tells_a_wall_pop_from_a_pawn_press` pins the report bit for bit (R143). If PR B slips, that report becomes its own PHYS WP. The UDP
+gate's `known_red` label for movement `Review`s came off with PR B (2317d7c1).
+
+**Built (PR B, review).** The mover, as the statement in the module spec ("The character
+mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
+`reviews/phys25-prb-measurement-plan-review.md` to Addendum 21. Evidence is in
+`ci-logs/phys25-prb/`:
+- **Rows and grader.** All 17 rows pass, and the debug-on run passes (50 tests).
+- **Pins.** The R87 run passes with no pin moved (`ci-logs/phys25-prb-pins.md` §3c).
+- **Mutations.** `mutations-3da60dc7.md`: every mutant is caught except 6, 8, 27 and 30, each
+  argued in writing. Mutant 30's equivalence argument rests on the ρ(P) bound, for the PR review.
+- **The proven shortcut (Addendum 19).** At the skin and approaching, a part stops the move
+  at t = 0 only when an upper bound proves the path reaches skin − τ within the step. It is
+  bit-identical to the build without it (mutant 40), and it keeps the open field at 3 part-queries.
+- **The I1 screen (R162, R163).** ρ(n_p, P) did not bound a line's shift when the axes' ulps
+  differ, so I1 could break by up to about 4e-5 m at x and z near 1,000 m. Each line now moves to
+  P by its own u·(P − E), less SLOPE_PAD·|P − E| and a derived ε of 1e-9 (41a3936a).
+  - Tests: a predicate test, a 100,000-case property test (0 bad accepts; the old screen makes
+    896), and mutants 3, 42, 43 and 44, each caught.
+  - The grader measures every screened part at P.
+  - Outputs are equal in every row and in the loopback soak; only cost counters moved
+    (`screen-differences-c1780e09.md`).
+- **Lever 3** (R84's third lever) is out of PR B, as ruled; its trace is `lever3-trace-d5b092c6.log`.
+- **Soaks** at 0bed9799, both arms:
+  - Loopback seeds 1 to 3 pass with the mover. Under `phys25`, seed 3 keeps tick 17385's
+    `Review` bit for bit, and with the mover it is clean.
+  - R149's test passes. The mover's push episodes are 82%, 87% and 80% of phys25's, and its
+    contact ticks 91%, 104% and 96%. The mover's steep pops are all pressed (0 unpressed over
+    1 mm), against 1,635 to 2,612 unpressed in phys25.
+  - Correction p99 is 0.484, 0.463 and 0.489 m against 0.421, 0.435 and 0.400 m, which does not
+    rise over 10% on all three seeds.
+  - UDP seed 1 passes in both arms, with server tick p99 2.7 ms. An earlier UDP run that hit a
+    181 ms host stall is kept as `-run1-host-stall`.
+- **R168's gate (Addendum 21).** Approaching, with `reaches`, a part also stops at t = 0 when
+  every t up to where an upper bound reaches the skin assigns the start's pose. The bound uses
+  PHYS-32's `witness_rel`, a point of the part relative to the capsule's centre, so it carries no
+  pose-sized pad (9f9d99c4). Every gate stop is classed in the rows against detection without
+  it (`gate-differences-2ccb6e7d.md`): 0 at another pose or on a clear part in every row, the
+  rest the same stop or (γ) the same pose at another t, and 4 of R26's 100,000 paths (class ε,
+  accepted by Addendum 22) where detection without the gate ends a proven prefix; with a raised
+  budget it places at s0, checked in every row and by a unit test on the four. The loopback soak's outputs are equal.
+  Mutant 45 (a fixed 6e-5) fails rows A, Q9 controller and R26; mutant 46 turns it off. It takes
+  the crowd of 16's capsule queries from 9.53 to 7.02 per pawn-tick at 0 m and from 11.51 to
+  8.45 at 1,000 m.
+- **Cost (R84, R164, R170)** at 9f9d99c4, at load under 1 (R167): `bench-cost-9f9d99c4.log`
+  (paired, the per-class trace and each run's ratio range) and `bench-shipped-9f9d99c4.log`
+  (the shipped `mover-cost`, which checks `euc_physics::TEST_FAULTS`). There are 0 warm
+  allocations in every scene. As multiples of today's (mean, p99, replay):
+  - **Valve uses (R170(1)), cause: capsule neighbours pressing at the skin go to `bound_part`
+    (no face lines):** the crowd of 16 at 0 m (2.79, 2.28, 1.82), the crowd of 150 at 0 m p99
+    (1.72, 2.10, 1.59), and the mean and p99 of the crowds at 1,000 m (16: 2.71, 2.25; 150:
+    2.10, 2.28).
+  - **Named exceptions (R170(2), Addendum 22 (b)), each removed by PHYS-39:** replay of the
+    crowd of 16 at 1,000 m (2.56×) and of the crowd of 150 at 1,000 m (3.01×), capsule
+    neighbours; stairs at 1,000 m p99 3.78× and replay 3.91× (mean 2.53×). The stairs' trace by
+    step and phase (`stairs-trace-<head>.log`) puts the extra 1.9 queries a pawn-tick in the
+    bounded queries and placements of the move and the three vertical probes (0.24 each), none
+    at 0 m: the start is off the skin by the riser axis's `f32` resolution, so the gate's pose
+    condition fails on the probes' descent and detection bounds and places.
+  - **Reported (R169):** the all-axes crowd (3.4 to 3.6× mean) and the 1,088 m rows.
+  - **The wall at 0 m** is met (Addendum 22 (c)): today's controller ran 11.06 µs on that host
+    against 6.1 to 6.5 µs before. Absolute bars are judged only when that control row is within
+    15% of its reference.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
@@ -1529,6 +1597,41 @@ record a person's budget change. Off the P3b → P4 gate. Filed by the PHYS-03 d
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries, the projectile
 budget row), PHYS-03.
 
+### PHYS-37 The character-pair collision policy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-25 | todo |
+
+**Goal.** A game chooses how its characters collide with each other, per pair. PHYS-25 PR B
+keeps today's documented policy (solid on approach, soft on overlap, statics hard): a pawn no
+longer squeezes past a pawn into a gap narrower than its width plus a skin on each side. Filed
+by R93 of `reviews/phys25-prb-measurement-plan-review.md`. **Off the P3b → P4 gate**; physics
+with gameplay.
+
+**Scope.**
+- A per-pair policy the game chooses: solid, pass-through (collision layers and `QueryFilter`,
+  documented as already possible) or soft. It sits on the character or the game mode, not as a
+  mover constant.
+- The soft mode's anti-cheat attribution: who moved into whom, so ACHT-11's premise holds.
+- Prediction parity: the client predicts the policy the server runs.
+- Whether character pairs should take a smaller target than the static skin, which would win
+  back the passing width PR B gave up.
+- A setting only if one is wanted, declared in the owning `*.settings.ron` without `live: true`
+  until the engine reads it.
+
+**Done when.** A plan ruling first. Then each policy in a pinch beside a wall and in the crowd
+rows, with 0 `Review` in the gameplay version, the client's prediction matching the server's,
+and `cargo run -p xtask -- ci`.
+
+## Module rules for implementers
+
+1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
+2. rapier types never appear in the public API or in cooked formats.
+3. Queries run on snapshots and never block the step.
+4. `unsafe` only in `euc_physics_simd`.
+5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
+
 ### PHYS-38 Hull vertex budget below six
 
 | Milestone | Size | Depends on | Status |
@@ -1550,10 +1653,27 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
 
-## Module rules for implementers
+### PHYS-39 The mover's cost in crowds and at far origin
 
-1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
-2. rapier types never appear in the public API or in cooked formats.
-3. Queries run on snapshots and never block the step.
-4. `unsafe` only in `euc_physics_simd`.
-5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-25 | todo |
+
+**Goal.** PHYS-25 PR B's mover meets R84's cost bars in the crowd scenes and at far origin with
+no named exception. Filed by R171 of `reviews/phys25-prb-measurement-plan-review.md`. P4 is the
+first milestone with far-origin play. **Off the P3b → P4 gate**, and no later than the first
+gate that runs 150 participants (P6) if its milestone moves.
+
+**Scope.**
+- Closed-form certified capsule–capsule distance and support lines, so a capsule neighbour is
+  screened and placed without `bound_part` (capsules have no face lines today).
+- The pose-resolution cost at far origin beyond R168's gate: stairs at 1,000 m, where the probe's
+  descent starts off the skin by the riser axis's `f32` resolution.
+- A re-bench to R84's bars that removes every R170(2) exception PHYS-25 lists.
+- Not PHYS-37 (R93's pair policy), though both touch capsule pairs; each names the other.
+
+**Done when.** `phys25_cost` meets R84 at 0 m and at 1,000 m on x–z with no named exception, on
+a host whose three load figures are under 1 (R167), with the shipped `mover-cost` bin's absolute
+bars; the mover's rows pass; `cargo run -p xtask -- ci`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.

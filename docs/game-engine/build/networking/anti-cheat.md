@@ -824,7 +824,10 @@ source that puts honest players into cases.
   pushes back past the push, a wall behind the pusher, a slant (13°, 37° and 45°), a slope,
   two pushers, contact order, and a seeded sweep of pinch scenes. `euc_gameplay_net`:
   `a_pawn_squeezing_between_pawns_and_a_wall_is_clean` (12 samples over before, 0 after, and
-  the pawn ends where it did) and `a_speed_gain_while_held_against_a_wall_is_still_caught`: a
+  the pawn ends where it did; since PHYS-25 PR B the pawn stops at the first pawn, its claim of
+  no `Review` stands, and the pinch's push coverage moved to
+  `a_pawn_overlapped_against_a_wall_walks_out_clean`, R91 to R104 of
+  `reviews/phys25-prb-measurement-plan-review.md`) and `a_speed_gain_while_held_against_a_wall_is_still_caught`: a
   pawn held against a wall by a colluding pawn and moved half again faster than its walk is
   caught running along the wall, back under the push, diagonally into the wall, and out of a
   corner. ACHT-11's cases pass unchanged.

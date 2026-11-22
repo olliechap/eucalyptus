@@ -5,6 +5,9 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use euc_math::Vec3;
+use rapier3d::math::Vector;
+
 /// Across every thread: the credit rule's final-check zeroings, and the largest allowance it
 /// used (as `f32` bits; non-negative floats order as their bits). For the soak's report.
 static CREDIT_ZEROED_ALL: AtomicU64 = AtomicU64::new(0);
@@ -15,7 +18,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`) names `change`: every thread then starts with that change switched off, so
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`) names `change`: every thread then starts with that change switched off, so
 /// a whole test run shows the values main had before it (the pin proof's matrix). The switches
 /// below still set it per thread.
 ///
@@ -33,6 +36,7 @@ thread_local! {
     static CONTACT_QUERIES: Cell<u64> = const { Cell::new(0) };
     static WALL_CREDIT_OFF: Cell<bool> = Cell::new(before("credit"));
     static CREDIT_ZEROED: Cell<u64> = const { Cell::new(0) };
+    static CREDIT_OPPOSED: Cell<(u64, f32)> = const { Cell::new((0, 0.0)) };
     static FACE_NOISE_OFF: Cell<bool> = Cell::new(before("facenoise"));
     static CORE_QUERY_OFF: Cell<bool> = Cell::new(before("phys24"));
     static OLD_EPA: Cell<u64> = const { Cell::new(0) };
@@ -45,6 +49,7 @@ thread_local! {
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
     static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
+    static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -104,6 +109,18 @@ pub(crate) fn face_noise_off() -> bool {
     FACE_NOISE_OFF.with(Cell::get)
 }
 
+/// Restores the character controller before PHYS-25 PR B on this thread (`true`), or turns it
+/// back off: every swept query is a shape cast backed off by the skin, as main had it. Only for
+/// the A/B soaks and pins that show what the mover moved (ruling 7 of
+/// `reviews/phys24-pr443-review.md`).
+pub fn set_mover_off(off: bool) -> bool {
+    MOVER_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn mover_off() -> bool {
+    MOVER_OFF.with(Cell::get)
+}
+
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a
 /// wall it was pressed into (the rule's final check).
 pub fn credit_zeroed() -> u64 {
@@ -113,6 +130,20 @@ pub fn credit_zeroed() -> u64 {
 pub(crate) fn count_credit_zeroed() {
     CREDIT_ZEROED.with(|c| c.set(c.get() + 1));
     CREDIT_ZEROED_ALL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Takes this thread's credits that had a static push opposing the character push across (the
+/// rule's pass found a wall the push pointed into), and the longest such push, metres: the
+/// branch R104 of `reviews/phys25-prb-measurement-plan-review.md` asks a test to show ran.
+pub fn take_credit_opposed() -> (u64, f32) {
+    CREDIT_OPPOSED.with(|c| c.replace((0, 0.0)))
+}
+
+pub(crate) fn count_credit_opposed(len: f32) {
+    CREDIT_OPPOSED.with(|c| {
+        let (n, longest) = c.get();
+        c.set((n + 1, longest.max(len)));
+    });
 }
 
 /// The final-check zeroings on every thread since the process started.
@@ -449,4 +480,31 @@ pub fn precise_queries(per_class: u32) -> impl FnMut() -> (usize, usize) {
 /// buffer not cleared on take, 2 not put back. Returns the previous value.
 pub fn set_precise_buffer_mutant(m: u8) -> u8 {
     crate::local_frame::precise::BUFFER_MUTANT.with(|c| c.replace(m))
+}
+
+thread_local! {
+    static LAST_DEPENETRATION: Cell<Option<(crate::character::StaticPushes, Vector)>> =
+        const { Cell::new(None) };
+}
+
+pub(crate) fn record_depenetration(statics: crate::character::StaticPushes, raw: Vector) {
+    LAST_DEPENETRATION.with(|c| c.set(Some((statics, raw))));
+}
+
+/// One depenetration: its static pushes (unit normal, amount, steep) in order and its raw push.
+pub type Depenetration = (Vec<(Vec3, f32, bool)>, Vec3);
+
+/// Takes this thread's last depenetration: its pushes out of static bodies in the order it made
+/// them (unit normal, amount, steep) and its raw push out of characters, before the credit rule.
+/// R140 of `reviews/phys25-prb-measurement-plan-review.md` tests the move's report against it.
+pub fn take_depenetration() -> Option<Depenetration> {
+    LAST_DEPENETRATION.with(Cell::take).map(|(st, raw)| {
+        (
+            st.as_slice()
+                .iter()
+                .map(|s| (crate::convert::m3(s.normal), s.amount, s.steep))
+                .collect(),
+            crate::convert::m3(raw),
+        )
+    })
 }

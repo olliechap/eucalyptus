@@ -64,6 +64,8 @@
 
 **Done (the precise query's cost, PHYS-34, review).** The certificate's support line (`Certified::support_line`) and free face-plane lines (`face_lines`: a triangle's plane, or a cuboid's three axes, on the side facing the capsule) give PHYS-25 PR B's mover lower bounds along a move with no query. A warm query allocates nothing: a part's points are read where they are or held in a fixed array of eight, a hull's frame points in a per-thread buffer taken while in use, and the simplex, its weights and the face lines in fixed arrays (`tests/precise_alloc.rs`: 0 allocations over 180,000 queries of 18 classes). Every result bit is as before over 10⁵ queries in each of 19 classes (`phys34_golden`). The double-double polish of the direction now runs only where |v| − L exceeds 1.5 pads (`TIGHT_PADS`, one constant for both switches); the size clause it also had was a guard on tightness, never on soundness. U has no size term: it is taken in `f64` with its rounding charged to the simplex (8·EPS·Σwᵢ|cᵢ|) where that keeps U − L within the same 1.5 pads, and in double-double otherwise, so up − lo stays within 3.5 pads and the normal's bound within PHYS-32's tightness bar. PHYS-32's bars hold at 10⁵ per class, with d_ref − d_lo at most 2.6e-11 m; the polish runs on 1,025 of 10⁵ triangles to 1 km, 557 flat field cells and 352 cuboids to 500 m (where it ran on 98,881) and on no other class, and U is taken in double-double on 1,178, 557 and 366 of those (`ci-logs/phys34/bars-abac53d3.log`). At 10⁶ on those three classes the bars hold too (`bars-1e6-large-abac53d3.log`), and with U always in double-double at 10⁵ (`variant-7-100k-abac53d3.log`). Per query, median of five interleaved runs, a 40 m floor box costs 0.65 µs where it cost 1.79 µs, and the other classes 0.25 to 0.68 µs but a 255-point hull at 4.2 µs. The ball is the one class slower than before, 247 ns where it was 194; why is not yet measured, and finding it is a follow-up in the build spec. U always in double-double would cost 50 to 230 ns more (`ci-logs/phys34/time-by-class-abac53d3.log`). Closed forms as GJK's warm start were measured and not adopted (`reviews/phys34-g1-g10-report.md`).
 
+**Done (a move ends outside the skin of what it passed, PHYS-25 PR B, review).** `move_and_slide` keeps its loop, step-up and ground probe, but every swept query is now an advance of the mover in `character/mover.rs` (the statement is "The character mover" below), and the controller makes no shape cast. Each candidate part is bounded by an envelope of certified support lines from PHYS-32's precise queries, PHYS-34's free face-plane lines and the call's earlier samples. Detection is at skin − τ and placement at the skin. The final check holds every part at the assigned `f32` pose: by a line moved to P by its own certificate shift (R163), or by a query there. A move that cannot be proven falls back to its start pose, and the fallback is counted. `MoverCounters` (`take_mover_counters`) counts every outcome, including queries, screens and measurements by part class. The move result reports the depenetration's static pushes with their steep flags and the raw character push (`MoveResult::raw_character_push`, `static_push`, `steep_static_push`; R140). Rows, a grader, the mutation matrix and the soaks are in `ci-logs/phys25-prb/`. On the soaks, the class-1 wall pop is gone: 0 movement `Review`s on loopback seeds 1 to 3 and UDP seed 1, and the A/B at loopback seed 3's tick 17385 is clean with the mover. R168's gate stops at the start where pose resolution makes every stop placement could take assign the start's pose. Cost (R84, R170): 0 warm allocations; the open field meets its bars; the crowds at 0 m take the valve (capsule neighbours); the far-origin crowds' replay and stairs at 1,000 m's p99 and replay are named exceptions that PHYS-39 removes; the all-axes crowd is reported; the wall at 0 m meets its bar (Addendum 22).
+
 **Done (the collider-posing point and the first-step hold, NETC-20, review).** `PhysicsPlugin` adds an empty marker system, `physics.pose_colliders` (`POSE_COLLIDERS`), before `physics.sync_in`. It is the one place a collider's pose is set from another entity's for this tick's step: a system that poses hit zones, sockets or volumes attached to a pawn is added with `add_system_between(POSE_COLLIDERS, SYNC_IN, ..)` on every side, networked or not, and whatever moves the entities it follows (gameplay's movement, netcode's server step, a client's `gameplay_net.follow_pawns`) runs before the marker. The marker writes what the syncs write, so the parallel executor keeps it in place. `PhysicsWorld::hold_first_step(entity)` leaves the dynamic body the next sync creates for `entity` out of the step that follows (disabled for that one step, so it keeps its pose and velocity and nothing collides with it), as if it were created after the step. Only a dynamic body is held, a request is used once, one the next step finds unused is dropped, and the held set is sorted. Netcode's server asks it for what its step spawns (see prediction and lag compensation). `sync_out` still writes a kinematic body's pose back over its `WorldTransform`; for a pawn the server steps that pose is now the step's own, round-tripped through physics' f32 frame and a re-normalised quaternion (within 0.2 µm on the hit-registration scene). Tests: `a_held_body_is_left_out_of_its_first_step_only` (`tests/physics.rs`).
 
 **Done (projectile sweeps, PHYS-03).** `SceneQuery::sweep_projectiles` sweeps a batch of `Projectile`s (start, velocity, radius, dt) along their whole move for the tick and reports each one's first hit, in input order; a point projectile is a ray and a ball is a shape cast, so a thin wall stops it at any speed (the tests fire at 1,000 and 20,000 m/s through 1 cm walls). The batch runs in Morton order of the start points and keeps its order buffer per thread, so a warm batch allocates nothing beyond `out`. `sweep_projectile` is one of them. `bench_projectile_sweeps` is the budget row's benchmark; on a 4-vCPU cloud VM against 50 large walls it runs far over the row (about 24 ms), so the number needs the reference machine and a city scene before it means much.
@@ -307,6 +309,102 @@ gameplay that needs post-step results runs its queries after `sync_physics_to_ec
 4. Results are written in input order (deterministic) with hit position, normal, distance,
    `BodyHandle`, collider `Entity`, `PhysicsMaterialId`, triangle/feature index and the collider's
    `user_tag` (gameplay stores hit zones there).
+
+### The character mover (PHYS-25 PR B)
+
+`move_and_slide` keeps its loop: up to `max_iterations` slides, then step-up and the ground probe. Every swept query is one **advance**: the capsule centred at `start` moves `len` along the unit `dir`. It returns three things:
+- t;
+- the pose P = `pose_at(start, dir, t)`, which the caller assigns exactly;
+- the part it stopped on.
+
+The slide, step-up's raise, across and descent, and the probe's raise and descent are all advances. The controller makes no shape cast.
+
+A **part** is one convex piece: a primitive, one triangle of a mesh or height field, or one convex child of a compound.
+
+**The envelope.** Each query of a part, in PHYS-32's precise mode, returns three things:
+- d;
+- a certified lower bound d_lo;
+- u, the certificate's direction in world axes.
+
+The certificate's L(u) is a support-function gap. Under any translation v of the capsule it shifts by exactly u·v, so a sample taken at x = t bounds the gap at any point x of the move:
+
+> d_lo + (u·dir)(x − t) − SLOPE_PAD·|dir|·|x − t|
+
+**At the assigned pose (R163).** The assigned f32 pose P is off the line's exact point E. The translation property applies to P − E as to any translation, so the gap at P is at least the line at t plus u·(P − E), less SLOPE_PAD·|P − E|, with each line taking its **own** u. That u is the sample's certificate direction, the face's normal for a face line, and the stored u for a reused line, whose REUSE_PAD is already in its constant. A values-only line holds only by the gap being 1-Lipschitz, so it gives the line at t less |P − E|.
+- P − E is computed once per round in f64, from the same `on_line` point the lines are built on.
+- Every term is then less ε = 1e-9 (`SCREEN_PAD`). ε is derived, not chosen:
+  - E has one f64 rounding per axis, since start + dir·t with f32 factors is exact in f64 up to the sum. That gives |u·δE| ≤ √3·2⁻⁵³·max|E_i|, which is 7.9e-13 up to 4,096 m.
+  - P − E is then exact (Sterbenz), and the dot product's rounding is under 1e-19.
+  - Evaluating the line costs at most 4·2⁻⁵³ of |c| + (|m| + es)·|x − t|, which is under 6e-14 for the call's lengths, under 64 m.
+  - The total is under 1e-12.
+- ρ(n, P) at one normal is not a bound here. Where the axes' ulps differ, at x and z near 1,000 m with the height near 0, a floor's ρ is about 1e-6 while a diagonal u can move by about 4e-5 (R162).
+
+The same holds at any translated pose, so within one `move_and_slide` call every sample of a part seeds a line in every later advance's envelope for that part. The cache is keyed by (collider, part) and dropped at the end of the call.
+
+Each triangle or cuboid also gives **face-plane lines** at no query: the certificate along the plane's normal (along each of a cuboid's three axes, on the side facing the capsule), less its pad and the capsule's radius. They are computed once per part per call at the same centre (the probe's start pass and its descent, the ground probe and the first advance) and kept with the call's samples. A part with no certificate (cylinder, cone) gets the values-only line d − 1e-6 − |x − t|. It is counted by class in `uncertified`. A part's **envelope** is the largest of its lines.
+
+**`bound_part(part, [a, b], threshold)`** repeats three steps:
+1. If the envelope's minimum over [a, b] is at least the threshold, the part is **clear**.
+2. Otherwise, if the advance's shared budget is spent, or the next pose repeats a sample's to the ulp, it returns the **end of the proven prefix**. That is the largest x up to which the envelope stays at least the threshold. It is found on the envelope's linear pieces, and bisected back to a point at or above the threshold where rounding puts the crossing under it.
+3. Otherwise it queries at the envelope's minimum over [a, b]. A sample at or under the level **triggers**.
+
+**The advance.**
+1. **Candidates:** the parts whose bounds meet the swept box, in collider-then-part order. The part the previous slide stopped on at t = 0 is **guarded**: the advance skips it, and the final check still holds it at P.
+2. **Detection:**
+   - A part whose face lines alone stay at or above level + δ over [0, len] is clear.
+   - Otherwise it takes its t = 0 sample. At or under the level, it stops the move at 0 if it approaches (u·dir < TANGENT); otherwise it is a **band start**.
+   - Above the level, at the skin (within 1e-6) and approaching, it stops the move at 0 only when an upper bound proves the path reaches the level within [0, len]: the core segment's distance to the sample's witness, a point of the part, less the radius, plus the witness's rounding (Σ ulp) and 1e-6. The witness w* is a point of the part, so the gap at any pose is at most the segment's distance to w* less r. The stored witness is w* rounded to f32: off by at most ½·ulp per axis, so within ½·√(Σ ulp²) ≤ Σ ulp, with each axis's own ulp. The 1e-6 covers the f64 distance's rounding (under 1e-12 to 4,096 m) and GJK's witness tolerance (1e-14 relative). Placement would return this sample, so the outputs are the ones without the step, bit for bit; it saves the snap's descent its queries on flat ground.
+   - Approaching and `reaches` holding, it also stops at 0 when every t up to where a second upper bound reaches the skin assigns the start's pose (R168). That bound is the core segment's distance to PHYS-32's `witness_rel` (a point of the part relative to the capsule's centre, formed in the query's frame), less r, plus 1e-9. It is convex in x; with T the last `f32` t whose pose is the start's (found on t's bits, since `pose_at` is monotone in t on every axis), its first skin crossing is at or before T when T is past its least candidate or the bound at T is at or under the skin. The gap is at most the bound, so the gap's own first crossing, and any stop placement takes, assigns the start's pose. A part under the skin whose detection without the gate would end a proven prefix is class (ε) (Addendum 22): with a raised budget, that detection places at s0 itself. The result rests on three things: the gap to one convex part being convex along the move, `reaches`, and, when s0 is above the skin, the pose condition.
+   - Otherwise, above the level, `bound_part` runs over [0, len] at the level.
+3. **Placement:** a triggered part is placed at the skin, between its last sample above the skin and the trigger. The placement is computed on the support lines in f64, then rounded down to f32. The advance's t is the least placed t, or len.
+4. **The final check, at the assigned P:**
+   - **I1:** each part is screened or measured at P. It is screened when one of its lines (face, sample or reused), moved to P by its own shift as above, is over its threshold.
+   - **I2:** every unresolved, band-start or guarded part runs `bound_part` over [0, t] with the shared budget, against its threshold less |P − E|.
+   - A part's threshold is level + δ. A part that started under level + δ has its t = 0 sample's own support line at t, less ρ(P): a band start sinks no faster than that line allows.
+5. **Failures:**
+   - A prefix moves t back to the end of the prefix, as one round.
+   - A part under its threshold is re-placed over [0, t]. A face-cleared part takes its t = 0 sample first.
+   - The advance returns t = 0 and the start pose unchanged in three cases: after K rounds, when a round makes no progress to the ulp, or when a guarded part fails.
+
+| Outcome | Counter | What holds |
+|---|---|---|
+| Clear | `screened`, `end_checks`, `face_clears` | I1 at P; I2 for every part |
+| Triggered and placed | `final_triggers` by class | I1 at P; I2 up to the placed t |
+| Prefix stop | `prefix_stops`, `rounds` | I1 at the new P; I2 up to the prefix end |
+| Band start | `band_pops` | I1 and I2 against the start-relative threshold |
+| Start fallback | `fallbacks`, `guard_fallbacks` | t = 0: the start pose, unchanged |
+
+**I2:** each part's envelope over [0, t], less |P − E|, is at least its threshold, or t is the end of its proven prefix.
+
+**The ground probe.** It measures the start's least gap g_w over walkable parts (u·up ≥ cos(max_slope_rad)). Its start pass is screened by face lines: no query when they already prove g_w ≥ skin − RAISE_EPS.
+- If g_w is under skin − RAISE_EPS and at least level − ρ, the probe raises by (skin − g_w)/cos(max_slope_rad) as an advance (a ceiling stops it), then descends to the skin.
+- Under level − ρ is an overlap: there is no raise, and it is counted.
+- The call's final probe takes the snap probe's result at the same pose, with no query.
+
+Counters: `probe_raises`, `raise_blocked`, `probe_under_skin`, `probe_overlap`.
+
+**Constants.** These are proof constants, not settings.
+
+| Constant | Value | Use |
+|---|---|---|
+| skin, τ, δ | 0.02 m, 1e-4, 1e-6 | level = skin − τ |
+| K | 4 | detection's queries per part (counting t = 0); the advance's shared final-check budget; re-placement rounds |
+| P_max | K | placement's queries: what is left of detection's K, or a fresh K on re-placement |
+| TANGENT | −1e-4 | approach at a start under the level; the slide's clipping |
+| RAISE_EPS | 1e-7 | the probe's raise |
+| ρ(n, P) | Σ\|n_i\|·ulp(P_i) + 1e-6 | the band-start threshold's sink allowance (R55(3)) and the probe's overlap rule; not the I1 screen (R163) |
+| ε (`SCREEN_PAD`) | 1e-9 | the I1 screen's arithmetic, derived above: under 1e-12 to 4,096 m |
+| SLOPE_PAD | (ROT_K + 8)·2⁻⁵², about 1.6e-14 | the support line's slope rounding, per metre |
+| PHYS-32's tolerance | 1e-14 relative | the certificate |
+
+**Limits.**
+- A pawn stays within 1,088 m of its region's origin. A region over 2,048 m gets a counted diagnostic at load.
+- Below 1,024 m, the rounding from the line to the f32 pose, at most √3·ulp/2 = 5.3e-5 along n, is absorbed by τ − δ = 9.9e-5. From 1,024 to 1,088 m it can reach 1.06e-4. There I1 fails, K rounds follow, and the move falls back to its start pose, counted in `fallbacks`. No pose under the level is assigned.
+- A band start's threshold is relative to its own start. The wedge test is the bar: the gap is never under min(start, level) − ρ(P) on any tick, and from the first tick at or above the level the minimum over ticks 601 to 36,000 equals the minimum over ticks 1 to 600, bit for bit.
+
+**Characters against characters (R86 and R88).** Another character's capsule is a part like any other, so the mover keeps pawns solid on approach: a pawn stops at the skin from another, as from a wall. Depenetration's push out of a character it already overlaps stays soft, and statics stay hard. That is today's documented policy. The behaviour change it declares: a pawn no longer squeezes past a pawn into a gap narrower than its width plus a skin on each side, which today's controller let it do by casting into the overlap, and the width a pawn needs to pass another grows by the skin. A start inside the band takes the non-deepening threshold (R90), so an overlapped start never locks. A per-pair policy the game chooses (solid, pass-through, soft) is PHYS-37's. A client and server built either side of PR B see corrections where pawns meet, and near walls where the mover's stops differ from the casts'; no wire, setting or handshake change.
+
+The plan and its rulings: `reviews/phys25-prb-measurement-plan-review.md`.
 
 ### Rewind for lag compensation
 

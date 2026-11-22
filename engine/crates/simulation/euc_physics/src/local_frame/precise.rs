@@ -147,6 +147,13 @@ pub(crate) struct Certified {
     pub normal_err: f64,
     /// The witness on the part's surface, world.
     pub point: Vector,
+    /// R168: a point of the part relative to the capsule's centre, world axes, `f64`: the core
+    /// witness (a convex combination of the part's points) moved `round` towards the capsule
+    /// along u. It is formed in the query's frame, which holds no large number, so its error
+    /// is `lc`'s rigid shift, the points' rounding and the rotation's: each ε-sized times the
+    /// part's size or the centre's distance from the part's origin, under 1e-12 at sizes and
+    /// coordinates up to a few km. The mover's upper bound on the gap along a move uses it.
+    pub witness_rel: D3,
     pub feature: Feature,
     /// GJK's iterations and how it ended.
     pub iters: u32,
@@ -1349,6 +1356,7 @@ pub(crate) fn contact_tuned(
         .fold([0.0; 3], |acc, (k, w)| {
             add(acc, scale(frame.pts[k.p], w.max(0.0) / ws))
         });
+    let witness_rel = rotate(pose2.rotation, add(witness, scale(u, poly.round)), false);
     let witness = add(add(witness, frame.lc), scale(u, -poly.round));
     let mut ps = [usize::MAX; 4];
     kept.iter().enumerate().for_each(|(i, k)| ps[i] = k.p);
@@ -1369,6 +1377,7 @@ pub(crate) fn contact_tuned(
         normal: rotate(pose2.rotation, u, false),
         normal_err: b.normal_err,
         point: f(to_world(witness)),
+        witness_rel,
         feature,
         iters,
         stop,
@@ -1462,6 +1471,41 @@ mod tests {
             assert_eq!(b.fine, pad == 0.0, "{pad}");
             assert!(b.up >= true_d - 1e-13, "{} {true_d} {pad}", b.up);
             assert!(b.dist_lo <= true_d, "{} {true_d} {pad}", b.dist_lo);
+        }
+    }
+
+    /// K1 (R51 of `reviews/phys25-prb-measurement-plan-review.md`): a large common shift `e`
+    /// widens the certificate's bound on |n − n*| by at least 2·e/lo and lowers d_lo by e. One
+    /// Minkowski point 1 m out along y, the segment at the origin, shifts from 1 mm to 30 cm.
+    #[test]
+    fn a_large_shift_widens_the_normal_bound() {
+        let a = [0.0, 1.0, 0.0];
+        for shift in [1e-3, 0.05, 0.3] {
+            let frame = Frame {
+                seg: [[0.0; 3]; 2],
+                pts: Pts::of(&[scale(a, -1.0)]),
+                lc: [0.0; 3],
+                size: 1.0,
+                shift,
+                pad: 1e-12,
+            };
+            let kept = vec![frame.vert(0, 0)];
+            let u = a;
+            let l = frame.support_gap(u);
+            assert!((l - 1.0).abs() < 1e-15, "{l}");
+            let b = certify(&frame, &kept, &[1.0], 1.0, u, l, 0.0).expect("certified");
+            let lo = l - frame.pad;
+            assert!(
+                b.normal_err >= 2.0 * shift / lo,
+                "shift {shift}: normal_err {:e} under 2·shift/lo {:e}",
+                b.normal_err,
+                2.0 * shift / lo
+            );
+            assert!(
+                b.dist_lo <= lo - shift,
+                "shift {shift}: {b:?}",
+                b = b.dist_lo
+            );
         }
     }
 
