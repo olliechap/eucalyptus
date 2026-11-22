@@ -55,6 +55,7 @@ pub use perception::{
 };
 pub use runtime::{
     run_brains, think, BehaviorPlugin, BrainClock, BrainRuntime, ThinkParts, AI_ACCESS, DECIDE,
+    MAX_KEPT_TRANSITIONS,
 };
 pub use scheduler::{
     AiLod, Brain, BrainAssetId, BrainFlags, BrainScheduler, BrainSlot, FactionId, SchedulerStats,

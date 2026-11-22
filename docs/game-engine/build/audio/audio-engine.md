@@ -411,7 +411,7 @@ Off the P3b → P4 gate. Filed by the AUD-03 done ruling (`reviews/done-sweep/ba
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** A streamed voice's ring is bounded and counted. `StreamFeed::open` sizes the ring as
 `sample_rate × buffer_ms / 1000` frames (`euc_audio/src/stream.rs`:47 to :49), and `media_format`
@@ -431,6 +431,8 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 **Tests.** `a_streamed_header_with_an_absurd_rate_is_refused`, `rings_count_against_the_audio_budget`.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (streaming).
+
+**Built (review).** `MIN_SOURCE_RATE` and `MAX_SOURCE_RATE` (8 and 192 kHz) moved to the crate root of `euc_audio_codec`, outside the `encode` feature; `media_format` and `encode_media` refuse rates outside them. `StreamFeed::bytes_for` counts a stream's ring and decode scratch; a streamed voice is promoted only when `media_bytes` plus open rings plus its ring fit `memory_budget_bytes` (otherwise it stays virtual), and resident loads count open rings too. `AudioStats::stream_bytes` reports them. `StreamDecoder::decode`'s doc states the same-frames rule. Tests: `a_streamed_header_with_an_absurd_rate_is_refused` (`euc_audio_codec`) and `rings_count_against_the_audio_budget` (`euc_audio/tests/streaming.rs`).
 
 ### AUD-16 Acoustic ray budget, `bench_occlusion` and the adapter's notes
 
@@ -455,7 +457,7 @@ P3b → P4 gate. Filed by the AUD-01 done ruling (`reviews/done-sweep/conformanc
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ADB-03 done ruling (`reviews/done-sweep/batch8-ruling-b.md` B11, where it was proposed as
 AUD-16; renumbered because `reviews/done-sweep/batch8-ruling-a.md` A6 took that id). `euc_audio_codec::decode_media` (`lib.rs`:207 to
@@ -469,6 +471,8 @@ AUD-16; renumbered because `reviews/done-sweep/batch8-ruling-a.md` A6 took that 
 checked against `MAX_ALLOCATION`.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs).
+
+**Built (review).** `decode_media` refuses media of more than `MAX_WHOLE_DECODE_SAMPLES` (ten minutes of 48 kHz stereo) with "too long to decode at once; stream it", and Opus output grows as packets decode, a second at a time, instead of being sized by the header. Test: `a_whole_decode_of_tiny_opus_packets_is_bounded` (about 180 KB of one-byte packets past the cap is refused; 120 one-byte packets decode to the declared length).
 
 ### AUD-18 The rest of the audio agent surface
 

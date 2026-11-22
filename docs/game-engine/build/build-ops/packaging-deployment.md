@@ -496,7 +496,7 @@ the host file is written.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PKG-21 | todo |
+| P4m | XS | PKG-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PKG-21 done ruling (`reviews/done-sweep/batch22-ruling-b.md` B7), from the decision
 maker's two notes on #574; they are outside PKG-21's threat model, so not security items.
@@ -508,6 +508,8 @@ maker's two notes on #574; they are outside PKG-21's threat model, so not securi
 **Tests.** One per case.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
+
+**Built (review).** `files_under` refuses a link to a folder inside the root by name ("is a link to a folder; replace it with the folder itself") instead of listing it as a file. `crates_from_metadata` reads a dependency's licence file only when its canonical path is inside the crate's folder or the workspace root from `cargo metadata`, and reads at most 1 MiB of it; otherwise the pack fails naming the crate and the `licence_texts/` override. Tests: `agent_surface::tests::a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name`, `notices::tests::a_licence_file_outside_the_crate_and_workspace_is_refused` (a climbing `license-file` and a `LICENSE` link out of the crate).
 
 ## Module rules for implementers
 

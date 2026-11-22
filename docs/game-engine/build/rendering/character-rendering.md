@@ -369,7 +369,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | CHAR-14 | todo |
+| P4m | S | CHAR-14 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the CHAR-14 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B5). `LutJobs::request` and
 the prepare check compare paths with float `==`, so a NaN path never matches: each frame spawns a
@@ -382,6 +382,8 @@ pending.
 `ready` list bounded.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (skin).
+
+**Built (review).** `set_skin` refuses a mean free path that is not finite and positive in every channel (`CharacterError::InvalidSkin`). `LutJobs` runs at most one job per slot (a family, or the shared default path): asking again while it runs replaces the queued path, so the latest wins, and a finished job starts its slot's queued one. `write_skin_lut` drops ready layers no family wants every frame, not only once every layer is written. Tests: `lut::tests::a_nan_path_and_a_path_changed_every_frame_stay_bounded` (1,000 frames: at most one running and one queued job, at most two ready layers) and the `InvalidSkin` cases in `eyes_teeth.rs`.
 
 ## Module rules for implementers
 
