@@ -16,7 +16,7 @@
 - The Controls page's binding rows with listen, conflict swap and a bindings lock, and the
   `settings_*` player tools (catalogue, document, apply, revert display, locks) over a headless store.
 - Probe bands calibrated on the reference GPU, an RTX 4070 Laptop at 5.2 ms (SET-02, done).
-- SET-03 (review): the four look rows show and reach input's look latch, and the first-launch card
+- SET-03 (done): the four look rows show and reach input's look latch, and the first-launch card
   with its brightness pattern shows until the player confirms it.
 - **Missing:** an Ultra-band check on a desktop card faster than the reference, the renderer
   applying `settings.brightness`, rebinding and whole-profile tools, the roaming hand-off to online
@@ -68,7 +68,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | INPUT-04 | review |
+| P3a | S | INPUT-04 | done |
 
 **Goal.** The cm/360, DPI, aim ratio and monitor-match rows show and apply through input; a
 first-launch card with a brightness pattern sets display brightness once.
@@ -102,11 +102,13 @@ Tests (`tests/slice.rs`): `look_rows_round_trip_through_input`, `rows_input_does
 `an_install_from_before_the_card_never_shows_it`; `aim_ratio_and_monitor_match_scale_the_hip_rate`
 in `euc_input`. No game draws the card yet, and the renderer does not apply brightness.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6 and B7; record `reviews/done-sweep/SET-03.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
+
 ### SET-04 Frame cap, aim-assist tiers and subtitles
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | INPUT-05, RHI-07 | review |
+| P3a | S | INPUT-05, RHI-07 | done |
 
 **Goal.** Rows for a frame cap (replacing the present-mode stand-in in `SettingsApplied`), aim-assist
 tiers, and subtitle size and background.
@@ -124,6 +126,8 @@ machine player rows, live, read by the game client. `SettingsApplied.frame_cap` 
 already live; tests check their pages and scopes. `SessionLocks::from_rules` builds locks from the
 settings rules a mode turns on; no rules were added and subtitles stay unlocked. Not built: the
 VRR refresh-minus-3 default.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A9; record `reviews/done-sweep/SET-04.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### SET-05 Roaming through online services
 
@@ -216,7 +220,7 @@ platform.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | REFL-09 | review |
+| P3a | S | REFL-09 | done |
 
 **Scope.** The `settings_*` tools live in `euc_engine_mcp/src/settings.rs` today. Move them into `euc_settings`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -225,6 +229,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_settings --features tools`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6, with the Done when line added; record `reviews/done-sweep/SET-10.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### SET-11 The client reads a game's saved values for its game rows
 

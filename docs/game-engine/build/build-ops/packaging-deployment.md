@@ -27,7 +27,7 @@
   `package_pack` (`asset.write`: a sideload image and zip for this machine, signed with a dev key
   the server makes in memory on its first pack) and `package_verify` (`asset.read`: an image or an
   archive against that key). Nothing reads a key from the repository or uploads.
-- PKG-04 (review): the warm-up lasts. The first launch's blocking walk writes the RHI's on-disk
+- PKG-04 (done): the warm-up lasts. The first launch's blocking walk writes the RHI's on-disk
   pipeline cache before it records done; every later launch starts a background boot walk
   (`BootWarmup`) that builds the payload's pipelines from that cache without blocking the first
   frame, with progress for a menu. `launch_install` picks the walk; `warm_pipelines` calls it.
@@ -147,7 +147,7 @@ the base image reference as a setting for that person to fill.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-05 | review |
+| P3a | M | RHI-05 | done |
 
 **Goal.** The first-launch warm-up writes the RHI's on-disk pipeline cache, later launches reuse it,
 and a loading screen shows warm-up progress through the existing progress callback.
@@ -188,7 +188,7 @@ was not run (no person with that GPU). No loading screen draws the progress yet:
 before it has a swapchain, and it drops the boot walk's handle.
 
 Still open:
-- Person check: the first-launch hitch gate on the reference GPU (real hardware with a vendor
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): the first-launch hitch gate on the reference GPU (real hardware with a vendor
   driver, not lavapipe). Package a game with its PSO payload from `euc-materials pso-payload`
   (`cargo run -p xtask -- package --game <crate> --out <dir> --key <file> --pso <dir>`) and start it
   with no pipeline cache on disk: the warm-up finishes before the first gameplay frame, and no frame
@@ -201,6 +201,8 @@ Still open:
   `pso_cache_timing` example prints them. Frame times come from the frame metrics
   (`euc.frame.time_us`, the DIAG-06 frame page). Record the GPU, the driver, the counters and the
   worst frame here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A5, with its person check carried to VER-20 and PKG-19 filed; record `reviews/done-sweep/PKG-04.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### PKG-05 Real signing and store upload runs
 
@@ -282,7 +284,7 @@ multi-store patch automation.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `package_*` tools live in `euc_engine_mcp/src/package.rs` today. Move them into `euc_package`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -291,6 +293,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_package`; `cargo test -p euc_engine_mcp --test contract`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A6, with PKG-20 filed and the Done when line added; record `reviews/done-sweep/PKG-12.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### PKG-13 Integrity manifests for anti-cheat
 
@@ -418,6 +424,40 @@ for tests), and `xtask ci` runs it on the builds without dev-dependencies of `eu
 is refused; the shipping closure packs.
 
 **Done when.** `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+### PKG-19 A loading screen draws the PSO warm-up progress
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PKG-04 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the PKG-04 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A5, F3): the Goal's last
+clause, "a loading screen shows warm-up progress", is not built (the client drops the boot walk's
+handle). `euc_client` keeps `LaunchWarmup` and draws first-launch progress through
+`warm_install_with`'s callback, with a swapchain made before the walk, and draws
+`BootWarmup::progress` on later launches.
+
+**Tests.** Progress reaches `total` on lavapipe.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
+
+### PKG-20 Agent package paths stay in the project on Windows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | — | todo |
+
+**Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-12 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A6, F4); the
+code is PKG-02's. `PackageSurface::path` (`euc_package/src/agent_surface.rs`) refuses only absolute
+paths and `..`; on Windows `\Windows\x.exe` and `C:x.exe` are not absolute and `root.join` resolves
+them outside the project, and `executable` has no `starts_with(root)` check, so an agent with
+`asset.write` can pack any host file into a package inside the project. Accept only `Normal` and
+`CurDir` components, as `euc_script`'s surface does, and apply the `starts_with(root)` check to
+`executable` and to `verify`'s path.
+
+**Tests.** A `RootDir` path is refused, and a `cfg(windows)` test refuses `C:x`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (agent surface).
 
 ## Module rules for implementers
 

@@ -856,6 +856,7 @@ Still open:
 - Person check: ECS-08: run the ECS `bench_*` tests on the reference machine and record samples in `verify/baselines/reference/euc_ecs.json` (all `samples` are empty); a hard-limit miss goes to ECS-30.
 - Person check: TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
 - Person check: SET-02: run `cargo run --release -p euc_settings --example gpu_probe` on a desktop card faster than the reference and check the Ultra band (≤ 3,000 µs at 1080p); record the GPU, driver and date in the player-settings spec.
+- Person check: PKG-04: the first-launch hitch gate on the reference GPU (real hardware with a vendor driver, not lavapipe). Package a game with its PSO payload from `euc-materials pso-payload` (`cargo run -p xtask -- package --game <crate> --out <dir> --key <file> --pso <dir>`) and start it with no pipeline cache on disk: the warm-up finishes before the first gameplay frame, and no frame in the first 60 s goes over 2× the frame budget because of a pipeline compile (packaging spec, Performance budgets). Start it again on the same driver: there is no blocking walk, the boot walk is served from the `.mpso` cache, and the same 60 s limit holds. No first-launch gate tool exists yet. The cache counters are `PipelineCacheStats` from `PipelineCache::stats` in `euc_rhi/src/pipeline.rs` (`blocking_compiles` for a compile that stalled, `disk_hits` and `disk_misses` for the cache), which nothing in a running game prints yet; `euc_materials`' `pso_cache_timing` example prints them. Frame times come from the frame metrics (`euc.frame.time_us`, the DIAG-06 frame page). Record the GPU, the driver, the counters and the worst frame here.
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -877,7 +878,7 @@ the done sweep's ruling on GPU evidence (`reviews/done-sweep/batch1-ruling-b.md`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | — | review |
+| P3b | S | — | done |
 
 **Scope.** List everything commits bae46293 and e865b081 added to the engine, and every later commit
 of that side game, and check each byte that survives on main (tables, sequences, drum values, names,
@@ -890,6 +891,8 @@ done sweep (`reviews/done-sweep/batch3-ruling-b.md` B5, and the Decision Maker's
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md); AGENTS.md (no game content
 in this repository).
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_audio_chip -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Built (review).** Audited on main at cb4b47cb; the record is `reviews/ver22-content-audit.md`.
 - **Scope:** both commits and the 20 later commits that touched the side game. The game itself left the repository in 8fe8b97f.
@@ -904,6 +907,8 @@ in this repository).
   - `NOTE_TABLE`, which is computed and tested against the formula.
   - The song command set, which is an interface.
   - The letter grid, the grid timings, and the synthetic tilemap, voxel and canvas fixtures.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B8, cleared in `reviews/phys30-ver22-pr565-review.md` V10 (#565, ee0fb236), with the Done when line added; record `reviews/done-sweep/VER-22.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### VER-24 Determinism step: a seeded wave-order run
 

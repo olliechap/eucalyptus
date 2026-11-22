@@ -15,7 +15,7 @@
   profile rules with the competitive profile and its hash. Sharpening runs before the grade, one
   LUT read a pixel, and `post_get_stack`, `post_pass_timings` and `post_capture` are in the engine
   MCP server (POST-01, done). The reduced-motion profile and profile combining, the stricter
-  rule winning (POST-04, review). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
+  rule winning (POST-04, done). TAAU from `r.post.scale` with a thin-feature lock, a bilinear
   fallback and a 67% competitive floor; the renderer's render-scale hook (POST-03, review).
   Depth of field, motion blur, chromatic aberration, vignette, flare ghosts, lens dirt and grain,
   each off by default (POST-07, review).
@@ -139,7 +139,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Goal.** A reduced-motion profile (no motion blur, no camera shake from post, limited bloom flicker)
 selectable in player settings.
@@ -149,6 +149,8 @@ selectable in player settings.
 **Done when.** `cargo test -p euc_post -p euc_settings`; `cargo run -p xtask -- ci`.
 
 **Review.** Profiles combine predictably (the stricter rule wins).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B3 (sample, passed), with the module spec's stale `ui.reduced_motion` sentence fixed; record `reviews/done-sweep/POST-04.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### POST-05 Dynamic resolution
 
@@ -764,7 +766,7 @@ perceptual DRS.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `post_*` tools live in `euc_engine_mcp/src/post.rs` today. Move them into `euc_post`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -773,6 +775,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_post --features tools`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6, with the Done when line added; record `reviews/done-sweep/POST-13.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### POST-14 TAA thin features and disocclusion at native resolution
 
