@@ -862,6 +862,7 @@ Still open:
 - Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
 - Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
 - Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement).
+- Person check: TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`); every `test result:` line ok, no `FAILED` or `panicked`.
 
 ### VER-21 GPU tests fail when an adapter is required
 

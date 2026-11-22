@@ -25,7 +25,7 @@
 - Batched server IO: `ServerUdpIo` receives on network IO threads (`net.io_threads`), in a
   `SO_REUSEPORT` group on Linux and Android, and sends batched on the tick thread; server sockets
   get `net.socket_buffer_kb` and `net.dscp`; `net.io_backend` gains `batched`, the server default
-  (TRAN-02, review).
+  (TRAN-02, done).
 - A connected flooder is shed before decryption: a per-connection receive budget
   (`net.recv_datagrams_per_s`) after the id, address, replay and ahead checks, and a per-source
   budget on each IO thread at twice the rate (TRAN-17, done).
@@ -103,7 +103,7 @@ delegated review as the person review, 2026-10-30. A later wire change needs its
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-06 | review |
+| P3b | L | PLAT-06 | done |
 
 **Goal.** Servers send and receive through platform's batched UDP on IO threads (`net.io_threads`),
 with socket buffer sizes and DSCP where the platform allows.
@@ -219,7 +219,11 @@ Still open:
 - `bench_load_16x60` on a 4-vCPU cloud VM over loopback: about 0.24 ms per tick, over the 0.05 ms
   target and the 0.1 ms hard limit. The IO layer is not the cost: batched IO beats portable on
   the same machine. TRAN-11 owns the row, which does not change here.
-- Person check: run cargo test -p euc_platform -p euc_transport on Windows (one IO thread, WSAPoll, the ICMP reset path) and on macOS (one IO thread, poll(2)).
+- Person check (Ollie ran it on a Surface Pro, i7-1185G7, Win 11 25H2, zip of main; Decision Maker ruled, 2026-11-22):
+  `cargo test -p euc_platform -p euc_transport` on Windows (one IO thread, WSAPoll, the ICMP reset
+  path); every TRAN-02 test passed (`ci-logs/tran02-windows-surface-r1.log` and `-r2.log`). `net_codec_alloc` (TRAN-01's) failed only in that
+  combined build; TRAN-30 owns it.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): TRAN-02: run `cargo test -p euc_platform -p euc_transport` on macOS (one IO thread, `poll(2)`).
 - Carried to TRAN-11 (delegated review, Decision Maker, 2026-11-20): run bench_load_16x60 on the dedicated-server reference VM and record it against the budget row.
 
 **Amended by TRAN-17** (`reviews/tran17-plan-review.md`, required change 2). Each IO thread
@@ -233,6 +237,8 @@ expires a source idle for 2 s, and when a source's 8 slots all hold active sourc
 one seen least recently to the new source, so no source is ever admitted without a budget
 (batch 14 done sweep, PR #550 A-P2; it failed open until then, and one address could fill the
 table from its own ports).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): the Decision Maker's ruling on Ollie's Windows run (`ci-logs/tran02-windows-surface-r1.log` and `-r2.log`: Microsoft Surface Pro, i7-1185G7, Windows 11 Home 25H2, from a zip of main), in which every TRAN-02 test passed (`euc_platform` 80, including the `net::` `WSAPoll` and batch tests; `euc_transport` 100 with `server_io`, `batched_io` 8, `batched_io_alloc`, `hot_path_alloc`, `late_acks` 8, `loopback_demo` 2 over real UDP, `transport` 33, `packet_log` 5). The one failure, TRAN-01's `net_codec_alloc` (1 allocation, only when built with `-p euc_platform`), is a test-harness gap off Linux, not TRAN-02's IO path; TRAN-30 owns it. The macOS half is carried to VER-20 (`reviews/done-sweep/batch23-ruling-a.md` Part 2, as it allowed); record `reviews/done-sweep/TRAN-02.md`; Linux is covered by `ci-logs/done-sweep/main-ci-24a8b6ca.log` ("ci ok", no skips). Every dependency is `done`.
 
 ### TRAN-03 Path MTU discovery
 
@@ -1958,6 +1964,32 @@ token; any other build, a saved value or a remote config cannot turn it on.
 builder can turn it on, and no saved value, remote config or player can.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (insecure dev tokens).
+
+### TRAN-30 Allocation-counting tests count only the measuring thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P3b | XS | TRAN-01 | todo |
+
+**Goal.** Filed by the TRAN-02 done ruling (Decision Maker, 2026-11-22). On Ollie's Windows run (`ci-logs/tran02-windows-surface-r1.log`
+and `-r2.log`) `net_codec_alloc` passed on its own and failed with 1 allocation when built with
+`-p euc_platform`, whose features (window, gamepads, test-net, test-crash-gate) then unify into the
+transport test build. `CountingAllocator` counts every thread, and the tests' guard
+(`tests/common/alone.rs`) reads `/proc/self/task`, so it does nothing off Linux. Make the counting
+tests count only the measuring thread: a thread-local "counting" flag set inside the window, which
+works on every OS. Do not count threads per platform (such as Toolhelp32).
+
+**Change.** The counting path the tests use (`euc_memory`'s `CountingAllocator` or a test-side
+wrapper), `euc_transport/tests/common/alone.rs` and the tests that use it, and the copies in
+`euc_kernel/tests/common/alone.rs` and `euc_anticheat/tests/bench.rs` (about :649): each copy
+changed moves onto the same pattern.
+
+**Done when.** `cargo test -p euc_platform -p euc_transport` on Linux passes `net_codec_alloc`
+(the shared-feature build); `cargo run -p xtask -- ci`. A later Windows run is welcome but is not a
+gate. No person check.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (the TRAN-12 paragraph on the
+counting tests).
 
 ## Module rules for implementers
 
