@@ -337,7 +337,9 @@ fn call_input(
                     .assembler
                     .synthesize(previous.as_ref(), t, &values)
                     .map_err(|e| ToolError::invalid("/actions", e.to_string()))?;
-                if input.recording_players.contains(&player) && !input.recorder.record(player, &frame) {
+                if input.recording_players.contains(&player)
+                    && !input.recorder.record(player, &frame)
+                {
                     capped = input.recorder.is_capped();
                 }
                 input.injected.push(player, frame.clone());

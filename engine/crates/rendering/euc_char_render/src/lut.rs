@@ -197,7 +197,10 @@ mod tests {
             // What a prepare does: keep only the wanted layer.
             jobs.retain(&[last]);
             let (running, queued, ready) = jobs.counts();
-            assert!(running <= 1 && queued <= 1, "frame {frame}: {running} {queued}");
+            assert!(
+                running <= 1 && queued <= 1,
+                "frame {frame}: {running} {queued}"
+            );
             assert!(ready <= 2, "frame {frame}: {ready} layers kept");
         }
         jobs.wait();
@@ -205,6 +208,10 @@ mod tests {
         assert!(jobs.get(last).is_some(), "the latest path wins");
         assert_eq!(jobs.counts(), (0, 0, 1));
         // A thread a job, at most two a slot, not one a frame.
-        assert!(MADE.load(Ordering::SeqCst) < 200, "{}", MADE.load(Ordering::SeqCst));
+        assert!(
+            MADE.load(Ordering::SeqCst) < 200,
+            "{}",
+            MADE.load(Ordering::SeqCst)
+        );
     }
 }

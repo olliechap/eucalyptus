@@ -198,7 +198,7 @@ fn rings_count_against_the_audio_budget() {
     let stereo = encode_media(MediaCodec::ImaAdpcm, &signal(RATE as usize, 2, 5), 2, RATE).unwrap();
     let encoded = stereo.len() as u64;
     // 500 ms of 48 kHz stereo plus the 1,024-frame decode scratch, as f32.
-    let ring = ((RATE as u64 / 2 + 1024) * 2 * 4) as u64;
+    let ring = (RATE as u64 / 2 + 1024) * 2 * 4;
     let config = AudioConfig {
         max_streams: 8,
         memory_budget_bytes: encoded * 2 + ring + ring / 2,

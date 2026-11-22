@@ -311,7 +311,11 @@ fn the_transition_log_stays_bounded_over_10000_state_changes() {
         }
     }
     assert_eq!(b.rt.transitions.len(), MAX_KEPT_TRANSITIONS);
-    assert_eq!(b.rt.transitions.capacity(), capacity, "the log stopped growing");
+    assert_eq!(
+        b.rt.transitions.capacity(),
+        capacity,
+        "the log stopped growing"
+    );
     // The newest change, this tick's, is the last one kept.
     let last = *b.rt.transitions.last().unwrap();
     assert_eq!(last.0, b.tick - 1);

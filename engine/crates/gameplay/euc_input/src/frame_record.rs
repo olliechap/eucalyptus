@@ -447,6 +447,9 @@ mod tests {
         recorder.start(&[PlayerSlot(0)], &schema, 0, 0);
         assert!(!recorder.is_capped());
         assert!(recorder.record(PlayerSlot(0), &frame));
-        assert_eq!(InputFrameRecorder::new().max_frames(), DEFAULT_MAX_RECORDED_FRAMES);
+        assert_eq!(
+            InputFrameRecorder::new().max_frames(),
+            DEFAULT_MAX_RECORDED_FRAMES
+        );
     }
 }

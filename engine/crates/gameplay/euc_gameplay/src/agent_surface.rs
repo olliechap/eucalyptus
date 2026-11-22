@@ -61,10 +61,10 @@ impl GameplaySurface {
                     if depth < MAX_DEPTH {
                         walk(&path, depth + 1, out);
                     }
-                } else if !kind.is_symlink() || path.is_file() {
-                    if is_gameplay_asset(&path.to_string_lossy()) {
-                        out.push(path);
-                    }
+                } else if (!kind.is_symlink() || path.is_file())
+                    && is_gameplay_asset(&path.to_string_lossy())
+                {
+                    out.push(path);
                 }
             }
         }
