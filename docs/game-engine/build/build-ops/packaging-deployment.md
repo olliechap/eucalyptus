@@ -208,11 +208,14 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | PKG-01 | blocked: needs a person with signing certificates and store accounts |
+| P5 | XS | PKG-01 | blocked: needs a person with signing certificates and store accounts |
 
 **Scope.** Run code signing, notarisation and a store upload end to end with real credentials held by
 a person, and record what changed in the module spec. No code is expected unless the real tools
 disagree with the stand-ins.
+
+**Moved.** From P3b to P5 on 2026-11-22 by Ollie: no game ships for a while, so the run waits for
+the milestone that prepares a release, beside the certification reports (PKG-07).
 
 **Spec.** Module spec Implementation status, "Still to do".
 
