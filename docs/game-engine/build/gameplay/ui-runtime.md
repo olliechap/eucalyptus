@@ -134,7 +134,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Nameplates drawn in the 3D pass with a depth test and measured decluttering, a minimap that
 turns with the player with a round mask.
@@ -144,6 +144,8 @@ turns with the player with a round mask.
 **Done when.** `cargo test -p euc_ui -p euc_renderer`; `cargo run -p xtask -- ci`.
 
 **Review.** `ui.nameplates.max` still caps the count.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6; record `reviews/done-sweep/UI-06.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### UI-07 Templates and ECS bindings
 
@@ -172,7 +174,7 @@ again when the world or its reflected registrations change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | — | review |
+| P3a | M | — | done |
 
 **Goal.** Property transitions (opacity, transform, colour), separate draw lists per layer, partial
 atlas uploads, and paper white from the renderer on HDR targets.
@@ -182,6 +184,8 @@ atlas uploads, and paper white from the renderer on HDR targets.
 **Done when.** `cargo test -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** Reduced-motion profile disables transitions.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-b.md` B6; record `reviews/done-sweep/UI-08.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### UI-09 Session browser
 
@@ -269,7 +273,7 @@ Gate: locale-switch budget; missing-key lint.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `ui_*` tools live in `euc_engine_mcp/src/ui.rs` today. Move them into `euc_ui`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -278,6 +282,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_ui --features tools`; `cargo test -p euc_engine_mcp --test contract`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A10, with the Done when line added; record `reviews/done-sweep/UI-14.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### UI-15 AltGr text in a text field
 

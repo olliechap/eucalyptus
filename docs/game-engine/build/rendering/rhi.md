@@ -23,7 +23,7 @@
   stays: the renderer's 2D feature and preview use `SpriteRenderer` and `render_sprites_offscreen`.
 - The on-disk pipeline cache (RHI-05, done): `.mpso` keys plus, on Vulkan, `wgpu`'s driver blob,
   at `rhi.pso_cache_path`, versioned, checksummed and written atomically; a crash marker skips
-  the blob once after a launch that died holding it (RHI-19, review).
+  the blob once after a launch that died holding it (RHI-19, done).
 - The upload staging ring (RHI-06, review): every upload (`write_buffer`, `write_buffer_with`,
   `write_texture`, `create_buffer_init`, `create_texture_with_levels`, `update_buffer`) goes
   through `Device::staging`, mapped chunks on native and write-through on the web, retired by
@@ -201,7 +201,7 @@ has been measured.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | RHI-05 | review |
+| P3a | S | RHI-05 | done |
 
 **Goal.** A driver that crashes on its own cache blob cannot crash every launch: a marker file is
 written before the blob is handed to the driver and removed after the first frame presents; if the
@@ -233,11 +233,13 @@ blob for a recompile; documented, not guarded. Tests: the two above and
 they return early on an adapter that has none. Not done: clearing the marker when frame 1's fence
 completes rather than at present, which would also catch a GPU hang on frame 1.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A2, with the `euc_rhi` sign-off given (delegated); RHI-31 filed; record `reviews/done-sweep/RHI-19.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
+
 ### RHI-20 Fuzz the `.mpso` loader
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | RHI-05 | review |
+| P3a | S | RHI-05 | done |
 
 **Goal.** A `cargo fuzz` target on `pso_disk::decode`, as the module spec's fuzz row asks (1
 CPU-hour nightly, zero crashes), seeded with files the tests write.
@@ -266,6 +268,8 @@ The 10-minute local run (nightly-2026-10-01, 2026-10-25): 132,423,331 runs in 60
 80 to 152 edges, corpus 5 to 169 inputs, no crash and no artifact. The module spec's fuzz row also
 names the `pso_manifest.ron` parser, which lives in materials and
 packaging, not here; this WP does not cover it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A3, with the `euc_rhi` sign-off and the licence-owner confirmation of NCSA in `engine/fuzz/deny.toml` given (delegated), and its 10-minute run in `ci-logs/done-sweep/rhi20-fuzz-10min-b667ab27.log` (35,049,869 runs, exit 0, no crash artefacts); record `reviews/done-sweep/RHI-20.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### RHI-06 Staging ring
 
@@ -416,7 +420,7 @@ and `SystemClock` sleeps the thread, which the web build will need another way t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | DIAG-02 | review |
+| P3a | M | DIAG-02 | done |
 
 **Goal.** A lost device writes a crash report with the last completed pass, and the client can
 recreate the device and its resources or exit cleanly.
@@ -478,6 +482,8 @@ device; async recovery for the web; the studio's and headless sessions' reuse of
 `recover_device`; capped blocking waits; retrying recovery with backoff. Tests added in review:
 `a_panicking_poll_becomes_the_loss` and
 `a_driver_loss_and_a_caught_poll_panic_report_on_a_real_device`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch20-ruling-a.md` A1, with the protected `euc_rhi` change already approved (`reviews/rhi08-device-lost-review.md`:39 to :44); RHI-30 filed; record `reviews/done-sweep/RHI-08.md`, on `main` b667ab27 (`ci-logs/done-sweep/main-ci-b667ab27.log`, "ci ok", no skips; the code was read at b667ab27; main a23930bc adds only #567 (`euc_replication`) and #568 (`euc_physics`, tested with its dependents in `ci-logs/phys30-targeted-75f2c7e5.log`)). Every dependency is `done`.
 
 ### RHI-09 Conformance suite to 300 tests
 
@@ -1125,6 +1131,40 @@ message that names the bound.
 **Tests.** The CTS suite still passes on the software adapter.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-30 Device-loss review follow-ups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | RHI-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the RHI-08 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A1, F1), from the three
+follow-ups in `reviews/rhi08-device-lost-review.md`. (a) An expected-panic scope, so
+`euc_platform`'s hook does not write a `Panic` crash report for a loss that is recovered; today every
+recovered loss counts as a crash in telemetry. (b) Record that a `PassMark` hit its 16-pipeline cap,
+and keep the last 16 pipelines rather than the first 16. (c) A `cfg(test)` fault hook that drives
+`Timeline::wait` and the staging ring through a panicking poll.
+
+**Tests.** A recovered loss writes no `Panic` report; a pass over the cap records it and keeps the
+last 16; the fault hook's panicking poll becomes a loss in `Timeline::wait` and the staging ring.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss).
+
+### RHI-31 The crash marker survives a lost device
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | RHI-19, RHI-08 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the RHI-19 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A2, F2). `Client::draw` calls
+`mark_first_frame` after `present` even when that frame lost the device, and `recover_device`'s
+`drop(old)` clears the marker through `CacheInner::drop`, so a blob that makes the driver reset on
+frame 1 is handed to the recovered device again. `mark_first_frame` and `Drop` keep the marker when
+the device is lost, and the marker is cleared on frame 1's fence.
+
+**Tests.** `simulate_loss` before the first frame, then the next device reports `CrashMarker`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (pipeline cache).
 
 ## Module rules for implementers
 
