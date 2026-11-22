@@ -1390,14 +1390,42 @@ left at 1e-2; each of the three sites left at 1e-2; the token's path skipped; PH
 composite path given ε; `phys30` not implied by `rebase`), a cost bench at resting gaps, a
 loopback soak equal to main's, and the reviewer's recheck before merge.
 
-**Built (review).** `single_handover()` in `query.rs` is the handover for a single flat-faced shape: `CORE_EXACT_GAP` (3e-3 m), or `CORE_HANDOVER` (1e-2 m) under its own `test-faults` token `phys30` (`set_exact_handover_off`) and whenever `composite::rebases()` is off. That covers PHYS-24's and PHYS-29's tokens and a composite's PHYS-24 path below `CORE_EXACT_GAP` (D28), which stays as it was. It is used by the cuboid clip, the hull frame and the general path. The composite path's own `CORE_HANDOVER` is unchanged. The radius `debug_assert` stays at `r > 4 · CORE_HANDOVER`, stricter than 4ε, since the token path still uses 1 cm.
-- **Rows** (`local_frame/tests/phys30_rows.rs`): cuboids of 1, 10 × 1 × 10 and 100 × 40 × 100 m, box hulls of 1 m and 10 m (the cap), a round cuboid and a round hull (0.45 m plus 0.05 m). Each has its face, an edge and a corner, the core's low end over the feature at core gaps 0.1, 3e-2, 1e-2, 5e-3 and `CORE_EXACT_GAP` + 1e-4 m, 112 rotations, and offsets 0 and 500 m, graded against the box in `f64`. All 21 rows meet PR 1's bars, with worst normal 0.028° and worst |dist| 1.5e-7 m. The lowest gap sits 0.1 mm above ε because 500 m out the f32 placement (about 3e-5 m) can put the core under ε, where it hands over as at any threshold (at ε·1.01 the 1 m cube's and hull's corners did, at 2.3° and 2.9°).
-- **With `phys30` off** (`with_the_handover_at_one_centimetre_the_edge_and_corner_rows_miss`): every edge and corner row of the cuboids and hulls misses, at 4.4° to 13.4° and up to 0.13 m. The round forms' rows do not move, because their core meets the inner shape 5 cm further out, past both thresholds.
-- **Re-proved at 3e-3:** PHYS-24's deep rows and `within_the_handover_the_push_is_along_the_face`, `the_two_paths_agree_where_one_hands_over_to_the_other` (now at `single_handover()`), the radius assert, and the physics suite with `test-faults`.
-- **Pins that moved, both attributed to `phys30`:**
+**Built (review).** A single flat-faced shape hands over to the whole capsule's query at `CORE_EXACT_GAP` (3e-3 m), not `CORE_HANDOVER` (1e-2 m). The rule is E1's: `single_handover()` is `CORE_EXACT_GAP`, or `CORE_HANDOVER` under the `test-faults` token `phys30` (`set_exact_handover_off`) and whenever `composite::rebases()` is off (`phys24`, `clip` and `rebase` imply `phys30`). `core_contact` reads it once and passes it down (`core_contact_within`) to the cuboid clip, the hull frame, the general path, a round shape's inner shape and a compound's parts. A composite below `CORE_EXACT_GAP` passes `CORE_HANDOVER` itself into PHYS-24's path (`as_pr1`), so in the shipped build `single_handover()` is a constant and the cuboid's path reads no thread-local. The composite path's own `CORE_HANDOVER` arguments are unchanged. The radius `debug_assert` stays at `r > 4 · CORE_HANDOVER`, which is stricter than E4(c)'s `r > 4ε` for single shapes and is the composite path's own; it is kept, not re-proved.
+- **Rows** (`local_frame/tests/phys30_rows.rs`), graded against `f64` references:
+  - **Shapes:** cuboids of 1, 10 × 1 × 10 and 100 × 40 × 100 m, box hulls of 1 m and 10 m (the cap), and a round cuboid and a round hull (0.45 m plus 0.05 m).
+  - **Placements:** each shape's face, an edge and a corner, at 112 rotations.
+  - **Gaps and offsets:** core gaps 0.1, 3e-2, 1e-2, 5e-3 and `CORE_EXACT_GAP` + 1e-4 m, predictions 0.1 and 0.5 m (E4(e)), offsets 0 and 500 m.
+  - **E5's added rows:** an upright capsule beside each shape's vertical edge, 4 m tall at 24 yaws, its segment parallel to the edge; and a lone triangle's face, edge and corner, graded against `segment_triangle`.
+  - **Round shapes:** the core gap is to the inner shape, as `core_contact` measures it, so the round rows sit inside the border. The first build placed them past it, where neither threshold applies.
+  - **Results:** every row meets 0.1° and 2e-7 m (5e-7 m for the triangle, whose worst is 1.97e-7 m). The worst normal is 0.028° and the worst |dist| on boxes and hulls is 1.8e-7 m.
+  - **The lowest gap** sits 0.1 mm above ε, because 500 m out the f32 placement (about 3e-5 m) can put the core under ε.
+- **With `phys30` off** (`with_the_handover_at_one_centimetre_the_edge_and_corner_rows_miss`): every edge and corner row misses the bars, by up to 13.6° and 0.13 m. That covers the cuboids, the hulls, the round forms, the vertical edges and the triangle.
+- **E8's path test** (`phys30_paths::the_handover_is_at_the_exact_gap`): a test-only counter, `faults::handovers`, counts the handovers. It rises by one at 0.99ε and not at 1.01ε, per shape (a cuboid, a hull, both round forms and a lone triangle), at a face and an edge. With `phys30` off it rises at both.
+- **E3's confinement test** (`with_phys30_off_every_query_is_mains_bit_for_bit`): the sweep runs every query with `phys30` on and off and compares the two.
+  - **What it sweeps:** cuboids of 0.5 m, 10 m and 1 km, hulls of 2 m and 10 m, both round forms and a lone triangle. Each at its face, edge and corner, at core gaps −r/2 to r + prediction (each at least 1 mm from the band's ends), 32 rotations, offsets 0 and 500 m, and predictions 0.1 and 0.5 m.
+  - **The result:** the two are bit-equal everywhere outside `[CORE_EXACT_GAP, CORE_HANDOVER)`, and they differ inside it.
+- **E2's test** (`phys30_compound::below_the_exact_gap_a_compounds_neighbour_keeps_phys24s_handover`):
+  - **Scenes:** a compound of two flush cuboids and one of a cuboid and a hull, with the neighbour's top 4 mm lower, so the core is under ε to one part and in the band to the other's edge. Also a trimesh and a height field 500 m from their origin.
+  - **Placements:** core gaps 1e-3 to ε − 1e-6, 24 yaws, tilts of 0, 30 and 60°, offsets 0 and 500 m.
+  - **The literal:** 6,480 contacts hashed bit for bit (distance, normals, points, part index) against `c53bd8b2…`, recorded on main ee0fb236 with the same file (`ci-logs/phys30-e2-literal-on-main.log`).
+- **E4(a):** `within_the_handover_the_push_is_along_the_face` gains rows at ε − 1e-5, ε − 1e-4 and ε − 1e-3 for the cuboid, the hull and both round forms.
+- **Mutations** (`ci-logs/phys30-mutations.log`, one run on a clean tree, each mutant alone): all 8 are caught.
+  - The threshold at 1e-3: caught by the path and confinement tests and both hashes.
+  - The threshold left at 1e-2: caught by the path, confinement and rows tests.
+  - Each of the cuboid, hull and general-path sites left at 1e-2: caught by the path test and the rows.
+  - The token's path skipped: caught by the confinement test and the `phys30`-off rows.
+  - PHYS-24's composite path given ε: caught by E2's test.
+  - `phys30` not implied by `rebase`: caught by the trimesh-core and shared-feature hashes' `rebase`-off values.
+- **Pins that moved, both attributed to `phys30` (E6's pair):**
   - `the_core_results_hash_the_same_on_every_build`: dc932072… → c68535c6….
   - `the_local_frames_hash_the_same_on_every_build`: 54ade386… → 6bc5fda1….
-  - Each test now asserts its old value with `phys30` off, and PHYS-24's with `phys30` and `hullshift` off.
+  - Each test asserts main's value with `phys30` off, and PHYS-24's with `hullshift` off as well.
+  - Nothing else moved in the full CI at ab40afbb (`ci-logs/phys30-ab40afbb-ci.log`).
+- **Cost (E1, `ci-logs/phys30-cost.log`):** main and head ran back to back, twice, on a shared 4-core host whose run-to-run noise is larger than 1%.
+  - **Shipped build** (`mover-cost`, no `test-faults`): every scene's mean is within noise. For example, the wall at 0 m was 12.3 and 17.3 µs on main against 12.2 and 12.4 µs on the head.
+  - **`core_contact` at resting gaps** (`phys30_cost`): the fastest of two medians, summed over the eight rows, is 90.7 ms on main and 86.5 ms on the head.
+  - **In the band (5e-3):** the head is 6 to 8 times faster, because the core replaces EPA there.
+  - **Why the cost is unchanged:** in the shipped build the threshold is a constant passed by value, so the resting path runs the same code as main.
 
 ### PHYS-31 Edges and vertices below the exact gap, and segments inside a solid
 
