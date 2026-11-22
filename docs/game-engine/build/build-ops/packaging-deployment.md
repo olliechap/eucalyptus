@@ -472,7 +472,7 @@ them outside the project, and `executable` has no `starts_with(root)` check, so 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | PKG-20 | todo |
+| P3b | XS | PKG-20 | review |
 
 **Goal.** A security item, off the P3b → P4 gate. Filed by the PKG-20 done ruling (`reviews/done-sweep/batch21-ruling-b.md` B8).
 `files_under` (`verify.rs`) lists a symlink as a file and `copy_in` (`pack.rs`) uses

@@ -1287,6 +1287,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - A pipeline `Package` step and `xtask ci --pipeline`; `package_pack` and `package_verify` agent tools signed with a per-run dev key (PKG-02, done).
 - The `package_*` agent surface lives here behind the `tools` feature; `euc_engine_mcp` registers it (PKG-12, done).
 - A `package_*` path argument is plain `/`-separated names, with no root, drive or UNC prefix, `..`, `\` or `:` on any OS, and must resolve through links under the project root (PKG-20, done).
+- A link inside a packed folder (runtime, content, PSO, notices) whose target is outside that folder fails the pack, and nothing is copied from it (PKG-21, review).
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
 
