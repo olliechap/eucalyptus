@@ -369,6 +369,18 @@ Still open:
   agent can take the lavapipe numbers; the run on one real GPU needs a person. Passing: the ring is
   not slower on the real GPU; if it is, investigate before `done`. Record the GPU and the numbers
   here.
+  - Harness: `euc_renderer/examples/staging_ring_timing.rs` (the same file builds at both
+    commits), run at both by `engine/tools/rhi06-measure.sh` or, on Windows,
+    `engine/tools/rhi06-measure.ps1`: three alternating runs each of 300 timed frames, 10,000
+    cubes moved and 1,000 64-byte `write_buffer` calls a frame, a 256x256 view. The figure
+    compared is `upload`, the `write_buffer` calls plus `Renderer::render`, since before the ring
+    the writes cost at the call and with it at the frame's submit. Passing: ring / before at most
+    1.05.
+  - Lavapipe (llvmpipe, Mesa 25.2.8, 4 cores), medians of three runs, ms, before / ring: writes
+    1.300 / 0.465, render 35.988 / 25.394, upload 36.943 / 25.725; ratio 0.696
+    (`ci-logs/rhi06-lavapipe-pair.log`). Lavapipe rasterises on the same CPU, so `render` includes
+    that work; the real GPU run decides.
+  - Real GPU: not run yet.
 
 ### RHI-07 Frame pacing markers and the low-latency fallback
 
