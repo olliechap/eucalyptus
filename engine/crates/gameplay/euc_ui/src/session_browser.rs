@@ -320,8 +320,10 @@ fn distinct<'a>(values: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 /// The screen's English text by string id. `sessions.row` takes `{name}`, `{mode}`,
 /// `{region}`, `{players}`, `{cap}` and `{ping}`; `sessions.row.unmeasured` all but `{ping}`;
-/// `sessions.member` takes `{name}` and `{state}`.
-pub const BROWSER_STRINGS: [(&str, &str); 24] = [
+/// the `.party` forms are the same rows with the player's party in them, which say so in text
+/// as well as by colour (UI-16). `sessions.member` takes `{name}` and `{state}`, and
+/// `sessions.member.leading` the same for the leader, whose label stays whatever the state.
+pub const BROWSER_STRINGS: [(&str, &str); 26] = [
     ("sessions.title", "Sessions"),
     ("sessions.filter.mode", "Mode"),
     ("sessions.filter.region", "Region"),
@@ -334,6 +336,14 @@ pub const BROWSER_STRINGS: [(&str, &str); 24] = [
     (
         "sessions.row.unmeasured",
         "{name}  {mode}  {region}  {players}/{cap}",
+    ),
+    (
+        "sessions.row.party",
+        "{name}  {mode}  {region}  {players}/{cap}  {ping} ms  Your party",
+    ),
+    (
+        "sessions.row.unmeasured.party",
+        "{name}  {mode}  {region}  {players}/{cap}  Your party",
     ),
     ("sessions.empty", "No sessions to show"),
     ("sessions.loading", "Looking for sessions"),
@@ -348,7 +358,7 @@ pub const BROWSER_STRINGS: [(&str, &str); 24] = [
     ("sessions.party", "Party"),
     ("sessions.party.none", "You are not in a party"),
     ("sessions.member", "{name}  {state}"),
-    ("sessions.member.leader", "Leader"),
+    ("sessions.member.leading", "{name}  Leader  {state}"),
     ("sessions.member.ready", "Ready"),
     ("sessions.member.not_ready", "Not ready"),
     ("sessions.member.offline", "Offline"),
@@ -494,12 +504,17 @@ fn row_text(row: &SessionRow) -> TextSource {
         ("players".to_string(), int(row.players)),
         ("cap".to_string(), int(row.player_cap)),
     ];
-    let id = match row.ping_ms {
-        Some(ping) => {
+    let id = match (row.ping_ms, row.party_members > 0) {
+        (Some(ping), party) => {
             args.push(("ping".to_string(), int(ping)));
-            "sessions.row"
+            if party {
+                "sessions.row.party"
+            } else {
+                "sessions.row"
+            }
         }
-        None => "sessions.row.unmeasured",
+        (None, false) => "sessions.row.unmeasured",
+        (None, true) => "sessions.row.unmeasured.party",
     };
     TextSource::Loc(crate::LocKey::from_id(id), args)
 }
@@ -761,16 +776,20 @@ impl SessionBrowserScreen {
             add_classes(ui, none, &style.member);
         }
         for (i, member) in model.party().iter().enumerate() {
-            let state = match (member.presence, member.ready, member.leader) {
-                (MemberPresence::Offline, _, _) => "sessions.member.offline",
-                (MemberPresence::InMatch, _, _) => "sessions.member.in_match",
-                (_, true, _) => "sessions.member.ready",
-                (_, false, true) => "sessions.member.leader",
-                (_, false, false) => "sessions.member.not_ready",
+            let state = match (member.presence, member.ready) {
+                (MemberPresence::Offline, _) => "sessions.member.offline",
+                (MemberPresence::InMatch, _) => "sessions.member.in_match",
+                (_, true) => "sessions.member.ready",
+                (_, false) => "sessions.member.not_ready",
             };
             let state = ui.strings().get(crate::LocKey::from_id(state));
+            let line = if member.leader {
+                "sessions.member.leading"
+            } else {
+                "sessions.member"
+            };
             let text = TextSource::Loc(
-                crate::LocKey::from_id("sessions.member"),
+                crate::LocKey::from_id(line),
                 vec![
                     ("name".to_string(), LocArg::Str(member.name.clone())),
                     ("state".to_string(), LocArg::Str(state)),

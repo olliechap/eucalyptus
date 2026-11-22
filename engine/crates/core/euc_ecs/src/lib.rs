@@ -459,7 +459,11 @@ struct CompReg {
 /// One RON string per entity index, `None` where the entity has no value.
 type Rows = Vec<Option<String>>;
 type PullFn = Box<dyn Fn(&World) -> Rows + Send + Sync>;
-type PushFn = Box<dyn Fn(&mut World, &[Option<String>]) -> Result<(), EcsError> + Send + Sync>;
+/// Decodes a column's rows against a snapshot of `entities` entities without touching the
+/// world, so a restore checks every row before it changes anything (ECS-31).
+type DecodeFn = Box<dyn Fn(&[Option<String>], usize) -> Result<Staged, EcsError> + Send + Sync>;
+/// A decoded column, inserted into the restored world's live entities.
+type Staged = Box<dyn FnOnce(&mut World) -> Result<(), EcsError>>;
 
 /// A component registered with [`World::register_reflect`], read and written as a `Value`.
 pub(crate) struct ReflectReg {
@@ -480,7 +484,7 @@ struct ResourceReg {
 struct Codec {
     name: &'static str,
     pull: PullFn,
-    push: PushFn,
+    decode: DecodeFn,
 }
 
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
@@ -1535,7 +1539,7 @@ impl World {
     ) -> Result<(), EcsError> {
         let snap: ColumnSnap =
             ron::from_str(text).map_err(|err| EcsError::Snapshot(err.to_string()))?;
-        self.restore_rows::<T>(&snap.rows)
+        decode_rows::<T>(&snap.rows, self.generations.len())?(self)
     }
 
     pub fn register_reflected<T>(&mut self, name: &'static str)
@@ -1553,7 +1557,7 @@ impl World {
         self.codecs.push(Codec {
             name,
             pull: Box::new(|world| world.rows_ron::<T>()),
-            push: Box::new(|world, rows| world.restore_rows::<T>(rows)),
+            decode: Box::new(decode_rows::<T>),
         });
     }
 
@@ -1605,7 +1609,7 @@ impl World {
         self.codecs.push(Codec {
             name,
             pull: Box::new(|world| world.rows_reflect::<T>()),
-            push: Box::new(|world, rows| world.restore_rows_reflect::<T>(rows)),
+            decode: Box::new(decode_rows_reflect::<T>),
         });
     }
 
@@ -1810,22 +1814,23 @@ impl World {
         // it was.
         let guids = self.check_guid_column(&snap)?;
         let links = Self::check_child_of_column(&snap)?;
-        // Every column has a codec, checked before anything changes too (ECS-22).
+        // Every column has a codec, checked before anything changes too (ECS-22), and every
+        // row decodes before anything changes (ECS-31).
         for column in &snap.columns {
             self.check_column_known(&column.type_name)?;
+        }
+        let entities = snap.generations.len();
+        let mut staged = Vec::new();
+        for column in &snap.columns {
+            if let Some(index) = self.codec_index(&column.type_name) {
+                staged.push((self.codecs[index].decode)(&column.rows, entities)?);
+            }
         }
         self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         self.restore_guids(guids)?;
         self.restore_child_of(links)?;
-        for column in snap.columns {
-            if column.type_name == guid::GUID_COLUMN
-                || column.type_name == hierarchy::CHILD_OF_COLUMN
-            {
-                continue;
-            }
-            let name = column.type_name;
-            let rows = column.rows;
-            self.push_named(&name, &rows)?;
+        for apply in staged {
+            apply(self)?;
         }
         Ok(())
     }
@@ -1843,6 +1848,20 @@ impl World {
             .columns
             .iter()
             .any(|column| column.type_name == hierarchy::CHILD_OF_COLUMN);
+        let entities = snap.generations.len();
+        let mut staged = Vec::new();
+        let mut skipped = Vec::new();
+        for column in snap.columns {
+            if column.type_name == guid::GUID_COLUMN
+                || column.type_name == hierarchy::CHILD_OF_COLUMN
+            {
+                continue;
+            }
+            match self.codec_index(&column.type_name) {
+                Some(index) => staged.push((self.codecs[index].decode)(&column.rows, entities)?),
+                None => skipped.push(column.type_name),
+            }
+        }
         self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         let mut restored = 0;
         if !guids.is_empty() {
@@ -1853,20 +1872,9 @@ impl World {
             self.restore_child_of(links)?;
             restored += 1;
         }
-        let mut skipped = Vec::new();
-        for column in snap.columns {
-            if column.type_name == guid::GUID_COLUMN
-                || column.type_name == hierarchy::CHILD_OF_COLUMN
-            {
-                continue;
-            }
-            match self.codecs.iter().position(|c| c.name == column.type_name) {
-                Some(index) => {
-                    self.push_codec(index, &column.rows)?;
-                    restored += 1;
-                }
-                None => skipped.push(column.type_name),
-            }
+        for apply in staged {
+            apply(self)?;
+            restored += 1;
         }
         Ok((restored, skipped))
     }
@@ -2538,63 +2546,6 @@ impl World {
         rows
     }
 
-    fn restore_rows_reflect<T: Component + euc_reflect::Reflect>(
-        &mut self,
-        rows: &[Option<String>],
-    ) -> Result<(), EcsError> {
-        let bad = |what: String| EcsError::Snapshot(format!("{}: {what}", T::type_info().name));
-        for (index, row) in rows.iter().enumerate() {
-            let Some(hex) = row else { continue };
-            let generation = *self
-                .generations
-                .get(index)
-                .ok_or_else(|| EcsError::Snapshot("row past entities".into()))?;
-            let entity = Entity {
-                index: index as u32,
-                generation,
-            };
-            if !self.is_alive(entity) {
-                continue;
-            }
-            let bytes = (0..hex.len())
-                .step_by(2)
-                .map(|at| {
-                    hex.get(at..at + 2)
-                        .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                        .ok_or_else(|| bad("bad hex".into()))
-                })
-                .collect::<Result<Vec<u8>, EcsError>>()?;
-            let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
-            let component = T::from_value(&value).map_err(|err| bad(err.to_string()))?;
-            self.insert(entity, component)?;
-        }
-        Ok(())
-    }
-
-    fn restore_rows<T: Component + DeserializeOwned>(
-        &mut self,
-        rows: &[Option<String>],
-    ) -> Result<(), EcsError> {
-        for (index, row) in rows.iter().enumerate() {
-            let Some(encoded) = row else { continue };
-            let generation = *self
-                .generations
-                .get(index)
-                .ok_or_else(|| EcsError::Snapshot("row past entities".into()))?;
-            let entity = Entity {
-                index: index as u32,
-                generation,
-            };
-            if !self.is_alive(entity) {
-                continue;
-            }
-            let value: T =
-                ron::from_str(encoded).map_err(|err| EcsError::Snapshot(err.to_string()))?;
-            self.insert(entity, value)?;
-        }
-        Ok(())
-    }
-
     /// The free list a snapshot writes: `None` when it is the dead indices in ascending order,
     /// which is what a restore derives, so worlds that never needed it keep their bytes (ECS-21).
     /// The free list is always a permutation of the dead indices, so ascending is the test.
@@ -2667,14 +2618,8 @@ impl World {
         Ok(())
     }
 
-    fn push_named(&mut self, name: &str, rows: &[Option<String>]) -> Result<(), EcsError> {
-        self.check_column_known(name)?;
-        let index = self
-            .codecs
-            .iter()
-            .position(|codec| codec.name == name)
-            .expect("checked above");
-        self.push_codec(index, rows)
+    fn codec_index(&self, name: &str) -> Option<usize> {
+        self.codecs.iter().position(|codec| codec.name == name)
     }
 
     /// A column `restore_ron` can restore: a built-in one, or one a registered codec has. An
@@ -2704,17 +2649,6 @@ impl World {
              world has {}",
             has.join(", ")
         )))
-    }
-
-    fn push_codec(&mut self, index: usize, rows: &[Option<String>]) -> Result<(), EcsError> {
-        // Move the closure to the stack so the world borrow is free.
-        let push = {
-            let placeholder: PushFn = Box::new(|_, _| Ok(()));
-            std::mem::replace(&mut self.codecs[index].push, placeholder)
-        };
-        let result = push(self, rows);
-        self.codecs[index].push = push;
-        result
     }
 
     fn schema_hash(&self) -> u64 {
@@ -2851,3 +2785,60 @@ fn name_error(err: euc_reflect::NameError, unknown: fn(String) -> EcsError) -> E
 
 #[cfg(test)]
 mod tests;
+
+/// A column's rows by entity index, checked against `entities` and decoded, without the world.
+fn decoded_rows<T: Component>(
+    rows: &[Option<String>],
+    entities: usize,
+    decode: impl Fn(&str) -> Result<T, EcsError>,
+) -> Result<Staged, EcsError> {
+    if rows.len() > entities && rows[entities..].iter().any(Option::is_some) {
+        return Err(EcsError::Snapshot("row past entities".into()));
+    }
+    let values = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| row.as_deref().map(|row| (index, row)))
+        .map(|(index, row)| Ok((index as u32, decode(row)?)))
+        .collect::<Result<Vec<(u32, T)>, EcsError>>()?;
+    Ok(Box::new(move |world: &mut World| {
+        for (index, value) in values {
+            let entity = Entity {
+                index,
+                generation: world.generations[index as usize],
+            };
+            if world.is_alive(entity) {
+                world.insert(entity, value)?;
+            }
+        }
+        Ok(())
+    }))
+}
+
+fn decode_rows<T: Component + DeserializeOwned>(
+    rows: &[Option<String>],
+    entities: usize,
+) -> Result<Staged, EcsError> {
+    decoded_rows::<T>(rows, entities, |row| {
+        ron::from_str(row).map_err(|err| EcsError::Snapshot(err.to_string()))
+    })
+}
+
+fn decode_rows_reflect<T: Component + euc_reflect::Reflect>(
+    rows: &[Option<String>],
+    entities: usize,
+) -> Result<Staged, EcsError> {
+    let bad = |what: String| EcsError::Snapshot(format!("{}: {what}", T::type_info().name));
+    decoded_rows::<T>(rows, entities, |hex| {
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|at| {
+                hex.get(at..at + 2)
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                    .ok_or_else(|| bad("bad hex".into()))
+            })
+            .collect::<Result<Vec<u8>, EcsError>>()?;
+        let value = euc_reflect::from_binary(&bytes).map_err(|err| bad(err.to_string()))?;
+        T::from_value(&value).map_err(|err| bad(err.to_string()))
+    })
+}

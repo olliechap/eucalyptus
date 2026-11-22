@@ -1383,3 +1383,42 @@ fn removal_stamps_past_u32_are_exact() {
         "changed_since reports every holder that far behind"
     );
 }
+
+#[test]
+fn a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged() {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflected::<Hit>("Hit");
+    for n in 0..4 {
+        let e = world.spawn();
+        world.insert(e, Hit(n)).unwrap();
+    }
+    let good = world.snapshot_ron().unwrap();
+    // The last row, `Hit(3)`, no longer decodes.
+    let at = good.rfind("Some(").expect("a row");
+    let mut bad = good.clone();
+    bad.insert_str(at + "Some(\"".len(), "!");
+    assert_ne!(bad, good);
+
+    let mut target = World::new(WorldDesc::default());
+    target.register_reflected::<Hit>("Hit");
+    let keep = target.spawn();
+    target.insert(keep, Hit(9)).unwrap();
+    let before = target.snapshot_ron().unwrap();
+    assert!(matches!(target.restore_ron(&bad), Err(EcsError::Snapshot(_))));
+    assert_eq!(target.snapshot_ron().unwrap(), before, "restore_ron");
+    assert!(target.restore_ron_known(&bad).is_err());
+    assert_eq!(target.snapshot_ron().unwrap(), before, "restore_ron_known");
+    let column = good_column(&world);
+    let at = column.rfind("Some(").unwrap();
+    let mut bad_column = column.clone();
+    bad_column.insert_str(at + "Some(\"".len(), "!");
+    assert!(target.restore_column::<Hit>(&bad_column).is_err());
+    assert_eq!(target.snapshot_ron().unwrap(), before, "restore_column");
+
+    target.restore_ron(&good).unwrap();
+    assert_eq!(target.snapshot_ron().unwrap(), good);
+}
+
+fn good_column(world: &World) -> String {
+    world.snapshot_column::<Hit>("Hit").unwrap()
+}
