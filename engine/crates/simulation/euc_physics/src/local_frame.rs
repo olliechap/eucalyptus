@@ -417,8 +417,8 @@ mod tests {
     use super::*;
 
     mod phys29_rows;
-    mod phys30_cost;
     mod phys30_compound;
+    mod phys30_cost;
     #[cfg(feature = "test-faults")]
     mod phys30_paths;
     mod phys30_rows;
