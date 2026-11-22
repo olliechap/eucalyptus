@@ -60,6 +60,8 @@ extern crate self as euc_gameplay_net;
 // local pawn, or a client's own pawn would never blend its crouch, aim or shoulder.
 const _: () = assert!(euc_gameplay::RECORD_PRESENTATION_ORDER < euc_netcode::NETCODE_TICK_ORDER);
 
+mod anim;
+
 mod cover;
 #[cfg(feature = "tools")]
 pub mod harness;
@@ -78,6 +80,11 @@ mod sight;
 mod validation;
 mod weapon;
 
+pub use anim::{
+    NetAnim, NetAnimGraph, NetAnimLibrary, NetAnimPlugin, NetAnimRing, NetAnimSide, NetAnimStats,
+    NetAnimTick, ANIM_FROM_MIRRORS, ANIM_RING_TICKS, ANIM_TICK, FOLLOW_ANIM, NET_ANIM_PRIORITY,
+    PUBLISH_ANIM, RECORD_ANIM,
+};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
     load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
@@ -85,7 +92,7 @@ pub use mirror::{
 };
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, FOLLOW_PAWNS, HAND_OVER,
-    PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
+    NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
 };
 pub use projectile::{
     NetProjectile, NetProjectileClass, NetProjectileSpec, PROJECTILE_POSITION_RANGE,

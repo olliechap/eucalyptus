@@ -252,6 +252,8 @@ fn scene(client: fn(&mut World)) -> Scene {
             channels: None,
             server_plugins: None,
             client_plugins: None,
+            anim: false,
+            anim_server_only: false,
         },
     )
 }

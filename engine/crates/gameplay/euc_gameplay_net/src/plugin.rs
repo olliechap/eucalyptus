@@ -46,6 +46,10 @@ pub const WEAPON_STEP: &str = "gameplay_net.weapons";
 /// The networked projectile step, after the physics step on both sides (GAME-39).
 pub const PROJECTILE_STEP: &str = "gameplay_net.projectiles";
 
+/// Both sides' world system, before `gameplay.root_motion`, that turns root motion off on
+/// networked pawns (ANIM-08 R2, R8).
+pub const NO_ROOT_MOTION: &str = "gameplay_net.no_root_motion";
+
 /// How a pawn reads its owner's `InputFrame`: the game's frame layout and intent bindings, and
 /// the button actions that select weapon slots 0, 1, ... (held selects; at most 7), the same on
 /// the server and every client.
@@ -197,6 +201,18 @@ impl GameplayNetPlugin {
             reads: &[],
             writes: &[PHYSICS_ACCESS, TRANSFORM_ACCESS, GAMEPLAY_ACCESS],
         };
+        // The capsule is authoritative: a pawn the server moved by root motion its client does
+        // not predict would mispredict every tick, so networked pawns have none, with or without
+        // networked animation (predicted root motion is P4m).
+        world.add_system_before(
+            euc_gameplay::anim::ROOT_MOTION,
+            SystemDesc {
+                name: NO_ROOT_MOTION,
+                reads: &[],
+                writes: &[GAMEPLAY_ACCESS, euc_animation::ANIM_ACCESS],
+            },
+            no_root_motion,
+        );
         match self.side {
             NetSide::Server => {
                 world.add_system_before(MOVEMENT, desc(HAND_OVER), hand_over);
@@ -297,6 +313,23 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
             },
         )
         .ok()
+}
+
+/// `gameplay_net.no_root_motion`: the root motion each networked pawn's graph made last tick
+/// is dropped before gameplay applies it.
+fn no_root_motion(world: &mut World) {
+    let pawns: Vec<Entity> = world
+        .query_filtered::<Entity, With<NetPawn>>()
+        .iter(world)
+        .collect();
+    for pawn in sorted(pawns) {
+        if world
+            .get::<euc_animation::RootMotionDelta>(pawn)
+            .is_some_and(|d| *d != euc_animation::RootMotionDelta::default())
+        {
+            let _ = world.insert(pawn, euc_animation::RootMotionDelta::default());
+        }
+    }
 }
 
 fn sorted(mut ids: Vec<Entity>) -> Vec<Entity> {

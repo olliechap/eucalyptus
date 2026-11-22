@@ -201,6 +201,13 @@ pub struct Setup {
     pub server_plugins: Option<PluginsFn>,
     /// Plugins each client adds after netcode's.
     pub client_plugins: Option<PluginsFn>,
+    /// Networked animation (ANIM-08): every world installs `AnimationPlugin` and
+    /// [`crate::NetAnimPlugin`] and registers its components and tick probe. The `server` and
+    /// `client` setups give the pawns their graphs and the clients their library.
+    pub anim: bool,
+    /// With `anim`: only the server registers networked animation, as a client built without
+    /// it would (the schema hash then refuses the connection).
+    pub anim_server_only: bool,
 }
 
 /// Adds plugins to an app that already has transport, replication and netcode.
@@ -226,6 +233,8 @@ impl Setup {
             channels: None,
             server_plugins: None,
             client_plugins: None,
+            anim: false,
+            anim_server_only: false,
         }
     }
 }
@@ -300,6 +309,18 @@ pub fn prediction(side: NetSide, records: &Records) -> Prediction {
             weapon_record.lock().unwrap().insert(cx.tick, row);
         },
     );
+    p
+}
+
+fn install_anim(world: &mut World, side: crate::NetAnimSide) {
+    euc_animation::AnimationPlugin::default().install(world);
+    crate::NetAnimPlugin { side }.install(world);
+}
+
+fn anim_prediction(mut p: Prediction, anim: bool) -> Prediction {
+    if anim {
+        crate::NetAnimPlugin::register(&mut p);
+    }
     p
 }
 
@@ -389,8 +410,16 @@ pub struct TeamBadge {
 impl euc_ecs::Component for TeamBadge {}
 
 pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
+    registry_with(world, false)
+}
+
+/// [`registry`], with networked animation's components when `anim` is set.
+pub fn registry_with(world: &mut World, anim: bool) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     GameplayNetPlugin::register_replication(&mut b).unwrap();
+    if anim {
+        crate::NetAnimPlugin::register_replication(&mut b).unwrap();
+    }
     b.register::<TestNpc>().unwrap();
     b.register::<TeamBadge>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
@@ -767,7 +796,10 @@ impl ServerPart {
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let (mut world, course) = game_world(None);
         plugin(NetSide::Server).install(&mut world);
-        let reg = registry(&mut world);
+        if setup.anim {
+            install_anim(&mut world, crate::NetAnimSide::Server);
+        }
+        let reg = registry_with(&mut world, setup.anim);
         world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
         let class = reg.class("pawn").unwrap();
         let mut pawns = Vec::new();
@@ -814,7 +846,7 @@ impl ServerPart {
         let server_records = Records::default();
         let netcode = NetcodeServerPlugin::new(
             &replication,
-            prediction(NetSide::Server, &server_records),
+            anim_prediction(prediction(NetSide::Server, &server_records), setup.anim),
             intent().layout.schema().clone(),
             transport.poll_time(),
             setup
@@ -879,6 +911,10 @@ impl ClientPart {
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let (mut world, _) = game_world(Some(StepMode::External));
         plugin(NetSide::Client).install(&mut world);
+        let anim = setup.anim && !setup.anim_server_only;
+        if anim {
+            install_anim(&mut world, crate::NetAnimSide::Client);
+        }
         (setup.client)(&mut world);
         if shake {
             let mut triggers = ShakeTriggers::default();
@@ -895,7 +931,7 @@ impl ClientPart {
             });
             world.insert_resource(triggers);
         }
-        let reg = registry(&mut world);
+        let reg = registry_with(&mut world, anim);
         let world = Arc::new(Mutex::new(world));
         let mut app = app();
         let transport =
@@ -1016,7 +1052,10 @@ impl ClientPart {
         }
         let netcode = NetcodeClientPlugin::new(
             &replication,
-            prediction(NetSide::Client, &records),
+            anim_prediction(
+                prediction(NetSide::Client, &records),
+                setup.anim && !setup.anim_server_only,
+            ),
             intent().layout.schema().clone(),
             source,
             config,
@@ -1346,3 +1385,5 @@ pub fn client_weapon(world: &mut World, slot: u8) -> Entity {
         .map(|(e, _)| e)
         .unwrap()
 }
+
+pub use crate::anim::{net_pawn_graph, NET_PAWN_GRAPH};
