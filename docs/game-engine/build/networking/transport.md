@@ -969,7 +969,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-17 | review |
+| P3b | M | TRAN-17 | done |
 
 **Goal.** One host rotating its source port gets a fresh per-source bucket on every port, so it
 fills an IO thread's inbox and starves the honest peers on that thread. TRAN-17's port-rotating
@@ -1072,7 +1072,9 @@ changes, all made).
     flooded ticks lost none, and every tick cost was within the gate. The loss is not yet
     explained: it may be the bench's 50 ms settle under a loaded machine, or an IO-thread
     shortfall. Repeated runs on quiet hardware should settle it before ACHT-04's playtest leans on
-    the rotating line.
+    the rotating line. Explained as the OS receive buffer overflowing under the burst, not an
+    IO-thread drop (module spec :59; TRAN-27). At e8dd633d: 4,000 of 4,000 on time in every kind,
+    0 lost, kernel drops 0 (`ci-logs/done-sweep/extra-b17.log`:8).
   - The flood adds 0.136 to 0.145 ms (1.13% to 1.21% of the 12 ms tick; it was 0.138 ms), the
     rotating flooder 0.057 ms (0.47%) and the distributed one 0.056 ms (0.46%), all within the
     240 µs gate. The clean tick is 0.105 to 0.109 ms (it was 0.109 ms). An earlier run measured
@@ -1087,6 +1089,8 @@ changes, all made).
 - **Not done here.** IO-thread capacity at the help's bound (150 clients at 1,000 fps overflow
   one thread even unflooded) is TRAN-19's. Migration, when built, publishes the new address with
   the move.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A4, with the network-lead sign-off (delegated) for `euc_anticheat/tests/bench.rs`; its release bench is `ci-logs/done-sweep/extra-b17.log`:4 to :13 (the flood adds 1.57% of the tick against the 2% gate; 4,000 of 4,000 honest inputs on time, 0 lost); record `reviews/done-sweep/TRAN-18.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### TRAN-19 IO-thread capacity scales with connections
 

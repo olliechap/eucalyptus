@@ -743,7 +743,7 @@ a test.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-04, REPL-22 | review |
+| P3b | M | REPL-04, REPL-22 | done |
 
 **Goal.** `InterpolationBuffer` for remote pawns and props with adaptive delay and a starvation
 counter.
@@ -871,17 +871,17 @@ the dilated tick clock (NETC-01 review).
   - Only predicted component types can be interpolated: props, doors, NPCs and `AnimNetState`
     have no path yet. NETC-17 plans it. (Built by NETC-17: `Prediction::interpolate_only`.)
   - Remote projectiles vanish about one interpolation delay early: the despawn is applied at once,
-    not at render time.
-  - The spec's per-class delay multiplier for entities updated at lower rates.
-  - Blending out the extrapolation error over 150 ms when data resumes.
-  - A swept check of extrapolation against static collision.
-  - Per-class caps: everything uses the pawn cap.
-  - The `#[interpolated]` derive.
+    not at render time. Filed as NETC-46.
+  - The spec's per-class delay multiplier for entities updated at lower rates. Filed as NETC-46.
+  - Blending out the extrapolation error over 150 ms when data resumes. Filed as NETC-46.
+  - A swept check of extrapolation against static collision. Filed as NETC-46.
+  - Per-class caps: everything uses the pawn cap. Filed as NETC-46.
+  - The `#[interpolated]` derive (NETC-17).
   - The input message's interp delay (NETC-06's message version): done, as each frame's view lag
     (NETC-06 part A).
-  - Seeding a buffer from the reconciler's states when an entity leaves prediction.
+  - Seeding a buffer from the reconciler's states when an entity leaves prediction. Filed as NETC-46.
   - Nothing reads `netcode.interp_delay_*` or `extrapolate_cap_ms` from settings yet;
-    `NetcodeConfig` passes them.
+    `NetcodeConfig` passes them. Filed as NETC-46.
 
 **From REPL-07.** Under a saturated budget an entity is sent at least every `tick_rate / min_hz`
 ticks, and lower priorities wait that long. With the default class `min_hz` of 1, a far prop can
@@ -889,6 +889,8 @@ go up to 1 s without a state (58 ticks at p99 in `bandwidth_golden`), longer tha
 extrapolation cap, so it freezes. An interpolated class should set `min_hz` so that `1 / min_hz`
 is within the extrapolation cap. Near pawns are covered: within 100 m they waited at most 2
 ticks.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A5, with NETC-46 filed (P4m); record `reviews/done-sweep/NETC-05.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### NETC-06 Lag compensation and hit verdicts
 
@@ -1915,6 +1917,24 @@ If this is the cause, the fault is in the evidence method, not the engine.
      unproven with VER-14's fresh-target rule as the guard.
   3. This WP states which of the two holds, and VER-14's fresh-target and feature-set check is in
      `xtask ci` or on its board with an owner.
+
+### NETC-46 Interpolation follow-ups from NETC-05
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | NETC-05 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the NETC-05 done ruling (`reviews/done-sweep/batch17-ruling-a.md` A5), for NETC-05's unfiled
+Still open items: remote projectiles despawn at render time, not one interpolation delay early; the
+spec's per-class delay multiplier; per-class extrapolation caps; a 150 ms blend-out of the
+extrapolation error when data resumes; a swept check of extrapolation against static collision;
+seeding a buffer from the reconciler's states when an entity leaves prediction; and reading
+`netcode.interp_delay_*` and `extrapolate_cap_ms` from settings (then `live: true`). The
+`#[interpolated]` derive stays with NETC-17.
+
+**Tests.** One per item, on the NETC-05 fixtures.
+
+**Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md) (interpolation).
 
 ## Module rules for implementers
 
@@ -3471,7 +3491,6 @@ off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged
 `cargo run -p xtask -- ci`.
 
 **Review.** Networking code and anti-cheat get a person's review.
-
 
 
 ### NETC-44 Claims for shots fired on a re-simulated tick

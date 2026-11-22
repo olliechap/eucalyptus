@@ -36,7 +36,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | DIAG-02 | review |
+| M1 | S | DIAG-02 | done |
 
 **Goal.** Telemetry reads crash reports through `euc_diagnostics::CrashReport` and `by_session`,
 and its own `CrashReport` type and text parser go away.
@@ -53,11 +53,13 @@ unchanged.
 
 **Review.** One crash format in the workspace; nothing else parses crash files.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7; record `reviews/done-sweep/TELE-01.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
+
 ### TELE-02 Settings events and the cooked registry
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** Player settings' `SettingsApplied` ECS event reaches the sink without each game mapping it,
 and the event registry loads from a cooked `telemetry/events.ron` so games add events without code.
@@ -70,6 +72,8 @@ client's current mapping.
 **Done when.** `cargo test -p euc_telemetry -p euc_settings -p euc_client`; `cargo run -p xtask -- ci`.
 
 **Review.** The seven props stay exactly as they are.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A3, with the architect sign-off (delegated) for its `engine/xtask/src/layers.rs` row (data only, now `layers.ron`); record `reviews/done-sweep/TELE-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### TELE-03 TLS transport
 

@@ -855,6 +855,7 @@ Still open:
 - Person check: MATH-12: run bench_frustum_batch on the reference machine and record its baseline in verify/baselines/reference/euc_math.json (the row exists, with no samples). If it is over the 2.5 ns hard limit there, as it is here, either the row is restated for SSE2 or intrinsic kernels are scheduled (they need euc_math on README §7.3's unsafe list).
 - Person check: ECS-08: run the ECS `bench_*` tests on the reference machine and record samples in `verify/baselines/reference/euc_ecs.json` (all `samples` are empty); a hard-limit miss goes to ECS-30.
 - Person check: TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
+- Person check: SET-02: run `cargo run --release -p euc_settings --example gpu_probe` on a desktop card faster than the reference and check the Ultra band (≤ 3,000 µs at 1080p); record the GPU, driver and date in the player-settings spec.
 
 ### VER-21 GPU tests fail when an adapter is required
 

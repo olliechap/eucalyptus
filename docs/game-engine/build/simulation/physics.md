@@ -958,7 +958,7 @@ fixed-input regression tests; no PR has to change them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | review |
+| P3b | M | PHYS-21, PHYS-24, PHYS-29, PHYS-32 | done |
 
 **Goal.** A character's move never ends inside the skin of a static body it did not hit.
 `move_and_slide` casts each move its length plus one skin and backs off `skin / -dir·n` from a
@@ -992,6 +992,8 @@ operations on every platform; an open field makes no extra query.
 character sliding along a wall move. Class A as in PHYS-21. PR B's pins and their classes follow R87 of
 `reviews/phys25-prb-measurement-plan-review.md`: old, new and attribution in
 `ci-logs/phys25-prb-pins.md`, every old value restored under `EUC_PHYSICS_BEFORE=phys25`.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22, recording what `reviews/phys25-prb-measurement-plan-review.md` Addenda 17 to 22 accepted). `cargo run -p xtask -- ci`, its determinism double run included. The mover's rows and grader find 0 under thr, and every gate stop is classed (`gate-differences-2ccb6e7d.md`). `phys25_cost` and the shipped `mover-cost` meet R84, with the valve uses and the named exceptions listed below and carried by PHYS-39. R148(8)'s 10-minute soaks (loopback seeds 1 to 3 and UDP seed 1, both arms) pass, with 0 movement Reviews with the mover and R149's 80% test. Loopback seed 1 is equal at the final mover code.
 
 **Plan ruled** (`reviews/phys25-plan-review.md`, GO with conditions C1 to C14): two PRs, each
 squash-merged. PR A, the credit rule's final check (C6), first; PR B, the controller casting
@@ -1128,7 +1130,7 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
   - **Named exceptions (R170(2), Addendum 22 (b)), each removed by PHYS-39:** replay of the
     crowd of 16 at 1,000 m (2.56×) and of the crowd of 150 at 1,000 m (3.01×), capsule
     neighbours; stairs at 1,000 m p99 3.78× and replay 3.91× (mean 2.53×). The stairs' trace by
-    step and phase (`stairs-trace-<head>.log`) puts the extra 1.9 queries a pawn-tick in the
+    step and phase (`ci-logs/phys25-prb/stairs-trace-e8b846aa.log`) puts the extra 1.9 queries a pawn-tick in the
     bounded queries and placements of the move and the three vertical probes (0.24 each), none
     at 0 m: the start is off the skin by the riser axis's `f32` resolution, so the gate's pose
     condition fails on the probes' descent and detection bounds and places.
@@ -1136,6 +1138,8 @@ mover") and `reviews/phys25-prb-mover-statement.md` give it, with the rulings of
   - **The wall at 0 m** is met (Addendum 22 (c)): today's controller ran 11.06 µs on that host
     against 6.1 to 6.5 µs before. Absolute bars are judged only when that control row is within
     15% of its reference.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-a.md` A1, with the network-lead sign-off (delegated) for `euc_anticheat/src/motion.rs` (doc comments only); the Done when line added from `reviews/phys25-prb-measurement-plan-review.md` Addenda 17 to 22; the named exceptions are carried by PHYS-39; record `reviews/done-sweep/PHYS-25.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### PHYS-26 Capsule against a level cylinder whose axis lies inside it
 
@@ -1669,11 +1673,11 @@ gate that runs 150 participants (P6) if its milestone moves.
   screened and placed without `bound_part` (capsules have no face lines today).
 - The pose-resolution cost at far origin beyond R168's gate: stairs at 1,000 m, where the probe's
   descent starts off the skin by the riser axis's `f32` resolution.
-- A re-bench to R84's bars that removes every R170(2) exception PHYS-25 lists.
+- A re-bench to R84's bars that removes every R170(2) exception PHYS-25 lists. The stairs exception's trace by step and phase is `ci-logs/phys25-prb/stairs-trace-e8b846aa.log` (R180, R182(3)).
 - Not PHYS-37 (R93's pair policy), though both touch capsule pairs; each names the other.
 
 **Done when.** `phys25_cost` meets R84 at 0 m and at 1,000 m on x–z with no named exception, on
 a host whose three load figures are under 1 (R167), with the shipped `mover-cost` bin's absolute
-bars; the mover's rows pass; `cargo run -p xtask -- ci`.
+bars; the mover's rows pass; `cargo run -p xtask -- ci`. An absolute bar is judged only when today's controller's control row is within 15% of its reference (R181; `reviews/done-sweep/batch17-ruling-a.md` A1).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.

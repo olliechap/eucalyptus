@@ -117,7 +117,7 @@ skip on a non-Default field).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | REFL-02 | review |
+| M1 | S | REFL-02 | done |
 
 **Goal.** Fields carry typed editor hints (range, step, unit, tooltip, hidden, read-only) that the
 studio's inspector and the JSON schema use. This is the P2 debt.
@@ -136,6 +136,8 @@ and `impl FieldInfo { pub fn hints(&self) -> impl Iterator<Item = EditorHint> + 
 large for an `f64` (`range(max = 1e400)`, `step = 1e309`, an over-long integer) parsed as infinite
 and made the derive panic in `f64_suffixed`. `parse_number` now refuses it with an error naming
 the field. Test: `a_hint_number_too_large_for_an_f64_is_an_error` (`euc_reflect_macros`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch16-ruling-b.md` B7, with B7 fixed in #555 (69e9ce42) and cleared by the Decision Maker, merged as 90155bad; record `reviews/done-sweep/REFL-03.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the fix was read at #555's head, merged as 90155bad). Every dependency is `done`.
 
 ### REFL-04 Replication attributes
 

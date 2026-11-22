@@ -19,7 +19,7 @@
   the canvas `BitmapFont`.
 - `euc_ui_core` (tree, signals, layout, styling, text, draw list, widget trait) with no renderer
   dependency; `euc_ui` re-exports it.
-- UI-02 (review): `TextField` (caret, selection, IME preedit, clipboard) and `TextInput` from
+- UI-02 (done): `TextField` (caret, selection, IME preedit, clipboard) and `TextInput` from
   platform text events; `NameEntry` stays for controller-only grid entry.
 - The session browser and lobby (UI-09, review): `SessionBrowser` (the model: rows, filter, sort,
   selection, party, ready check, commands out) and `SessionBrowserScreen`, with a golden; the game
@@ -36,7 +36,7 @@
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | — | review |
+| M1 | M | — | done |
 
 **Goal.** A style can pick a bitmap font (a grid of fixed-size glyphs from an image) for text widgets,
 drawn with nearest sampling at whole-pixel scale, so a pixel-art game's Settings screen matches the
@@ -58,11 +58,13 @@ selects it; layout snaps to whole pixels.
 
 **Review.** No font or text from a pack is committed; tests generate their font.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7; record `reviews/done-sweep/UI-01.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
+
 ### UI-02 Text input and IME
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | M | PLAT-04 | review |
+| M1 | M | PLAT-04 | done |
 
 **Goal.** A text field widget with caret, selection, clipboard and IME preedit, on platform's text
 input events.
@@ -72,6 +74,8 @@ input events.
 **Done when.** `cargo test -p euc_ui`; `cargo run -p xtask -- ci`.
 
 **Review.** `name_entry.rs` either uses it or stays for grid entry by design.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B5 (sample, passed), with UI-15 filed (P4m); record `reviews/done-sweep/UI-02.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### UI-03 Split out `euc_ui_core`
 
@@ -94,7 +98,7 @@ dependency, so the editor can use it later (editor-shell v2).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| M1 | S | — | review |
+| M1 | S | — | done |
 
 **Goal.** GPU golden captures of the sample menu and HUD on the software driver, and `ui.*` tools
 (dump the tree, focus, press, read text).
@@ -104,6 +108,11 @@ dependency, so the editor can use it later (editor-shell v2).
 **Done when.** `cargo test -p euc_ui -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Review.** Agents drive menus through the same input bridge as players.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-11-22): sample_menu and sample_hud goldens viewed and accepted (`reviews/done-sweep/batch17-ruling-b.md` B7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch17-ruling-b.md` B7, with its goldens viewed and accepted (delegated person check); record `reviews/done-sweep/UI-04.md`, on `main` e8dd633d (`ci-logs/done-sweep/main-ci-e8dd633d.log`, "ci ok", no skips; the code was read at e8dd633d). Every dependency is `done`.
 
 ### UI-05 Style inheritance, shadows and `em` units
 
@@ -269,6 +278,21 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+### UI-15 AltGr text in a text field
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | UI-02 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the UI-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B5). `TextInput::edits`
+treats any held Ctrl as a shortcut, and Windows reports AltGr as Ctrl+Alt, so AltGr characters (`@`,
+`€`, `{` on many European layouts) would be dropped. Track Alt, and pass `Char` through when both
+are held.
+
+**Tests.** Ctrl+Alt then `Char('@')` inserts `@`.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text fields).
 
 ## Module rules for implementers
 
