@@ -163,6 +163,11 @@ impl JoinProgress {
         if self.done {
             return Err(protocol("a `SpawnBatch` after the join's last"));
         }
+        // `take` counts `next` up past every batch received, so the last `u32` would overflow
+        // it: a debug build would panic and a release build would wrap and forget duplicates.
+        if seq == u32::MAX {
+            return Err(protocol("a `SpawnBatch` sequence number past the last"));
+        }
         if seq < self.next || self.ahead.contains(&seq) {
             return Err(protocol("a `SpawnBatch` sequence number twice"));
         }

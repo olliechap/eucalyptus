@@ -24,7 +24,7 @@
   presentation.
 - GAME-26 (review): `PawnEye` and `eye_of` in `src/aim.rs`, the one eye the camera, weapons and bots'
   aim read.
-- GAME-11 (review): missions in the game live in `euc_narrative::mission` (narrative depends on
+- GAME-11 (done): missions in the game live in `euc_narrative::mission` (narrative depends on
   gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
 - **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data,
@@ -222,7 +222,7 @@ the slice's ammo and health pickups.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | NARR-02 | review |
+| P3a | M | NARR-02 | done |
 
 **Goal.** A game mode hook that runs narrative's missions, fails on rules (player dead, objective
 lost), and retries from the last checkpoint with a clean state.
@@ -232,6 +232,8 @@ lost), and retries from the last checkpoint with a clean state.
 **Done when.** `cargo test -p euc_gameplay -p euc_narrative`; `cargo run -p xtask -- ci`.
 
 **Review.** Mission content is game data.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B2 (sample, passed), with GAME-49 filed; record `reviews/done-sweep/GAME-11.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### GAME-12 Camera crate and aiming camera
 
@@ -1100,7 +1102,7 @@ weapon balance through telemetry's remote config.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | — | review |
+| P3a | S | — | done |
 
 **Scope.** The `gameplay_*` tools live in `euc_engine_mcp/src/gameplay.rs` today. Move them into `euc_gameplay`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -1109,6 +1111,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_gameplay --features tools`; `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A5, with the qa-lead sign-off (delegated) for `engine/ci/nightly.ron` and `verify/gates/engine.ron`, changed by VER-01's 73e48a75 in the shared commit; GAME-50 filed; the Done when line added; record `reviews/done-sweep/GAME-25.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### GAME-26 One eye for the camera, the shot and bots' aim
 
@@ -2162,6 +2168,38 @@ the `gameplay_run_scenario` description can drop "on this machine".
 **Tests.** In strict mode a scenario's trace hash is pinned and equals the `det::` formula.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+### GAME-49 Check the checkpoint save before a mission retry loads it
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-11 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-11 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B2). `load_checkpoint_save`
+applies the slot before it looks at the journal inside, and checkpoint saves are written on a later
+tick and can be turned off, so the slot can hold another mission (the world rolls back to it while
+the failed journal is put back) or an older run of this one (accepted). Decode the save and check
+the mission and checkpoint before restoring it.
+
+**Tests.** A retry when the slot holds another mission's save, and a retry when the checkpoint save
+is still pending.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (missions).
+
+### GAME-50 gameplay_* reads are capped and skip linked folders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the GAME-25 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A5, F2). `read` reads any
+project file whole, with no size cap or extension check, and reads `full` after checking `real`;
+`walk` follows directory links to depth 16. Read `real`; accept only `.move.ron` and
+`.scenario.ron`; cap a read (for example 1 MiB); do not descend into symlinked directories.
+
+**Tests.** An oversize file and a link loop are refused or skipped.
+
+**Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (agent surface).
 
 ## Module rules for implementers
 

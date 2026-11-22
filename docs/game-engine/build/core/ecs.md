@@ -859,7 +859,7 @@ server shards; a flagship-scale soak (2M entities, 1 hour, no budget violations)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | MCP-15 | review |
+| P3a | S | MCP-15 | done |
 
 **Scope.** The `ecs_*` tools lived in `euc_engine_mcp/src/sessions.rs` (`EcsSurface`). Move them into `euc_ecs`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -869,7 +869,11 @@ its tests passing unchanged. The tools reach a session through the session acces
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_ecs --features tools`; `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
 **Notes (implementer).** The protected-file review approved the peer edge `("euc_ecs", "euc_agent_surface")` in `engine/layers.ron` on 2026-10-25 (PR #174). The surface is `euc_ecs/src/agent_surface.rs`: `EcsSurface::new(Arc<dyn SessionAccess>, Arc<[ComponentType]>)`, with the entity cap a constructor setting (`max_entities`, default 10,000; the host sets its own beside `MAX_SESSIONS`). `euc_engine_mcp::EcsSurface(SharedSessions)` stays a thin wrapper that hands it the sessions' component types; replacing it with a re-export and a host helper, as KERN-14 did, is a later tidy-up. Tool names, schemas and versions are unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-a.md` A1, with the Done when line added; record `reviews/done-sweep/ECS-15.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### ECS-16 `ChildOf` on the hook table
 

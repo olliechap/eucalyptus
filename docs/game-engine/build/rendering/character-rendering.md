@@ -220,7 +220,7 @@ instances inside the hard limit.
 |---|---|---|---|
 | P5 | L | CHAR-02, MAT-11 | todo |
 
-**Scope.** Screen-space SSS for heroes. Gate: `bench_hero_skin`, golden.
+**Scope.** Screen-space SSS for heroes. Gate: `bench_hero_skin`, golden. Align the skin LUT's profile with this kernel (`1/r` and albedo scaling), CHAR-14 N2.
 
 **Spec.** Task slicing step 8.
 
@@ -269,7 +269,7 @@ overflow; `bench_hero_hair`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | CHAR-02 | review |
+| P3a | M | CHAR-02 | done |
 
 **Scope.** The non-blocking items of `reviews/char02-pr208-review.md` (N1 to N10):
 - Hand the registered model ids to `validate()`, `MaterialLibrary` (the `mat_*` tools) and
@@ -290,17 +290,20 @@ overflow; `bench_hero_hair`.
 
 **Status note (review).** Built: N1, N3 (dirty layers off the render thread, the conflict
 report), N5 to N8, N9's fallback, N10 and the palette. Left: N2 waits for CHAR-09's kernel (the
-table is still `r·R(r)` of a Burley-shaped ring with no albedo scaling); N4 is a person's call
-(cook the table for cross-platform bit-identity, or not); N9's freeing of superseded pipelines
+table is still `r·R(r)` of a Burley-shaped ring with no albedo scaling); N4 is ruled (delegated, Decision Maker, 2026-11-22; `reviews/done-sweep/batch19-ruling-b.md` B5): the table is not cooked, since skin shading is render output outside the cross-OS determinism contract and its tests compare with tolerances; revisit if a render golden ever hashes skin pixels across OSes; N9's freeing of superseded pipelines
 needs an eviction call the RHI's pipeline cache does not have.
 
 **Spec.** Character spec, Skin; `reviews/char02-pr208-review.md`.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_char_render -p euc_lighting -p euc_materials -p euc_client`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B5 (a full read), with N4 ruled (the table is not cooked), N2 moved to CHAR-09's Scope, CHAR-17 filed and the Done when line added; record `reviews/done-sweep/CHAR-14.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### CHAR-15 Eye and teeth follow-ups from the CHAR-03 review
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | CHAR-03 | review |
+| P3a | S | CHAR-03 | done |
 
 **Scope.** The non-blocking items of `reviews/char03-pr216-review.md`:
 - One Fresnel for the eye: the wet highlight uses f0 0.04 while the iris transmission uses the
@@ -325,6 +328,8 @@ needs an eviction call the RHI's pipeline cache does not have.
 
 **Spec.** Character spec, Eyes and teeth; `reviews/char03-pr216-review.md`.
 
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_char_render`; `cargo run -p xtask -- ci`.
+
 **Built.** `EYE_F0` (0.0207, the tear film's) is the Fresnel of the wet highlight
 (`brdf_cos(n, v, l, vec3(EYE_F0), roughness, 1.0)`) and of the iris lobe's transmission, and
 `EYE_IRIS_NORM` is 1.3368 for it (N1). `the_iris_shifts_as_the_refracted_ray_predicts` replaces
@@ -335,6 +340,8 @@ away from the rings must match its mask and albedo, which a chamber without the 
 (N3). N5, N6, N7 and N9 are documented under the spec's Limits, and the teeth wrap and the iris lobe
 say "over the hemisphere" (N8). N4 (a per-device sRGB table) is not done: the portable interval
 stays.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B6, with the Done when line added; record `reviews/done-sweep/CHAR-15.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### CHAR-16 Normal maps in the character draw
 
@@ -357,6 +364,24 @@ Still open:
   character rendering's draw uses normal maps; making it is agent work, and approving it is this
   check. Under Ollie's delegation, a delegated reviewer can give the approval. Passing is a recorded
   approval naming the golden.
+
+### CHAR-17 Bound the skin table jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | CHAR-14 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the CHAR-14 done ruling (`reviews/done-sweep/batch19-ruling-b.md` B5). `LutJobs::request` and
+the prepare check compare paths with float `==`, so a NaN path never matches: each frame spawns a
+thread and keeps a further 512 KiB layer, and `retain` never runs; a path changed every frame grows
+the same way. `set_skin` refuses (or defaults) non-finite or non-positive paths; at most one job is
+in flight per family, the latest path winning; layers no family wants are dropped while jobs are
+pending.
+
+**Tests.** A NaN path, and a path changed on each of 1,000 frames, leave the thread count and the
+`ready` list bounded.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (skin).
 
 ## Module rules for implementers
 

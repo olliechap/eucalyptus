@@ -690,3 +690,31 @@ fn a_sink_never_sees_an_older_tick() {
         "the stale removal removed nothing"
     );
 }
+
+/// batch19-ruling-a A7: `seq` `u32::MAX` would overflow `next` in `take`, in order or ahead of
+/// the ones before it, so it is refused and nothing is recorded.
+#[test]
+fn the_last_spawn_batch_seq_is_refused() {
+    let join = JoinProgress {
+        next: u32::MAX,
+        ..JoinProgress::default()
+    };
+    assert!(join.check(u32::MAX, 1).is_err(), "in order");
+    assert!(join.check(u32::MAX, 0).is_err(), "in order, as the last");
+    assert_eq!(join.next, u32::MAX);
+
+    // Arrived ahead, it would be counted up to once `next` reached it.
+    let mut join = JoinProgress {
+        next: u32::MAX - 2,
+        ..JoinProgress::default()
+    };
+    assert!(join.check(u32::MAX, 1).is_err(), "ahead");
+    join.check(u32::MAX - 2, 1).unwrap();
+    join.take(u32::MAX - 2, 1);
+    join.check(u32::MAX - 1, 0).unwrap();
+    join.take(u32::MAX - 1, 0);
+    assert!(
+        join.done,
+        "the join ends on the batch before the refused one"
+    );
+}

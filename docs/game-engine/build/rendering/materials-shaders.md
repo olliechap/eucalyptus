@@ -19,7 +19,7 @@
   `mat_*` agent tools (MAT-05, done), material occlusion in the G-buffer's albedo alpha with
   glTF occlusion maps on UV set 0 or 1 (MAT-02, done), run-time removal of materials and
   instances and per-entity tint and emissive overrides in the GPU scene (MAT-04, done). 10 of 11 settings live.
-- Prewarm gate (MAT-06, review): `PrewarmGate` and the `pso_compiles` counter check that a recording
+- Prewarm gate (MAT-06, done): `PrewarmGate` and the `pso_compiles` counter check that a recording
   after warm-up draws no fallback frame and compiles nothing.
 - Visibility-buffer resolve (MAT-03, done): a resolve variant of every Surface material from the
   same compile, with chain-rule texture gradients, drawn over each bin's tiles by
@@ -162,7 +162,7 @@ added when `vis.rs` is next changed (`reviews/done-sweep/conformance-ruling-1.md
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | RHI-05 | review |
+| P3a | M | RHI-05 | done |
 
 **Goal.** Zero uber-fallback frames after warm-up in the P3a game, checked by a test that plays a
 recording and counts fallback draws.
@@ -190,6 +190,11 @@ compiles exactly its 16 pipelines from its first prop's frame
 the warm-up compiled is a cache hit when `add_instance` asks for it, so the instance binds before
 the frame's scene upload. A game runs the same gate on its own recording and payload; that check
 is its review item.
+
+Still open:
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-22): MAT-06: in a game's own repository, run `PrewarmGate` over a headless recording of its level with the PSO payload its package carries; record zero fallback draws and zero compiles after warm-up, with the game and its commit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B4 (sample, passed), with the game-side gate run carried to VER-23; record `reviews/done-sweep/MAT-06.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### MAT-07 Decal and particle domains
 
@@ -537,7 +542,7 @@ REND-15.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | S | REFL-09 | review |
+| P3a | S | REFL-09 | done |
 
 **Scope.** The `mat_*` tools live in `euc_engine_mcp/src/materials.rs` today. Move them into `euc_materials`
 behind its `tools` feature, over an optional dependency on `euc_agent_surface` without `host`, as
@@ -546,6 +551,10 @@ its tests passing unchanged. Tool names, schemas and versions do not change.
 
 **Spec.** [engine-mcp](../../modules/ai-tooling/engine-mcp.md), "Where module surfaces live"; this
 module's spec.
+
+**Done when** (added at marking by delegated review, Decision Maker, 2026-11-22). `cargo test -p euc_materials --features tools`; `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch19-ruling-b.md` B6, with the Done when line added; record `reviews/done-sweep/MAT-14.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the code was read at 36011dbf; main ee0fb236 adds only #564 and #565, neither in its crates). Every dependency is `done`.
 
 ### MAT-15 Heap corruption at exit in the `pso_cook` test binary
 
