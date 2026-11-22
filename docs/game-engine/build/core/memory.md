@@ -618,7 +618,7 @@ one CPU and GPU budget view on unified-memory hardware, compaction for long-live
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | MEM-04 | todo |
+| P4m | S | MEM-04 | todo |
 
 **Goal.** Debug builds catch arena overruns, the part of MEM-04's Goal ("Debug guards catch
 overruns") that was not built: the module spec lists arena overrun canaries under Still to do. Off
@@ -633,7 +633,7 @@ the P3b → P4 gate. Filed by the MEM-04 done ruling (`reviews/done-sweep/batch4
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | MEM-03 | todo |
+| P4m | XS | MEM-03 | todo |
 
 **Goal.** Run the `VirtualRange` and virtual frame arena tests under Miri, now that MEM-06 gave
 `VirtualRange` a Miri backend; the exclusion's ground is stale. Off the P3b → P4 gate. Filed by the
@@ -654,7 +654,7 @@ area: the change needs the `architect` role's sign-off.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | MEM-12 | todo |
+| P4m | XS | MEM-12 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MEM-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A3). The leak sampler's unsafe
 paths are reachable at any non-zero sample rate and are not under Miri.
@@ -670,7 +670,7 @@ paths are reachable at any non-zero sample rate and are not under Miri.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | MEM-10 | todo |
+| P4m | XS | MEM-10 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MEM-10 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A2). `miri_required` guards
 the only check on the allocator's header arithmetic, and no test covers it. Split the path decision

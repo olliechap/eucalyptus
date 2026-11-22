@@ -227,7 +227,7 @@ by the SCRIPT-01 done ruling (`reviews/done-sweep/batch3-ruling-a.md` A1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | SCRIPT-01 | todo |
+| P4m | S | SCRIPT-01 | todo |
 
 **Goal.** Make a plugin library's unload explicit, so no implicit drop can unmap code a world still
 holds. Off the P3b → P4 gate: all of it is development hot reload, shipping links plugins

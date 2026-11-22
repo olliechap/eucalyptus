@@ -1369,7 +1369,7 @@ out-of-range index. Off the P3b → P4 gate. Filed by the APIPE-07 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | APIPE-05 | todo |
+| P4m | S | APIPE-05 | todo |
 
 **Goal.** A total decoded-pixel budget per scene for the FBX and glTF importers, and a cap on the
 bytes the parent reads from the FBX worker, so a scene over either fails as an error. Since APIPE-05
@@ -1454,7 +1454,7 @@ under the project root (path, size, modification time) with the state before; it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | APIPE-04 | todo |
+| P4m | XS | APIPE-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
 - `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
@@ -1471,7 +1471,7 @@ test fails when the tool leaves any new file under the project root.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | APIPE-04 | todo |
+| P4m | XS | APIPE-04 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-06 ruling (`reviews/done-sweep/batch11-ruling-b.md` B2), like AUD-16.
 `content.rs` loads runtime content with `CompressedClip::decode(...)` and then `clip.to_ir()`.
@@ -1550,7 +1550,7 @@ robustness run.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P4m | XS | — | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.3), from
 `reviews/apipe02-pr532-review.md` T7: on a case-insensitive file system each spelling of one `.mtl`
@@ -1566,7 +1566,7 @@ import (for example at `MAX_OBJ_BYTES`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | APIPE-03 | todo |
+| P4m | XS | APIPE-03 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.4).
 `CountingAllocator::alloc` records a size only when `System.alloc` returns non-null

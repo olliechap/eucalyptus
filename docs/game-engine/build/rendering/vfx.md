@@ -1122,7 +1122,7 @@ per-kind draw scale, and age offsets for spawns within one emitter step (N6).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VFX-05 | todo |
+| P4m | S | VFX-05 | todo |
 
 **Scope.** Since VFX-05 the client reserves `VFX_SPAWNS_PER_FRAME_LIMIT` (8,000) instance slots
 when it builds the feature (`euc_client` `features.rs`). `plan_step`, `rank`, `apply_params`,
@@ -1136,7 +1136,7 @@ P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | VFX-11, GAME-47 | todo |
+| P4m | S | VFX-11, GAME-47 | todo |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite

@@ -2512,7 +2512,7 @@ in the world. A sink owns a routed component's value.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | REPL-22 | todo |
+| P4m | M | REPL-22 | todo |
 
 **Goal.** A steady client receive allocates nothing. The spec's `Replicated<T>` change events
 (item 14) exist for the types that ask for them.
@@ -2950,7 +2950,7 @@ clock, keeps recording; one stalled past it stops once and says why.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-09 | todo |
+| P4m | S | REPL-09 | todo |
 
 **Goal.** `ReplicationPlugin::new(NetRole::ReplayPlayback, ..)` builds a client with no endpoint
 and drives a `ReplayReader`'s `step_into` on the kernel's tick, with seek and pause; gameplay
@@ -2970,7 +2970,7 @@ and nothing is applied.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-09 | todo |
+| P4m | S | REPL-09 | todo |
 
 **Goal.** A `cargo fuzz` target in `engine/fuzz` that calls `euc_replication::fuzz::replay_file`,
 with seeds from `tests/replay.rs`'s short recording, for the spec's fuzz row (zero crashes, no
@@ -2993,7 +2993,7 @@ decompressed bytes per compressed byte across the file would bound it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-09 | todo |
+| P4m | S | REPL-09 | todo |
 
 **Goal.** `start_replay`'s deny-by-default check reads the reflected field names of every public
 component and multicast RPC as well as the type's name, so a public
@@ -3047,7 +3047,7 @@ still goes on `events` with no ack round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | REPL-10, REPL-28 | todo |
+| P4m | S | REPL-10, REPL-28 | todo |
 
 **Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
 `client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a

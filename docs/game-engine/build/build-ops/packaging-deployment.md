@@ -294,7 +294,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PKG-03, ACHT-06 | todo |
+| P4m | S | PKG-03, ACHT-06 | todo |
 
 **Scope.** Filed by ACHT-10's ruling (`reviews/acht10-plan-review.md`, M9). Packaging writes each
 client platform package's `BuildManifest` as `integrity.ron`, derived from the signed
@@ -329,7 +329,7 @@ and a dev build reports `dev` and its GNU id. A person may revisit the direction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TELE-06 | todo |
+| P4m | M | TELE-06 | todo |
 
 Filed from reviews/onln16-pr428-review.md (TELE-06 ride-along and Follow-ups). A binary
 stripped by `strip` still holds absolute build-machine paths in `.rodata`: the panic and
@@ -395,7 +395,7 @@ that reaches `tools` or a client crate is refused; the cluster script uses the p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PKG-03 | todo |
+| P4m | S | PKG-03 | todo |
 
 Filed from reviews/phys21-22-pr437-review.md (N1). `cargo build --all-targets` unifies
 dev-dependency features, so a binary built beside tests carries them: the `test-faults`

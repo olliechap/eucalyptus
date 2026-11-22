@@ -263,7 +263,7 @@ draws today's pose bit for bit; no pose row is kept for a character that is not 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ANIM-05, ANIM-06 | todo |
+| P4m | M | ANIM-05, ANIM-06 | todo |
 
 **Goal.** A `.mskel` reader that applies a `SkeletonRig` (`Skeleton::apply_rig`) to the imported
 skeleton, and a clip cook option that bakes a clip for a target skeleton through
@@ -279,7 +279,7 @@ clip and graph cooking, ANIM-06).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ANIM-07 | todo |
+| P4m | S | ANIM-07 | todo |
 
 **Goal.** The client sets `AnimLodViewer` from the active camera before `anim.evaluate`, and the
 locally controlled (predicted) pawn evaluates at Full whatever its distance. Today no engine crate
@@ -297,7 +297,7 @@ root motion every tick; a remote pawn at the same distance runs at Half.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | ANIM-05 | todo |
+| P4m | S | ANIM-05 | todo |
 
 **Goal.** Animation writes a socket follower's transform, so an effect or item attached to a bone
 follows it. The binding layer review of VFX-05's attachment design asked for this WP (its condition
