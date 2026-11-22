@@ -54,11 +54,28 @@ pub fn is_person(name: &str) -> bool {
         && !HARNESSES.iter().any(|h| h.id.eq_ignore_ascii_case(name))
 }
 
+/// True when `game` names one game: a single plain folder name under `engine/games/`, never
+/// empty, `.`, `..`, an absolute path or anything with a separator (AGENT-19). A task's game is
+/// free text from whoever made the task, and it becomes part of the path approvals write under.
+pub fn is_game_name(game: &str) -> bool {
+    let game = game.trim();
+    let mut parts = Path::new(game).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) && !game.contains(['/', '\\', ':'])
+}
+
 /// The content folders, relative to the project root, that a task's assets can be in: the
-/// task's game's `content/`, or every game's and the engine's when it names no game.
+/// task's game's `content/`, or every game's and the engine's when it names no game. A game that
+/// is not a plain folder name ([`is_game_name`]) has none, and a folder whose real path is not
+/// under its root (`engine/games/` for a game, `engine/` for the engine's) is left out.
 pub fn content_folders(project: &Path, game: &str) -> Vec<String> {
     let mut folders = Vec::new();
     if !game.trim().is_empty() {
+        if !is_game_name(game) {
+            return folders;
+        }
         folders.push(format!("engine/games/{}/content", game.trim()));
     } else {
         if let Ok(entries) = std::fs::read_dir(project.join("engine/games")) {
@@ -66,6 +83,7 @@ pub fn content_folders(project: &Path, game: &str) -> Vec<String> {
                 .filter_map(Result::ok)
                 .filter(|e| e.path().join("content").is_dir())
                 .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                .filter(|g| is_game_name(g))
                 .collect();
             games.sort();
             folders.extend(
@@ -79,6 +97,20 @@ pub fn content_folders(project: &Path, game: &str) -> Vec<String> {
     folders
         .into_iter()
         .filter(|folder| project.join(folder).is_dir())
+        .filter(|folder| {
+            let root = if folder.starts_with("engine/games/") {
+                "engine/games"
+            } else {
+                "engine"
+            };
+            match (
+                project.join(folder).canonicalize(),
+                project.join(root).canonicalize(),
+            ) {
+                (Ok(real), Ok(root)) => real.starts_with(root),
+                _ => false,
+            }
+        })
         .collect()
 }
 
@@ -410,6 +442,141 @@ mod tests {
             .unwrap();
         let plain = store.apply(plain.id, "studio", done()).unwrap().unwrap();
         assert_eq!(plain.state, TaskState::Done);
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    /// A project with one unapproved third-party asset at `outside/content/x.glb`, beside
+    /// `engine/games/` rather than under it, and a task whose write set covers everything.
+    fn outside_asset(name: &str) -> (std::path::PathBuf, TaskStore, Task) {
+        let project =
+            std::env::temp_dir().join(format!("euc_agents_game_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&project);
+        let outside = project.join("outside/content");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(project.join("engine/games/demo/content")).unwrap();
+        std::fs::write(outside.join("x.glb"), b"x").unwrap();
+        let mut db = AssetDb::open(&outside, DbSettings::default()).unwrap();
+        let mut txn = db.write();
+        txn.create(NewAsset {
+            path: "x.glb".into(),
+            type_id: types::SCENE.into(),
+            importer: ImporterMeta::default(),
+            provenance: vec![entry(b"x", third_party())],
+            ..NewAsset::default()
+        });
+        txn.commit().unwrap();
+        let store = TaskStore::for_project(&project);
+        let mut task = store
+            .create("Bring in props", "", TaskKind::Content, "claude-code")
+            .unwrap();
+        task.meta.write_set = vec!["**".into()];
+        (project, store, task)
+    }
+
+    fn approved_outside(project: &Path) -> bool {
+        let db = AssetDb::open(&project.join("outside/content"), DbSettings::default()).unwrap();
+        db.get(db.by_path("x.glb").unwrap())
+            .unwrap()
+            .provenance
+            .entries[0]
+            .approved_by
+            .is_some()
+    }
+
+    /// AGENT-19: a task's game is one folder name, so an approval never reaches a path outside
+    /// `engine/games/`, whatever the game says.
+    #[test]
+    fn an_approval_never_leaves_engine_games() {
+        let (project, _store, mut task) = outside_asset("escape");
+        for game in [
+            "../../outside",
+            "demo/../../../outside",
+            "demo\\..\\..\\..\\outside",
+            &project.join("outside").display().to_string(),
+        ] {
+            task.meta.game = game.into();
+            assert!(
+                content_folders(&project, game).is_empty(),
+                "{game:?} has no content folders"
+            );
+            let done = approve_task_assets(&project, &task, "Ollie").unwrap();
+            assert!(done.approved.is_empty(), "{game:?} approved {done:?}");
+            assert!(!approved_outside(&project), "{game:?}");
+        }
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    /// AGENT-19: a game folder that is a link out of `engine/games/` is not a content folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_game_linked_out_of_engine_games_is_not_approved() {
+        let (project, _store, mut task) = outside_asset("link");
+        std::os::unix::fs::symlink(project.join("outside"), project.join("engine/games/linked"))
+            .unwrap();
+        for game in ["linked", ""] {
+            task.meta.game = game.into();
+            let done = approve_task_assets(&project, &task, "Ollie").unwrap();
+            assert!(done.approved.is_empty(), "{game:?} approved {done:?}");
+        }
+        assert!(!approved_outside(&project));
+        let _ = std::fs::remove_dir_all(&project);
+    }
+
+    /// AGENT-19: a task cannot be made or changed to hold a game that is not one folder name.
+    #[test]
+    fn a_task_game_must_be_one_folder_name() {
+        let (project, store, task) = outside_asset("create");
+        for game in ["..", ".", "a/b", "a\\b", "/etc", "../outside", "C:"] {
+            let made = store.create_with(
+                "Bring in props",
+                "",
+                TaskKind::Content,
+                "claude-code",
+                TaskMeta {
+                    game: game.into(),
+                    ..TaskMeta::default()
+                },
+            );
+            assert_eq!(
+                made.map(|t| t.meta.game).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{game:?}"
+            );
+            let mut fields = serde_json::Map::new();
+            fields.insert("game".into(), game.into());
+            let changed = store.apply(
+                task.id,
+                "Ollie",
+                TaskChange {
+                    meta: Some(fields),
+                    ..TaskChange::default()
+                },
+            );
+            assert_eq!(
+                changed.map(|t| t.map(|t| t.meta.game)).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{game:?}"
+            );
+        }
+        for game in ["demo", " demo ", "first-game", ""] {
+            let made = store
+                .create_with(
+                    "Bring in props",
+                    "",
+                    TaskKind::Content,
+                    "claude-code",
+                    TaskMeta {
+                        game: game.into(),
+                        ..TaskMeta::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(made.meta.game, game);
+        }
+        assert_eq!(
+            content_folders(&project, "demo"),
+            ["engine/games/demo/content"]
+        );
         let _ = std::fs::remove_dir_all(&project);
     }
 }

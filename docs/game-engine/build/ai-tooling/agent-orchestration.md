@@ -487,7 +487,7 @@ trailers, AGENT-03).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | todo |
+| P3b | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate (security). Filed by the AGENT-14 done ruling (`reviews/done-sweep/batch18-ruling-a.md` A1, F1).
 `approval.rs`:59 `content_folders` joins `TaskMeta.game` into a path unchecked
