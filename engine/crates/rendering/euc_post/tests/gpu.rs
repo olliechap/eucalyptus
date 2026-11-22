@@ -781,6 +781,96 @@ fn the_gpu_flash_limiter_holds_at_every_frame_rate() {
     }
 }
 
+fn flash_rig() -> Option<Rig> {
+    let mut stack = manual(3.0);
+    stack.access.sharpen = 0.0;
+    Rig::new(true, stack)
+}
+
+fn flash_mean(rig: &Rig) -> f32 {
+    rig.post
+        .exposure(rig.r.device(), ViewId(0))
+        .expect("exposure")
+        .flash_mean
+}
+
+#[test]
+fn the_gpu_flash_limiter_allows_no_rise_without_time() {
+    // POST-16 review F3: as `FlashLimiter::step` with a `dt` of 0.
+    let Some(mut rig) = flash_rig() else {
+        return;
+    };
+    rig.show(|_, _| [0.2; 3]);
+    rig.render(3, 1.0 / 60.0);
+    let dark = flash_mean(&rig);
+    rig.show(|_, _| [3.0; 3]);
+    rig.render(1, 0.0);
+    let same_time = flash_mean(&rig);
+    assert!(
+        same_time <= dark * 1.0001,
+        "a frame at the same time rose from {dark} to {same_time}"
+    );
+    rig.render(1, 1.0 / 60.0);
+    let next = flash_mean(&rig);
+    assert!(
+        next > dark * 1.05 && next <= dark * 1.1001,
+        "{dark} then {next}"
+    );
+}
+
+#[test]
+fn the_gpu_flash_count_survives_time_going_back_and_cuts() {
+    // POST-16 review F4 and F8: a view clock that goes back, and camera cuts, keep the count.
+    let Some(mut rig) = flash_rig() else {
+        return;
+    };
+    // A 10 Hz wave, the view clock jumping back 5 s in the middle of it. The count must carry
+    // across the jump: three flashes a second over the whole run.
+    let mut means = flash_means(&mut rig, 10.0, 60.0, 1.5);
+    rig.time -= 5.0;
+    means.extend(flash_means(&mut rig, 10.0, 60.0, 1.5));
+    let most = most_changes_a_second(&means, 60.0);
+    assert!(
+        most <= 6,
+        "across the clock going back: {most} changes in a second"
+    );
+    // Cutting back and forth between a dark and a bright view, 5 Hz: still three a second.
+    let Some(mut rig) = flash_rig() else {
+        return;
+    };
+    let means: Vec<f32> = (0..150)
+        .map(|n| {
+            let level = if (n / 6) % 2 == 0 { 3.0 } else { 0.2 };
+            rig.show(move |_, _| [level; 3]);
+            rig.post.reset_history();
+            rig.render(1, 1.0 / 60.0);
+            flash_mean(&rig)
+        })
+        .collect();
+    let most = most_changes_a_second(&means, 60.0);
+    assert!(most <= 6, "cuts at 5 Hz: {most} changes in a second");
+    assert!(
+        means.iter().any(|m| *m > means[1] * 5.0) || means[0] > means[6] * 5.0,
+        "a cut the count allows is shown in full: {:?}",
+        &means[..13]
+    );
+}
+
+#[test]
+fn the_gpu_flash_limiter_is_never_looser_than_ten_percent_a_frame() {
+    // POST-16 review F6: at 30 fps a frame may still rise only 10%.
+    let Some(mut rig) = flash_rig() else {
+        return;
+    };
+    rig.show(|_, _| [0.2; 3]);
+    rig.render(3, 1.0 / 30.0);
+    let dark = flash_mean(&rig);
+    rig.show(|_, _| [3.0; 3]);
+    rig.render(1, 1.0 / 30.0);
+    let next = flash_mean(&rig);
+    assert!(next <= dark * 1.1001, "30 fps: {dark} then {next}");
+}
+
 #[test]
 fn the_competitive_profile_refuses_forbidden_settings() {
     let Some(mut rig) = Rig::new(true, manual(3.0)) else {

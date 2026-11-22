@@ -9,7 +9,8 @@
 //!   the colour a person with that vision cannot tell apart is shifted into channels they can) at
 //!   a strength, then an optional simulation for checking content.
 //! - The flash limiter: the mean displayed luminance may rise by at most a share per sixtieth of
-//!   a second, whatever the frame rate, and once the last second holds the most flashes allowed a
+//!   a second, and never by more than that share in one frame, and once the last second holds
+//!   the most flashes allowed a
 //!   rise that would start another is held below a flash; above either the frame is dimmed. Only
 //!   rises are limited. The first frame after a reset skips the rate limit but not the count.
 
@@ -28,8 +29,10 @@ pub const COLORBLIND_SIMULATION: &str = "r.post.colorblind_simulation";
 
 /// The most the mean displayed luminance may rise in a sixtieth of a second
 /// ([`FLASH_RISE_REFERENCE_HZ`]), as a share, with the flash limiter on. A frame may rise by
-/// `(1 + FLASH_MAX_RISE)^(dt × 60)`, so the limit is the same at every frame rate: a full-screen
-/// change to four times the brightness takes about 0.24 s at 30, 60, 144 or 240 fps.
+/// `(1 + FLASH_MAX_RISE)^(dt × 60)`, and never by more than `1 + FLASH_MAX_RISE`: from 60 fps up
+/// the limit is the same at every frame rate (a full-screen change to four times the brightness
+/// takes about 0.24 s), and below 60 fps it stays the old 10% a frame, which a person must rule on
+/// before it is loosened (POST-16 review F6).
 pub const FLASH_MAX_RISE: f32 = 0.1;
 /// The rate [`FLASH_MAX_RISE`] is given at: a share per `1 / FLASH_RISE_REFERENCE_HZ` seconds.
 pub const FLASH_RISE_REFERENCE_HZ: f32 = 60.0;
@@ -334,11 +337,13 @@ impl FlashLimiter {
     /// `mean`: 1, or less when it rose faster than allowed or would start a flash past the most a
     /// second allows.
     pub fn step(&mut self, mean: f32, dt: f32) -> f32 {
+        // A `dt` of 0 or less allows no rise and does not age the count.
         self.time += dt.max(0.0);
         let mut allowed = f32::INFINITY;
         if let Some(last) = self.last.filter(|last| *last > 0.0) {
             let frames = dt.clamp(0.0, FLASH_MAX_STEP_S) * FLASH_RISE_REFERENCE_HZ;
-            allowed = last * (1.0 + self.max_rise).powf(frames);
+            let per_time = (1.0 + self.max_rise).powf(frames);
+            allowed = last * per_time.min(1.0 + self.max_rise);
         }
         if self.peak > 0.0 && self.dir <= 0 && self.recent() + 1 >= FLASH_TURNS {
             // One more change, a rise and the fall after it, would make a flash past the most a
@@ -533,9 +538,9 @@ mod tests {
 
     #[test]
     fn the_rise_limit_is_the_same_at_every_frame_rate() {
-        // A 3 Hz full-screen square wave swings about 2.6:1 at any frame rate. Limited per frame
+        // A 3 Hz full-screen square wave swings about 2.6:1 from 60 fps up. Limited per frame
         // it swung 9.8:1 at 144 fps and was not limited at all at 240 fps.
-        for fps in [30.0, 60.0, 144.0, 240.0] {
+        for fps in [60.0, 144.0, 240.0] {
             let means = square_wave(3.0, fps, 4.0);
             let settled = &means[(fps * 2.0) as usize..];
             let bright = settled.iter().copied().fold(0.0, f32::max);
@@ -545,6 +550,17 @@ mod tests {
                 bright / 0.05
             );
         }
+        // Below 60 fps the old 10% a frame still holds: 1.6:1 at 30 fps, never looser (F6).
+        let means = square_wave(3.0, 30.0, 4.0);
+        let bright = means[60..].iter().copied().fold(0.0, f32::max);
+        assert!(bright / 0.05 < 1.65, "30 fps: a swing of {}", bright / 0.05);
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        f.step(0.2, 1.0 / 20.0);
+        let g = f.step(2.0, 1.0 / 20.0);
+        assert!(
+            (2.0 * g - 0.22).abs() < 1e-6,
+            "at most 10% in one frame, at 20 fps too"
+        );
         // A single change to four times the brightness takes about a quarter of a second.
         for fps in [60.0, 240.0] {
             let mut f = FlashLimiter::new(FLASH_MAX_RISE);
@@ -572,6 +588,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_frame_at_the_same_time_allows_no_rise() {
+        let mut f = FlashLimiter::new(FLASH_MAX_RISE);
+        f.step(0.2, AT_60);
+        assert!(
+            (0.8 * f.step(0.8, 0.0) - 0.2).abs() < 1e-6,
+            "no time, no rise"
+        );
+        assert!(
+            (0.8 * f.step(0.8, -1.0) - 0.2).abs() < 1e-6,
+            "nor going back"
+        );
     }
 
     #[test]

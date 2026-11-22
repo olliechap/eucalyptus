@@ -35,11 +35,13 @@ The CPU reference takes a mean it is given and has no weights.
 showed the per-frame limit failed at high frame rates). Two rules, each of which can dim a frame by
 a gain that scales the exposed image before tonemapping:
 
-1. **A rise limit per unit of time.** The value may rise by at most `FLASH_MAX_RISE` = 0.1 (10%)
-   per sixtieth of a second: a frame `dt` seconds after the last may rise by
-   `1.1^(60 × dt)`, with `dt` capped at 0.1 s so a hitch does not allow a large rise. The limit is
-   the same at every frame rate. At 60 fps it is the old 10% a frame; at 240 fps it is about 2.4% a
-   frame; at 30 fps it is 21% a frame, looser than the old per-frame rule there.
+1. **A rise limit per unit of time, never looser than 10% a frame.** The value may rise by at most
+   `FLASH_MAX_RISE` = 0.1 (10%) per sixtieth of a second: a frame `dt` seconds after the last may
+   rise by `1.1^(60 × dt)` (`dt` capped at 0.1 s), and never by more than 10% in one frame. From 60
+   fps up the limit is the same at every frame rate (about 2.4% a frame at 240 fps). Below 60 fps
+   the old 10% a frame still holds, which is stricter per second than the time rule; loosening it
+   to the time rule (21% a frame at 30 fps) is left for the reviewer (POST-16 review F6). A frame at
+   the same time as the last, or earlier, allows no rise.
 2. **A flash count.** A rise or fall of the value by at least `FLASH_MIN_CHANGE` = 12.5% since the
    last turning point counts as a change, half a flash. The limiter keeps the times of the last six
    changes. When five fall within the last `FLASH_WINDOW_S` = 1 s and the value is not already
@@ -50,7 +52,8 @@ a gain that scales the exposed image before tonemapping:
 
 A reset (a camera cut or teleport that resets TAA history) turns off the rate limit for one
 frame, but not the flash count, so cutting back and forth between a dark and a bright view is
-counted.
+counted. The count runs on the limiter's own clock, which only moves forward, so a view clock that
+jumps back keeps it.
 
 **What it does not do.**
 
@@ -79,19 +82,22 @@ are the most changes of at least 12.5% in any one second, over two:
 
 | Square wave | Frame rate | Brightest frame shown | Darkest frame shown | Swing | Flashes a second | Before POST-16 |
 |---|---|---|---|---|---|---|
-| 3 Hz | 30 fps | 0.130 | 0.05 | 2.6:1 | 3 | 1.6:1 |
+| 3 Hz | 30 fps | 0.081 | 0.05 | 1.6:1 | 3 | 1.6:1 |
 | 3 Hz | 60 fps | 0.130 | 0.05 | 2.6:1 | 3 | 2.6:1 |
 | 3 Hz | 144 fps | 0.130 | 0.05 | 2.6:1 | 3 | 9.8:1 |
 | 3 Hz | 240 fps | 0.130 | 0.05 | 2.6:1 | 3 | 20:1 (not limited) |
+| 5 Hz | 30 fps | 0.067 | 0.05 | 1.3:1 | 3 | 1.3:1, 5 a second |
 | 5 Hz | 60 fps | 0.089 | 0.05 | 1.8:1 | 3 | 1.8:1, 5 a second |
 | 5 Hz | 144 fps | 0.091 | 0.05 | 1.8:1 | 3 | 4.2:1, 5 a second |
 | 5 Hz | 240 fps | 0.089 | 0.05 | 1.8:1 | 3 | 9.8:1, 5 a second |
+| 10 Hz | 30 fps | 0.061 | 0.05 | 1.2:1 | 3 | 1.2:1, 10 a second |
 | 10 Hz | 60 fps | 0.067 | 0.05 | 1.3:1 | 3 | 1.3:1, 10 a second |
 | 10 Hz | 144 fps | 0.069 | 0.05 | 1.4:1 | 3 | 2.1:1, 10 a second |
 | 10 Hz | 240 fps | 0.067 | 0.05 | 1.3:1 | 3 | 3.1:1, 10 a second |
 
-The swing no longer depends on the frame rate, and no wave gets more than three flashes a second
-through. A full-screen change to four times the brightness takes about 0.24 s at any frame rate.
+From 60 fps up the swing no longer depends on the frame rate; below it the old per-frame limit
+holds and is stricter. No wave gets more than three flashes a second through. A full-screen change
+to four times the brightness takes about 0.24 s from 60 fps up, and about 0.48 s at 30 fps.
 The values are relative, not cd/m²; what they mean on a display
 depends on the tonemapper, the grade and the display's peak brightness.
 
@@ -141,12 +147,16 @@ window.
 
 **Questions for the reviewer.**
 
-- Is 10% per sixtieth of a second the right rise rate, now that it is per unit of time? It is looser
-  than before at 30 fps.
+- Is 10% per sixtieth of a second the right rise rate, now that it is per unit of time? Should the
+  10%-a-frame floor below 60 fps stay, or should 30 fps follow the time rule (21% a frame, a 3 Hz
+  swing of 2.6:1 instead of 1.6:1)?
 - Is 12.5% the right smallest change to count, and three a second the right cap?
 - Should falls be limited too, since a flash is a pair of opposing changes?
 - Should the limiter measure displayed (tonemapped) luminance in cd/m² rather than the metered
-  scene mean, and without trimming the brightest pixels?
+  scene mean, and without trimming the brightest pixels? Every threshold here (the rise rate,
+  the 12.5% change) is measured on the scene-referred mean before the tonemapper and grade, which
+  compress highlights, so a 12.5% change in the metered mean is not a 12.5% change on the display
+  (POST-16 review F10).
 - Does it need a local (tile) measure and a red-flash rule?
 - Should the limiter meter the whole screen evenly whatever the exposure metering mode, since
   `Spot` and `CenterWeighted` hide flashes away from the centre?

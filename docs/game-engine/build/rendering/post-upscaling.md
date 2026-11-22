@@ -809,22 +809,30 @@ limit as the packet states it.
 
 **Change.** `FlashLimiter::step(mean, dt)` and `cs_exposure`:
 - the rise limit is `FLASH_MAX_RISE` (10%) per sixtieth of a second (`FLASH_RISE_REFERENCE_HZ`),
-  `1.1^(60 × dt)` a frame with `dt` capped at `FLASH_MAX_STEP_S` (0.1 s);
+  `1.1^(60 × dt)` a frame with `dt` capped at `FLASH_MAX_STEP_S` (0.1 s), and never more than 10%
+  in one frame, so below 60 fps nothing is looser than before (review F6); a `dt` of 0 or less
+  allows no rise on both paths (F3);
 - a rise or fall of at least `FLASH_MIN_CHANGE` (12.5%, 20 over 160 cd/m²) since the last turning
   point counts as a change; when five changes fall in the last `FLASH_WINDOW_S` (1 s), a rise is
   held under a change, so at most `FLASH_MAX_PER_WINDOW` (3) flashes a second pass;
-- a reset skips the rate limit for one frame but keeps the count;
+- a reset skips the rate limit for one frame but keeps the count; the GPU counts on its own
+  clock (`flash_clock`), which only moves forward, so a view clock that goes back keeps the count
+  (F4);
 - the view's exposure state grows from 32 to 80 bytes (`EXPOSURE_BYTES`) for the count, and
   `ExposureReadout` gains `flash_gain` and `flash_mean`; `params.access.w` carries
   `FLASH_MIN_CHANGE`.
 
 **Tests.** `the_rise_limit_is_the_same_at_every_frame_rate`, `no_more_than_three_flashes_a_second_pass`,
-`cutting_back_and_forth_still_counts_flashes`, `the_gpu_limiter_uses_the_same_numbers` (`access.rs`);
-`the_gpu_flash_limiter_holds_at_every_frame_rate` (`tests/gpu.rs`).
+`cutting_back_and_forth_still_counts_flashes`, `a_frame_at_the_same_time_allows_no_rise`,
+`the_gpu_limiter_uses_the_same_numbers` (`access.rs`); `the_gpu_flash_limiter_holds_at_every_frame_rate`,
+`the_gpu_flash_limiter_allows_no_rise_without_time`, `the_gpu_flash_count_survives_time_going_back_and_cuts`,
+`the_gpu_flash_limiter_is_never_looser_than_ten_percent_a_frame` (`tests/gpu.rs`). Review:
+`reviews/post16-pr557-review.md`.
 
 **Review.** Module rule 3: the new numbers (10% per sixtieth of a second, 12.5%, three a second)
-are proposed, not approved. A person approves them with POST-02's review of the packet. At 30 fps
-the rise limit is looser than the old per-frame rule (21% a frame), which the packet states.
+are proposed, not approved. A person approves them with POST-02's review of the packet, and rules
+on whether the 10%-a-frame floor below 60 fps stays (F6). The thresholds are measured before the
+tonemapper (F10), which the packet asks the reviewer about.
 Local flashes, red flashes, falls, metering weights and absolute cd/m² are unchanged and still in
 the packet's "What it does not do".
 

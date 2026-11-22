@@ -57,14 +57,15 @@ struct ExposureState {
     flash_mean: f32,
     // The flash limiter's count (`access::FlashLimiter`): the brightest value since the last
     // fall began, the darkest since the last rise began, the last change's direction (1, -1 or
-    // 0), how many changes are held, then the times of the last six, newest last.
+    // 0), how many changes are held, then the times of the last six on the limiter's own clock,
+    // newest last; then that clock, which only moves forward.
     flash_peak: f32,
     flash_trough: f32,
     flash_dir: f32,
     flash_count: f32,
     flash_turns: array<f32, 6>,
-    flash_pad0: f32,
-    flash_pad1: f32,
+    flash_clock: f32,
+    flash_pad: f32,
 };
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 "#;
@@ -218,18 +219,21 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
     var gain = 1.0;
     let rise = params.access.y;
     if (rise > 0.0) {
-        var step_s = time - state.time;
-        if (step_s <= 0.0) {
-            step_s = 1.0 / 60.0;
-        }
+        // A frame at the same time as the last, or earlier, allows no rise and does not age the
+        // count (`FlashLimiter::step` with a `dt` of 0): the limiter's clock only moves forward.
+        let step_s = max(time - state.time, 0.0);
+        let clock = state.flash_clock + step_s;
+        state.flash_clock = clock;
         var allowed = 3.0e38;
         if (state.valid > 0.5 && view_flags.flags.y == 0u && state.flash_mean > 0.0) {
-            allowed = state.flash_mean * pow(1.0 + rise, min(step_s, FLASH_MAX_STEP_S) * FLASH_RISE_REFERENCE_HZ);
+            // Per sixtieth of a second, and never more than `rise` in one frame.
+            let per_time = pow(1.0 + rise, min(step_s, FLASH_MAX_STEP_S) * FLASH_RISE_REFERENCE_HZ);
+            allowed = state.flash_mean * min(per_time, 1.0 + rise);
         }
         let held = u32(state.flash_count);
         var recent = 0u;
         for (var i = 0u; i < 6u; i = i + 1u) {
-            let age = time - state.flash_turns[i];
+            let age = clock - state.flash_turns[i];
             if (i + held >= 6u && age >= 0.0 && age < FLASH_WINDOW_S) {
                 recent = recent + 1u;
             }
@@ -240,7 +244,7 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
         if (shown > allowed) {
             gain = allowed / shown;
         }
-        flash_track(shown * gain, time, 1.0 + params.access.w);
+        flash_track(shown * gain, clock, 1.0 + params.access.w);
     }
     state.flash_gain = gain;
     state.flash_mean = shown * gain;
