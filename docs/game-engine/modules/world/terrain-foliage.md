@@ -55,7 +55,7 @@ Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast 
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
 
-Layer materials and maps (MAT-10, review): the ground is drawn through materials' terrain
+Layer materials and maps (MAT-10, done): the ground is drawn through materials' terrain
 domain. The render feature's shader is the stage that domain draws with (`terrain_stage`); a
 world layer can have a colour map, a normal map and a surface map (occlusion, roughness,
 metallic, blend height), given through the feature or its `TerrainSurface` handle and kept in

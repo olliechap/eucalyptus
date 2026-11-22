@@ -346,7 +346,7 @@ two pass criteria). Provisional on: MCP-10, VER-11, ACHT-10 (all `review`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-05, VER-11 | review |
+| P4 | M | WPART-05, VER-11 | done |
 
 **Goal.** Scenarios drive, fly and teleport a streaming source through a streamed world and fail
 when content pops in, a hole shows, an activation spikes, a teleport waits too long, or anything
@@ -440,9 +440,8 @@ them WPART-09, WPART-14 and WPART-21 (review). Choices made here:
   that plays through `InputFrame`s on a real game (the P4 game).
 
 Still open:
-- Person check: add a nightly gate for the ignored full-length test to `verify/gates/engine.ron`.
-- Person check: run the full-length cases on reference hardware and read the planner's time
-  per tick (see the measurement below).
+- Filed as VER-28 (delegated review, Decision Maker, 2026-11-22): add a nightly gate for the ignored full-length test to `verify/gates/engine.ron`.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement).
 - The full-length cases passed the target once here in a release build: `drive_300` 36,000
   ticks with 0 pop-ins and 0 holes (5,441 cells activated, 234 of 5,441 conservative deadlines
   missed); `fly_500` 16,922 ticks (the route ends before five minutes) with 0 holes; 20
@@ -450,6 +449,8 @@ Still open:
   container, about 2.7 ms a tick for the partition's update alone, which is a large share of
   a 16.7 ms tick: where it goes (the planner's passes over levels 1 to 3, the proxy walk
   WPART-09 notes) is worth a profile before the P4 world.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B6, with VER-28 filed and a Person check carried to VER-20; record `reviews/done-sweep/VER-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### VER-07 Fuzz and mutation workers
 
@@ -857,6 +858,10 @@ Still open:
 - Person check: TRAN-17: run bench_server_tick_150_udp in release on the dedicated-server reference VM; record the flood's added ms against 0.240 ms and honest inputs on time, late and lost per kind of tick. A late or lost honest input in flooded ticks above the clean ticks' rate files a WP.
 - Person check: SET-02: run `cargo run --release -p euc_settings --example gpu_probe` on a desktop card faster than the reference and check the Ultra band (≤ 3,000 µs at 1080p); record the GPU, driver and date in the player-settings spec.
 - Person check: PKG-04: the first-launch hitch gate on the reference GPU (real hardware with a vendor driver, not lavapipe). Package a game with its PSO payload from `euc-materials pso-payload` (`cargo run -p xtask -- package --game <crate> --out <dir> --key <file> --pso <dir>`) and start it with no pipeline cache on disk: the warm-up finishes before the first gameplay frame, and no frame in the first 60 s goes over 2× the frame budget because of a pipeline compile (packaging spec, Performance budgets). Start it again on the same driver: there is no blocking walk, the boot walk is served from the `.mpso` cache, and the same 60 s limit holds. No first-launch gate tool exists yet. The cache counters are `PipelineCacheStats` from `PipelineCache::stats` in `euc_rhi/src/pipeline.rs` (`blocking_compiles` for a compile that stalled, `disk_hits` and `disk_misses` for the cache), which nothing in a running game prints yet; `euc_materials`' `pso_cache_timing` example prints them. Frame times come from the frame metrics (`euc.frame.time_us`, the DIAG-06 frame page). Record the GPU, the driver, the counters and the worst frame here.
+- Person check: GEOM-14: run `bench_cluster_cook` on a 16-core node and compare with the cook throughput row (1 M source triangles a second, hard limit 0.5 M); four cores here gave 0.54 M.
+- Person check: GEOM-14: the FLIP numbers are lavapipe's; check them on a real GPU.
+- Person check: REND-10: a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
+- Person check: VER-06: run the full-length cases on reference hardware and read the planner's time per tick (see VER-06's measurement).
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -959,6 +964,9 @@ Still open:
 - Person check: PROC-08: run scatter_output_is_pinned (euc_procgen tests/scatter.rs) on an ARM machine and on Windows; the pinned hash must hold there.
 - Person check: ISO-03: run cargo test -p euc_iso on Windows and on an ARM Mac; its hash goldens use palettes from Ramp::generate (shade.rs:100 to :135, platform powf, cbrt, atan2, sin and cos). A golden that differs there needs a WP that builds ramps through euc_math::det or pins the ramp bytes.
 - Person check: MAT-06: in a game's own repository, run `PrewarmGate` over a headless recording of its level with the PSO payload its package carries; record zero fallback draws and zero compiles after warm-up, with the game and its commit. The engine's acceptance does not rest on it.
+- Person check: WPART-07: watch a shift on a real GPU in the P4 game once the plugin exists (the lavapipe test compares still pictures, not motion).
+- Person check: REND-10: a look at a streaming world across an origin shift with TAA, shadows and GI on.
+- Person check: WPART-20: once GEOM-05 bakes impostors, cook a world whose objects name them and look at a level 2 proxy in WPART-09's runtime; nothing draws an impostor yet.
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -1037,6 +1045,22 @@ whose agent-surface table names a tool not in `catalogue.json` fails `DocFreshne
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md);
 [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (item 16).
+
+### VER-28 A nightly gate for the full-length streaming cases
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-06 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the VER-06 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B6), from its Person check.
+Add the ignored `the_full_length_cases_meet_the_target` to the nightly gates. That edits
+`verify/gates/engine.ron` or `engine/ci`, both protected, so the qa-lead sign-off is given at its
+review. Profile the partition's update: VER-06 measured about 2.7 ms a tick on 4 cores before the
+P4 world.
+
+**Tests.** The nightly pipeline lists the full-length cases; the profile is logged.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (streaming gates).
 
 ## Module rules for implementers
 

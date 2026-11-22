@@ -156,7 +156,7 @@ bots fill a match without the animation budget blowing.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | ANIM-03, REPL-02 | review |
+| P3b | M | ANIM-03, REPL-02 | done |
 
 **Goal.** `AnimNetState` (state ids, phases, set and eased parameter values, montage) replicates, and
 a client restores it after a correction without visible pops.
@@ -187,6 +187,8 @@ After these changes, an owner on a clean link restores once, as its instance sta
 Note from the done sweep (`reviews/done-sweep/batch3-ruling-b.md` B7): a predicted pawn must
 evaluate at Full for restore to be exact; ANIM-18 ensures it. A world whose simulation must match
 another peer's never sets `AnimLodViewer`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch22-ruling-b.md` B8 and `reviews/done-sweep/batch23-ruling-b.md` B9, on #572 (merge 19ba7e74) and #575 (merge 7a3d230c), with `reviews/anim08-plan.md` R1 to R11, `ci-logs/anim08-pr1-targeted.log`, `ci-logs/anim08-pr1-mutations.log`, `ci-logs/anim08-pr2-targeted-r2.log` and `ci-logs/anim08-pr2-mutations.log`; record `reviews/done-sweep/ANIM-08.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; its engine tree is 7a3d230c's). Every dependency is `done`.
 
 ### ANIM-09 Mounts, warp targets and FABRIK
 

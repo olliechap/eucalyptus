@@ -33,7 +33,7 @@
   (`euc_geometry_format`, `MCLM` v1) of clusters at every level of detail, built by grouping,
   locked-boundary simplification and error propagation; any cut by the selection rule is
   watertight. Nothing draws or streams one yet.
-- The cluster cook step (GEOM-14, review): the asset pipeline's `cluster_cook` builds a cooked
+- The cluster cook step (GEOM-14, done): the asset pipeline's `cluster_cook` builds a cooked
   mesh's `ClusterMesh` and its `FallbackMesh` (`MFBK`, within
   `geo.build.fallback_triangle_budget`) as a cached, per-host cook step with the groups of each
   level on the cook's workers, and a report row per mesh; `tests/cluster_quality.rs` renders a
@@ -819,6 +819,24 @@ through the gate before baking.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
 
+### GEOM-21 Close the cluster cut's quality gap at 2.5 m
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-14 | todo |
+
+**Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
+ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
+([geometry.md](../../modules/rendering/geometry.md)), stands at 2.5 m, where the one-pixel cut
+gives 0.0169 when the mesh fills the view. Bring it to ≤ 0.01. Candidates: normals per cluster
+level, an attribute-aware error, or the gate's framing (a framing change needs a person). Then drop
+the 0.02 branch in `cluster_quality.rs`.
+
+**Tests.** `a_one_pixel_cut_looks_like_the_full_mesh_at_three_distances`, with 0.01 at every
+distance.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (quality gate).
+
 ## Module rules for implementers
 
 1. Every GPU culling path has a CPU twin and a property test against it.
@@ -829,7 +847,7 @@ through the gate before baking.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-06, APIPE-09 | review |
+| P4 | M | GEOM-06, APIPE-09 | done |
 
 **Goal.** A cooked mesh becomes a cooked `ClusterMesh` and a fallback mesh through a cached cook
 step, with the groups of each level simplified on the cook's workers and the same bytes for any
@@ -972,17 +990,18 @@ Choices made here, for a person to confirm:
 Provisional on: APIPE-09 (review).
 
 Still open:
-- Person check: the quality gate at 2.5 m (FLIP mean 0.0169 against the spec's 0.01 when the
-  mesh fills the view). Decide whether the bound applies there, or what should change (normals
-  per cluster level, an attribute-aware error, the gate's framing).
-- Person check: run `bench_cluster_cook` on a 16-core node and compare with the cook
-  throughput row (1 M source triangles a second, hard limit 0.5 M); four cores here gave 0.54 M.
-- Person check: confirm per-host keys for cluster meshes, or show the simplifier agrees across
-  kinds of machine.
-- Person check: the FLIP numbers are lavapipe's; check them on a real GPU.
+- Person check (delegated, Decision Maker, 2026-11-22): the quality gate at 2.5 m (FLIP mean 0.0169 against the spec's 0.01 when the
+  mesh fills the view): the bound stands at all three distances; the test's 0.02 hold under 3 m is a
+  ratchet, not acceptance; GEOM-21 owns closing the gap (`reviews/done-sweep/batch23-ruling-b.md` B3).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): run `bench_cluster_cook` on a 16-core node and compare with the cook throughput row (1 M source triangles a second, hard limit 0.5 M); four cores here gave 0.54 M.
+- Person check (delegated, Decision Maker, 2026-11-22): per-host keys for cluster meshes: confirmed (meshoptimizer is third-party floating-point
+  code; `a_shared_cache_serves_only_the_same_kind_of_host`, `reviews/done-sweep/batch23-ruling-b.md` B3).
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): the FLIP numbers are lavapipe's; check them on a real GPU.
 - Not built: a command that cooks cluster meshes for a project (nothing draws them yet), the
   BVH, page packing and compressed vertices (GEOM-07), validation rules in the asset database.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B3 (sample, passed), with GEOM-21 filed, two Person checks made (delegated) and two carried to VER-20; record `reviews/done-sweep/GEOM-14.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### GEOM-15 Instancing at volume
 

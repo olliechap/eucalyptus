@@ -1782,7 +1782,7 @@ still resent within one RTO plus the allowance.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | TRAN-19 | review |
+| P3b | M | TRAN-19 | done |
 
 **Goal.** Filed by TRAN-19's review (F8, `reviews/tran19-pr434-review.md`), on the P3b → P4
 gate. In 5 of 10 runs of ACHT-04's batched UDP bench, one tick's honest inputs were lost behind
@@ -1891,6 +1891,8 @@ it.
   other thread's work (load 1.6 to 2.0 from the build just before and the bench itself; headers
   now carry `wmem_max`): 4096 KB granted, 0 lost, 0 kernel drops, the flood adding a median
   0.164 ms (0.154 to 0.168), against the old 4 MB row's 0.178 (ci-logs/tran27-bench-default/).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-a.md` A3, with the security sign-off for `euc_anticheat` confirmed (delegated; `reviews/tran27-pr435-review.md`:7, cleared at :216); record `reviews/done-sweep/TRAN-27.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### TRAN-28 A word-at-a-time delta encoder from a field table
 

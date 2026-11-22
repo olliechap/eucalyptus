@@ -39,7 +39,7 @@
   geometry's culling does, with culled instances and meshlets (GEOM-13, done).
 - Two-sided default materials (REND-16, done): `DRAW_BINS` is 8, bins 4 to 7 cull nothing,
   and default translucent two-sided materials draw their back faces first.
-- Compact static instances and origin moves (REND-10, review): `static_instance.rs` with the
+- Compact static instances and origin moves (REND-10, done): `static_instance.rs` with the
   32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,
   a per-cell offset table, `origin_revision` and `last_rebase`. A move of the origin rewrites
   one entry per cell and expands on the GPU.
@@ -281,7 +281,7 @@ barriers. Gate: GPU time at least 8% lower on the benchmark.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MATH-06 | review |
+| P4 | M | MATH-06 | done |
 
 **Goal.** A streaming world's static instances (most of what is resident) cost 32 bytes each
 to keep and to upload, where the full layout costs 160, and a move of the scene origin costs
@@ -471,11 +471,13 @@ Still open:
 - `bench_rebase` (16M instances in 1.5 ms of GPU time) is not built: it needs real hardware.
 - The module spec's precision row (a 1 mm checker, FLIP, 600 frames of camera motion) is not
   built as written; the tests here measure positions and compare frames byte for byte.
-- Person check: a run on real GPU hardware (the tests ran on lavapipe only), including a
-  backend where the expansion's nine storage buffers a stage are not available, and a look
-  at a streaming world across an origin shift with TAA, shadows and GI on.
-- Person check: the choices above that depart from the module spec's Data formats text (bit
-  widths, the scale, the renderer's own rule), which this WP updated to match.
+- Carried to VER-20 (delegated review, Decision Maker, 2026-11-22): a run on real GPU hardware (the tests ran on lavapipe only), including a backend where the expansion's nine storage buffers a stage are not available.
+- Carried to VER-23 (delegated review, Decision Maker, 2026-11-22): a look at a streaming world across an origin shift with TAA, shadows and GI on.
+- Person check (delegated, Decision Maker, 2026-11-22): the choices above that depart from the module spec's Data formats text (bit
+  widths, the scale, the renderer's own rule): accepted, each reasoned and no less precise; the module
+  spec matches (`renderer.md`:564; `reviews/done-sweep/batch23-ruling-b.md` B5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch23-ruling-b.md` B5, marked with WPART-07, with REND-31 filed, one Person check made (delegated) and one carried to VER-20 and VER-23; record `reviews/done-sweep/REND-10.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
 ### REND-11 Topology cache
 
@@ -1653,6 +1655,24 @@ Filed by the REND-07 done ruling (`reviews/done-sweep/conformance-ruling-3.md` C
 frames of the deferred pipeline with translucent instances, and a hard limit of 0.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
+
+### REND-31 Compact static instances: what REND-10 left
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-10 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the REND-10 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B5), from the entry's
+unowned Still open items.
+- A client path that feeds `set_origin` and `spawn_static` from the partition.
+- Shader accessors that read records in place.
+- `bench_rebase` on real hardware.
+- The module spec's precision row as written (the 1 mm checker, FLIP, 600 frames).
+
+**Tests.** A streamed world's statics reach the renderer through the client path; the precision
+row's test passes; `bench_rebase` is logged.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (static instances).
 
 ## Module rules for implementers
 
