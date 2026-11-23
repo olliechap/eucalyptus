@@ -49,20 +49,6 @@ impl PassTimings {
         })
     }
 
-    /// Writes the start of `name` between passes (needs timestamps inside encoders).
-    pub(crate) fn begin(&self, encoder: &mut CommandEncoder, name: &str) {
-        if let Some((pool, index)) = self.slot(name) {
-            encoder.write_timestamp(pool.at(index));
-        }
-    }
-
-    /// Writes the end of `name` between passes.
-    pub(crate) fn end(&self, encoder: &mut CommandEncoder, name: &str) {
-        if let Some((pool, index)) = self.slot(name) {
-            encoder.write_timestamp(pool.at(index + 1));
-        }
-    }
-
     /// Resolves `name`'s two timestamps; call after its pass ended.
     pub(crate) fn resolve(&self, encoder: &mut CommandEncoder, name: &str) {
         let Some((pool, index)) = self.slot(name) else {

@@ -1,5 +1,11 @@
 //! Per-view draw runs (VFX-07): which emitters draw together and in what order.
 //!
+//! Since VFX-26 the order between emitters is the renderer's translucency queue's, shared with
+//! glass: each view submits one item per visible emitter ([`plan_groups`]), the queue merges
+//! neighbours with the same draw where nothing else falls between, and the view's runs are the
+//! queue's spans ([`runs_from_spans`]). [`plan_runs`] still orders a view's own emitters (the
+//! groups, and the smoke paint's runs).
+//!
 //! Each view orders its visible emitters back to front by the centre of their bounds and
 //! merges neighbours that draw with the same pipeline, group 2 and group 3 into one run. The
 //! GPU gather keys every particle by its run ([`sort_key`]), so after the bitonic sort each
@@ -123,6 +129,128 @@ pub fn plan_runs<K: Copy + PartialEq>(
     }
 }
 
+/// One translucency-queue item of a view (VFX-26): the emitter jobs it draws, its draw, and the
+/// centre its depth is measured at. One emitter normally; past the run limit, every emitter
+/// with one draw, at the farthest one's centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawGroup<K = DrawKey> {
+    pub key: K,
+    /// Job records, farthest first.
+    pub records: Vec<u32>,
+    /// The farthest job's bounds' centre, relative to the scene origin.
+    pub centre: Vec3,
+}
+
+/// A view's queue items over its own jobs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueueGroups<K = DrawKey> {
+    /// Far to near, as [`plan_runs`] orders them.
+    pub groups: Vec<DrawGroup<K>>,
+    /// The view's own runs were over the limit, so each group is one draw's emitters.
+    pub collapsed: bool,
+    /// Jobs left out past the limit after collapsing.
+    pub dropped: u32,
+}
+
+/// The view's queue items: one per visible job, far to near (distance, then record); when the
+/// view's own runs pass `max_runs` ([`plan_runs`]'s collapse), one per draw instead, so the
+/// queue never holds more groups than runs fit.
+pub fn plan_groups<K: Copy + PartialEq>(
+    jobs: &[RunInput<K>],
+    camera: Vec3,
+    max_runs: usize,
+) -> QueueGroups<K> {
+    let plan = plan_runs(jobs, camera, max_runs);
+    let mut order: Vec<(usize, f32)> = jobs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| plan.job_slots[*i] != NO_SLOT)
+        .map(|(i, j)| (i, (j.centre - camera).length()))
+        .collect();
+    order.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then(jobs[a.0].record.cmp(&jobs[b.0].record))
+    });
+    let groups = if plan.collapsed {
+        let mut groups: Vec<DrawGroup<K>> = plan
+            .runs
+            .iter()
+            .map(|&key| DrawGroup {
+                key,
+                records: Vec::new(),
+                centre: Vec3::ZERO,
+            })
+            .collect();
+        for &(i, _) in &order {
+            let group = &mut groups[plan.job_slots[i] as usize];
+            if group.records.is_empty() {
+                group.centre = jobs[i].centre;
+            }
+            group.records.push(jobs[i].record);
+        }
+        groups
+    } else {
+        order
+            .iter()
+            .map(|&(i, _)| DrawGroup {
+                key: jobs[i].key,
+                records: vec![jobs[i].record],
+                centre: jobs[i].centre,
+            })
+            .collect()
+    };
+    QueueGroups {
+        groups,
+        collapsed: plan.collapsed,
+        dropped: plan.dropped,
+    }
+}
+
+/// A view's runs from the queue's spans of its groups (payloads are group indices).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpanRuns<K = DrawKey> {
+    /// One run per span, in draw order.
+    pub runs: Vec<K>,
+    /// Each group's run slot, or [`NO_SLOT`] when not drawn.
+    pub group_slots: Vec<u32>,
+    /// Groups in spans past `max_runs`, which are not drawn.
+    pub dropped: u32,
+}
+
+/// Each span is one run, keyed by its first group's draw (the queue only merges equal
+/// batches, and a view's batch is its draw). Spans past `max_runs` are dropped and counted.
+pub fn runs_from_spans<K: Copy>(
+    groups: &[DrawGroup<K>],
+    spans: &[Vec<u32>],
+    max_runs: usize,
+) -> SpanRuns<K> {
+    let mut out = SpanRuns {
+        runs: Vec::new(),
+        group_slots: vec![NO_SLOT; groups.len()],
+        dropped: 0,
+    };
+    for span in spans {
+        let members: Vec<usize> = span
+            .iter()
+            .map(|&g| g as usize)
+            .filter(|&g| g < groups.len())
+            .collect();
+        let Some(&first) = members.first() else {
+            continue;
+        };
+        if out.runs.len() >= max_runs {
+            out.dropped += members.len() as u32;
+            continue;
+        }
+        let slot = out.runs.len() as u32;
+        out.runs.push(groups[first].key);
+        for g in members {
+            out.group_slots[g] = slot;
+        }
+    }
+    out
+}
+
 /// The gather's key: `((MAX_DRAW_RUNS − 1 − slot) << 22) | ((distance.max(1e-6).to_bits() >> 9)
 /// & 0x3F_FFFF)`. Descending keys draw run 0 first and, within a run, the farthest particle
 /// first.
@@ -211,6 +339,65 @@ mod tests {
         assert_eq!(plan.runs, vec![key(1), key(2), key(3)]);
         assert_eq!(plan.job_slots, vec![0, 1, 2, NO_SLOT, NO_SLOT]);
         assert_eq!(plan.dropped, 2);
+    }
+
+    #[test]
+    fn groups_follow_the_run_order_and_collapse_with_it() {
+        let (a, b) = (key(1), key(2));
+        let jobs = [
+            job(0, 9.0, a),
+            job(1, 7.0, b),
+            job(2, 7.0, a),
+            job(3, 4.0, b),
+        ];
+        let plan = plan_groups(&jobs, Vec3::ZERO, MAX_DRAW_RUNS);
+        assert!(!plan.collapsed);
+        let records: Vec<Vec<u32>> = plan.groups.iter().map(|g| g.records.clone()).collect();
+        assert_eq!(records, vec![vec![0], vec![1], vec![2], vec![3]]);
+        let keys: Vec<u32> = plan.groups.iter().map(|g| g.key).collect();
+        assert_eq!(keys, vec![a, b, a, b]);
+        assert_eq!(plan.groups[0].centre, Vec3::new(0.0, 0.0, -9.0));
+        // An invisible job is no group.
+        let mut hidden = jobs;
+        hidden[1].visible = false;
+        assert_eq!(
+            plan_groups(&hidden, Vec3::ZERO, MAX_DRAW_RUNS).groups.len(),
+            3
+        );
+        // Past the limit: one group per draw, at its farthest job, as `plan_runs` collapses.
+        let plan = plan_groups(&jobs, Vec3::ZERO, 3);
+        assert!(plan.collapsed);
+        let records: Vec<Vec<u32>> = plan.groups.iter().map(|g| g.records.clone()).collect();
+        assert_eq!(records, vec![vec![0, 2], vec![1, 3]]);
+        assert_eq!(plan.groups[1].centre, Vec3::new(0.0, 0.0, -7.0));
+    }
+
+    #[test]
+    fn spans_are_runs_and_the_limit_drops() {
+        let group = |key: u32, record: u32| DrawGroup {
+            key,
+            records: vec![record],
+            centre: Vec3::ZERO,
+        };
+        let groups = [group(1, 10), group(1, 11), group(2, 12), group(1, 13)];
+        // Glass between groups 0 and 1 split one draw into two spans.
+        let spans = vec![vec![0], vec![1], vec![2], vec![3]];
+        let runs = runs_from_spans(&groups, &spans, MAX_DRAW_RUNS);
+        assert_eq!(runs.runs, vec![1, 1, 2, 1]);
+        assert_eq!(runs.group_slots, vec![0, 1, 2, 3]);
+        assert_eq!(runs.dropped, 0);
+        // Merged spans share a slot.
+        let runs = runs_from_spans(&groups, &[vec![0, 1], vec![2], vec![3]], MAX_DRAW_RUNS);
+        assert_eq!(runs.runs, vec![1, 2, 1]);
+        assert_eq!(runs.group_slots, vec![0, 0, 1, 2]);
+        // Past the limit the rest are not drawn, and counted.
+        let runs = runs_from_spans(&groups, &spans, 2);
+        assert_eq!(runs.runs, vec![1, 1]);
+        assert_eq!(runs.group_slots, vec![0, 1, NO_SLOT, NO_SLOT]);
+        assert_eq!(runs.dropped, 2);
+        // A payload that is no group is ignored.
+        let runs = runs_from_spans(&groups, &[vec![9], vec![9, 2]], MAX_DRAW_RUNS);
+        assert_eq!(runs.runs, vec![2]);
     }
 
     #[test]

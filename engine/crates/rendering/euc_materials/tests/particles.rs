@@ -176,9 +176,12 @@ impl RenderFeature for TestParticles {
                 if let Some(t) = pass.texture(SCENE_HDR) {
                     pass.color_target(0, t, LoadOp::Load, StoreOp::Store);
                 }
-                let depth = pass
-                    .texture(GBUFFER_DEPTH)
-                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                // Particle pipelines match the translucency queue's pass: the scene depth is
+                // the read-only depth attachment, and sampled too (VFX-26).
+                let depth = pass.texture(GBUFFER_DEPTH).map(|t| {
+                    pass.depth_test(t);
+                    pass.read_texture(t, TextureRead::Sampled)
+                });
                 Box::new(move |ctx| {
                     let (Some(depth), Some(view)) =
                         (depth.and_then(|t| ctx.texture(t)), ctx.view_uniforms())

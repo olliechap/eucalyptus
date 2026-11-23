@@ -276,6 +276,16 @@ pub struct StepJob {
     pub occluding: bool,
 }
 
+/// One emitter run a view may draw ([`VfxWorld::draw_candidates`]): what a [`StepJob`] of it
+/// will carry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawCandidate {
+    pub record: u32,
+    pub params: u32,
+    pub position: WorldPos,
+    pub occluding: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Run {
     record: u32,
@@ -719,6 +729,29 @@ impl VfxWorld {
             }
         }
         out.into_iter().collect()
+    }
+
+    /// Each emitter run the next step may draw: every live effect's runs except a sleeping
+    /// effect's, which the step leaves out (VFX-26: the translucency queue's items are made at
+    /// build, before the frame's steps). In slot order, then emitter order.
+    pub fn draw_candidates(&self) -> Vec<DrawCandidate> {
+        let mut out = Vec::new();
+        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+            let occluding = instance.occluding();
+            if !occluding && instance.unseen > OFFSCREEN_GRACE_STEPS {
+                continue;
+            }
+            let params = self.param_base[instance.spawn.system.0 as usize];
+            for (k, run) in instance.runs.iter().enumerate() {
+                out.push(DrawCandidate {
+                    record: run.record,
+                    params: run.row.unwrap_or(params + k as u32),
+                    position: instance.position,
+                    occluding,
+                });
+            }
+        }
+        out
     }
 
     /// The views effects are drawn in. An effect outside all of them is not drawn, and after
