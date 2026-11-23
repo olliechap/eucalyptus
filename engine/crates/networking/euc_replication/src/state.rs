@@ -1,6 +1,7 @@
 //! The oracle's comparable state, the client's id map, reports and ECS events.
 
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 
 use euc_ecs::{Entity, Event, World};
 
@@ -178,6 +179,9 @@ pub struct ApplyReport {
     pub buffered: u32,
     /// Buffered entries dropped: too old, or past the buffer's entity limit.
     pub buffer_dropped: u32,
+    /// `Spawn`s older than a buffered state the prune dropped, each asking for full state in
+    /// the next `SnapshotNack` (REPL-23, from REPL-33's N5).
+    pub pruned_heals: u32,
     /// Deltas skipped because the client no longer holds their baseline.
     pub missing_baseline: u32,
     /// Entities named in the `SnapshotNack`s sent.
@@ -342,6 +346,72 @@ pub struct NetSpawned {
     pub net: NetEntity,
 }
 
+/// Sent on the client, for a component type a client asked for with
+/// [`crate::ReplicationClient::notify`], when replication gives a proxy a new value of it: a
+/// `Spawn` that carries it, or a state or event whose value differs from the one held (one
+/// handed to a sink counts when the sink's value changes). Sent after the whole message that
+/// carried it applies, in `NetReceive`, readable as [`NetSpawned`] is. Named for the spec's
+/// `Replicated<T>`, which the derive trait's name takes (REPL-23).
+pub struct NetReplicated<T> {
+    pub entity: Entity,
+    pub net: NetEntity,
+    /// The server tick of the value.
+    pub tick: u64,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> NetReplicated<T> {
+    pub fn new(entity: Entity, net: NetEntity, tick: u64) -> Self {
+        Self {
+            entity,
+            net,
+            tick,
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> Clone for NetReplicated<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for NetReplicated<T> {}
+
+impl<T> PartialEq for NetReplicated<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.entity, self.net, self.tick) == (other.entity, other.net, other.tick)
+    }
+}
+
+impl<T> Eq for NetReplicated<T> {}
+
+impl<T> std::fmt::Debug for NetReplicated<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetReplicated")
+            .field("type", &std::any::type_name::<T>())
+            .field("entity", &self.entity)
+            .field("net", &self.net)
+            .field("tick", &self.tick)
+            .finish()
+    }
+}
+
+impl<T: 'static> Event for NetReplicated<T> {}
+
+/// Sent on the client, for a component type asked for with
+/// [`crate::ReplicationClient::notify`], when the server removes it from a proxy that stays.
+/// A despawn sends [`NetDespawned`] instead. Sent as [`NetReplicated`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetRemoved {
+    pub entity: Entity,
+    pub net: NetEntity,
+    pub component: ComponentNetId,
+    pub tick: u64,
+}
+
+impl Event for NetRemoved {}
 impl Event for NetSpawned {}
 impl Event for NetDespawned {}
 impl Event for NetOwnership {}

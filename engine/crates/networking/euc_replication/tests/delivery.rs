@@ -149,7 +149,20 @@ fn head_of_line(
     moving: u64,
     held: u64,
 ) -> (Option<f32>, f32, Result<(), String>) {
+    head_of_line_with(rule, rule, mode, moving, held)
+}
+
+/// [`head_of_line`] with the server's rule (REPL-33) and the client's heal (REPL-23) each on or
+/// off.
+fn head_of_line_with(
+    rule: bool,
+    heal: bool,
+    mode: SendMode,
+    moving: u64,
+    held: u64,
+) -> (Option<f32>, f32, Result<(), String>) {
     faults::set_delivery_rule_off(!rule);
+    faults::set_pruned_heal_off(!heal);
     let mut s = session(mode);
     let a = blocker(&mut s);
     hold(&mut s, a);
@@ -183,8 +196,9 @@ fn head_of_line(
         s.step();
         bytes += s.last_send.bytes;
     }
-    println!("rule {rule}, moving {moving}, held {held}: {bytes} bytes to the client");
+    println!("rule {rule}, heal {heal}, moving {moving}, held {held}: {bytes} bytes to the client");
     faults::set_delivery_rule_off(false);
+    faults::set_pruned_heal_off(false);
     (x_on_client(&s, b), x, s.check_all())
 }
 
@@ -202,6 +216,16 @@ fn a_spawn_acked_behind_a_held_message_is_corrected() {
 fn transport_before_tran_24(off: bool) {
     euc_transport::faults::set_handshake_seed_off(off);
     euc_transport::faults::set_ack_delay_allowance_off(off);
+}
+
+/// REPL-23's client heal (REPL-33's N5) is a defence of its own: with the server's rule off,
+/// the `Spawn` that applies behind the pruned state asks for full state, and the client
+/// catches up.
+#[test]
+fn the_client_heal_corrects_a_held_spawn_without_the_rule() {
+    let (client, server, check) = head_of_line_with(false, true, SendMode::Delta, 20, 120);
+    check.unwrap();
+    assert!(same(client, server), "{client:?} against {server}");
 }
 
 #[test]
