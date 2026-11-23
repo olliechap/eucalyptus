@@ -171,9 +171,7 @@ pub fn encode_opus(
 const SINC_TAPS: i64 = 256;
 /// Phases in the kernel table.
 const SINC_PHASES: i64 = 1024;
-/// The lowest and highest source rates the resampler takes.
-pub const MIN_SOURCE_RATE: u32 = 8_000;
-pub const MAX_SOURCE_RATE: u32 = 192_000;
+pub use crate::{MAX_SOURCE_RATE, MIN_SOURCE_RATE};
 
 /// fdlibm's `__kernel_sin` and `__kernel_cos` coefficients, for |x| <= pi/4, written as
 /// published; each literal rounds to the same f64 as fdlibm's.

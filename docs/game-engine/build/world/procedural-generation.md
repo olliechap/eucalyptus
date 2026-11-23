@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done), highways and spline masks (PROC-09, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,10 +18,11 @@ halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, 
 its memory cache for offline runs (`ProcDdc`, PROC-04).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
 a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
-nodes in `nodes::scatter`, with point sets and placements in `points.rs`.
-`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, and hydrology. The graph editor UI is a graph-tools concern
+nodes in `nodes::scatter`, with point sets and placements in `points.rs`; spline sets are in
+`splines.rs` and the anchor and spline-mask nodes in `nodes::roads`.
+`euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, hydrology and highway routing. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
-library and the bake. WPs from PROC-09 on are outlines until the session that builds each expands
+library and the bake. WPs from PROC-10 on are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 ## Work packages
@@ -1064,11 +1065,150 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-05, TERR-07 | todo |
+| P4 | M | PROC-05, TERR-07 | review |
 
-**Scope.** Road routing over the height field and highways as terrain splines.
+**Goal.** A graph routes highways between anchor points over its height field and returns them
+as splines that carry what a terrain spline is drawn through (control points with a width and a
+bank) and what the bake needs to style them (kind, tag, lanes, speed). Any node can read the
+splines whole, whatever tile it runs in, and draw them into a mask for scatter, biomes or
+erosion to read. Turning the splines into terrain's `SplineRoad`s is PROC-20.
 
-**Spec.** Task slicing step 5e.
+**Read first.** Module spec: "Road networks" (step 1, highways), "Evaluation model" (global
+nodes), invariants 1 to 5. Terrain spec "Splines" and TERR-07 in
+[terrain-foliage.md](terrain-foliage.md) (`SplineRoad`, `SplinePoint`, `SplineKind`,
+`MAX_SPLINE_POINTS`, `MAX_SPLINE_WIDTH_M`). PROC-07 (`terrain.hydrology@1`, a global offline
+node) and PROC-08 (`PointSet`, `OutputElementId`) above. `euc_procgen` `node.rs`,
+`evaluator.rs` (`gather`), `ddc.rs`, `gate.rs`.
+
+**Change.** `euc_procgen`: `src/splines.rs` (new), `PinData::SplineSet` with
+`NodeInputs::splines`, the evaluator's gather, the gate's `same_bits` and the proc DDC's entry
+format for it, `src/nodes/roads.rs` (new: `points.anchors@1`, `mask.splines@1`),
+`tests/roads.rs` (new), `tests/nodes.rs` (the two nodes in the registry list and the gate).
+`euc_procgen_nodes_offline`: `src/highway.rs` (new: `road.highway@1`), `tests/highway.rs`
+(new). No new crate, dependency, layer edge or setting.
+
+**API.**
+
+```rust
+// euc_procgen, splines.rs
+pub enum SplineClass { Road, River, Path, Rail }          // terrain's SplineKind, one for one
+pub struct SplineVertex { pub pos: [f64; 3], pub width_m: f32, pub bank_rad: f32 } // terrain's SplinePoint
+pub struct GenSpline {
+    pub id: OutputElementId, pub class: SplineClass, pub tag: String,
+    pub lanes_each_way: u8, pub speed_limit_mps: f32, pub points: Vec<SplineVertex>,
+}
+impl GenSpline { pub fn bounds(&self) -> ([f64; 2], [f64; 2]); pub fn length_m(&self) -> f64; pub fn max_width_m(&self) -> f32; }
+pub struct SplineSet { /* rect, resolution, splines in id order */ }
+impl SplineSet {
+    pub fn new(rect: GridRect, resolution_m: f32, splines: Vec<GenSpline>) -> Result<Self, ProcError>;
+    pub fn empty(rect: GridRect, resolution_m: f32) -> Self;
+    pub fn reaches(spline: &GenSpline, rect: GridRect, resolution_m: f32) -> bool;
+    pub fn gather<'a>(rect: GridRect, resolution_m: f32, parts: impl IntoIterator<Item = &'a Self>) -> Result<Self, ProcError>;
+    pub fn rect, resolution_m, splines, len, is_empty, same_bits, content_hash;
+}
+// node.rs
+pub enum PinData { /* …, */ SplineSet(Arc<SplineSet>) }
+impl NodeInputs<'_> { pub fn splines(&self, pin: &str) -> Result<&SplineSet, ProcError>; }
+
+// euc_procgen_nodes_offline, highway.rs
+pub const MAX_ROUTING_CELLS: u64 = 1 << 24;
+pub const MAX_HIGHWAY_POINTS: usize = 4096;              // terrain's MAX_SPLINE_POINTS
+pub struct Highway;                                       // road.highway@1
+pub fn turn_radius(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64;
+pub fn grade_profile(ground: &[f64], gaps: &[f64], grade: f64) -> Vec<f64>;
+```
+
+Nodes:
+
+| Node | Scope | Inputs | Output | Parameters |
+|---|---|---|---|---|
+| `points.anchors@1` | tiled, runtime | — | `points` | `points`: a list of `[x, z]` in world metres |
+| `mask.splines@1` | tiled, runtime | `splines` | `mask` | `widen_m`, `falloff_m`, `tag` |
+| `road.highway@1` | global, offline | `height`, `anchors`, optional `avoid` | `splines` | `step_m` 16, `max_grade` 0.06, `grade_weight` 4, `avoid_weight` 20, `width_m` 14, `lanes_each_way` 2, `speed_limit_mps` 30, `min_radius_m` 250, `spacing_m` 20, `tag` `"highway"` |
+
+**Steps.**
+1. `SplineSet`: splines kept whole and in id order; a set over a rectangle holds the splines
+   whose bounds (with their width) reach it. Gathering over a rectangle takes, from every part
+   it meets, the splines that reach it, once each. A node reading splines over its piece grown
+   by its halo therefore sees every spline that can reach that piece, cut by nothing.
+2. `points.anchors@1`: a designer's list of points; a piece holds those inside it. An anchor's
+   id is from the node and its place in the list, so moving it keeps its id.
+3. `road.highway@1`: anchors joined by a minimum spanning tree on straight-line distance (ties
+   by anchor order); each link routed by A* over a lattice of `step_m` cells with 16 moves
+   (knight moves give turns under 45°), costing `length · (1 + grade_weight · (grade /
+   max_grade)² + avoid_weight · avoid)`, never entering or crossing ground where `avoid` is 1;
+   the route simplified (Douglas-Peucker, half a cell, never across blocked ground), cut into
+   stretches at most `spacing_m` long, and relaxed where three control points turn tighter than
+   `min_radius_m` (never onto blocked ground); the ends exactly on the anchors. Heights are the
+   mean of the highest profile under the ground and the lowest over it that climb at most
+   `max_grade` between control points, so cut and fill balance. Ids from the node and the two
+   anchor ids. Plain `f64` arithmetic and square roots only.
+4. `mask.splines@1`: per sample, the largest of each nearby segment's value: 1 within half
+   the width plus `widen_m` of the centre polyline (width linear along a segment), then a
+   smoothstep to 0 over `falloff_m`. Its halo is `widen_m + falloff_m`, so the gathered splines
+   are all that can reach a sample.
+5. The evaluator gathers and stitches spline sets, the gate compares them, and the proc DDC
+   stores them (a new kind of `PinData` does not compile until the entry format has it).
+
+**Tests.** `euc_procgen_nodes_offline/tests/highway.rs`:
+`highways_join_every_anchor_within_the_grade_and_the_radius` (four towns on hills: three
+highways, every town an end, no two control points steeper than `max_grade`, no turn tighter
+than `min_radius_m`, the parameters carried), `a_route_goes_around_a_wall_through_its_gap`,
+`anchors_with_no_way_between_them_fail_with_the_reason`,
+`highways_and_their_mask_pass_the_tiling_gate` (three tile sizes, 0 and 7 workers),
+`highway_ids_survive_a_reseed`; unit tests for the grade profile, simplification and
+resampling, and relaxation. `euc_procgen/tests/roads.rs`:
+`the_spline_mask_covers_the_width_and_falls_off_beside_it` (exact values at the edge, mid
+falloff and round the end; the tag filter), `the_spline_mask_passes_the_tiling_gate`,
+`a_reader_in_one_tile_sees_whole_splines`,
+`anchors_are_placed_where_the_list_says_with_ids_from_their_place_in_it`;
+`tests/nodes.rs` runs both new built-in nodes through the every-node gate. Unit tests:
+`splines.rs` (order, refusals, gather keeps whole splines), `ddc.rs` (a spline set round-trips).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_procgen -p euc_procgen_nodes_offline`,
+`cargo run -p xtask -- check-deps` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No spline is cut at a tile edge; a mask over any tiling is the same bits. The
+highway reads nothing but its inputs and parameters and uses no transcendental function. No
+route crosses ground where `avoid` is 1.
+
+**Built (review).** As above. Split: PROC-09 is the routing and the generated spline value; the
+conversion of generated splines into terrain's `SplineRoad`s (lanes, profile, layers, world
+spline ids, bank) is the new outline PROC-20, because it needs a crate edge from procgen to
+terrain that `engine/layers.ron` (a protected file) does not have. Provisional on: TERR-07's
+spline data, which this WP does not change. Choices made here, for a person to confirm:
+- **A procgen spline value, not terrain's type.** `euc_procgen` does not depend on
+  `euc_terrain`; `GenSpline` carries the same control-point data (position, width, bank, kind)
+  one for one, plus a tag, lanes and speed the bake styles a road from. Terrain's spline format
+  and the road data payload navigation reads (NAV-06) are untouched.
+- **Splines are never cut.** A spline set holds every spline that reaches its rectangle, whole.
+  Readers see the same lines in any tile; the cost is that a long road is copied into each
+  piece that reads it (as `Arc`ed sets, gathered per piece).
+- **A spanning tree of anchors.** Every anchor is joined and no link is duplicated. A designer
+  who wants a ring or a particular link adds anchors or runs a second highway node.
+- **Global and offline.** Routing needs the whole region; `road.highway@1` is a `Global` node in
+  the offline crate, so its result depends on the region asked for, as hydrology's does.
+  Request the whole world's domain when baking roads.
+- **The lattice route is the cheapest on the lattice**, not in the continuum; `step_m` trades
+  route quality against time (`MAX_ROUTING_CELLS` cells per run).
+- **Radius before ground.** The radius relaxation and simplification never move the line onto
+  blocked ground; near a block the radius can stay tighter than `min_radius_m`. Away from
+  blocks every turn meets it (tested).
+- **No bank yet.** Superelevation from curvature needs an arctangent; that is left to PROC-20,
+  where terrain's `det::soft` maths is available.
+
+Still open:
+- PROC-20: generated splines into `SplineRoad`s, and the crate edge for it.
+- Arterials and streets (tensor fields, module spec step 5f) are PROC-13's city layout.
+- Rivers as splines from `terrain.hydrology@1` are not built.
+
+Person check:
+- Look at highways on a reference terrain once a preview exists (PROC-12) and tune the defaults
+  (`grade_weight`, `step_m`, `min_radius_m`).
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 ### PROC-10 Bake pipeline, provenance and overrides
 
@@ -1192,6 +1332,24 @@ shared crate whose output is pinned; Rust documents `powi`'s precision as unspec
 **Review.** Nothing in `euc_procgen` calls `powi` or a platform transcendental on an output path.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (determinism).
+
+### PROC-20 Generated splines into terrain roads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PROC-09, PROC-10, TERR-07 | todo |
+
+**Scope.** Split from PROC-09. Turn each `GenSpline` into an `euc_terrain::SplineRoad`: kind
+from the class, control points one for one, lanes from `lanes_each_way` and a road style chosen
+by tag (lane width, profile, surface and shoulder layers, falloff, priority), world spline ids
+assigned by the bake, and a bank from curvature and speed through terrain's `det::soft` maths.
+Needs a crate edge from procgen's bake to `euc_terrain` in `engine/layers.ron` (protected: a
+person approves it) and both module specs naming it. Gate: every generated highway passes
+`SplineRoad::validate` and cooks through `RoadCurve` and `find_junctions`; terrain's spline
+data and the road data payload do not change.
+
+**Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
+networks, step 4 Output).
 
 ## Module rules for implementers
 

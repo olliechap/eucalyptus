@@ -285,3 +285,38 @@ fn a_wake_reaches_a_sleeping_brain_through_the_world() {
     let now = w.get::<Brain>(minimal).unwrap().last_think.unwrap();
     assert_eq!(now, 20, "woken at once (it last thought at {last})");
 }
+
+/// BEH-22: a brain that changes state every think keeps a fixed number of transitions.
+#[test]
+fn the_transition_log_stays_bounded_over_10000_state_changes() {
+    let def = r#"(version: 1, name: "flip", blackboard: [],
+        trees: [("t", Task(name: "succeed"))],
+        machine: Some((initial: "a", states: [
+            (name: "a", tree: Some("t"), transitions: [(to: "b", when: Always)]),
+            (name: "b", tree: Some("t"), transitions: [(to: "a", when: Always)]),
+        ])))"#;
+    let a = BrainAsset::cook(
+        &BrainAssetDef::from_ron(def).unwrap(),
+        &BtTaskRegistry::new(),
+    )
+    .unwrap();
+    let mut b = One::new(a);
+    let mut capacity = 0;
+    for i in 0..10_000 {
+        b.think();
+        b.rt.trace.clear();
+        assert!(b.rt.transitions.len() <= MAX_KEPT_TRANSITIONS);
+        if i == 100 {
+            capacity = b.rt.transitions.capacity();
+        }
+    }
+    assert_eq!(b.rt.transitions.len(), MAX_KEPT_TRANSITIONS);
+    assert_eq!(
+        b.rt.transitions.capacity(),
+        capacity,
+        "the log stopped growing"
+    );
+    // The newest change, this tick's, is the last one kept.
+    let last = *b.rt.transitions.last().unwrap();
+    assert_eq!(last.0, b.tick - 1);
+}

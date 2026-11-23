@@ -426,3 +426,34 @@ fn a_batch_spawns_whole_or_not_at_all() {
     assert!(matches!(bad, Err(BatchError::CullData(_))), "{bad:?}");
     assert_eq!(r.scene().len(), 40);
 }
+
+/// GEOM-19: a shadow view does not test draw distance, so a caster past its `max_distance`
+/// still casts while the main view leaves it out.
+#[test]
+fn a_shadow_view_keeps_a_caster_past_its_draw_distance() {
+    let culling = InstanceCulling::new();
+    let Some((mut r, stats)) = renderer(
+        CullingFeature::new().with_instance_culling(culling.clone()),
+        64,
+    ) else {
+        return;
+    };
+    let tree = species(&mut r, 0.5);
+    let mut desc = InstanceDesc::new(tree, at(0.0, 0.0, -30.0));
+    desc.flags = FLAG_CAST_SHADOW;
+    let id = r.scene_mut().spawn(desc).unwrap();
+    culling.set(id, InstanceCullData::new(0.0, 10.0)).unwrap();
+    let main = camera(WorldPos::ORIGIN);
+    let shadow =
+        View::shadow(ViewId(1), at(0.0, 5.0, -30.0), 6.0, 10.0, 32).looking_at(at(0.0, 0.0, -30.0));
+    r.render(&FrameInput {
+        views: &[main, shadow],
+        time: 0.0,
+    })
+    .expect("frame");
+    let s = stats.read(r.device(), ViewId(0)).unwrap();
+    assert_eq!((s.distance_culled, s.visible), (1, 0), "{s:?}");
+    let s = stats.read(r.device(), ViewId(1)).unwrap();
+    assert_eq!((s.distance_culled, s.visible), (0, 1), "{s:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}

@@ -39,6 +39,7 @@ pub mod nodes;
 mod params;
 mod points;
 mod registry;
+mod splines;
 mod value;
 
 pub use compile::{
@@ -64,3 +65,4 @@ pub use points::{
     Located, OutputElementId, Placement, PlacementSet, PointSet, ScatterPoint, SpatialSet,
 };
 pub use registry::NodeRegistry;
+pub use splines::{GenSpline, SplineClass, SplineSet, SplineVertex};

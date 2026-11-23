@@ -33,8 +33,9 @@ pub use instancing::{
     batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,
 };
 pub use meshlet::{
-    build_meshlets, meshlet_test, order_by_meshlets, MeshletBounds, MeshletFrame, MeshletReader,
-    MeshletStats, MeshletVerdict, MeshletView, Meshlets,
+    build_meshlets, meshlet_dispatch, meshlet_test, meshlet_work_item, order_by_meshlets,
+    MeshletBounds, MeshletFrame, MeshletReader, MeshletStats, MeshletVerdict, MeshletView,
+    Meshlets, MAX_WORKGROUPS_PER_DIMENSION, MESHLET_WORKGROUP,
 };
 pub use skinning::{
     morph_point, posed_sphere, skin_normal, skin_normal_dq, skin_point, skin_point_dq,
@@ -43,7 +44,9 @@ pub use skinning::{
     MAX_MORPH_TARGETS, SKINNED, SKINNED_STRIDE, SKIN_PASS,
 };
 pub use timing::PassTimings;
-pub use visbuffer::{VisFrame, VisReader, VIS_DRAWS, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS};
+pub use visbuffer::{
+    vis_record_capacity, VisFrame, VisReader, VIS_DRAWS, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
+};
 
 use euc_math::Vec3;
 

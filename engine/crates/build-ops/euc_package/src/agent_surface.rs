@@ -606,4 +606,28 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&host).unwrap();
     }
+
+    /// PKG-22: a link to a folder inside a packed folder is refused by name, not listed as a
+    /// file that then fails to copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_inside_a_packed_folder_is_refused_by_name() {
+        let root = project("inner_dir_link");
+        std::fs::create_dir_all(root.join("cooked/real")).unwrap();
+        std::fs::write(root.join("cooked/real/a.txt"), b"a").unwrap();
+        std::os::unix::fs::symlink(root.join("cooked/real"), root.join("cooked/again")).unwrap();
+        let mut registry = Registry::new(Grants::all());
+        registry.register(PackageSurface::new(&root)).unwrap();
+        let err = call(
+            &mut registry,
+            "package_pack",
+            json!({ "executable": "build/game", "product": "game", "content_dir": "cooked" }),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("again") && err.to_string().contains("link to a folder"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

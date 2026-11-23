@@ -2767,8 +2767,8 @@
           "examples": [
             {
               "args": {
-                "a": "recordings/run-1.inputs",
-                "b": "recordings/run-2.inputs"
+                "a": "r1",
+                "b": "r2"
               },
               "title": "Two runs of the same input"
             }

@@ -779,6 +779,27 @@ fn gather(
                 _ => PinData::Mask(stitched),
             })
         }
+        PinType::SplineSet => {
+            let parts: Vec<PinData> = plan
+                .pieces
+                .iter()
+                .zip(&plan.results)
+                .filter(|(piece, _)| !piece.rect.intersect(rect).is_empty())
+                .map(|(_, result)| value(result))
+                .collect();
+            if let [only] = parts.as_slice()
+                && only.rect() == Some(rect)
+            {
+                return Ok(only.clone());
+            }
+            let sets = parts.iter().filter_map(|part| match part {
+                PinData::SplineSet(set) => Some(&**set),
+                _ => None,
+            });
+            let set = crate::SplineSet::gather(rect, graph.resolution_m(), sets)
+                .map_err(|err| internal(&format!("could not be stitched: {err}")))?;
+            Ok(PinData::SplineSet(Arc::new(set)))
+        }
         PinType::PointSet | PinType::Placements => {
             let parts: Vec<PinData> = plan
                 .pieces

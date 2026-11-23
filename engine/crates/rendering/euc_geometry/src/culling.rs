@@ -38,10 +38,10 @@ use std::sync::{Arc, Mutex};
 use crate::instancing::{
     batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling,
 };
-use crate::meshlet::{MeshletPath, MeshletReader, Meshlets};
+use crate::meshlet::{MeshletCull, MeshletPath, MeshletReader, Meshlets};
 use crate::visbuffer::{
-    initial_draws, VisRaster, VisReader, VisTargets, ID_RASTER_WGSL, VIS_DRAWS, VIS_DRAW_WORDS,
-    VIS_GROUPS,
+    initial_draws, vis_record_capacity, VisRaster, VisReader, VisTargets, ID_RASTER_WGSL,
+    VIS_DRAWS, VIS_DRAW_WORDS, VIS_GROUPS,
 };
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
@@ -123,7 +123,7 @@ const FLAG_LIST_CULLED: u32 = 4u;
 const FLAG_TWO_PASS: u32 = 8u;
 // Write the records of what is kept, for the `visbuffer` pipeline.
 const FLAG_VIS: u32 = 16u;
-// `meshlet_slots` names instances whose records the meshlet cull writes.
+// `meshlet_slots` names instances whose records the meshlet cull writes at LOD 0.
 const FLAG_MESHLET_SLOTS: u32 = 32u;
 // `cull_data` holds per-instance cull data.
 const FLAG_CULL_DATA: u32 = 64u;
@@ -138,6 +138,28 @@ fn draw_bin(info: vec4<u32>) -> u32 {
 }
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
+
+"#;
+
+/// The LOD pick both culls share, so they agree on which of them draws a meshlet instance
+/// (GEOM-19). It follows the view and scene preludes.
+pub(crate) const PICK_LOD_WGSL: &str = r#"
+// The coarsest LOD of `geometry` whose geometric error, seen from the camera at the sphere's
+// nearest point, projects to at most `threshold` pixels (`crate::select_lod`).
+fn pick_lod(c: vec3<f32>, r: f32, geometry: u32, threshold: f32) -> u32 {
+    let lod_count = clamp(geometries[geometry].header.x, 1u, 4u);
+    var px_per_m = u_view.jitter.z;
+    if (u_view.camera_pos.w > 0.0) {
+        px_per_m = u_view.jitter.z / max(length(c - u_view.camera_pos.xyz) - r, 1e-3);
+    }
+    var lod = 0u;
+    for (var i = 1u; i < lod_count; i = i + 1u) {
+        if (geometries[geometry].errors[i] * px_per_m <= threshold) {
+            lod = i;
+        }
+    }
+    return lod;
+}
 
 "#;
 
@@ -220,7 +242,8 @@ fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {
     if ((params.flags & FLAG_VIS) == 0u || !id_raster_draws(info.y)) {
         return;
     }
-    if ((params.flags & FLAG_MESHLET_SLOTS) != 0u
+    // The meshlet cull draws a meshlet instance at LOD 0; past it, this cull does (GEOM-19).
+    if ((params.flags & FLAG_MESHLET_SLOTS) != 0u && lod == 0u
         && (meshlet_slots[slot >> 5u] & (1u << (slot & 31u))) != 0u) {
         return;
     }
@@ -302,18 +325,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         threshold = threshold * exp2(data.x);
     }
-    let lod_count = clamp(geometries[info.x].header.x, 1u, 4u);
-    var px_per_m = u_view.jitter.z;
-    if (u_view.camera_pos.w > 0.0) {
-        px_per_m = u_view.jitter.z / max(length(c - u_view.camera_pos.xyz) - r, 1e-3);
-    }
-    // The coarsest LOD whose geometric error projects to at most the threshold.
-    var lod = 0u;
-    for (var i = 1u; i < lod_count; i = i + 1u) {
-        if (geometries[info.x].errors[i] * px_per_m <= threshold) {
-            lod = i;
-        }
-    }
+    let lod = pick_lod(c, r, info.x, threshold);
     var bin = draw_bin(info);
     if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
@@ -685,6 +697,8 @@ pub struct CullingFeature {
     no_vis_cull: bool,
     /// At most this many instance records per group ([`Self::with_record_cap`]).
     record_cap: Option<u32>,
+    /// A lower bound on the record space's bytes ([`Self::with_record_bytes`]).
+    record_bytes: Option<u64>,
     /// Per-instance cull data ([`Self::with_instance_culling`]).
     instance_cull: Option<CullDataBuffer>,
     /// Regroup the draw lists into instanced draws (on unless [`Self::without_batching`]).
@@ -712,6 +726,7 @@ impl Default for CullingFeature {
             vis_scans: 0,
             no_vis_cull: false,
             record_cap: None,
+            record_bytes: None,
             instance_cull: None,
             batching: true,
             batch_params: HashMap::new(),
@@ -733,6 +748,22 @@ impl CullingFeature {
         self
     }
 
+    /// Lowers the meshlet cull's workgroups per dispatch dimension (65,535 by default) and the
+    /// bytes its work items may take (the device's binding limit by default), so a test reaches
+    /// both bounds with a small scene (GEOM-17). Instances past the items bound stay on the
+    /// instance path (counter `meshlet.left_out`). After [`Self::with_meshlets`].
+    #[doc(hidden)]
+    pub fn with_meshlet_limits(
+        mut self,
+        workgroups_per_dimension: u32,
+        item_bytes: Option<u64>,
+    ) -> Self {
+        if let Some(m) = &mut self.meshlets {
+            m.set_limits(workgroups_per_dimension, item_bytes);
+        }
+        self
+    }
+
     /// Builds no record-writing cull, as on an adapter with fewer than
     /// [`VIS_CULL_STORAGE_BUFFERS`] storage buffers per stage: under `visbuffer` the renderer's
     /// own id raster then draws the visibility buffer. For tests and tools.
@@ -745,6 +776,14 @@ impl CullingFeature {
     /// meshlets'), so a frame that needs more drops the rest. For tests and tools.
     pub fn with_record_cap(mut self, records: u32) -> Self {
         self.record_cap = Some(records);
+        self
+    }
+
+    /// Bounds the record space at `bytes` below the device's storage binding limit, so a test
+    /// reaches the bound with a small scene (GEOM-18).
+    #[doc(hidden)]
+    pub fn with_record_bytes(mut self, bytes: u64) -> Self {
+        self.record_bytes = Some(bytes);
         self
     }
 
@@ -869,7 +908,7 @@ fn cull_source(vis: bool) -> String {
     } else {
         CULL_NO_VIS_WGSL.to_string()
     };
-    format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{OCCLUSION_WGSL}{records}{CULL_MAIN_WGSL}")
+    format!("{VIEW_WGSL}{SCENE_WGSL}{CULL_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{records}{CULL_MAIN_WGSL}")
 }
 
 fn compute(
@@ -1111,9 +1150,15 @@ impl RenderFeature for CullingFeature {
             } else {
                 0
             };
-            vis_targets =
-                self.vis_reader
-                    .ensure(ctx.device, view.id, records.saturating_add(meshlet_items));
+            // Bounded by the binding (GEOM-18): past it the culls keep culling and drop records.
+            let caps = ctx.device.caps();
+            let binding = self
+                .record_bytes
+                .unwrap_or(u64::MAX)
+                .min(caps.max_storage_buffer_binding_size)
+                .min(caps.max_buffer_size);
+            let capacity = vis_record_capacity(records.saturating_add(meshlet_items), binding);
+            vis_targets = self.vis_reader.ensure(ctx.device, view.id, capacity);
             if let Some(targets) = vis_targets {
                 graph.import_buffer(VIS_CLUSTERS, targets.clusters, AccessScope::SHADER_READ);
                 graph.import_buffer(VIS_DRAWS, targets.draws, AccessScope::SHADER_READ);
@@ -1335,7 +1380,15 @@ impl RenderFeature for CullingFeature {
         if let Some(meshlets) = &mut self.meshlets
             && vis_targets.is_some()
         {
-            meshlets.build(view, graph, ctx, (hzb, dummy), vis_capacity, !instance_vis);
+            let cull = MeshletCull {
+                threshold_px: self.threshold_px,
+                data: cull_data,
+                dummy_data: dummy_cull_data,
+                lod_handoff: instance_vis && meshlet_slots.is_some(),
+                capacity: vis_capacity,
+                first: !instance_vis,
+            };
+            meshlets.build(view, graph, ctx, (hzb, dummy), cull);
         }
         let meshes = ctx.scene.meshes();
         let mesh_buffers = [
@@ -1556,6 +1609,12 @@ impl RenderFeature for CullingFeature {
             (
                 "meshlet.item_scans",
                 self.meshlets.as_ref().map_or(0, MeshletPath::item_scans),
+            ),
+            (
+                "meshlet.left_out",
+                self.meshlets
+                    .as_ref()
+                    .map_or(0, |m| u64::from(m.left_out())),
             ),
             (
                 "instance_cull.writes",

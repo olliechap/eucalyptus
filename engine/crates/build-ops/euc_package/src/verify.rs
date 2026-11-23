@@ -158,8 +158,9 @@ pub fn install_root(executable: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Every file under `root` as a sorted `/`-separated relative path. Symlinks are reported as
-/// files and not walked into, and one whose target is not under `root` is refused (PKG-21):
+/// Every file under `root` as a sorted `/`-separated relative path. Links to files are reported
+/// as files and not walked into, links to folders are refused by name (PKG-22), and a link whose
+/// target is not under `root` is refused (PKG-21):
 /// a packer that copies or reads what this lists never reaches a file outside the folder.
 pub(crate) fn files_under(root: &Path) -> Result<Vec<String>, PackageError> {
     let mut real_root: Option<PathBuf> = None;
@@ -197,6 +198,14 @@ pub(crate) fn files_under(root: &Path) -> Result<Vec<String>, PackageError> {
                 if !inside {
                     return Err(PackageError::Invalid(format!(
                         "{rel} in {} is a link to somewhere outside it",
+                        root.display()
+                    )));
+                }
+                // A link to a folder inside the root would be listed as one file and fail to
+                // copy; packages hold files, so it is refused by name (PKG-22).
+                if entry.path().is_dir() {
+                    return Err(PackageError::Invalid(format!(
+                        "{rel} in {} is a link to a folder; replace it with the folder itself",
                         root.display()
                     )));
                 }

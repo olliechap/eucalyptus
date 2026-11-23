@@ -71,6 +71,11 @@ pub struct CookCtx<'a> {
 }
 
 impl<'a> CookCtx<'a> {
+    /// The workers [`Self::par_map`] runs on at most: for a step's memory estimate.
+    pub fn workers(&self) -> usize {
+        self.workers.max(1)
+    }
+
     /// The input called `name`. Asking for one that was not declared is a step error.
     pub fn input(&self, name: &str) -> Result<&'a [u8], String> {
         self.inputs

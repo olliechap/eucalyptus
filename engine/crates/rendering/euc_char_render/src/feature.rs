@@ -63,7 +63,7 @@ use euc_rhi::{
 use crate::components::{CharacterMorphWeights, CharacterPose, CharacterSkin, SkinnedCharacter};
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
-use crate::lut::LutJobs;
+use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
@@ -631,12 +631,16 @@ impl Characters {
     /// a profile replaces an eye or teeth profile), or with the standard model for `None`. The profile's family picks its layer of the skin table,
     /// which is made from the mean free path of the last profile set for that family. Its
     /// albedo and roughness are not read here: they come from the character's material, such as
-    /// one made with [`SkinProfile::standard_material`].
+    /// one made with [`SkinProfile::standard_material`]. A profile whose mean free path is not
+    /// finite and positive in every channel is refused with [`CharacterError::InvalidSkin`].
     pub fn set_skin(
         &self,
         id: CharacterId,
         profile: Option<SkinProfile>,
     ) -> Result<(), CharacterError> {
+        if profile.is_some_and(|p| !valid_path(p.mean_free_path_mm)) {
+            return Err(CharacterError::InvalidSkin);
+        }
         let mut state = self.lock();
         let entry = state
             .characters
@@ -648,9 +652,10 @@ impl Characters {
             entry.teeth = None;
         }
         if let Some(profile) = profile {
-            state.families[usize::from(profile.family & 15)] = Some(profile.mean_free_path_mm);
-            state.lut.request(profile.mean_free_path_mm);
-            state.lut.request(default_mean_free_path());
+            let family = usize::from(profile.family & 15);
+            state.families[family] = Some(profile.mean_free_path_mm);
+            state.lut.request(family, profile.mean_free_path_mm);
+            state.lut.request(DEFAULT_SLOT, default_mean_free_path());
         }
         Ok(())
     }
@@ -1234,7 +1239,7 @@ fn write_skin_lut(
             continue;
         }
         let Some(texels) = jobs.get(*path) else {
-            jobs.request(*path);
+            jobs.request(layer, *path);
             continue;
         };
         let region = TextureRegion {
@@ -1244,14 +1249,9 @@ fn write_skin_lut(
         device.write_texture(texture, &region, &texels, None)?;
         gpu.lut_layers[layer] = Some(*path);
     }
-    if gpu
-        .lut_layers
-        .iter()
-        .zip(wanted)
-        .all(|(l, w)| *l == Some(*w))
-    {
-        jobs.retain(wanted);
-    }
+    // Layers no family wants are dropped every frame, written or still waiting, so the ready
+    // list holds at most one layer a family and what finished since (CHAR-17).
+    jobs.retain(wanted);
     Ok(())
 }
 
