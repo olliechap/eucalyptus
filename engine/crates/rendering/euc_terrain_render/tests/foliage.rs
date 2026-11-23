@@ -1,11 +1,13 @@
 //! Persistent foliage drawn (TERR-18) on whatever adapter is present (lavapipe in CI):
 //! `forest_dense`'s cooked cells streamed into `FoliageInstances`, drawn as instance batches
-//! and impostors, and checked on numbers that hold on any adapter: batches and instances per
-//! cell, draws per mesh and LOD, and which instances are drawn as meshes and which as
-//! impostors, each exactly once. Each GPU test returns early when there is no adapter.
+//! that switch to impostors per instance on the GPU (GEOM-24), and checked on numbers that
+//! hold on any adapter: batches and instances per cell, draws per mesh and LOD, and which
+//! instances are drawn as meshes and which as impostors, each exactly once, in main and shadow
+//! views. Each GPU test returns early when there is no adapter.
 //!
-//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances) and `bench_forest_dense`
-//! (GPU time on hardware) are ignored.
+//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances), `bench_forest_dense`
+//! (GPU time on hardware) and `far_trees_cast_their_impostors_shadow` (a shadow view crashes
+//! lavapipe) are ignored.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -23,7 +25,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, Renderer, RendererDesc,
-    RendererSettings, View, ViewId,
+    RendererSettings, View, ViewId, ViewKind,
 };
 use euc_rhi::Device;
 use euc_terrain::{FoliageCellData, FoliageInstances};
@@ -31,8 +33,7 @@ use euc_terrain_cook::forest::{
     forest_dense, ForestDense, BROADLEAF, BUSH, CONIFER, FERN, FOREST_DENSE_CELLS_PER_SIDE, ROCK,
 };
 use euc_terrain_render::{
-    foliage_ranges, FoliageCounters, FoliageDraw, FoliageFeature, FoliageTypeDraw,
-    IMPOSTOR_DISTANCE,
+    foliage_cull, FoliageCounters, FoliageDraw, FoliageFeature, FoliageTypeDraw, IMPOSTOR_DISTANCE,
 };
 use euc_world::CellId;
 
@@ -161,7 +162,6 @@ struct Kind {
     /// The mesh's bounds' centre and radius.
     centre: Vec3,
     radius: f32,
-    impostor: Option<Impostor>,
     draw: FoliageTypeDraw,
 }
 
@@ -187,11 +187,13 @@ fn rig(forest: &ForestDense, max_instances: u32) -> Option<Rig> {
     let culling = InstanceCulling::new();
     // Without occlusion every instance in the frustum and in range is kept, so the CPU can
     // say which are.
-    let mut cull = CullingFeature::new().with_instance_culling(culling.clone());
+    let impostors = Impostors::new();
+    let mut cull = CullingFeature::new()
+        .with_instance_culling(culling.clone())
+        .with_impostors(impostors.clone());
     cull.occlusion = false;
     let stats = cull.stats();
     r.add_feature(Box::new(cull)).unwrap();
-    let impostors = Impostors::new();
     r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
         .unwrap();
     let types = &forest.scatter_types();
@@ -222,7 +224,6 @@ fn rig(forest: &ForestDense, max_instances: u32) -> Option<Rig> {
             geometry,
             centre,
             radius,
-            impostor,
             draw,
         });
     }
@@ -289,53 +290,48 @@ impl Rig {
             cells: get("foliage.cells"),
             batches: get("foliage.batches"),
             instances: get("foliage.instances"),
-            impostor_groups: get("foliage.impostor_groups"),
-            impostor_placements: get("foliage.impostor_placements"),
-            groups_skipped: get("foliage.groups_skipped"),
+            impostor_instances: get("foliage.impostor_instances"),
             undrawn: get("foliage.undrawn"),
             spawn_failures: get("foliage.spawn_failures"),
             spawned_cells: get("foliage.spawned_cells"),
         }
     }
-
-    fn impostors_drawn(&self) -> u64 {
-        self.r
-            .feature_counters(ImpostorFeature::NAME)
-            .into_iter()
-            .find(|(k, _)| *k == "impostor.drawn")
-            .map_or(0, |(_, v)| v)
-    }
 }
 
 /// What the CPU twin expects of one view: the instances the cull keeps as `(geometry, LOD)`,
-/// the impostor placements drawn, and the instances in the frustum and in their cull range.
+/// those it hands to the impostor path, and the instances in the frustum and in their cull
+/// range.
 struct Expected {
     kept: Vec<(GeometryId, u32)>,
     impostors: u64,
     in_range: u64,
-    both: u64,
 }
 
+/// What `view` draws of `cells` with the impostor distance at `d`. A shadow view tests no
+/// range and keeps only casters; it switches at the distance from `eye`, the frame's main
+/// view's camera.
 fn expected(
     rig: &Rig,
     forest: &ForestDense,
     cells: &[&FoliageCellData],
     view: &View,
+    eye: WorldPos,
     d: f32,
 ) -> Expected {
     let origin = WorldPos::ORIGIN;
+    let shadow = view.kind == ViewKind::Shadow;
     let planes = view.view_proj(origin).frustum_planes();
     let inside = |c: Vec3, r: f32| {
         planes
             .iter()
             .all(|q| q[0] * c.x + q[1] * c.y + q[2] * c.z + q[3] >= -r)
     };
-    let eye = view.position.relative_to(origin);
+    let view_eye = view.position.relative_to(origin);
+    let eye = eye.relative_to(origin);
     let mut out = Expected {
         kept: Vec::new(),
         impostors: 0,
         in_range: 0,
-        both: 0,
     };
     for data in cells {
         let b = data.cell.bounds(&forest.grid);
@@ -352,42 +348,33 @@ fn expected(
             else {
                 continue;
             };
-            let (mesh_range, impostor_range) = foliage_ranges(&kind.draw, d);
+            if shadow && !kind.draw.cast_shadows {
+                continue;
+            }
+            let cull = foliage_cull(&kind.draw, d);
             let s = i.scale();
             let position = cell_origin.offset(i.position()).relative_to(origin);
-            let rotation = i.rotation();
-            let centre = position + rotation.rotate(kind.centre * s);
-            let distance = (centre - eye).length();
-            let mesh = inside(centre, kind.radius * s) && mesh_range.in_range(distance);
+            let centre = position + i.rotation().rotate(kind.centre * s);
+            if !inside(centre, kind.radius * s) {
+                continue;
+            }
+            // The switch: from the camera in a main view, from the main view's in a shadow
+            // view, which tests no range.
+            let distance = (centre - if shadow { eye } else { view_eye }).length();
+            let (mesh, impostor) = if shadow {
+                let far = cull.imposter_distance > 0.0 && distance >= cull.imposter_distance;
+                (!far, far)
+            } else {
+                (cull.draws_mesh(distance), cull.draws_impostor(distance))
+            };
             if mesh {
-                let ppm = view.pixels_per_metre(distance - kind.radius * s);
+                let at = (centre - view_eye).length();
+                let ppm = view.pixels_per_metre(at - kind.radius * s);
                 let lod = select_lod(&ERRORS, ppm, THRESHOLD_PX) as u32;
                 out.kept.push((kind.geometry, lod));
             }
-            let mut impostor = false;
-            // The impostor's sphere is a little larger than the mesh's (the bake pads it), so
-            // at a frustum plane one can be in and the other out.
-            let mut impostor_inside = false;
-            if let (Some(imp), Some(range)) = (&kind.impostor, impostor_range) {
-                let c = Vec3::new(
-                    imp.bounds.center[0],
-                    imp.bounds.center[1],
-                    imp.bounds.center[2],
-                );
-                let ic = position + rotation.rotate(c * s);
-                impostor_inside = inside(ic, imp.bounds.radius * s);
-                impostor = impostor_inside && range.in_range((ic - eye).length());
-            }
             out.impostors += u64::from(impostor);
-            out.both += u64::from(mesh && impostor);
-            // In the frustum as whichever stands at this distance, and in the cull range.
-            let cull = kind.draw.cull_distance_m;
-            let shown_inside = if mesh_range.in_range(distance) || impostor_range.is_none() {
-                inside(centre, kind.radius * s)
-            } else {
-                impostor_inside
-            };
-            out.in_range += u64::from(shown_inside && (cull <= 0.0 || distance < cull));
+            out.in_range += u64::from(mesh || impostor);
         }
     }
     out
@@ -447,14 +434,21 @@ fn each_cell_spawns_one_batch_a_type_and_despawns_when_it_leaves() {
         total,
         "every instance has a draw distance"
     );
-    assert_eq!(c.impostor_groups, groups as u64);
     let tree_count: usize = cells
         .iter()
         .flat_map(|c| &c.instances)
         .filter(|i| [CONIFER, BROADLEAF, ROCK].contains(&i.type_index))
         .count();
-    assert_eq!(c.impostor_placements, tree_count as u64);
-    assert_eq!(rig.impostors.placement_count(), tree_count);
+    assert!(groups > 0);
+    assert_eq!(c.impostor_instances, tree_count as u64);
+    // No placements: the instances switch on the GPU, their geometries mapped to impostors.
+    assert_eq!(rig.impostors.placement_count(), 0);
+    for kind in rig.kinds.iter().flatten() {
+        assert_eq!(
+            rig.impostors.geometry_impostor(kind.geometry),
+            kind.draw.impostor
+        );
+    }
     // The first three cells leave.
     let gone: Vec<CellId> = cells.iter().take(3).map(|c| c.cell).collect();
     for cell in &gone {
@@ -473,13 +467,13 @@ fn each_cell_spawns_one_batch_a_type_and_despawns_when_it_leaves() {
         .flat_map(|c| &c.instances)
         .filter(|i| [CONIFER, BROADLEAF, ROCK].contains(&i.type_index))
         .count();
-    assert_eq!(rig.impostors.placement_count(), left_trees);
+    assert_eq!(c.impostor_instances, left_trees as u64);
     // All of them leave.
     *rig.foliage() = FoliageInstances::default();
     rig.frame(&view);
     assert_eq!(rig.counters().cells, 0);
     assert_eq!(rig.r.scene().len(), 0);
-    assert_eq!(rig.impostors.placement_count(), 0);
+    assert_eq!(rig.counters().impostor_instances, 0);
     assert!(rig.culling.is_empty());
 }
 
@@ -521,18 +515,12 @@ fn check_view(
     d: f32,
 ) -> Expected {
     let refs: Vec<&FoliageCellData> = cells.iter().collect();
-    let want = expected(rig, forest, &refs, view, d);
-    let before = rig.impostors_drawn();
+    let want = expected(rig, forest, &refs, view, view.position, d);
     let s = rig.frame(view);
-    let drawn = rig.impostors_drawn() - before;
-    assert_eq!(want.both, 0, "no instance is drawn as both");
-    assert_eq!(
-        want.kept.len() as u64 + want.impostors,
-        want.in_range,
-        "every instance in range is drawn as one or the other"
-    );
     assert_eq!(s.visible as usize, want.kept.len(), "{s:?}");
-    assert_eq!(drawn, want.impostors);
+    assert_eq!(u64::from(s.impostors), want.impostors, "{s:?}");
+    // Every instance in the frustum and in range is drawn once, as one or the other.
+    assert_eq!(u64::from(s.visible + s.impostors), want.in_range, "{s:?}");
     let draws = batch_draws(&want.kept);
     assert_eq!(s.draws as usize, draws.len(), "{s:?} against {draws:?}");
     assert!(s.draws <= 5 * 3, "one draw per mesh and LOD: {s:?}");
@@ -582,39 +570,74 @@ fn the_impostor_distance_setting_moves_the_switch() {
     let far = check_view(&mut rig, forest, cells, &view, 200.0);
     assert!(far.kept.len() > near.kept.len(), "more meshes at 200 m");
     assert!(far.impostors < near.impostors, "fewer impostors at 200 m");
-    // Past the forest every tree is a mesh and no group is drawn.
+    // Past the forest every tree is a mesh.
     rig.set_distance(4000.0);
     rig.frame(&view);
     let all = check_view(&mut rig, forest, cells, &view, 4000.0);
     assert_eq!(all.impostors, 0);
 }
 
+/// A shadow view over the block crashes lavapipe (a segmentation fault in its compiled shader
+/// code) on `main` before GEOM-24 too, with impostors off: run on hardware. The switch in
+/// shadow views is tested in `euc_geometry`'s `a_far_instance_casts_its_impostors_shadow`.
 #[test]
-fn groups_wholly_inside_the_distance_are_skipped() {
+#[ignore = "a shadow view over the block crashes lavapipe: run on GPU hardware"]
+fn far_trees_cast_their_impostors_shadow() {
     let (forest, cells) = block();
     let Some(mut rig) = rig(forest, 1 << 20) else {
         return;
     };
-    rig.set_distance(250.0);
+    rig.set_distance(100.0);
     for data in cells {
         rig.foliage().insert(data.clone());
     }
-    // In the middle of the block: the middle cell's groups are wholly inside 250 m.
     let [x0, z0] = forest.origin();
+    let main = standing(forest, x0 + 10.0, z0 + 10.0, x0 + 300.0, z0 + 300.0);
+    // A shadow view over the middle of the block, from above.
     let mid = forest.side_m() * 0.5;
-    let view = standing(
-        forest,
-        x0 + mid,
-        z0 + mid,
-        x0 + mid + 100.0,
-        z0 + mid + 100.0,
+    let target = WorldPos(DVec3::new(x0 + mid, 0.0, z0 + mid));
+    let shadow = View::shadow(
+        ViewId(1),
+        target.offset(Vec3::new(30.0, 400.0, 20.0)),
+        forest.side_m() as f32,
+        1000.0,
+        256,
+    )
+    .looking_at(target);
+    let refs: Vec<&FoliageCellData> = cells.iter().collect();
+    let want = expected(&rig, forest, &refs, &shadow, main.position, 100.0);
+    rig.r.extract(&rig.world);
+    for _ in 0..2 {
+        rig.r
+            .render(&FrameInput {
+                views: &[main.clone(), shadow.clone()],
+                time: 0.0,
+            })
+            .expect("frame");
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+    let s = rig.stats.read(rig.r.device(), shadow.id).expect("stats");
+    println!(
+        "shadow: {} meshes, {} impostors; {s:?}",
+        want.kept.len(),
+        want.impostors
     );
-    rig.frame(&view);
-    let c = rig.counters();
-    assert!(c.groups_skipped > 0, "{c:?}");
-    assert!(c.groups_skipped < c.impostor_groups, "{c:?}");
-    // Skipping changes nothing that is drawn.
-    check_view(&mut rig, forest, cells, &view, 250.0);
+    // Near casters cast their meshes, far ones their impostors, measured from the main view.
+    assert_eq!(s.visible as usize, want.kept.len(), "{s:?}");
+    assert_eq!(u64::from(s.impostors), want.impostors, "{s:?}");
+    assert!(want.impostors > 100 && want.kept.len() > 100);
+    // Without a main view, a shadow view keeps every caster's mesh.
+    for _ in 0..2 {
+        rig.r
+            .render(&FrameInput {
+                views: std::slice::from_ref(&shadow),
+                time: 0.0,
+            })
+            .expect("frame");
+    }
+    let s = rig.stats.read(rig.r.device(), shadow.id).expect("stats");
+    assert_eq!(s.impostors, 0);
+    assert_eq!(s.visible as u64, want.in_range, "{s:?}");
 }
 
 /// The whole `forest_dense` world's cooked cells, from its worst view: in the middle, at eye
@@ -661,8 +684,8 @@ fn forest_dense_whole_world() {
     let c = rig.counters();
     println!(
         "forest_dense({FOREST_DENSE_CELLS_PER_SIDE}): {total} instances in {} cells, {} batches, \
-         {} impostor groups ({} placements, {} skipped); first frame {spawned:?}",
-        c.cells, c.batches, c.impostor_groups, c.impostor_placements, c.groups_skipped,
+         {} switching to impostors; first frame {spawned:?}",
+        c.cells, c.batches, c.impostor_instances,
     );
     assert!(total >= 2_000_000, "{total}");
     assert_eq!(c.instances as usize, total);
@@ -677,7 +700,7 @@ fn forest_dense_whole_world() {
     }
     frame.expect("frame");
     let s = rig.stats.read(rig.r.device(), view.id).expect("stats");
-    println!("cull {s:?}; impostors drawn {}", rig.impostors_drawn());
+    println!("cull {s:?}");
     assert!(s.visible > 0 && s.draws <= 5 * 3, "{s:?}");
 }
 

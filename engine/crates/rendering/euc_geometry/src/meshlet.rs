@@ -469,6 +469,9 @@ const FLAG_CULL_DATA: u32 = 2u;
 // The instance cull draws a meshlet instance's records when it picks a LOD past 0
 // (`visbuffer`; GEOM-19), so this cull keeps only the instances it picks at LOD 0.
 const FLAG_LOD_HANDOFF: u32 = 4u;
+// The instance cull hands instances past their impostor distance (the cull data's fourth
+// value) to the impostor path (GEOM-24), so this cull leaves them out.
+const FLAG_IMPOSTOR_HANDOFF: u32 = 8u;
 const INSTANCE_HIDDEN: u32 = 2u;
 "#;
 
@@ -511,6 +514,9 @@ fn meshlet_cull(
         if (u_view.camera_pos.w > 0.0) {
             let distance = length(bounds[slot].xyz - u_view.camera_pos.xyz);
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
+                return;
+            }
+            if ((params.flags & FLAG_IMPOSTOR_HANDOFF) != 0u && data.w > 0.0 && distance >= data.w) {
                 return;
             }
         }
@@ -608,6 +614,8 @@ pub(crate) struct MeshletCull {
     pub(crate) dummy_data: Buffer,
     /// The instance cull draws meshlet instances it picks past LOD 0 (`visbuffer`).
     pub(crate) lod_handoff: bool,
+    /// The instance cull hands instances past their impostor distance to the impostor path.
+    pub(crate) impostors: bool,
     /// Records each group of [`VIS_CLUSTERS`] has room for.
     pub(crate) capacity: u32,
     /// This pass is the first to write the records this frame, so it sets the draws up.
@@ -1013,7 +1021,8 @@ impl MeshletPath {
                     let cull_data = instance.data;
                     let flags = u32::from(hzb_valid)
                         | if cull_data.is_some() { 2 } else { 0 }
-                        | if instance.lod_handoff { 4 } else { 0 };
+                        | if instance.lod_handoff { 4 } else { 0 }
+                        | if instance.impostors { 8 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
                     for word in [item_count, capacity, flags, mips] {
                         bytes.extend(word.to_le_bytes());

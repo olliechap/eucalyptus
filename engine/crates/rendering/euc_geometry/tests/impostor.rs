@@ -6,8 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    placement_frames, CullingFeature, ImpostorCullStats, ImpostorFeature, ImpostorId,
-    ImpostorPlacement, ImpostorRange, ImpostorStatsReader, Impostors, IMPOSTOR_FRAMES_WGSL,
+    placement_frames, BatchTransform, CullStatsReader, CullingFeature, ImpostorCullStats,
+    ImpostorFeature, ImpostorId, ImpostorPlacement, ImpostorRange, ImpostorStatsReader, Impostors,
+    InstanceBatch, InstanceCullData, InstanceCulling, IMPOSTOR_FRAMES_WGSL,
 };
 use euc_geometry_build::impostor::{
     BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
@@ -17,9 +18,9 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::{
-    BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, MeshData, PassKind,
-    PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc,
-    View, ViewId,
+    BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, Mat4Ext, MaterialId,
+    MeshData, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
+    Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -1187,4 +1188,240 @@ fn a_forest_of_placements_culls_on_the_gpu() {
         c["impostor.distance_culled"]
     );
     assert!(g.drawn > 1_000, "{g:?}");
+}
+
+// GPU scene instances drawn as their impostor past an impostor distance (GEOM-24).
+
+/// A rig whose culling feature hands instances past their impostor distance to the impostor
+/// feature: the instance cull data table and the cull's stats. No occlusion, so the CPU can
+/// say what each view keeps.
+fn switch_rig() -> Option<(Rig, CullStatsReader, InstanceCulling)> {
+    let device = Device::headless().ok()?;
+    if !device.caps().gpu_driven() {
+        return None;
+    }
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let impostors = Impostors::new();
+    let culling = InstanceCulling::new();
+    let mut cull = CullingFeature::new()
+        .with_instance_culling(culling.clone())
+        .with_impostors(impostors.clone());
+    cull.occlusion = false;
+    let stats = cull.stats();
+    r.add_feature(Box::new(cull)).unwrap();
+    r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
+        .unwrap();
+    Some((Rig { r, impostors }, stats, culling))
+}
+
+/// A row of 24 slabs ahead of the camera, 3 m apart from 4 m out, each turned and scaled its
+/// own way.
+fn slab_row() -> Vec<BatchTransform> {
+    (0..24)
+        .map(|i| BatchTransform {
+            position: at(
+                if i % 2 == 0 { -1.2 } else { 1.2 },
+                0.0,
+                -4.0 - 3.0 * i as f64,
+            ),
+            rotation: Quat::from_axis_angle(Vec3::new(0.1, 1.0, 0.2), i as f32 * 0.9),
+            scale: Vec3::new(1.0, 1.1, 0.9) * (0.9 + (i % 3) as f32 * 0.1),
+        })
+        .collect()
+}
+
+/// How many of `row` (slabs, whose bounds' centre is their position) a view keeps as meshes
+/// and as impostors with `data`, from the CPU: the frustum, then the switch.
+fn twin(row: &[BatchTransform], view: &View, radius: f32, data: InstanceCullData) -> (u32, u32) {
+    let planes = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+    let eye = view.position.relative_to(WorldPos::ORIGIN);
+    let (mut meshes, mut impostors) = (0, 0);
+    for t in row {
+        let c = t.position.relative_to(WorldPos::ORIGIN);
+        let r = radius * t.scale.x.max(t.scale.y).max(t.scale.z);
+        if planes
+            .iter()
+            .any(|q| q[0] * c.x + q[1] * c.y + q[2] * c.z + q[3] < -r)
+        {
+            continue;
+        }
+        let d = (c - eye).length();
+        meshes += u32::from(data.draws_mesh(d));
+        impostors += u32::from(data.draws_impostor(d));
+    }
+    (meshes, impostors)
+}
+
+#[test]
+fn instances_switch_to_their_impostor_at_one_distance() {
+    let Some((mut rig, stats, culling)) = switch_rig() else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let kind = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    let row = slab_row();
+    let data = InstanceCullData::NONE.with_impostor(30.0);
+    let batch = InstanceBatch::spawn(
+        rig.r.scene_mut(),
+        geometry,
+        MaterialId::DEFAULT,
+        FLAG_CAST_SHADOW,
+        &row,
+        Some((&culling, data)),
+    )
+    .unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
+    let radius = (0.5f32 * 0.5 + 1.0 + 0.5 * 0.5).sqrt();
+    let switched = rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    let (meshes, impostors) = twin(&row, &view, radius, data);
+    println!("switch at 30 m: {meshes} meshes, {impostors} impostors; {s:?}");
+    assert!(meshes >= 4 && impostors >= 4, "{meshes} {impostors}");
+    // Each instance in the frustum drawn once, as its mesh nearer than 30 m and its impostor
+    // from 30 m on.
+    assert_eq!((s.visible, s.impostors), (meshes, impostors), "{s:?}");
+    // The same picture as meshes to 30 m and the CPU path's impostors from 30 m on.
+    culling
+        .set_many(&batch.instances, InstanceCullData::new(0.0, 30.0))
+        .unwrap();
+    let placements = row
+        .iter()
+        .map(|t| ImpostorPlacement {
+            impostor: kind,
+            position: t.position,
+            rotation: t.rotation,
+            scale: t.scale,
+        })
+        .collect();
+    rig.impostors.set_group(1, placements).unwrap();
+    rig.impostors
+        .set_range(
+            1,
+            ImpostorRange {
+                min_distance: 30.0,
+                max_distance: 0.0,
+                shadows: false,
+            },
+        )
+        .unwrap();
+    let by_groups = rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    assert_eq!((s.visible, s.impostors), (meshes, 0));
+    let background = {
+        let (mut empty, _) = rig_with(|f| f, false).unwrap();
+        empty.image(&view)
+    };
+    let (iou, diff, pixels) = compare(&switched, &by_groups, &background);
+    println!("against the CPU path: {pixels} pixels, IoU {iou:.4}, mean difference {diff:.3}");
+    assert!(iou >= 0.99, "IoU {iou}");
+    assert!(diff <= 1.0, "mean difference {diff}");
+    rig.impostors.remove_group(1);
+    culling.set_many(&batch.instances, data).unwrap();
+    // An orthographic main view draws meshes, as it tests no distance.
+    let mut ortho = view.clone();
+    ortho.projection = Projection::Orthographic {
+        height: 20.0,
+        near: 0.1,
+        far: 200.0,
+    };
+    rig.image(&ortho);
+    let s = stats.read(rig.r.device(), ortho.id).unwrap();
+    assert_eq!(s.impostors, 0);
+    assert!(s.visible > 0);
+    // `geo.imposters` off: nothing would draw an impostor, so every instance is a mesh.
+    rig.r
+        .apply_settings(&|key| (key == "geo.imposters").then_some(SettingValue::Bool(false)));
+    rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    assert_eq!((s.visible, s.impostors), (meshes + impostors, 0));
+    rig.r
+        .apply_settings(&|key| (key == "geo.imposters").then_some(SettingValue::Bool(true)));
+    // Without the geometry's impostor the instances stay meshes; with it they switch again.
+    rig.impostors.set_geometry_impostor(geometry, None).unwrap();
+    rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    assert_eq!((s.visible, s.impostors), (meshes + impostors, 0));
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    assert_eq!((s.visible, s.impostors), (meshes, impostors));
+    assert!(rig
+        .impostors
+        .set_geometry_impostor(geometry, Some(ImpostorId(99)))
+        .is_err());
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_far_instance_casts_its_impostors_shadow() {
+    let Some((mut rig, stats, culling)) = switch_rig() else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let kind = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    let data = InstanceCullData::NONE.with_impostor(20.0);
+    // Two slabs side by side, 3 m apart, under a shadow view from above: one 10 m from the
+    // main view's camera, one 40 m.
+    let near = BatchTransform::at(at(0.0, 0.0, -10.0));
+    let far = BatchTransform::at(at(0.0, 0.0, -40.0));
+    let mut both = Vec::new();
+    for t in [near, far] {
+        both.push(
+            InstanceBatch::spawn(
+                rig.r.scene_mut(),
+                geometry,
+                MaterialId::DEFAULT,
+                FLAG_CAST_SHADOW,
+                &[t],
+                Some((&culling, data)),
+            )
+            .unwrap(),
+        );
+    }
+    let main = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
+    let shadow = View::shadow(ViewId(1), at(0.0, 30.0, -25.0), 40.0, 60.0, 512)
+        .looking_at(at(0.0, 0.0, -25.0));
+    let frame = |rig: &mut Rig, views: &[View]| {
+        for _ in 0..2 {
+            rig.r
+                .render(&FrameInput { views, time: 0.0 })
+                .expect("frame");
+        }
+    };
+    frame(&mut rig, &[main.clone(), shadow.clone()]);
+    let s = stats.read(rig.r.device(), shadow.id).unwrap();
+    // The far one casts its impostor's shadow, the near one its mesh's.
+    assert_eq!((s.visible, s.impostors), (1, 1), "{s:?}");
+    let with_main = rig.r.capture(shadow.id).unwrap().to_f32().unwrap();
+    let cast = |depths: &[[f32; 4]]| depths.iter().filter(|t| t[0] > 0.0).count();
+    // Alone, a shadow view has no main view to measure from: both cast their meshes.
+    frame(&mut rig, std::slice::from_ref(&shadow));
+    let s = stats.read(rig.r.device(), shadow.id).unwrap();
+    assert_eq!((s.visible, s.impostors), (2, 0), "{s:?}");
+    let alone = rig.r.capture(shadow.id).unwrap().to_f32().unwrap();
+    println!(
+        "shadow texels: {} with the main view, {} alone",
+        cast(&with_main),
+        cast(&alone)
+    );
+    // The impostor's shadow covers about what the mesh's does.
+    let (a, b) = (cast(&with_main) as f32, cast(&alone) as f32);
+    assert!(a > 50.0 && (a - b).abs() <= b * 0.1, "{a} against {b}");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
