@@ -96,7 +96,11 @@ pub use static_instance::{
     STATIC_INSTANCE_BYTES,
 };
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
-pub use translucency::{translucent_layout_desc, TranslucencyFeature};
+pub use translucency::{
+    queue_order, queue_spans, translucent_layout_desc, SortView, TranslucencyFeature,
+    TranslucentItem, TranslucentLayer, TranslucentQueue, TranslucentRecorder, TranslucentSetup,
+    TranslucentSource, TRANSLUCENT_QUEUE,
+};
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 pub use vis::{
     MaterialBin, VertexSource, VisCluster, MATERIAL_BINS, MATERIAL_TILES, VIS_CLUSTERS, VIS_IDS,

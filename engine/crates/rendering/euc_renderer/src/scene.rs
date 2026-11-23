@@ -130,6 +130,14 @@ pub struct InstanceId {
     generation: u32,
 }
 
+impl InstanceId {
+    /// The id as one number that orders as the id does: index, then generation. A stable tie
+    /// for the translucency queue ([`crate::translucency::TranslucentItem::tie`]).
+    pub fn to_bits(self) -> u64 {
+        (u64::from(self.index) << 32) | u64::from(self.generation)
+    }
+}
+
 /// A material slot. [`MaterialId::DEFAULT`] always exists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MaterialId(pub u32);
