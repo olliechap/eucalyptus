@@ -1280,12 +1280,27 @@ fn with_the_route_rule_off_the_payloads_are_as_before_tran_25() {
     assert_eq!(by_value, [PINNED[0], PINNED[2]]);
 }
 
-/// TRAN-26's pin proof: with the ack-delay allowance off (and TRAN-25's route rule, which came
-/// after), every digest is TRAN-24's.
+/// J9's pin proof: with the seed's doubt off (and TRAN-25's route rule), every digest is the
+/// one before it.
+#[test]
+fn with_the_seed_doubt_off_the_payloads_are_as_before_j9() {
+    let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_seed_doubt_off,
+        euc_transport::faults::set_route_rule_off,
+    ]);
+    println!("before J9: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, BEFORE_J9);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_J9);
+    assert_eq!(by_value, [BEFORE_J9[0], BEFORE_J9[2]]);
+}
+
+/// TRAN-26's pin proof: with the ack-delay allowance off (and J9's seed doubt and TRAN-25's
+/// route rule, which came after), every digest is TRAN-24's.
 #[test]
 fn with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26() {
     let (pinned, rule_off, by_value) = pins_with(&[
         euc_transport::faults::set_ack_delay_allowance_off,
+        euc_transport::faults::set_seed_doubt_off,
         euc_transport::faults::set_route_rule_off,
     ]);
     println!("before TRAN-26: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
@@ -1354,13 +1369,31 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// timeout and the loss limit allow for it, so fewer units are resent before their ack.
 /// `with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26` reproduces the digests
 /// before it; R5 and R6 were re-run against the new pins (`ci-logs/p4m/tran26-pins.log`).
+///
+/// TRAN-25 moved none. J9 (the review ruling on TRAN-24's seed after a resend) changed all
+/// three on purpose, through transport's timing only: a handshake answered after a resend seeds
+/// `rttvar` from the gap between the first and last sends, not half the bound, so the RTO
+/// before the first data sample is shorter and units resend sooner.
+/// `with_the_seed_doubt_off_the_payloads_are_as_before_j9` reproduces the digests before it; R5
+/// and R6 were re-run against the new pins (`ci-logs/p4m/tran25-pins.log`).
 const PINNED: [u64; 3] = [
+    0x8441_c880_e123_f94f,
+    0x6852_21d5_49c9_2df3,
+    0xece2_de37_8400_51a9,
+];
+/// The digests with REPL-33's rule off.
+const RULE_OFF: [u64; 3] = [
+    0x788f_e052_3906_0531,
+    0x6852_21d5_49c9_2df3,
+    0xa0a9_c12e_e9ef_ac37,
+];
+/// `PINNED` and `RULE_OFF` before J9 (TRAN-26's pins, which TRAN-25 kept).
+const BEFORE_J9: [u64; 3] = [
     0x0699_a52d_4541_74f1,
     0x435e_ee40_bd3a_ec59,
     0x9883_d80c_0c65_935a,
 ];
-/// The digests with REPL-33's rule off.
-const RULE_OFF: [u64; 3] = [
+const RULE_OFF_BEFORE_J9: [u64; 3] = [
     0x55ce_301a_7647_e43b,
     0x435e_ee40_bd3a_ec59,
     0xaa98_75d4_5e1a_e2f7,

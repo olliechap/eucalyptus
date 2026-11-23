@@ -760,16 +760,28 @@ fn the_send_budget_and_congestion_control_hold_the_rate() {
     capped.run(2_000, 10);
     assert!(capped.all_connected());
     capped.server_conn_of(1).set_send_budget(100_000);
-    for _ in 0..300 {
-        let conn = capped.server_conn_of(1);
-        let _ = conn.send(SNAPSHOT, &[1; 1100]);
-        let _ = conn.send(INPUT, &[1; 1100]);
-        capped.client_conn(0).send(INPUT, b"ack me").unwrap();
-        capped.run(16, 16);
-    }
-    let s = capped.server_conn_of(1).stats().clone();
+    let mut load = |ticks: u32| {
+        for _ in 0..ticks {
+            let conn = capped.server_conn_of(1);
+            let _ = conn.send(SNAPSHOT, &[1; 1100]);
+            let _ = conn.send(INPUT, &[1; 1100]);
+            capped.client_conn(0).send(INPUT, b"ack me").unwrap();
+            capped.run(16, 16);
+        }
+        capped.server_conn_of(1).stats().clone()
+    };
+    // TRAN-25, J8: cuts are a round trip apart, so the full 1 s queue takes several seconds to
+    // drain, not a cut count; judged on where it settles.
+    let warm = load(750);
+    let s = load(300);
+    println!("bottleneck: {s:?}");
     assert!(s.congestion_cuts > 0, "{s:?}");
-    assert!(s.available_bandwidth_bytes_per_sec < 100_000);
+    // The ceiling ends below the bottleneck (25,000 B/s of 200 kbit/s).
+    assert!(s.available_bandwidth_bytes_per_sec < 25_000, "{s:?}");
+    // Queuing delay stays bounded once it has drained.
+    assert!(s.srtt_ms - s.min_rtt_ms < 50.0, "{s:?}");
+    // Lost packets stop growing.
+    assert_eq!(s.packets_lost, warm.packets_lost, "{s:?}");
     // A queue grows, so it is never ruled a route step (TRAN-25).
     assert_eq!(s.route_changes, 0, "{s:?}");
 }

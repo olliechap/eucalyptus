@@ -75,6 +75,9 @@ pub struct TransportStats {
     pub handshake_loss_holds: u64,
     /// Round-trip steps congestion control ruled a route change, not queuing (TRAN-25).
     pub route_changes: u64,
+    /// Cuts congestion control held back because one was made less than a round trip ago
+    /// (TRAN-25, J8).
+    pub congestion_cuts_held: u64,
 }
 
 /// RFC 6298 smoothed RTT and variance, in microseconds.
@@ -96,6 +99,16 @@ impl RttEstimator {
             self.srtt = 0.875 * self.srtt + 0.125 * r;
         }
         self.samples += 1;
+    }
+
+    /// A first sample known only to lie within `rttvar_us * 2` below `srtt_us`: the handshake's
+    /// after a resend (TRAN-24, J9). Nothing happens once a sample has been taken.
+    pub fn seed_bound(&mut self, srtt_us: u64, rttvar_us: u64) {
+        if self.samples == 0 {
+            self.srtt = srtt_us as f64;
+            self.rttvar = rttvar_us as f64;
+            self.samples = 1;
+        }
     }
 
     /// Whether a sample has been taken.
@@ -308,6 +321,10 @@ pub struct Congestion {
     last_route_change: Option<NetInstant>,
     /// No further cut before this: the samples of one round trip read one queue (TRAN-25).
     cut_hold_until: Option<NetInstant>,
+    /// How far apart cuts are spaced: the connection's `srtt`, at most the supported round
+    /// trip (J8). Zero until the connection sets it.
+    cut_spacing_us: u64,
+    cuts_held: u64,
     route_changes: u64,
 }
 
@@ -355,6 +372,8 @@ impl Congestion {
             run: None,
             last_route_change: None,
             cut_hold_until: None,
+            cut_spacing_us: 0,
+            cuts_held: 0,
             route_changes: 0,
         }
     }
@@ -378,8 +397,8 @@ impl Congestion {
     /// nothing for real, is a
     /// route step, not a queue: the base rises to the least of those samples and the ceiling
     /// goes back to its value when the run began, never higher and undoing one cut at most.
-    /// A cut is made at most once per round trip (the cutting sample's), since the samples of
-    /// one round trip read the same queue; a step's samples from packets in flight across the
+    /// A cut is made at most once per round trip ([`Self::set_cut_spacing`]), since the
+    /// samples of one round trip read the same queue; a step's samples from packets in flight across the
     /// change then cost one cut before the step is ruled. A step only raises the
     /// base, never lifts the ceiling above that value, touches nothing else, and is ruled at
     /// most once per [`ROUTE_STEP_GAP_US`]. A queue grows or loses, so it still cuts.
@@ -400,13 +419,20 @@ impl Congestion {
                 })
                 .push(rtt_us);
             self.over += 1;
-            let held = !route_rule_off() && self.cut_hold_until.is_some_and(|until| now < until);
-            if self.over >= 3 && self.enabled && !held {
-                self.ceiling =
-                    (self.ceiling * 0.85).max(CC_FLOOR_BYTES_PER_SEC.min(f64::from(self.budget)));
-                self.over = 0;
-                self.cuts += 1;
-                self.cut_hold_until = Some(now.add_micros(rtt_us));
+            if self.over >= 3 && self.enabled {
+                let held =
+                    !route_rule_off() && self.cut_hold_until.is_some_and(|until| now < until);
+                if held {
+                    // The cut this run of three would have made: counted, not made.
+                    self.over = 0;
+                    self.cuts_held += 1;
+                } else {
+                    self.ceiling = (self.ceiling * 0.85)
+                        .max(CC_FLOOR_BYTES_PER_SEC.min(f64::from(self.budget)));
+                    self.over = 0;
+                    self.cuts += 1;
+                    self.cut_hold_until = Some(now.add_micros(self.cut_spacing_us));
+                }
             }
             self.rule_route_step(now, losses);
         } else {
@@ -444,6 +470,17 @@ impl Congestion {
         self.run = None;
         self.last_route_change = Some(now);
         self.route_changes += 1;
+    }
+
+    /// Spaces cuts `us` apart: the connection's `srtt`, capped at the supported round trip
+    /// (TRAN-25, J8).
+    pub fn set_cut_spacing(&mut self, us: u64) {
+        self.cut_spacing_us = us;
+    }
+
+    /// Cuts held back by the spacing (J8).
+    pub fn cuts_held(&self) -> u64 {
+        self.cuts_held
     }
 
     /// Route steps ruled (TRAN-25).

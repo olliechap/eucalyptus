@@ -8,6 +8,7 @@ thread_local! {
     static HANDSHAKE_SEED_OFF: Cell<bool> = const { Cell::new(false) };
     static ACK_DELAY_ALLOWANCE_OFF: Cell<bool> = const { Cell::new(false) };
     static ROUTE_RULE_OFF: Cell<bool> = const { Cell::new(false) };
+    static SEED_DOUBT_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -45,12 +46,25 @@ pub(crate) fn ack_delay_allowance_off() -> bool {
 }
 
 /// Restores transport's behaviour before TRAN-25 on this thread (`true`), or turns it back off:
-/// no route step is ruled, and a late ack takes nothing back from path MTU discovery's
-/// black-hole count. Only for the pin proofs that show what TRAN-25 moved.
+/// no route step is ruled, cuts are not spaced a round trip apart, and a late ack takes nothing
+/// back from path MTU discovery's black-hole count. Only for the pin proofs that show what
+/// TRAN-25 moved.
 pub fn set_route_rule_off(off: bool) {
     ROUTE_RULE_OFF.with(|c| c.set(off));
 }
 
 pub(crate) fn route_rule_off() -> bool {
     ROUTE_RULE_OFF.with(Cell::get)
+}
+
+/// Restores the handshake seed as J7 first had it on this thread (`true`), or turns it back
+/// off: after a resend, the bound from the first send is taken as an ordinary first sample
+/// (`rttvar = U / 2`) instead of `rttvar` from the gap to the last send (J9). Only for the pin
+/// proofs that show what J9 moved.
+pub fn set_seed_doubt_off(off: bool) {
+    SEED_DOUBT_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn seed_doubt_off() -> bool {
+    SEED_DOUBT_OFF.with(Cell::get)
 }

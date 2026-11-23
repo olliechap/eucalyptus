@@ -62,6 +62,15 @@ fn handshake_seed_off() -> bool {
     }
     false
 }
+/// Whether J9's seed doubt is off on this thread (`faults::set_seed_doubt_off`); always
+/// `false` without the `test-faults` feature.
+fn seed_doubt_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::seed_doubt_off() {
+        return true;
+    }
+    false
+}
 /// Whether TRAN-26's ack-delay allowance is off on this thread
 /// (`faults::set_ack_delay_allowance_off`); always `false` without the `test-faults` feature.
 fn ack_delay_allowance_off() -> bool {
@@ -334,10 +343,10 @@ pub struct Connection {
     /// The largest ack delay the peer claimed in each second of the last ten, each clamped to
     /// [`MAX_ACK_DELAY_ALLOWANCE_US`] (TRAN-26, RFC 9002's `max_ack_delay`).
     peer_ack_delay: MaxWindow,
-    /// Server: when `Connected` was first sent and how many times (TRAN-24). The first packet
-    /// the client authenticates after it gives the handshake's round-trip sample, if it went
-    /// out once.
-    pub(crate) connected_sent: Option<(NetInstant, u8)>,
+    /// Server: when `Connected` was first and last sent and how many times (TRAN-24). The
+    /// first packet the client authenticates after it gives the handshake's round-trip sample:
+    /// exact if it went out once, bounded otherwise (J7, J9).
+    pub(crate) connected_sent: Option<(NetInstant, NetInstant, u8)>,
     pub(crate) stats: TransportStats,
     pub(crate) last_recv: NetInstant,
     last_send: Option<NetInstant>,
@@ -616,13 +625,16 @@ impl Connection {
     /// `rtt_over_since`: the over-RTT verdict stays with data samples (TRAN-21, C7).
     ///
     /// `once`: the message went out once, so the sample is exact and also seeds congestion
-    /// control's min window. After a resend the answer may be to any send, so timing from the
-    /// first can only overestimate the round trip: the estimator takes it, as a safe upper bound,
-    /// and the min window does not.
+    /// control's min window. After a resend the answer may be to any send, so the round trip
+    /// lies between `U`, timed from the first send, and `L`, from the last: the estimator takes
+    /// `srtt = U`, the safe side, with `rttvar = max((U - L) / 2, min_rto / 4)` for the doubt
+    /// (J9), so the RTO is `U + max(2 (U - L), min_rto)`, not RFC 6298's `3U`. The min window
+    /// does not take it (J7).
     pub(crate) fn seed_rtt(
         &mut self,
         now: NetInstant,
         sent: NetInstant,
+        last: NetInstant,
         at: NetInstant,
         once: bool,
     ) {
@@ -634,10 +646,17 @@ impl Connection {
             return;
         }
         let rtt = rtt.max(50);
-        self.rtt.sample(rtt);
+        if once || seed_doubt_off() {
+            self.rtt.sample(rtt);
+        }
         if once {
             let losses = self.real_losses();
             self.cc.on_rtt(now, rtt, losses);
+        } else if !seed_doubt_off() {
+            let lower = if last <= at { at.since(last) } else { 0 };
+            let floor = u64::from(self.config.min_rto_ms) * 1000 / 4;
+            self.rtt
+                .seed_bound(rtt, (rtt.saturating_sub(lower) / 2).max(floor));
         }
     }
 
@@ -648,7 +667,7 @@ impl Connection {
     fn handshake_open(&self, now: NetInstant) -> bool {
         !handshake_seed_off()
             && !self.rtt.has_sample()
-            && self.connected_sent.is_some_and(|(sent, sends)| {
+            && self.connected_sent.is_some_and(|(sent, _, sends)| {
                 sends != u8::MAX && now.since(sent) < HANDSHAKE_HOLD_US
             })
     }
@@ -1503,6 +1522,8 @@ impl Connection {
             let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
             self.rtt.sample(rtt);
             let losses = self.real_losses();
+            self.cc
+                .set_cut_spacing((self.rtt.srtt_us() as u64).min(MAX_SUPPORTED_RTT_US));
             self.cc.on_rtt(now, rtt, losses);
             // Judged on the path's least round trip over congestion control's window, not on
             // `srtt`: queuing, jitter and the peer's tick lift `srtt` a few milliseconds over
@@ -1929,6 +1950,7 @@ impl Connection {
         self.stats.available_bandwidth_bytes_per_sec = self.cc.available();
         self.stats.congestion_cuts = self.cc.cuts();
         self.stats.route_changes = self.cc.route_changes();
+        self.stats.congestion_cuts_held = self.cc.cuts_held();
         self.stats.unacked_reliable_bytes = self.pending_reliable.min(u32::MAX as usize) as u32;
     }
 

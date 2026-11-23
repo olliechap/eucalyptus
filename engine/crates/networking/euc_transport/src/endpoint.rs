@@ -195,8 +195,10 @@ struct ClientHandshake {
     cookie: Option<Vec<u8>>,
     /// When the first `ChallengeResponse` for this challenge went out, and how many have
     /// (TRAN-24). `Connected` does not say which response it answers, so after more than one
-    /// the sample from the first is an upper bound (`Connection::seed_rtt`).
+    /// the sample from the first is an upper bound (`Connection::seed_rtt`), and from the last
+    /// a lower one (J9).
     response_sent_at: Option<NetInstant>,
+    response_last_at: Option<NetInstant>,
     responses_sent: u8,
 }
 
@@ -599,6 +601,7 @@ impl Endpoint {
             last_sent: None,
             cookie: None,
             response_sent_at: None,
+            response_last_at: None,
             responses_sent: 0,
         });
         Ok(id)
@@ -721,6 +724,7 @@ impl Endpoint {
                         hs.last_sent = None;
                         hs.cookie = None;
                         hs.response_sent_at = None;
+                        hs.response_last_at = None;
                         hs.responses_sent = 0;
                     }
                     None => expired.push((conn.id, DisconnectReason::Timeout)),
@@ -1154,10 +1158,11 @@ impl Endpoint {
         body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
         let remote = conn.remote;
         if conn.seal(now, PacketType::Connected, 0, &body, &mut out) {
-            // TRAN-24: the first send's time, and the count, for the handshake's sample.
+            // TRAN-24: the first and last sends' times, and the count, for the handshake's
+            // sample (J9).
             conn.connected_sent = Some(match conn.connected_sent {
-                Some((first, n)) => (first, n.saturating_add(1)),
-                None => (now, 1),
+                Some((first, _, n)) => (first, now, n.saturating_add(1)),
+                None => (now, now, 1),
             });
             self.send_raw(now, remote, &out);
         }
@@ -1205,6 +1210,7 @@ impl Endpoint {
             // (TRAN-24).
             if first {
                 hs.response_sent_at = None;
+                hs.response_last_at = None;
                 hs.responses_sent = 0;
             }
         }
@@ -1222,10 +1228,13 @@ impl Endpoint {
     ) -> bool {
         let layout_hash = self.layout.layout_hash();
         // Read before the connection is borrowed; used only once `Connected` has opened.
-        let response_sent = self
-            .client
-            .as_ref()
-            .and_then(|hs| Some((hs.response_sent_at?, hs.responses_sent == 1)));
+        let response_sent = self.client.as_ref().and_then(|hs| {
+            Some((
+                hs.response_sent_at?,
+                hs.response_last_at?,
+                hs.responses_sent == 1,
+            ))
+        });
         let Some(conn) = self.client_conn(from) else {
             return false;
         };
@@ -1262,8 +1271,8 @@ impl Endpoint {
         conn.state = ConnectionState::Connected;
         conn.last_recv = now;
         // TRAN-24: the response's round trip, by the datagram's arrival.
-        if let Some((sent, once)) = response_sent {
-            conn.seed_rtt(now, sent, at, once);
+        if let Some((sent, last, once)) = response_sent {
+            conn.seed_rtt(now, sent, last, at, once);
         }
         self.pending_connected.push(id);
         if let Some(hs) = self.client.as_mut() {
@@ -1365,11 +1374,11 @@ impl Endpoint {
         // TRAN-24: the first packet the client authenticates after `Connected` closes the
         // handshake's round trip, by its arrival. Later packets never sample it, even after a
         // resent `Connected`.
-        if let Some((sent, sends)) = conn.connected_sent
+        if let Some((sent, last, sends)) = conn.connected_sent
             && sends != u8::MAX
         {
-            conn.seed_rtt(now, sent, at, sends == 1);
-            conn.connected_sent = Some((sent, u8::MAX));
+            conn.seed_rtt(now, sent, last, at, sends == 1);
+            conn.connected_sent = Some((sent, last, u8::MAX));
         }
         let size = data.len();
         let body = &data[HEADER_BYTES..tag_at];
@@ -1571,6 +1580,7 @@ impl Endpoint {
         hs.last_sent = Some(now);
         if responding {
             hs.response_sent_at.get_or_insert(now);
+            hs.response_last_at = Some(now);
             hs.responses_sent = hs.responses_sent.saturating_add(1);
         }
         let to = conn.remote;
