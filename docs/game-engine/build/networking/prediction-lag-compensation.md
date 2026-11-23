@@ -3616,6 +3616,29 @@ session's first three valid 10-minute UDP runs at 1%; `cargo run -p xtask -- ci`
 
 **Review.** Networking code gets a person's review.
 
+### NETC-48 A predicted spawn's key window covers a resend
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-07 | todo |
+
+**Goal.** A predicted spawn never expires because its server entity needed one reliable resend:
+the player sees it pop. Filed by the P4m batch 3a review. NETC-07 keeps a predicted spawn until
+the client has heard the server a key window past its tick, and the window is the history ring
+(16 ticks at 60 Hz). On a 20% loss link one resend puts the server's entity 11 to 16 ticks after
+its key, so `a_predicted_grenade_keeps_one_body_on_a_lossy_link` expires one grenade on each
+client; the test now asserts `expired` equals the copies whose server entity was not on the
+client a window past their key (`late_spawns`).
+
+**Scope.** Size the wait from the connection's RTO, at least one resend past the round trip, not
+the fixed ring; keep the bound on a spawn that never comes.
+
+**Tests.** `a_predicted_grenade_keeps_one_body_on_a_lossy_link` with `expired == [0, 0]`.
+
+**Done when.** `expired == [0, 0]` on that test; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review.
+
 ### NETC-41 Server teleports a client accepts
 
 | Milestone | Size | Depends on | Status |

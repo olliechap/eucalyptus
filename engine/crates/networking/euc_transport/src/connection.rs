@@ -338,6 +338,8 @@ pub struct Connection {
     /// `L`, the lower end of a handshake seed in doubt (J9), until the first data sample: it
     /// caps the unit RTO meanwhile (J10).
     seed_lower_us: Option<u64>,
+    /// A data packet's ack has given a round-trip sample (TRAN-24 follow-up).
+    data_sampled: bool,
     cc: Congestion,
     budget: u32,
     bucket: f64,
@@ -489,6 +491,7 @@ impl Connection {
             msg_states: VecDeque::with_capacity(MESSAGE_STATES),
             rtt: RttEstimator::default(),
             seed_lower_us: None,
+            data_sampled: false,
             budget,
             bucket: 0.0,
             last_bucket: None,
@@ -698,6 +701,7 @@ impl Connection {
     ) -> (f64, f64, u64) {
         self.rtt = RttEstimator::default();
         self.seed_lower_us = None;
+        self.data_sampled = false;
         self.seed_rtt(at, sent, last, at, once);
         (
             self.rtt.srtt_us(),
@@ -713,6 +717,14 @@ impl Connection {
             self.rtt = RttEstimator::default();
         }
         self.rtt.sample(rtt_us);
+        self.data_sampled = true;
+    }
+
+    /// The stats as the next flush publishes them.
+    #[cfg(test)]
+    pub(crate) fn test_stats(&mut self, now: NetInstant) -> TransportStats {
+        self.refresh_stats(now);
+        self.stats.clone()
     }
 
     #[cfg(test)]
@@ -1581,6 +1593,7 @@ impl Connection {
                 self.rtt = RttEstimator::default();
             }
             self.rtt.sample(rtt);
+            self.data_sampled = true;
             let losses = self.real_losses();
             // J8, J11: a round trip apart, by `srtt` or the newest sample when a step has left
             // `srtt` behind, at most the supported round trip.
@@ -2004,6 +2017,7 @@ impl Connection {
         self.stats.pmtu_fallbacks = self.pmtu.fallbacks;
         self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
         self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
+        self.stats.rtt_handshake_only = self.rtt.has_sample() && !self.data_sampled;
         self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);
         self.stats.jitter_ms = (self.jitter_us / 1000.0) as f32;
         let (sent, lost) = self.loss.sum(now);

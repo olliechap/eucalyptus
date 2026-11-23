@@ -1959,6 +1959,62 @@ mod tests {
         (client, server, cid, sid, now)
     }
 
+    /// TRAN-24 follow-up: after the handshake the client's round trip is its seed alone, which
+    /// clock sync ignores, and the flag clears on the first data packet the server acks.
+    #[test]
+    fn the_handshake_only_flag_holds_until_the_first_data_ack() {
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-12", b"server");
+        let desc = EndpointDesc::server(PROTOCOL, mixed_layout(), key);
+        let mut server =
+            Endpoint::loopback(desc, &net, SocketAddr::from(([127, 0, 0, 1], 40000))).unwrap();
+        let mut client = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40001)),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        let mut seeded = false;
+        for _ in 0..20 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            // The stats are published by a flush.
+            client.flush(now).unwrap();
+            let stats = client.connection(cid).unwrap().stats().clone();
+            if stats.srtt_ms > 0.0 && stats.packets_acked == 0 {
+                assert!(stats.rtt_handshake_only, "{stats:?}");
+                seeded = true;
+                break;
+            }
+        }
+        assert!(seeded, "the client saw its seed before any ack");
+        for _ in 0..20 {
+            client
+                .connection_mut(cid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+        }
+        client.flush(now).unwrap();
+        let stats = client.connection(cid).unwrap().stats().clone();
+        assert!(stats.packets_acked > 0, "{stats:?}");
+        assert!(!stats.rtt_handshake_only, "a data ack clears it");
+    }
+
     /// Sends `n` one-byte input messages from the client, one datagram each, all at `now`.
     fn flood(client: &mut Endpoint, cid: ConnectionId, now: NetInstant, n: usize) {
         for _ in 0..n {
@@ -3555,6 +3611,10 @@ mod tests {
         assert_eq!(srtt, 600_000.0);
         assert_eq!(rttvar, 150_000.0);
         assert_eq!(rto, 900_000, "min(600 + 4 x 150, max(3 x 300, 200)) ms");
+        // The stats say the round trip is the handshake's alone, for clock sync (TRAN-24
+        // follow-up).
+        let stats = conn.test_stats(ms(600));
+        assert_eq!((stats.srtt_ms, stats.rtt_handshake_only), (600.0, true));
         // L = U: no doubt beyond the floor.
         let (srtt, rttvar, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(120), false);
         assert_eq!((srtt, rttvar as u64), (120_000.0, floor));
@@ -3568,6 +3628,10 @@ mod tests {
         // from it, and a later seed in doubt cannot cap it again.
         conn.test_data_sample(60_000);
         assert_eq!(conn.test_srtt_us(), 60_000.0);
+        assert!(
+            !conn.test_stats(ms(700)).rtt_handshake_only,
+            "a data sample"
+        );
         conn.test_data_sample(60_000);
         assert_eq!(
             conn.test_srtt_us(),
@@ -3577,6 +3641,10 @@ mod tests {
         // An exact seed is never capped.
         let (srtt, _, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(600), true);
         assert_eq!(srtt, 600_000.0);
+        assert!(
+            conn.test_stats(ms(600)).rtt_handshake_only,
+            "exact, and no data yet"
+        );
         assert_eq!(rto, 1_000_000, "3 x 600 ms under the 1 s cap");
     }
 

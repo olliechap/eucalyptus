@@ -27,6 +27,10 @@ pub struct TransportStats {
     /// The base queuing delay is measured from: the smallest RTT seen over the last 10 s, or
     /// a route step's new base when that is higher (TRAN-25).
     pub min_rtt_ms: f32,
+    /// The round trip is the handshake's seed alone (TRAN-24): no data packet has been acked
+    /// yet. Exact after a single send, an upper bound after a resend. Netcode's clock sync
+    /// connects as it did before the seed until a data sample arrives.
+    pub rtt_handshake_only: bool,
     pub jitter_ms: f32,
     /// Lost share of packets sent over the last 5 s.
     pub loss_ratio: f32,

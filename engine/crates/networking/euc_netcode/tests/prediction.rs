@@ -1409,6 +1409,26 @@ fn generated_scripts_converge() {
                 });
             }
             s.run(240);
+            // A re-simulation from history cannot repeat a correction made after its start, so
+            // the check starts once no client has corrected for 20 ticks (at most 60 more):
+            // where a correction lands depends on the link's timing (TRAN-24's J9 moved seed 9's
+            // into the last 10 ticks).
+            let counts = |s: &Scene| -> Vec<u64> {
+                s.clients
+                    .iter()
+                    .map(|c| c.predict.stats().rollbacks)
+                    .collect()
+            };
+            let mut quiet = 0;
+            for _ in 0..60 {
+                if quiet >= 20 {
+                    break;
+                }
+                let before = counts(&s);
+                s.run(1);
+                quiet = if counts(&s) == before { quiet + 1 } else { 0 };
+            }
+            assert!(quiet >= 20, "seed {seed} loss {loss}: still correcting");
             for c in &mut s.clients {
                 let newest = c.predict.newest_tick().unwrap();
                 let own = predicted(&mut c.world)[0];

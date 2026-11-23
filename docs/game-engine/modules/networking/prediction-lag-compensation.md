@@ -195,7 +195,9 @@ tick, â‰¥ 99% of corrections imperceptible (< 5 cm visual snap), rewind window â
 `ClockSync` runs on the client. Inputs:
 
 1. Transport RTT samples (srtt). `Packet.remote_send_time` is not used at v1: srtt and
-   the server's margin are enough.
+   the server's margin are enough. A round trip from the handshake alone
+   (`TransportStats::rtt_handshake_only`, transport's TRAN-24) is not used until a data
+   sample: the connect is from the server's tick, and the margins grow the lead.
 2. Each snapshot for the owner carries a `ServerTimingReport`: `{server_tick,
    last_input_tick_applied, input_buffer_occupancy_ticks (the signed arrival margin, or none),
    input_buffer_target_ticks, inputs_late, inputs_dropped}`.

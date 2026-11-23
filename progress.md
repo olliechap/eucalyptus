@@ -1150,7 +1150,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ · P5 ↑ · P6 v2 · P7 v3
 - The used-token cache fails closed: `UsedTokens` (a `BTreeMap` by id and a `BTreeSet` by expiry, at most 65,536 ids, about 6.3 MiB) never evicts an unexpired id, and a full cache answers a valid challenge response with `Denied(ServerFull)`, counted as `token_cache_full` (TRAN-13, done).
 - The handshake limiter keys an IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address, behind a family byte in the keyed hash; rate, burst and buckets unchanged (TRAN-14, done).
 - Kernel receive-buffer drops: `SocketInfo::os_dropped` and `Endpoint::os_dropped_per_thread` from `SO_MEMINFO`, sampled once a second by each IO thread and kept for reaped sockets, None where the platform has no count; granted send and receive buffers in `SocketInfo` and the bind warning; the `net_socket_info` tool (TRAN-27, done).
-- The handshake seeds the round trip; after a resend the seed is an interval and caps the RTO until data (TRAN-24, review).
+- The handshake seeds the round trip; after a resend the seed is an interval and caps the RTO until data (TRAN-24, review). Clock sync does not use the seed until a data sample (`TransportStats::rtt_handshake_only`).
 - The unit RTO and loss limit allow for the peer's clamped ack delay (TRAN-26, review).
 - Route steps are told from queuing; cuts are a round trip apart; late acks take back black-hole losses (TRAN-25, review).
 - A duplicated datagram is a replay, not a malformed packet (TRAN-20, review).
