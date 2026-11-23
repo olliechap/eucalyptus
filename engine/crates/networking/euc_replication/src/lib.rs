@@ -167,8 +167,8 @@ pub use desc::{ConditionId, ReplicatedDesc, ReplicationCondition, StreamKind};
 pub use euc_replication_macros::{rpc, Replicated};
 pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{
-    Authority, ByteCount, ClientReplicationStats, ComponentNetId, NetClass, NetClassDesc,
-    NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
+    Authority, ByteCount, ClientReplicationStats, ComponentNetId, EntityBytes, NetClass,
+    NetClassDesc, NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId, TOP_ENTITIES,
 };
 pub use plugin::{NetRole, ReplayPlayer, ReplicationPlugin, REPLICATION_PLUGIN};
 #[cfg(feature = "test-faults")]
@@ -179,7 +179,7 @@ pub use registry::{
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
 };
 pub use relevancy::{
-    ClientView, NetOrigin, NetRelevancyParent, NetTeam, NetViews, RelevancyCandidate,
+    ClientView, LastVerdict, NetOrigin, NetRelevancyParent, NetTeam, NetViews, RelevancyCandidate,
     RelevancyExplanation, RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts,
     ViewPoint, CELL_SIZE_M, MAX_PARENT_DEPTH,
 };

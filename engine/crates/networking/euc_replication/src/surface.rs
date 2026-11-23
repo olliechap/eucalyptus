@@ -15,7 +15,10 @@ use euc_math::WorldPos;
 use euc_transport::ConnectionId;
 use serde_json::{json, Value};
 
-use crate::{ByteCount, NetEntity, RelevancyExplanation, RelevancyMode, ReplicationServer};
+use crate::{
+    ByteCount, EntityBytes, NetEntity, RelevancyExplanation, RelevancyMode, RelevancyVerdict,
+    ReplicationServer, TOP_ENTITIES,
+};
 
 /// The most entities `repl_client_view` lists when the call names no limit.
 const DEFAULT_LIMIT: u64 = 64;
@@ -258,7 +261,7 @@ impl AgentSurface for ReplSurface {
             ToolDesc::new(
                 "repl_bandwidth",
                 "Replication bandwidth",
-                "Snapshot bytes a second by class and by component, largest first, for one connection or summed over every client.",
+                "Snapshot bytes a second by class and by component, largest first, and the 20 entities with the most bytes (`net_entity` as bits), for one connection or summed over every client.",
                 Permission::WorldRead,
             )
             .input(json!({
@@ -275,6 +278,23 @@ impl AgentSurface for ReplSurface {
                 "repl_explain_relevancy",
                 "Explain relevancy",
                 "Why one entity is or is not relevant to one client as of the last send: the mode, its class and radii, the distance from the client's view, ownership, forcing, grace, its priority weight, the policies that judge it, and the reasons in words. `net_entity` is the entity's bits (generation << 22 | index).",
+                Permission::WorldRead,
+            )
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "server": server_arg_schema(),
+                    "connection": connection_schema(),
+                    "net_entity": { "type": "integer", "minimum": 0, "maximum": u32::MAX }
+                },
+                "required": ["connection", "net_entity"],
+                "additionalProperties": false
+            }))
+            .example("Entity 3 for the first client", json!({ "connection": 16384, "net_entity": 3 })),
+            ToolDesc::new(
+                "repl_last_verdict",
+                "Last relevancy verdict",
+                "The last verdict a relevancy policy gave one entity for one client: keep, drop or a priority scale, the policy that gave it and the tick of that pass. `net_entity` is the entity's bits (generation << 22 | index). An entity no policy has judged for the client is not found.",
                 Permission::WorldRead,
             )
             .input(json!({
@@ -371,6 +391,7 @@ impl AgentSurface for ReplSurface {
                 let (name, server) = self.server(args)?;
                 let mut by_class = Vec::new();
                 let mut by_component = Vec::new();
+                let mut by_entity: Vec<EntityBytes> = Vec::new();
                 let mut total = 0u32;
                 let conns: Vec<ConnectionId> = match one {
                     Some(id) => vec![id],
@@ -383,13 +404,27 @@ impl AgentSurface for ReplSurface {
                     total = total.saturating_add(s.bytes_per_s);
                     merge(&mut by_class, &s.bytes_by_class);
                     merge(&mut by_component, &s.bytes_by_component);
+                    for e in &s.bytes_by_entity_top20 {
+                        match by_entity.iter_mut().find(|i| i.net == e.net) {
+                            Some(i) => i.bytes = i.bytes.saturating_add(e.bytes),
+                            None => by_entity.push(*e),
+                        }
+                    }
                 }
+                // Summed over clients, from each client's top 20: an entity just outside every
+                // client's top 20 is not counted.
+                by_entity.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.net.cmp(&b.net)));
+                by_entity.truncate(TOP_ENTITIES);
                 json!({
                     "server": name,
                     "connection": one.map(|c| c.0),
                     "bytes_per_s": total,
                     "by_class": counts(&by_class),
                     "by_component": counts(&by_component),
+                    "by_entity_top20": by_entity
+                        .iter()
+                        .map(|e| json!({ "net_entity": net_json(e.net), "bytes_per_s": e.bytes }))
+                        .collect::<Vec<_>>(),
                 })
             }
             "repl_explain_relevancy" => {
@@ -409,6 +444,34 @@ impl AgentSurface for ReplSurface {
                 v["server"] = json!(name);
                 v["connection"] = json!(id.0);
                 v
+            }
+            "repl_last_verdict" => {
+                let id = connection_arg(args)?;
+                let net = net_arg(args)?;
+                let (name, server) = self.server(args)?;
+                if server.client_view(id).is_none() {
+                    return Err(unknown_connection(id));
+                }
+                let v = server.last_relevancy_verdict(id, net).ok_or_else(|| {
+                    ToolError::not_found(
+                        format!("a verdict on net entity {} for this client", net.to_bits()),
+                        "repl_explain_relevancy lists the policies that judge an entity",
+                    )
+                })?;
+                let (verdict, scale) = match v.verdict {
+                    RelevancyVerdict::Keep => ("keep", None),
+                    RelevancyVerdict::Drop => ("drop", None),
+                    RelevancyVerdict::Scale(f) => ("scale", Some(f)),
+                };
+                json!({
+                    "server": name,
+                    "connection": id.0,
+                    "net_entity": net_json(net),
+                    "policy": v.policy,
+                    "verdict": verdict,
+                    "scale": scale,
+                    "tick": v.tick,
+                })
             }
             _ => return Err(ToolError::failed(format!("`{tool}` has no handler"))),
         };

@@ -207,6 +207,16 @@ pub struct ByteCount {
     pub bytes: u32,
 }
 
+/// Snapshot bytes a second sent to one client for one entity (REPL-37).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
+pub struct EntityBytes {
+    pub net: NetEntity,
+    pub bytes: u32,
+}
+
+/// How many entities [`ClientReplicationStats::bytes_by_entity_top20`] lists.
+pub const TOP_ENTITIES: usize = 20;
+
 /// One client's replication numbers, built when a tool asks for them, never per tick.
 #[derive(Clone, Debug, Default, Reflect)]
 #[non_exhaustive]
@@ -216,6 +226,9 @@ pub struct ClientReplicationStats {
     pub bytes_per_s: u32,
     pub bytes_by_class: Vec<ByteCount>,
     pub bytes_by_component: Vec<ByteCount>,
+    /// The [`TOP_ENTITIES`] entities with the most snapshot bytes a second, largest first, then
+    /// by entity (REPL-37). An entity's count restarts when its id is reused.
+    pub bytes_by_entity_top20: Vec<EntityBytes>,
     pub mean_staleness_ms: f32,
     /// The fraction of sends that hit the byte budget.
     pub budget_saturation: f32,
