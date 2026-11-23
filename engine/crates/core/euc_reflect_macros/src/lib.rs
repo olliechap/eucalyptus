@@ -447,20 +447,20 @@ fn fields(fields: &Fields) -> Result<Vec<Field>> {
         }
         // Two fields that reflect under one name would write two entries with it, and
         // `from_value` would read the first for both (REFL-12).
-        if !parsed.skip {
-            if let Some(other) = out.iter().find(|f| !f.skip && f.name == name) {
-                let other = match &other.member {
-                    syn::Member::Named(ident) => ident.to_string(),
-                    syn::Member::Unnamed(index) => index.index.to_string(),
-                };
-                return Err(Error::new_spanned(
-                    field,
-                    format!(
-                        "field `{field_name}` reflects as `{name}`, the same name as field \
-                         `{other}`; rename one"
-                    ),
-                ));
-            }
+        if !parsed.skip
+            && let Some(other) = out.iter().find(|f| !f.skip && f.name == name)
+        {
+            let other = match &other.member {
+                syn::Member::Named(ident) => ident.to_string(),
+                syn::Member::Unnamed(index) => index.index.to_string(),
+            };
+            return Err(Error::new_spanned(
+                field,
+                format!(
+                    "field `{field_name}` reflects as `{name}`, the same name as field \
+                     `{other}`; rename one"
+                ),
+            ));
         }
         parsed.name = name;
         out.push(parsed);

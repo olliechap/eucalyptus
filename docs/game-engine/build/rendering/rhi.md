@@ -1071,7 +1071,7 @@ read sees the work recorded before it and not after; a frame's GPU timings add n
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Readback refuses a range that overflows, and an in-place read cannot lose a submit or
 another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by the RHI-09 done ruling
@@ -1094,11 +1094,13 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
+**Built (review).** `start_readback` checks `offset.checked_add(size)`, so both wrapping pairs are `RhiError::Validation` on `read_buffer` and `read_buffer_async`. The readback ring's `round_up` saturates at `u64::MAX` (every caller passes one buffer's read, far below it). The device keeps the set of buffers mapped by an in-place read not yet taken or dropped. A command that writes one (`copy_buffer`, `copy_texture_to_buffer`, `clear_buffer`, `update_buffer`, `copy_from_staging`) is logged as `EncoderState` and skipped as it is recorded; a list recorded before the read started notes the readback buffers it writes, and `Queue::submit` refuses that list alone, logged, and submits the rest. `write_buffer` and `write_buffer_with` into such a buffer are refused. A second in-place read of the same buffer is a validation error, so the first lands. Tests in `tests/cts/readback.rs`: `readback_ranges_that_overflow_are_refused`, `a_write_during_an_in_place_read_is_skipped_and_the_submit_runs` and `a_second_in_place_read_is_refused_and_the_first_lands`.
+
 ### RHI-28 Staging failure paths and size arithmetic
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-06 | todo |
+| P4m | S | RHI-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-06 conformance ruling (`reviews/done-sweep/conformance-ruling-4.md` N11, N12).
 - A fill that fails or panics never uploads bytes it did not write: the destination range gets zeros,
@@ -1118,11 +1120,13 @@ each entry point). A concurrent destroy test may be added if it is cheap (N12).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (staging).
 
+**Built (review).** `StagingRing::stage` runs a fill into scratch before any slice is placed or copy recorded, and maps a mapped chunk's range before recording its copy, so a fill that panics or fails, or a map that fails, records no copy and no upload carries bytes it did not write. A slice is bounded by the device's `max_buffer_size` before any scratch is taken. `checked_write`, both `round_up`s, `TexelLayout::new` and `copy_from_staging` use checked or saturating arithmetic, so `u64::MAX` sizes and offsets are validation errors, not panics. `write_buffer_with` checks `alive()` as `write_buffer` does. Tests: `tests/cts/staging.rs::a_panicking_fill_uploads_no_stale_bytes` (both backings under `catch_unwind`; it fails on the old order) and `absurd_sizes_are_errors_not_panics` (`write_buffer`, `write_buffer_with`, `alloc`, `write_texture`, `copy_from_staging`). The concurrent destroy test (N12) is not added.
+
 ### RHI-29 Bound the CTS readback waits
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-02 | todo |
+| P4m | XS | RHI-02 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-02 fix review (`reviews/sweep-fixes-pr527-review.md` W9). The CTS readback and
 timestamp helpers spin on `yield_now` with no bound (`euc_rhi/tests/cts/readback.rs`:9 to :17 and
@@ -1133,6 +1137,8 @@ message that names the bound.
 **Tests.** The CTS suite still passes on the software adapter.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+**Built (review).** `tests/cts/util.rs` has `READBACK_ROUNDS` (8) and `until_landed`, which polls, tries and waits for idle at most that many times and then panics naming the bound. The CTS readback helper, its timestamp read, the resolved-pass wait and the async timestamp read use it in place of unbounded `yield_now` spins. The CTS suite passes on the software adapter (432 tests).
 
 ### RHI-30 Device-loss review follow-ups
 
@@ -1156,7 +1162,7 @@ last 16; the fault hook's panicking poll becomes a loss in `Timeline::wait` and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-19, RHI-08 | todo |
+| P4m | XS | RHI-19, RHI-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the RHI-19 done ruling (`reviews/done-sweep/batch20-ruling-a.md` A2, F2). `Client::draw` calls
 `mark_first_frame` after `present` even when that frame lost the device, and `recover_device`'s
@@ -1167,6 +1173,8 @@ the device is lost, and the marker is cleared on frame 1's fence.
 **Tests.** `simulate_loss` before the first frame, then the next device reports `CrashMarker`.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (pipeline cache).
+
+**Built (review).** The pipeline cache holds its device's timeline. `mark_first_frame` does nothing on a lost device; otherwise its first call notes the newest submit, and the marker is removed once that submit's fence has completed, by that call or a later one (the client calls it every frame). The cache's close keeps the marker when the device is lost, so `recover_device`'s drop no longer clears it. Tests in `tests/gpu.rs`: `a_lost_first_frame_keeps_the_marker` (`simulate_loss` before the first frame; the next device reports `CrashMarker` and gets no blob) and `the_marker_clears_on_the_first_frames_fence`.
 
 ## Module rules for implementers
 

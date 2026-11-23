@@ -559,6 +559,10 @@ Roadmap: P1 **v1** `wgpu` · P2 ↑ · P3 ↑ low-latency present · P4 v2 nativ
 - Conformance suite: 425 tests in `tests/cts/` (417 at RHI-09) on the public API only, the native backends' target; it fixed bad buffer copies losing the submit, timestamp resolves from unaligned slots, same-buffer copies, `Readback`-memory reads and `R16Uint` `to_u32` (RHI-09, done).
 - A stale destroy of any destroyable handle kind logs one `InvalidHandle` in every build (RHI-24, done).
 - Readback ring: every copy to the CPU takes a slice of pooled 256 KiB `MAP_READ` chunks, retired when complete, released and unmapped; `Readback` and `TimestampReadback` are futures; the pass timer's copy rides in its resolve submit; a loss fails pending reads with `DeviceLost` (RHI-22, review). Provisional on RHI-06; person check on a real GPU backend before done.
+- Readback ranges are checked for overflow, and in-place reads guard their buffer against writes and second reads (RHI-27, review).
+- Staging fills run before their copies are recorded, and staging sizes are checked (RHI-28, review).
+- CTS readback waits are bounded (RHI-29, review).
+- The pipeline cache's crash marker survives a lost device and clears on frame 1's fence (RHI-31, review).
 
 **To do**
 - **P4 (v2):** the upload scheduler (RHI-21), staging and readback telemetry with trim on pressure (RHI-23) and in-stream readback from encoders (RHI-26); native Vulkan, D3D12 and Metal; real split barriers and aliasing heaps; separate async compute and copy queues; bindless descriptor heap; mesh shaders; adapter memory reporting (always 0 through `wgpu`); GPU-written breadcrumbs and vendor crash dumps.
@@ -637,6 +641,7 @@ Roadmap: P1 S sprite shaders · P2 **v1** material graph · P3 ↑ PSO precompil
 - Decal domain (deferred box decals writing selected G-buffer channels) and particle domain (caller vertex stages, lit or unlit, soft) (MAT-07, done).
 - Terrain domain: a Terrain material shades one layer of the ground; the terrain feature's stage blends a point's layers by weight, contrast and height into the G-buffer; `standard.terrain`, layer map nodes, a fallback while compiling, its own permutation budget (MAT-10, done).
 - Translucent domain: forward pipelines in four draw bins, back faces first for two-sided materials, lighting and blend options in the header rather than permutations, registered with the renderer's translucency pass, counted in the Surface budget (REND-07, done).
+- A failed decal upload retries every unwritten slot; the dirty list is one bit per slot (MAT-19, review).
 
 **To do**
 - **P2–P3 (v1):** the session `mat.*` commands (pipelines, prewarm, uber frames); masked materials in the visibility buffer.
@@ -749,6 +754,8 @@ Roadmap: P1 S 2D particles · P2 **v1** · P3 ↑ impacts, tracers · P4 ↑ dus
 - Occluding smoke: `VfxImportance::Occluding` effects carry their gameplay `SightVolume` (`Occluder`), ignore tier, LOD, sleep, culling and category budgets, and paint a target of their own; a composite writes exactly `vfx.competitive_smoke_floor` × (1 − exp(−τ)) over the scene along every sight line, which `vfx.competitive_smoke_floor` (now live) scales (VFX-11, done).
 - `euc_vfx_canvas`: CPU particles for the 2D canvas, outside the 3D stack. Kinds as serde and reflect data, bursts and steady emitters in metres, seeded per spawn so a dropped spawn never shifts another, stepped on the game's tick and pushed as pixel-snapped quads at a pixels-per-metre scale with the canvas blends (VFX-19, done).
 - Weather particles: the `Wind` module (particles pulled toward the frame's wind, one velocity or the environment's wind volume) and the `WrapVolume` module (a box that travels with the effect), a spawn scale on running effects, and `WeatherVfx`, which runs rain, snow and dust effects around the camera from a `WeatherDrive`; three neutral example effects (VFX-12, done).
+- Impact tables over 65,534 entries are refused; a zero-scale hit leaves no mark (VFX-24, review).
+- Occluders are validated with GAME-47's rule, occluding paint is capped, the composite loop is bounded at 64, and dropped views free their smoke buffers (VFX-22, review).
 
 **To do**
 - **P2–P4 (v1):** links between module outputs and per-effect attribute layouts in the graph compiler; local-space emitters; volume renderers and meshes from the geometry module; the `Decal` component, mesh decals and persistent marks; VFX lights; HZB culling; LOD changes for running effects; a page-use view and the rest of the `vfx.*` surface.

@@ -1793,7 +1793,7 @@ impl MaterialRuntime {
         if full {
             gpu.needs_full = true;
         }
-        upload_decal_records(&mut *table, full, origin, |offset, bytes| {
+        upload_decal_records(&mut table, full, origin, |offset, bytes| {
             device.write_buffer(records, offset, bytes)
         })?;
         if full {

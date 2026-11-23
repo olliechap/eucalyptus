@@ -50,6 +50,8 @@ pub(crate) struct Timeline {
     /// Set once the device is lost; from then on nothing is submitted and `completed` stays
     /// where it was.
     pub(crate) loss: Arc<LossState>,
+    /// Readback buffers mapped in place by a read not yet taken or dropped (RHI-27).
+    pub(crate) in_place: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
     /// The passes of the last [`BREADCRUMB_SUBMITS`] submits, by serial (RHI-08).
     breadcrumbs: Mutex<VecDeque<(u64, Vec<PassMark>)>>,
     lost_at: Mutex<Option<LostSnapshot>>,
@@ -88,6 +90,7 @@ impl Timeline {
             completed,
             indices: Mutex::new(VecDeque::new()),
             loss,
+            in_place: Arc::default(),
             breadcrumbs: Mutex::new(VecDeque::new()),
             lost_at: Mutex::new(None),
         }
@@ -499,6 +502,23 @@ impl Queue {
         let mut passes = Vec::new();
         let mut buffers = Vec::with_capacity(lists.len());
         for list in lists {
+            // A list that writes a buffer read in place since it was recorded would fail the
+            // whole submit in wgpu: it alone is refused, and the rest runs (RHI-27).
+            if !list.mapped_writes.is_empty() {
+                let reading = self
+                    .timeline
+                    .in_place
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if list.mapped_writes.iter().any(|b| reading.contains(b)) {
+                    self.errors.report(
+                        ValidationKind::EncoderState,
+                        "command list writes a buffer with an in-place read outstanding; it was \
+                         not submitted",
+                    );
+                    continue;
+                }
+            }
             passes.extend(list.passes);
             buffers.push(list.raw);
         }

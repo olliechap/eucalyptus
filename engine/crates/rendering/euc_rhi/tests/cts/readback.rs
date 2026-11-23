@@ -404,3 +404,112 @@ fn readback_future_wakes_on_poll() {
     assert!(read.try_take().is_none());
     no_errors(&device);
 }
+
+/// A `MemoryLocation::Readback` buffer of `size` bytes holding 1, 2, 3, ….
+fn in_place_buffer(device: &Device, size: u64) -> (Buffer, Buffer) {
+    let words: Vec<u32> = (1..=size as u32 / 4).collect();
+    let source = init(device, RW, &u32_bytes(&words));
+    let mut desc = BufferDesc::new("cts.readback", size, BufferUsage::COPY_DST);
+    desc.memory = MemoryLocation::Readback;
+    let readback = device.create_buffer(&desc).unwrap();
+    submit(device, |encoder| {
+        encoder.copy_buffer(source, 0, readback, 0, size)
+    });
+    (source, readback)
+}
+
+#[test]
+fn readback_ranges_that_overflow_are_refused() {
+    let Some(device) = device() else { return };
+    let (source, readback) = in_place_buffer(&device, 64);
+    // Both pairs wrap past an unchecked `offset + size > len` (RHI-27).
+    let pairs = [(u64::MAX - 3, 8), (4, u64::MAX - 3)];
+    for buffer in [source, readback] {
+        for (offset, size) in pairs {
+            assert!(
+                matches!(
+                    device.read_buffer(buffer, offset, size),
+                    Err(RhiError::Validation(_))
+                ),
+                "read_buffer {offset} {size}"
+            );
+            assert!(
+                matches!(
+                    device.read_buffer_async(buffer, offset, size),
+                    Err(RhiError::Validation(_))
+                ),
+                "read_buffer_async {offset} {size}"
+            );
+        }
+    }
+    // The buffers still read.
+    assert_eq!(read_words(&device, readback, 2), [1, 2]);
+}
+
+#[test]
+fn a_write_during_an_in_place_read_is_skipped_and_the_submit_runs() {
+    let Some(device) = device() else { return };
+    let (source, readback) = in_place_buffer(&device, 16);
+    let other = init(&device, RW, &u32_bytes(&[0; 4]));
+    // A list recorded before the read: refused at submit, alone.
+    let early = {
+        let mut encoder = device.encoder_labeled(QueueKind::Graphics, "cts.early");
+        encoder.copy_buffer(source, 0, readback, 0, 16);
+        encoder.finish()
+    };
+    let mut read = device.read_buffer_async(readback, 0, 16).unwrap();
+    let before = device.validation_error_count();
+    let bystander = {
+        let mut encoder = device.encoder_labeled(QueueKind::Graphics, "cts.bystander");
+        encoder.copy_buffer(source, 4, other, 0, 4);
+        encoder.finish()
+    };
+    // A list recorded during the read: the write is skipped as it is recorded, and the rest of
+    // the list runs.
+    let during = {
+        let mut encoder = device.encoder_labeled(QueueKind::Graphics, "cts.during");
+        encoder.copy_buffer(source, 0, readback, 0, 16);
+        encoder.clear_buffer(readback, 0, None);
+        encoder.copy_buffer(source, 8, other, 4, 4);
+        encoder.finish()
+    };
+    device
+        .queue(QueueKind::Graphics)
+        .submit(vec![early, bystander, during], &[], &[])
+        .unwrap();
+    let kinds = error_kinds(&device);
+    assert_eq!(device.validation_error_count() - before, 3, "{kinds:?}");
+    assert!(kinds.iter().all(|k| *k == ValidationKind::EncoderState));
+    assert_eq!(words(&take(&device, &mut read)), [1, 2, 3, 4]);
+    // The other lists' copies ran.
+    assert_eq!(read_words(&device, other, 2), [2, 3]);
+    // A queued write is refused while the read is outstanding, and lands once it is taken.
+    let mut again = device.read_buffer_async(readback, 0, 4).unwrap();
+    assert!(matches!(
+        device.write_buffer(readback, 0, &[0; 4]),
+        Err(RhiError::Validation(_))
+    ));
+    assert_eq!(words(&take(&device, &mut again)), [1]);
+    submit(&device, |encoder| {
+        encoder.copy_buffer(other, 0, readback, 0, 4)
+    });
+    assert_eq!(read_words(&device, readback, 1), [2]);
+}
+
+#[test]
+fn a_second_in_place_read_is_refused_and_the_first_lands() {
+    let Some(device) = device() else { return };
+    let (_source, readback) = in_place_buffer(&device, 16);
+    let mut first = device.read_buffer_async(readback, 0, 16).unwrap();
+    assert!(matches!(
+        device.read_buffer_async(readback, 4, 4),
+        Err(RhiError::Validation(_))
+    ));
+    assert!(matches!(
+        device.read_buffer(readback, 0, 4),
+        Err(RhiError::Validation(_))
+    ));
+    assert_eq!(words(&take(&device, &mut first)), [1, 2, 3, 4]);
+    // Taken, the buffer reads again.
+    assert_eq!(read_words(&device, readback, 2), [1, 2]);
+}

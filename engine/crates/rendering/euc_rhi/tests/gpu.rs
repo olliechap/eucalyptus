@@ -1182,6 +1182,54 @@ fn the_marker_clears_after_the_first_frame() {
 }
 
 #[test]
+fn a_lost_first_frame_keeps_the_marker() {
+    let Some(path) = cache_with_blob("lost_first_frame") else {
+        return;
+    };
+    let second = cached_device(&path).unwrap();
+    assert!(marker_of(&path).exists());
+    // The blob reset the driver on frame 1: the frame "presents" on a lost device, and the
+    // device is dropped as recovery drops it (RHI-31).
+    second.simulate_loss("the driver reset on frame 1");
+    second.pipeline_cache().mark_first_frame();
+    assert!(marker_of(&path).exists(), "a lost frame proves nothing");
+    drop(second);
+    assert!(
+        marker_of(&path).exists(),
+        "a lost device's close is not clean"
+    );
+    let next = cached_device(&path).unwrap();
+    let report = next.pipeline_cache().disk_report().unwrap();
+    assert_eq!(report.dropped, Some(PsoCacheDrop::CrashMarker));
+    assert_eq!(report.blob_bytes, 0, "the blob is not handed over again");
+    drop(next);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn the_marker_clears_on_the_first_frames_fence() {
+    let Some(path) = cache_with_blob("first_frame_fence") else {
+        return;
+    };
+    let device = cached_device(&path).unwrap();
+    let mut encoder = device.encoder(QueueKind::Graphics);
+    encoder.insert_marker("frame 1");
+    let serial = device
+        .queue(QueueKind::Graphics)
+        .submit(vec![encoder.finish()], &[], &[])
+        .unwrap();
+    device.pipeline_cache().mark_first_frame();
+    if device.completed_serial() < serial {
+        assert!(marker_of(&path).exists(), "frame 1 has not finished");
+    }
+    device.wait_idle().unwrap();
+    device.pipeline_cache().mark_first_frame();
+    assert!(!marker_of(&path).exists(), "frame 1's fence completed");
+    drop(device);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 fn a_killed_skip_launch_does_not_bring_the_blob_back() {
     let Some(path) = cache_with_blob("killed_skip") else {
         return;

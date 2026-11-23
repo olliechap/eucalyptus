@@ -474,6 +474,9 @@ enum ReadSource {
         buffer: wgpu::Buffer,
         state: Arc<Mutex<Option<Result<(), String>>>>,
         key: u64,
+        /// The device's set of buffers read in place, which this read leaves when taken or
+        /// dropped (RHI-27).
+        reading: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
     },
 }
 
@@ -533,8 +536,16 @@ impl Readback {
         if let Some(key) = self.key.take() {
             self.loss.wakers.remove(key);
         }
-        if let ReadSource::Ring { ring, slice } = &self.source {
-            ring.release(slice.chunk, slice.generation);
+        match &self.source {
+            ReadSource::Ring { ring, slice } => ring.release(slice.chunk, slice.generation),
+            ReadSource::InPlace {
+                buffer, reading, ..
+            } => {
+                reading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(buffer);
+            }
         }
     }
 
@@ -777,6 +788,7 @@ impl Device {
             completed,
             loss,
         ));
+        pipelines.attach_timeline(&timeline);
         Ok(Device {
             shared: Arc::new(Shared {
                 label: desc.label.clone(),
@@ -1107,6 +1119,8 @@ impl Device {
         size: u64,
         fill: impl FnOnce(&mut [u8]),
     ) -> Result<(), RhiError> {
+        // A lost device refuses it, as `write_buffer` does (RHI-28).
+        self.alive()?;
         if size == 0 {
             return Ok(());
         }
@@ -1130,11 +1144,21 @@ impl Device {
                 "write_buffer offset {offset} is not a multiple of 4"
             )));
         }
-        let padded = len.div_ceil(4) * 4;
-        if offset + padded > size {
+        // Checked (RHI-28): sizes near `u64::MAX` are refused, not wrapped.
+        let end = len
+            .checked_next_multiple_of(4)
+            .and_then(|padded| offset.checked_add(padded));
+        if end.is_none_or(|end| end > size) {
             return Err(validation(format!(
                 "write_buffer of {len} bytes at {offset} overruns a {size}-byte buffer"
             )));
+        }
+        if self.reading_in_place(&raw) {
+            return Err(validation(
+                "write_buffer into a buffer with an in-place read outstanding; take or drop the \
+                 read first"
+                    .to_string(),
+            ));
         }
         Ok(raw)
     }
@@ -1923,10 +1947,11 @@ impl Device {
         size: u64,
     ) -> Result<Readback, RhiError> {
         refuse_inside_fill()?;
+        // Checked (RHI-27): a range whose end overflows is refused, never wrapped past the test.
         if !offset.is_multiple_of(4)
             || !size.is_multiple_of(4)
             || size == 0
-            || offset + size > raw.size()
+            || offset.checked_add(size).is_none_or(|end| end > raw.size())
         {
             return Err(validation(format!(
                 "readback of {size} bytes at {offset} from a {}-byte buffer (4-byte aligned)",
@@ -1934,6 +1959,14 @@ impl Device {
             )));
         }
         if raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
+            // One in-place read of a buffer at a time (RHI-27): a second's map would fail, and
+            // dropping it would unmap the buffer under the first.
+            if self.reading_in_place(raw) {
+                return Err(validation(
+                    "the buffer already has an in-place read outstanding; take or drop it first"
+                        .to_string(),
+                ));
+            }
             // A `MemoryLocation::Readback` buffer is mapped in place once the work before it,
             // and any upload into it still waiting in the staging ring, has run.
             let serial = self.flush_uploads().max(self.shared.timeline.submitted());
@@ -1973,6 +2006,11 @@ impl Device {
         let (skip, offset, size) = ((offset - start) as usize, start, size + (offset - start));
         let loss = Arc::clone(&self.shared.timeline.loss);
         let key = loss.wakers.key();
+        let reading = Arc::clone(&self.shared.timeline.in_place);
+        reading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(buffer.clone());
         let state = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&state);
         let wakers = Arc::clone(&loss.wakers);
@@ -1992,8 +2030,23 @@ impl Device {
             done: false,
             key: None,
             loss,
-            source: ReadSource::InPlace { buffer, state, key },
+            source: ReadSource::InPlace {
+                buffer,
+                state,
+                key,
+                reading,
+            },
         }
+    }
+
+    /// Whether `raw` is mapped in place by a read not yet taken or dropped (RHI-27).
+    pub(crate) fn reading_in_place(&self, raw: &wgpu::Buffer) -> bool {
+        self.shared
+            .timeline
+            .in_place
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(raw)
     }
 
     pub(crate) fn readback_ring(&self) -> &Arc<ReadbackRing> {
