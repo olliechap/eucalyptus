@@ -58,6 +58,15 @@ cell of a higher level, the same `MTRT` payload) that `sample` falls back to wit
 `SamplePrecision::Hlod`, cooked by `SourceSet::cook_far`; and persistent foliage as data
 (`FoliageInstance`, 20 bytes; the `MTFL` payload; stable ids by index).
 
+Persistent foliage cook (TERR-08, review): `FoliageType`, `ScatterRule` (density with layer,
+slope, altitude, noise and spline-distance `DensityCurve`s) and `FoliagePlacement` are plain data
+in `euc_terrain`; `euc_terrain_cook::FoliageScatter` scatters each persistent rule on a lattice in
+world metres, drops candidates by density, holes, missing ground and exclusion zones, keeps hand
+placements, thins to each type's spacing in three rounds, and writes each leaf cell's `MTFL` list
+sorted by type and Morton order, the same bytes whether the cell is cooked alone or with the whole
+world. Instances sit on the cooked LOD-0 surface. `euc_terrain_cook::forest::forest_dense` is the
+module's worst-case foliage world (4 km², about 2.1M instances).
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -97,13 +106,16 @@ on the weight, and on the terrain material's height where a layer has a height m
 terrain material shades every layer of a world, where the sketch gives each layer its own; a
 layer's maps are texels handed to the render feature, not asset references. For the exports (TERR-11): the nav export is a function of
 the cooked tile and the layer table, not a cooked blob of its own; `surface_at` returns the `u16`
-of a `SurfaceType`; steep is a grade, not an angle.
+of a `SurfaceType`; steep is a grade, not an angle. For foliage (TERR-08): types and rules are data, not assets; a
+type has no mesh, wind or interaction fields yet and a rule no biome mask; curves are
+piecewise-linear `DensityCurve`s; two types keep the mean of their spacings apart; the rule
+`seed` is mixed with a world seed.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, foliage and its render features, the collider export with its
+them from assets), compressed layer maps, the virtual texture, foliage drawn (TERR-18) and ground cover, the collider export with its
 per-quad physics materials, editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
