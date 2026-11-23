@@ -46,6 +46,10 @@
 //! renderer draws a material quad in its place in the draw list with
 //! [`MaterialRuntime::ui_draw`].
 //!
+//! Volume materials (MAT-16) say what a medium (fog, smoke, cloud) is at one point in space
+//! ([`volume`]). A caller registers a compute [`VolumeStage`] that evaluates them where it
+//! needs and dispatches with [`MaterialRuntime::volume_dispatch`].
+//!
 //! The GPU pipeline object lives in `euc_rhi`. This crate does not pick an OpenUSD licence.
 
 #![forbid(unsafe_code)]
@@ -68,6 +72,7 @@ pub mod shader;
 pub mod shading;
 pub mod terrain;
 pub mod ui;
+pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
@@ -94,11 +99,12 @@ pub use library::{
 pub use material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
     standard_particle_material, standard_post_material, standard_terrain_material,
-    standard_ui_material, DecalChannels, DecalOptions, DecalReceiver, Material, MaterialInstance,
-    ParticleBlend, ParticleLighting, ParticleOptions, PbrAlphaMode, PbrMaterialData,
-    TranslucentBlend, TranslucentLighting, TranslucentOptions, MAX_INSTANCE_DEPTH, STANDARD_DECAL,
-    STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE, STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST,
-    STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI,
+    standard_ui_material, standard_volume_material, DecalChannels, DecalOptions, DecalReceiver,
+    Material, MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions, PbrAlphaMode,
+    PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions, MAX_INSTANCE_DEPTH,
+    STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
+    STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST, STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI,
+    STANDARD_VOLUME,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
@@ -124,10 +130,11 @@ pub use runtime::{
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
     decal_pipeline, format_label, particle_pipeline, post_pipeline, resolve_pipeline,
-    terrain_pipeline, ui_pipeline, MaterialPass, SceneLayouts, VertexPath, DECAL_MERGE_WGSL,
-    DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL,
-    MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
+    terrain_pipeline, ui_pipeline, volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL,
+    MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
+    UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 pub use shading::{ShadingModelError, ShadingModelRegistry};
 pub use terrain::{terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -135,6 +142,7 @@ pub use ui::{
     ui_depth_layout_desc, ui_globals_layout_desc, ui_instance_layout, ui_textures_layout_desc,
     UiMaterialDraw, UI_INSTANCE_BYTES, UI_KIND_MATERIAL,
 };
+pub use volume::{volume_module, VolumeDispatch, VolumeStage, VolumeStageId};
 
 use euc_renderer::RenderError;
 use euc_rhi::RhiError;

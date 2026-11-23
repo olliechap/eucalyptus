@@ -38,6 +38,9 @@ pub const STANDARD_POST: &str = "standard.post";
 /// The standard UI material: an image times the quad's tint.
 pub const STANDARD_UI: &str = "standard.ui";
 
+/// The standard volume material: a uniform medium from its parameters.
+pub const STANDARD_VOLUME: &str = "standard.volume";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -750,6 +753,27 @@ pub fn standard_ui_material() -> Material {
     graph.connect(colour, "out", alpha, "x");
     graph.connect_output(alpha, "out", "opacity");
     Material::new(STANDARD_UI, graph)
+}
+
+/// `standard.volume` (MAT-16): Volume domain. A uniform medium: `density` (extinction per
+/// metre, 0.02 by default), `albedo` (0.9 grey) and `emission` (none). The starting graph for a
+/// volume material, and what a volume stage dispatches while a material compiles.
+pub fn standard_volume_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Volume);
+    graph.parameters = vec![
+        ParameterDecl::float("density", 0.02),
+        ParameterDecl::color("albedo", [0.9, 0.9, 0.9, 1.0]),
+        ParameterDecl::vec3("emission", [0.0; 3]),
+    ];
+    let param =
+        |graph: &mut MaterialGraph, name: &str| graph.add(NodeOp::Parameter { name: name.into() });
+    let density = param(&mut graph, "density");
+    graph.connect_output(density, "out", "density");
+    let albedo = param(&mut graph, "albedo");
+    graph.connect_output(albedo, "out", "base_color");
+    let emission = param(&mut graph, "emission");
+    graph.connect_output(emission, "out", "emissive");
+    Material::new(STANDARD_VOLUME, graph)
 }
 
 /// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is

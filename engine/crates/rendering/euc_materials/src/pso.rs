@@ -469,6 +469,7 @@ impl PrewarmGate {
         let fallback = u64::from(counters.fallback)
             + u64::from(counters.particle_fallback)
             + u64::from(counters.terrain_fallback)
+            + u64::from(counters.volume_fallback)
             + u64::from(counters.decals_pending)
             + u64::from(counters.post_pending)
             + u64::from(counters.ui_pending);
@@ -1183,5 +1184,21 @@ mod tests {
         });
         assert!(!gate.passed());
         assert_eq!((gate.fallback_frames, gate.fallback_draws), (1, 2));
+    }
+
+    #[test]
+    fn the_prewarm_gate_counts_a_volume_fallback() {
+        let mut gate = PrewarmGate::start(&MaterialCounters::default());
+        gate.frame(&MaterialCounters {
+            volume_stages: 1,
+            ..MaterialCounters::default()
+        });
+        assert!(gate.passed());
+        gate.frame(&MaterialCounters {
+            volume_fallback: 1,
+            ..MaterialCounters::default()
+        });
+        assert!(!gate.passed());
+        assert_eq!((gate.fallback_frames, gate.fallback_draws), (1, 1));
     }
 }

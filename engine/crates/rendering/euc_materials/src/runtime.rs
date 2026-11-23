@@ -51,8 +51,8 @@ use crate::decal::{DecalTable, Decals, DECAL_RECORD_BYTES};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
-    standard_particle_material, standard_terrain_material, DecalReceiver, Material,
-    MaterialInstance, ParticleLighting, MAX_INSTANCE_DEPTH,
+    standard_particle_material, standard_terrain_material, standard_volume_material, DecalReceiver,
+    Material, MaterialInstance, ParticleLighting, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -67,11 +67,13 @@ use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
     decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, post_pipeline,
-    resolve_pipeline, terrain_pipeline, ui_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc, volume_pipeline,
+    MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
 use crate::ui::UiMaterialDraw;
+use crate::volume::{self, volume_module, VolumeDispatch, VolumeStage, VolumeStageId};
 use crate::MaterialError;
 
 /// The runtime as render features and tools share it.
@@ -139,6 +141,9 @@ pub struct MaterialCounters {
     pub post_pending: u32,
     /// UI target formats registered ([`MaterialRuntime::add_ui_target`]).
     pub ui_targets: u32,
+    pub volume_stages: u32,
+    /// [`VolumeDispatch`]es handed out with `fallback: true` since the last `begin_frame`.
+    pub volume_fallback: u32,
     /// [`UiMaterialDraw`]s handed out since the last `begin_frame`.
     pub ui_drawn: u32,
     /// UI material draws refused since the last `begin_frame` because the pipeline for the
@@ -291,6 +296,8 @@ struct Module {
     post: Option<PipelineHandle>,
     /// Ui domain: one pipeline per registered target format.
     ui: Vec<(Format, PipelineHandle)>,
+    /// Volume domain: one compute pipeline per registered stage.
+    volume: BTreeMap<VolumeStageId, StagePipe>,
 }
 
 impl Module {
@@ -306,6 +313,7 @@ impl Module {
             .chain(self.ui.iter().map(|(_, p)| *p))
             .chain(self.particle.values().map(|p| p.pipeline))
             .chain(self.terrain.values().map(|p| p.pipeline))
+            .chain(self.volume.values().map(|p| p.pipeline))
     }
 
     /// Locates a pipeline error in the module it came from: a particle stage's completed
@@ -316,6 +324,7 @@ impl Module {
             .particle
             .values()
             .chain(self.terrain.values())
+            .chain(self.volume.values())
             .find(|p| cache.status(p.pipeline) == PipelineStatus::Failed)
             .map_or(&self.compiled.source_map, |p| &p.compiled.source_map);
         let mut diagnostic = source.locate(message);
@@ -401,6 +410,30 @@ struct ParticleFallback {
 struct TerrainStageEntry {
     stage: TerrainStage,
     standard: StagePipe,
+}
+
+/// A registered volume stage and the `standard.volume` pipeline compiled for it.
+struct VolumeStageEntry {
+    stage: VolumeStage,
+    standard: StagePipe,
+}
+
+/// The `standard.volume` module every stage's standard pipeline shares, and its group 3 with
+/// default parameters, made the first time a dispatch falls back to it.
+struct VolumeStandard {
+    compiled: Arc<CompiledGraph>,
+    layout: BindGroupLayout,
+    values: ParameterBlock,
+    group: Option<(Block, BindGroup)>,
+}
+
+/// The `standard.volume` record for `stage`: `materials.fallback.volume.<stage>`.
+pub(crate) fn volume_standard_record(
+    standard: &CompiledGraph,
+    stage: &VolumeStage,
+    layouts: &SceneLayouts,
+) -> PsoRecord {
+    volume_pipeline("fallback", standard, stage, layouts)
 }
 
 /// The `standard.terrain` module every stage's standard pipeline shares, and its group 3 with
@@ -620,6 +653,9 @@ pub struct MaterialRuntime {
     ui_targets: Vec<Format>,
     /// UI draws handed out and refused while compiling, this frame.
     ui_counts: [u32; 2],
+    volume_stages: Vec<VolumeStageEntry>,
+    volume_standard: Option<VolumeStandard>,
+    volume_fallbacks: u32,
     /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
     /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
@@ -676,6 +712,9 @@ impl MaterialRuntime {
             post_counts: [0; 2],
             ui_targets: Vec::new(),
             ui_counts: [0; 2],
+            volume_stages: Vec::new(),
+            volume_standard: None,
+            volume_fallbacks: 0,
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
         };
@@ -951,9 +990,13 @@ impl MaterialRuntime {
                 .compile(&self.compile_options(switches))?,
         );
         self.store.add(&compiled);
-        let layout = self
-            .device
-            .create_bind_group_layout(&material_layout_desc(&compiled.layout))?;
+        // A volume module's instance is read by a compute stage.
+        let layout_desc = if compiled.domain == MaterialDomain::Volume {
+            volume_material_layout_desc(&compiled.layout)
+        } else {
+            material_layout_desc(&compiled.layout)
+        };
+        let layout = self.device.create_bind_group_layout(&layout_desc)?;
         let serial = self.next_serial;
         self.next_serial += 1;
         let bin = self.next_bin;
@@ -972,12 +1015,19 @@ impl MaterialRuntime {
             terrain: BTreeMap::new(),
             post: None,
             ui: Vec::new(),
+            volume: BTreeMap::new(),
         };
         let blocking = !self.settings.uber_fallback;
         match module.compiled.domain {
             MaterialDomain::Decal => {
                 let record = decal_pipeline(material, &module.compiled, channels, &self.layouts);
                 module.decal = Some(self.pso.get(&self.device, &self.store, &record, blocking)?);
+                return Ok(module);
+            }
+            MaterialDomain::Volume => {
+                for index in 0..self.volume_stages.len() {
+                    self.add_volume_pipe(material, &mut module, VolumeStageId(index as u32))?;
+                }
                 return Ok(module);
             }
             MaterialDomain::Ui => {
@@ -1567,6 +1617,7 @@ impl MaterialRuntime {
             || (domain == MaterialDomain::Particle && self.stages.is_empty())
             || (domain == MaterialDomain::Terrain && self.terrain_stages.is_empty())
             || (domain == MaterialDomain::Ui && self.ui_targets.is_empty())
+            || (domain == MaterialDomain::Volume && self.volume_stages.is_empty())
         {
             return Some(InstanceStatus::NoPass);
         }
@@ -1578,6 +1629,7 @@ impl MaterialRuntime {
                     .particle
                     .values()
                     .chain(module.terrain.values())
+                    .chain(module.volume.values())
                     .map(|p| p.pipeline)
                     .chain(module.ui.iter().map(|(_, p)| *p))
                     .collect();
@@ -1788,6 +1840,7 @@ impl MaterialRuntime {
         }
         self.particle_fallbacks = 0;
         self.terrain_fallbacks = 0;
+        self.volume_fallbacks = 0;
         self.post_counts = [0; 2];
         self.ui_counts = [0; 2];
         if self.settings.hot_reload {
@@ -2166,6 +2219,219 @@ impl MaterialRuntime {
         Some(draw)
     }
 
+    // ---------- Volume ----------
+
+    /// Completes a volume module for one stage and requests its pipeline.
+    fn add_volume_pipe(
+        &mut self,
+        material: &str,
+        module: &mut Module,
+        id: VolumeStageId,
+    ) -> Result<(), MaterialError> {
+        if module.volume.contains_key(&id) {
+            return Ok(());
+        }
+        let Some(entry) = self.volume_stages.get(id.0 as usize) else {
+            return Ok(());
+        };
+        let compiled = Arc::new(volume::stage_compiled(&module.compiled, &entry.stage));
+        self.store.add(&compiled);
+        let record = volume_pipeline(material, &module.compiled, &entry.stage, &self.layouts);
+        let blocking = !self.settings.uber_fallback;
+        let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+        module.volume.insert(id, StagePipe { compiled, pipeline });
+        Ok(())
+    }
+
+    /// Registers a stage and compiles the `standard.volume` pipeline for it, blocking. Starts
+    /// compiling every Volume-domain module's pipeline for the stage. A standard pipeline that
+    /// does not compile is an error with its diagnostics, and the stage is not registered.
+    pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<VolumeStageId, MaterialError> {
+        stage.check()?;
+        if self.volume_stage(&stage.name).is_some() {
+            return Err(MaterialError::Format(format!(
+                "volume stage {} is registered already",
+                stage.name
+            )));
+        }
+        if self.volume_standard.is_none() {
+            let material = standard_volume_material();
+            let compiled = material
+                .graph
+                .compile(&self.compile_options(&BTreeMap::new()))?;
+            self.store.add(&compiled);
+            let layout = self
+                .device
+                .create_bind_group_layout(&volume_material_layout_desc(&compiled.layout))?;
+            self.volume_standard = Some(VolumeStandard {
+                compiled: Arc::new(compiled),
+                layout,
+                values: ParameterBlock::defaults(&material.graph.parameters),
+                group: None,
+            });
+        }
+        let Some(base) = self.volume_standard.as_ref().map(|f| f.compiled.clone()) else {
+            return Err(MaterialError::Unknown(crate::STANDARD_VOLUME.into()));
+        };
+        let compiled = Arc::new(volume::stage_compiled(&base, &stage));
+        self.store.add(&compiled);
+        let record = volume_standard_record(&base, &stage, &self.layouts);
+        let pipeline = self.pso.get(&self.device, &self.store, &record, true)?;
+        let cache = self.device.pipeline_cache();
+        if cache.status(pipeline) == PipelineStatus::Failed {
+            let message = cache
+                .error(pipeline)
+                .unwrap_or_else(|| "pipeline failed".into());
+            let mut diagnostic = compiled.source_map.locate(&message);
+            if diagnostic.line.is_none() {
+                diagnostic.message = message;
+            }
+            return Err(MaterialError::from_diagnostics(vec![diagnostic]));
+        }
+        let id = VolumeStageId(self.volume_stages.len() as u32);
+        self.volume_stages.push(VolumeStageEntry {
+            stage,
+            standard: StagePipe { compiled, pipeline },
+        });
+        // Every volume module gets the stage's pipeline.
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.material.graph.domain == MaterialDomain::Volume)
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                    .and_then(|s| {
+                        if pending {
+                            s.pending.take()
+                        } else {
+                            s.active.take()
+                        }
+                    })
+                else {
+                    continue;
+                };
+                let result = self.add_volume_pipe(&material, &mut module, id);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+                result?;
+            }
+        }
+        Ok(id)
+    }
+
+    pub fn volume_stage(&self, name: &str) -> Option<VolumeStageId> {
+        self.volume_stages
+            .iter()
+            .position(|s| s.stage.name == name)
+            .map(|i| VolumeStageId(i as u32))
+    }
+
+    /// The pipeline and group 3 to draw volume with `stage` this frame, valid until the next
+    /// `begin_frame`. Call it every frame. `material` is a Volume-domain instance's
+    /// `MaterialId`, or `None` for `standard.volume` with its default parameters. While the
+    /// instance's own pipeline compiles, or when it failed, the draw is `standard.volume`
+    /// with `fallback: true` (`mat.uber_fallback`), or `None`. `None` too for an id that names
+    /// no Volume-domain instance.
+    pub fn volume_dispatch(
+        &mut self,
+        material: Option<MaterialId>,
+        stage: VolumeStageId,
+    ) -> Option<VolumeDispatch> {
+        let standard = self.volume_stages.get(stage.0 as usize)?.standard.pipeline;
+        let Some(material) = material else {
+            return Some(VolumeDispatch {
+                pipeline: standard,
+                bind_group: self.volume_standard_group().ok()?,
+                fallback: false,
+            });
+        };
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::Volume {
+            return None;
+        }
+        if let Some(bound) = &entry.bound
+            && let Some(module) = self.instance_module(entry)
+            && module.serial == bound.serial
+            && let Some(pipe) = module.volume.get(&stage)
+            && self.device.pipeline_cache().status(pipe.pipeline) == PipelineStatus::Ready
+        {
+            return Some(VolumeDispatch {
+                pipeline: pipe.pipeline,
+                bind_group: bound.bind_group,
+                fallback: false,
+            });
+        }
+        if !self.settings.uber_fallback {
+            return None;
+        }
+        let bind_group = self.volume_standard_group().ok()?;
+        self.volume_fallbacks += 1;
+        Some(VolumeDispatch {
+            pipeline: standard,
+            bind_group,
+            fallback: true,
+        })
+    }
+
+    /// `standard.volume`'s group 3 with default parameters, made the first time it is asked
+    /// for.
+    fn volume_standard_group(&mut self) -> Result<BindGroup, MaterialError> {
+        let Some(standard) = &self.volume_standard else {
+            return Err(MaterialError::Unknown(crate::STANDARD_VOLUME.into()));
+        };
+        if let Some((_, group)) = standard.group {
+            return Ok(group);
+        }
+        let (compiled, layout, values) = (
+            standard.compiled.clone(),
+            standard.layout,
+            standard.values.clone(),
+        );
+        let debug = if self.settings.debug_bins {
+            DEBUG_BINS_FLAG
+        } else {
+            0
+        };
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let size = bytes.len() as u64;
+        let block = self
+            .blocks
+            .alloc(size)
+            .ok_or(MaterialError::ParameterBufferFull(
+                self.settings.param_buffer_bytes(),
+            ))?;
+        self.device
+            .write_buffer(self.param_buffer, block.offset, &bytes)?;
+        let group = self.make_group(
+            "materials.fallback.volume",
+            layout,
+            block,
+            size,
+            &compiled,
+            &values,
+        )?;
+        if let Some(standard) = &mut self.volume_standard {
+            standard.group = Some((block, group));
+        }
+        Ok(group)
+    }
+
     // ---------- UI ----------
 
     /// Registers a UI renderer's target format: every Ui module gets a pipeline for it, now
@@ -2461,6 +2727,9 @@ impl MaterialRuntime {
         for stage in &self.terrain_stages {
             cache.wait(stage.standard.pipeline, timeout);
         }
+        for stage in &self.volume_stages {
+            cache.wait(stage.standard.pipeline, timeout);
+        }
         self.settle_pending();
         self.settle_resolve();
     }
@@ -2718,9 +2987,10 @@ impl MaterialRuntime {
                 let pipes = match m.compiled.domain {
                     MaterialDomain::Decal => Some(m.decal.map(|p| [p; DRAW_BINS as usize])),
                     MaterialDomain::PostProcess => Some(m.post.map(|p| [p; DRAW_BINS as usize])),
-                    MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Ui => {
-                        Some(None)
-                    }
+                    MaterialDomain::Particle
+                    | MaterialDomain::Terrain
+                    | MaterialDomain::Ui
+                    | MaterialDomain::Volume => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
                 let back = m.back.filter(|_| entry.two_sided);
@@ -3118,6 +3388,8 @@ impl MaterialRuntime {
             .iter()
             .map(|s| s.stage.clone())
             .collect();
+        let volume_stages: Vec<VolumeStage> =
+            self.volume_stages.iter().map(|s| s.stage.clone()).collect();
         manifest_for(
             &self.settings,
             &self.includes,
@@ -3126,6 +3398,7 @@ impl MaterialRuntime {
             self.resolve,
             &stages,
             &terrain_stages,
+            &volume_stages,
             &self.ui_targets,
             materials,
             &mut self.store,
@@ -3168,6 +3441,8 @@ impl MaterialRuntime {
             particle_fallback: self.particle_fallbacks,
             terrain_stages: self.terrain_stages.len() as u32,
             terrain_fallback: self.terrain_fallbacks,
+            volume_stages: self.volume_stages.len() as u32,
+            volume_fallback: self.volume_fallbacks,
             post_drawn: self.post_counts[0],
             post_pending: self.post_counts[1],
             ui_targets: self.ui_targets.len() as u32,
@@ -3202,6 +3477,7 @@ pub struct PsoCook {
     resolve: bool,
     stages: Vec<ParticleVertexStage>,
     terrain_stages: Vec<TerrainStage>,
+    volume_stages: Vec<VolumeStage>,
     ui_targets: Vec<Format>,
     /// The shading models the runtime registers, which graphs may name.
     shading_models: BTreeSet<ShadingModelId>,
@@ -3275,6 +3551,20 @@ impl PsoCook {
         Ok(())
     }
 
+    /// A volume stage the runtime registers: its volume records and its `standard.volume`
+    /// pipeline are cooked.
+    pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<(), MaterialError> {
+        stage.check()?;
+        if self.volume_stages.iter().any(|s| s.name == stage.name) {
+            return Err(MaterialError::Format(format!(
+                "volume stage {} is registered already",
+                stage.name
+            )));
+        }
+        self.volume_stages.push(stage);
+        Ok(())
+    }
+
     /// A UI target format the runtime registers ([`MaterialRuntime::add_ui_target`]): every Ui
     /// material is cooked for it. Registering a format again does nothing.
     pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError> {
@@ -3332,6 +3622,7 @@ impl PsoCook {
             self.resolve,
             &self.stages,
             &self.terrain_stages,
+            &self.volume_stages,
             &self.ui_targets,
             materials,
             &mut store,
@@ -3464,13 +3755,14 @@ fn manifest_for<'a>(
     resolve: bool,
     stages: &[ParticleVertexStage],
     terrain_stages: &[TerrainStage],
+    volume_stages: &[VolumeStage],
     ui_targets: &[Format],
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
     let mut manifest = PsoManifest::default();
-    let (mut surface, mut decal, mut particle, mut terrain, mut post, mut ui) =
-        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut surface, mut decal, mut particle, mut terrain, mut post, mut ui, mut volume) =
+        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     for (material, culls) in materials {
         let domain = material.graph.domain;
         if !domain.is_drawn() {
@@ -3491,6 +3783,7 @@ fn manifest_for<'a>(
             MaterialDomain::Terrain => terrain += count * terrain_stages.len() as u32,
             MaterialDomain::PostProcess => post += count,
             MaterialDomain::Ui => ui += count * ui_targets.len() as u32,
+            MaterialDomain::Volume => volume += count * volume_stages.len() as u32,
             _ => surface += count,
         }
         for switches in permutations {
@@ -3513,6 +3806,14 @@ fn manifest_for<'a>(
                 }
                 MaterialDomain::PostProcess => {
                     manifest.add(post_pipeline(&material.name, &compiled, layouts));
+                    continue;
+                }
+                MaterialDomain::Volume => {
+                    for stage in volume_stages {
+                        let (text, hash) = volume_module(&compiled, stage);
+                        store.add_text(hash, &text);
+                        manifest.add(volume_pipeline(&material.name, &compiled, stage, layouts));
+                    }
                     continue;
                 }
                 MaterialDomain::Ui => {
@@ -3604,6 +3905,20 @@ fn manifest_for<'a>(
             manifest.add(terrain_standard_record(&standard, stage, layouts));
         }
     }
+    if !volume_stages.is_empty() {
+        let standard = standard_volume_material().graph.compile(&compile_options(
+            settings,
+            includes,
+            shading_models,
+            &BTreeMap::new(),
+        ))?;
+        store.add(&standard);
+        for stage in volume_stages {
+            let (text, hash) = volume_module(&standard, stage);
+            store.add_text(hash, &text);
+            manifest.add(volume_standard_record(&standard, stage, layouts));
+        }
+    }
     for (module, count, budget) in [
         (
             "the Terrain domain",
@@ -3627,6 +3942,11 @@ fn manifest_for<'a>(
             settings.post_permutation_budget,
         ),
         ("the Ui domain", ui, settings.ui_permutation_budget),
+        (
+            "the Volume domain",
+            volume,
+            settings.volume_permutation_budget,
+        ),
     ] {
         if count > budget {
             return Err(MaterialError::PermutationBudget {
@@ -3905,6 +4225,65 @@ mod tests {
             layers_layout: euc_rhi::BindGroupLayoutDesc::new("unit.layers", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
+        }
+    }
+
+    fn volume_stage(name: &str) -> VolumeStage {
+        VolumeStage {
+            name: name.into(),
+            wgsl: "@compute @workgroup_size(1) fn cs_unit() {}".into(),
+            entry: "cs_unit".into(),
+            layout: euc_rhi::BindGroupLayoutDesc::new("unit.data", Vec::new()),
+            inputs_layout: euc_rhi::BindGroupLayoutDesc::new("unit.inputs", Vec::new()),
+        }
+    }
+
+    #[test]
+    fn volume_permutations_count_once_a_stage_against_their_budget() {
+        let cook = |stages: &[&str], materials: usize| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                volume_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            for i in 0..materials {
+                cook.add_material(switched(&format!("v{i}"), MaterialDomain::Volume, 2))
+                    .unwrap();
+            }
+            for stage in stages {
+                cook.add_volume_stage(volume_stage(stage)).unwrap();
+            }
+            cook
+        };
+        let fits = cook(&["a"], 2).manifest().unwrap();
+        let labels: Vec<&str> = fits.records.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.len(), 7, "{labels:?}");
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|l| **l == "materials.v0.volume.a")
+                .count(),
+            3
+        );
+        assert_eq!(labels[6], "materials.fallback.volume.a");
+        assert_eq!(
+            budget_error(&cook(&["a", "b"], 2)),
+            ("the Volume domain".into(), 16, 8)
+        );
+        assert!(cook(&[], 3).manifest().unwrap().records.is_empty());
+        // A stage is registered once.
+        let mut twice = cook(&["a"], 0);
+        assert!(twice.add_volume_stage(volume_stage("a")).is_err());
+        // The pipeline: a compute stage's entry, groups 0 to 3.
+        match &fits.records[0].spec {
+            crate::PipelineSpec::Compute {
+                shader, layouts, ..
+            } => {
+                assert_eq!(shader.entry, "cs_unit");
+                assert_eq!(layouts.len(), 4);
+                assert_eq!(layouts[1].label, "unit.data");
+                assert_eq!(layouts[2].label, "unit.inputs");
+            }
+            other => panic!("{other:?}"),
         }
     }
 
