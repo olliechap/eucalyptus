@@ -1236,20 +1236,102 @@ draw.
 |---|---|---|---|
 | P4 | M | REND-14 | todo |
 
-**Scope.** Split from REND-14. `vfx.draw` submits its sprites to the renderer's translucency
-queue (`TRANSLUCENT_QUEUE`) instead of drawing its own pass, so a particle behind a window draws
-before it and one in front after it. One item per visible emitter at its bounds' centre
-(`SortView::depth`), its tie the emitter's id; neighbouring emitters with the same draw share a
-batch, so the queue merges them as `crate::draw` merges runs today, but only where no other
-source's item falls between (the runs are then decided from the queue's order, so the gather's
-run table is written after the queue is ordered, or VFX keys per emitter and the indirect draw
-covers a span). The gather and sort must be declared before the queue's pass (VFX declares
-`Modify` on `TRANSLUCENT_QUEUE`, so it builds first). The soft-particle depth read samples
-`gbuffer.depth` while the queue's pass holds it as a read-only depth attachment: check the RHI
-and the graph allow that, or read a copy. Occluding smoke (VFX-11) and the low-resolution
-composite (VFX-13) stay outside the sorted items: the smoke composite as a `Before` or `After`
-item or its own pass, as the WP decides. Test: a pane between two emitters blends between them
-(numbers, as REND-14's), and every existing VFX test unchanged.
+**Goal.** Particles and glass are drawn in one back-to-front order. Today `vfx.draw` is its own
+pass after the renderer's translucency pass, so every particle draws over every pane: a particle
+behind a window draws over it. After this WP VFX submits its sprites to the renderer's
+translucency queue (REND-14) as one item per visible emitter, so a particle behind a pane draws
+before it and one in front after it, while particles of neighbouring emitters with the same draw
+still share one indirect draw and sort among themselves as they do today. Split from REND-14.
+
+**Read first.** Module spec: What to build 6 and 9 (sorting and translucency), the
+Implementation status (VFX-07 runs, VFX-11 smoke). Renderer build spec REND-14 (its Built
+paragraph). `euc_renderer`: `translucency.rs` (`TranslucentQueue`, `queue_order`,
+`queue_spans`, `TranslucencyFeature::build`), `graph.rs` (`depth_test`, `read_texture`,
+`add_pass`), `renderer.rs` (the per-view queue, `translucent_late`). `euc_vfx`: `feature.rs`
+(`build`, `plan_view`, `build_smoke`), `draw.rs` (`plan_runs`, `sort_key`), `world.rs`
+(`StepJob`, `plan_step`). `euc_materials`: `shader.rs` (`particle_pipeline`).
+
+**Change.** `euc_renderer`: `src/translucency.rs` (a source may ask for its spans:
+`TranslucentQueue::submit_ordered`), `src/lib.rs` (export), `tests/translucency.rs`.
+`euc_materials`: `src/shader.rs` (particle pipelines declare a depth state, so they match the
+queue's pass), `tests/particles.rs` (its pass gets the read-only depth). `euc_vfx`:
+`src/feature.rs` (items at build, run table from the spans, the sort pass, the recorder, the
+smoke composite and debug overlay as `After` items), `src/draw.rs` (`plan_groups`, runs from
+spans), `src/world.rs` (`draw_candidates`), `tests/translucent.rs` (new). Docs: this WP, the VFX
+and materials module specs' Implementation status, `progress.md`, REND-14's Still open.
+
+**API.**
+
+```rust
+// euc_renderer::translucency
+/// Called in the queue feature's build with the source's spans, in draw order: the payloads
+/// of each span. Not called when the queue is not drawn (the items are then late).
+pub type TranslucentOrdered = Box<dyn FnOnce(&[Vec<u32>]) + Send>;
+impl TranslucentQueue {
+    pub fn submit_ordered(&self, name: &'static str, setup: TranslucentSetup,
+                          items: Vec<TranslucentItem>, ordered: TranslucentOrdered);
+}
+
+// euc_vfx::draw
+/// One queue item of VFX: the emitter jobs that draw as one (one emitter, or past the run
+/// limit every emitter with one draw), the draw, and the far end's centre.
+pub struct DrawGroup<K = DrawKey> { pub key: K, pub records: Vec<u32>, pub centre: Vec3, pub tie: u32 }
+pub fn plan_groups<K: Copy + PartialEq>(jobs: &[RunInput<K>], camera: Vec3, max_runs: usize)
+    -> (Vec<DrawGroup<K>>, bool /* collapsed */);
+/// The run table from the queue's spans of group indices: each span is one run.
+pub fn runs_from_spans<K: Copy>(groups: &[DrawGroup<K>], spans: &[Vec<u32>], max_runs: usize)
+    -> (Vec<K>, Vec<(u32, u32)> /* record → slot */, u32 /* dropped */);
+```
+
+**Steps.**
+1. Renderer: `TranslucentSource` gains `ordered: Option<TranslucentOrdered>`;
+   `TranslucencyFeature::build`, after `queue_spans`, hands each source with one its spans'
+   payloads in draw order, before it adds its pass. `submit` is unchanged.
+2. Materials: particle pipelines declare `Depth32Float`, no write, compare `Always`, so they
+   draw in a pass with the read-only scene depth and the image is unchanged (sprites still test
+   and fade against the depth they sample).
+3. VFX build (per view): the CPU world's live emitter runs (`draw_candidates`: record, row,
+   position, occluding) with a draw and bounds in the frustum become `RunInput`s;
+   `plan_groups` orders them far to near as `plan_runs` does and returns one group per emitter,
+   or one per draw past `MAX_DRAW_RUNS` (the collapse). Each group is a `Sorted` item: depth
+   `SortView::depth` of its centre, tie its first record, batch the index of its `DrawKey` among
+   the view's distinct keys (so equal draws merge in the queue only where nothing falls between),
+   payload its index. Occluding jobs are not items: they paint the smoke target.
+4. The ordered callback stores the view's spans with the frame in the shared state. VFX adds a
+   compute pass `vfx.draw` (side effect, before the queue's pass): at execute, after the step, it
+   builds the run table from the spans (`runs_from_spans`; past `MAX_DRAW_RUNS` the rest are
+   dropped and counted), appends the smoke runs (`plan_runs` over the occluding jobs), maps
+   every drawn job to its run slot, and runs the gather, the bitonic sort and the run arguments
+   as before.
+5. VFX's recorder (setup: read `gbuffer.depth` sampled, declare the forward reads when a lit run
+   is live) binds groups 0..=3 for each span and draws the span's run with one indirect draw.
+   Bind groups are made on its first span and destroyed the next frame.
+6. The smoke paint pass stays a VFX pass (it now holds the read-only depth too, as its pipelines
+   are particle pipelines); the smoke composite becomes an `After` item (tie 0) and the debug
+   overlay another (tie 1), so both still draw after every sorted item.
+
+**Tests.**
+- Unit: `runs_from_spans` (one run per span, records mapped, the cap drops and counts);
+  `plan_groups` equals `plan_runs`' order and collapse; the renderer's `submit_ordered` hands a
+  source its spans split by another source's item.
+- `tests/translucent.rs` (lavapipe; numbers): `a_pane_between_two_emitters_blends_between_them`:
+  two flat-colour emitters at 5 m and 15 m covering one pixel and a glass pane at 10 m: the pixel
+  equals the CPU `over` chain far emitter, pane, near emitter (within 1/255 after the sRGB-free
+  HDR read) and differs from the old chain (pane, then both). `equal_draws_merge_unless_glass_falls_between`:
+  two same-draw emitters merge into one run (`draw_runs` 1, `translucent.queue_spans` counted),
+  and with a pane between them make two. `particles_with_no_translucency_feature_are_late`.
+- Every existing VFX test passes unchanged (`runs.rs`, `lit.rs`, `smoke.rs`, `particles.rs` and
+  the rest), and `euc_materials`' and `euc_renderer`'s translucency tests.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_vfx -p euc_renderer -p euc_materials`, `cargo run -p xtask -- ci`.
+
+**Review.** Glass alone draws as before (REND-14's test). VFX alone draws the same image as
+before: one item per emitter merges back into the same runs. The order between particles and
+glass comes from the queue only; VFX never names the renderer's translucency feature. Particle
+PSO records change (depth state), so cooked particle PSOs are cooked again; no material module
+hash changes.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); renderer build spec REND-14.
 
