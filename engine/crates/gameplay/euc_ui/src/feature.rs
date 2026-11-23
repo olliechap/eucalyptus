@@ -21,6 +21,9 @@ pub struct UiFeature {
     /// The output's colour when nothing drew it before the UI (a menu-only frame).
     pub clear: Color,
     timing: bool,
+    /// The material runtime material quads come from (MAT-18).
+    #[cfg(feature = "materials")]
+    materials: Option<euc_materials::SharedRuntime>,
 }
 
 impl Default for UiFeature {
@@ -45,7 +48,17 @@ impl UiFeature {
             gpu: None,
             clear: Color::BLACK,
             timing: false,
+            #[cfg(feature = "materials")]
+            materials: None,
         }
+    }
+
+    /// Draws [`crate::DrawCmd::Material`] quads with their Ui-domain materials from `runtime`,
+    /// the runtime the material feature keeps (MAT-18).
+    #[cfg(feature = "materials")]
+    pub fn with_materials(mut self, runtime: euc_materials::SharedRuntime) -> Self {
+        self.materials = Some(runtime);
+        self
     }
 
     /// The handle to submit frames to. Keep a clone before adding the feature.
@@ -84,6 +97,10 @@ impl RenderFeature for UiFeature {
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let mut gpu = UiRenderer::new(ctx.device, ctx.output_format).map_err(render_error)?;
         gpu.set_gpu_timing(self.timing);
+        #[cfg(feature = "materials")]
+        if let Some(runtime) = &self.materials {
+            gpu.set_materials(runtime.clone()).map_err(render_error)?;
+        }
         self.gpu = Some(gpu);
         Ok(())
     }

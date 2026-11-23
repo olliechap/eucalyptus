@@ -24,6 +24,9 @@
         // Telemetry's adapters from transport and netcode compile only with its net feature,
         // which no workspace crate turns on (TELE-04).
         (name: "clippy telemetry net", step: Cargo(["clippy", "-p", "euc_telemetry", "--features", "net", "--all-targets", "--", "-D", "warnings"])),
+        // UI materials compile only with euc_ui's materials feature, which no workspace crate
+        // turns on: a 2D client links no material system (MAT-18, KERN-16).
+        (name: "clippy ui materials", step: Cargo(["clippy", "-p", "euc_ui", "--features", "materials", "--all-targets", "--", "-D", "warnings"])),
         // net-soak's process tests start the eucalyptus-session beside net-soak; `ci --affected`
         // may not test euc_engine_mcp, whose own tests are what build it (MCP-23).
         (name: "build the session child", step: Cargo(["build", "-p", "euc_engine_mcp", "--bin", "eucalyptus-session"])),
@@ -47,6 +50,8 @@
         (name: "test online dev auth", step: Cargo(["test", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--tests"])),
         // The same, tested on a real loopback link through to the local ingest (TELE-04).
         (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--test", "net_adapters"])),
+        // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
+        (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
         (name: "determinism", step: Xtask(["determinism"])),
         // euc_memory's library tests under Miri on the nightly xtask pins, skipped when it is not
         // installed; the virtual-memory tests are left out, since Miri has no PROT_NONE (MEM-10).

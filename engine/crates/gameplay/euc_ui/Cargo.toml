@@ -13,12 +13,16 @@ ships = true
 [features]
 # The `ui_*` agent surface (UI-14): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# UI materials (MAT-18): `DrawCmd::Material` quads drawn by their Ui-domain materials. Off by
+# default: a 2D client links no material system (KERN-16), and draws a material quad's tint.
+materials = ["dep:euc_materials"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_ecs = { workspace = true }
 euc_input = { workspace = true }
+euc_materials = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
@@ -45,3 +49,7 @@ unsafe_code = "forbid"
 # lints in clippy.toml do not apply to it.
 disallowed_methods = "allow"
 disallowed_types = "allow"
+
+[[test]]
+name = "materials"
+required-features = ["materials"]

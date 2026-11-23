@@ -28,7 +28,7 @@ use euc_rhi::{
 
 use crate::compile::{
     CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE, FS_SHADOW,
-    VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE,
+    FS_UI, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 use crate::decal::decal_layout_desc;
 use crate::graph::MaterialDomain;
@@ -38,6 +38,9 @@ use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
 use crate::post::{post_frame_layout_desc, post_inputs_layout_desc, POST_FORMAT};
 use crate::pso::{PipelineSpec, PsoRecord};
 use crate::terrain::{terrain_module, TerrainStage};
+use crate::ui::{
+    ui_depth_layout_desc, ui_globals_layout_desc, ui_instance_layout, ui_textures_layout_desc,
+};
 
 /// The surface helpers every material module shares: the surface and output structs, normal
 /// unpacking and perturbation, the view direction and the debug bin colour.
@@ -1005,6 +1008,125 @@ fn fs_material_post(in: MatPostVsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The UI domain's template (MAT-18): `vs_material_ui` covers a UI quad's region from the UI's
+/// own instance, and `fs_material_ui` fills the surface, calls the material and writes its
+/// `base_color` and `opacity` as the UI writes a colour. Group 0 is the UI's globals; groups 1
+/// and 2 are the UI's and unread ([`crate::ui`]). [`crate::ui::twin`] is this text on the CPU;
+/// keep the two the same.
+pub const UI_TEMPLATE_WGSL: &str = r#"
+// The UI's globals (euc_ui's `Globals`).
+struct MatUiGlobals {
+    // Target size in pixels.
+    size: vec2<f32>,
+    // 0: write sRGB values (plain Unorm targets). 1: write linear values (sRGB or float).
+    mode: u32,
+    // Linear white in mode 1: 1.0, or on a float target the paper white over 80 nits.
+    white: f32,
+    proj: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_ui: MatUiGlobals;
+
+// The UI's instance kind for a material quad.
+const UI_KIND_MATERIAL: f32 = 10.0;
+
+// One UI quad: the UI's instance format.
+struct MatUiInstance {
+    // The quad: x, y, w, h in pixels.
+    @location(0) a: vec4<f32>,
+    // The uv rect laid over it: u, v, w, h.
+    @location(1) b: vec4<f32>,
+    // The drawn area inside the clip: x0, y0, x1, y1.
+    @location(2) region: vec4<f32>,
+    // The tint: straight-alpha sRGB, as in the draw list.
+    @location(3) color: vec4<f32>,
+    @location(4) color2: vec4<f32>,
+    @location(5) params: vec4<f32>,
+    @location(6) occluder: vec4<f32>,
+};
+
+struct MatUiVsOut {
+    @builtin(position) pos: vec4<f32>,
+    // The pixel, in target pixels.
+    @location(0) px: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    // The tint, linear, straight alpha.
+    @location(2) @interpolate(flat) color: vec4<f32>,
+};
+
+fn mat_ui_linear(c: f32) -> f32 {
+    if (c <= 0.04045) {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn mat_ui_srgb(c: f32) -> f32 {
+    if (c <= 0.0031308) {
+        return c * 12.92;
+    }
+    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+// A linear colour and its coverage as the UI writes them, straight alpha: linear times the
+// white on sRGB and float targets, sRGB values between 0 and 1 on plain Unorm ones.
+fn mat_ui_shade(color: vec3<f32>, opacity: f32) -> vec4<f32> {
+    let a = clamp(opacity, 0.0, 1.0);
+    if (u_ui.mode == 1u) {
+        return vec4<f32>(max(color, vec3<f32>(0.0)) * u_ui.white, a);
+    }
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mat_ui_srgb(c.r), mat_ui_srgb(c.g), mat_ui_srgb(c.b), a);
+}
+
+@vertex
+fn vs_material_ui(@builtin(vertex_index) index: u32, inst: MatUiInstance) -> MatUiVsOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let px = mix(inst.region.xy, inst.region.zw, corners[index]);
+    var out: MatUiVsOut;
+    out.pos = vec4<f32>(px.x / u_ui.size.x * 2.0 - 1.0, 1.0 - px.y / u_ui.size.y * 2.0, 0.0, 1.0);
+    out.px = px;
+    out.uv = inst.b.xy + (px - inst.a.xy) / max(inst.a.zw, vec2<f32>(1e-6)) * inst.b.zw;
+    out.color = vec4<f32>(
+        mat_ui_linear(inst.color.r),
+        mat_ui_linear(inst.color.g),
+        mat_ui_linear(inst.color.b),
+        inst.color.a,
+    );
+    return out;
+}
+
+@fragment
+fn fs_material_ui(in: MatUiVsOut) -> @location(0) vec4<f32> {
+    let world = vec3<f32>(in.px, 0.0);
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv;
+    s.world_position = world;
+    s.normal = vec3<f32>(0.0, 0.0, 1.0);
+    s.view_dir = vec3<f32>(0.0, 0.0, 1.0);
+    s.time = 0.0;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(world);
+    s.world_dy = dpdy(world);
+    s.color = in.color;
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    var base = m.base_color;
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+    }
+    return mat_ui_shade(base, m.opacity);
+}
+"#;
+
 /// The renderer's G-buffer formats, in colour-target order.
 pub const GBUFFER_FORMATS: [Format; 5] = [
     Format::Rgba8UnormSrgb,
@@ -1413,6 +1535,44 @@ pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts
                 scene.view.clone(),
                 post_inputs_layout_desc(),
                 post_frame_layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// A target format's name in pipeline labels: `Rgba8UnormSrgb` is `rgba8unormsrgb`.
+pub fn format_label(format: Format) -> String {
+    format!("{format:?}").to_lowercase()
+}
+
+/// The pipeline of one Ui module for targets of `format`, labelled
+/// `materials.<label>.ui.<format>`: six vertices a UI instance, no culling, no depth, one
+/// alpha-blended target. Groups: the UI's globals, textures and scene depth, then the material
+/// instance.
+pub fn ui_pipeline(label: &str, compiled: &CompiledGraph, format: Format) -> PsoRecord {
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.ui.{}", format_label(format)),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_UI),
+            fragment: Some(stage(FS_UI)),
+            vertex_buffers: vec![ui_instance_layout()],
+            raster: RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: vec![ColorTarget::blended(format, BlendMode::Alpha)],
+            samples: 1,
+            layouts: vec![
+                ui_globals_layout_desc(),
+                ui_textures_layout_desc(),
+                ui_depth_layout_desc(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

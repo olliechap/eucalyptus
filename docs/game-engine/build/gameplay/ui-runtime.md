@@ -24,6 +24,8 @@
 - The session browser and lobby (UI-09, done): `SessionBrowser` (the model: rows, filter, sort,
   selection, party, ready check, commands out) and `SessionBrowserScreen`, with a golden; the game
   client passes online data in through `euc_client`'s conversions.
+- UI materials (MAT-18, review): `DrawCmd::Material` quads drawn by Ui-domain materials behind
+  the `materials` feature; their tint without it.
 - **Missing:** style inheritance, box shadows, `em`
   units, MSDF glyphs, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens

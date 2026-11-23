@@ -35,6 +35,9 @@ pub const STANDARD_TERRAIN: &str = "standard.terrain";
 /// The standard post-process material: the scene, passed through.
 pub const STANDARD_POST: &str = "standard.post";
 
+/// The standard UI material: an image times the quad's tint.
+pub const STANDARD_UI: &str = "standard.ui";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -714,6 +717,39 @@ pub fn standard_post_material() -> Material {
     let scene = graph.add(NodeOp::SceneColor);
     graph.connect_output(scene, "rgb", "emissive");
     Material::new(STANDARD_POST, graph)
+}
+
+/// `standard.ui` (MAT-18): Ui domain. `base_color_map` (white by default) at the quad's uv,
+/// times `base_color_factor` and the quad's tint: colour and opacity. The starting graph for a
+/// UI material.
+pub fn standard_ui_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Ui);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+    ];
+    let texture = graph.add(NodeOp::Parameter {
+        name: BASE_COLOR_MAP.into(),
+    });
+    let map = graph.add(NodeOp::TextureSample);
+    graph.connect(texture, "out", map, "texture");
+    let factor = graph.add(NodeOp::Parameter {
+        name: BASE_COLOR_FACTOR.into(),
+    });
+    let tinted = graph.add(NodeOp::Multiply);
+    graph.connect(map, "rgba", tinted, "a");
+    graph.connect(factor, "out", tinted, "b");
+    let tint = graph.add(NodeOp::VertexColor);
+    let colour = graph.add(NodeOp::Multiply);
+    graph.connect(tinted, "out", colour, "a");
+    graph.connect(tint, "rgba", colour, "b");
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(colour, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    let alpha = graph.add(NodeOp::Swizzle { mask: "a".into() });
+    graph.connect(colour, "out", alpha, "x");
+    graph.connect_output(alpha, "out", "opacity");
+    Material::new(STANDARD_UI, graph)
 }
 
 /// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is

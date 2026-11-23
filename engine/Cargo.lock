@@ -2093,6 +2093,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_ecs",
  "euc_input",
+ "euc_materials",
  "euc_math",
  "euc_platform",
  "euc_reflect",

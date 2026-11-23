@@ -14,8 +14,8 @@ use crate::graph::MaterialGraph;
 use crate::graph::{MaterialDomain, ShadingModelId};
 use crate::material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_particle_material, standard_post_material, standard_terrain_material, Material,
-    MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_particle_material, standard_post_material, standard_terrain_material,
+    standard_ui_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;
@@ -149,6 +149,10 @@ pub struct PermutationReport {
     /// PostProcess-domain permutations: each post-process material's combinations.
     pub post: u32,
     pub post_budget: u32,
+    /// Ui-domain permutations: each UI material's combinations times the UI target formats
+    /// registered (none in a `MaterialLibrary`, so 0 there).
+    pub ui: u32,
+    pub ui_budget: u32,
     /// Pipelines in the manifest, or `None` when it cannot be built (see `error`).
     pub pipelines: Option<u32>,
     /// Why the manifest cannot be built: a budget is exceeded or a graph does not compile.
@@ -175,7 +179,7 @@ impl MaterialLibrary {
     }
 
     /// A library with the standard opaque, masked, translucent, decal, particle, flipbook
-    /// particle, terrain and post-process materials.
+    /// particle, terrain, post-process and UI materials.
     pub fn standard(settings: MaterialSettings) -> Self {
         let mut library = Self::new(settings);
         let materials = [
@@ -191,6 +195,7 @@ impl MaterialLibrary {
             standard_particle_flipbook_material(),
             standard_terrain_material(),
             standard_post_material(),
+            standard_ui_material(),
         ]);
         for material in materials {
             library.materials.insert(material.name.clone(), material);
@@ -402,9 +407,9 @@ impl MaterialLibrary {
             match material.graph.domain {
                 MaterialDomain::Decal => decal += count,
                 MaterialDomain::PostProcess => post += count,
-                // A library registers no particle or terrain stage, so their modules cook
-                // nothing.
-                MaterialDomain::Particle | MaterialDomain::Terrain => {}
+                // A library registers no particle or terrain stage and no UI target, so their
+                // modules cook nothing.
+                MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Ui => {}
                 // Translucent permutations count against the Surface budget, as in the cook.
                 domain if domain.is_deferred() || domain == MaterialDomain::Translucent => {
                     surface += count
@@ -457,6 +462,8 @@ impl MaterialLibrary {
             terrain_budget: self.settings.terrain_permutation_budget,
             post,
             post_budget: self.settings.post_permutation_budget,
+            ui: 0,
+            ui_budget: self.settings.ui_permutation_budget,
             pipelines,
             error,
         }
@@ -465,20 +472,21 @@ impl MaterialLibrary {
 
 /// A module's permutations against `mat.max_permutations`: its static-switch combinations,
 /// times the two vertex paths for the surface domains. Decal, particle, terrain and
-/// post-process modules have one vertex path each.
+/// post-process and UI modules have one vertex path each.
 pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
     let paths = match graph.domain {
         MaterialDomain::Decal
         | MaterialDomain::Particle
         | MaterialDomain::Terrain
-        | MaterialDomain::PostProcess => 1,
+        | MaterialDomain::PostProcess
+        | MaterialDomain::Ui => 1,
         _ => VertexPath::BOTH.len() as u32,
     };
     switch_permutations(graph).len() as u32 * paths
 }
 
 /// Whether a manifest label (`materials.<material>[.two_sided].<pass>.<path>[.mirrored]`,
-/// `materials.<material>.decal`, `materials.<material>.post`,
+/// `materials.<material>.decal`, `materials.<material>.post`, `materials.<material>.ui.<format>`,
 /// `materials.<material>.particle.<stage>` or
 /// `materials.<material>.terrain.<stage>`) names one of
 /// `material`'s pipelines.
@@ -499,6 +507,7 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
             "static" | "skinned"
         ] | ["decal"]
             | ["post"]
+            | ["ui", _]
             | ["particle", _]
             | ["terrain", _]
     )
