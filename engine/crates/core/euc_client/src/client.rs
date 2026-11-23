@@ -322,10 +322,26 @@ impl Client {
             height: desc.height,
         };
         let display = settings.display();
-        let attributes = if desc.display {
+        // A browser page cannot go fullscreen before the player clicks, so it keeps the window.
+        let attributes = if desc.display && !cfg!(target_arch = "wasm32") {
             display.window_attributes(&window_desc)
         } else {
             window_attributes(&window_desc)
+        };
+        // In a browser the window is the page's canvas, sized by the page's style; with no canvas
+        // on the page, one is added to the body at the window's size.
+        #[cfg(target_arch = "wasm32")]
+        let attributes = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            let attributes = attributes.with_prevent_default(true).with_focusable(true);
+            match crate::web::page_canvas() {
+                Some(canvas) => {
+                    let mut attributes = attributes.with_canvas(Some(canvas));
+                    attributes.inner_size = None;
+                    attributes
+                }
+                None => attributes.with_append(true),
+            }
         };
         let window = event_loop
             .create_window(attributes)
@@ -335,7 +351,7 @@ impl Client {
             && display.mode == WindowMode::Exclusive
             && let Err(e) = display.apply(&window)
         {
-            eprintln!("{program}: display: {e}");
+            report!("{program}: display: {e}");
         }
         let (device, surface) = window_device(&program, &window, &|k| settings.value(k))?;
         // The first launch of a package warms its materials' PSO payload
@@ -345,7 +361,7 @@ impl Client {
         if report.first_launch
             && let Err(e) = settings.first_launch(device_facts(&device).as_ref())
         {
-            eprintln!("{program}: settings: {e}");
+            report!("{program}: settings: {e}");
         }
         let swapchain = window_swapchain(&device, surface, &window, &|k| settings.value(k))?;
         let output_format = swapchain.format();
@@ -409,20 +425,20 @@ impl Client {
             input.record();
         }
         match (input.pad_backend(), input.pad_error()) {
-            (euc_platform::GamepadBackend::Native, _) => eprintln!("{program}: gamepads: SDL3"),
+            (euc_platform::GamepadBackend::Native, _) => report!("{program}: gamepads: SDL3"),
             (euc_platform::GamepadBackend::Gilrs, Some(e)) => {
-                eprintln!("{program}: gamepads: gilrs (SDL: {e})")
+                report!("{program}: gamepads: gilrs (SDL: {e})")
             }
-            (euc_platform::GamepadBackend::Gilrs, None) => eprintln!("{program}: gamepads: gilrs"),
+            (euc_platform::GamepadBackend::Gilrs, None) => report!("{program}: gamepads: gilrs"),
             (euc_platform::GamepadBackend::Headless, Some(e)) => {
-                eprintln!("{program}: gamepads are off ({e})")
+                report!("{program}: gamepads are off ({e})")
             }
             (euc_platform::GamepadBackend::Headless, None) => {}
         }
         if let Some(e) = input.raw_mouse_error() {
-            eprintln!("{program}: raw mouse is off ({e})");
+            report!("{program}: raw mouse is off ({e})");
         } else if input.raw.mouse_backend() != euc_platform::MouseBackend::Window {
-            eprintln!(
+            report!(
                 "{program}: raw mouse on the raw input thread ({})",
                 input.raw.mouse_backend().name()
             );
@@ -439,7 +455,7 @@ impl Client {
         let audio = match Audio::open(desc.audio, desc.silent || desc.offscreen, &program) {
             Ok(audio) => Some(audio),
             Err(e) => {
-                eprintln!("{program}: sound did not start: {e}");
+                report!("{program}: sound did not start: {e}");
                 None
             }
         };
@@ -797,7 +813,7 @@ impl Client {
         self.telemetry
             .apply_settings(telemetry_settings(&self.settings));
         if let Err(e) = self.settings.apply_input(&mut self.input.runtime) {
-            eprintln!("{}: settings: {e}", self.program);
+            report!("{}: settings: {e}", self.program);
         }
     }
 
@@ -806,7 +822,7 @@ impl Client {
         if let Some(window) = self.window()
             && let Err(e) = display.apply(window)
         {
-            eprintln!("{}: display: {e}", self.program);
+            report!("{}: display: {e}", self.program);
         }
     }
 
@@ -838,7 +854,7 @@ impl Client {
         match self.settings.poll_rebind(&self.input.runtime.map) {
             Ok(progress) => progress,
             Err(e) => {
-                eprintln!("{}: settings: {e}", self.program);
+                report!("{}: settings: {e}", self.program);
                 None
             }
         }
@@ -869,19 +885,19 @@ impl Client {
             Ok(ScreenEffect::Rebind(at)) => {
                 let map = &mut self.input.runtime.map;
                 if let Err(e) = self.settings.start_rebind(map, PLAYER, at) {
-                    eprintln!("{}: settings: {e}", self.program);
+                    report!("{}: settings: {e}", self.program);
                 }
                 SettingsStep::Stay
             }
             Ok(ScreenEffect::Conflict(choice)) => {
                 let map = &mut self.input.runtime.map;
                 if let Err(e) = self.settings.answer_conflict(map, choice) {
-                    eprintln!("{}: settings: {e}", self.program);
+                    report!("{}: settings: {e}", self.program);
                 }
                 SettingsStep::Stay
             }
             Err(e) => {
-                eprintln!("{}: settings: {e}", self.program);
+                report!("{}: settings: {e}", self.program);
                 SettingsStep::Stay
             }
         }
@@ -952,7 +968,7 @@ impl Client {
                             views: std::slice::from_ref(&view),
                             time,
                         }) {
-                            eprintln!("{}: frame: {e}", self.program);
+                            report!("{}: frame: {e}", self.program);
                         }
                         parts.swapchain.present(image);
                         self.latency.mark(LatencyPoint::Present, now_ns());
@@ -960,7 +976,7 @@ impl Client {
                         self.renderer.device().pipeline_cache().mark_first_frame();
                     }
                     Ok(None) => {}
-                    Err(e) => eprintln!("{}: swapchain: {e}", self.program),
+                    Err(e) => report!("{}: swapchain: {e}", self.program),
                 }
                 Ok(())
             }
@@ -1003,12 +1019,12 @@ impl Client {
         let Some(info) = old.lost_info() else {
             return Ok(());
         };
-        eprintln!("{}: {}", self.program, info.summary(old.label()));
+        report!("{}: {}", self.program, info.summary(old.label()));
         let report = match &self.crash_base {
             Some(base) => match old.write_lost_report(&euc_diagnostics::crash_dir(base)) {
                 Ok(path) => path,
                 Err(e) => {
-                    eprintln!("{}: crash report: {e}", self.program);
+                    report!("{}: crash report: {e}", self.program);
                     None
                 }
             },
@@ -1173,7 +1189,7 @@ fn window_device(
     window: &Arc<Window>,
     lookup: SettingLookup<'_>,
 ) -> Result<(Device, euc_rhi::Surface), String> {
-    let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
+    let mut instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
     let surface = instance
         .create_surface(Arc::clone(window))
         .map_err(|e| e.to_string())?;

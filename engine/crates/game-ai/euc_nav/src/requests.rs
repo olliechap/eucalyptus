@@ -3,7 +3,8 @@
 //! carry over to the next tick.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use euc_math::{Vec3, WorldPos};
 

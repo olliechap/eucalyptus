@@ -55,6 +55,13 @@ pub enum BackendPreference {
 
 impl BackendPreference {
     fn backends(self) -> wgpu::Backends {
+        // A browser build (wasm32) draws with WebGL2 through wgpu-core: its futures are ready
+        // when made, so the RHI's blocking calls work on the page's one thread, where WebGPU's
+        // would wait on the browser forever.
+        #[cfg(target_arch = "wasm32")]
+        if self == BackendPreference::Auto {
+            return wgpu::Backends::GL;
+        }
         match self {
             BackendPreference::Auto => wgpu::Backends::all(),
             BackendPreference::Vulkan => wgpu::Backends::VULKAN,
@@ -146,8 +153,19 @@ impl Instance {
             .map(|info| info.id)
     }
 
-    /// The best adapter that can present to `surface`.
-    pub fn adapter_for_surface(&self, surface: &crate::Surface) -> Option<AdapterId> {
+    /// The best adapter that can present to `surface`. In a browser (wasm32) the WebGL2 adapter
+    /// comes from the canvas, so it is asked for here, with the surface, and listed.
+    pub fn adapter_for_surface(&mut self, surface: &crate::Surface) -> Option<AdapterId> {
+        #[cfg(target_arch = "wasm32")]
+        if self.adapters.is_empty() {
+            let adapter =
+                pollster::block_on(self.raw.request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(surface.raw()),
+                    ..Default::default()
+                }))
+                .ok()?;
+            self.adapters.push(adapter);
+        }
         let infos = self.adapters();
         let mut ranked: Vec<_> = infos
             .iter()

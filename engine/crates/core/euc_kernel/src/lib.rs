@@ -857,13 +857,13 @@ pub struct PacedFrame {
 /// measures through this instead. Never feed its reading into simulation state.
 #[derive(Clone, Copy, Debug)]
 pub struct Stopwatch {
-    start: std::time::Instant,
+    start: web_time::Instant,
 }
 
 impl Stopwatch {
     pub fn start() -> Self {
         Self {
-            start: std::time::Instant::now(),
+            start: web_time::Instant::now(),
         }
     }
 

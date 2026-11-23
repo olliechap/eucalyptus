@@ -21,6 +21,8 @@ https = ["dep:euc_tls"]
 net = ["dep:euc_transport", "dep:euc_netcode"]
 
 [dependencies]
+# `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
+web-time = { workspace = true }
 # zstd batch bodies (TELE-09); libzstd only through euc_compress (IO-05).
 euc_compress = { workspace = true }
 euc_tls = { workspace = true, features = ["client"], optional = true }

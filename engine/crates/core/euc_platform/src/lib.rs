@@ -26,6 +26,8 @@ pub mod env;
 mod gamepad;
 mod input;
 mod keys;
+// Sockets need an OS; a browser build (wasm32) has none.
+#[cfg(not(target_arch = "wasm32"))]
 mod net;
 // The SDL backend's pure-Rust half. Where SDL is not built only the ring types are used, by
 // `RawInput` and its tests.
@@ -48,12 +50,14 @@ mod raw_mouse_evdev;
 mod raw_mouse_windows;
 mod stop;
 mod storage;
+pub mod time;
 mod watchdog;
 #[cfg(feature = "window")]
 mod winit_input;
 
 use std::path::Path;
-use std::time::Instant;
+
+use time::Instant;
 
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
@@ -72,7 +76,9 @@ pub use input::{
     RawInputKind, RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY, MOUSE_RAW_KEY,
 };
 pub use keys::KeyCode;
+#[cfg(not(target_arch = "wasm32"))]
 pub use net::reuse_port_balances;
+#[cfg(not(target_arch = "wasm32"))]
 pub use net::{open_udp, DatagramBuf, PlatformUdp, UdpOptions};
 pub use raw_mouse::{
     decode_raw_mouse, event_ring, EventConsumer, EventProducer, MouseBackend, RawMouseThread,
@@ -276,6 +282,8 @@ impl PlatformError {
     }
 }
 
+/// A loaded dynamic library. Native only: a browser build (wasm32) loads no libraries.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DynLib {
     lib: libloading::Library,
 }
@@ -294,11 +302,13 @@ pub struct PluginSymbols<'a> {
 /// A value made by a plugin library's entry point, holding that library. The value's code lives
 /// in the library: fields drop in declaration order, so the value always drops first, and no
 /// caller can keep it past the library.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct PluginInstance<T: ?Sized> {
     value: Box<T>,
     _lib: DynLib,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T: ?Sized> std::ops::Deref for PluginInstance<T> {
     type Target = T;
 
@@ -322,6 +332,7 @@ pub struct PluginHeader {
     pub fingerprint: [u8; 32],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DynLib {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PlatformError> {
         // SAFETY: the caller names the library path. A missing or invalid file returns an error

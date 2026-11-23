@@ -66,6 +66,8 @@
 
 **Still to do.** Work-stealing deques, `spawn_after`, async jobs, pipelined frames, the render phases (`FrameUpdate`, `RenderRecord`, `Submit`), reading `kernel.max_time_scale_nudge` from settings, diagnostics implementing `ProfilerHooks` (DIAG-01: `euc_diagnostics::ProfilerHooks` is still a separate struct that wraps closures in Tracy spans), `#[plugin]`, `job!`, and the rest of this spec. For the game client: the kernel's `FrameLoop` under it (the client's frame is still the window's redraw; when it runs `FrameLoop`, the window installs `euc_gameplay::FramePresentationPlugin`, GAME-29), games stepping by `Client::play_ticks` (the new-game templates still call `run_with_window`), more than one window or view, and the templates' starter scenes (the empty scene stands in for them).
 
+**Done (the client in a browser, PLAT-24, review).** In a `wasm32-unknown-unknown` build `euc_client::run` takes the page's `<canvas id="euc-canvas">` (or appends one), hands the game to the page's event loop with winit's `spawn_app` and returns at once; frames come from the browser's animation frames, the window keeps the page's size instead of the player's display mode, and the client's warnings, a game's error and a panic go to the browser's console. Offscreen runs and frame shots are native only. The kernel's `Stopwatch` and the diagnostics clocks read `web-time`, which works there.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work

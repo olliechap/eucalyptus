@@ -602,6 +602,8 @@ dependencies = [
  "block2 0.6.2",
  "coreaudio-rs",
  "dasp_sample",
+ "futures-channel",
+ "futures-util",
  "jni",
  "js-sys",
  "libc",
@@ -617,6 +619,8 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "windows",
  "windows-core",
@@ -1033,6 +1037,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -1160,6 +1165,8 @@ dependencies = [
  "euc_ui",
  "euc_vfx",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
  "winit",
 ]
 
@@ -1195,6 +1202,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracy-client",
+ "web-time",
 ]
 
 [[package]]
@@ -1452,6 +1460,7 @@ dependencies = [
  "euc_verify_harness",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
  "xxhash-rust",
 ]
 
@@ -1479,6 +1488,7 @@ dependencies = [
  "euc_reflect",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -1573,6 +1583,7 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -1760,6 +1771,9 @@ dependencies = [
  "sdl3-sys",
  "socket2",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -1912,6 +1926,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "web-time",
  "wgpu",
 ]
 
@@ -1949,6 +1964,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -1966,6 +1982,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -5953,6 +5970,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -5973,6 +5991,15 @@ name = "wgpu-core-deps-emscripten"
 version = "30.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d98b86cf4abf524a902dd35f18ca6a3f08fc2ae9847c8f10b48e30491b1f0b86"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "30.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b20f43aeb9962d05e61e3ccb717e2e27ba1b04e979d4ca7e361384f8ee03db56"
 dependencies = [
  "wgpu-hal",
 ]

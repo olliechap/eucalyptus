@@ -251,8 +251,10 @@ thread_local! {
 
 /// Under Miri, which has no `mmap` with `PROT_NONE`, a range is one zeroed heap block and a
 /// commit does nothing: the bytes past the commit are readable there, so Miri checks the
-/// pointer arithmetic above a range and not the faults (MEM-06).
-#[cfg(miri)]
+/// pointer arithmetic above a range and not the faults (MEM-06). WebAssembly has no virtual
+/// memory either, so a browser build reserves the same way: the block is the whole range, taken
+/// from linear memory up front.
+#[cfg(any(miri, target_arch = "wasm32"))]
 mod sys {
     use std::alloc::Layout;
     use std::ptr::NonNull;

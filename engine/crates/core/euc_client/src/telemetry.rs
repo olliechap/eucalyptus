@@ -25,23 +25,34 @@ pub fn open_telemetry(
         .then(|| content.text(EVENTS_ASSET))
     {
         Some(Ok(text)) => EventRegistry::from_cooked(&text).unwrap_or_else(|e| {
-            eprintln!("{program}: {EVENTS_ASSET}: {e}");
+            report!("{program}: {EVENTS_ASSET}: {e}");
             engine_events()
         }),
         Some(Err(e)) => {
-            eprintln!("{program}: {EVENTS_ASSET}: {e}");
+            report!("{program}: {EVENTS_ASSET}: {e}");
             engine_events()
         }
         None => engine_events(),
     };
     // Packaging stamps the build id; a session id only has to differ between runs.
-    let session = SessionId(now_ns() ^ u64::from(std::process::id()).rotate_left(32));
+    let session = SessionId(now_ns() ^ run_salt().rotate_left(32));
     TelemetryClient::new(
         registry,
         telemetry_settings(settings),
         BuildId::default(),
         session,
     )
+}
+
+/// What tells this run's session id from another started at the same moment: the process id, or
+/// in a browser (wasm32), which has none, the wall clock in nanoseconds.
+fn run_salt() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    return u64::from(std::process::id());
+    #[cfg(target_arch = "wasm32")]
+    return euc_platform::time::SystemTime::now()
+        .duration_since(euc_platform::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
 }
 
 fn engine_events() -> EventRegistry {

@@ -14,7 +14,8 @@ ships = true
 # The leak sampler (MEM-05). Only tools builds turn it on; a shipping profile refuses it.
 leak-sampling = []
 
-[dependencies]
+# mimalloc is C; a browser build (wasm32) allocates with the standard allocator.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mimalloc.workspace = true
 
 [target.'cfg(unix)'.dependencies]

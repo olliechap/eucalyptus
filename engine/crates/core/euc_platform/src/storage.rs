@@ -1,11 +1,24 @@
 //! The blocking file primitives settings and saves need: well-known directories and atomic
 //! replace. The async `PlatformFs` in the spec builds on these.
+//!
+//! A browser build (wasm32) has no file system: the same calls keep each file as one entry in
+//! the page's local storage (`storage_web.rs`), so settings and saves persist between visits.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::PlatformError;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "storage_web.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+use web::load_or_quarantine_capped;
+#[cfg(target_arch = "wasm32")]
+pub use web::{known_dir, read_file, write_atomic};
 
 /// A well-known per-user directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,6 +34,7 @@ pub enum KnownDir {
     Temp,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The directory `dir` for application `app`, by OS convention: XDG on Linux, Known Folders
 /// on Windows (through `APPDATA` and `LOCALAPPDATA`), `~/Library` on macOS. The directory is
 /// not created.
@@ -75,15 +89,18 @@ pub fn known_dir(app: &str, dir: KnownDir) -> Result<PathBuf, PlatformError> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn unreachable_temp(app: &str) -> PathBuf {
     std::env::temp_dir().join(app)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Reads a whole file.
 pub fn read_file(path: &Path) -> Result<Vec<u8>, PlatformError> {
     fs::read(path).map_err(|err| PlatformError::io(path, err))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Replaces `path` with `data` so a crash leaves either the old file or the new one: write a
 /// temporary file beside it, flush it to disk, rename it over the target, then sync the
 /// directory. Creates the parent directory.
@@ -159,6 +176,7 @@ pub fn load_or_quarantine<T, E: std::fmt::Display>(
     load_or_quarantine_capped(path, MAX_SAVE_BYTES, parse)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn load_or_quarantine_capped<T, E: std::fmt::Display>(
     path: &Path,
     max_bytes: u64,

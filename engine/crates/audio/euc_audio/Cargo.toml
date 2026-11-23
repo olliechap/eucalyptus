@@ -37,6 +37,12 @@ ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 cpal = { workspace = true, optional = true }
+# `Instant` that works in a browser too (wasm32); std's own on native.
+web-time = { workspace = true }
+
+# A browser build (wasm32) plays through the page's Web Audio.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { workspace = true, optional = true, features = ["wasm-bindgen"] }
 
 [dev-dependencies]
 # Opus fixtures for the streaming tests.
