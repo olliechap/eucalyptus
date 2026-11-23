@@ -17,11 +17,13 @@ pub mod drs;
 pub mod effects;
 pub mod exposure;
 mod feature;
+pub mod fsr;
 pub mod output;
 pub mod profile;
 pub mod shaders;
 pub mod stack;
 pub mod timing;
+pub mod upscaler;
 pub mod volume;
 
 pub use access::{
@@ -47,6 +49,7 @@ pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, EXPOSURE_BYTES,
     HISTOGRAM, POST_COLOR, REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
 };
+pub use fsr::{fsr_upscale, FsrUpscaler, FSR_CAPS};
 pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};
 pub use profile::{
     Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,
@@ -55,6 +58,7 @@ pub use stack::{
     halton, jitter, BloomSettings, PostDebug, PostMaterial, PostProfile, PostStack, TaaSettings,
     MAX_POST_MATERIALS, REDUCED_MOTION,
 };
+pub use upscaler::{UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, AUTO, TAAU, TAAU_CAPS};
 pub use volume::{blend_volumes, PostOverrides, PostVolume, VolumeShape};
 
 /// Errors from post.
