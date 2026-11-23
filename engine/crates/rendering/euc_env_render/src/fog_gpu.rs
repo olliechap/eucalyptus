@@ -8,6 +8,12 @@
 //! cascades), the local lights in lighting's froxel at the point, and the probes or the sky.
 //! It owns only groups 1 and 2.
 //!
+//! With temporal fog on (ENV-17) the light pass samples each froxel at a point jittered inside
+//! it, a Halton step a frame, reprojects the froxel's centre through last frame's camera into
+//! the view's history (a 2D array, a layer a slice) and keeps [`FOG_HISTORY_WEIGHT`] of it,
+//! unless the froxel left the grid or its extinction or light changed past
+//! [`FOG_REJECT_RATIO`]. Off, the jitter is 0 and nothing is read or blended.
+//!
 //! Fog volumes that name a Volume-domain material (ENV-15) are evaluated first by the
 //! `env_fog_inject` stage, a materials `VolumeStage`: one dispatch a volume, over the froxels it
 //! can cover, adds the material's medium to the view's accumulator, which the light pass adds
@@ -27,7 +33,10 @@ use euc_rhi::{
 
 use euc_materials::VolumeStage;
 
-use crate::fog::{FogMedia, FogShape, FogVolume, FroxelGrid, FOG_NOISE_PERIOD, MAX_FOG_VOLUMES};
+use crate::fog::{
+    FogMedia, FogShape, FogVolume, FroxelGrid, FOG_HISTORY_WEIGHT, FOG_NOISE_PERIOD,
+    FOG_REJECT_FLOOR, FOG_REJECT_RATIO, MAX_FOG_VOLUMES,
+};
 
 const TEXTURE_3D: BindingType = BindingType::SampledTexture {
     sample: euc_rhi::SampleKind::Float { filterable: true },
@@ -38,7 +47,9 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
 /// The lit-media and integrated volumes' format.
 pub const FOG_FORMAT: Format = Format::Rgba16Float;
 /// Bytes of the per-view fog uniform.
-pub(crate) const FOG_UNIFORM_BYTES: u64 = 144;
+pub(crate) const FOG_UNIFORM_BYTES: u64 = 176;
+/// Where the uniform's "history usable" word sits (ENV-17), set when the light pass records.
+pub(crate) const FOG_HISTORY_FLAG_OFFSET: usize = 164;
 /// Bytes a froxel of the material accumulator: two `vec4`s of halves packed in a `vec4<u32>`.
 pub(crate) const MEDIA_ACC_BYTES: u64 = 16;
 /// Bytes between the inject stage's per-volume targets.
@@ -69,6 +80,10 @@ struct FogUniform {
     // Volumes whose medium comes from the material accumulator (a bit each, volumes 0 to 31
     // then 32 to 63); the accumulator on (1) or off; unused.
     materials: vec4<u32>,
+    // This frame's jitter in froxels (ENV-17; 0 with temporal fog off); unused.
+    temporal: vec4<f32>,
+    // Temporal fog on (1) or off; last frame's history usable (1); unused.
+    temporal_flags: vec4<u32>,
 };
 
 const FOG_PI: f32 = 3.14159265;
@@ -156,14 +171,22 @@ struct FogFroxelPoint {
     ray: vec4<f32>,
     pixel: vec2<f32>,
 };
-fn fog_froxel_point(id: vec3<u32>) -> FogFroxelPoint {
+// FroxelGrid::froxel_point: the centre moved `j` froxels across the tile and along the slice.
+// At j = 0 every sum below adds an exact 0, so the point is the centre to the bit.
+fn fog_froxel_point_at(id: vec3<u32>, j: vec3<f32>) -> FogFroxelPoint {
     var out: FogFroxelPoint;
-    out.pixel = fog_tile_pixel(id.x, id.y);
+    let c = (vec2<f32>(f32(id.x), f32(id.y)) + vec2<f32>(0.5) + j.xy) * fog.frame.y;
+    out.pixel = min(c, u_view.viewport.xy - vec2<f32>(0.5));
     out.ray = fog_ray(out.pixel);
     // A froxel before the near plane is sampled on it: nothing nearer is drawn or shadowed.
-    out.depth = max(fog_slice_depth(f32(id.z) + 0.5), fog.view.x);
+    out.depth = max(fog_slice_depth(f32(id.z) + 0.5 + j.z), fog.view.x);
     out.p = u_view.camera_pos.xyz + out.ray.xyz * (out.depth / out.ray.w);
     return out;
+}
+
+// Where the light pass samples froxel id this frame: jittered with temporal fog on (ENV-17).
+fn fog_froxel_point(id: vec3<u32>) -> FogFroxelPoint {
+    return fog_froxel_point_at(id, fog.temporal.xyz);
 }
 "#;
 
@@ -175,6 +198,63 @@ const FOG_LIGHT_WGSL: &str = r#"
 // The material volumes' medium per froxel (`fog.materials.z`): scattering colour times density
 // and density, then emission, as packed halves.
 @group(1) @binding(4) var<storage, read> fog_media_acc: array<vec4<u32>>;
+// Last frame's lit volume and this frame's (ENV-17): a layer a slice.
+@group(1) @binding(5) var history_tex: texture_2d_array<f32>;
+@group(1) @binding(6) var history_out: texture_storage_2d_array<rgba16float, write>;
+
+// Clip coordinates through last frame's camera to continuous froxel coordinates (centres on
+// whole numbers), with w 1 inside the grid and 0 outside or behind the eye: the
+// reprojection FroxelGrid::froxel_coord makes.
+fn fog_reproject(clip: vec4<f32>) -> vec4<f32> {
+    let w = clip.w;
+    if (!(w > 1e-6)) {
+        return vec4<f32>(0.0);
+    }
+    let tile = fog.frame.y;
+    let px = (clip.x / w * 0.5 + 0.5) * u_view.viewport.x;
+    let py = (0.5 - clip.y / w * 0.5) * u_view.viewport.y;
+    let f = vec3<f32>(px / tile - 0.5, py / tile - 0.5, fog_slice_of(w) - 0.5);
+    let top = vec3<f32>(fog.grid.xyz) - vec3<f32>(0.5);
+    if (any(f < vec3<f32>(-0.5)) || any(f > top)) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(f, 1.0);
+}
+
+// The history at continuous froxel coordinates, filtered trilinearly from eight loads.
+fn fog_history_at(f: vec3<f32>) -> vec4<f32> {
+    let top = vec3<f32>(fog.grid.xyz - vec3<u32>(1u));
+    let c = clamp(f, vec3<f32>(0.0), top);
+    let f0 = floor(c);
+    let t = c - f0;
+    let i0 = vec3<i32>(f0);
+    let i1 = min(i0 + vec3<i32>(1), vec3<i32>(fog.grid.xyz - vec3<u32>(1u)));
+    var out = vec4<f32>(0.0);
+    for (var corner = 0u; corner < 8u; corner = corner + 1u) {
+        let o = vec3<bool>((corner & 1u) != 0u, (corner & 2u) != 0u, (corner & 4u) != 0u);
+        let i = select(i0, i1, o);
+        let w3 = select(vec3<f32>(1.0) - t, t, o);
+        out = out + w3.x * w3.y * w3.z * textureLoad(history_tex, i.xy, i.z, 0);
+    }
+    return out;
+}
+
+// fog::temporal_blend: the history's share unless the extinction or the light changed by more
+// than FOG_REJECT_RATIO either way.
+fn fog_similar(a: f32, b: f32, floor_value: f32) -> bool {
+    let lo = max(min(a, b), floor_value);
+    let hi = max(max(a, b), floor_value);
+    return hi <= FOG_REJECT_RATIO * lo;
+}
+fn fog_temporal_blend(c: vec4<f32>, h: vec4<f32>) -> vec4<f32> {
+    let lc = max(c.r, 0.0) + max(c.g, 0.0) + max(c.b, 0.0);
+    let lh = max(h.r, 0.0) + max(h.g, 0.0) + max(h.b, 0.0);
+    if (!fog_similar(max(c.a, 0.0), max(h.a, 0.0), FOG_MIN_DENSITY)
+        || !fog_similar(lc, lh, FOG_REJECT_FLOOR)) {
+        return c;
+    }
+    return c + (h - c) * FOG_HISTORY_WEIGHT;
+}
 
 // Lighting's sun_occlusion (euc_lighting::SunOcclusion::at) over the clouds' shadow map.
 fn fog_cloud_shadow(p: vec3<f32>) -> f32 {
@@ -400,7 +480,19 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         ambient = max(sh[0].rgb * 0.282095, vec3<f32>(0.0));
     }
     let scattering = m.albedo * m.density * (light + ambient) + m.emission;
-    textureStore(lit_out, vec3<i32>(id), vec4<f32>(scattering, m.density));
+    var lit = vec4<f32>(scattering, m.density);
+    if (fog.temporal_flags.x != 0u) {
+        if (fog.temporal_flags.y != 0u) {
+            // The froxel's centre, not its jittered point, so a still camera reads its own.
+            let centre = fog_froxel_point_at(id, vec3<f32>(0.0));
+            let f = fog_reproject(u_view.prev_view_proj * vec4<f32>(centre.p, 1.0));
+            if (f.w > 0.5) {
+                lit = fog_temporal_blend(lit, fog_history_at(f.xyz));
+            }
+        }
+        textureStore(history_out, vec2<i32>(id.xy), i32(id.z), lit);
+    }
+    textureStore(lit_out, vec3<i32>(id), lit);
 }
 "#;
 
@@ -558,6 +650,9 @@ fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 pub(crate) struct FogGpu {
     /// One texel of 1, bound when no cloud shadow falls.
     pub no_occlusion: Texture,
+    /// Bound for the history's two halves while temporal fog is off (ENV-17).
+    pub no_history: Texture,
+    pub no_history_out: Texture,
     pub light_pipeline: PipelineHandle,
     pub light_layout: BindGroupLayout,
     /// The inject stage's group 1 and group 2, as the material runtime's pipelines expect.
@@ -595,6 +690,21 @@ impl FogGpu {
             dimension: ViewDimension::D3,
         };
         let consts = format!("const FOG_NOISE_MASK: u32 = {}u;\n", FOG_NOISE_PERIOD - 1);
+        let temporal_consts = format!(
+            "const FOG_HISTORY_WEIGHT: f32 = {FOG_HISTORY_WEIGHT:?};\n\
+             const FOG_REJECT_RATIO: f32 = {FOG_REJECT_RATIO:?};\n\
+             const FOG_REJECT_FLOOR: f32 = {FOG_REJECT_FLOOR:?};\n"
+        );
+        let history_read = BindingType::SampledTexture {
+            sample: euc_rhi::SampleKind::Float { filterable: false },
+            dimension: ViewDimension::D2Array,
+            multisampled: false,
+        };
+        let history_write = BindingType::StorageTexture {
+            format: FOG_FORMAT,
+            access: StorageAccess::WriteOnly,
+            dimension: ViewDimension::D2Array,
+        };
         let light_layout = layout(
             "env.fog_light",
             comp,
@@ -604,6 +714,8 @@ impl FogGpu {
                 storage,
                 BindingType::TEXTURE_2D_UNFILTERED,
                 BindingType::STORAGE_READ,
+                history_read,
+                history_write,
             ],
         )?;
         let stage = fog_inject_stage();
@@ -628,8 +740,8 @@ impl FogGpu {
         let light_pipeline = compute(
             "env.fog_light",
             &format!(
-                "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{FOG_COMMON_WGSL}{FOG_LIGHT_WGSL}\
-                 {FOG_VOLUME_WGSL}"
+                "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{temporal_consts}{FOG_COMMON_WGSL}\
+                 {FOG_LIGHT_WGSL}{FOG_VOLUME_WGSL}"
             ),
             "cs_fog_light",
             vec![ctx.view_layout, light_layout, forward_layout],
@@ -697,6 +809,13 @@ impl FogGpu {
             INJECT_TARGET_STRIDE * MAX_FOG_VOLUMES as u64,
             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
         ))?;
+        // Bound in place of a view's history while temporal fog is off: two layers, so their
+        // default views are 2D arrays.
+        let history_dummy = |label: &str, usage: TextureUsage| {
+            device.create_texture(&TextureDesc::d2(label, 1, 1, FOG_FORMAT, usage).with_layers(2))
+        };
+        let no_history = history_dummy("env.fog_no_history", TextureUsage::SAMPLED)?;
+        let no_history_out = history_dummy("env.fog_no_history_out", TextureUsage::STORAGE)?;
         let no_media = device.create_buffer(&BufferDesc::new(
             "env.fog_no_media",
             MEDIA_ACC_BYTES,
@@ -704,6 +823,8 @@ impl FogGpu {
         ))?;
         Ok(Self {
             no_occlusion,
+            no_history,
+            no_history_out,
             light_pipeline,
             light_layout,
             inject_layout,
@@ -783,6 +904,7 @@ pub(crate) fn fog_uniform(
     near_m: f32,
     occlusion: Option<&euc_lighting::SunOcclusion>,
     material_mask: Option<u64>,
+    temporal: Option<[f32; 3]>,
 ) -> Vec<u8> {
     let m = media.cleaned();
     let base = (m.base_y_m - origin.0.y) as f32;
@@ -840,6 +962,15 @@ pub(crate) fn fog_uniform(
         u32::from(material_mask.is_some()),
         0,
     ] {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    // The temporal block (ENV-17): the jitter, then the flags; history usable is set when the
+    // light pass records ([`FOG_HISTORY_FLAG_OFFSET`]).
+    let jitter = temporal.unwrap_or([0.0; 3]);
+    for f in [jitter[0], jitter[1], jitter[2], 0.0] {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    for u in [u32::from(temporal.is_some()), 0, 0, 0] {
         out.extend_from_slice(&u.to_le_bytes());
     }
     debug_assert_eq!(out.len() as u64, FOG_UNIFORM_BYTES);

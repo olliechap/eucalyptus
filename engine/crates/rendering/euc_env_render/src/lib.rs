@@ -47,8 +47,10 @@ pub use feature::{
     SKY_FOG_PASS, STARS_PASS,
 };
 pub use fog::{
-    henyey_greenstein, integrate_column, lit_point, medium_at, medium_at_with, FogMedia, FogPoint,
-    FogShape, FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
+    fog_jitter, henyey_greenstein, integrate_column, lit_point, medium_at, medium_at_with,
+    temporal_blend, FogMedia, FogPoint, FogShape, FogVolume, FroxelGrid, Medium,
+    FOG_EXTINCTION_AT_FULL, FOG_HISTORY_WEIGHT, FOG_JITTER_FRAMES, FOG_REJECT_FLOOR,
+    FOG_REJECT_RATIO, FOG_TILE_PX, MAX_FOG_VOLUMES,
 };
 pub use fog_gpu::{fog_inject_stage, FOG_FORMAT, FOG_INJECT_STAGE};
 pub use settings::{EnvDebugView, EnvSettings};
