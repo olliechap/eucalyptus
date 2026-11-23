@@ -161,6 +161,8 @@ pub struct Activation {
     placers: BTreeMap<String, Box<dyn InstancePlacer>>,
     /// The persistence hooks' rules, counters and the deltas of unloaded cells (WPART-13).
     persist: PersistShared,
+    /// This build's component layout hashes, for checking what payloads were cooked for.
+    layouts: parsed::LayoutCache,
 }
 
 impl std::fmt::Debug for Activation {
@@ -274,7 +276,13 @@ impl Activation {
     ) -> Result<(), WorldError> {
         // Entity payloads and cooked levels are checked before anything is spawned, so a
         // damaged one fails the cell with nothing to undo, and kept for spawning.
-        let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
+        let parsed = parse_payloads(
+            cell,
+            payloads,
+            &mut self.counters.payloads_parsed,
+            world,
+            &mut self.layouts,
+        )?;
         let instances_hash = payload_kind_hash(INSTANCES_KIND);
         let server = self.is_server();
         for (at, payload) in payloads.iter().enumerate() {

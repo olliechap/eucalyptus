@@ -420,7 +420,13 @@ impl Activation {
         if !state.staged {
             state.staged = true;
             // Checked before anything is spawned, and kept for spawning.
-            let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
+            let parsed = parse_payloads(
+                cell,
+                payloads,
+                &mut self.counters.payloads_parsed,
+                world,
+                &mut self.layouts,
+            )?;
             let instances_hash = payload_kind_hash(INSTANCES_KIND);
             for (at, payload) in payloads.iter().enumerate() {
                 if parsed.contains_key(&at) {

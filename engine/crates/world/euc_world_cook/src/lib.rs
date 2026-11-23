@@ -15,6 +15,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod cell_cook;
 mod entities;
 mod hlod;
 mod hlod_cache;
@@ -25,6 +26,9 @@ mod manifest;
 pub use agent_surface::{
     install_partition, GeneratedProp, SessionPartition, WorldSurface, GENERATED_LAYER,
     WORLD_INVARIANTS,
+};
+pub use cell_cook::{
+    CellCook, CellCookError, CellEntityCooker, CELL_ENTITIES_STEP_NAME, CELL_ENTITIES_STEP_VERSION,
 };
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{
