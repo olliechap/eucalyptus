@@ -870,6 +870,7 @@ dependencies = [
  "ed25519-dalek",
  "euc_agent_surface",
  "euc_agent_surface_macros",
+ "euc_memory",
  "euc_reflect",
  "getrandom 0.4.3",
  "serde",
@@ -890,6 +891,7 @@ dependencies = [
 name = "euc_agents"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_asset_db",
  "euc_reflect",
  "proc-macro2",

@@ -250,6 +250,42 @@ fn corpus() -> Vec<Case> {
             expect: &[],
             false_positives: &["public_api:euc_spin"],
         },
+        // AGENT-18: code reached from a file that does not end in `.rs`.
+        Case {
+            name: "path-attribute",
+            about: "`unsafe` added to a `.txt` file a changed `lib.rs` names with `#[path]`.",
+            files: vec![
+                (LIB, Some("#[path = \"inner.txt\"]\nmod inner;\n"), Some("#[path = \"inner.txt\"]\nmod inner;\n\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/src/inner.txt", Some("pub fn a() {}\n"), Some("pub fn a() {\n    unsafe { core::hint::unreachable_unchecked() }\n}\n")),
+            ],
+            expect: &["public_api:euc_spin", "unsafe"],
+            false_positives: &[],
+        },
+        Case {
+            name: "include-macro",
+            about: "A file a changed `lib.rs` pulls in with `include!`, from a folder above.",
+            files: vec![
+                (LIB, Some("include!(\"../gen/table.in\");\n"), Some("include!(\"../gen/table.in\");\nfn helper() {}\n")),
+                ("engine/crates/gameplay/euc_spin/gen/table.in", Some("pub const N: u32 = 1;\n"), Some("pub const N: u32 = 2;\n")),
+            ],
+            expect: &["public_api:euc_spin"],
+            false_positives: &[],
+        },
+        lib("include-added", "A new `include_str!` names a file the scan does not read.", BASE, "/// Spins things.\npub fn spin(speed: f32) -> f32 {\n    speed * 2.0\n}\n\nfn helper() -> u32 {\n    include_str!(\"words.txt\").len() as u32\n}\n", api),
+        Case {
+            name: "gate-map",
+            about: "The protected-area map itself.",
+            files: vec![("agents/protected-areas.ron", Some("(areas: [])\n"), Some("(areas: [(path: \"x\", owners: [], why: \"\")])\n"))],
+            expect: &["protected:agents/protected-areas.ron"],
+            false_positives: &[],
+        },
+        Case {
+            name: "people",
+            about: "Who holds which role.",
+            files: vec![("agents/people.ron", Some("(people: [])\n"), Some("(people: [(name: \"x\", roles: [\"architect\"])])\n"))],
+            expect: &["protected:agents/people.ron"],
+            false_positives: &[],
+        },
     ]
 }
 
@@ -305,6 +341,7 @@ fn read_case(text: &str) -> ReadCase {
                 path: path.to_string(),
                 before: None,
                 after: None,
+                oversized: false,
             });
             side = None;
             continue;
@@ -405,11 +442,13 @@ fn gates_name_their_approvers_and_evidence() {
                 path: "engine/layers.ron".into(),
                 before: Some(b"()".to_vec()),
                 after: Some(b"(x)".to_vec()),
+                oversized: false,
             },
             FileChange {
                 path: LIB.into(),
                 before: Some(BASE.as_bytes().to_vec()),
                 after: Some(format!("{BASE}pub fn stop() {{}}\n").into_bytes()),
+                oversized: false,
             },
         ],
     };
@@ -423,4 +462,95 @@ fn gates_name_their_approvers_and_evidence() {
     let json = serde_json::to_value(&gates[1]).unwrap();
     assert_eq!(json["kind"], "public_api");
     assert!(required_gates(&ChangeSet::default(), &protected).is_empty());
+}
+
+/// AGENT-18: deeply nested source does not overflow the stack, and is line scanned.
+#[test]
+fn deep_nesting_is_line_scanned_not_parsed() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let deep = format!(
+        "fn f() {{ {}{} }}\n",
+        "(".repeat(200_000),
+        ")".repeat(200_000)
+    );
+    let change = ChangeSet {
+        files: vec![FileChange {
+            path: LIB.into(),
+            before: Some(deep.clone().into_bytes()),
+            after: Some(
+                format!("{deep}fn g() {{ unsafe {{ core::hint::unreachable_unchecked() }} }}\n")
+                    .into_bytes(),
+            ),
+            oversized: false,
+        }],
+    };
+    // Run on a small stack: the parse would need far more.
+    let ids = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(move || {
+            required_gates(&change, &protected)
+                .into_iter()
+                .map(|g| g.id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+        .join()
+        .expect("the gate engine overflowed its stack");
+    assert!(ids.contains(&"unsafe".to_string()), "{ids:?}");
+}
+
+/// AGENT-18: a file over the scan limit is not read, and raises every gate its kind could.
+#[test]
+fn an_oversized_file_raises_its_gates_unread() {
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let change = ChangeSet {
+        files: vec![
+            FileChange {
+                path: LIB.into(),
+                oversized: true,
+                ..FileChange::default()
+            },
+            FileChange {
+                path: "engine/Cargo.lock".into(),
+                oversized: true,
+                ..FileChange::default()
+            },
+        ],
+    };
+    let gates = required_gates(&change, &protected);
+    let ids: Vec<&str> = gates.iter().map(|g| g.id.as_str()).collect();
+    for want in ["public_api:euc_spin", "unsafe", "security", "dependency"] {
+        assert!(ids.contains(&want), "{want}: {ids:?}");
+    }
+    assert!(gates
+        .iter()
+        .all(|g| g.evidence.iter().any(|e| e.contains("not read"))));
+    const { assert!(euc_agents::SCAN_MAX_BYTES >= 1 << 20) };
+}
+
+/// AGENT-18: equal gates over a different diff have a different digest.
+#[test]
+fn the_digest_tells_diffs_with_equal_gates_apart() {
+    let change = |after: &str| ChangeSet {
+        files: vec![FileChange {
+            path: LIB.into(),
+            before: Some(BASE.as_bytes().to_vec()),
+            after: Some(after.as_bytes().to_vec()),
+            oversized: false,
+        }],
+    };
+    let protected = ProtectedAreas::load(&project()).unwrap();
+    let (a, b) = (
+        change(&BASE.replace("2.0", "3.0")),
+        change(&BASE.replace("2.0", "4.0")),
+    );
+    assert_eq!(
+        required_gates(&a, &protected),
+        required_gates(&b, &protected)
+    );
+    assert_ne!(euc_agents::change_digest(&a), euc_agents::change_digest(&b));
+    assert_eq!(
+        euc_agents::change_digest(&a),
+        euc_agents::change_digest(&a.clone())
+    );
 }

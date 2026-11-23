@@ -48,6 +48,8 @@ pub(crate) struct UdpSession {
     connected: Vec<bool>,
     reconnects: u64,
     log: Vec<RecordedCall>,
+    /// The session's children's places in the server's budget (MCP-30).
+    _permit: crate::process::ChildPermit,
     /// The server child's tick when the open finished; `tick` counts from it.
     t0: u64,
     /// The newest tick, from the last answer.
@@ -99,6 +101,8 @@ pub(crate) fn open(
     let scene_arg = args["scene"].as_str().unwrap_or("course");
     let memory_mb = args["memory_mb"].as_u64().unwrap_or(config.memory_mb);
     let wall_s = args["wall_s"].as_u64().unwrap_or(config.wall_s);
+    // The server child and one per client, taken before any starts.
+    let permit = config.budget.take(1 + clients)?;
     let rt = udp::UdpSession::open(
         &config.launcher(),
         &UdpConfig {
@@ -129,6 +133,7 @@ pub(crate) fn open(
         connected: vec![true; clients],
         reconnects: 0,
         log: Vec::new(),
+        _permit: permit,
         t0: 0,
         tick: 0,
     };

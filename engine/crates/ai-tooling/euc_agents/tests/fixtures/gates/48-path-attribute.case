@@ -1,0 +1,19 @@
+# `unsafe` added to a `.txt` file a changed `lib.rs` names with `#[path]`.
+expect: public_api:euc_spin unsafe
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+#[path = "inner.txt"]
+mod inner;
+--- after
+#[path = "inner.txt"]
+mod inner;
+
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/src/inner.txt
+--- before
+pub fn a() {}
+--- after
+pub fn a() {
+    unsafe { core::hint::unreachable_unchecked() }
+}

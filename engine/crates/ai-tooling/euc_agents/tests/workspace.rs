@@ -433,7 +433,10 @@ fn the_move_to_done_refuses_a_diff_that_changed_after_review() {
         .apply(id, "Ollie", to(TaskState::Done))
         .unwrap_err()
         .to_string();
-    assert!(text.contains("different paths or evidence"), "{text}");
+    assert!(
+        text.contains("different paths, evidence or approvers"),
+        "{text}"
+    );
 
     // Back through review the gates are those of the diff as it is, and done goes through.
     store
@@ -470,6 +473,99 @@ fn the_move_to_done_refuses_a_diff_that_changed_after_review() {
 
     ws.remove().unwrap();
     skip_ws.remove().unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// AGENT-18: the same gates over a changed diff do not reach done, and a worktree removed before
+/// the first review, its `.base` and branch left behind, fails closed.
+#[test]
+fn a_diff_changed_under_equal_gates_and_a_half_removed_workspace_fail_closed() {
+    use euc_agents::{TaskChange, TaskKind, TaskState, TaskStore};
+    let repo = repo("digest_gates");
+    let lib = "engine/crates/gameplay/euc_spin/src/lib.rs";
+    write(
+        &repo,
+        lib,
+        "pub fn spin() {}\nfn helper() -> u32 {\n    1\n}\n",
+    );
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "spin"]);
+    let store = TaskStore::for_project(&repo);
+    let to = |state| TaskChange {
+        state: Some(state),
+        ..TaskChange::default()
+    };
+    let id = store
+        .create("Spin", "", TaskKind::Feature, "claude-code")
+        .unwrap()
+        .id;
+    let ws = Workspace::create(&repo, &id.to_string()).unwrap();
+    write(
+        &ws.path,
+        lib,
+        "pub fn spin() {}\npub fn stop() {}\nfn helper() -> u32 {\n    1\n}\n",
+    );
+    let reviewed = store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap()
+        .unwrap();
+    assert!(reviewed.gates_digest.is_some());
+    // A private body changes: the gates are the same, the diff is not.
+    write(
+        &ws.path,
+        lib,
+        "pub fn spin() {}\npub fn stop() {}\nfn helper() -> u32 {\n    2\n}\n",
+    );
+    let err = store.apply(id, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(
+        err.to_string().contains("diff changed after its review"),
+        "{err}"
+    );
+    // Reviewed again, it goes through.
+    store
+        .apply(id, "claude-code", to(TaskState::InProgress))
+        .unwrap();
+    store
+        .apply(id, "claude-code", to(TaskState::Review))
+        .unwrap();
+    let done = store
+        .apply(id, "Ollie", to(TaskState::Done))
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, TaskState::Done);
+    ws.remove().unwrap();
+
+    // The worktree goes before the first review, by hand, leaving the `.base` and branch.
+    let half = store
+        .create("Half gone", "", TaskKind::Feature, "claude-code")
+        .unwrap()
+        .id;
+    let half_ws = Workspace::create(&repo, &half.to_string()).unwrap();
+    write(&half_ws.path, lib, "pub fn other() {}\n");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &half_ws.path.to_string_lossy(),
+        ],
+    );
+    let err = store
+        .apply(half, "claude-code", to(TaskState::Review))
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("worktree is gone but its workspace is not"),
+        "{err}"
+    );
+    let err = store.apply(half, "Ollie", to(TaskState::Done)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("worktree is gone but its workspace is not"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&repo);
 }
 

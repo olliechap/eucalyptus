@@ -30,6 +30,14 @@
 
 **Review (slice handles, WPART-22, review).** `ArenaSlice<T>` is a `Copy` handle to a slice of `T: Copy` stored in a `CellArena` (`store_slice`), kept by offset so an owner can hold it beside the arena set across calls, and read back with `CellArena::slice`; every arena has a process-unique serial, so a handle read through another arena gives `None`. `CellArenas::used_bytes` totals the bytes handed out. World partition keeps each live cell's staged layouts and level instances in its arena (WPART-22). `MemorySystem::init` now keeps the first budget of a tag listed twice.
 
+**Done (arena overrun canaries, MEM-14, review).** Debug builds catch a write past an arena allocation's end: each allocation has a canary, checked at every reset and on demand, and counted in `guard_violations`.
+
+**Done (virtual memory under Miri, MEM-15, review).** The `VirtualRange` and virtual frame-arena tests run under Miri, except the two that need real address space.
+
+**Done (leak sampler under Miri, MEM-16, review).** The leak sampler's paths, small, large and crossing reallocs on two threads with the rate turned off mid-run, run under Miri.
+
+**Done (Miri skip-or-fail rule, MEM-17, review).** The rule that decides when a missing Miri fails the step, rather than skipping it, is a tested function.
+
 **Still to do.** Budget profiles per subsystem and the rest of the fixed tags (MEM-13). Naming leak sites (they are raw return addresses), the `tools` build default of 256, pressure history, `mem.simulate_pressure`, `mem.frame_arena_stats` and `mem.alloc_guard_violations`. Nothing reads the `mem.pressure_*_pct` and `mem.platform_limit_gb` settings into `configure_pressure` yet, so they stay not live; the allocator's counts are reported but do not feed pressure (reservations and allocations would count `AlignedBlock` twice); OS low-memory signals; arena overrun canaries and `no_alloc_scope!`. Decommit, large pages and the per-thread `FrameAllocator` ring, and the rest of this spec. `VirtualRange` is tested on Linux; its Windows path type-checks but has not run. A small block (under 64 KiB) has no header, so its free charges the freeing thread's current tag, not the tag that made it; invariant 1 holds only for large blocks until the per-tag segment backend (task slicing step 8). Only `eucalyptus-mcp` installs `EucAllocator` so far. Miri is not published for toolchain 1.99.0, so `cargo run -p xtask -- miri` (a ci step) runs `euc_memory`'s library tests under Miri on the one nightly xtask pins (`MIRI_TOOLCHAIN`), and, when that nightly is not installed, records the step as skipped, or fails it when the change touches `euc_memory`, `euc_kernel/src` or the `MIRI_TOOLCHAIN` pin. Under `cfg(miri)` the allocator's backend is `System`; the `VirtualRange` tests and the two virtual-backed frame arena tests are left out, since Miri has no `mmap` with `PROT_NONE` (MEM-10).
 
 
