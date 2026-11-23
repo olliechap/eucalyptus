@@ -16,8 +16,8 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    FoliageScatter, RoadCurve, ScatterExclusion, SourceLayer, SourceSet, SourceTile,
-    TerrainCookError,
+    FoliageInputs, FoliageScatter, RoadCurve, ScatterExclusion, SourceLayer, SourceSet,
+    SourceTile, TerrainCookError, TerrainDocument,
 };
 
 /// The world seed of `forest_dense`.
@@ -101,6 +101,24 @@ fn ground(noise: &Noise, x: f64, z: f64) -> f64 {
 /// `forest_dense` over `cells_per_side` × `cells_per_side` leaf cells of the default grid,
 /// from the world origin towards +X and +Z. 16 is the spec's 4 km².
 pub fn forest_dense(cells_per_side: u32) -> ForestDense {
+    let document = forest_document(cells_per_side);
+    let grid = *document.grid();
+    ForestDense {
+        grid,
+        cells: document.sources().cells().collect(),
+        layers: document.layers().to_vec(),
+        tiles: document.cook_all_tiles().expect("the forest cooks"),
+        roads: document.road_curves().expect("the forest's road is valid"),
+        scatter: document
+            .foliage_scatter()
+            .expect("the forest's foliage is valid")
+            .expect("the forest has foliage"),
+    }
+}
+
+/// `forest_dense` as an editable [`TerrainDocument`]: its sources before the road, its layers,
+/// its road and its foliage inputs. [`forest_dense`] is this document cooked.
+pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
     assert!(
         (1..=64).contains(&cells_per_side),
         "forest_dense is 1 to 64 cells a side"
@@ -110,7 +128,6 @@ pub fn forest_dense(cells_per_side: u32) -> ForestDense {
     let patches = Noise::new(FOREST_SEED ^ 0x9E37);
     let leaf = grid.leaf_size_m;
     let corner = CellId::from_world(WorldPos(DVec3::new(0.0, 0.0, 0.0)), 0, &grid);
-    let mut cells = Vec::new();
     let mut sources = Vec::new();
     for cy in 0..cells_per_side {
         for cx in 0..cells_per_side {
@@ -156,11 +173,10 @@ pub fn forest_dense(cells_per_side: u32) -> ForestDense {
                     weights: meadow,
                 },
             ];
-            cells.push(cell);
             sources.push(tile);
         }
     }
-    let mut set = SourceSet::new(grid, sources).expect("the forest's sources are valid");
+    let set = SourceSet::new(grid, sources).expect("the forest's sources are valid");
 
     // A road along X through the middle, wandering a little, on the ground.
     let side = f64::from(cells_per_side) * leaf;
@@ -178,7 +194,7 @@ pub fn forest_dense(cells_per_side: u32) -> ForestDense {
             bank_rad: 0.0,
         });
     }
-    let road = RoadCurve::new(SplineRoad {
+    let road = SplineRoad {
         id: 1,
         kind: SplineKind::Road,
         points,
@@ -188,10 +204,7 @@ pub fn forest_dense(cells_per_side: u32) -> ForestDense {
         shoulder_layer: None,
         flatten_falloff_m: 6.0,
         priority: 0,
-    })
-    .expect("the forest's road is valid");
-    set.apply_roads(std::slice::from_ref(&road));
-    let tiles = set.cook_all().expect("the forest cooks");
+    };
 
     let layers = vec![
         TerrainLayer::new(FOREST_FLOOR, "forest floor", [0.18, 0.14, 0.08]),
@@ -332,18 +345,13 @@ pub fn forest_dense(cells_per_side: u32) -> ForestDense {
         rotation: euc_math::Quat::IDENTITY,
         scale: 2.0,
     };
-    let scatter = FoliageScatter::new(grid, types, rules, FOREST_SEED)
-        .expect("the forest's rules are valid")
-        .with_roads(std::slice::from_ref(&road))
-        .with_exclusions(vec![clearing])
-        .with_placements(vec![landmark])
-        .expect("the forest's placements are valid");
-    ForestDense {
-        grid,
-        cells,
-        layers,
-        tiles,
-        roads: vec![road],
-        scatter,
-    }
+    let foliage = FoliageInputs {
+        types,
+        rules,
+        seed: FOREST_SEED,
+        placements: vec![landmark],
+        exclusions: vec![clearing],
+    };
+    TerrainDocument::new(set, layers, vec![road], Some(foliage))
+        .expect("the forest's inputs are valid")
 }

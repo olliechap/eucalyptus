@@ -16,11 +16,14 @@
 //! hand placements as data ([`FoliageType`], [`ScatterRule`], [`DensityCurve`],
 //! [`FoliagePlacement`]), which `euc_terrain_cook::FoliageScatter` cooks into instance lists
 //! (TERR-08); ground cover's scatter in integers ([`GroundCoverRules`], [`GroundCoverTile`],
-//! [`scatter_ground_cover`]), the CPU twin of `euc_terrain_render`'s GPU pass (TERR-09). The plain-data types the rest of the module is written
+//! [`scatter_ground_cover`]), the CPU twin of `euc_terrain_render`'s GPU pass (TERR-09); debug
+//! views of the resident tiles and foliage as numbers ([`Terrain::debug_grid`]) and lines
+//! ([`draw_tiles`]) (TERR-12). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
-//! Colliders, layers as assets, drawing foliage and editing are later work packages, and
-//! the types that need them (`TerrainEditor`, `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
+//! Colliders and layers as assets are later work packages, and the type that needs
+//! them (`TerrainPlugin`) arrives with them; editing is `euc_terrain_cook`'s
+//! `TerrainDocument` (TERR-12). Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
 //! along world Z. Sample `(i, j)` of a tile is `i` steps along X and `j` along Z from the
@@ -32,6 +35,7 @@
 
 #![forbid(unsafe_code)]
 
+mod debug;
 mod foliage;
 mod foliage_type;
 mod format;
@@ -44,6 +48,7 @@ mod terrain;
 mod tile;
 mod types;
 
+pub use debug::{draw_tiles, DebugGrid, TerrainDebugView, MAX_DEBUG_GRID_POINTS};
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,

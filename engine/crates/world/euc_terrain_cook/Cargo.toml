@@ -10,13 +10,26 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `terrain_*` agent surface over a host's headless sessions (TERR-12): tools builds only.
+# `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+euc_ecs = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+# `DebugDraw` for the spline debug lines (TERR-12).
+euc_diagnostics = { workspace = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 # The payload tests stream cooked tiles through world partition's fake IO.
 euc_asset_db = { workspace = true }
 euc_ecs = { workspace = true }
