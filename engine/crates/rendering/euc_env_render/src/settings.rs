@@ -216,7 +216,7 @@ mod tests {
         assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Int(128)));
         assert_eq!(s.aerial_far_km, 128.0);
         assert!(!s.apply(FOG_FAR_M, &SettingValue::Text("far".into())));
-        assert!(!s.apply("r.env.cloud_steps", &SettingValue::Int(32)));
+        assert!(!s.apply("r.env.ocean_cascades", &SettingValue::Int(2)));
         assert_eq!(s.fog_far_m, 500.0);
     }
 
@@ -235,7 +235,12 @@ mod tests {
     fn cloud_settings_are_read_and_clamped() {
         let mut s = EnvSettings::default();
         assert_eq!(
-            (s.cloud_steps, s.cloud_light_steps, s.cloud_res_div, s.cloud_shadow_res),
+            (
+                s.cloud_steps,
+                s.cloud_light_steps,
+                s.cloud_res_div,
+                s.cloud_shadow_res
+            ),
             (64, 6, 4, 2_048)
         );
         assert!(s.apply(CLOUD_STEPS, &SettingValue::Int(500)));
@@ -243,7 +248,12 @@ mod tests {
         assert!(s.apply(CLOUD_RES_DIV, &SettingValue::Int(2)));
         assert!(s.apply(CLOUD_SHADOW_RES, &SettingValue::Int(64)));
         assert_eq!(
-            (s.cloud_steps, s.cloud_light_steps, s.cloud_res_div, s.cloud_shadow_res),
+            (
+                s.cloud_steps,
+                s.cloud_light_steps,
+                s.cloud_res_div,
+                s.cloud_shadow_res
+            ),
             (128, 2, 2, 256)
         );
         assert!(!s.apply(CLOUD_STEPS, &SettingValue::Text("lots".into())));

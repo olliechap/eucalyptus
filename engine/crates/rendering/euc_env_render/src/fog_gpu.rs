@@ -585,6 +585,7 @@ impl FogGpu {
 }
 
 /// The per-view fog uniform's bytes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fog_uniform(
     grid: &FroxelGrid,
     volumes: u32,

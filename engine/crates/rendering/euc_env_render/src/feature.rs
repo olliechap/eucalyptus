@@ -1764,9 +1764,11 @@ impl EnvironmentFeature {
         let coverage = coverage
             .or_else(|| self.world_coverage.as_ref().map(|(c, _)| c.clone()))
             .unwrap_or_else(|| CloudCoverage::uniform(frame.inputs.cloud_cover, 0.0));
-        let sky_light = sky_sh
-            .map(|sh| sh.hemispheres())
-            .or_else(|| self.lighting.as_ref().and_then(LightingHandle::sky_radiance));
+        let sky_light = sky_sh.map(|sh| sh.hemispheres()).or_else(|| {
+            self.lighting
+                .as_ref()
+                .and_then(LightingHandle::sky_radiance)
+        });
         let lighting = CloudLighting::new(&frame.sky, &frame.inputs, sky_light);
         let layers = clouds.used();
         let shell = clouds.shell_m().unwrap_or((0.0, 1.0));
@@ -1834,7 +1836,10 @@ impl EnvironmentFeature {
         };
         let cover_map = *cover_map;
         let div = frame.res_div;
-        let size = [view.width.div_ceil(div).max(1), view.height.div_ceil(div).max(1)];
+        let size = [
+            view.width.div_ceil(div).max(1),
+            view.height.div_ceil(div).max(1),
+        ];
         let cloud_view = match self.cloud_views.get(&view.id) {
             Some(v) if v.size == size => v,
             _ => {

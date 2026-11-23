@@ -220,10 +220,7 @@ impl CloudCoverage {
             texel_m: Self::TEXEL_M,
             corner_x_m: 0.0,
             corner_z_m: 0.0,
-            texels: vec![[
-                clean(cover).clamp(0.0, 1.0),
-                clean(rain_mm_per_h).max(0.0),
-            ]],
+            texels: vec![[clean(cover).clamp(0.0, 1.0), clean(rain_mm_per_h).max(0.0)]],
         }
     }
 
@@ -246,10 +243,7 @@ impl CloudCoverage {
                     cz + (f64::from(z) + 0.5) * texel,
                 ));
                 let w = grid.sample(p);
-                texels.push([
-                    w.cloud_cover.clamp(0.0, 1.0),
-                    w.precip_mm_per_h.max(0.0),
-                ]);
+                texels.push([w.cloud_cover.clamp(0.0, 1.0), w.precip_mm_per_h.max(0.0)]);
             }
         }
         Self {
@@ -284,7 +278,11 @@ impl CloudCoverage {
         mut f: impl FnMut(f64, f64) -> (f32, f32),
     ) -> Self {
         let size = size.max(1);
-        let texel_m = if texel_m.is_finite() { texel_m.max(1.0) } else { 1_000.0 };
+        let texel_m = if texel_m.is_finite() {
+            texel_m.max(1.0)
+        } else {
+            1_000.0
+        };
         let mut texels = Vec::with_capacity((size * size) as usize);
         for z in 0..size {
             for x in 0..size {
@@ -338,7 +336,12 @@ impl CloudCoverage {
         let (tx, tz) = (fx - x0, fz - z0);
         let (x0, z0) = (x0 as i32, z0 as i32);
         let at = |x: i32, z: i32| self.texels[(z.min(n - 1) * n + x.min(n - 1)) as usize];
-        let (a, b, c, d) = (at(x0, z0), at(x0 + 1, z0), at(x0, z0 + 1), at(x0 + 1, z0 + 1));
+        let (a, b, c, d) = (
+            at(x0, z0),
+            at(x0 + 1, z0),
+            at(x0, z0 + 1),
+            at(x0 + 1, z0 + 1),
+        );
         let mix = |i: usize| {
             let top = a[i] + (b[i] - a[i]) * tx;
             let bottom = c[i] + (d[i] - c[i]) * tx;
@@ -355,7 +358,7 @@ pub const SHAPE_NOISE_SIZE: u32 = 128;
 /// Texels a side of the detail noise.
 pub const DETAIL_NOISE_SIZE: u32 = 32;
 /// Texels a side of the coverage noise.
-pub const COVER_NOISE_SIZE: u32 = 128;
+pub const COVER_NOISE_SIZE: u32 = 256;
 /// Cloud cells across one period of the coverage noise.
 pub const COVER_NOISE_CELLS: u32 = 8;
 
@@ -507,18 +510,11 @@ pub fn cover_noise() -> Vec<f32> {
     let raw: Vec<f32> = (0..n * n)
         .map(|i| {
             let (x, z) = (i % n, i / n);
-            cover_noise_raw([
-                (x as f32 + 0.5) / n as f32,
-                (z as f32 + 0.5) / n as f32,
-            ])
+            cover_noise_raw([(x as f32 + 0.5) / n as f32, (z as f32 + 0.5) / n as f32])
         })
         .collect();
     let mut order: Vec<u32> = (0..n * n).collect();
-    order.sort_by(|a, b| {
-        raw[*a as usize]
-            .total_cmp(&raw[*b as usize])
-            .then(a.cmp(b))
-    });
+    order.sort_by(|a, b| raw[*a as usize].total_cmp(&raw[*b as usize]).then(a.cmp(b)));
     let mut out = vec![0.0; (n * n) as usize];
     let count = (n * n) as f32;
     for (rank, i) in order.iter().enumerate() {
@@ -563,7 +559,7 @@ const SHAPE_FLOOR: f32 = 0.4;
 /// How much the detail noise thins the clouds where they are thin.
 const DETAIL_EROSION: f32 = 0.35;
 /// The coverage noise's band, above `1 − cover`, over which a column rises to full strength.
-const COVER_EDGE: f32 = 0.1;
+const COVER_EDGE: f32 = 0.25;
 /// The span of the combined shape noise (about its 3rd and 97th percentiles) and of the
 /// detail noise that is stretched to `0..1`.
 const BASE_RANGE: (f32, f32) = (0.6, 0.95);
@@ -854,15 +850,15 @@ impl CloudTwin {
         if s <= 0.0 {
             return 0.0;
         }
-        let d0 = s * height_profile(l.kind, hf, s);
-        if d0 <= 0.0 {
-            return 0.0;
-        }
         let (sx, sz) = self.periods(x_m, z_m, l.shape_period_m());
         let sy = (altitude_m / l.shape_period_m()).rem_euclid(1.0);
         let shape = self.trilinear([sx, sy, sz], SHAPE_NOISE_SIZE, |t, x, y, z| {
             t.shape_texel(x, y, z)
         });
+        let d0 = s * height_profile(l.kind, hf, s, shape_base(shape));
+        if d0 <= 0.0 {
+            return 0.0;
+        }
         let (dx, dz) = self.periods(x_m, z_m, l.detail_period_m());
         let dy = (altitude_m / l.detail_period_m()).rem_euclid(1.0);
         let detail = self.trilinear([dx, dy, dz], DETAIL_NOISE_SIZE, |t, x, y, z| {
@@ -1062,11 +1058,13 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The height profile of a kind at height fraction `hf` in a column of strength `s`.
-pub fn height_profile(kind: CloudKind, hf: f32, s: f32) -> f32 {
+/// The height profile of a kind at height fraction `hf` in a column of strength `s`, where
+/// the combined shape noise is `base`: a cumulus's top rises with its column's strength and
+/// heaps with the noise.
+pub fn height_profile(kind: CloudKind, hf: f32, s: f32, base: f32) -> f32 {
     match kind {
         CloudKind::Cumulus => {
-            let top = 0.25 + 0.75 * s;
+            let top = (0.25 + 0.75 * s) * (0.6 + 0.4 * base);
             smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(top * 0.7, top, hf))
         }
         CloudKind::Stratus => smoothstep(0.0, 0.15, hf) * (1.0 - smoothstep(0.5, 0.9, hf)),
@@ -1077,7 +1075,11 @@ pub fn height_profile(kind: CloudKind, hf: f32, s: f32) -> f32 {
 /// The shape noise's two channels as one value: Schneider's Perlin-Worley eroded by the
 /// Worley octave above it, stretched over the values it mostly takes so it spans `0..1`.
 pub fn shape_base(shape: [f32; 2]) -> f32 {
-    remap(remap(shape[0], shape[1] - 1.0, 1.0), BASE_RANGE.0, BASE_RANGE.1)
+    remap(
+        remap(shape[0], shape[1] - 1.0, 1.0),
+        BASE_RANGE.0,
+        BASE_RANGE.1,
+    )
 }
 
 /// The density from the column's profiled strength `d0`, the shape noise's two channels, the
@@ -1122,7 +1124,13 @@ impl CloudShadowFrame {
         let t = (plane_y - eye.0.y) / f64::from(l.y);
         let size = size.max(1);
         let texel = f64::from(CLOUD_SHADOW_EXTENT_M) / f64::from(size);
-        let snap = |v: f64| if v.is_finite() { (v / texel).round() * texel } else { 0.0 };
+        let snap = |v: f64| {
+            if v.is_finite() {
+                (v / texel).round() * texel
+            } else {
+                0.0
+            }
+        };
         Self {
             centre: WorldPos(euc_math::DVec3::new(
                 snap(eye.0.x + f64::from(l.x) * t),
@@ -1275,13 +1283,19 @@ mod tests {
         let k = |mu: f32| (1.0 - mu * mu) / (2.0 * r);
         // Looking straight up from the ground: base to top.
         let (a, b) = layer_span(0.0, 1.0, k(1.0), 1_500.0, 3_000.0);
-        assert!((a - 1_500.0).abs() < 0.01 && (b - 3_000.0).abs() < 0.01, "{a} {b}");
+        assert!(
+            (a - 1_500.0).abs() < 0.01 && (b - 3_000.0).abs() < 0.01,
+            "{a} {b}"
+        );
         // Inside, looking up: from the eye.
         let (a, b) = layer_span(2_000.0, 1.0, k(1.0), 1_500.0, 3_000.0);
         assert!(a == 0.0 && (b - 1_000.0).abs() < 0.01);
         // Above, looking down: top to base.
         let (a, b) = layer_span(5_000.0, -1.0, k(-1.0), 1_500.0, 3_000.0);
-        assert!((a - 2_000.0).abs() < 0.01 && (b - 3_500.0).abs() < 0.01, "{a} {b}");
+        assert!(
+            (a - 2_000.0).abs() < 0.01 && (b - 3_500.0).abs() < 0.01,
+            "{a} {b}"
+        );
         // Below, looking down: nothing.
         let (a, b) = layer_span(100.0, -0.5, k(-0.5), 1_500.0, 3_000.0);
         assert!(b <= a);
@@ -1351,13 +1365,32 @@ mod tests {
             ambient_up: [1.0e3; 3],
             ambient_down: [2.0e2; 3],
         };
-        let mut twin = CloudTwin::new(&slab(0.05), CloudCoverage::uniform(1.0, 0.0), [0.0; 2], 6.36e6);
+        let mut twin = CloudTwin::new(
+            &slab(0.05),
+            CloudCoverage::uniform(1.0, 0.0),
+            [0.0; 2],
+            6.36e6,
+        );
         assert!(twin.shadow(10.0, 20.0, 1_000.0, light.to_light) < 1e-3);
-        let s = twin.march(&luts, &light, WorldPos::default(), 0.0, Vec3::Y, 1e6, 64, 6, 0.5);
+        let s = twin.march(
+            &luts,
+            &light,
+            WorldPos::default(),
+            0.0,
+            Vec3::Y,
+            1e6,
+            64,
+            6,
+            0.5,
+        );
         assert!(s.transmittance < 0.01, "{}", s.transmittance);
         assert!(s.scattered[1] > 0.0);
         // Its light comes from within the cloud's first hundred metres or so.
-        assert!(s.distance_m > 1_000.0 && s.distance_m < 1_300.0, "{}", s.distance_m);
+        assert!(
+            s.distance_m > 1_000.0 && s.distance_m < 1_300.0,
+            "{}",
+            s.distance_m
+        );
     }
 
     #[test]

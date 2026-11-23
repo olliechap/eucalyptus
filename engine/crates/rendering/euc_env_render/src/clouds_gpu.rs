@@ -268,9 +268,9 @@ fn cloud_column(m: f32, cover: f32) -> f32 {
     return max(s, clamp((cover - 0.95) / 0.05, 0.0, 1.0));
 }
 
-fn cloud_profile(kind: f32, hf: f32, s: f32) -> f32 {
+fn cloud_profile(kind: f32, hf: f32, s: f32, base: f32) -> f32 {
     if (kind < 0.5) {
-        let top = 0.25 + 0.75 * s;
+        let top = (0.25 + 0.75 * s) * (0.6 + 0.4 * base);
         return smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(top * 0.7, top, hf));
     }
     if (kind < 1.5) {
@@ -283,8 +283,12 @@ fn cloud_remap(v: f32, lo: f32, hi: f32) -> f32 {
     return clamp((v - lo) / max(hi - lo, 1e-6), 0.0, 1.0);
 }
 
+fn cloud_shape_base(shape: vec2<f32>) -> f32 {
+    return cloud_remap(cloud_remap(shape.x, shape.y - 1.0, 1.0), BASE_LO, BASE_HI);
+}
+
 fn cloud_density_from(d0: f32, shape: vec2<f32>, detail_in: f32, rain: f32) -> f32 {
-    let base = cloud_remap(cloud_remap(shape.x, shape.y - 1.0, 1.0), BASE_LO, BASE_HI);
+    let base = cloud_shape_base(shape);
     var d = d0 * (SHAPE_FLOOR + (1.0 - SHAPE_FLOOR) * base);
     let detail = cloud_remap(detail_in, DETAIL_LO, DETAIL_HI);
     d = d * (1.0 - DETAIL_EROSION * detail * max(1.0 - d, 0.0));
@@ -307,12 +311,12 @@ fn cloud_density(li: u32, xz: vec2<f32>, alt: f32) -> f32 {
     if (s <= 0.0) {
         return 0.0;
     }
-    let d0 = s * cloud_profile(l.shape.w, hf, s);
+    let sp = l.cover.w;
+    let shape = textureSampleLevel(shape_tex, noise_samp, vec3<f32>(xz.x / sp + l.off_a.z, alt / sp, xz.y / sp + l.off_a.w), 0.0).xy;
+    let d0 = s * cloud_profile(l.shape.w, hf, s, cloud_shape_base(shape));
     if (d0 <= 0.0) {
         return 0.0;
     }
-    let sp = l.cover.w;
-    let shape = textureSampleLevel(shape_tex, noise_samp, vec3<f32>(xz.x / sp + l.off_a.z, alt / sp, xz.y / sp + l.off_a.w), 0.0).xy;
     let dp = l.off_b.z;
     let detail = textureSampleLevel(detail_tex, noise_samp, vec3<f32>(xz.x / dp + l.off_b.x, alt / dp, xz.y / dp + l.off_b.y), 0.0).x;
     return cloud_density_from(d0, shape, detail, w.y);
@@ -944,7 +948,12 @@ impl CloudGpu {
         device.submit_with("env.cloud_noise", |encoder| {
             for (pipeline, texture, n, label) in [
                 (shape_pipeline, shape, SHAPE_NOISE_SIZE, "env.cloud_shape"),
-                (detail_pipeline, detail, DETAIL_NOISE_SIZE, "env.cloud_detail"),
+                (
+                    detail_pipeline,
+                    detail,
+                    DETAIL_NOISE_SIZE,
+                    "env.cloud_detail",
+                ),
             ] {
                 encoder.begin_compute_pass(&ComputePassDesc::new(label));
                 encoder.set_pipeline(pipeline);

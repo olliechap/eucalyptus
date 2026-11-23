@@ -7,9 +7,9 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    cloud_jitter, AtmosphereLuts, AtmosphereSky, CloudCover, CloudCoverage, CloudKind,
-    CloudLayer, CloudLighting, CloudTwin, Clouds, EnvironmentFeature, EnvironmentHandle, FogMedia,
-    FroxelGrid, SkyInputs,
+    cloud_jitter, AtmosphereLuts, AtmosphereSky, CloudCover, CloudCoverage, CloudKind, CloudLayer,
+    CloudLighting, CloudTwin, Clouds, EnvironmentFeature, EnvironmentHandle, FogMedia, FroxelGrid,
+    SkyInputs,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
@@ -250,7 +250,11 @@ fn no_clouds_leave_the_image_untouched() {
         wind_m_s: None,
     }));
     rig.frame(&view);
-    assert_eq!(before, rig.image(), "a cloud set with no layers changed the image");
+    assert_eq!(
+        before,
+        rig.image(),
+        "a cloud set with no layers changed the image"
+    );
     assert_eq!(rig.env.cloud_frames(), 0);
     // Clear clouds change nothing either: nothing is drawn.
     rig.env.set_clouds(Some(cumulus(0.0)));
@@ -347,7 +351,10 @@ fn the_cloud_march_matches_the_cpu_twin() {
             }
         }
     }
-    println!("worst transmittance {:.4}, worst light {:.4}", worst.0, worst.1);
+    println!(
+        "worst transmittance {:.4}, worst light {:.4}",
+        worst.0, worst.1
+    );
     assert!(cloudy >= 4, "only {cloudy} cloudy texels");
     for (pass, ms) in rig.env.pass_timings(rig.r.device()) {
         println!("{pass}: {ms:.3} ms");
@@ -390,7 +397,10 @@ fn the_shadow_map_matches_the_cpu_twin() {
             checked += 1;
         }
     }
-    assert!(shaded > checked / 5 && shaded < checked, "{shaded} of {checked}");
+    assert!(
+        shaded > checked / 5 && shaded < checked,
+        "{shaded} of {checked}"
+    );
 }
 
 #[test]
@@ -436,10 +446,7 @@ fn cloud_cover_follows_the_weather() {
                 side.1 += 1;
             }
         }
-        (
-            west.0 as f32 / west.1 as f32,
-            east.0 as f32 / east.1 as f32,
-        )
+        (west.0 as f32 / west.1 as f32, east.0 as f32 / east.1 as f32)
     };
     let (west, east) = shares(&rig);
     assert!((west - 0.2).abs() < 0.06, "west {west}");
@@ -470,15 +477,23 @@ fn cloud_cover_follows_the_weather() {
     rig.frame(&view);
     let (frame, texels) = rig.shadow();
     let column = |x: f64| {
-        let i = (((x - frame.centre.0.x) / f64::from(frame.extent_m) + 0.5)
-            * f64::from(frame.size)) as u32;
+        let i = (((x - frame.centre.0.x) / f64::from(frame.extent_m) + 0.5) * f64::from(frame.size))
+            as u32;
         (0..frame.size)
             .map(|j| texels[(j * frame.size + i) as usize])
             .sum::<f32>()
             / frame.size as f32
     };
-    assert!(column(-14_000.0) > 0.99, "clear west: {}", column(-14_000.0));
-    assert!(column(14_000.0) < 0.01, "overcast east: {}", column(14_000.0));
+    assert!(
+        column(-14_000.0) > 0.99,
+        "clear west: {}",
+        column(-14_000.0)
+    );
+    assert!(
+        column(14_000.0) < 0.01,
+        "overcast east: {}",
+        column(14_000.0)
+    );
 }
 
 #[test]
@@ -497,7 +512,10 @@ fn cloud_shadows_reach_lit_surfaces() {
     rig.set("r.env.aerial_perspective", SettingValue::Bool(false));
     rig.env.set_atmosphere(Some(sky()));
     rig.env.set_sky_inputs(inputs(to_sun));
-    rig.add_box(Vec3::new(0.0, -0.5, 0.0), Vec3::new(20_000.0, 1.0, 20_000.0));
+    rig.add_box(
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(20_000.0, 1.0, 20_000.0),
+    );
     // Looking over the ground from 600 m, out to a dozen kilometres.
     let eye = at(0.0, 600.0, 0.0);
     let view = camera(eye, at(0.0, 0.0, -1_500.0));
@@ -514,7 +532,9 @@ fn cloud_shadows_reach_lit_surfaces() {
     rig.frame(&view);
     let cloudy = rig.image();
     let (frame, texels) = rig.shadow();
-    let occlusion = lighting.sun_occlusion().expect("lighting has the cloud shadow");
+    let occlusion = lighting
+        .sun_occlusion()
+        .expect("lighting has the cloud shadow");
     assert_eq!(occlusion.size, frame.size);
     assert_eq!(occlusion.centre, frame.centre);
     let (mut lit, mut shaded, mut checked) = (0, 0, 0);
@@ -549,7 +569,10 @@ fn cloud_shadows_reach_lit_surfaces() {
         }
     }
     assert!(checked > 40, "{checked}");
-    assert!(lit > 0 && shaded > 0, "lit {lit}, shaded {shaded} of {checked}");
+    assert!(
+        lit > 0 && shaded > 0,
+        "lit {lit}, shaded {shaded} of {checked}"
+    );
     // Turned off, lighting's sun is whole again.
     rig.env.set_clouds(None);
     rig.frame(&view);
@@ -654,8 +677,14 @@ fn clouds_drift_with_the_world_wind() {
     let wind = field.sample(eye, altitude, later.seconds()).velocity_m_s;
     let drift = rig.env.cloud_drift();
     assert!(wind.length() > 0.1, "{wind:?}");
-    assert!((drift[0] - f64::from(wind.x) * 10.0).abs() < 1e-3, "{drift:?} {wind:?}");
-    assert!((drift[1] - f64::from(wind.z) * 10.0).abs() < 1e-3, "{drift:?} {wind:?}");
+    assert!(
+        (drift[0] - f64::from(wind.x) * 10.0).abs() < 1e-3,
+        "{drift:?} {wind:?}"
+    );
+    assert!(
+        (drift[1] - f64::from(wind.z) * 10.0).abs() < 1e-3,
+        "{drift:?} {wind:?}"
+    );
     // A clock set two hours on is a jump, not a drift.
     let mut jump = later;
     jump.set_seconds(later.seconds() + 7_200.0);
@@ -701,5 +730,9 @@ fn clouds_are_stable_frame_to_frame() {
         }
     }
     assert!(diff > 0.0, "the drift moved nothing");
-    assert!(diff < 0.02 * total, "a metre of drift changed {:.2}%", 100.0 * diff / total);
+    assert!(
+        diff < 0.02 * total,
+        "a metre of drift changed {:.2}%",
+        100.0 * diff / total
+    );
 }
