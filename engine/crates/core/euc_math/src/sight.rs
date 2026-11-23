@@ -16,8 +16,15 @@ pub struct SightVolume {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SightShape {
-    Sphere { radius: f32 },
-    Box { half_extents: Vec3, rotation: Quat },
+    Sphere {
+        radius: f32,
+    },
+    /// An oriented box. `rotation` is a unit quaternion: a non-unit one scales the box, and
+    /// [`SightVolume::is_valid`] refuses it.
+    Box {
+        half_extents: Vec3,
+        rotation: Quat,
+    },
 }
 
 impl SightShape {

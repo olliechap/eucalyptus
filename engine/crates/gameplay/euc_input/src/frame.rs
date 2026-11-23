@@ -881,7 +881,9 @@ fn check_names<'a>(kind: &str, names: impl Iterator<Item = &'a str>) -> Result<(
     let mut seen = std::collections::BTreeSet::new();
     for name in names {
         if name.is_empty() {
-            return Err(InputError::Encode(format!("a net {kind} has an empty name")));
+            return Err(InputError::Encode(format!(
+                "a net {kind} has an empty name"
+            )));
         }
         if name.contains('\0') {
             return Err(InputError::Encode(format!(
@@ -889,7 +891,9 @@ fn check_names<'a>(kind: &str, names: impl Iterator<Item = &'a str>) -> Result<(
             )));
         }
         if !seen.insert(name) {
-            return Err(InputError::Encode(format!("net {kind} {name} is named twice")));
+            return Err(InputError::Encode(format!(
+                "net {kind} {name} is named twice"
+            )));
         }
     }
     Ok(())

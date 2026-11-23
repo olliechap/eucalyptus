@@ -50,11 +50,9 @@ fn velocity_bits() -> Vec<u32> {
 fn strict_spawn_velocities_are_golden_bits() {
     euc_math::det::set_strict(true);
     let bits = velocity_bits();
-    let hash = bits
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        });
+    let hash = bits.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
     println!("bits {bits:08x?}\nhash {hash:016x}");
     assert_eq!(bits.len(), 30);
     assert_eq!(hash, GOLDEN, "{bits:08x?}");

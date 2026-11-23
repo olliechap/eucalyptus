@@ -205,13 +205,15 @@ pub struct VfxStats {
     /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
     /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
     /// importance ends its effect and is counted here too, as is an occluding event at a world
-    /// position with no owner, which nothing could stop.
+    /// position with no owner, which nothing could stop. So are an invalid occluder and one
+    /// past [`crate::MAX_OCCLUDERS`] (VFX-22).
     pub occluder_errors: u64,
     /// `SpawnVfx` events dropped since start because their effect is not loaded. Each was
     /// logged; the other events of the run still spawned.
     pub spawn_errors: u64,
-    /// Occluding effects running with no particles because the heap had no room for them: their
-    /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).
+    /// Occluding effects running with no particles because the heap, or the
+    /// `vfx.occluding_particles` cap (VFX-22), had no room for them: their volumes still block
+    /// sight, drawn in their flat colour (VFX-11 rule 2).
     pub unpainted_occluders: u32,
 }
 
@@ -752,6 +754,21 @@ impl VfxWorld {
         self.check_params(spawn.system, &spawn.params)?;
         if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
             return Err(VfxError::OccluderMismatch);
+        }
+        if let Some(occluder) = &spawn.occluder {
+            if !occluder.is_valid() {
+                return Err(VfxError::InvalidOccluder);
+            }
+            let running = self
+                .slots
+                .iter()
+                .filter(|slot| slot.live.as_ref().is_some_and(Instance::occluding))
+                .count();
+            if running >= crate::MAX_OCCLUDERS {
+                return Err(VfxError::TooManyOccluders {
+                    max: crate::MAX_OCCLUDERS,
+                });
+            }
         }
         let index = match self.free_slots.pop() {
             Some(index) => {
@@ -1380,6 +1397,18 @@ impl VfxWorld {
         let occluding = instance.occluding();
         let critical = occluding || instance.spawn.importance == VfxImportance::Critical;
         let lods: &[u8] = if occluding { &[0] } else { &[0, 1] };
+        // Occluding paint has its own fixed cap (VFX-22): over it the effect gets no particles
+        // and its volume draws in its flat colour, so the opacity is unchanged.
+        if occluding {
+            let full: u64 = self
+                .capacities_at(&self.systems[system_index], 1.0)
+                .iter()
+                .map(|c| *c as u64)
+                .sum();
+            if self.occluding_use + full > u64::from(self.settings.occluding_particles) {
+                return false;
+            }
+        }
         loop {
             for &lod in lods {
                 let capacities = if occluding {

@@ -1404,7 +1404,10 @@ fn a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged() {
     let keep = target.spawn();
     target.insert(keep, Hit(9)).unwrap();
     let before = target.snapshot_ron().unwrap();
-    assert!(matches!(target.restore_ron(&bad), Err(EcsError::Snapshot(_))));
+    assert!(matches!(
+        target.restore_ron(&bad),
+        Err(EcsError::Snapshot(_))
+    ));
     assert_eq!(target.snapshot_ron().unwrap(), before, "restore_ron");
     assert!(target.restore_ron_known(&bad).is_err());
     assert_eq!(target.snapshot_ron().unwrap(), before, "restore_ron_known");

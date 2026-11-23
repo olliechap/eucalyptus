@@ -207,10 +207,9 @@ impl std::fmt::Display for ImpactTableIssue {
             }
             Self::UnboundEffect(n) => write!(f, "no loaded effect is named {n:?}"),
             Self::UnboundDecals(n) => write!(f, "no decal set is named {n:?}"),
-            Self::TooLarge { what, count } => write!(
-                f,
-                "{count} {what} is more than {MAX_IMPACT_TABLE_ENTRIES}"
-            ),
+            Self::TooLarge { what, count } => {
+                write!(f, "{count} {what} is more than {MAX_IMPACT_TABLE_ENTRIES}")
+            }
         }
     }
 }

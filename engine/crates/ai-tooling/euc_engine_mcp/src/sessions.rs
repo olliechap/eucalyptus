@@ -1380,7 +1380,11 @@ mod tests {
             .unwrap();
         assert_eq!(Arc::strong_count(&part), 2);
         call(&mut registry, "session_close", json!({ "session": "s1" })).unwrap();
-        assert_eq!(Arc::strong_count(&part), 1, "the session's copy was dropped");
+        assert_eq!(
+            Arc::strong_count(&part),
+            1,
+            "the session's copy was dropped"
+        );
     }
 
     /// MCP-26: `ids` inside `with_session` fails at once with a named message, not a hang.

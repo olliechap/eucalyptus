@@ -5,15 +5,9 @@ use euc_rhi::*;
 
 use crate::util::*;
 
-/// Polls until the readback lands.
+/// Polls until the readback lands, bounded by [`READBACK_ROUNDS`] (RHI-29).
 fn take(device: &Device, readback: &mut Readback) -> Vec<u8> {
-    loop {
-        device.poll();
-        if let Some(result) = readback.try_take() {
-            return result.unwrap();
-        }
-        std::thread::yield_now();
-    }
+    until_landed(device, "the readback", || readback.try_take()).unwrap()
 }
 
 #[test]
@@ -311,14 +305,8 @@ fn readbacks_reuse_chunks() {
             assert_eq!(words(&take(&device, &mut readback)), want, "frame {frame}");
         }
         if let Some(mut read) = times.take() {
-            loop {
-                device.poll();
-                if let Some(result) = read.try_take() {
-                    assert_eq!(result.unwrap().len(), 2);
-                    break;
-                }
-                std::thread::yield_now();
-            }
+            let result = until_landed(&device, "the timestamp read", || read.try_take());
+            assert_eq!(result.unwrap().len(), 2);
         }
         for k in 0..4u64 {
             let size = 64 << ((frame + k) % 7);

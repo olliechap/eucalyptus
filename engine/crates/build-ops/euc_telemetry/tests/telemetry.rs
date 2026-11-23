@@ -178,12 +178,17 @@ fn a_batch_ingest_refuses_is_dropped_not_spooled() {
     let spool = Spool::open(&dir, 8).unwrap();
     let mut c = client(&server, Consent::Full, Some(spool.clone()));
     // A spooled batch that can never succeed, ahead of a good one.
-    spool.push(SpoolKind::Events, b"this is not a batch").unwrap();
+    spool
+        .push(SpoolKind::Events, b"this is not a batch")
+        .unwrap();
     start(&c, 0.0);
     let r = c.tick(0.0, ok).upload.unwrap();
     assert_eq!(r.rejected, 1, "{r:?}");
     assert_eq!((r.spool_sent, r.events_sent, r.spooled), (0, 1, 0), "{r:?}");
-    assert!(spool.pending().is_empty(), "the refused batch left the spool");
+    assert!(
+        spool.pending().is_empty(),
+        "the refused batch left the spool"
+    );
     assert_eq!(server.store().events().len(), 1);
     // A transport failure still spools, and the spooled batch goes next time.
     server.fail_next(1);
