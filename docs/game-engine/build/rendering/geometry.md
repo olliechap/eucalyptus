@@ -41,12 +41,16 @@
 - The impostor baker (GEOM-05, done): `euc_geometry_build::impostor` draws a mesh from a grid
   of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
   albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
-  cached cook step. Nothing draws an impostor yet (GEOM-16).
+  cached cook step.
+- Impostor rendering (GEOM-16, review): `Impostors` holds registered impostors and keyed,
+  fadeable groups of placements; `ImpostorFeature` draws each main view's placements into the
+  G-buffer as camera-facing quads that blend the three frames around the view with depth
+  parallax; `geo.imposters` live. The instance switch, shadows and volume are GEOM-22.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), impostor rendering (GEOM-16), the
+  raster, streamed pages, per-cell instance ranges (GEOM-09), impostors for placed instances and their shadows (GEOM-22), the
   other `geo.debug_view` values, the agent surface. Settings: 15 keys, 5 live, 2 more read.
 
 ## Work packages
@@ -1166,15 +1170,130 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-05, GEOM-13 | todo |
+| P4 | M | GEOM-05, GEOM-13 | review |
 
-**Scope.** Drawing cooked impostors (`MIMP`, GEOM-05): past its impostor distance an instance
-is one quad, the three frames around the view direction blended with depth parallax, written
-to the G-buffer so it is lit like a mesh; `geo.imposters` live; a CPU twin of the frame lookup
-against `frames_around`; world partition's `HlodImpostor` placements and foliage drawn through it.
+**Goal.** Cooked impostors (`MIMP`, GEOM-05) are drawn: a placed impostor is one quad that
+looks like the object from wherever the camera is, written to the G-buffer so it is lit,
+depth-tested and shadowed-onto like a mesh. World partition's level-2 HLOD impostors
+(`HlodImpostor`, WPART-20) can then be shown: the runtime takes placements in groups a caller
+keys and fades, as `HlodRuntime::shown` gives proxies with an opacity.
 
-**Spec.** Imposters; GEO-D7; task slicing step 10.
+**Split.** The outline held three pieces: drawing placements, switching a GPU scene instance
+(props, foliage) to its impostor past an impostor distance, and the HLOD draw. This WP is the
+first, the runtime every caller uses; the instance switch, shadow casting and GPU culling of
+placements at volume are **GEOM-22** (outline, below). The HLOD bridge (`HlodRuntime::shown` to
+`Impostors::set_group`, with the proxy meshes) belongs with world partition's render feature
+(WPART-27's viewport look); this WP gives it the API and a test of placements built from
+`HlodImpostor`'s fields, and adds no crate edge to world partition.
 
-Still open:
-- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+**Read first.** Module spec: Imposters, What to build item 19, GEO-D7, Rendering pipeline task
+slicing step 10. GEOM-05 above (the format: grid of directions, `frames_around`, the three
+planes). `euc_geometry_format/src/impostor.rs`; `euc_terrain_render/src/feature.rs` (a feature
+that writes the G-buffer at `VisibilityBuffer`); `euc_renderer/src/deferred.rs` (the G-buffer's
+targets). World partition build spec, WPART-09 and WPART-20.
 
+**Change.**
+- `euc_geometry/src/impostor.rs` (new), `lib.rs`: `Impostors`, `ImpostorFeature`, the WGSL.
+- `euc_geometry/Cargo.toml`: `euc_geometry_format` as a dependency (L0, the format the
+  runtime reads).
+- `euc_geometry/tests/impostor.rs` (new).
+- `geometry.settings.ron`: `geo.imposters` live.
+
+**API.**
+
+```rust
+pub struct ImpostorId(pub u32);
+pub struct ImpostorPlacement { impostor: ImpostorId, position: WorldPos, rotation: Quat, scale: Vec3 }
+impl ImpostorPlacement {
+    pub fn new(impostor: ImpostorId, position: WorldPos) -> Self;
+    /// HlodImpostor's fields: metres from `origin`, rotation x y z w, scale.
+    pub fn from_parts(impostor: ImpostorId, origin: WorldPos, position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Self;
+}
+#[derive(Clone)] pub struct Impostors; // shared table
+impl Impostors {
+    pub fn register(&self, impostor: Impostor) -> Result<ImpostorId, String>;
+    pub fn remove(&self, impostor: ImpostorId);
+    pub fn set_group(&self, key: u64, placements: Vec<ImpostorPlacement>) -> Result<(), String>;
+    pub fn set_opacity(&self, key: u64, opacity: f32); // screen-door fade, 0 to 1
+    pub fn remove_group(&self, key: u64);
+}
+pub struct ImpostorFeature; // RenderFeature "geometry.impostors"
+pub fn placement_frames(impostor: &Impostor, placement: &ImpostorPlacement, camera: WorldPos) -> [FrameWeight; 3];
+pub const IMPOSTOR_FRAMES_WGSL: &str; // the WGSL port of frames_around
+```
+
+**Steps.**
+1. Upload: each registered impostor's three planes as textures with every level (RGBA8, or
+   BC7 and BC5 where the adapter has BC; refused with a reason where it has not), and a small
+   uniform of its grid, layout, frame size, levels and bounds.
+2. Per main view: cull every placement's sphere against the frustum on the CPU, write the rest
+   (centre from the scene origin, world radius, rotation, scale, the group's opacity) into one
+   buffer the frame's views share, and draw each impostor's placements as one instanced draw
+   of a camera-facing quad at `VisibilityBuffer`, after the G-buffer's opaque draws.
+3. Vertex: the quad through the sphere's centre, wide enough for its outline under
+   perspective; the three frames around the direction to the camera in the object's space
+   (`impostor_frames`, the port of `frames_around`); the level whose texels are about a pixel.
+4. Fragment: the view ray in the object's space; per frame, meet the frame's plane, step once
+   to the depth the frame holds there (parallax), and read the three planes; blend by weight
+   and coverage; drop the pixel under half coverage or under the screen-door threshold of its
+   group's opacity; write base colour, the normal turned back to world space (inverse scale,
+   then rotation), roughness and metallic with the standard model, motion, id 0 (no GPU scene
+   instance, as terrain writes) and the blended surface's depth.
+5. `geo.imposters` turns the feature on and off.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- The shader's frame lookup against `frames_around` over 4,000 random directions, both layouts
+  and two grid sizes, away from grid lines (module rule 1).
+- An impostor of a flat-faced slab against the slab itself at 12 m, turned about a tilted axis
+  and scaled unevenly, at three headings: coverage IoU and the mean colour difference where both
+  draw.
+- Depth: a wall in front hides the impostor whole (the image equals the wall's); in front of a
+  wall it draws as when alone.
+- A group at opacity 0.5 covers about half its pixels, 0 none, 1 all again; `geo.imposters` off
+  draws nothing.
+- Placements from `HlodImpostor`-style parts land where expected; one behind the camera is
+  culled (counters); refusals (unknown impostor, zero scale, invalid impostor); removing an
+  impostor removes its placements.
+- `placement_frames` turns the camera into the object's space.
+
+**Settings.** `geo.imposters` (live). `geo.build.imposter_views` and
+`geo.build.imposter_atlas_px` are the bake's (GEOM-05).
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Review.** That the G-buffer an impostor writes is the standard model's (lit like a mesh),
+that depth is the surface's and not the quad's, and that the HLOD bridge needs no more than
+`set_group` and `set_opacity`.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe: the
+slab's impostor against the slab at three headings covers the same pixels with IoU 0.988, 0.987
+and 0.983 and differs by 2.1, 4.6 and 3.1 of 255 on average where both draw (bounds 0.9 and 12);
+at opacity 0.5 a group covers 3,028 of 6,052 pixels. The frame lookup agrees with `frames_around`
+on every compared direction (3,002 of 4,000; the rest lie within 0.001 of a grid line).
+- Provisional on: GEOM-05 (done), GEOM-13 (done).
+- Choices: the quad faces the camera and depth comes from the frames, so the quad's own plane
+  never shows; one parallax step per frame (the cost of a second sample) rather than a search;
+  CPU culling per view, which is enough for HLOD's placements (thousands) and is what GEOM-22's
+  GPU cull replaces at foliage scale; one draw per impostor kind with its own textures, rather
+  than an atlas array, because impostors differ in size and format; the fade is a screen-door
+  dither, as character rendering fades, so impostors stay in the opaque G-buffer; the id word is
+  0 because a placement is not a GPU scene instance. The pass runs at `VisibilityBuffer` with the
+  G-buffer, as terrain's does, so under the `visbuffer` pipeline it draws where terrain draws.
+- Still open: GEOM-22 (the instance switch at an impostor distance with a cross-fade, shadow
+  casting, GPU culling at volume); BC planes are uploaded but the tests bake RGBA8 (the BC7
+  encoder is the asset pipeline's); impostors draw no shadows yet.
+- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet. Now that it draws, look at a real tree's and building's impostor in a viewport against the mesh at the switch distance, and run `tests/impostor.rs` on real GPU hardware.
+
+### GEOM-22 Impostors for placed instances, shadows and volume
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-16, GEOM-15 | todo |
+
+**Scope.** Split from GEOM-16. A GPU scene instance with an impostor (props, foliage instance
+batches) is drawn as its impostor past its impostor distance (`InstanceCullData`, the cull
+handing the instance to the impostor path as GEOM-19 hands meshlet instances over by LOD), with
+a cross-fade at the switch; impostors cast shadows into shadow views (a depth-only variant of the
+G-buffer pass with the same coverage test); placements culled on the GPU into indirect draws
+when there are too many for the CPU (foliage at volume). Module spec: Imposters, GEO-D7; the
+per-instance `imposter_distance` and `IMPOSTER_ALLOWED` of the spec's `InstanceCullData`.
