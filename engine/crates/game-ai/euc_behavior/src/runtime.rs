@@ -37,9 +37,15 @@ pub struct BrainRuntime {
     pub rng: Rng,
     /// Recorded when the brain has `BrainFlags::DEBUG_TRACE`.
     pub trace: Vec<(u64, BtTrace)>,
-    /// State changes, as (tick, from leaf, to leaf).
+    /// The latest state changes, oldest first, as (tick, from leaf, to leaf): at most
+    /// [`MAX_KEPT_TRANSITIONS`], so a brain that changes state for a whole server session holds
+    /// a fixed amount (BEH-22). A think makes at most one, so the trace, which reads this tick's,
+    /// always finds it.
     pub transitions: Vec<(u64, u16, u16)>,
 }
+
+/// The most state changes a [`BrainRuntime`] keeps.
+pub const MAX_KEPT_TRANSITIONS: usize = 16;
 
 impl Component for BrainRuntime {}
 
@@ -150,6 +156,10 @@ pub fn think(asset: &BrainAsset, registry: &BtTaskRegistry, p: ThinkParts<'_>) -
                         if let Some(t) = m.states[usize::from(*s)].tree {
                             runtime.trees[usize::from(t)] = asset.trees[usize::from(t)].new_state();
                         }
+                    }
+                    if runtime.transitions.len() >= MAX_KEPT_TRANSITIONS {
+                        let over = runtime.transitions.len() + 1 - MAX_KEPT_TRANSITIONS;
+                        runtime.transitions.drain(..over);
                     }
                     runtime.transitions.push((tick, leaf, new_leaf));
                     runtime.leaf = Some(new_leaf);

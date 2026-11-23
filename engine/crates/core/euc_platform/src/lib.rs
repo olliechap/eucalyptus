@@ -79,7 +79,9 @@ pub use raw_mouse::{
     RawOpener, RawSink, RawSource, BACKLOG_LIMIT,
 };
 pub use stop::{install_stop_signals, stop_requested, StopSignal};
-pub use storage::{known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded};
+pub use storage::{
+    known_dir, load_or_quarantine, read_file, write_atomic, KnownDir, Loaded, MAX_SAVE_BYTES,
+};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{

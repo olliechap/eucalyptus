@@ -43,6 +43,9 @@ pub const TERRAIN_SHADOW_PASS: &str = "terrain.shadow_depth";
 const LOD_RANGES_M: &str = "terrain.lod_ranges_m";
 const MORPH_RATIO: &str = "terrain.morph_ratio";
 const TILE_POOL_SLOTS: &str = "terrain.tile_pool_slots";
+
+/// The most tiles the GPU pool can hold: its textures' array layers are counted in 16 bits.
+pub const MAX_POOL_SLOTS: u32 = u16::MAX as u32;
 const LAYER_MAP_SIZE: &str = "terrain.layer_map_size";
 /// The settings the feature reads.
 pub const KEYS: &[&str] = &[LOD_RANGES_M, MORPH_RATIO, TILE_POOL_SLOTS, LAYER_MAP_SIZE];
@@ -155,7 +158,8 @@ pub enum TerrainDebugView {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TerrainRenderConfig {
     /// Tiles the GPU pool holds (`terrain.tile_pool_slots`). Fixed once the feature is
-    /// registered.
+    /// registered. The pool is one texture array, so the feature holds it to
+    /// 2..=[`MAX_POOL_SLOTS`].
     pub pool_slots: u32,
     pub lod: LodConfig,
     pub debug_view: TerrainDebugView,
@@ -372,7 +376,8 @@ pub struct TerrainFeature {
     uploads: Vec<Upload>,
     /// The world's layer table, as of the last sync.
     layers: Vec<TerrainLayer>,
-    seen_revision: Option<u64>,
+    /// The [`Terrain::instance_id`] and [`Terrain::revision`] of the last sync.
+    seen: Option<(u64, u64)>,
     dropped: u64,
     gpu: Option<Gpu>,
     window: Window,
@@ -390,7 +395,9 @@ impl TerrainFeature {
         Self::with_runtime(Some(runtime), config)
     }
 
-    fn with_runtime(runtime: Option<SharedRuntime>, config: TerrainRenderConfig) -> Self {
+    fn with_runtime(runtime: Option<SharedRuntime>, mut config: TerrainRenderConfig) -> Self {
+        // A slot past the pool's last array layer would be written out of bounds.
+        config.pool_slots = config.pool_slots.clamp(2, MAX_POOL_SLOTS);
         TerrainFeature {
             runtime,
             surface: TerrainSurface::new(config.layer_map_size),
@@ -402,7 +409,7 @@ impl TerrainFeature {
             next_slot: 0,
             uploads: Vec::new(),
             layers: Vec::new(),
-            seen_revision: None,
+            seen: None,
             dropped: 0,
             gpu: None,
             window: Window::default(),
@@ -475,14 +482,20 @@ impl TerrainFeature {
         self.dropped
     }
 
-    /// Brings the pool in line with `terrain`'s resident tiles. Does nothing when the
-    /// terrain has not changed since the last call; `extract` calls it with the world's
-    /// `Terrain` resource.
+    /// Brings the pool in line with `terrain`'s resident tiles. Does nothing when it is the
+    /// same terrain as last time and it has not changed since; `extract` calls it with the
+    /// world's `Terrain` resource. Another terrain (a replaced resource) is mirrored afresh,
+    /// whatever its revision.
     pub fn sync(&mut self, terrain: &Terrain) {
-        if self.seen_revision == Some(terrain.revision()) && self.grid == *terrain.grid() {
+        let seen = (terrain.instance_id(), terrain.revision());
+        if self.seen == Some(seen) && self.grid == *terrain.grid() {
             return;
         }
-        self.seen_revision = Some(terrain.revision());
+        if self.seen.map(|(instance, _)| instance) != Some(seen.0) {
+            // Tile revisions are counted per terrain, so none of the pool can be kept.
+            self.clear_pool();
+        }
+        self.seen = Some(seen);
         self.grid = *terrain.grid();
         if self.layers != terrain.layers() {
             self.layers = terrain.layers().to_vec();
@@ -539,6 +552,26 @@ impl TerrainFeature {
                 },
             );
         }
+    }
+
+    /// Forgets every pooled tile, so the next sync stages each resident tile again.
+    fn clear_pool(&mut self) {
+        self.pooled.clear();
+        self.free_slots.clear();
+        self.next_slot = 0;
+        self.uploads.clear();
+        self.seen = None;
+    }
+
+    /// Fixes the pool's size as the GPU pool is made. A sync before then may have handed out
+    /// slots a smaller pool lacks (a setting changed in between): the mirror starts again.
+    fn settle_pool_slots(&mut self) -> u32 {
+        let pool_slots = self.config.pool_slots.clamp(2, MAX_POOL_SLOTS);
+        self.config.pool_slots = pool_slots;
+        if self.next_slot > pool_slots {
+            self.clear_pool();
+        }
+        pool_slots
     }
 
     /// Picks this frame's window around `eye` and fills the tile table and each slot's
@@ -857,8 +890,7 @@ impl RenderFeature for TerrainFeature {
         let depth = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
 
         // At least two layers, so the textures are arrays.
-        let pool_slots = self.config.pool_slots.clamp(2, u32::from(u16::MAX));
-        self.config.pool_slots = pool_slots;
+        let pool_slots = self.settle_pool_slots();
         let pool = |label: &str, side: u32, format: Format| {
             device.create_texture(
                 &TextureDesc::d2(
@@ -1321,6 +1353,55 @@ mod tests {
         assert_eq!((again.min_m, again.max_m), (15.0, 15.0));
         assert!(again.slot < 2 && f.free_slots.len() == 1);
         assert_eq!(f.next_slot, 2);
+    }
+
+    #[test]
+    fn a_replaced_terrain_of_equal_revision_is_mirrored_afresh() {
+        let mut old = Terrain::new(grid());
+        old.insert_tile(tile(8, 8, 129, |_, _| 0)).unwrap();
+        old.insert_tile(tile(9, 8, 129, |_, _| 0)).unwrap();
+        let mut new = Terrain::new(grid());
+        new.insert_tile(tile(3, 4, 129, |_, _| 400)).unwrap();
+        new.insert_tile(tile(9, 8, 129, |_, _| 400)).unwrap();
+        assert_eq!(old.revision(), new.revision());
+        assert_eq!(
+            old.tile_revision(CellId::new(0, 9, 8, 0).unwrap()),
+            new.tile_revision(CellId::new(0, 9, 8, 0).unwrap())
+        );
+        let mut f = feature(8);
+        f.sync(&old);
+        f.uploads.clear();
+        f.sync(&new);
+        // Both of the new terrain's tiles are staged, the shared cell's too; the old ones left.
+        let cells: Vec<CellId> = f.pooled.keys().copied().collect();
+        assert_eq!(cells, new.resident_cells());
+        assert_eq!(f.uploads.len(), 2);
+        let shared = f.pooled[&CellId::new(0, 9, 8, 0).unwrap()];
+        assert_eq!((shared.min_m, shared.max_m), (15.0, 15.0));
+        assert_eq!(f.next_slot, 2);
+        // A clone is another terrain too.
+        f.uploads.clear();
+        f.sync(&new.clone());
+        assert_eq!(f.uploads.len(), 2);
+    }
+
+    #[test]
+    fn the_pool_never_has_more_slots_than_its_array_layers() {
+        assert_eq!(feature(u32::MAX).config().pool_slots, MAX_POOL_SLOTS);
+        assert_eq!(feature(0).config().pool_slots, 2);
+        // A sync before register that handed out slots the pool then lacks is forgotten.
+        let mut terrain = Terrain::new(grid());
+        for cx in 0..4 {
+            terrain.insert_tile(tile(cx, 0, 129, |_, _| 0)).unwrap();
+        }
+        let mut f = feature(4);
+        f.sync(&terrain);
+        assert_eq!(f.next_slot, 4);
+        f.config.pool_slots = 2;
+        assert_eq!(f.settle_pool_slots(), 2);
+        f.sync(&terrain);
+        assert_eq!((f.pooled_tiles(), f.dropped_tiles()), (2, 2));
+        assert!(f.pooled.values().all(|pooled| pooled.slot < 2));
     }
 
     #[test]

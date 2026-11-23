@@ -17,7 +17,8 @@ use crate::AudioError;
 pub trait StreamDecoder: Send + 'static {
     fn format(&self) -> StreamFormat;
     /// Fills `out` with interleaved samples, whole frames only, and returns the frames
-    /// written. `Ok(0)` is the end of the media.
+    /// written. `Ok(0)` is the end of the media. `decode` must return the same frames however
+    /// `out` is sized; the soak's bit-identical guarantee depends on it.
     fn decode(&mut self, out: &mut [f32]) -> Result<usize, AudioError>;
     /// The next decode starts at `frame`, to the sample.
     fn seek(&mut self, frame: u64) -> Result<(), AudioError>;
@@ -48,14 +49,16 @@ pub fn encode_media(
     euc_audio_codec::encode_media(codec, samples, channels, sample_rate).map_err(decode_error)
 }
 
-/// Decodes all of encoded media to interleaved f32.
+/// Decodes all of encoded media to interleaved f32: at most
+/// `euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES` samples, as the codec's own whole decode (AUD-17).
 pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError> {
     let format = media_format(bytes)?;
     let mut decoder = open_decoder(Arc::from(bytes))?;
     let total = usize::try_from(format.frames)
         .ok()
         .and_then(|f| f.checked_mul(format.channels))
-        .ok_or_else(|| bad("media too long to decode at once"))?;
+        .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
+        .ok_or_else(|| bad("media too long to decode at once; stream it"))?;
     let mut out = vec![0.0; total];
     let mut at = 0;
     while at < total {
