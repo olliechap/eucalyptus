@@ -33,6 +33,11 @@ pub struct StreamingStats {
     pub proxies_shown: u32,
     /// Entities cells have spawned and not despawned.
     pub live_entities: u32,
+    /// Live cells with an arena, and what their arenas hold: bytes handed out and bytes
+    /// committed and charged to `MemTag::World` (WPART-22).
+    pub cell_arenas: u32,
+    pub cell_arena_used_bytes: u64,
+    pub cell_arena_committed_bytes: u64,
     /// Content cells in range of a source and not active, this tick.
     pub pop_ins_now: u32,
     /// Of those, the ones with no proxy on screen either, this tick.
