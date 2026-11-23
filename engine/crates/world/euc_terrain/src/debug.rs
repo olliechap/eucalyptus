@@ -111,7 +111,9 @@ impl Terrain {
                         TerrainDebugView::Slope => {
                             sample.normal.y.clamp(-1.0, 1.0).acos().to_degrees()
                         }
-                        TerrainDebugView::Layer => sample.layer.map_or(f32::NAN, |l| f32::from(l.0)),
+                        TerrainDebugView::Layer => {
+                            sample.layer.map_or(f32::NAN, |l| f32::from(l.0))
+                        }
                         TerrainDebugView::Weight(layer) => self.weight_at(pos, layer),
                         TerrainDebugView::Surface => {
                             self.surface_at(pos).map_or(f32::NAN, f32::from)

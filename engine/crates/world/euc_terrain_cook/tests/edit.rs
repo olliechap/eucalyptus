@@ -9,8 +9,8 @@ use euc_terrain::{
 };
 use euc_terrain_cook::forest::{forest_document, FOREST_MEADOW, FOREST_ROAD, FOREST_ROCK};
 use euc_terrain_cook::{
-    decode_edits, draw_splines, encode_edits, BrushOp, BrushStroke, ScatterExclusion,
-    StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit,
+    decode_edits, draw_splines, encode_edits, BrushOp, BrushStroke, ScatterExclusion, StrokeSample,
+    TerrainCookError, TerrainDocument, TerrainEdit,
 };
 
 /// A small deterministic generator for the property tests (splitmix64).
@@ -46,7 +46,11 @@ fn stroke(op: BrushOp, samples: &[(f64, f64)], radius_m: f32, strength: f32) -> 
         op,
         samples: samples
             .iter()
-            .map(|&(x, z)| StrokeSample { x, z, pressure: 1.0 })
+            .map(|&(x, z)| StrokeSample {
+                x,
+                z,
+                pressure: 1.0,
+            })
             .collect(),
         radius_m,
         falloff: 0.5,
@@ -111,7 +115,7 @@ fn random_strokes_then_undo_give_the_sources_back_bit_for_bit() {
             Err(err) => panic!("{err}"),
         }
         // Undo now and then, so undo meets every kind of state.
-        if rng.next() % 5 == 0 && doc.undo().is_some() {
+        if rng.next().is_multiple_of(5) && doc.undo().is_some() {
             applied -= 1;
         }
     }
@@ -158,7 +162,10 @@ fn a_raise_lifts_the_ground_under_the_brush_and_only_there() {
     doc.recook(&mut terrain, &mut foliage).unwrap();
     let at = |x: f64, z: f64| WorldPos(DVec3::new(x, 0.0, z));
     let (centre, far) = (at(64.0, 64.0), at(200.0, 200.0));
-    let (h0, f0) = (terrain.sample(centre).height_m, terrain.sample(far).height_m);
+    let (h0, f0) = (
+        terrain.sample(centre).height_m,
+        terrain.sample(far).height_m,
+    );
     let receipt = doc
         .apply(stroke(BrushOp::Raise, &[(64.0, 64.0)], 10.0, 5.0))
         .unwrap();
@@ -217,7 +224,10 @@ fn removing_the_road_gives_back_the_ground_as_authored() {
     let with_road = doc.cook_all_tiles().unwrap();
     let receipt = doc.apply(TerrainEdit::RemoveSpline { id: 1 }).unwrap();
     assert!(receipt.stale_tiles > 0);
-    assert_eq!(doc.cook_all_tiles().unwrap(), no_road.cook_all_tiles().unwrap());
+    assert_eq!(
+        doc.cook_all_tiles().unwrap(),
+        no_road.cook_all_tiles().unwrap()
+    );
     assert_ne!(doc.cook_all_tiles().unwrap(), with_road);
     doc.undo().unwrap();
     assert_eq!(doc.cook_all_tiles().unwrap(), with_road);
@@ -247,8 +257,7 @@ fn a_ninth_layer_is_refused_and_nothing_changes() {
             [0.5, 0.5, 0.5],
         ));
     }
-    let mut doc =
-        TerrainDocument::new(forest.sources().clone(), layers, Vec::new(), None).unwrap();
+    let mut doc = TerrainDocument::new(forest.sources().clone(), layers, Vec::new(), None).unwrap();
     let cell = doc.sources().cells().next().unwrap();
     let min = cell.bounds(doc.grid()).min.0;
     // Paint new layers one by one in different places until the tile would hold nine.
@@ -312,8 +321,16 @@ fn bad_strokes_are_refused_with_nothing_changed() {
         edit(&|s| s.samples[0].x = f64::NAN),
         edit(&|s| s.samples[0].pressure = 1.5),
         edit(&|s| s.op = BrushOp::Smooth),
-        edit(&|s| s.op = BrushOp::Flatten { height_m: f32::INFINITY }),
-        edit(&|s| s.op = BrushOp::Paint { layer: TerrainLayerId(77) }),
+        edit(&|s| {
+            s.op = BrushOp::Flatten {
+                height_m: f32::INFINITY,
+            }
+        }),
+        edit(&|s| {
+            s.op = BrushOp::Paint {
+                layer: TerrainLayerId(77),
+            }
+        }),
     ]
     .into_iter()
     .enumerate()
@@ -323,7 +340,11 @@ fn bad_strokes_are_refused_with_nothing_changed() {
             assert!(bad.1.is_ok());
             continue;
         }
-        assert!(matches!(bad.1, Err(TerrainCookError::BadEdit(_))), "{}", bad.0);
+        assert!(
+            matches!(bad.1, Err(TerrainCookError::BadEdit(_))),
+            "{}",
+            bad.0
+        );
     }
     doc.undo().unwrap();
     assert!(same_sources(&doc, &before));
@@ -349,7 +370,14 @@ fn holes_are_cut_and_filled() {
     assert!((20..=40).contains(&holes), "{holes}");
     let mut draw = DebugDraw::new();
     let origin = WorldPos(DVec3::new(min.x, 0.0, min.z));
-    let lines = draw_tiles(&terrain, [x - 8.0, z - 8.0], [x + 8.0, z + 8.0], true, origin, &mut draw);
+    let lines = draw_tiles(
+        &terrain,
+        [x - 8.0, z - 8.0],
+        [x + 8.0, z + 8.0],
+        true,
+        origin,
+        &mut draw,
+    );
     // The outline is 4 × 16 lines; each hole is two more.
     assert_eq!(lines, 64 + 2 * terrain_holes(&terrain, cell));
     doc.apply(stroke(BrushOp::Hole { cut: false }, &[(x, z)], 6.0, 1.0))
@@ -458,14 +486,29 @@ fn foliage_edits_cook_the_same_as_a_whole_world_cook_and_undo() {
     let report = doc.recook(&mut terrain, &mut foliage).unwrap();
     assert!(report.tiles.is_empty() && !report.foliage.is_empty());
     // The region cook equals a whole-world cook of the edited document.
-    let whole = doc.foliage_scatter().unwrap().unwrap().cook_all(&terrain).unwrap();
+    let whole = doc
+        .foliage_scatter()
+        .unwrap()
+        .unwrap()
+        .cook_all(&terrain)
+        .unwrap();
     for data in &whole {
-        assert_eq!(foliage.cell(data.cell), data.instances.as_slice(), "{}", data.cell);
+        assert_eq!(
+            foliage.cell(data.cell),
+            data.instances.as_slice(),
+            "{}",
+            data.cell
+        );
     }
     // Nothing grows in the erased square.
     let grid = DebugGrid::over(zone.min, zone.max, 10.0).unwrap();
     let mut values = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Density(None), &grid, Some(&foliage), &mut values);
+    terrain.debug_grid(
+        TerrainDebugView::Density(None),
+        &grid,
+        Some(&foliage),
+        &mut values,
+    );
     assert_eq!(values, vec![0.0; 9]);
     // Undo both: the foliage is what it was.
     doc.undo().unwrap();
@@ -480,7 +523,9 @@ fn foliage_edits_cook_the_same_as_a_whole_world_cook_and_undo() {
         }))
         .is_err());
     // A document without foliage refuses foliage edits.
-    assert!(bare(1).apply(TerrainEdit::PlaceFoliage(vec![tree])).is_err());
+    assert!(bare(1)
+        .apply(TerrainEdit::PlaceFoliage(vec![tree]))
+        .is_err());
 }
 
 #[test]
@@ -508,19 +553,35 @@ fn debug_views_read_the_cooked_ground() {
     }
     // Weights: where the road runs, the road layer is heavy; layers read 0 to 1.
     let mut weights = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Weight(FOREST_ROAD), &grid, None, &mut weights);
-    assert!(weights.iter().filter(|v| !v.is_nan()).all(|v| (0.0..=1.0).contains(v)));
+    terrain.debug_grid(
+        TerrainDebugView::Weight(FOREST_ROAD),
+        &grid,
+        None,
+        &mut weights,
+    );
+    assert!(weights
+        .iter()
+        .filter(|v| !v.is_nan())
+        .all(|v| (0.0..=1.0).contains(v)));
     assert!(weights.iter().any(|v| *v > 0.9));
     let mut layers = Vec::new();
     terrain.debug_grid(TerrainDebugView::Layer, &grid, None, &mut layers);
     assert!(layers.contains(&f32::from(FOREST_ROAD.0)));
     let mut slopes = Vec::new();
     terrain.debug_grid(TerrainDebugView::Slope, &grid, None, &mut slopes);
-    assert!(slopes.iter().filter(|v| !v.is_nan()).all(|v| (0.0..90.0).contains(v)));
+    assert!(slopes
+        .iter()
+        .filter(|v| !v.is_nan())
+        .all(|v| (0.0..90.0).contains(v)));
     // Density over the whole forest is its instances over its area.
     let whole = DebugGrid::over([0.0, 0.0], [256.0, 256.0], 64.0).unwrap();
     let mut density = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Density(None), &whole, Some(&foliage), &mut density);
+    terrain.debug_grid(
+        TerrainDebugView::Density(None),
+        &whole,
+        Some(&foliage),
+        &mut density,
+    );
     let counted: f64 = density.iter().map(|d| f64::from(*d) * 64.0 * 64.0).sum();
     assert!((counted - foliage.len() as f64).abs() < 1.0, "{counted}");
     // Spline lines: three lines (centre and edges) every 4 m of road.
@@ -528,7 +589,7 @@ fn debug_views_read_the_cooked_ground() {
     let roads = doc.road_curves().unwrap();
     let n = draw_splines(&roads, WorldPos(DVec3::new(0.0, 0.0, 0.0)), &mut draw);
     let length = roads[0].length_m();
-    assert!(n > 0 && n % 3 == 0);
+    assert!(n > 0 && n.is_multiple_of(3));
     assert!((n / 3) as f32 >= length / 4.5, "{n} lines for {length} m");
     // Too many points, or a bad box, is no grid.
     assert!(DebugGrid::over([0.0, 0.0], [1e5, 1e5], 0.25).is_none());

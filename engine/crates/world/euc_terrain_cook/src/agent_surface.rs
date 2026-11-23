@@ -20,9 +20,9 @@ use euc_diagnostics::DebugDraw;
 use euc_ecs::{Resource, World};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_terrain::{
-    draw_tiles, DebugGrid, FoliageInstances, FoliagePlacement, LaneDesc, LaneDirection,
-    LaneKind, RoadProfile, SamplePrecision, SplineKind, SplinePoint, SplineRoad, Terrain,
-    TerrainDebugView, TerrainLayerId,
+    draw_tiles, DebugGrid, FoliageInstances, FoliagePlacement, LaneDesc, LaneDirection, LaneKind,
+    RoadProfile, SamplePrecision, SplineKind, SplinePoint, SplineRoad, Terrain, TerrainDebugView,
+    TerrainLayerId,
 };
 use euc_world::CellId;
 use serde_json::{json, Map, Value};
@@ -30,8 +30,7 @@ use std::sync::Arc;
 
 use crate::{
     draw_splines, encode_edits, forest::forest_document, BrushOp, BrushStroke, EditReceipt,
-    RecookReport, ScatterExclusion, StrokeSample, TerrainCookError, TerrainDocument,
-    TerrainEdit,
+    RecookReport, ScatterExclusion, StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit,
 };
 
 /// The invariants of this namespace (module spec, "Invariants to put in every prompt").
@@ -124,7 +123,9 @@ fn recook(world: &mut World) -> Result<RecookReport, ToolError> {
     let mut terrain = world
         .remove_resource::<Terrain>()
         .ok_or_else(|| ToolError::failed("the session's Terrain resource is gone"))?;
-    let mut foliage = world.remove_resource::<FoliageInstances>().unwrap_or_default();
+    let mut foliage = world
+        .remove_resource::<FoliageInstances>()
+        .unwrap_or_default();
     let result = match world.resource_mut::<SessionTerrain>() {
         Some(session) => session.document.recook(&mut terrain, &mut foliage),
         None => Ok(RecookReport::default()),
@@ -195,7 +196,11 @@ fn number(object: &Map<String, Value>, key: &str, pointer: &str) -> Result<Optio
     }
 }
 
-fn required_number(object: &Map<String, Value>, key: &str, pointer: &str) -> Result<f64, ToolError> {
+fn required_number(
+    object: &Map<String, Value>,
+    key: &str,
+    pointer: &str,
+) -> Result<f64, ToolError> {
     number(object, key, pointer)?
         .ok_or_else(|| ToolError::invalid(format!("{pointer}/{key}"), "required"))
 }
@@ -235,7 +240,12 @@ fn report_json(report: &RecookReport, world: &World) -> Value {
 }
 
 /// Applies an edit, cooks again unless `recook` is false, and says what happened.
-fn edit(world: &mut World, id: &str, args: Args<'_>, edit: TerrainEdit) -> Result<Value, ToolError> {
+fn edit(
+    world: &mut World,
+    id: &str,
+    args: Args<'_>,
+    edit: TerrainEdit,
+) -> Result<Value, ToolError> {
     let session = world
         .resource_mut::<SessionTerrain>()
         .ok_or_else(|| no_terrain(id))?;
@@ -297,7 +307,12 @@ fn info(world: &World, id: &str) -> Result<Value, ToolError> {
         let r = [b.min.0.x, b.min.0.z, b.max.0.x, b.max.0.z];
         Some(match acc {
             None => r,
-            Some(a) => [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])],
+            Some(a) => [
+                a[0].min(r[0]),
+                a[1].min(r[1]),
+                a[2].max(r[2]),
+                a[3].max(r[3]),
+            ],
         })
     });
     let layers: Vec<Value> = document
@@ -312,7 +327,9 @@ fn info(world: &World, id: &str) -> Result<Value, ToolError> {
         .collect();
     let splines: Vec<Value> = document.splines().map(spline_json).collect();
     let foliage = document.foliage().map(|f| {
-        let instances = world.resource::<FoliageInstances>().map_or(0, FoliageInstances::len);
+        let instances = world
+            .resource::<FoliageInstances>()
+            .map_or(0, FoliageInstances::len);
         json!({
             "types": f.types.iter().enumerate().map(|(i, t)| json!({
                 "type": i, "name": t.name, "tier": format!("{:?}", t.tier),
@@ -365,7 +382,10 @@ fn kind_name(kind: SplineKind) -> &'static str {
 fn sample(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolError> {
     let terrain = terrain_of(world, id)?;
     let Some(Value::Array(points)) = args.get("points") else {
-        return Err(ToolError::invalid("/points", "expected a list of [x, y, z]"));
+        return Err(ToolError::invalid(
+            "/points",
+            "expected a list of [x, y, z]",
+        ));
     };
     if points.is_empty() || points.len() > MAX_POINTS {
         return Err(ToolError::invalid("/points", "expected 1 to 1,000 points"));
@@ -458,7 +478,10 @@ fn stroke(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
         }
     };
     let Some(Value::Array(points)) = args.get("samples") else {
-        return Err(ToolError::invalid("/samples", "expected a list of [x, z] or [x, z, pressure]"));
+        return Err(ToolError::invalid(
+            "/samples",
+            "expected a list of [x, z] or [x, z, pressure]",
+        ));
     };
     let mut samples = Vec::with_capacity(points.len());
     for (at, point) in points.iter().enumerate() {
@@ -498,16 +521,27 @@ fn parse_spline(value: Option<&Value>) -> Result<SplineRoad, ToolError> {
         "river" => SplineKind::River,
         "path" => SplineKind::Path,
         "rail" => SplineKind::Rail,
-        _ => return Err(ToolError::invalid("/spline/kind", "expected road, river, path or rail")),
+        _ => {
+            return Err(ToolError::invalid(
+                "/spline/kind",
+                "expected road, river, path or rail",
+            ))
+        }
     };
     let Some(Value::Array(list)) = object.get("points") else {
-        return Err(ToolError::invalid("/spline/points", "expected a list of points"));
+        return Err(ToolError::invalid(
+            "/spline/points",
+            "expected a list of points",
+        ));
     };
     let mut points = Vec::with_capacity(list.len());
     for (at, point) in list.iter().enumerate() {
         let pointer = format!("/spline/points/{at}");
         let Some(p) = point.as_object() else {
-            return Err(ToolError::invalid(pointer, "expected { pos, width_m, bank_rad? }"));
+            return Err(ToolError::invalid(
+                pointer,
+                "expected { pos, width_m, bank_rad? }",
+            ));
         };
         points.push(SplinePoint {
             pos: parse_pos(p.get("pos"), &format!("{pointer}/pos"))?,
@@ -518,14 +552,21 @@ fn parse_spline(value: Option<&Value>) -> Result<SplineRoad, ToolError> {
     let mut lanes = Vec::new();
     if let Some(list) = object.get("lanes") {
         let Some(list) = list.as_array() else {
-            return Err(ToolError::invalid("/spline/lanes", "expected a list of lanes"));
+            return Err(ToolError::invalid(
+                "/spline/lanes",
+                "expected a list of lanes",
+            ));
         };
         for (at, lane) in list.iter().enumerate() {
             let pointer = format!("/spline/lanes/{at}");
             let Some(l) = lane.as_object() else {
                 return Err(ToolError::invalid(pointer, "expected a lane object"));
             };
-            let direction = match l.get("direction").and_then(Value::as_str).unwrap_or("forward") {
+            let direction = match l
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("forward")
+            {
                 "forward" => LaneDirection::Forward,
                 "backward" => LaneDirection::Backward,
                 "both" => LaneDirection::Both,
@@ -578,26 +619,36 @@ fn parse_spline(value: Option<&Value>) -> Result<SplineRoad, ToolError> {
             Some(v) => v
                 .as_i64()
                 .and_then(|p| i16::try_from(p).ok())
-                .ok_or_else(|| ToolError::invalid("/spline/priority", "expected -32768 to 32767"))?,
+                .ok_or_else(|| {
+                    ToolError::invalid("/spline/priority", "expected -32768 to 32767")
+                })?,
         },
     })
 }
 
 fn place_foliage(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, ToolError> {
     let Some(Value::Array(list)) = args.get("placements") else {
-        return Err(ToolError::invalid("/placements", "expected a list of placements"));
+        return Err(ToolError::invalid(
+            "/placements",
+            "expected a list of placements",
+        ));
     };
     let mut placements = Vec::with_capacity(list.len());
     for (at, item) in list.iter().enumerate() {
         let pointer = format!("/placements/{at}");
         let Some(p) = item.as_object() else {
-            return Err(ToolError::invalid(pointer, "expected { type, pos, yaw_deg?, scale? }"));
+            return Err(ToolError::invalid(
+                pointer,
+                "expected { type, pos, yaw_deg?, scale? }",
+            ));
         };
         let type_index = p
             .get("type")
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
-            .ok_or_else(|| ToolError::invalid(format!("{pointer}/type"), "expected a type index"))?;
+            .ok_or_else(|| {
+                ToolError::invalid(format!("{pointer}/type"), "expected a type index")
+            })?;
         let yaw = number(p, "yaw_deg", &pointer)?.unwrap_or(0.0) as f32;
         placements.push(FoliagePlacement {
             type_index,
@@ -611,9 +662,7 @@ fn place_foliage(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, T
 
 fn history(world: &World, id: &str) -> Result<Value, ToolError> {
     let document = document_of(world, id)?;
-    let row = |(edit_id, edit): (crate::EditId, &TerrainEdit)| {
-        json!({ "edit": edit_id.0, "kind": edit.kind(), "summary": summary(edit) })
-    };
+    let row = |(edit_id, edit): (crate::EditId, &TerrainEdit)| json!({ "edit": edit_id.0, "kind": edit.kind(), "summary": summary(edit) });
     Ok(json!({
         "undo": document.history().map(row).collect::<Vec<_>>(),
         "redo": document.redo_list().map(row).collect::<Vec<_>>(),
@@ -630,7 +679,12 @@ fn summary(edit: &TerrainEdit) -> String {
             s.samples.len()
         ),
         TerrainEdit::PlaceSpline(s) => {
-            format!("{} {} through {} points", kind_name(s.kind), s.id, s.points.len())
+            format!(
+                "{} {} through {} points",
+                kind_name(s.kind),
+                s.id,
+                s.points.len()
+            )
         }
         TerrainEdit::RemoveSpline { id } => format!("spline {id} removed"),
         TerrainEdit::PlaceFoliage(p) => format!("{} instances placed", p.len()),
@@ -682,7 +736,12 @@ fn debug_view(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
             )
         })?;
     let mut values = Vec::new();
-    terrain.debug_grid(view, &grid, world.resource::<FoliageInstances>(), &mut values);
+    terrain.debug_grid(
+        view,
+        &grid,
+        world.resource::<FoliageInstances>(),
+        &mut values,
+    );
     let known: Vec<f32> = values.iter().copied().filter(|v| !v.is_nan()).collect();
     let stats = (!known.is_empty()).then(|| {
         let lo = known.iter().copied().fold(f32::INFINITY, f32::min);
@@ -726,10 +785,16 @@ fn debug_lines(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolErr
             .into_iter()
             .filter(|r| {
                 let b = r.bounds();
-                b.max.0.x >= min[0] && b.min.0.x <= max[0] && b.max.0.z >= min[1] && b.min.0.z <= max[1]
+                b.max.0.x >= min[0]
+                    && b.min.0.x <= max[0]
+                    && b.max.0.z >= min[1]
+                    && b.min.0.z <= max[1]
             })
             .collect();
-        counts.insert("splines".into(), json!(draw_splines(&near, origin, &mut draw)));
+        counts.insert(
+            "splines".into(),
+            json!(draw_splines(&near, origin, &mut draw)),
+        );
     }
     let lines = draw.lines();
     let r = |v: f32| f64::from((v * 1000.0).round()) / 1000.0;
@@ -1024,7 +1089,12 @@ impl AgentSurface for TerrainSurface {
         ]
     }
 
-    fn call(&mut self, tool: &str, args: Args<'_>, _: &CallContext) -> Result<ToolOutput, ToolError> {
+    fn call(
+        &mut self,
+        tool: &str,
+        args: Args<'_>,
+        _: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
         let id = args.required_str("session")?.to_string();
         let value = self.sessions.with_session(&id, |session| {
             let world = world_of(session)?;
@@ -1048,7 +1118,12 @@ impl AgentSurface for TerrainSurface {
                 "terrain_foliage_place" => place_foliage(world, &id, args),
                 "terrain_foliage_erase" => {
                     let (min, max) = rect(args)?;
-                    edit(world, &id, args, TerrainEdit::EraseFoliage(ScatterExclusion { min, max }))
+                    edit(
+                        world,
+                        &id,
+                        args,
+                        TerrainEdit::EraseFoliage(ScatterExclusion { min, max }),
+                    )
                 }
                 "terrain_undo" => {
                     let session = world

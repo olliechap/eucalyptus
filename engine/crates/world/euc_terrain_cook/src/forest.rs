@@ -16,8 +16,8 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    FoliageInputs, FoliageScatter, RoadCurve, ScatterExclusion, SourceLayer, SourceSet,
-    SourceTile, TerrainCookError, TerrainDocument,
+    FoliageInputs, FoliageScatter, RoadCurve, ScatterExclusion, SourceLayer, SourceSet, SourceTile,
+    TerrainCookError, TerrainDocument,
 };
 
 /// The world seed of `forest_dense`.

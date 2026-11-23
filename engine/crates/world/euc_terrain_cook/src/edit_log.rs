@@ -106,10 +106,7 @@ pub fn encode_edits<'a>(edits: impl IntoIterator<Item = &'a TerrainEdit>) -> Vec
                         LaneDirection::Both => 2,
                     });
                     w.f32(lane.speed_limit_mps);
-                    w.u8(LANE_KINDS
-                        .iter()
-                        .position(|k| *k == lane.kind)
-                        .unwrap_or(0) as u8);
+                    w.u8(LANE_KINDS.iter().position(|k| *k == lane.kind).unwrap_or(0) as u8);
                 }
                 w.u16(spline.surface_layer.0);
                 match spline.shoulder_layer {
@@ -188,9 +185,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                     4 => BrushOp::Paint {
                         layer: TerrainLayerId(r.u16()?),
                     },
-                    5 => BrushOp::Hole {
-                        cut: r.flag()?,
-                    },
+                    5 => BrushOp::Hole { cut: r.flag()? },
                     _ => return Err(bad("unknown brush op")),
                 };
                 let radius_m = r.f32()?;

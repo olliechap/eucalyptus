@@ -20,8 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use euc_math::{DAabb, DVec3, WorldPos};
 use euc_terrain::{
     FoliageInstances, FoliagePlacement, FoliageType, HeightfieldTile, ScatterRule, SplineRoad,
-    Terrain, TerrainLayer, TerrainLayerId, MAX_FOLIAGE_SCALE, MIN_FOLIAGE_SCALE,
-    MAX_TILE_LAYERS,
+    Terrain, TerrainLayer, TerrainLayerId, MAX_FOLIAGE_SCALE, MAX_TILE_LAYERS, MIN_FOLIAGE_SCALE,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -491,9 +490,11 @@ impl TerrainDocument {
                 "the strength is not 0 to 64 m (raise, lower) or 0 to 1 (others)",
             ));
         }
-        if stroke.samples.iter().any(|s| {
-            !(s.x.is_finite() && s.z.is_finite() && (0.0..=1.0).contains(&s.pressure))
-        }) {
+        if stroke
+            .samples
+            .iter()
+            .any(|s| !(s.x.is_finite() && s.z.is_finite() && (0.0..=1.0).contains(&s.pressure)))
+        {
             return Err(bad("a sample is not finite or its pressure is not 0 to 1"));
         }
         match stroke.op {
@@ -571,7 +572,10 @@ impl TerrainDocument {
         // Every spline paints, and roads also move the ground.
         self.mark_rect(min, max, false);
         let reach = self.spline_reach_m();
-        self.mark_foliage([min[0] - reach, min[1] - reach], [max[0] + reach, max[1] + reach]);
+        self.mark_foliage(
+            [min[0] - reach, min[1] - reach],
+            [max[0] + reach, max[1] + reach],
+        );
     }
 
     fn mark_placements(&mut self, placements: &[FoliagePlacement]) {
@@ -593,7 +597,10 @@ impl TerrainDocument {
                     self.stale_tiles.insert(cell);
                 }
             }
-            self.mark_foliage([min[0] - leaf, min[1] - leaf], [max[0] + leaf, max[1] + leaf]);
+            self.mark_foliage(
+                [min[0] - leaf, min[1] - leaf],
+                [max[0] + leaf, max[1] + leaf],
+            );
         } else {
             self.mark_foliage(min, max);
         }
@@ -823,7 +830,10 @@ fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
         let (j0, j1) = dab.span(dab.z, q - 1, true);
         for j in j0..=j1 {
             for i in i0..=i1 {
-                let (x, z) = ((i as f64 + 0.5) * dab.spacing, (j as f64 + 0.5) * dab.spacing);
+                let (x, z) = (
+                    (i as f64 + 0.5) * dab.spacing,
+                    (j as f64 + 0.5) * dab.spacing,
+                );
                 if dab.weight(x, z) <= 0.0 || dab.amount <= 0.0 {
                     continue;
                 }
@@ -906,9 +916,7 @@ fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
         }
     }
     // A layer the dab added but left at zero everywhere is taken out again.
-    if let Some(t) = target {
-        if tile.layers[t].weights.iter().all(|w| *w == 0) {
-            tile.layers.remove(t);
-        }
+    if let Some(t) = target.filter(|t| tile.layers[*t].weights.iter().all(|w| *w == 0)) {
+        tile.layers.remove(t);
     }
 }
