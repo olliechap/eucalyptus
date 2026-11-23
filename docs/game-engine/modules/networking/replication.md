@@ -476,6 +476,10 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 - **Measured.** At 16 clients, 2,000 entities and 200 changes a tick, the 16th client's join takes 64 ticks (1.07 s) against a stated bound of 121, in 45 batches of 2,005 entries and 39,944 bytes, with its worst second at 65,606 bytes against a 131,072-byte peak; the other 15 receive byte-identical messages. The full-state join of 700 entities stays under 32 KB unacked (2,104 B a tick). `bench_repl_16x60_join`: the server's mean tick during the join 0.778 ms against 0.613 ms without it (figures in the build spec's Built note).
 - **Not built.** A generic `blob` catch-up for other modules' state (DEST-09), the paced mass enter (REPL-31), splitting one entity across messages, a spawn baseline (REPL-19), and the 150-player join (REPL-13).
 
+**Done (replay privacy by field, REPL-29, review).** The replay privacy check reads component and multicast RPC fields by name, type and variant, to depth 16, and refuses a recording naming each personal field as `Type.field`. A multicast RPC's field types are walked as a component's nested types are; the check fails closed, refusing an RPC whose fields `#[rpc]` did not describe, a field whose type is neither reflected nor plain, and a type nested past depth 16, until the RPC or component is listed.
+
+**Replay file under loss (J12, REPL-38).** The replay file is the same with no clients and with clients on clean links; with lossy clients it is equal only up to net-id renaming under loss, because the recorder writes the server's net ids and an index is reused only after every client acks its `Despawn`. REPL-38 gives the recorder ids of its own.
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay playback role (REPL-27), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope

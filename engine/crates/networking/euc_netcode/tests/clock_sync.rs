@@ -578,6 +578,49 @@ fn old_reports_are_ignored() {
     assert_eq!(sync.on_server_report(&bad, &stats), ReportOutcome::Ignored);
 }
 
+/// TRAN-24 follow-up: a round trip from the handshake alone (exact, or an upper bound after a
+/// resend) is not used until a data sample: the connect is from the server's tick, as before
+/// the seed.
+#[test]
+fn a_handshake_round_trip_alone_is_not_used() {
+    let report = |tick| ServerTimingReport {
+        server_tick: tick,
+        last_input_tick_applied: tick,
+        input_buffer_occupancy_ticks: Some(1.0),
+        input_buffer_target_ticks: 1.0,
+        inputs_late: 0,
+        inputs_dropped: 0,
+    };
+    let connect = |stats: &TransportStats| {
+        let mut sync = ClockSync::new(ClockSyncConfig::default()).unwrap();
+        assert_eq!(
+            sync.on_server_report(&report(100), stats),
+            ReportOutcome::Applied
+        );
+        match sync.advance() {
+            PredictedStep::Resync { tick } => tick,
+            other => panic!("{other:?}"),
+        }
+    };
+    let seeded = TransportStats {
+        srtt_ms: 400.0,
+        rttvar_ms: 150.0,
+        rtt_handshake_only: true,
+        ..TransportStats::default()
+    };
+    let none = TransportStats::default();
+    assert_eq!(connect(&seeded), connect(&none), "as with no round trip");
+    let data = TransportStats {
+        srtt_ms: 400.0,
+        rttvar_ms: 150.0,
+        ..TransportStats::default()
+    };
+    assert!(
+        connect(&data) > connect(&none) + 10,
+        "a data sample is used"
+    );
+}
+
 #[test]
 fn only_60_hz() {
     assert!(matches!(

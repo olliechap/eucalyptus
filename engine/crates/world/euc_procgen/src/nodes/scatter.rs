@@ -11,7 +11,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use euc_math::StreamId;
+use euc_math::det::soft;
+use euc_math::{mix64, StreamId};
 
 use super::type_name;
 use crate::{
@@ -31,6 +32,13 @@ fn points_output(set: PointSet) -> NodeOutputs {
 fn sample(field: &Field, resolution_m: f32, x: f64, z: f64) -> f32 {
     let res = f64::from(resolution_m);
     field.at((x / res).floor() as i64, (z / res).floor() as i64)
+}
+
+/// The squared distance between two ground points, written out: Rust leaves the precision of
+/// `powi` unspecified, and this crate's output is pinned (PROC-19).
+fn distance_sq(ax: f64, az: f64, bx: f64, bz: f64) -> f64 {
+    let (dx, dz) = (ax - bx, az - bz);
+    dx * dx + dz * dz
 }
 
 /// The world rectangle of `rect`: near corner and far corner.
@@ -55,8 +63,17 @@ fn bounds(rect: GridRect, resolution_m: f32) -> ([f64; 2], [f64; 2]) {
 /// what can be filled.
 ///
 /// Each point gets a rotation, a scale between `scale_min` and `scale_max`, and one of
-/// `variants` variants, all hashed from its cell. The halo is `(2 · rounds + 1) · spacing_m`
-/// plus `avoid_radius_m`.
+/// `variants` variants, all hashed from its cell.
+///
+/// **Clusters** (PROC-18): with `cluster_max` above 0 and a `cluster_radius_m`, each kept point
+/// is a parent with `cluster_min` to `cluster_max` children (hashed from its cell), spread evenly
+/// over the disc of that radius around it. A child is dropped where the exclude mask is at
+/// least `exclude_level` or near a point of the avoid set, as a parent is; children keep no
+/// spacing. Child `i` (from 1) of the parent in lattice cell `(cx, cz)` has the id
+/// `OutputElementId::in_cell(node, cx, cz, i)`, the parent index 0; with
+/// `cluster_keep_parent` off only the children are output.
+///
+/// The halo is `(2 · rounds + 1) · spacing_m` plus `avoid_radius_m` and `cluster_radius_m`.
 pub struct Poisson;
 
 impl Poisson {
@@ -64,9 +81,11 @@ impl Poisson {
         let spacing = params.f32("spacing_m").unwrap_or(0.0);
         let rounds = params.i64("rounds").unwrap_or(1).max(1) as f32;
         let avoid = params.f32("avoid_radius_m").unwrap_or(0.0);
+        let cluster = params.f32("cluster_radius_m").unwrap_or(0.0);
         // A point depends on candidates up to 2 · rounds spacings away, and each of those on
-        // avoid points up to the avoid radius beyond it.
-        (2.0 * rounds + 1.0) * spacing + avoid
+        // avoid points up to the avoid radius beyond it. A child lies within the cluster radius
+        // of its parent.
+        (2.0 * rounds + 1.0) * spacing + avoid + cluster
     }
 }
 
@@ -93,6 +112,10 @@ impl ProcNode for Poisson {
                 p("scale_min", 1.0, 0.001, 1000.0, "The smallest scale a point gets."),
                 p("scale_max", 1.0, 0.001, 1000.0, "The largest scale a point gets."),
                 ParamDesc::new("variants", ParamValue::Int(1), "How many variants points are dealt between.").range(1.0, 65_536.0),
+                ParamDesc::new("cluster_min", ParamValue::Int(0), "The fewest children a point gets when clustering.").range(0.0, 256.0),
+                ParamDesc::new("cluster_max", ParamValue::Int(0), "The most children a point gets; 0 is no clusters.").range(0.0, 256.0),
+                p("cluster_radius_m", 0.0, 0.0, 10_000.0, "How far from its parent a child can be.").unit("m"),
+                ParamDesc::new("cluster_keep_parent", ParamValue::Bool(true), "Output each parent as well as its children."),
             ],
         }
     }
@@ -125,6 +148,19 @@ impl ProcNode for Poisson {
             });
         }
         let variants = params.i64("variants")? as u64;
+        let (cluster_min, cluster_max) = (
+            params.i64("cluster_min")? as u64,
+            params.i64("cluster_max")? as u64,
+        );
+        if cluster_max < cluster_min {
+            return Err(ProcError::Param {
+                name: "cluster_max".into(),
+                reason: format!("{cluster_max} is below cluster_min, {cluster_min}"),
+            });
+        }
+        let cluster_radius = params.f64("cluster_radius_m")?;
+        let keep_parent = params.bool("cluster_keep_parent")?;
+        let clusters = cluster_max > 0 && cluster_radius > 0.0;
         let density = inputs
             .get("density")
             .map(|_| inputs.mask("density"))
@@ -191,9 +227,9 @@ impl ProcNode for Poisson {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     if let Some(points) = avoided.get(&(bx + dx, bz + dz))
-                        && points.iter().any(|p| {
-                            (p[0] - x).powi(2) + (p[1] - z).powi(2) < avoid_radius * avoid_radius
-                        })
+                        && points
+                            .iter()
+                            .any(|p| distance_sq(p[0], p[1], x, z) < avoid_radius * avoid_radius)
                     {
                         return true;
                     }
@@ -256,9 +292,7 @@ impl ProcNode for Poisson {
                     }
                     let other = nr as usize * w + nc as usize;
                     let there = candidates[other];
-                    if (there.x - here.x).powi(2) + (there.z - here.z).powi(2) < spacing_sq
-                        && !visit(other)
-                    {
+                    if distance_sq(there.x, there.z, here.x, here.z) < spacing_sq && !visit(other) {
                         return false;
                     }
                 }
@@ -298,24 +332,62 @@ impl ProcNode for Poisson {
             stream("scatter.scale"),
             stream("scatter.variant"),
         );
+        let (s_count, s_angle, s_radius) = (
+            stream("scatter.cluster.count"),
+            stream("scatter.cluster.angle"),
+            stream("scatter.cluster.radius"),
+        );
+        // Child `index`'s own stream of a purpose.
+        let child = |purpose: StreamId, index: u64| StreamId(purpose.0 ^ mix64(index));
+        let inside = |x: f64, z: f64| x >= min[0] && x < max[0] && z >= min[1] && z < max[1];
         let mut points = Vec::new();
         for (at, candidate) in candidates.iter().enumerate() {
-            let inside = candidate.x >= min[0]
-                && candidate.x < max[0]
-                && candidate.z >= min[1]
-                && candidate.z < max[1];
-            if !kept[at] || !inside {
+            if !kept[at] {
                 continue;
             }
             let (cx, cz) = (cx0 + (at % w) as i64, cz0 + (at / w) as i64);
-            points.push(ScatterPoint {
-                id: OutputElementId::in_cell(ctx.node, cx, cz, 0),
-                x: candidate.x,
-                z: candidate.z,
-                yaw: (unit(cx, cz, s_yaw) * std::f64::consts::TAU) as f32,
-                scale: scale_min + (scale_max - scale_min) * unit(cx, cz, s_scale) as f32,
-                variant: (hash.u64(cx as u64, cz as u64, s_variant) % variants) as u32,
-            });
+            let point = |index: u64, x: f64, z: f64| {
+                let purpose = |p: StreamId| if index == 0 { p } else { child(p, index) };
+                ScatterPoint {
+                    id: OutputElementId::in_cell(ctx.node, cx, cz, index as u32),
+                    x,
+                    z,
+                    yaw: (unit(cx, cz, purpose(s_yaw)) * std::f64::consts::TAU) as f32,
+                    scale: scale_min
+                        + (scale_max - scale_min) * unit(cx, cz, purpose(s_scale)) as f32,
+                    variant: (hash.u64(cx as u64, cz as u64, purpose(s_variant)) % variants) as u32,
+                }
+            };
+            if inside(candidate.x, candidate.z) && (keep_parent || !clusters) {
+                points.push(point(0, candidate.x, candidate.z));
+            }
+            // Only a parent within the radius of the region can put a child in it, and only
+            // those have every candidate they depend on in the window.
+            let near = candidate.x >= min[0] - cluster_radius
+                && candidate.x < max[0] + cluster_radius
+                && candidate.z >= min[1] - cluster_radius
+                && candidate.z < max[1] + cluster_radius;
+            if !clusters || !near {
+                continue;
+            }
+            let span = cluster_max - cluster_min + 1;
+            let count = cluster_min + hash.u64(cx as u64, cz as u64, s_count) % span;
+            for index in 1..=count {
+                // Even over the disc: the radius goes as the square root of a uniform draw.
+                let angle = unit(cx, cz, child(s_angle, index)) * std::f64::consts::TAU;
+                let r = cluster_radius * unit(cx, cz, child(s_radius, index)).sqrt();
+                let x = candidate.x + r * soft::cos64(angle);
+                let z = candidate.z + r * soft::sin64(angle);
+                if !inside(x, z) {
+                    continue;
+                }
+                let excluded = exclude
+                    .is_some_and(|mask| sample(mask, ctx.resolution_m, x, z) >= exclude_level);
+                if excluded || near_avoided(x, z) {
+                    continue;
+                }
+                points.push(point(index, x, z));
+            }
         }
         Ok(points_output(PointSet::new(
             ctx.region,
@@ -456,8 +528,7 @@ impl ProcNode for Exclude {
                     (-1..=1).any(|dx| {
                         buckets.get(&(bx + dx, bz + dz)).is_some_and(|near| {
                             near.iter().any(|p| {
-                                (p[0] - point.x).powi(2) + (p[1] - point.z).powi(2)
-                                    < radius * radius
+                                distance_sq(p[0], p[1], point.x, point.z) < radius * radius
                             })
                         })
                     })
@@ -513,6 +584,10 @@ impl ProcNode for Merge {
 /// names). The height is the optional `height` field, read between its four nearest samples,
 /// minus `sink_m`; with no height connected it is `−sink_m`. A placement's id derives from its
 /// point's id and this node's.
+///
+/// `align_to_normal` (PROC-18) leans a placement's up axis toward the ground's normal: 0 is
+/// upright, 1 the normal of the surface its height is read from (the slope of the same four
+/// samples), between them the normalised blend of the two. With no height it is upright.
 pub struct Place;
 
 impl ProcNode for Place {
@@ -538,6 +613,12 @@ impl ProcNode for Place {
                 )
                 .range(-1000.0, 1000.0)
                 .unit("m"),
+                ParamDesc::new(
+                    "align_to_normal",
+                    ParamValue::Float(0.0),
+                    "0 stands upright, 1 along the ground's normal, between them part of the way.",
+                )
+                .range(0.0, 1.0),
             ],
         }
     }
@@ -559,6 +640,7 @@ impl ProcNode for Place {
             .map(|_| inputs.heightfield("height"))
             .transpose()?;
         let sink = params.f64("sink_m")?;
+        let align = params.f64("align_to_normal")?.clamp(0.0, 1.0);
         let mut templates = Vec::new();
         for value in params.list("templates")? {
             match value {
@@ -584,16 +666,23 @@ impl ProcNode for Place {
             if !(point.x >= min[0] && point.x < max[0] && point.z >= min[1] && point.z < max[1]) {
                 continue;
             }
-            let ground = match height {
+            let (ground, up) = match height {
                 Some(field) => {
                     let (gx, gz) = (point.x / res, point.z / res);
                     let (x0, z0) = (gx.floor() as i64, gz.floor() as i64);
                     let (fx, fz) = ((gx - x0 as f64) as f32, (gz - z0 as f64) as f32);
-                    let near = field.at(x0, z0) * (1.0 - fx) + field.at(x0 + 1, z0) * fx;
-                    let far = field.at(x0, z0 + 1) * (1.0 - fx) + field.at(x0 + 1, z0 + 1) * fx;
-                    f64::from(near * (1.0 - fz) + far * fz)
+                    let (h00, h10) = (field.at(x0, z0), field.at(x0 + 1, z0));
+                    let (h01, h11) = (field.at(x0, z0 + 1), field.at(x0 + 1, z0 + 1));
+                    let near = h00 * (1.0 - fx) + h10 * fx;
+                    let far = h01 * (1.0 - fx) + h11 * fx;
+                    let up = if align > 0.0 {
+                        aligned_up(align, res, [h00, h10, h01, h11], fx, fz)
+                    } else {
+                        Placement::UPRIGHT
+                    };
+                    (f64::from(near * (1.0 - fz) + far * fz), up)
                 }
-                None => 0.0,
+                None => (0.0, Placement::UPRIGHT),
             };
             placements.push(Placement {
                 id: point.id.derived(ctx.node),
@@ -601,9 +690,36 @@ impl ProcNode for Place {
                 pos: [point.x, ground - sink, point.z],
                 yaw: point.yaw,
                 scale: point.scale,
+                up,
             });
         }
         let set = PlacementSet::new(ctx.region, ctx.resolution_m, placements)?;
         Ok(NodeOutputs::new().with("placements", PinData::Placements(Arc::new(set))))
     }
+}
+
+/// The up axis `align` of the way from world Y to the normal of the bilinear surface over the
+/// four samples `[h00, h10, h01, h11]` (`res` metres apart) at the fraction `(fx, fz)`: basic
+/// operations and a square root only, so every machine gets the same bits.
+fn aligned_up(align: f64, res: f64, h: [f32; 4], fx: f32, fz: f32) -> [f32; 3] {
+    let [h00, h10, h01, h11] = h.map(f64::from);
+    let (fx, fz) = (f64::from(fx), f64::from(fz));
+    let slope_x = ((h10 - h00) * (1.0 - fz) + (h11 - h01) * fz) / res;
+    let slope_z = ((h01 - h00) * (1.0 - fx) + (h11 - h10) * fx) / res;
+    let normal_len = (slope_x * slope_x + 1.0 + slope_z * slope_z).sqrt();
+    let normal = [
+        -slope_x / normal_len,
+        1.0 / normal_len,
+        -slope_z / normal_len,
+    ];
+    let blend = [
+        align * normal[0],
+        (1.0 - align) + align * normal[1],
+        align * normal[2],
+    ];
+    let len = (blend[0] * blend[0] + blend[1] * blend[1] + blend[2] * blend[2]).sqrt();
+    if !(len > 0.0 && len.is_finite()) {
+        return Placement::UPRIGHT;
+    }
+    blend.map(|v| (v / len) as f32)
 }

@@ -422,6 +422,8 @@ flips often is a feature here. Aim-assist eligibility by device kind is gameplay
 
 **Spec.** Task slicing step 7.
 
+**From TRAN-20.** `MALFORMED_PACKETS` (code 9) no longer counts duplicates: an honest connection's count is 0, and duplicates go to transport's `replays_rejected`, which a network makes (about one per 16 s on `cross_continent`) and which is not evidence.
+
 ### ACHT-08 Review, reports and enforcement
 
 | Milestone | Size | Depends on | Status |
@@ -611,6 +613,8 @@ PIE is not." is covered by `wire.rs`: `a_tampered_executable_is_told_why_then_di
 `a_competitive_mode_turns_integrity_on_through_the_settings_rule` and
 `pie_accepts_a_dev_build_and_never_kicks_it_for_a_paused_heartbeat`. The box is
 a person's to tick.
+
+**TRAN-20 (result).** The one malformed packet every honest connection counted on `cross_continent` (code 9, `Info`, about tick 488) was an upstream duplicate failing the replay window, which counted it as malformed. Since TRAN-20 a duplicate counts in `replays_rejected` only, so an honest connection counts no malformed packet and code 9 is evidence of the peer.
 
 ### ACHT-11 Pawn pushes in the motion record
 

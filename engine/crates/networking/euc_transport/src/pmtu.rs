@@ -62,6 +62,9 @@ pub(crate) struct Pmtu {
     /// at or after it is acked.
     confirm_from: Option<u64>,
     big_losses: u8,
+    /// Which count of big losses is running: it moves on whenever the count restarts, at a
+    /// fallback or an ack as large as a loss, so a take-back only undoes a loss it counted.
+    loss_epoch: u64,
     /// The smallest size among the counted big losses.
     lost_min: u16,
     pub probes_sent: u64,
@@ -83,6 +86,7 @@ impl Pmtu {
             resume_at: None,
             confirm_from: None,
             big_losses: 0,
+            loss_epoch: 0,
             lost_min: u16::MAX,
             probes_sent: 0,
             probes_lost: 0,
@@ -161,34 +165,37 @@ impl Pmtu {
         }
         if size >= self.lost_min {
             self.big_losses = 0;
+            self.loss_epoch += 1;
             self.lost_min = u16::MAX;
         }
     }
 
     /// A packet of `size` bytes was declared lost. `next_seq` is the sequence the next packet
-    /// will carry.
-    pub fn on_lost(&mut self, seq: u64, size: u16, next_seq: u64) {
+    /// will carry. `Some(generation)` when the loss was counted toward the black-hole fallback
+    /// and did not fire it: [`Pmtu::take_back`] undoes it if a late ack shows it arrived.
+    pub fn on_lost(&mut self, seq: u64, size: u16, next_seq: u64) -> Option<u64> {
         if let Some(p) = self.probe.filter(|p| p.seq == seq) {
             self.probe = None;
             self.probes_lost += 1;
             if !p.path_alive {
                 // Nothing sent after it got through either: no evidence about its size.
-                return;
+                return None;
             }
             self.attempts += 1;
             if self.attempts >= PROBE_ATTEMPTS {
                 self.probe_done(p.size);
                 self.high = self.high.min(p.size - 1);
             }
-            return;
+            return None;
         }
         if size <= self.floor || self.current <= self.floor {
-            return;
+            return None;
         }
         self.big_losses += 1;
         self.lost_min = self.lost_min.min(size);
         if self.big_losses >= BLACK_HOLE_LOSSES {
             self.big_losses = 0;
+            self.loss_epoch += 1;
             self.lost_min = u16::MAX;
             self.current = self.floor;
             self.high = self.max;
@@ -198,6 +205,21 @@ impl Pmtu {
             self.fallbacks += 1;
             self.resume_at = None;
             self.confirm_from = Some(next_seq);
+            return None;
+        }
+        Some(self.loss_epoch)
+    }
+
+    /// A packet counted toward the black-hole fallback in `generation` (from
+    /// [`Pmtu::on_lost`]) was acked after all, so it is no evidence of a black hole: it stops
+    /// counting (TRAN-25). Nothing happens once the count it was in has restarted. A fallback
+    /// that already fired is never reversed; a later search recovers the size.
+    pub fn take_back(&mut self, generation: u64) {
+        if generation == self.loss_epoch && self.big_losses > 0 {
+            self.big_losses -= 1;
+            if self.big_losses == 0 {
+                self.lost_min = u16::MAX;
+            }
         }
     }
 }
@@ -294,6 +316,41 @@ mod tests {
         p.on_ack(later, 110, 1200);
         assert_eq!(p.next_probe(later), None);
         assert!(p.next_probe(later.add_micros(RESTART_AFTER_US)).is_some());
+    }
+
+    #[test]
+    fn a_loss_acked_late_stops_counting() {
+        let mut p = Pmtu::new(1200, 1452);
+        assert!(search(&mut p, 1452) > 1440);
+        let a = p.on_lost(100, 1440, 110).expect("counted");
+        let b = p.on_lost(101, 1440, 110).expect("counted");
+        p.take_back(a);
+        p.take_back(b);
+        p.on_lost(102, 1440, 110);
+        p.on_lost(103, 1440, 110);
+        assert!(p.current() > 1440, "two losses since the late acks");
+        assert_eq!(p.fallbacks, 0);
+        p.on_lost(104, 1440, 110);
+        assert_eq!(p.fallbacks, 1, "the third falls back");
+        // A take-back from before the fallback undoes nothing in the new count.
+        let c = p.on_lost(105, 1440, 120);
+        assert_eq!(c, None, "at the floor: not counted");
+        p.take_back(a);
+        assert_eq!(p.fallbacks, 1);
+    }
+
+    #[test]
+    fn a_take_back_from_a_restarted_count_undoes_nothing() {
+        let mut p = Pmtu::new(1200, 1452);
+        search(&mut p, 1452);
+        let old = p.on_lost(100, 1440, 110).expect("counted");
+        p.on_ack(T0, 101, 1440);
+        p.on_lost(102, 1440, 110);
+        p.on_lost(103, 1440, 110);
+        // The late ack of the loss before the restart must not take one of these two back.
+        p.take_back(old);
+        p.on_lost(104, 1440, 110);
+        assert_eq!(p.fallbacks, 1);
     }
 
     #[test]

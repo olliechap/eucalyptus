@@ -189,8 +189,10 @@ pub use replay::{
     MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
     PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
 };
+#[doc(hidden)]
+pub use rpc::{ProbeOpaque, ProbeReflected, TypeProbe};
 pub use rpc::{
-    Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
+    Rpc, RpcCount, RpcDirection, RpcFieldType, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
     RpcRejectionTotals, RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS,
     MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES, SERVER_BURST_SECONDS,
 };

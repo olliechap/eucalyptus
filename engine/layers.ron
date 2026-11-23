@@ -315,6 +315,11 @@
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
+        // A fog volume's medium can be a Volume-domain material: the fog registers its inject
+        // stage with the material runtime and dispatches its pipelines (environment spec,
+        // Depends on and Integration points; materials spec, Used by; ENV-15). Materials never
+        // depends on the environment.
+        ("euc_env_render", "euc_materials"),
         // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
         // spec, Integration points).
         ("euc_voxel", "euc_renderer"),

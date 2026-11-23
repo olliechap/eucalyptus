@@ -6,7 +6,12 @@
 //! The light pass reads the renderer's forward-lighting contract at group 2 bindings 2..=9,
 //! as a translucent surface does: the directional lights (the first through lighting's
 //! cascades), the local lights in lighting's froxel at the point, and the probes or the sky.
-//! It owns only groups 1 and 2, the shape of a materials `VolumeStage` (ENV-15).
+//! It owns only groups 1 and 2.
+//!
+//! Fog volumes that name a Volume-domain material (ENV-15) are evaluated first by the
+//! `env_fog_inject` stage, a materials `VolumeStage`: one dispatch a volume, over the froxels it
+//! can cover, adds the material's medium to the view's accumulator, which the light pass adds
+//! to the froxel's own medium before it lights the sum.
 
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::deferred::ready_pipeline;
@@ -20,6 +25,8 @@ use euc_rhi::{
     ViewDimension,
 };
 
+use euc_materials::VolumeStage;
+
 use crate::fog::{FogMedia, FogShape, FogVolume, FroxelGrid, FOG_NOISE_PERIOD, MAX_FOG_VOLUMES};
 
 const TEXTURE_3D: BindingType = BindingType::SampledTexture {
@@ -31,7 +38,13 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
 /// The lit-media and integrated volumes' format.
 pub const FOG_FORMAT: Format = Format::Rgba16Float;
 /// Bytes of the per-view fog uniform.
-pub(crate) const FOG_UNIFORM_BYTES: u64 = 128;
+pub(crate) const FOG_UNIFORM_BYTES: u64 = 144;
+/// Bytes a froxel of the material accumulator: two `vec4`s of halves packed in a `vec4<u32>`.
+pub(crate) const MEDIA_ACC_BYTES: u64 = 16;
+/// Bytes between the inject stage's per-volume targets.
+pub(crate) const INJECT_TARGET_STRIDE: u64 = 256;
+/// The name the fog's inject stage is registered under with the material runtime.
+pub const FOG_INJECT_STAGE: &str = "env_fog_inject";
 /// Bytes of one volume record.
 const VOLUME_BYTES: u64 = 64;
 
@@ -53,6 +66,9 @@ struct FogUniform {
     occlusion_map: vec4<f32>,
     // The direction it was made along, its fade height.
     occlusion_dir: vec4<f32>,
+    // Volumes whose medium comes from the material accumulator (a bit each, volumes 0 to 31
+    // then 32 to 63); the accumulator on (1) or off; unused.
+    materials: vec4<u32>,
 };
 
 const FOG_PI: f32 = 3.14159265;
@@ -85,7 +101,9 @@ fn fog_ray(px: vec2<f32>) -> vec4<f32> {
 }
 "#;
 
-const FOG_LIGHT_WGSL: &str = r#"
+/// A fog volume's record and its weight at a point, shared by the light pass and the inject
+/// stage.
+const FOG_VOLUME_WGSL: &str = r#"
 struct FogVolumeRecord {
     // Centre relative to the scene origin, shape (0 box, 1 sphere).
     centre: vec4<f32>,
@@ -97,10 +115,66 @@ struct FogVolumeRecord {
     emission: vec4<f32>,
 };
 
+// FogVolume::weight: 0 outside, ramping over the falloff inside.
+fn fog_volume_weight(v: FogVolumeRecord, p: vec3<f32>) -> f32 {
+    let local = p - v.centre.xyz;
+    var inside = 0.0;
+    if (v.centre.w < 0.5) {
+        let d = v.extent.xyz - abs(local);
+        inside = min(d.x, min(d.y, d.z));
+    } else {
+        inside = v.extent.x - length(local);
+    }
+    if (inside <= 0.0) {
+        return 0.0;
+    }
+    if (v.extent.w > 0.0) {
+        return min(inside / v.extent.w, 1.0);
+    }
+    return 1.0;
+}
+
+// Volume i takes its medium from the material accumulator.
+fn fog_volume_from_material(i: u32) -> bool {
+    if (fog.materials.z == 0u) {
+        return false;
+    }
+    let bits = select(fog.materials.y, fog.materials.x, i < 32u);
+    return ((bits >> (i % 32u)) & 1u) != 0u;
+}
+
+// The froxel's index in the accumulator.
+fn fog_froxel_index(id: vec3<u32>) -> u32 {
+    return (id.z * fog.grid.y + id.y) * fog.grid.x + id.x;
+}
+
+// Where the light pass samples froxel id: FroxelGrid::froxel_centre, relative to the scene
+// origin, and the ray's direction.
+struct FogFroxelPoint {
+    p: vec3<f32>,
+    depth: f32,
+    ray: vec4<f32>,
+    pixel: vec2<f32>,
+};
+fn fog_froxel_point(id: vec3<u32>) -> FogFroxelPoint {
+    var out: FogFroxelPoint;
+    out.pixel = fog_tile_pixel(id.x, id.y);
+    out.ray = fog_ray(out.pixel);
+    // A froxel before the near plane is sampled on it: nothing nearer is drawn or shadowed.
+    out.depth = max(fog_slice_depth(f32(id.z) + 0.5), fog.view.x);
+    out.p = u_view.camera_pos.xyz + out.ray.xyz * (out.depth / out.ray.w);
+    return out;
+}
+"#;
+
+const FOG_LIGHT_WGSL: &str = r#"
 @group(1) @binding(0) var<uniform> fog: FogUniform;
 @group(1) @binding(1) var<storage, read> fog_volumes: array<FogVolumeRecord>;
 @group(1) @binding(2) var lit_out: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(3) var occlusion_tex: texture_2d<f32>;
+// The material volumes' medium per froxel (`fog.materials.z`): scattering colour times density
+// and density, then emission, as packed halves.
+@group(1) @binding(4) var<storage, read> fog_media_acc: array<vec4<u32>>;
 
 // Lighting's sun_occlusion (euc_lighting::SunOcclusion::at) over the clouds' shadow map.
 fn fog_cloud_shadow(p: vec3<f32>) -> f32 {
@@ -177,21 +251,13 @@ fn fog_medium(p: vec3<f32>) -> FogMedium {
     }
     let count = min(fog.grid.w, arrayLength(&fog_volumes));
     for (var i = 0u; i < count; i = i + 1u) {
-        let v = fog_volumes[i];
-        let local = p - v.centre.xyz;
-        var inside = 0.0;
-        if (v.centre.w < 0.5) {
-            let d = v.extent.xyz - abs(local);
-            inside = min(d.x, min(d.y, d.z));
-        } else {
-            inside = v.extent.x - length(local);
-        }
-        if (inside <= 0.0) {
+        if (fog_volume_from_material(i)) {
             continue;
         }
-        var w = 1.0;
-        if (v.extent.w > 0.0) {
-            w = min(inside / v.extent.w, 1.0);
+        let v = fog_volumes[i];
+        let w = fog_volume_weight(v, p);
+        if (w <= 0.0) {
+            continue;
         }
         let sigma = v.medium.w * w;
         density = density + sigma;
@@ -274,13 +340,25 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(id >= fog.grid.xyz)) {
         return;
     }
-    let pixel = fog_tile_pixel(id.x, id.y);
-    let ray = fog_ray(pixel);
-    // A froxel before the near plane is sampled on it: nothing nearer is drawn or shadowed.
-    let depth = max(fog_slice_depth(f32(id.z) + 0.5), fog.view.x);
-    let p = u_view.camera_pos.xyz + ray.xyz * (depth / ray.w);
+    let at = fog_froxel_point(id);
+    let pixel = at.pixel;
+    let ray = at.ray;
+    let depth = at.depth;
+    let p = at.p;
     let to_eye = -ray.xyz;
     var m = fog_medium(p);
+    // The material volumes' medium, added as `fog::medium_at_with` adds it.
+    if (fog.materials.z != 0u) {
+        let packed = fog_media_acc[min(fog_froxel_index(id), arrayLength(&fog_media_acc) - 1u)];
+        let a = vec4<f32>(unpack2x16float(packed.x), unpack2x16float(packed.y));
+        let e = vec4<f32>(unpack2x16float(packed.z), unpack2x16float(packed.w));
+        let scatter = m.albedo * m.density + a.rgb;
+        m.density = m.density + a.w;
+        if (m.density > FOG_MIN_DENSITY) {
+            m.albedo = clamp(scatter / m.density, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        m.emission = m.emission + e.rgb;
+    }
     // The competitive cap scales the extinction; the albedo stays.
     m.density = min(m.density, fog.frame.z);
     let g = fog.layer.w;
@@ -325,6 +403,87 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(lit_out, vec3<i32>(id), vec4<f32>(scattering, m.density));
 }
 "#;
+
+/// The inject stage's own WGSL after the shared parts: group 1 holds the fog's uniform, the
+/// volume records and the accumulator; group 2 the dispatch's target. One invocation a froxel
+/// of the target's range adds the material's medium there, weighted by the volume's falloff.
+const FOG_INJECT_WGSL: &str = r#"
+struct FogInjectTarget {
+    // The range's first froxel and the volume's index.
+    lo: vec4<u32>,
+    // The range's end (exclusive).
+    hi: vec4<u32>,
+};
+@group(1) @binding(0) var<uniform> fog: FogUniform;
+@group(1) @binding(1) var<storage, read> fog_volumes: array<FogVolumeRecord>;
+@group(1) @binding(2) var<storage, read_write> fog_media_acc: array<vec4<u32>>;
+@group(2) @binding(0) var<uniform> fog_inject: FogInjectTarget;
+
+@compute @workgroup_size(4, 4, 4)
+fn cs_fog_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = gid + fog_inject.lo.xyz;
+    if (any(id >= fog_inject.hi.xyz) || any(id >= fog.grid.xyz)) {
+        return;
+    }
+    let at = fog_froxel_point(id);
+    let w = fog_volume_weight(fog_volumes[fog_inject.lo.w], at.p);
+    if (w <= 0.0) {
+        return;
+    }
+    // The material's medium at the point, clamped by mat_volume_medium, at the frame's time.
+    let m = mat_volume_medium(at.p, u_view.params.z);
+    let i = fog_froxel_index(id);
+    let old = fog_media_acc[i];
+    let a = vec4<f32>(unpack2x16float(old.x), unpack2x16float(old.y))
+        + vec4<f32>(m.albedo * m.density * w, m.density * w);
+    let e = vec4<f32>(unpack2x16float(old.z), unpack2x16float(old.w)).rgb + m.emission * w;
+    fog_media_acc[i] = vec4<u32>(
+        pack2x16float(a.xy),
+        pack2x16float(a.zw),
+        pack2x16float(e.xy),
+        pack2x16float(vec2<f32>(e.z, 0.0)),
+    );
+}
+"#;
+
+/// The fog's inject stage for the material runtime (MAT-16's `VolumeStage`).
+pub fn fog_inject_stage() -> VolumeStage {
+    let comp = ShaderStages::COMPUTE;
+    let consts = format!("const FOG_NOISE_MASK: u32 = {}u;\n", FOG_NOISE_PERIOD - 1);
+    VolumeStage {
+        name: FOG_INJECT_STAGE.into(),
+        wgsl: format!("{consts}{FOG_COMMON_WGSL}{FOG_VOLUME_WGSL}{FOG_INJECT_WGSL}"),
+        entry: "cs_fog_inject".into(),
+        layout: BindGroupLayoutDesc::new(
+            "env.fog_inject",
+            vec![
+                BindGroupLayoutEntry::new(0, comp, BindingType::UniformBuffer),
+                BindGroupLayoutEntry::new(1, comp, BindingType::STORAGE_READ),
+                BindGroupLayoutEntry::new(2, comp, BindingType::STORAGE_RW),
+            ],
+        ),
+        inputs_layout: BindGroupLayoutDesc::new(
+            "env.fog_inject_target",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                comp,
+                BindingType::UniformBuffer,
+            )],
+        ),
+    }
+}
+
+/// One material volume's target: its froxel range and index, as `FogInjectTarget` reads it.
+pub(crate) fn inject_target_bytes(index: u32, lo: [u32; 3], hi: [u32; 3]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (k, v) in [lo[0], lo[1], lo[2], index, hi[0], hi[1], hi[2], 0]
+        .iter()
+        .enumerate()
+    {
+        out[k * 4..k * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
 
 const FOG_INTEGRATE_WGSL: &str = r#"
 @group(1) @binding(0) var<uniform> fog: FogUniform;
@@ -401,6 +560,13 @@ pub(crate) struct FogGpu {
     pub no_occlusion: Texture,
     pub light_pipeline: PipelineHandle,
     pub light_layout: BindGroupLayout,
+    /// The inject stage's group 1 and group 2, as the material runtime's pipelines expect.
+    pub inject_layout: BindGroupLayout,
+    pub inject_target_layout: BindGroupLayout,
+    /// [`MAX_FOG_VOLUMES`] inject targets, [`INJECT_TARGET_STRIDE`] apart.
+    pub inject_targets: Buffer,
+    /// Bound in place of a view's accumulator while no material volume draws.
+    pub no_media: Buffer,
     pub forward_layout: BindGroupLayout,
     pub integrate_pipeline: PipelineHandle,
     pub integrate_layout: BindGroupLayout,
@@ -437,8 +603,12 @@ impl FogGpu {
                 BindingType::STORAGE_READ,
                 storage,
                 BindingType::TEXTURE_2D_UNFILTERED,
+                BindingType::STORAGE_READ,
             ],
         )?;
+        let stage = fog_inject_stage();
+        let inject_layout = device.create_bind_group_layout(&stage.layout)?;
+        let inject_target_layout = device.create_bind_group_layout(&stage.inputs_layout)?;
         let forward_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "env.fog_forward",
             forward_light_layout_entries(comp),
@@ -457,7 +627,10 @@ impl FogGpu {
         };
         let light_pipeline = compute(
             "env.fog_light",
-            &format!("{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{FOG_COMMON_WGSL}{FOG_LIGHT_WGSL}"),
+            &format!(
+                "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{FOG_COMMON_WGSL}{FOG_LIGHT_WGSL}\
+                 {FOG_VOLUME_WGSL}"
+            ),
             "cs_fog_light",
             vec![ctx.view_layout, light_layout, forward_layout],
         )?;
@@ -519,10 +692,24 @@ impl FogGpu {
             &1.0f32.to_le_bytes(),
             None,
         )?;
+        let inject_targets = device.create_buffer(&BufferDesc::new(
+            "env.fog_inject_targets",
+            INJECT_TARGET_STRIDE * MAX_FOG_VOLUMES as u64,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        let no_media = device.create_buffer(&BufferDesc::new(
+            "env.fog_no_media",
+            MEDIA_ACC_BYTES,
+            BufferUsage::STORAGE,
+        ))?;
         Ok(Self {
             no_occlusion,
             light_pipeline,
             light_layout,
+            inject_layout,
+            inject_target_layout,
+            inject_targets,
+            no_media,
             forward_layout,
             integrate_pipeline,
             integrate_layout,
@@ -595,6 +782,7 @@ pub(crate) fn fog_uniform(
     debug: f32,
     near_m: f32,
     occlusion: Option<&euc_lighting::SunOcclusion>,
+    material_mask: Option<u64>,
 ) -> Vec<u8> {
     let m = media.cleaned();
     let base = (m.base_y_m - origin.0.y) as f32;
@@ -644,6 +832,15 @@ pub(crate) fn fog_uniform(
     let floats: Vec<f32> = floats.into_iter().chain(occlusion_values).collect();
     for f in floats {
         out.extend_from_slice(&f.to_le_bytes());
+    }
+    let mask = material_mask.unwrap_or(0);
+    for u in [
+        mask as u32,
+        (mask >> 32) as u32,
+        u32::from(material_mask.is_some()),
+        0,
+    ] {
+        out.extend_from_slice(&u.to_le_bytes());
     }
     debug_assert_eq!(out.len() as u64, FOG_UNIFORM_BYTES);
     out

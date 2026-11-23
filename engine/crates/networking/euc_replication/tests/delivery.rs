@@ -197,11 +197,32 @@ fn a_spawn_acked_behind_a_held_message_is_corrected() {
     assert!(same(client, server), "{client:?} against {server}");
 }
 
+/// The transport as REPL-33 found it: no round-trip seed from the handshake (TRAN-24) and no
+/// allowance for the peer's ack delay (TRAN-26).
+fn transport_before_tran_24(off: bool) {
+    euc_transport::faults::set_handshake_seed_off(off);
+    euc_transport::faults::set_ack_delay_allowance_off(off);
+}
+
 #[test]
 fn without_the_rule_a_held_spawn_leaves_the_client_behind() {
-    // The test above fails without REPL-33's rule: what it shows is real.
-    let (client, server, _) = head_of_line(false, SendMode::Delta, 20, 90);
+    // The case above fails without REPL-33's rule: what it shows is real. On the current
+    // transport the big message is held for 2 s (120 ticks): a link that seeds its round trip
+    // from the handshake resends sooner, so 1.5 s no longer leaves the client behind.
+    let (client, server, _) = head_of_line(false, SendMode::Delta, 20, 120);
     // Stuck on an older state than the server's, which counts the newer one as held.
+    assert!(
+        client.is_some_and(|c| c < server - 1.0),
+        "{client:?}; the server is at {server}"
+    );
+    // With the rule the same case is corrected.
+    let (fixed, at, check) = head_of_line(true, SendMode::Delta, 20, 120);
+    check.unwrap();
+    assert!(same(fixed, at), "{fixed:?} against {at}");
+    // The record: on the transport REPL-33 was written against, 1.5 s was enough.
+    transport_before_tran_24(true);
+    let (client, server, _) = head_of_line(false, SendMode::Delta, 20, 90);
+    transport_before_tran_24(false);
     assert!(
         client.is_some_and(|c| c < server - 1.0),
         "{client:?}; the server is at {server}"

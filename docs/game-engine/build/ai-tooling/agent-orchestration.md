@@ -506,6 +506,22 @@ use that join. Refuse a `game` that is not a single plain segment, at `TaskMeta`
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-a.md` A1 F1, built in #564 (eadbfd2b) and checked by the Decision Maker (the game name is one plain path segment; every folder is checked against its root after canonicalising), with `ci-logs/agent19-beh09-targeted-6a85206.log` and `ci-logs/agent19-beh09-oldcode-36011db.log`; record `reviews/done-sweep/AGENT-19.md`, on `main` 36011dbf (`ci-logs/done-sweep/main-ci-36011dbf.log`, "ci ok", no skips; the fix was read at #564's head). Every dependency is `done`.
 
+### AGENT-20 Gates follow `cfg_attr` paths and `concat!` includes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | AGENT-18 | todo |
+
+**Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N2). `inclusions` misses
+`#[cfg_attr(cond, path = "x.txt")]`, and a non-`.rs` file named only through `concat!` is not
+mapped. Both fail open: the included file gets no Rust scan. Follow both, or raise the file's gates
+when a target cannot be resolved.
+
+**Tests.** Fixtures for a `cfg_attr` path and a `concat!` include, each raising the gates of what it
+names.
+
+**Spec.** [agent-orchestration.md](../../modules/ai-tooling/agent-orchestration.md).
+
 ## Module rules for implementers
 
 1. No engine or tooling crate calls, routes or hosts a model, and no provider credential is in the

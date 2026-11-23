@@ -1264,7 +1264,7 @@ ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** An investigation. In the `cross_continent` soaks (`euc_gameplay_net`'s
 `tests/anticheat.rs`, 8 bots), every honest connection's `malformed_packets` counter grows by
@@ -1289,6 +1289,8 @@ before code 9 (`MALFORMED_PACKETS`) is used as evidence. `cargo test -p euc_tran
 `cargo run -p xtask -- ci`.
 
 **Review.** Filed by the ACHT-10 PR review (N1, 2026-11-13).
+
+**Built (review).** The malformed packet every honest connection counted on `cross_continent` at about tick 488 was an upstream duplicate: the profile duplicates 0.1% of upstream datagrams, the copy fails the replay window in `Endpoint::on_connection_packet`'s `screen` branch, and that branch counted it as malformed as well as replayed. A sequence the window has already seen now counts in `replays_rejected` only. An honest connection can count replays (about one per 16 s on `cross_continent` at 60 datagrams a second) and no malformed packet. Test: `tests/transport.rs` `a_duplicated_datagram_is_a_replay_and_not_malformed`, on one loopback connection with the soak's link, and with upstream duplication off there is no replay. ACHT-07 can use code 9 (`MALFORMED_PACKETS`) as evidence once this lands.
 
 ### TRAN-21 The round trip recovers after a step up in latency
 
@@ -1722,7 +1724,7 @@ tick, with the least-of-three mean, the ratio, steal and the least-of-three wors
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-21 | todo |
+| P4m | S | TRAN-21 | review |
 
 **Goal.** Filed by TRAN-21's ruling (N1). A connection's first sample comes from its first
 acked data packet, so on a route whose round trip is above the first loss limit (266 ms), the
@@ -1740,11 +1742,13 @@ sample (Karn).
 
 **Review.** A plan ruling before code, as a handshake change.
 
+**Built (review).** The handshake seeds the round trip (ruling J1 to J7, J9, J10 and J13 in the batch 3 plan). The client times its first `ChallengeResponse` to `Connected`, the server `Connected` to the first packet it authenticates under the traffic keys, by arrival. A message sent once gives an exact sample, which seeds the estimator and congestion control's min window. After a resend the round trip lies in [L, U], timed from the last and the first send: the estimator takes `srtt = U` and `rttvar = max((U - L) / 2, min_rto / 4)`, never the min window or `rtt_over_since`; until the first data sample the unit RTO is at most `max(3 L, 200 ms)`, and that sample replaces the seed. Responses and `Connected` are resent every 100 ms, so the seed is exact only on routes under about 100 ms until `Connected` names the response it answers (TRAN-31). The server holds loss verdicts and unit resends while `Connected`'s round trip is open, for at most 1 s (`HANDSHAKE_HOLD_US`), counted in `handshake_loss_holds`. No wire byte changes. Fault switches (`test-faults`): `set_handshake_seed_off`, `set_seed_doubt_off`, `set_seed_cap_off`; the replication pin proofs reproduce each earlier set of digests. Tests: `tests/late_acks.rs` (both ends seeded on an 80 ms round trip; a resent handshake seeds a bound and not the min window; the seed off gives no sample; the 300 ms route acked from the start with no spurious loss after warm-up, its first round trip's 7 resends and 3 spurious losses reported for TRAN-31), `endpoint::tests::a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data` and `the_handshake_hold_ends_after_a_second`; `relevancy`'s heavy_loss connects within 200 ticks at 30% loss each way.
+
 ### TRAN-25 Tell a route change from queuing
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | TRAN-21 | todo |
+| P4m | M | TRAN-21 | review |
 
 **Goal.** Filed by TRAN-21's ruling (N2). With TRAN-21, late samples reach `Congestion::on_rtt`.
 After a step from 40 ms to 300 ms round trip, the 10 s min-RTT window reads the step as 260 ms
@@ -1765,11 +1769,13 @@ rate) still cuts as today.
 
 **Review.** A plan ruling before code.
 
+**Built (review).** Congestion control tells a route change from queuing (rulings J5, J8, J11). A run of samples over the queuing threshold whose last four are flat (spread at most half the threshold or a tenth of their least), with no real loss since the run began, is a route step: the base rises to their least sample and the ceiling returns to its value when the run began, undoing one cut at most, at most once per 10 s, counted in `route_changes`. Cuts are a round trip apart, by the longer of `srtt` and the newest sample, at most 800 ms; a cut held back counts in `congestion_cuts_held`. The supported-round-trip verdict reads the least measured round trip, which a step does not raise. Path MTU discovery takes back a black-hole loss that a late ack proves spurious, within the count it was in. `set_route_rule_off` restores the old rule. Tests: `tests/late_acks.rs` `a_route_step_is_not_read_as_queuing` (20 to 150 ms each way: one cut, the ceiling back within 10% in 3 s; with the rule off 124 cuts), `stats::tests::alternating_steps_lift_no_ceiling` and `a_run_with_a_loss_is_not_a_route_step`, `pmtu::tests::a_loss_acked_late_stops_counting` and `a_take_back_from_a_restarted_count_undoes_nothing`, and the bottleneck test rebaselined to where the ceiling, the queue and the losses settle.
+
 ### TRAN-26 The unit RTO allows for the peer's ack delay
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TRAN-21 | todo |
+| P4m | S | TRAN-21 | review |
 
 **Goal.** Filed by TRAN-21's review (F5, deviation 2). A reliable unit is resent after
 `srtt + 4 × rttvar`, with no allowance for the peer's ack delay (up to one tick), so a few units
@@ -1783,6 +1789,8 @@ still resent within one RTO plus the allowance.
 **Done when.** `cargo test -p euc_transport`; `cargo run -p xtask -- ci`.
 
 **Review.** A plan ruling before code.
+
+**Built (review).** The peer's claimed ack delay is clamped to `MAX_ACK_DELAY_ALLOWANCE_US` (100 ms) where it is subtracted from a sample, and kept in a 10 s max window: the unit resend timeout is `rto` plus that window's largest delay, under the 1 s cap, and the loss limit is that timeout plus twice the minimum RTO, so a unit is never resent or declared lost before an ack the peer is allowed to delay (RFC 9002's `max_ack_delay`). `set_ack_delay_allowance_off` restores the old rule for the pin proofs. Tests: `endpoint::tests::a_hostile_ack_delay_is_clamped`, `a_unit_is_resent_after_its_rto_and_the_peer_ack_delay`; the 300 ms route sends no unit twice after warm-up.
 
 ### TRAN-27 Count and mitigate kernel receive-buffer overruns
 
@@ -1990,6 +1998,48 @@ gate. No person check.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (the TRAN-12 paragraph on the
 counting tests).
+
+### TRAN-31 `Connected` names the response it answers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | TRAN-24 | todo |
+
+**Goal.** Filed by the batch 3 ruling J13 (`plans/p4m-b3-transport-plan.md`). Responses and
+`Connected` are resent every 100 ms, so on any route over about 100 ms the handshake seed is a
+bound, not a sample (TRAN-24, J9, J10): the 300 ms route resends 7 units and declares 3 packets
+lost in its first round trip, all taken back. Make every handshake seed exact. Start with a server
+half that changes no handshake byte: the client acks `Connected`'s sequence in its first data
+packet, and the server keeps a small fixed array of `Connected` send times and samples from the
+one acked. The client half changes the `Connected` body, the AEAD input and the wire revision so
+`Connected` names the response it answers.
+
+**Tests.** `a_long_route_from_the_start_is_acked` judges the first round trip again: 0 resends and
+0 spurious losses; heavy_loss still connects within 200 ticks.
+
+**Review.** A plan ruling before code; the client half is a handshake and wire change and needs a
+person (module rule 3).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
+
+### TRAN-32 Count the handshake holds that end on the cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TRAN-24 | todo |
+
+**Goal.** Filed by the PR #626 review (K3, `reviews/p4m-b3a-pr626-review.md`). Ruling J7 asked for
+a count of the server's handshake loss holds that end on the 1 s cap (`HANDSHAKE_HOLD_US`), not by
+the round trip closing. `handshake_loss_holds` counts the scans that were held. Add
+`TransportStats::handshake_holds_expired`, raised once per connection whose hold ends on the cap.
+
+**Tests.** `the_handshake_hold_ends_after_a_second` asserts the new count is 1; a connection whose
+`Connected` round trip closes in time leaves it at 0.
+
+**Review.** Touches the handshake hold in `endpoint.rs`, so the TRAN-24 handshake sign-off (K12)
+covers it only if nothing on J2's list changes; otherwise a person (module rule 3).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
 ## Module rules for implementers
 

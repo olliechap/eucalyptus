@@ -1289,6 +1289,7 @@ version = "0.1.0"
 dependencies = [
  "euc_ecs",
  "euc_lighting",
+ "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
@@ -1652,6 +1653,7 @@ dependencies = [
  "euc_tls",
  "euc_transport",
  "getrandom 0.4.3",
+ "libc",
  "prost",
  "serde_json",
  "thiserror 2.0.21",

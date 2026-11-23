@@ -3,8 +3,9 @@
 //!
 //! A medium sample is the one materials' volume domain uses (MAT-16): extinction per metre
 //! (`density`), single-scattering albedo and light given off per metre. The integration step
-//! is MAT-16's exact step for a medium constant over the step, `(S − S·T) / σ`, so ENV-15 can
-//! evaluate Volume materials in the same sums.
+//! is MAT-16's exact step for a medium constant over the step, `(S − S·T) / σ`. A fog volume
+//! may take its medium from a Volume-domain material (ENV-15); [`medium_at_with`] is the sum
+//! the GPU makes then.
 //!
 //! Positions are world positions here; the GPU passes see them relative to the GPU scene's
 //! origin, with the height layer and the noise lattice handed over in `f64` first, so an
@@ -13,6 +14,7 @@
 use std::f32::consts::PI;
 
 use euc_math::{DVec3, Vec3, WorldPos};
+use euc_renderer::{Mat4Ext, MaterialId, View};
 use euc_weather::{WeatherKind, WeatherState};
 
 const DZERO: DVec3 = DVec3::new(0.0, 0.0, 0.0);
@@ -274,9 +276,50 @@ pub struct FogVolume {
     pub emission: [f32; 3],
     /// The density ramps from 0 at the surface to full this far inside (0: full at once).
     pub falloff_m: f32,
+    /// A Volume-domain material instance whose medium (its `density`, `base_color` as the
+    /// albedo and `emissive`) fills the shape, weighted by the falloff, in place of
+    /// `extinction_per_m`, `albedo` and `emission` (ENV-15). It needs the feature's material
+    /// runtime (`EnvironmentFeature::with_materials`); without one, or for an id that names no
+    /// Volume-domain instance, the volume keeps its own medium.
+    pub material: Option<MaterialId>,
 }
 
 impl FogVolume {
+    /// A volume of a uniform medium that gives off no light, full density at its surface.
+    pub fn uniform(
+        centre: WorldPos,
+        shape: FogShape,
+        extinction_per_m: f32,
+        albedo: [f32; 3],
+    ) -> Self {
+        Self {
+            centre,
+            shape,
+            extinction_per_m,
+            albedo,
+            emission: [0.0; 3],
+            falloff_m: 0.0,
+            material: None,
+        }
+    }
+
+    /// The same volume with its medium from `material`.
+    pub fn with_material(mut self, material: MaterialId) -> Self {
+        self.material = Some(material);
+        self
+    }
+
+    /// Half the size of the box that bounds the shape, about its centre.
+    pub fn half_extents(&self) -> Vec3 {
+        match self.shape {
+            FogShape::Box { half_extents } => abs3(half_extents),
+            FogShape::Sphere { radius } => {
+                let r = radius.abs();
+                Vec3::new(r, r, r)
+            }
+        }
+    }
+
     /// How far inside the shape `local` (relative to the centre) is; negative outside.
     pub fn depth_inside(&self, local: Vec3) -> f32 {
         match self.shape {
@@ -326,22 +369,40 @@ pub struct Medium {
 /// The medium at `p`: the global layer plus every volume, extinctions summed, albedo weighted
 /// by extinction, emission summed.
 pub fn medium_at(media: &FogMedia, volumes: &[FogVolume], p: WorldPos) -> Medium {
+    medium_at_with(media, volumes, p, |_, _| None)
+}
+
+/// [`medium_at`] where `material(index, p)` gives the medium of the volume at `index` from its
+/// material (`None`: the volume's own). A material's medium is clamped as MAT-16's
+/// `mat_volume_medium` clamps it and weighted by the volume's falloff, like a plain volume's.
+pub fn medium_at_with(
+    media: &FogMedia,
+    volumes: &[FogVolume],
+    p: WorldPos,
+    material: impl Fn(usize, WorldPos) -> Option<Medium>,
+) -> Medium {
     let m = media.cleaned();
     let global = m.extinction_at(p);
     let mut density = global;
     let mut scatter = m.albedo.map(|a| a * global);
     let mut emission = [0.0f32; 3];
-    for v in volumes.iter().take(MAX_FOG_VOLUMES) {
+    for (index, v) in volumes.iter().take(MAX_FOG_VOLUMES).enumerate() {
         let local = p.relative_to(v.centre);
         let w = v.weight(local);
         if w <= 0.0 {
             continue;
         }
-        let sigma = v.extinction_per_m.max(0.0) * w;
+        let own = Medium {
+            density: v.extinction_per_m,
+            albedo: v.albedo,
+            emission: v.emission,
+        };
+        let medium = material(index, p).unwrap_or(own);
+        let sigma = medium.density.max(0.0) * w;
         density += sigma;
         for i in 0..3 {
-            scatter[i] += v.albedo[i].clamp(0.0, 1.0) * sigma;
-            emission[i] += v.emission[i].max(0.0) * w;
+            scatter[i] += medium.albedo[i].clamp(0.0, 1.0) * sigma;
+            emission[i] += medium.emission[i].max(0.0) * w;
         }
     }
     let albedo = if density > MIN_DENSITY {
@@ -461,6 +522,88 @@ impl FroxelGrid {
         self.size[2] as f32 * (view_depth.max(0.0) / self.far_m).sqrt()
     }
 
+    /// The froxels whose centres can lie inside `volume` for `view` (relative to any origin),
+    /// as a minimum (inclusive) and maximum (exclusive) per axis; `None` when none can. A
+    /// froxel's centre is where the light pass samples it: on the ray through its tile's centre
+    /// at the middle of its slice, or on the near plane `near_m` when that is nearer.
+    pub fn volume_range(
+        &self,
+        view: &View,
+        volume: &FogVolume,
+        near_m: f32,
+    ) -> Option<([u32; 3], [u32; 3])> {
+        let h = volume.half_extents();
+        if !finite3(h) {
+            return None;
+        }
+        let origin = view.position;
+        let centre = volume.centre.relative_to(origin);
+        let view_proj = view.view_proj(origin);
+        let to_view = view.rotation.inverse();
+        let (mut d_min, mut d_max) = (f32::MAX, f32::MIN);
+        let (mut px_min, mut px_max) = ([f32::MAX; 2], [f32::MIN; 2]);
+        let mut behind = false;
+        for corner in 0..8u32 {
+            let pick = |bit: u32, e: f32| if corner & bit != 0 { e } else { -e };
+            let p = centre + Vec3::new(pick(1, h.x), pick(2, h.y), pick(4, h.z));
+            let depth = -to_view.rotate(p).z;
+            d_min = d_min.min(depth);
+            d_max = d_max.max(depth);
+            if depth <= near_m.max(1e-4) {
+                behind = true;
+                continue;
+            }
+            let clip = view_proj.clip_point(p);
+            let (x, y) = (clip[0] / clip[3], clip[1] / clip[3]);
+            let px = [
+                (x * 0.5 + 0.5) * view.width as f32,
+                (0.5 - y * 0.5) * view.height as f32,
+            ];
+            for a in 0..2 {
+                px_min[a] = px_min[a].min(px[a]);
+                px_max[a] = px_max[a].max(px[a]);
+            }
+        }
+        if d_max <= 0.0 || !d_min.is_finite() || !d_max.is_finite() {
+            return None;
+        }
+        let [nx, ny, nz] = self.size;
+        let tile = FOG_TILE_PX as f32;
+        let (lo_xy, hi_xy) = if behind {
+            ([0, 0], [nx, ny])
+        } else {
+            let lo = |a: usize| ((px_min[a] / tile).floor().max(0.0) as u32).min([nx, ny][a]);
+            let hi =
+                |a: usize| ((px_max[a] / tile).floor() + 1.0).clamp(0.0, [nx, ny][a] as f32) as u32;
+            ([lo(0), lo(1)], [hi(0), hi(1)])
+        };
+        let z_lo = if behind {
+            0
+        } else {
+            ((self.slice_of(d_min) - 1.0).floor().max(0.0) as u32).min(nz)
+        };
+        let z_hi = ((self.slice_of(d_max) + 1.0).ceil().clamp(0.0, nz as f32)) as u32;
+        if lo_xy[0] >= hi_xy[0] || lo_xy[1] >= hi_xy[1] || z_lo >= z_hi {
+            return None;
+        }
+        Some(([lo_xy[0], lo_xy[1], z_lo], [hi_xy[0], hi_xy[1], z_hi]))
+    }
+
+    /// Where the light pass samples froxel `[x, y, z]` of `view` (a perspective view of
+    /// `width` × `height` pixels), relative to the eye: on the ray through its tile's centre, at
+    /// the middle of its slice or on the near plane `near_m` when that is nearer.
+    pub fn froxel_centre(&self, view: &View, near_m: f32, [x, y, z]: [u32; 3]) -> Vec3 {
+        let [px, py] = self.tile_centre(x, y, view.width, view.height);
+        let p = view.projection_matrix();
+        let ndc_x = px / view.width.max(1) as f32 * 2.0 - 1.0;
+        let ndc_y = 1.0 - py / view.height.max(1) as f32 * 2.0;
+        let local = Vec3::new(ndc_x / p.at(0, 0), ndc_y / p.at(1, 1), -1.0).normalize_or_zero();
+        let dir = view.rotation.rotate(local);
+        let cos = (-local.z).max(1e-4);
+        let depth = self.slice_depth(z as f32 + 0.5).max(near_m);
+        dir * (depth / cos)
+    }
+
     /// Froxels in the grid.
     pub fn froxels(&self) -> u64 {
         self.size.iter().map(|&s| u64::from(s)).product()
@@ -520,6 +663,7 @@ mod tests {
             albedo: [1.0, 0.0, 0.0],
             emission: [0.0, 0.0, 2.0],
             falloff_m: 1.0,
+            material: None,
         };
         let ball = FogVolume {
             centre: at(0.0, 100.0, 0.0),
@@ -528,6 +672,7 @@ mod tests {
             albedo: [0.0, 1.0, 0.0],
             emission: [0.0; 3],
             falloff_m: 0.0,
+            material: None,
         };
         // Outside both, and above the layer: almost nothing.
         let far = medium_at(&media, &[room, ball], at(50.0, 100.0, 0.0));
@@ -681,5 +826,131 @@ mod tests {
         assert_eq!(bad.density, 0.0);
         assert_eq!(bad.anisotropy, 0.9);
         assert_eq!(bad.albedo, [1.0, 0.0, 0.9]);
+    }
+
+    #[test]
+    fn a_material_volume_takes_its_medium_from_the_material() {
+        // Below the layer's base, so the layer is its full 0.01 there.
+        let media = FogMedia {
+            density: 0.01,
+            base_y_m: 0.0,
+            albedo: [0.5; 3],
+            ..FogMedia::NONE
+        };
+        let plain = FogVolume {
+            falloff_m: 2.0,
+            emission: [0.5, 0.0, 0.0],
+            ..FogVolume::uniform(
+                at(0.0, -10.0, 0.0),
+                FogShape::Sphere { radius: 4.0 },
+                0.2,
+                [0.5, 0.5, 0.5],
+            )
+        };
+        let p = at(0.0, -7.0, 0.0);
+        // No material: the plain sum.
+        assert_eq!(
+            medium_at_with(&media, &[plain], p, |_, _| None),
+            medium_at(&media, &[plain], p)
+        );
+        // A material replaces the volume's own medium and takes its falloff (half, a metre in).
+        let smoke = Medium {
+            density: 0.6,
+            albedo: [1.0, 0.0, 2.0],
+            emission: [0.0, 4.0, -1.0],
+        };
+        let got = medium_at_with(&media, &[plain.with_material(MaterialId(7))], p, |i, _| {
+            (i == 0).then_some(smoke)
+        });
+        assert!((got.density - (0.01 + 0.3)).abs() < 1e-6, "{got:?}");
+        assert!(
+            (got.emission[1] - 2.0).abs() < 1e-6 && got.emission[0] == 0.0,
+            "{got:?}"
+        );
+        // Albedo by extinction, the material's kept to 0..1.
+        assert!(
+            (got.albedo[0] - (0.005 + 0.3) / 0.31).abs() < 1e-5,
+            "{got:?}"
+        );
+        assert!((got.albedo[1] - 0.005 / 0.31).abs() < 1e-5, "{got:?}");
+        assert!(
+            (got.albedo[2] - (0.005 + 0.3) / 0.31).abs() < 1e-5,
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_volume_range_holds_every_froxel_inside_the_volume() {
+        use euc_renderer::ViewId;
+        let eye = at(0.0, 2.0, 0.0);
+        let view = View::perspective(ViewId(0), eye, 1.0, 64, 48).looking_at(at(0.3, 1.8, -1.0));
+        let near = 0.1;
+        let grid = FroxelGrid::for_view(64, 48, 24, 120.0);
+        let volumes = [
+            FogVolume::uniform(
+                at(4.0, 1.0, -20.0),
+                FogShape::Box {
+                    half_extents: Vec3::new(6.0, 5.0, 5.0),
+                },
+                0.1,
+                [1.0; 3],
+            ),
+            // Around the eye: from the first slice, every tile.
+            FogVolume::uniform(eye, FogShape::Sphere { radius: 3.0 }, 0.1, [1.0; 3]),
+            FogVolume::uniform(
+                at(10.0, 0.0, -50.0),
+                FogShape::Sphere { radius: 10.0 },
+                0.1,
+                [1.0; 3],
+            ),
+        ];
+        for (k, volume) in volumes.iter().enumerate() {
+            let range = grid.volume_range(&view, volume, near);
+            let mut inside = 0;
+            for z in 0..grid.size[2] {
+                for y in 0..grid.size[1] {
+                    for x in 0..grid.size[0] {
+                        let p = eye.offset(grid.froxel_centre(&view, near, [x, y, z]));
+                        if volume.weight(p.relative_to(volume.centre)) <= 0.0 {
+                            continue;
+                        }
+                        inside += 1;
+                        let (lo, hi) = range.expect("a range for a volume with froxels inside");
+                        for (a, v) in [x, y, z].into_iter().enumerate() {
+                            assert!(
+                                lo[a] <= v && v < hi[a],
+                                "volume {k}: {x},{y},{z} not in {lo:?}..{hi:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(inside > 0, "volume {k} holds no froxel");
+            let (lo, hi) = range.unwrap();
+            let held: u32 = (0..3).map(|a| hi[a] - lo[a]).product();
+            if k == 0 {
+                // A box ahead is a small share of the grid.
+                assert!(u64::from(held) * 4 < grid.froxels(), "{lo:?}..{hi:?}");
+            }
+            if k == 1 {
+                assert_eq!((lo[0], lo[1], lo[2]), (0, 0, 0));
+            }
+        }
+        // Behind the eye: none.
+        let behind = FogVolume::uniform(
+            at(0.0, 2.0, 30.0),
+            FogShape::Sphere { radius: 5.0 },
+            0.1,
+            [1.0; 3],
+        );
+        assert_eq!(grid.volume_range(&view, &behind, near), None);
+        // Beyond the far slice: none.
+        let far = FogVolume::uniform(
+            at(3.0, 2.0, -400.0),
+            FogShape::Sphere { radius: 5.0 },
+            0.1,
+            [1.0; 3],
+        );
+        assert_eq!(grid.volume_range(&view, &far, near), None);
     }
 }
