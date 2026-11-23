@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -33,8 +33,10 @@ the whole world; `forest_dense` is its test world. Nothing collides yet, and no 
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 12 keys, 5 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
-`terrain.tile_pool_slots`, `terrain.layer_map_size`, `terrain.nav_steep_grade_pct`). Each WP makes the keys it reads live.
+Settings: 12 keys, 8 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+`terrain.tile_pool_slots`, `terrain.layer_map_size`, `terrain.nav_steep_grade_pct`,
+`foliage.impostor_distance_m`, `foliage.groundcover_distance_m`,
+`foliage.groundcover_density_scale`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -1314,7 +1316,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-08 | doing |
+| P4 | M | TERR-08 | review |
 
 **Goal.** Grass and small plants grow around the camera without being cooked or stored: a
 compute pass scatters each `GroundCover` rule over the ground near the camera from the cooked
@@ -1365,17 +1367,21 @@ impl GroundCoverPoints { pub fn get() -> &'static GroundCoverPoints;
 /// A chunk: 64 m of a leaf cell, `(x, z)` counted from the world's minimum corner.
 pub struct GroundCoverChunk { pub x: u32, pub z: u32 }
 impl GroundCoverChunk { pub fn cell(self, grid: &GridDesc) -> CellId; pub fn min_corner(self, grid: &GridDesc) -> WorldPos;
+    pub fn offset_in_cell(self, grid: &GridDesc) -> Option<[u32; 2]>;
     pub fn containing(pos: WorldPos, grid: &GridDesc) -> GroundCoverChunk; }
 /// A leaf tile as the scatter reads it: plain `u32` words, uploaded to the GPU as they are.
 pub struct GroundCoverTile { /* params, heights, weights, quads */ }
 impl GroundCoverTile { pub fn new(tile: &HeightfieldTile, grid: &GridDesc) -> Result<Self, TerrainError>;
-    pub fn words(&self) -> &[u32]; pub fn params(&self) -> [u32; 8]; pub const WORDS: usize; }
+    pub fn words(&self) -> &[u32]; pub fn params(&self) -> [u32; 8];
+    pub const WORDS: usize; pub const WEIGHTS_AT: usize; pub const QUADS_AT: usize; }
+pub const GROUND_COVER_RULE_WORDS: usize = 240; pub const GROUND_COVER_RULES_HEADER: usize = 4;
 /// The world's ground-cover rules in the integer form both scatters evaluate.
 pub struct GroundCoverRules { /* … */ }
 impl GroundCoverRules {
     pub fn new(world_seed: u64, types: &[FoliageType], rules: &[ScatterRule]) -> Result<Self, TerrainError>;
     pub fn set_density_scale(&mut self, scale: f32);   // 0..=2, foliage.groundcover_density_scale
-    pub fn rule_words(&self) -> Vec<u32>; pub fn len(&self) -> usize; pub fn type_index(&self, rule: usize) -> u16;
+    pub fn rule_words(&self) -> Vec<u32>; pub fn chunk_hash(&self, chunk: GroundCoverChunk) -> u32;
+    pub fn len(&self) -> usize; pub fn type_index(&self, rule: usize) -> u16;
 }
 /// One plant: 16 bytes, the GPU's instance layout.
 pub struct GroundCoverInstance { pub xz: u32, pub y: i32, pub kind: u32, pub hash: u32 }
@@ -1387,26 +1393,30 @@ pub fn scatter_ground_cover(tile: &GroundCoverTile, rules: &GroundCoverRules,
 // euc_terrain_render
 pub const SCATTER_PASS: &str = "foliage.scatter";
 pub const GROUND_COVER_PASS: &str = "foliage.ground_cover";
-pub struct GroundCoverTypeDraw { pub height_m: f32, pub width_m: f32, pub base_colour: [f32; 3],
-    pub tip_colour: [f32; 3], pub stiffness: f32, pub cull_distance_m: f32 }
+pub struct GroundCoverTypeDraw { pub height_m: f32, pub width_m: f32, pub scale_range: (f32, f32),
+    pub base_colour: [f32; 3], pub tip_colour: [f32; 3], pub stiffness_m_s: f32, pub cull_distance_m: f32 }
+impl GroundCoverTypeDraw { pub fn new(ty: &FoliageType) -> Self; }
 pub struct GroundWindVolume { pub texture: Texture, pub min_corner: WorldPos, pub extent_m: Vec3 }
 pub struct GroundCoverWind { pub velocity_m_s: Vec3, pub volume: Option<GroundWindVolume> }
 pub struct GroundCoverHandle { /* shared: wind */ }
-impl GroundCoverHandle { pub fn set_wind(&self, wind: GroundCoverWind); pub fn wind(&self) -> GroundCoverWind; }
+impl GroundCoverHandle { pub fn set_wind(&self, wind: GroundCoverWind); pub fn wind(&self) -> GroundCoverWind;
+    pub fn chunks(&self) -> Vec<GroundCoverChunk>;            // scattered on the GPU
+    pub fn read_instances(&self, device: &Device, chunk: GroundCoverChunk) -> Option<Vec<GroundCoverInstance>>; }
 pub struct GroundCoverFeature { /* … */ }
 impl GroundCoverFeature {
+    pub const NAME: &str = "terrain.ground_cover";
     pub fn new(grid: GridDesc, rules: GroundCoverRules, draw: Vec<Option<GroundCoverTypeDraw>>) -> Result<Self, TerrainError>;
     pub fn handle(&self) -> GroundCoverHandle;
-    pub fn chunks(&self) -> Vec<GroundCoverChunk>;            // resident, generated
-    pub fn read_instances(&self, device: &Device, chunk: GroundCoverChunk) -> Option<Vec<GroundCoverInstance>>;
+    pub fn sync(&mut self, terrain: &Terrain, eye: Option<WorldPos>);  // at extract, with the last eye
     pub fn counters(&self) -> GroundCoverCounters;
 }
+pub fn scatter_wgsl() -> String;
 pub fn ground_cover_sway(wind: Vec3, gust: f32, stiffness: f32, time_s: f32, phase: f32) -> Vec2;
 pub fn ground_cover_fade(distance_m: f32, cull_m: f32, threshold: f32) -> Option<f32>; // scale, or gone
 ```
 
 **Steps.**
-1. **The point tile.** A 64 m toroidal Poisson-disc tile of about 16,000 points (about 4 a
+1. **The point tile.** A 64 m toroidal Poisson-disc tile of 15,244 points (3.7 a
    square metre), made once by Bridson's method in integers (positions in 1/1024 m, candidates
    from `mix64` of a fixed seed, distances compared squared in `u64`), so it is the same on
    every machine. Every chunk uses it unshifted, so spacing holds across chunk edges; chunks
@@ -1467,6 +1477,58 @@ live.
 **Review.** No float decides what grows (the WGSL scatter uses only integer arithmetic; floats
 appear only in drawing). The GPU set equals the CPU twin's. No crate edge. Nothing a server
 links gains a renderer.
+
+**Built (review).** As above. On lavapipe, `the_gpu_scatter_equals_the_cpu_scatter` checks all 100
+chunks of 25 hilly tiles with painted layers, a hole, a slope-, altitude- and layer-shaped grass
+rule and a noise-patched flower rule (and a persistent rule left out): every chunk's GPU instance
+set equals the CPU's bit for bit. Provisional on: TERR-08 (review). Choices the module spec
+leaves open, made here for a person to confirm:
+- **Split.** The scatter, its ring cache and a procedural tuft are this WP; meshes, a material,
+  shadows, spline distance, the competitive clamps, the budget run and the second vendor are
+  TERR-19 (outline). Bending by the interaction field stays TERR-10.
+- **Determinism by integers, not by care with floats.** Positions and heights are in 1/1024 m,
+  weights, slopes and curves in fixed point, hashes are MurmurHash3's 32-bit finaliser; the WGSL
+  scatter has no float type at all (a unit test holds that). Slopes are the one value from a
+  transcendental: computed once per tile on the CPU with `det::soft::atan2_64` and uploaded.
+  So "positions within 1e-4 m" holds as "identical", and the CPU twin is exact, not a bound.
+- **Chunks of 64 m, not visible tiles.** The ring is camera-centred and cached, so a still camera
+  scatters nothing (`a_still_camera_keeps_its_ground_cover`); at most 8 chunks a frame, nearest
+  first; kept 32 m past where they are wanted. A chunk is a slot of the point tile's size, so its
+  `draw_indirect` arguments are written by the pass with no compaction.
+- **One point tile for every chunk, unshifted**, so the 0.4 m spacing holds across chunk edges;
+  chunks differ by their hashes only. The spec's "jitters by tile seed" would break the spacing at
+  the edges. At full density the positions repeat every 64 m (yaw, scale and tint do not).
+- **Rules share points**: one 16-bit draw against the running sum of the rules' chances, so two
+  rules never stack plants and the densest a world grows is the point tile's 3.7 a square metre;
+  rule order is priority where the chances add past 1. Each point is one tuft of three blades.
+- **Rules ground cover cannot read are refused**: a spline distance (roads paint layers, so a
+  layer curve keeps grass off them), more than 16 rules or 4 layers a rule. Noise is integer value
+  noise with an integer smoothstep, not `euc_math` noise.
+- **The plant stands on the LOD-0 triangle** (`sample_grid`'s split). Where CDLOD draws a coarser
+  level (past the first range, 32 m by default) the ground can be a few centimetres off.
+- **Hero tiles (513²) are not scattered** (counted in `ground_cover.refused_tiles`); TERR-04 does
+  not draw them at their density either.
+- **Drawing**: main views only, no shadows; tufts are procedural (no mesh asset), shaded straight
+  into the G-buffer (rough, standard model, id 0); the fade is drawing only, so the set stays a
+  function of the tile, rules and seed. Without `indirect_first_instance` nothing is drawn.
+- **Wind comes as data through `GroundCoverHandle`**, as VFX-12 takes it: a velocity or the
+  environment's wind volume (`EnvironmentHandle::wind_texture` and `wind_bounds`), with no crate
+  edge. The lean is `speed / (speed + stiffness)`, breathing at 0.7 Hz and fluttering with the
+  gust at 1.9 Hz (`ground_cover_sway`); the volume is read at mid-blade.
+- **The density scale enters the scatter** (it is not camera-dependent), clamped to the setting's
+  0 to 2; changing it scatters every chunk again in place, the old one drawn until then.
+
+Still open:
+- Person check: the ground cover determinism rules (module spec, "Human review required"): the
+  integer scatter, the point tile and its checksum, rules sharing points, the refused rules.
+- Person check: the cross-vendor determinism run (the spec's 100 tiles on two GPU vendors and
+  wgpu backends): only lavapipe ran here. TERR-19 carries it.
+- Person check: the ground-cover budget (`foliage.scatter` plus `foliage.ground_cover`, 80 m,
+  dense meadow, at most 1.2 ms) on reference hardware: not measured; a dense meadow is up to
+  25 chunks of 15,244 tufts (45 vertices each) inside the ring before the frustum and the fade.
+- Person check: a look at the tufts in a lit scene in wind on real hardware (no golden was added).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed here.
 
 ### TERR-10 Interaction field and foliage removal
 

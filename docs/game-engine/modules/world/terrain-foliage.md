@@ -81,6 +81,19 @@ ones their impostors'. There are no CPU impostor groups and no per-frame CPU wor
 instance of `forest_dense` in view is drawn once, as a mesh or as an impostor, exactly as a CPU
 twin says; `bench_forest_dense` times the budget row on hardware.
 
+Ground cover (TERR-09, review): `euc_terrain`'s `GroundCoverRules` bakes a world's
+`GroundCover` rules into integer words, `GroundCoverTile` packs a leaf tile as plain words (heights,
+weights, a slope and hole word per quad), and `scatter_ground_cover` scatters a 64 m chunk from a
+fixed toroidal blue-noise point tile (`GroundCoverPoints`, about 15,000 points) with integer
+arithmetic only, one plant a point at most. `euc_terrain_render::GroundCoverFeature` runs the same
+scatter in a compute pass (`foliage.scatter`) for the chunks within
+`foliage.groundcover_distance_m` of the main view (live), keeps them while the camera stays near,
+scatters them again when their tile or `foliage.groundcover_density_scale` (live) changes, and
+draws them with `draw_indirect` into the G-buffer (`foliage.ground_cover`) as tufts of three blades
+that shrink and drop out between 60 % and 100 % of the cull distance and lean with the wind (one
+velocity or the environment's wind volume, given through `GroundCoverHandle`). The GPU's instances
+equal the CPU twin's bit for bit on the test adapter.
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -123,13 +136,18 @@ the cooked tile and the layer table, not a cooked blob of its own; `surface_at` 
 of a `SurfaceType`; steep is a grade, not an angle. For foliage (TERR-08): types and rules are data, not assets; a
 type has no mesh, wind or interaction fields yet and a rule no biome mask; curves are
 piecewise-linear `DensityCurve`s; two types keep the mean of their spacings apart; the rule
-`seed` is mixed with a world seed.
+`seed` is mixed with a world seed. For ground cover (TERR-09): the scatter runs per 64 m chunk
+around the camera, not per visible tile; every chunk uses one point tile unshifted (chunks differ by
+their hashes); a point grows at most one rule's plant (rules share points by a running sum of
+chances); a ground-cover rule's spline distance is refused and its noise is integer value noise,
+not `euc_math` noise; the plants are procedural tufts drawn by the feature, not a `GrassCard`
+mesh of the type.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, foliage drawn (TERR-18) and ground cover, the collider export with its
+them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes, with a material and with shadows (TERR-19), the collider export with its
 per-quad physics materials, editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
