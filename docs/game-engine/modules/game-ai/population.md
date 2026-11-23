@@ -34,9 +34,26 @@ of a quarter leaf (32 m) with a `CapacityMap` of sidewalk area and lane length, 
 `DensityField`: target pedestrians and vehicles for every spawn tile within range of a set of
 sources, averaged over four district samples a tile, in tile order, allocation-free once warm.
 
+**Built, in review (streamed districts and capacity, POP-10).** A leaf cell's cooked districts
+and spawn capacity stream with world partition. `DistrictCellData` (`.mdist`, magic `MDST`,
+version 1) is the cell's raster and every polygon override that reaches the cell, clipped to it;
+`CapacityCellData` (`.mpopcap`, magic `MPCP`, version 1) is the sidewalk area and lane length of
+its 16 spawn tiles, cooked from navigation's export (`LaneChunk::tile_capacity`: sidewalk length
+× width, car and bus lanes each direction) with sidewalk capped at the tile's ground. The
+`"district"` and `"spawn_capacity"` payload kinds (`DistrictCellKind`, `CapacityCellKind`)
+decode and check a payload on load, put it into the world's `DistrictMap` (raster and cooked
+polygons, which the map reads only inside their cell; a polygon added at run time wins ties) or
+`CapacityMap` when the cell activates, and take it out when it goes; a data layer's payload
+replaces the cell's by layer priority and gives it back when the layer goes off. Servers load
+both. Tests: `tests/streaming.rs` on world partition's scripted IO (cells arriving and leaving,
+the density field following them, layers in either order, bad payloads failing their cell) and
+`cooked_polygons_read_as_the_whole_polygons_inside_their_cell`. Not built: the cook processors
+(the asset pipeline has no processor trait yet), spawn point lists and visibility bits in
+`.mpopcap`, and a plugin that registers the kinds.
+
 **Still to do.** Everything that spawns or simulates: traffic (POP-02), the virtual store
 (POP-03), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
-schedules and overrides (P5), and the cooked district and capacity cell payloads (POP-10).
+schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 

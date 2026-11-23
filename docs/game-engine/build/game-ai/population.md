@@ -12,7 +12,9 @@
 
 `euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the
 district map over world partition's leaf cells, spawn-tile capacity and the density field.
-Nothing spawns or simulates yet. The other WPs are outlines. Settings: 18 keys, none live.
+Nothing spawns or simulates yet. Cooked district and capacity payloads stream with world
+partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload kinds fill the
+`DistrictMap` and `CapacityMap`. The other WPs are outlines. Settings: 18 keys, none live.
 
 ## Work packages
 
@@ -360,13 +362,193 @@ CPU budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-01, WPART-06, NAV-06 | todo |
+| P4 | M | POP-01, WPART-06, NAV-06 | review |
 
-**Scope.** The cooked per-cell district raster and polygons (`.mdist`) and spawn capacity
-(`.mpopcap`: sidewalk area and lane length per 32 m tile, from navigation's lane graph and
-sidewalk data) as world partition cell payload kinds with their cook processors, filling
-`DistrictMap` and `CapacityMap` as cells activate and emptying them as cells deactivate. Split
-from POP-01, which takes the same data from code.
+**Goal.** Districts and spawn capacity stream with the world. A leaf cell's cooked district
+raster and polygon overrides (`.mdist`) and its spawn capacity (`.mpopcap`: sidewalk area and
+lane length per 32 m spawn tile) are its `"district"` and `"spawn_capacity"` payloads; world
+partition loads them with the cell, and they go into the world's `DistrictMap` and
+`CapacityMap` when the cell activates and leave when it goes, so the density field reads what
+is streamed. A data layer can carry either payload for a cell (a mission repaints a block or
+empties a closed street), which stands in for the cell's own while the layer is on. The cook
+steps make both payloads; navigation exports what a lane chunk puts in each tile, so
+population's cook does not re-derive it. Split from POP-01, which takes the same data from code.
+
+**Read first.** Population module spec: What to build items 2 and 3, Data formats and schemas
+(district map, spawn capacity), Integration points (world-partition, navigation, asset-pipeline)
+and Interface requests (navigation's capacity export). This build spec's POP-01. Navigation's
+NAV-07 and NAV-16 (the worked examples of a payload kind with data-layer overrides).
+`CellPayloadKind` in `euc_world/src/activate.rs`. `DistrictMap` (`src/map.rs`) and
+`CapacityMap` (`src/capacity.rs`) in `euc_population`; `LaneChunk` in `euc_nav/src/lane.rs`.
+
+**Change.**
+- `euc_population`: `src/payload.rs` (new: `DistrictCellData`, `CapacityCellData`, their
+  formats and cook steps), `src/kinds.rs` (new: `DistrictCellKind`, `CapacityCellKind`),
+  `src/map.rs` (cooked polygons per leaf cell), `src/lib.rs`, `tests/streaming.rs` (new),
+  dev-dependencies `euc_asset_db` and `euc_world_cook` for the scripted-IO rig (as
+  `euc_nav_world`'s).
+- `euc_nav`: `src/lane_capacity.rs` (new: `LaneChunk::tile_capacity`), `src/lib.rs`.
+- Module specs' Implementation status (population, navigation); `progress.md`.
+- No new crate, layer edge or setting. No crate edge between population and navigation: the
+  world's cook copies the numbers across, as terrain's road data reaches the lane cook.
+
+**API.**
+
+```rust
+// euc_nav
+pub struct LaneTileCapacity { pub sidewalk_m2: f32, pub lane_m: f32 }
+pub const MAX_CAPACITY_TILES_PER_SIDE: u32 = 256;
+impl LaneChunk {
+    /// Sidewalk area (length × width of sidewalk lanes) and drivable lane length (car and bus
+    /// lanes, each direction) in each square tile from the chunk's origin, row-major.
+    pub fn tile_capacity(&self, tile_size_m: f32, tiles_per_side: u32) -> Vec<LaneTileCapacity>;
+}
+
+// euc_population
+pub const DISTRICT_CELL_MAGIC: [u8; 4] = *b"MDST";
+pub const DISTRICT_CELL_VERSION: u16 = 1;
+pub const CAPACITY_CELL_MAGIC: [u8; 4] = *b"MPCP";
+pub const CAPACITY_CELL_VERSION: u16 = 1;
+pub const DISTRICT_KIND: &str = "district";
+pub const CAPACITY_KIND: &str = "spawn_capacity";
+
+pub struct DistrictCellData { pub cell: CellId, pub raster: DistrictRaster,
+    pub polygons: Vec<DistrictPolygon> }
+impl DistrictCellData {
+    /// The cell's raster and every polygon clipped to the cell; polygons that miss it are
+    /// left out.
+    pub fn cook(grid: &GridDesc, cell: CellId, raster: DistrictRaster,
+        polygons: &[DistrictPolygon]) -> Result<Self, PopulationError>;
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<Self, PopulationError>;
+}
+pub struct CapacityCellData { pub cell: CellId, pub capacity: CellCapacity }
+impl CapacityCellData {
+    /// From the 16 tiles' measures (navigation's export, copied in); sidewalk capped at the
+    /// tile's ground.
+    pub fn cook(grid: &GridDesc, cell: CellId, measured: &[TileCapacity]) -> Result<Self, PopulationError>;
+    pub fn encode(&self) -> Vec<u8>;
+    pub fn decode(bytes: &[u8]) -> Result<Self, PopulationError>;
+}
+
+impl DistrictMap {
+    /// A leaf cell's cooked polygons, read only inside the cell; a map polygon wins over them
+    /// at equal priority.
+    pub fn set_cell_polygons(&mut self, cell: CellId, polygons: Vec<DistrictPolygon>)
+        -> Result<(), PopulationError>;
+    pub fn remove_cell_polygons(&mut self, cell: CellId) -> bool;
+    pub fn cell_polygons(&self, cell: CellId) -> impl Iterator<Item = &DistrictPolygon> + '_;
+}
+
+pub struct DistrictCellKind { /* … */ }
+impl DistrictCellKind {
+    pub fn new(grid: GridDesc, fallback: DistrictId) -> Self;
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
+    pub fn staged_cells(&self) -> usize;
+    pub fn refused(&self) -> u64;
+}
+pub struct CapacityCellKind { /* … */ }
+impl CapacityCellKind {
+    pub fn new(grid: GridDesc, default: TileCapacity) -> Result<Self, PopulationError>;
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
+    pub fn staged_cells(&self) -> usize;
+    pub fn refused(&self) -> u64;
+}
+impl CellPayloadKind for DistrictCellKind { /* … */ }
+impl CellPayloadKind for CapacityCellKind { /* … */ }
+```
+
+**Steps.**
+1. **Formats.** Both are little-endian: four magic bytes, a `u16` version, a `u16` that must
+   be 0, the cell's bits, then the body. `.mdist`: 64 `u16` texels, a polygon count, and per
+   polygon its district, priority, corner count and `f64` world `(x, z)` corners. `.mpopcap`:
+   16 tiles of `f32` sidewalk m² and lane m. Decoding refuses anything that is not exactly one
+   payload, never panics and never reserves past what the bytes can fill.
+2. **Polygons are clipped to the cell that carries them.** A polygon override can span many
+   cells, and a cell payload must work alone. Each cell carries every polygon that reaches it,
+   clipped to its square (Sutherland–Hodgman; a concave polygon's doubled-back edges along the
+   square cancel in the even-odd test), and the map reads a cell's cooked polygons only for
+   points in that cell. So a point reads the same as with the whole polygons, whichever cells
+   are loaded and in whichever order they came, and nothing is added twice. Cooked polygons
+   rank by priority then their order in the cell; a polygon a game adds with `add_polygon` (a
+   run-time override) wins over them at equal priority.
+3. **Capacity comes from navigation's lane data.** `LaneChunk::tile_capacity` cuts each lane at
+   the tile edges and counts each piece in the tile its middle is in: sidewalk lanes add
+   length × width, car and bus lanes add length (each direction: "every lane counted").
+   `CapacityCellData::cook` takes those 16 numbers, copied across by the world's cook (no crate
+   edge), and caps sidewalk at the tile's ground, which overlapping sidewalks can pass.
+4. **Kinds.** Each kind keeps, per cell, the payloads it has loaded (the cell's own and one per
+   data layer) and which are active; the winner is `NavTileKind`'s ranking (a layer over the
+   cell's own, then priority, then id), and a layer's payload replaces the cell's whole raster
+   and cooked polygons, or its whole capacity. `on_loaded` decodes, checks the cell and checks
+   the data as the map would, so a bad payload fails its cell before anything is staged. The
+   kinds make the world's `DistrictMap` and `CapacityMap` if it has none.
+5. Leaf cells of slab 0 only. Servers load both kinds: spawning runs on the server.
+6. No `Processor`: the asset pipeline has no processor trait yet. The cook steps are the
+   functions above, as NAV-07's and NAV-16's are.
+
+**Tests.**
+- `euc_nav` `lane_capacity.rs`: `lanes_are_measured_tile_by_tile` (a lane cut at tile edges, a
+  diagonal through a tile corner, a sidewalk past the cell, kinds that count nowhere).
+- `euc_population` `src/map.rs`: `cell_polygons_apply_inside_their_cell_and_yield_to_map_polygons`.
+- `euc_population` `src/payload.rs`: `district_payload_round_trips`,
+  `capacity_payload_round_trips`, `capacity_cook_caps_sidewalk_at_the_tile_and_refuses_bad_measures`,
+  `cooked_polygons_read_as_the_whole_polygons_inside_their_cell` (a concave polygon over three
+  cells, 115,600 points against the map with the whole polygons),
+  `damaged_payloads_are_refused_without_panicking` (every cut and every flipped byte).
+- `euc_population` `tests/streaming.rs` on world partition's scripted IO:
+  `districts_and_capacity_arrive_with_their_cell_and_leave_with_it`,
+  `the_density_field_follows_streamed_cells`, `a_layer_repaints_a_cell_and_gives_the_base_back`
+  (both layer orders; the layer on before the cell loads), `a_bad_payload_fails_its_cell_and_leaves_nothing`,
+  `a_server_loads_population_payloads`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_population -p euc_nav`; `cargo run -p xtask -- check-deps`;
+`check-server`; `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_world` names no population type; population and navigation still have no
+crate edge. The kinds never read a file or block; a failed `on_loaded` stages nothing. Decoding
+cannot panic or allocate far past the bytes. No hash-ordered container; a lookup does not
+depend on the order cells arrived. A warm density update still allocates nothing.
+
+**Built (review).** As above. Provisional on: NAV-06 (review; `tile_capacity` measures its
+`LaneChunk`), carrying its person checks (the lane golden and the turn-lane rule); POP-01
+(review), carrying its person checks (the `layers.ron` rows; densities as base × multiplier and
+weather by kind). WPART-06 is done. Choices made here, for a person to confirm:
+- **Two formats, version 1 each** (`MDST`, `MPCP`), with the header `.mlane` uses. `.mpopcap`
+  v1 carries only what `CapacityMap` reads; the spec's lane length by type, spawn point lists
+  and PVS-lite bits come with the WPs that read them (POP-04, POP-06) as a version 2.
+- **Cooked polygons are per cell and clipped**, read only inside their cell, instead of
+  whole polygons shared between cells: a cell payload stands alone, nothing is added twice,
+  and the result does not depend on which cells are loaded or in what order. A polygon over
+  many cells costs a few corners in each. Ties between cooked polygons go to the later in the
+  cell's list (authoring order); a run-time `add_polygon` wins over cooked ones at equal
+  priority.
+- **A layer's payload replaces the cell's whole raster and polygons, or its whole capacity**,
+  ranked as nav tiles and lane chunks are, so a mission that closes a street ships that
+  street's cell with the street's capacity at zero.
+- **Lane length counts car and bus lanes, each direction**; bike, tram, rail and parking
+  lanes and junction curves count nothing, and sidewalk area is sidewalk-lane length × width,
+  capped at the tile's ground by population's cook.
+- **The export lives in `euc_nav`** (`LaneChunk::tile_capacity`), answering population's
+  interface request, and the world's cook copies its numbers into `CapacityCellData::cook`;
+  population does not link navigation.
+- **Kind names** `"district"` and `"spawn_capacity"`: their hashes go into cooked manifests, so
+  they are fixed from here.
+- No `Processor`: the asset pipeline has no processor trait yet; no cell arena is used
+  (WPART-30 changes the contract); no plugin registers the kinds (POP-04 adds the plugin).
+
+Still open:
+- Person check: the `.mdist` version 1 and `.mpopcap` version 1 formats (header, bodies, the
+  checks before staging) and the kind names `"district"` and `"spawn_capacity"`.
+- Person check: what counts as capacity (car and bus lanes each direction; sidewalk length ×
+  width, capped at the tile) and per-cell clipped polygons with run-time polygons winning ties.
+- Person check (carried from POP-01 and NAV-06): see their `Still open` lists.
+- Not built: the district, capacity, habitat, place and signal cook processors (no processor
+  trait), the spawn point lists and visibility bits of `.mpopcap`, a plugin that registers the
+  kinds.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** Data formats and schemas (district map, spawn capacity); Interface requests
 (navigation's capacity export).

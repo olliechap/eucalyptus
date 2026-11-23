@@ -68,6 +68,49 @@ struct PolygonEntry {
 }
 
 impl PolygonEntry {
+    /// Checks a polygon and measures its bounds: 3 to 4,096 finite corners with some area.
+    fn new(polygon: DistrictPolygon) -> Result<PolygonEntry, PopulationError> {
+        let points = &polygon.points;
+        let invalid = |what: &str| {
+            Err(PopulationError::Invalid(format!(
+                "district {:?} polygon: {what}",
+                polygon.district
+            )))
+        };
+        if points.len() < 3 || points.len() > MAX_POLYGON_POINTS {
+            return invalid(&format!(
+                "{} corners (3 to {MAX_POLYGON_POINTS})",
+                points.len()
+            ));
+        }
+        if points.iter().flatten().any(|v| !v.is_finite()) {
+            return invalid("a corner is not finite");
+        }
+        let mut twice_area = 0.0;
+        let mut j = points.len() - 1;
+        for (i, pi) in points.iter().enumerate() {
+            twice_area += points[j][0] * pi[1] - pi[0] * points[j][1];
+            j = i;
+        }
+        if twice_area == 0.0 || !twice_area.is_finite() {
+            return invalid("no area");
+        }
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for p in points {
+            for axis in 0..2 {
+                min[axis] = min[axis].min(p[axis]);
+                max[axis] = max[axis].max(p[axis]);
+            }
+        }
+        Ok(PolygonEntry {
+            polygon,
+            min,
+            max,
+            cells: Vec::new(),
+        })
+    }
+
     /// Even-odd point-in-polygon on the ground plane. A point exactly on an edge may read
     /// either side, always the same way for the same input.
     fn contains(&self, x: f64, z: f64) -> bool {
@@ -105,6 +148,8 @@ pub struct DistrictMap {
     /// Bucket entries per level, so a lookup skips levels that hold no polygon.
     level_entries: [u32; GridDesc::MAX_LEVELS as usize],
     next_polygon: u32,
+    /// Cooked polygons by leaf cell (POP-10), each read only inside its cell, in cook order.
+    cell_polygons: BTreeMap<CellId, Vec<PolygonEntry>>,
 }
 
 impl Resource for DistrictMap {}
@@ -120,6 +165,7 @@ impl DistrictMap {
             buckets: BTreeMap::new(),
             level_entries: [0; GridDesc::MAX_LEVELS as usize],
             next_polygon: 0,
+            cell_polygons: BTreeMap::new(),
         }
     }
 
@@ -143,7 +189,7 @@ impl DistrictMap {
         cell: CellId,
         raster: DistrictRaster,
     ) -> Result<(), PopulationError> {
-        if cell.level() != 0 || cell.slab() != 0 || !self.grid.contains_cell(cell) {
+        if !self.holds(cell) {
             return Err(PopulationError::NotALeafCell(cell));
         }
         self.rasters.insert(cell, raster);
@@ -159,6 +205,50 @@ impl DistrictMap {
         self.rasters.get(&cell)
     }
 
+    /// Gives leaf `cell` its cooked polygon overrides (a `.mdist` payload's, POP-10), replacing
+    /// what it had. Each applies only inside the cell, so a polygon over many cells is carried,
+    /// clipped, by each of them. Where they overlap, the highest priority wins, then the later
+    /// in `polygons`; a polygon added with [`Self::add_polygon`] wins over them at equal
+    /// priority. Refuses a cell that is not a leaf, and a polygon [`Self::add_polygon`] would.
+    pub fn set_cell_polygons(
+        &mut self,
+        cell: CellId,
+        polygons: Vec<DistrictPolygon>,
+    ) -> Result<(), PopulationError> {
+        if !self.holds(cell) {
+            return Err(PopulationError::NotALeafCell(cell));
+        }
+        let entries = polygons
+            .into_iter()
+            .map(PolygonEntry::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        if entries.is_empty() {
+            self.cell_polygons.remove(&cell);
+        } else {
+            self.cell_polygons.insert(cell, entries);
+        }
+        Ok(())
+    }
+
+    /// Takes leaf `cell`'s cooked polygons away, as when the cell unloads. False when it had
+    /// none.
+    pub fn remove_cell_polygons(&mut self, cell: CellId) -> bool {
+        self.cell_polygons.remove(&cell).is_some()
+    }
+
+    /// Leaf `cell`'s cooked polygons, in their order; empty when it has none.
+    pub fn cell_polygons(&self, cell: CellId) -> impl Iterator<Item = &DistrictPolygon> + '_ {
+        self.cell_polygons
+            .get(&cell)
+            .into_iter()
+            .flatten()
+            .map(|entry| &entry.polygon)
+    }
+
+    fn holds(&self, cell: CellId) -> bool {
+        cell.level() == 0 && cell.slab() == 0 && self.grid.contains_cell(cell)
+    }
+
     /// Leaf cells with a raster.
     pub fn raster_count(&self) -> usize {
         self.rasters.len()
@@ -167,45 +257,17 @@ impl DistrictMap {
     /// Adds a polygon override. Refuses fewer than 3 or more than 4,096 corners, a corner that
     /// is not finite, and a polygon with no area.
     pub fn add_polygon(&mut self, polygon: DistrictPolygon) -> Result<PolygonId, PopulationError> {
-        let points = &polygon.points;
-        let invalid = |what: &str| {
-            Err(PopulationError::Invalid(format!(
-                "district {:?} polygon: {what}",
-                polygon.district
-            )))
-        };
-        if points.len() < 3 || points.len() > MAX_POLYGON_POINTS {
-            return invalid(&format!(
-                "{} corners (3 to {MAX_POLYGON_POINTS})",
-                points.len()
-            ));
-        }
-        if points.iter().flatten().any(|v| !v.is_finite()) {
-            return invalid("a corner is not finite");
-        }
-        let mut twice_area = 0.0;
-        let mut j = points.len() - 1;
-        for (i, pi) in points.iter().enumerate() {
-            twice_area += points[j][0] * pi[1] - pi[0] * points[j][1];
-            j = i;
-        }
-        if twice_area == 0.0 || !twice_area.is_finite() {
-            return invalid("no area");
-        }
+        let PolygonEntry {
+            polygon, min, max, ..
+        } = PolygonEntry::new(polygon)?;
         let Some(next) = self.next_polygon.checked_add(1) else {
-            return invalid("the map has run out of polygon ids");
+            return Err(PopulationError::Invalid(format!(
+                "district {:?} polygon: the map has run out of polygon ids",
+                polygon.district
+            )));
         };
         let id = PolygonId(self.next_polygon);
         self.next_polygon = next;
-
-        let mut min = [f64::INFINITY; 2];
-        let mut max = [f64::NEG_INFINITY; 2];
-        for p in points {
-            for axis in 0..2 {
-                min[axis] = min[axis].min(p[axis]);
-                max[axis] = max[axis].max(p[axis]);
-            }
-        }
         // The lowest level whose cells are at least as wide as the polygon: its bounds then
         // touch at most two by two cells there. Wider than the top cell: every top cell it
         // touches, of which a grid has few.
@@ -272,10 +334,10 @@ impl DistrictMap {
         if !(x.abs() <= half && z.abs() <= half) {
             return self.fallback;
         }
-        if let Some(district) = self.polygon_at(pos) {
+        let cell = CellId::from_world(pos, 0, &self.grid);
+        if let Some(district) = self.polygon_at(pos, cell) {
             return district;
         }
-        let cell = CellId::from_world(pos, 0, &self.grid);
         let Some(raster) = self.rasters.get(&cell) else {
             return self.fallback;
         };
@@ -288,7 +350,25 @@ impl DistrictMap {
         raster.get(texel(x, cell.x()), texel(z, cell.y()))
     }
 
-    fn polygon_at(&self, pos: WorldPos) -> Option<DistrictId> {
+    /// The winning polygon at `pos`, whose leaf cell is `leaf`: the map's own polygons win
+    /// over the cell's cooked ones at equal priority.
+    fn polygon_at(&self, pos: WorldPos, leaf: CellId) -> Option<DistrictId> {
+        let cooked = self.cell_polygons.get(&leaf).and_then(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.contains(pos.0.x, pos.0.z))
+                .max_by_key(|(i, e)| (e.polygon.priority, *i))
+                .map(|(_, e)| (e.polygon.priority, e.polygon.district))
+        });
+        match (self.map_polygon_at(pos), cooked) {
+            (Some((p, district)), Some((c, _))) if p >= c => Some(district),
+            (_, Some((_, district))) => Some(district),
+            (best, None) => best.map(|(_, district)| district),
+        }
+    }
+
+    fn map_polygon_at(&self, pos: WorldPos) -> Option<(i32, DistrictId)> {
         if self.polygons.is_empty() {
             return None;
         }
@@ -312,7 +392,7 @@ impl DistrictMap {
                 }
             }
         }
-        best.map(|(_, _, district)| district)
+        best.map(|(priority, _, district)| (priority, district))
     }
 }
 
@@ -452,6 +532,50 @@ mod tests {
         assert_eq!(map.district_at(at(0.0, 0.0)), FALLBACK);
         assert!(map.buckets.is_empty());
         assert!(map.level_entries.iter().all(|n| *n == 0));
+    }
+
+    #[test]
+    fn cell_polygons_apply_inside_their_cell_and_yield_to_map_polygons() {
+        let grid = small_grid();
+        let mut map = DistrictMap::new(grid, FALLBACK);
+        let cell = CellId::from_world(at(1.0, 1.0), 0, &grid);
+        let bounds = cell.bounds(&grid);
+        let (x0, z0) = (bounds.min.0.x, bounds.min.0.z);
+        let (x1, z1) = (bounds.max.0.x, bounds.max.0.z);
+        // A cooked polygon wider than its cell reads only inside it; a later one of the same
+        // priority wins where they overlap, a lower one never.
+        let wide = square(A, 0, [x0 - 50.0, z0 - 50.0], [x1 + 50.0, z1 + 50.0]);
+        let later = square(B, 0, [x0, z0], [x0 + 10.0, z0 + 10.0]);
+        let lower = square(C, -1, [x0, z0], [x1, z1]);
+        map.set_cell_polygons(cell, vec![wide, later, lower])
+            .unwrap();
+        assert_eq!(map.cell_polygons(cell).count(), 3);
+        assert_eq!(map.district_at(at(x0 + 5.0, z0 + 5.0)), B);
+        assert_eq!(map.district_at(at(x0 + 20.0, z0 + 20.0)), A);
+        assert_eq!(map.district_at(at(x0 - 5.0, z0 + 5.0)), FALLBACK);
+        // A map polygon of the same priority wins; one of lower priority does not.
+        let over = map
+            .add_polygon(square(C, 0, [x0, z0], [x0 + 30.0, z0 + 30.0]))
+            .unwrap();
+        assert_eq!(map.district_at(at(x0 + 5.0, z0 + 5.0)), C);
+        map.remove_polygon(over);
+        map.add_polygon(square(C, -5, [x0, z0], [x0 + 30.0, z0 + 30.0]))
+            .unwrap();
+        assert_eq!(map.district_at(at(x0 + 5.0, z0 + 5.0)), B);
+        assert!(map.remove_cell_polygons(cell));
+        assert!(!map.remove_cell_polygons(cell));
+        assert_eq!(map.district_at(at(x0 + 5.0, z0 + 5.0)), C);
+        // Not a leaf, or a bad polygon: refused, and the cell keeps what it had.
+        assert!(map
+            .set_cell_polygons(cell.parent().unwrap(), Vec::new())
+            .is_err());
+        let flat = DistrictPolygon {
+            district: A,
+            priority: 0,
+            points: vec![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]],
+        };
+        assert!(map.set_cell_polygons(cell, vec![flat]).is_err());
+        assert_eq!(map.cell_polygons(cell).count(), 0);
     }
 
     #[test]
