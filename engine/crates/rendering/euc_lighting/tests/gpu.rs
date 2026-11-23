@@ -7,8 +7,8 @@ use euc_lighting::shadow::{cascade_splits, select_cascade, split_near};
 use euc_lighting::units::{brdf_cos, distance_attenuation, luminance, SurfaceParams};
 use euc_lighting::{
     assign_lights, ltc, AoMethod, ClusterView, EmissiveMeshLight, EmitterMesh, GiMethod, GpuLight,
-    LightDesc, LightingDebug, LightingFeature, LightingHandle, LightingSettings, ShadowBias,
-    SkyLight, LINEAR_DEPTH, LIT_HDR,
+    LightDesc, LightingDebug, LightingFeature, LightingHandle, LightingSettings, ReflectionMethod,
+    ShL2, ShadowBias, SkyCubemap, SkyLight, LINEAR_DEPTH, LIT_HDR,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -17,7 +17,10 @@ use euc_renderer::{
     Mat4Ext, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId, FLAG_CAST_SHADOW,
     FLAG_HIDDEN, GBUFFER_ALBEDO, GBUFFER_NORMAL, MATERIAL_FLAG_TRANSLUCENT,
 };
-use euc_rhi::Device;
+use euc_rhi::{
+    f32_to_f16, Device, Format, TextureAspect, TextureDesc, TextureDimension, TextureRegion,
+    TextureUsage,
+};
 
 const SIZE: u32 = 64;
 
@@ -1051,4 +1054,195 @@ fn translucent_casters_leave_shadow_maps_unchanged() {
         .filter(|(a, b)| luminance([b[0], b[1], b[2]]) < 0.95 * luminance([a[0], a[1], a[2]]))
         .count();
     assert!(darker >= 50, "the opaque pane shadows {darker} pixels");
+}
+
+/// A sky of radiance `a + b·d` as L2 SH (bands 0 and 1 hold it exactly).
+fn linear_sky_sh(a: f32, b: Vec3) -> ShL2 {
+    let mut sh = ShL2::default();
+    // ∫ a·Y0 = a·4π·Y0; ∫ b_i·d_i·Y1 = b_i·0.488603·4π/3.
+    let c0 = a * 4.0 * std::f32::consts::PI * 0.282_095;
+    let c1 = 0.488_603 * 4.0 * std::f32::consts::PI / 3.0;
+    sh.coeffs[0] = [c0; 3];
+    sh.coeffs[1] = [b.y * c1; 3];
+    sh.coeffs[2] = [b.z * c1; 3];
+    sh.coeffs[3] = [b.x * c1; 3];
+    sh
+}
+
+/// With the sky as SH, a surface facing the bright side is lit more than one facing away,
+/// where the two hemispheres light them alike; unset, the resolve is what it was.
+#[test]
+fn the_sky_sh_lights_surfaces_by_direction() {
+    let Some(mut s) = Scene::new() else { return };
+    let mut settings = s.lighting.settings();
+    settings.reflections = ReflectionMethod::Probes;
+    s.lighting.set_settings(settings);
+    s.add_box(
+        Vec3::new(0.0, -0.5, 0.0),
+        Vec3::new(2.0, 1.0, 2.0),
+        0.8,
+        1.0,
+    );
+    s.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [100.0; 3],
+        lower_hemisphere_color: [100.0; 3],
+    });
+    let view = camera(at(0.0, 3.0, 4.0), at(0.0, 0.0, 0.0));
+    let top = Vec3::new(0.0, 0.5, 0.0);
+    let front = Vec3::new(0.0, 0.0, 1.0);
+    let lum = |frame: &Frame, p: Vec3| {
+        let (x, y) = pixel_of(&view, p);
+        luminance(frame.hdr(x, y))
+    };
+    let flat = s.render(&view, 1);
+    let (flat_top, flat_front) = (lum(&flat, top), lum(&flat, front));
+    assert!(
+        flat_top > 0.0 && rel(flat_front, flat_top) < 0.05,
+        "{flat_top} {flat_front}"
+    );
+
+    // Radiance 100 + 60·z: irradiance π·100 on the top, π·100 + 2π/3·60 on the front.
+    s.lighting
+        .set_sky_sh(Some(linear_sky_sh(100.0, Vec3::new(0.0, 0.0, 60.0))));
+    let sh = s.render(&view, 1);
+    let ratio = lum(&sh, front) / lum(&sh, top);
+    assert!(rel(ratio, 1.4) < 0.05, "front over top {ratio}");
+    assert!(
+        rel(lum(&sh, top), flat_top) < 0.05,
+        "{} {flat_top}",
+        lum(&sh, top)
+    );
+
+    // Unset again: bit for bit the hemispheres' image.
+    s.lighting.set_sky_sh(None);
+    assert_eq!(s.lighting.sky_sh(), None);
+    let again = s.render(&view, 1);
+    assert_eq!(again.hdr, flat.hdr);
+}
+
+/// The cube's texel convention (Vulkan and D3D, as wgpu samples): the direction through
+/// `(u, v)` of `face` (+X, −X, +Y, −Y, +Z, −Z).
+fn cube_direction(face: u32, u: f32, v: f32) -> Vec3 {
+    let (s, t) = (2.0 * u - 1.0, 2.0 * v - 1.0);
+    let d = match face {
+        0 => Vec3::new(1.0, -t, -s),
+        1 => Vec3::new(-1.0, -t, s),
+        2 => Vec3::new(s, 1.0, t),
+        3 => Vec3::new(s, -1.0, -t),
+        4 => Vec3::new(s, -t, 1.0),
+        _ => Vec3::new(-s, -t, -1.0),
+    };
+    d.normalize_or_zero()
+}
+
+/// A mirror floor reflects the sky cubemap in the reflected direction: a cube whose colour
+/// encodes the direction (the same at every mip) shows on the floor as that direction.
+#[test]
+fn the_sky_cubemap_is_the_specular_sky() {
+    let Some(mut s) = Scene::new() else { return };
+    let mut settings = s.lighting.settings();
+    settings.reflections = ReflectionMethod::Probes;
+    s.lighting.set_settings(settings);
+    let scene = s.r.scene_mut();
+    let mirror = scene.add_material(MaterialParams {
+        base_color: [1.0; 4],
+        roughness: 0.0,
+        metallic: 1.0,
+        ..MaterialParams::default()
+    });
+    let mut desc = InstanceDesc::new(s.cube, at(0.0, -0.5, 0.0));
+    desc.scale = Vec3::new(60.0, 1.0, 60.0);
+    desc.material = mirror;
+    scene.spawn(desc).expect("floor");
+    s.lighting.set_sky(SkyLight {
+        intensity_scale: 1.0,
+        upper_hemisphere_color: [50.0; 3],
+        lower_hemisphere_color: [50.0; 3],
+    });
+
+    let size = 16u32;
+    let mips = 5u32;
+    let device = s.r.device().clone();
+    let mut desc = TextureDesc::d2(
+        "test.sky_cube",
+        size,
+        size,
+        Format::Rgba16Float,
+        TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+    )
+    .with_mips(mips as u16);
+    desc.dimension = TextureDimension::Cube;
+    desc.array_layers = 6;
+    let texture = device.create_texture(&desc).expect("cube");
+    let radiance = |d: Vec3| {
+        [
+            100.0 * (1.5 + d.x),
+            100.0 * (1.5 + d.y),
+            100.0 * (1.5 + d.z),
+        ]
+    };
+    for face in 0..6 {
+        for mip in 0..mips {
+            let n = size >> mip;
+            let mut bytes = Vec::new();
+            for y in 0..n {
+                for x in 0..n {
+                    let d = cube_direction(
+                        face,
+                        (x as f32 + 0.5) / n as f32,
+                        (y as f32 + 0.5) / n as f32,
+                    );
+                    for c in radiance(d).into_iter().chain([1.0]) {
+                        bytes.extend(f32_to_f16(c).to_le_bytes());
+                    }
+                }
+            }
+            let region = TextureRegion {
+                mip,
+                origin: [0, 0, face],
+                extent: [n, n, 1],
+                aspect: TextureAspect::All,
+            };
+            device
+                .write_texture(texture, &region, &bytes, None)
+                .expect("upload");
+        }
+    }
+    let view = camera(at(0.0, 3.0, 4.0), at(0.0, 0.0, -2.0));
+    let flat = s.render(&view, 1);
+    s.lighting
+        .set_sky_cubemap(Some(SkyCubemap { texture, mips }));
+    let frame = s.render(&view, 1);
+    let eye = view.position.relative_to(WorldPos::ORIGIN);
+    let mut checked = 0;
+    for y in (0..SIZE).step_by(4) {
+        for x in (0..SIZE).step_by(4) {
+            let d = frame.depth(x, y);
+            let p = world_at(&view, x, y, d);
+            if p.y.abs() > 0.02 || d <= 0.0 {
+                continue;
+            }
+            // The floor's colour is the reflected direction's, scaled by the split-sum's
+            // directional albedo (the same in every channel for a white metal).
+            let v = (eye - p).normalize_or_zero();
+            let r = Vec3::new(-v.x, v.y, -v.z);
+            let want = radiance(r);
+            let got = frame.hdr(x, y);
+            for c in 1..3 {
+                let (g, w) = (got[c] / got[0], want[c] / want[0]);
+                assert!(
+                    rel(g, w) < 0.03,
+                    "pixel {x},{y} reflecting {r:?}: {got:?} against {want:?}"
+                );
+            }
+            // Under the grey hemispheres the floor was grey.
+            let f = flat.hdr(x, y);
+            assert!(rel(f[2], f[0]) < 1e-3, "{f:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 30, "only {checked} floor pixels");
+    s.lighting.set_sky_cubemap(None);
+    assert_eq!(s.render(&view, 1).hdr, flat.hdr);
 }

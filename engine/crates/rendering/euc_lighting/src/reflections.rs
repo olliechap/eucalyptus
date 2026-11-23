@@ -3,7 +3,7 @@
 
 use euc_renderer::graph::{HistoryTexture, InsertionPoint, PassKind, RenderGraph, TextureRead};
 use euc_renderer::{GBUFFER_MOTION, GBUFFER_NORMAL};
-use euc_rhi::{BindGroupLayout, BindingResource, Buffer, PipelineHandle};
+use euc_rhi::{BindGroupLayout, BindingResource, Buffer, PipelineHandle, Sampler, Texture};
 
 use crate::gpu::{draw_fullscreen, f32_bytes, resolve, sampled};
 use crate::timing::GpuTimer;
@@ -25,6 +25,9 @@ pub(crate) struct SsrPass {
     pub uniform: Buffer,
     pub probes: Buffer,
     pub pass_params: Buffer,
+    /// The sky cubemap (or a black stand-in) and its sampler.
+    pub sky_cube: Texture,
+    pub sampler: Sampler,
 }
 
 /// Adds `lighting.ssr`, which writes [`SSR_TRACE`] (already created by the caller) from the
@@ -75,6 +78,8 @@ pub(crate) fn add_ssr_pass(
                                     offset: SSR_PARAMS_OFFSET,
                                     size: Some(16),
                                 },
+                                BindingResource::Texture(ssr.sky_cube),
+                                BindingResource::Sampler(ssr.sampler),
                             ],
                         ),
                     ],

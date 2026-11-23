@@ -14,7 +14,7 @@ use euc_rhi::{
     BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
     ComputePipelineDesc, Device, Format, GraphicsPipelineDesc, PipelineDesc, PipelineHandle,
     SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages, StorageAccess, Texture,
-    TextureDesc, TextureDimension, TextureUsage, ViewDimension,
+    TextureDesc, TextureDimension, TextureUsage, TextureView, TextureViewDesc, ViewDimension,
 };
 
 use crate::atmosphere::{
@@ -22,7 +22,9 @@ use crate::atmosphere::{
     SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
 use crate::capture::{
-    SkySh, GOLDEN_TURN, SKY_CAPTURE_DIRECTIONS, SKY_CAPTURE_GROUP, SKY_CAPTURE_GROUPS,
+    cube_mip_roughness, cube_mip_size, SkySh, GOLDEN_TURN, SKY_CAPTURE_DIRECTIONS,
+    SKY_CAPTURE_GROUP, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS, SKY_CUBEMAP_SIZE,
+    SKY_PREFILTER_SAMPLES,
 };
 use crate::sky::SUN_DISC_MAX_NITS;
 
@@ -795,6 +797,108 @@ fn cs_sky_capture(
 }
 "#;
 
+const CUBEMAP_WGSL: &str = r#"
+struct CubeTarget {
+    // Face (0 to 5: +X, -X, +Y, -Y, +Z, -Z), mip, texels across.
+    face: u32,
+    mip: u32,
+    size: u32,
+    // GGX roughness the mip is prefiltered for.
+    roughness: f32,
+};
+@group(0) @binding(0) var<uniform> atmo: Atmosphere;
+@group(0) @binding(1) var<uniform> env_view: EnvView;
+@group(0) @binding(2) var t_lut: texture_2d<f32>;
+@group(0) @binding(3) var ms_lut: texture_2d<f32>;
+@group(0) @binding(4) var sky_lut: texture_2d<f32>;
+@group(0) @binding(5) var lut_samp: sampler;
+@group(0) @binding(6) var<uniform> cube: CubeTarget;
+@group(0) @binding(7) var cube_out: texture_storage_2d<rgba16float, write>;
+"#;
+
+/// One invocation a texel of one mip of one face of the sky cubemap: `capture::prefilter_sky`
+/// of `atmo_sky_light`, term for term (mip 0 is the sky itself).
+const CUBEMAP_MAIN_WGSL: &str = r#"
+// `capture::cube_face_direction`.
+fn cube_face_dir(face: u32, u: f32, v: f32) -> vec3<f32> {
+    let s = 2.0 * u - 1.0;
+    let t = 2.0 * v - 1.0;
+    var d = vec3<f32>(-s, -t, -1.0);
+    switch face {
+        case 0u: { d = vec3<f32>(1.0, -t, -s); }
+        case 1u: { d = vec3<f32>(-1.0, -t, s); }
+        case 2u: { d = vec3<f32>(s, 1.0, t); }
+        case 3u: { d = vec3<f32>(s, -1.0, -t); }
+        case 4u: { d = vec3<f32>(s, -t, 1.0); }
+        default: {}
+    }
+    return normalize(d);
+}
+
+// `capture::ggx_half_vector`.
+fn cube_ggx_half(i: u32, n: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let xi = vec2<f32>(f32(i) / f32(PREFILTER_SAMPLES), f32(reverseBits(i)) * 2.3283064e-10);
+    let a = roughness * roughness;
+    let phi = 2.0 * ATMO_PI * xi.x;
+    let cos_t = sqrt(max((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y), 0.0));
+    let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
+    var up = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(n.z) < 0.999) {
+        up = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let tx = normalize(cross(up, n));
+    let ty = cross(n, tx);
+    return normalize(tx * (sin_t * cos(phi)) + ty * (sin_t * sin(phi)) + n * cos_t);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_sky_cubemap(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= cube.size || id.y >= cube.size) {
+        return;
+    }
+    let size = f32(cube.size);
+    let n = cube_face_dir(cube.face, (f32(id.x) + 0.5) / size, (f32(id.y) + 0.5) / size);
+    var c = vec3<f32>(0.0);
+    if (cube.roughness <= 0.0) {
+        c = atmo_sky_light(n);
+    } else {
+        var weight = 0.0;
+        for (var i = 0u; i < PREFILTER_SAMPLES; i = i + 1u) {
+            let h = cube_ggx_half(i, n, cube.roughness);
+            let l = h * (2.0 * dot(n, h)) - n;
+            let nl = dot(n, l);
+            if (nl > 0.0) {
+                c = c + atmo_sky_light(normalize(l)) * nl;
+                weight = weight + nl;
+            }
+        }
+        if (weight > 0.0) {
+            c = c / weight;
+        } else {
+            c = atmo_sky_light(n);
+        }
+    }
+    textureStore(cube_out, vec2<i32>(id.xy), vec4<f32>(c, 1.0));
+}
+"#;
+
+/// Bytes between the sky cubemap's per-mip targets in [`AtmosphereGpu::cube_targets`]: a
+/// uniform offset every adapter accepts.
+pub(crate) const CUBE_TARGET_STRIDE: u64 = 256;
+
+/// The per-mip targets of one face of the sky cubemap, as `CubeTarget` reads them.
+pub(crate) fn cube_target_bytes(face: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (CUBE_TARGET_STRIDE * u64::from(SKY_CUBEMAP_MIPS)) as usize];
+    for mip in 0..SKY_CUBEMAP_MIPS {
+        let at = (CUBE_TARGET_STRIDE * u64::from(mip)) as usize;
+        out[at..at + 4].copy_from_slice(&face.to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&mip.to_le_bytes());
+        out[at + 8..at + 12].copy_from_slice(&cube_mip_size(mip).to_le_bytes());
+        out[at + 12..at + 16].copy_from_slice(&cube_mip_roughness(mip).to_le_bytes());
+    }
+    out
+}
+
 const STARS_WGSL: &str = r#"
 struct StarRecord {
     // Unit direction in the equatorial frame.
@@ -996,6 +1100,14 @@ pub(crate) struct AtmosphereGpu {
     pub capture_layout: BindGroupLayout,
     /// The capture's partial sums: nine `vec4`s a workgroup.
     pub capture_sums: Buffer,
+    pub cubemap_pipeline: PipelineHandle,
+    pub cubemap_layout: BindGroupLayout,
+    /// The sky cubemap: six layers of [`SKY_CUBEMAP_SIZE`]², [`SKY_CUBEMAP_MIPS`] mips.
+    pub cubemap: Texture,
+    /// A 2D view of each face's mips, face-major (`face * mips + mip`), for storage writes.
+    pub cube_views: Vec<TextureView>,
+    /// One face's per-mip `CubeTarget`s, [`CUBE_TARGET_STRIDE`] apart.
+    pub cube_targets: Buffer,
     /// The star buffer and how many stars it holds.
     pub stars: Option<(Buffer, u32)>,
     /// The medium the two tables hold.
@@ -1162,6 +1274,51 @@ impl AtmosphereGpu {
             vec![capture_layout],
         )?;
 
+        let cubemap_layout = layout(
+            device,
+            "env.sky_cubemap",
+            comp,
+            &[
+                UNIFORM,
+                UNIFORM,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                LINEAR,
+                UNIFORM,
+                storage(ViewDimension::D2),
+            ],
+        )?;
+        let cubemap_consts = format!("const PREFILTER_SAMPLES: u32 = {SKY_PREFILTER_SAMPLES}u;\n");
+        let cubemap_pipeline = compute(
+            "env.sky_cubemap",
+            &format!(
+                "{consts}{cubemap_consts}{ATMO_CORE_WGSL}{CUBEMAP_WGSL}{ATMO_TRANSMITTANCE_WGSL}\
+                 {SKY_LIGHT_WGSL}{CUBEMAP_MAIN_WGSL}"
+            ),
+            "cs_sky_cubemap",
+            vec![cubemap_layout],
+        )?;
+        let mut cube_desc = TextureDesc::d2(
+            "env.sky_cubemap",
+            SKY_CUBEMAP_SIZE,
+            SKY_CUBEMAP_SIZE,
+            LUT_FORMAT,
+            TextureUsage::SAMPLED | TextureUsage::STORAGE | TextureUsage::COPY_SRC,
+        )
+        .with_mips(SKY_CUBEMAP_MIPS as u16);
+        cube_desc.dimension = TextureDimension::Cube;
+        cube_desc.array_layers = 6;
+        let cubemap = device.create_texture(&cube_desc)?;
+        let mut cube_views = Vec::with_capacity(6 * SKY_CUBEMAP_MIPS as usize);
+        for face in 0..6 {
+            for mip in 0..SKY_CUBEMAP_MIPS {
+                cube_views.push(
+                    device.create_texture_view(cubemap, &TextureViewDesc::single(mip, face))?,
+                );
+            }
+        }
+
         let stages = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
         let stars_layout = layout(
             device,
@@ -1220,6 +1377,15 @@ impl AtmosphereGpu {
                 "env.sky_capture",
                 CAPTURE_SUMS_BYTES,
                 BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            ))?,
+            cubemap_pipeline,
+            cubemap_layout,
+            cubemap,
+            cube_views,
+            cube_targets: device.create_buffer(&BufferDesc::new(
+                "env.sky_cubemap",
+                CUBE_TARGET_STRIDE * u64::from(SKY_CUBEMAP_MIPS),
+                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))?,
             stars: None,
             baked: None,
