@@ -1799,14 +1799,7 @@ impl EnvironmentFeature {
             &crate::clouds_gpu::cloud_uniform(&cloud_frame, &coverage),
         )?;
         let map = gpu.run_shadow(ctx.device, shadow.size)?;
-        let occlusion = SunOcclusion {
-            texture: map,
-            size: shadow.size,
-            centre: shadow.centre,
-            extent_m: shadow.extent_m,
-            to_light: shadow.to_light,
-            fade_m: shadow.depth_m,
-        };
+        let occlusion = shadow.occlusion(map);
         if let Some(lighting) = &self.lighting {
             lighting.set_sun_occlusion(Some(occlusion));
             self.occlusion_given = true;

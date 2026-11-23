@@ -1137,6 +1137,18 @@ impl CloudShadowFrame {
         }
     }
 
+    /// Lighting's [`euc_lighting::SunOcclusion`] for the map `texture` made for this frame.
+    pub fn occlusion(&self, texture: euc_rhi::Texture) -> euc_lighting::SunOcclusion {
+        euc_lighting::SunOcclusion {
+            texture,
+            size: self.size,
+            centre: self.centre,
+            extent_m: self.extent_m,
+            to_light: self.to_light,
+            fade_m: self.depth_m,
+        }
+    }
+
     /// The world `(x, z)` of texel `(i, j)`'s centre.
     pub fn texel_xz(&self, i: u32, j: u32) -> (f64, f64) {
         let texel = f64::from(self.extent_m) / f64::from(self.size);
