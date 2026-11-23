@@ -27,22 +27,21 @@ pub use atmosphere::{
     AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
 pub use atmosphere_gpu::LUT_FORMAT;
-pub use fog_gpu::FOG_FORMAT;
 pub use capture::{capture_sky, sky_capture_direction, SkySh, SKY_CAPTURE_DIRECTIONS};
 pub use feature::{
     AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs, ATMOSPHERE_PASS,
-    FOG_APPLY_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS,
-    SKY_FOG_PASS, STARS_PASS,
+    FOG_APPLY_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_FOG_PASS, STARS_PASS,
 };
+pub use fog::{
+    henyey_greenstein, integrate_column, lit_point, medium_at, FogMedia, FogPoint, FogShape,
+    FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
+};
+pub use fog_gpu::FOG_FORMAT;
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
     sky_radiance_scaled, sky_scale, AnalyticSky, FogSettings, SkyBrightness, SkyScale, Sun,
     DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS,
-};
-pub use fog::{
-    henyey_greenstein, integrate_column, lit_point, medium_at, FogMedia, FogPoint, FogShape,
-    FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
 };
 pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,

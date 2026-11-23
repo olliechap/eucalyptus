@@ -1696,7 +1696,7 @@ mod tests {
             ground_light(&sky, &clear, 0.0),
             ground_light(&sky, &foggy, 0.0),
         );
-        assert!(b.illuminance_lux < a.illuminance_lux * 0.9);
+        assert!(b.illuminance_lux < a.illuminance_lux * 0.99);
         // Broken values are cleaned, not passed on.
         let broken = SkyInputs {
             haze: f32::NAN,

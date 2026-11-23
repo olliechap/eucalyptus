@@ -468,9 +468,7 @@ impl FroxelGrid {
 
     /// The pixel at the centre of tile `(x, y)`, clamped into a `width` × `height` render.
     pub fn tile_centre(&self, x: u32, y: u32, width: u32, height: u32) -> [f32; 2] {
-        let c = |i: u32, n: u32| {
-            ((i as f32 + 0.5) * FOG_TILE_PX as f32).min(n.max(1) as f32 - 0.5)
-        };
+        let c = |i: u32, n: u32| ((i as f32 + 0.5) * FOG_TILE_PX as f32).min(n.max(1) as f32 - 0.5);
         [c(x, width), c(y, height)]
     }
 }
@@ -567,7 +565,11 @@ mod tests {
         }
         assert!(lo >= 0.6 - 1e-6 && hi <= 1.4 + 1e-6, "{lo} {hi}");
         assert!(hi - lo > 0.4, "{lo} {hi}");
-        assert!((sum / n as f32 - 1.0).abs() < 0.05, "mean {}", sum / n as f32);
+        assert!(
+            (sum / n as f32 - 1.0).abs() < 0.05,
+            "mean {}",
+            sum / n as f32
+        );
         // Drifting by the offset moves the pattern with it.
         let moved = FogMedia {
             noise_offset_m: DVec3::new(7.0, 0.0, -3.0),
@@ -627,11 +629,20 @@ mod tests {
             assert!((transmittance - t).abs() < 1e-5, "{slices}");
             for i in 0..3 {
                 let want = medium.albedo[i] * ambient[i] * (1.0 - t);
-                assert!((radiance[i] - want).abs() < 1e-4 * want.max(1.0), "{slices} {i}");
+                assert!(
+                    (radiance[i] - want).abs() < 1e-4 * want.max(1.0),
+                    "{slices} {i}"
+                );
             }
         }
         // The sun's light by the phase function, and emission alone.
-        let sun = lit_point(&medium, Some((Vec3::new(0.0, -1.0, 0.0), [10.0; 3])), [0.0; 3], 0.0, Vec3::X);
+        let sun = lit_point(
+            &medium,
+            Some((Vec3::new(0.0, -1.0, 0.0), [10.0; 3])),
+            [0.0; 3],
+            0.0,
+            Vec3::X,
+        );
         let iso = 1.0 / (4.0 * PI);
         assert!((sun.scattering[0] - 0.8 * 0.05 * 10.0 * iso).abs() < 1e-6);
         let glow = Medium {

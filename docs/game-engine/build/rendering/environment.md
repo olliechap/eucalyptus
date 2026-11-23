@@ -21,9 +21,12 @@
   fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
 - Sky light capture (ENV-04): `env.sky_capture` projects the main view's sky onto L2 SH
   (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
-- **Missing:** the sky cubemap, light pollution, volumetric clouds and fog, water and `WaterQuery`,
+- Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
+  a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
+- **Missing:** the sky cubemap, light pollution, volumetric clouds, fog materials, temporal fog and
+  fog on translucents (ENV-15), water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 17 keys, 5 live.
+  Settings: 17 keys, 6 live.
 
 ## Work packages
 

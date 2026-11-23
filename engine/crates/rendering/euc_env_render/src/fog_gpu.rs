@@ -421,20 +421,14 @@ impl FogGpu {
         };
         let light_pipeline = compute(
             "env.fog_light",
-            &format!(
-                "{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{FOG_COMMON_WGSL}{FOG_LIGHT_WGSL}"
-            ),
+            &format!("{VIEW_WGSL}{FORWARD_LIGHT_WGSL}{consts}{FOG_COMMON_WGSL}{FOG_LIGHT_WGSL}"),
             "cs_fog_light",
             vec![ctx.view_layout, light_layout, forward_layout],
         )?;
         let integrate_layout = layout(
             "env.fog_integrate",
             comp,
-            &[
-                BindingType::UniformBuffer,
-                TEXTURE_3D,
-                storage,
-            ],
+            &[BindingType::UniformBuffer, TEXTURE_3D, storage],
         )?;
         let integrate_pipeline = compute(
             "env.fog_integrate",
@@ -503,7 +497,11 @@ impl FogGpu {
             let (kind, extent) = match v.shape {
                 FogShape::Box { half_extents } => (
                     0.0,
-                    [half_extents.x.abs(), half_extents.y.abs(), half_extents.z.abs()],
+                    [
+                        half_extents.x.abs(),
+                        half_extents.y.abs(),
+                        half_extents.z.abs(),
+                    ],
                 ),
                 FogShape::Sphere { radius } => (1.0, [radius.abs(), 0.0, 0.0]),
             };
