@@ -35,7 +35,7 @@ use euc_rhi::{
     PipelineDesc, PipelineHandle, ShaderStages, Texture, TextureDesc,
 };
 
-use crate::culling::OCCLUSION_WGSL;
+use crate::culling::{OCCLUSION_WGSL, PICK_LOD_WGSL};
 use crate::visbuffer::{initial_draws, VisReader, ID_RASTER_WGSL, VIS_DRAWS, VIS_GROUPS};
 
 /// Most triangles in one meshlet, as the asset pipeline cooks them.
@@ -50,6 +50,14 @@ pub const MESHLET_GROUPS: u32 = VIS_GROUPS;
 /// The graph buffer with the id raster's indirect draws ([`crate::visbuffer::VIS_DRAWS`]),
 /// which the meshlet cull shares with the instance cull.
 pub const MESHLET_DRAWS: &str = VIS_DRAWS;
+/// Invocations in one workgroup of the meshlet cull.
+pub const MESHLET_WORKGROUP: u32 = 64;
+/// Workgroups one dispatch dimension may hold: WebGPU's
+/// `maxComputeWorkgroupsPerDimension`, which every adapter allows.
+pub const MAX_WORKGROUPS_PER_DIMENSION: u32 = 65_535;
+/// Bytes of one instance's entry in the work items: `[slot, first meshlet, the mesh's first
+/// index, its base vertex]` and `[first work item, meshlets, 0, 0]`.
+pub const MESHLET_ENTRY_STRIDE: u64 = 32;
 
 /// One meshlet of a mesh's finest LOD.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,6 +303,39 @@ pub fn meshlet_test(
     (MeshletVerdict::Visible, margin)
 }
 
+/// The workgroups the meshlet cull dispatches for `work_items` (instance, meshlet) tests: one
+/// row of at most `max_per_dimension` workgroups, and as many rows as that takes, so a count
+/// past `max_per_dimension × 64` still fits one dispatch (GEOM-17). Invocation
+/// `(y × x_groups + x) × 64 + local` tests work item that number.
+pub fn meshlet_dispatch(work_items: u32, max_per_dimension: u32) -> [u32; 3] {
+    let groups = work_items.div_ceil(MESHLET_WORKGROUP);
+    if groups == 0 {
+        return [0, 1, 1];
+    }
+    let x = groups.min(max_per_dimension.max(1));
+    [x, groups.div_ceil(x), 1]
+}
+
+/// The CPU twin of the GPU's lookup: which instance entry and which of its meshlets work item
+/// `work` tests, given each entry's first work item (`firsts`, ascending, the first 0) and the
+/// total. `None` past the last.
+pub fn meshlet_work_item(firsts: &[u32], total: u32, work: u32) -> Option<(usize, u32)> {
+    if work >= total || firsts.is_empty() {
+        return None;
+    }
+    // The last entry whose first work item is at most `work`, as the shader's binary search.
+    let (mut lo, mut hi) = (0usize, firsts.len());
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if firsts[mid] <= work {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some((lo, work - firsts[lo]))
+}
+
 /// The record a visible meshlet writes: its instance's `slot` at LOD 0, and its run of the
 /// pool's indices given the mesh's `first_index` and `base_vertex`.
 pub fn meshlet_cluster(
@@ -389,22 +430,24 @@ impl Meshlets {
     }
 }
 
-/// The GPU test's bindings: one invocation per (instance, meshlet) work item. It follows the
-/// view and scene preludes; the shared occlusion test, the id raster filter and
-/// [`MESHLET_CULL_WGSL`] follow it.
+/// The GPU test's bindings: one invocation per (instance, meshlet) work item, found from one
+/// entry per instance. It follows the view and scene preludes; the shared occlusion test, the
+/// id raster filter and [`MESHLET_CULL_WGSL`] follow it.
 pub(crate) const MESHLET_HEADER_WGSL: &str = r#"
 struct CullParams {
     items: u32,
     capacity: u32,
     flags: u32,
     hzb_mips: u32,
-    pad0: f32,
+    threshold_px: f32,
     hzb_width: f32,
     hzb_height: f32,
-    pad1: f32,
+    // Instance entries in `items`.
+    instances: u32,
 };
 @group(2) @binding(0) var<uniform> params: CullParams;
-// [slot, meshlet, the mesh's first index, its base vertex].
+// Two per instance: [slot, first meshlet, the mesh's first index, its base vertex] and
+// [first work item, meshlets, 0, 0], in ascending first work item.
 @group(2) @binding(1) var<storage, read> items: array<vec4<u32>>;
 @group(2) @binding(2) var<storage, read> meshlets: array<vec4<u32>>;
 @group(2) @binding(3) var<storage, read_write> clusters: array<vec4<u32>>;
@@ -413,28 +456,70 @@ struct CullParams {
 // Tested, frustum culled, cone culled, occlusion culled, visible.
 @group(2) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
 @group(2) @binding(6) var hzb: texture_2d<f32>;
+// Per slot, with `FLAG_CULL_DATA` (`crate::InstanceCullData`): the LOD bias, the least and the
+// greatest draw distance (0 for none), as the instance cull reads them.
+@group(2) @binding(7) var<storage, read> cull_data: array<vec4<f32>>;
 
 const FLAG_HZB: u32 = 1u;
+// Per-instance cull data is bound.
+const FLAG_CULL_DATA: u32 = 2u;
+// The instance cull draws a meshlet instance's records when it picks a LOD past 0
+// (`visbuffer`; GEOM-19), so this cull keeps only the instances it picks at LOD 0.
+const FLAG_LOD_HANDOFF: u32 = 4u;
 const INSTANCE_HIDDEN: u32 = 2u;
 "#;
 
 pub(crate) const MESHLET_CULL_WGSL: &str = r#"
 @compute @workgroup_size(64)
-fn meshlet_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= params.items) {
+fn meshlet_cull(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    // Rows of workgroups (`crate::meshlet_dispatch`), so the count may pass one dimension.
+    let w = (wg.y * groups.x + wg.x) * 64u + local;
+    if (w >= params.items || params.instances == 0u) {
         return;
     }
-    let item = items[gid.x];
-    let slot = item.x;
+    // The last entry whose first work item is at most `w` (`crate::meshlet_work_item`).
+    var lo = 0u;
+    var hi = params.instances;
+    while (hi - lo > 1u) {
+        let mid = (lo + hi) / 2u;
+        if (items[mid * 2u + 1u].x <= w) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let head = items[lo * 2u];
+    let meshlet = head.y + (w - items[lo * 2u + 1u].x);
+    let slot = head.x;
     let info = instance_info[slot];
     // Materials an id raster does not draw stay with their features.
     if ((info.z & INSTANCE_HIDDEN) != 0u || !id_raster_draws(info.y)) {
         return;
     }
+    // The instance's own culling, as the instance cull applies it (GEOM-19): its draw distance
+    // range in perspective views (meshlets cull in main views only) and its LOD bias.
+    var threshold = params.threshold_px;
+    if ((params.flags & FLAG_CULL_DATA) != 0u) {
+        let data = cull_data[slot];
+        if (u_view.camera_pos.w > 0.0) {
+            let distance = length(bounds[slot].xyz - u_view.camera_pos.xyz);
+            if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
+                return;
+            }
+        }
+        threshold = threshold * exp2(data.x);
+    }
+    if ((params.flags & FLAG_LOD_HANDOFF) != 0u && pick_lod(bounds[slot].xyz, bounds[slot].w, info.x, threshold) != 0u) {
+        return;
+    }
     atomicAdd(&stats[0], 1u);
-    let m0 = bitcast<vec4<f32>>(meshlets[item.y * 3u]);
-    let m1 = bitcast<vec4<f32>>(meshlets[item.y * 3u + 1u]);
-    let m2 = meshlets[item.y * 3u + 2u];
+    let m0 = bitcast<vec4<f32>>(meshlets[meshlet * 3u]);
+    let m1 = bitcast<vec4<f32>>(meshlets[meshlet * 3u + 1u]);
+    let m2 = meshlets[meshlet * 3u + 2u];
     let r0 = transforms[slot * 3u];
     let r1 = transforms[slot * 3u + 1u];
     let r2 = transforms[slot * 3u + 2u];
@@ -470,7 +555,7 @@ fn meshlet_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     // LOD 0, static vertices.
-    clusters[group * params.capacity + k] = vec4<u32>(slot, item.z + m2.x, item.w, m2.y & 0xffu);
+    clusters[group * params.capacity + k] = vec4<u32>(slot, head.z + m2.x, head.w, m2.y & 0xffu);
 }
 "#;
 
@@ -506,6 +591,19 @@ impl MeshletFrame {
         let group = self.groups.get((cluster / capacity) as usize)?;
         group.get((cluster % capacity) as usize).copied()
     }
+}
+
+/// What the meshlet cull takes from the instance cull for one view (GEOM-19).
+#[derive(Clone, Copy)]
+pub(crate) struct MeshletCull {
+    /// The error threshold in pixels (`geo.error_threshold_px`).
+    pub(crate) threshold_px: f32,
+    /// The per-instance cull data ([`crate::InstanceCulling`]), when any instance has some.
+    pub(crate) data: Option<Buffer>,
+    /// A buffer to bind without cull data.
+    pub(crate) dummy_data: Buffer,
+    /// The instance cull draws meshlet instances it picks past LOD 0 (`visbuffer`).
+    pub(crate) lod_handoff: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -592,8 +690,19 @@ pub(crate) struct MeshletPath {
     table_epoch: u64,
     /// Each registered geometry's first meshlet and count in the GPU table.
     ranges: BTreeMap<GeometryId, (u32, u32)>,
+    /// One entry per instance that culls by meshlet ([`MESHLET_ENTRY_STRIDE`]).
     items: Grown,
+    /// Entries in `items`.
+    instance_count: u32,
+    /// (instance, meshlet) tests: the sum of the entries' meshlets.
     item_count: u32,
+    /// Instances whose entry did not fit the items binding, or whose tests would pass `u32`:
+    /// they stay on the instance path.
+    left_out: u32,
+    /// Workgroups per dispatch dimension ([`MAX_WORKGROUPS_PER_DIMENSION`]; lowered by tests).
+    dispatch_limit: u32,
+    /// Bytes the items buffer may hold, below the device's binding and buffer limits (tests).
+    items_limit: Option<u64>,
     /// One bit per scene slot: set when the slot's meshlets are work items.
     slots: Grown,
     /// What the items were built from: the scene's draw revision, the mesh pool's geometry
@@ -614,7 +723,11 @@ impl MeshletPath {
             table_epoch: 0,
             ranges: BTreeMap::new(),
             items: Grown::default(),
+            instance_count: 0,
             item_count: 0,
+            left_out: 0,
+            dispatch_limit: MAX_WORKGROUPS_PER_DIMENSION,
+            items_limit: None,
             slots: Grown::default(),
             built: None,
             item_scans: 0,
@@ -639,6 +752,19 @@ impl MeshletPath {
         self.item_scans
     }
 
+    /// Instances left on the instance path because their entry did not fit.
+    pub(crate) fn left_out(&self) -> u32 {
+        self.left_out
+    }
+
+    /// Lowers the workgroups per dispatch dimension and the items buffer's bytes, so tests
+    /// reach both bounds with a small scene.
+    pub(crate) fn set_limits(&mut self, workgroups_per_dimension: u32, item_bytes: Option<u64>) {
+        self.dispatch_limit = workgroups_per_dimension.clamp(1, MAX_WORKGROUPS_PER_DIMENSION);
+        self.items_limit = item_bytes;
+        self.built = None;
+    }
+
     /// The slot bits of the instances that cull by meshlet, when any do.
     pub(crate) fn slot_bits(&self) -> Option<Buffer> {
         (self.item_count > 0)
@@ -659,6 +785,7 @@ impl MeshletPath {
             BindingType::STORAGE_RW,
             BindingType::STORAGE_RW,
             BindingType::TEXTURE_2D_UNFILTERED,
+            BindingType::STORAGE_READ,
         ]
         .into_iter()
         .enumerate()
@@ -669,7 +796,7 @@ impl MeshletPath {
             entries,
         ))?;
         let source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{OCCLUSION_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
+            "{VIEW_WGSL}{SCENE_WGSL}{MESHLET_HEADER_WGSL}{OCCLUSION_WGSL}{PICK_LOD_WGSL}{ID_RASTER_WGSL}{MESHLET_CULL_WGSL}"
         );
         let cull = ready_pipeline(
             device,
@@ -686,8 +813,9 @@ impl MeshletPath {
     }
 
     /// Uploads the meshlet table when it changed, and the work items and slot bits when the
-    /// table or the scene's slots or geometries did: one item per meshlet of every static
-    /// instance whose geometry has meshlets that fit its finest LOD.
+    /// table or the scene's slots or geometries did: one entry per static instance whose
+    /// geometry has meshlets that fit its finest LOD, as many as the items binding holds
+    /// (GEOM-17). The rest stay on the instance path.
     pub(crate) fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         if self.gpu.is_none() {
             self.item_count = 0;
@@ -723,6 +851,16 @@ impl MeshletPath {
         self.built = Some(key);
         self.item_scans += 1;
         self.item_count = 0;
+        self.instance_count = 0;
+        self.left_out = 0;
+        let caps = device.caps();
+        let max_entries = self
+            .items_limit
+            .unwrap_or(u64::MAX)
+            .min(caps.max_storage_buffer_binding_size)
+            .min(caps.max_buffer_size)
+            / MESHLET_ENTRY_STRIDE;
+        let mut work = 0u32;
         let mut words: Vec<u32> = Vec::new();
         let mut bits = vec![0u32; (scene.capacity() as usize).div_ceil(32).max(4)];
         let table = self.meshlets.lock();
@@ -744,9 +882,20 @@ impl MeshletPath {
             if !fits {
                 continue;
             }
-            for k in 0..count {
-                words.extend([slot, first + k, range.first_index, range.base_vertex as u32]);
-            }
+            // Past the binding, or past what one dispatch can number, the instance keeps the
+            // instance path, which draws it at its LOD.
+            let entries = (words.len() / 8) as u64;
+            let Some(next) = work
+                .checked_add(count)
+                .filter(|n| *n <= u32::MAX - MESHLET_WORKGROUP)
+                .filter(|_| entries < max_entries)
+            else {
+                self.left_out += 1;
+                continue;
+            };
+            words.extend([slot, first, range.first_index, range.base_vertex as u32]);
+            words.extend([work, count, 0, 0]);
+            work = next;
             bits[slot as usize / 32] |= 1 << (slot % 32);
         }
         drop(table);
@@ -757,7 +906,8 @@ impl MeshletPath {
             && !bytes.is_empty()
         {
             device.write_buffer(buffer, 0, &bytes)?;
-            self.item_count = (words.len() / 4) as u32;
+            self.instance_count = (words.len() / 8) as u32;
+            self.item_count = work;
         }
         let bits: Vec<u8> = bits.iter().flat_map(|w| w.to_le_bytes()).collect();
         if let Some(buffer) =
@@ -809,6 +959,7 @@ impl MeshletPath {
         (hzb, dummy_hzb): (Option<HistoryTexture>, Texture),
         capacity: u32,
         first: bool,
+        instance: MeshletCull,
     ) {
         if view.kind == ViewKind::Shadow || self.item_count == 0 {
             return;
@@ -825,7 +976,8 @@ impl MeshletPath {
             return;
         };
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
-        let item_count = self.item_count;
+        let (item_count, instance_count) = (self.item_count, self.instance_count);
+        let dispatch = meshlet_dispatch(item_count, self.dispatch_limit);
         let mips = TextureDesc::full_mip_count(view.width, view.height) as u32;
         let (hzb_width, hzb_height) = (view.width, view.height);
         graph.add_pass(
@@ -852,13 +1004,18 @@ impl MeshletPath {
                     let hzb_texture = previous.and_then(|t| ctx.texture(t));
                     let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
                         && hzb_texture.is_some();
+                    let cull_data = instance.data;
+                    let flags = u32::from(hzb_valid)
+                        | if cull_data.is_some() { 2 } else { 0 }
+                        | if instance.lod_handoff { 4 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
-                    for word in [item_count, capacity, u32::from(hzb_valid), mips] {
+                    for word in [item_count, capacity, flags, mips] {
                         bytes.extend(word.to_le_bytes());
                     }
-                    for value in [0.0, hzb_width as f32, hzb_height as f32, 0.0f32] {
+                    for value in [instance.threshold_px, hzb_width as f32, hzb_height as f32] {
                         bytes.extend(value.to_le_bytes());
                     }
+                    bytes.extend(instance_count.to_le_bytes());
                     ctx.encoder.update_buffer(params, 0, &bytes);
                     if first {
                         ctx.encoder
@@ -890,10 +1047,12 @@ impl MeshletPath {
                                 BindingResource::buffer(draws),
                                 BindingResource::buffer(stats),
                                 BindingResource::Texture(hzb_texture.unwrap_or(dummy_hzb)),
+                                BindingResource::buffer(cull_data.unwrap_or(instance.dummy_data)),
                             ],
                         ),
                     );
-                    ctx.encoder.dispatch(item_count.div_ceil(64), 1, 1);
+                    let [x, y, z] = dispatch;
+                    ctx.encoder.dispatch(x, y, z);
                     ctx.encoder.end_compute_pass();
                 })
             },
@@ -933,6 +1092,57 @@ mod tests {
         }
         assert_eq!(covered as usize, triangles);
         assert!(meshlets.len() > 4);
+    }
+
+    #[test]
+    fn work_past_one_dispatch_row_is_numbered_once_each() {
+        // GEOM-17's example: 2,100 instances of a 2,000-meshlet mesh, past 65,535 × 64.
+        let (instances, per) = (2_100u32, 2_000u32);
+        let total = instances * per;
+        assert!(total > MAX_WORKGROUPS_PER_DIMENSION * MESHLET_WORKGROUP);
+        let [x, y, z] = meshlet_dispatch(total, MAX_WORKGROUPS_PER_DIMENSION);
+        assert!(x <= MAX_WORKGROUPS_PER_DIMENSION && y <= MAX_WORKGROUPS_PER_DIMENSION);
+        assert_eq!((y, z), (2, 1));
+        assert!(x as u64 * y as u64 * MESHLET_WORKGROUP as u64 >= total as u64);
+        // The rows cover every work item, and the invocations past the total test none.
+        assert!(((x * (y - 1)) as u64) * (MESHLET_WORKGROUP as u64) < total as u64);
+        assert_eq!(meshlet_dispatch(0, 8), [0, 1, 1]);
+        assert_eq!(meshlet_dispatch(64, 8), [1, 1, 1]);
+        assert_eq!(meshlet_dispatch(65, 1), [1, 2, 1]);
+        assert_eq!(meshlet_dispatch(64 * 9, 4), [4, 3, 1]);
+        // Each work item names one instance and meshlet, in order, across the rows.
+        let firsts: Vec<u32> = (0..instances).map(|i| i * per).collect();
+        let row = x * MESHLET_WORKGROUP;
+        for w in [
+            0,
+            1,
+            per - 1,
+            per,
+            row - 1,
+            row,
+            row + 1,
+            total - per,
+            total - 1,
+        ] {
+            assert_eq!(
+                meshlet_work_item(&firsts, total, w),
+                Some(((w / per) as usize, w % per)),
+                "work item {w}"
+            );
+        }
+        assert_eq!(meshlet_work_item(&firsts, total, total), None);
+        // Uneven runs.
+        let firsts = [0, 3, 3, 10];
+        let expect = [(0, 0), (0, 1), (0, 2), (2, 0), (2, 6), (3, 0), (3, 4)];
+        for (w, want) in [0, 1, 2, 3, 9, 10, 14].into_iter().zip(expect) {
+            assert_eq!(
+                meshlet_work_item(&firsts, 15, w),
+                Some(want),
+                "work item {w}"
+            );
+        }
+        // The entries the items binding holds at WebGPU's 128 MiB.
+        assert_eq!((128u64 << 20) / MESHLET_ENTRY_STRIDE, 4_194_304);
     }
 
     #[test]
