@@ -476,9 +476,19 @@ fn read_key_file_with(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(0x0004 | 0x0100);
     }
-    let file = options.open(path).map_err(|err| fail(&err.to_string()))?;
+    let file = options.open(path).map_err(|err| {
+        // O_NOFOLLOW refuses a symlink swapped in after the first look (ELOOP); say what happened.
+        let swapped = std::fs::symlink_metadata(path).is_ok_and(|now| now.file_type().is_symlink());
+        fail(&if swapped {
+            "changed while it was opened".to_owned()
+        } else {
+            err.to_string()
+        })
+    })?;
     let meta = file.metadata().map_err(|err| fail(&err.to_string()))?;
-    if meta.file_type().is_symlink() {
+    // The first look saw a regular file, so anything else now was swapped in. A FIFO made at the
+    // same path can reuse the removed file's inode, so the type is checked as well as dev and inode.
+    if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(fail("changed while it was opened"));
     }
     #[cfg(unix)]
@@ -490,9 +500,6 @@ fn read_key_file_with(
         if meta.permissions().mode() & 0o077 != 0 {
             return Err(fail("others can read it; it must be mode 0600"));
         }
-    }
-    if !meta.is_file() {
-        return Err(fail("is not a regular file"));
     }
     let mut bytes = Vec::with_capacity(JOIN_KEY_BYTES + 1);
     file.take(JOIN_KEY_BYTES as u64 + 1)
@@ -837,7 +844,8 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("opening a FIFO swapped in blocked");
         if made {
-            assert!(got.unwrap_err().0.contains("changed while it was opened"));
+            let err = got.unwrap_err();
+            assert!(err.0.contains("changed while it was opened"), "{err}");
         } else {
             eprintln!("mkfifo is not available; skipped");
         }
