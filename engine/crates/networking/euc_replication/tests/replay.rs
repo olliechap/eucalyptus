@@ -544,6 +544,168 @@ fn playback_matches_a_live_spectator_at_every_tick() {
     assert_eq!(reader.step_into(&mut client, &mut world, 5).unwrap(), 0);
 }
 
+/// An app running the `ReplayPlayback` role (REPL-27) on its own world, with no transport
+/// plugin: the plugin, its world and the endpoint the host holds (never used).
+fn playback_app() -> (
+    euc_kernel::App,
+    euc_replication::ReplicationPlugin,
+    Arc<Mutex<World>>,
+) {
+    use euc_replication::{NetRole, ReplicationHost, ReplicationPlugin, REPLICATION_PLUGIN};
+    use euc_transport::{Endpoint, EndpointDesc, LoopbackNet, TransportEvents};
+    let (world, registry) = world_with(&rpc_builder());
+    let world = Arc::new(Mutex::new(world));
+    let endpoint = Endpoint::loopback(
+        EndpointDesc::client(PROTOCOL, layout()),
+        &LoopbackNet::new(),
+        addr(41_500),
+    )
+    .unwrap();
+    let host = ReplicationHost::new(
+        Arc::clone(&world),
+        Arc::new(Mutex::new(endpoint)),
+        Arc::new(Mutex::new(TransportEvents::default())),
+        registry,
+    )
+    .unwrap();
+    let plugin = ReplicationPlugin::new(NetRole::ReplayPlayback, host).unwrap();
+    let mut app = euc_kernel::App::new(euc_kernel::AppDesc::default()).unwrap();
+    // Playback needs no transport: the plugin is added alone.
+    app.add_plugin(&plugin).unwrap();
+    assert_eq!(app.plugins(), &[REPLICATION_PLUGIN]);
+    (app, plugin, world)
+}
+
+/// The file played by `step_into` directly: the tick and the client's state after each step.
+fn stepped(bytes: &[u8]) -> Vec<(u64, ReplicatedState)> {
+    let (mut client, mut world, registry) = player();
+    let mut reader = open(bytes, &registry);
+    let mut out = Vec::new();
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        out.push((reader.tick().unwrap(), client.state(&world)));
+    }
+    out
+}
+
+/// REPL-27: a recorded session played by the plugin in an app equals the same file played by
+/// `step_into` directly, at every tick, one recorded tick a kernel tick; at the end it stays on
+/// the last tick.
+#[test]
+fn the_playback_plugin_plays_what_step_into_plays_at_every_tick() {
+    let (bytes, _, _) = record(0, |_| None, TICKS);
+    let direct = stepped(&bytes);
+    assert_eq!(direct.len() as u64, TICKS);
+    let (mut app, plugin, world) = playback_app();
+    let player = plugin.player().unwrap();
+    player
+        .lock()
+        .unwrap()
+        .open(ReplaySource::Bytes(bytes.into()))
+        .unwrap();
+    for (tick, state) in &direct {
+        app.step_ticks(1);
+        let player = player.lock().unwrap();
+        assert_eq!(player.tick(), Some(*tick));
+        let played = player.client().state(&world.lock().unwrap());
+        assert!(
+            played == *state,
+            "tick {tick}: the plugin differs at {:?}",
+            played.first_difference(state)
+        );
+    }
+    app.step_ticks(3);
+    let player = player.lock().unwrap();
+    assert!(player.ended());
+    assert_eq!(player.tick(), Some(direct.last().unwrap().0));
+    assert!(player.last_error().is_none());
+}
+
+/// REPL-27: a seek while playing lands at the next kernel tick and playing goes on from there,
+/// backwards as well as forwards; a pause holds the tick, and a seek while paused still lands.
+#[test]
+fn a_seek_while_playing_and_a_pause() {
+    let (bytes, _, _) = record(0, |_| None, TICKS);
+    let direct = stepped(&bytes);
+    let at = |tick: u64| &direct.iter().find(|(t, _)| *t == tick).unwrap().1;
+    let first = direct[0].0;
+    let (mut app, plugin, world) = playback_app();
+    let player = plugin.player().unwrap();
+    player
+        .lock()
+        .unwrap()
+        .open(ReplaySource::Bytes(bytes.into()))
+        .unwrap();
+    let check = |tick: u64| {
+        let player = player.lock().unwrap();
+        assert_eq!(player.tick(), Some(tick));
+        assert!(
+            player.client().state(&world.lock().unwrap()) == *at(tick),
+            "tick {tick}"
+        );
+    };
+    app.step_ticks(100);
+    check(first + 99);
+    for target in [first + 700, first + 40] {
+        player.lock().unwrap().seek(target);
+        app.step_ticks(1);
+        check(target);
+        app.step_ticks(5);
+        check(target + 5);
+    }
+    player.lock().unwrap().pause();
+    app.step_ticks(10);
+    check(first + 45);
+    player.lock().unwrap().seek(first + 900);
+    app.step_ticks(3);
+    check(first + 900);
+    player.lock().unwrap().resume();
+    app.step_ticks(2);
+    check(first + 902);
+    // A seek before the file is reported and pauses playback.
+    player.lock().unwrap().seek(0);
+    app.step_ticks(1);
+    let p = player.lock().unwrap();
+    assert!(p.is_paused());
+    assert!(p.last_error().is_some());
+}
+
+/// REPL-27: a file that fails to open is reported and nothing is applied; a good file opened
+/// after it plays.
+#[test]
+fn a_file_that_fails_to_open_is_reported_and_nothing_is_applied() {
+    let (bytes, _, _) = record(0, |_| None, 200);
+    let (mut app, plugin, world) = playback_app();
+    let player = plugin.player().unwrap();
+    let mut damaged = bytes.clone();
+    damaged[..8].copy_from_slice(b"notreply");
+    let refused = player
+        .lock()
+        .unwrap()
+        .open(ReplaySource::Bytes(damaged.into()));
+    assert!(
+        matches!(refused, Err(ReplicationError::ReplayFormat(_))),
+        "{refused:?}"
+    );
+    app.step_ticks(20);
+    {
+        let player = player.lock().unwrap();
+        assert!(player.last_error().is_some());
+        assert_eq!(player.tick(), None);
+        assert!(player.reader().is_none());
+        assert!(player.client().state(&world.lock().unwrap()).is_empty());
+        assert_eq!(world.lock().unwrap().alive_count(), 0);
+    }
+    player
+        .lock()
+        .unwrap()
+        .open(ReplaySource::Bytes(bytes.into()))
+        .unwrap();
+    app.step_ticks(20);
+    let player = player.lock().unwrap();
+    assert!(player.last_error().is_none());
+    assert!(!player.client().state(&world.lock().unwrap()).is_empty());
+}
+
 // ---- Files built and taken apart by hand, as the container's doc lays them out. ----
 
 type Tick = (u64, Vec<(u8, Vec<u8>)>);

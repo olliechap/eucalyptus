@@ -155,6 +155,61 @@ impl Method {
     ];
 }
 
+impl Method {
+    /// The method whose gRPC path is `path`, if any.
+    pub fn from_path(path: &str) -> Option<Method> {
+        Method::ALL.into_iter().find(|m| m.path() == path)
+    }
+
+    /// The per-account bucket a call is charged to (ONLN-17). The `match` has no wildcard, so a
+    /// new method does not compile until it names its bucket.
+    pub const fn budget(self) -> Budget {
+        match self {
+            Method::Login => Budget::Open,
+            Method::GetProfile
+            | Method::GetProfileBytes
+            | Method::GetParty
+            | Method::ListInvites
+            | Method::GetPresence
+            | Method::ListBlocked
+            | Method::GetSession
+            | Method::ListRegions => Budget::Read,
+            Method::ExportAccount => Budget::Export,
+            Method::PutProfileBytes
+            | Method::DeleteAccount
+            | Method::CreateParty
+            | Method::InviteToParty
+            | Method::AcceptInvite
+            | Method::DeclineInvite
+            | Method::LeaveParty
+            | Method::KickMember
+            | Method::SetPresence
+            | Method::Block
+            | Method::Unblock
+            | Method::Queue
+            | Method::Accept
+            | Method::CreatePrivateSession
+            | Method::JoinSession
+            | Method::EndSession => Budget::Write,
+        }
+    }
+}
+
+/// The per-account bucket a call is charged to (ONLN-17): each signed-in account has one of
+/// each, and running one dry refuses that class of call with `ResourceExhausted` while the
+/// others still serve it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Budget {
+    /// Needs no sign-in and is charged to no account (`Login`).
+    Open,
+    /// The read bucket ([`crate::social::READ_BURST`]).
+    Read,
+    /// The write bucket ([`crate::social::WRITE_BURST`]).
+    Write,
+    /// `ExportAccount`'s own small bucket ([`crate::social::EXPORT_BURST`]).
+    Export,
+}
+
 // `ALL` lists each method at its own index, so none is listed twice or out of place.
 const _: () = {
     let mut i = 0;

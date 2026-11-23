@@ -717,7 +717,7 @@ fn host(role_server: bool, net: &LoopbackNet, port: u16) -> ReplicationHost {
 #[test]
 fn unsupported_roles_are_refused() {
     let net = LoopbackNet::new();
-    for role in [NetRole::Gateway, NetRole::Shard, NetRole::ReplayPlayback] {
+    for role in [NetRole::Gateway, NetRole::Shard] {
         let refused = ReplicationPlugin::new(role, host(true, &net, SERVER_PORT));
         assert!(
             matches!(refused, Err(ReplicationError::UnsupportedRole(r)) if r == role),
@@ -729,6 +729,11 @@ fn unsupported_roles_are_refused() {
     assert!(server.server().is_some() && server.client().is_none());
     let client = ReplicationPlugin::new(NetRole::Client, host(false, &net, 41_000)).unwrap();
     assert!(client.client().is_some() && client.server().is_none());
+    // REPL-27: playback runs a client of its own, behind `player`.
+    let playback =
+        ReplicationPlugin::new(NetRole::ReplayPlayback, host(false, &net, 41_001)).unwrap();
+    assert!(playback.player().is_some());
+    assert!(playback.client().is_none() && playback.server().is_none());
 }
 
 #[test]

@@ -28,7 +28,7 @@ use crate::fleet::{
     release_with_retry, AllocationRequest, FleetConfig, Placement, Placements, NO_SERVER, STARTING,
     TOO_MANY_ALLOCATIONS,
 };
-use crate::service::{caller, store_status, Clock};
+use crate::service::{caller, charged, store_status, Clock};
 use crate::store::SocialStore;
 use crate::wire::sessions_server::Sessions;
 
@@ -452,12 +452,18 @@ impl Sessions for SessionsService {
         request: Request<wire::GetSessionRequest>,
     ) -> Result<Response<wire::GetSessionResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
         let now_s = self.clock.now_s();
-        // A read: charged to the caller's read bucket first, under the same lock (ONLN-16).
+        // A read: charged to the caller's read bucket first, under the same lock (ONLN-16),
+        // unless the authenticator already charged it (ONLN-17).
         let session = self
             .run(caller, |s, _, _| {
-                Ok(s.charge_read(caller, now_s)
-                    .map(|()| s.session(caller, now_s)))
+                let charge = if charged {
+                    Ok(())
+                } else {
+                    s.charge_read(caller, now_s)
+                };
+                Ok(charge.map(|()| s.session(caller, now_s)))
             })?
             .map_err(|err| Status::new(tonic::Code::from(err.code() as i32), err.message()))?;
         Ok(Response::new(wire::GetSessionResponse {
@@ -497,16 +503,19 @@ impl crate::wire::regions_server::Regions for RegionsService {
         request: Request<wire::ListRegionsRequest>,
     ) -> Result<Response<wire::ListRegionsResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
         let now_s = self.clock.now_s();
         let mut out = None;
         self.store
             .sessions(caller, &mut |social, host, _| {
-                // A read: charged to the caller's read bucket first (ONLN-16).
-                out = Some(
-                    social
-                        .charge_read(caller, now_s)
-                        .map(|()| host.list_regions()),
-                );
+                // A read: charged to the caller's read bucket first (ONLN-16), unless the
+                // authenticator already charged it (ONLN-17).
+                let charge = if charged {
+                    Ok(())
+                } else {
+                    social.charge_read(caller, now_s)
+                };
+                out = Some(charge.map(|()| host.list_regions()));
             })
             .map_err(store_status)?;
         out.ok_or_else(|| Status::internal("internal error"))?

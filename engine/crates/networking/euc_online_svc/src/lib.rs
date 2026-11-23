@@ -31,7 +31,10 @@ pub use serve::{
     IDLE_TIMEOUT_KEY, MAX_CONNECTIONS_KEY, MAX_CONNECTIONS_PER_SOURCE_KEY, MAX_SOCIAL_DECODE_BYTES,
     PARTIES_OPEN, REGIONS_OPEN, SESSIONS_OPEN, SOCIAL_OPEN, TLS_HANDSHAKE_TIMEOUT_KEY,
 };
-pub use service::{AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock};
+pub use service::{
+    AccountsService, Authenticator, Clock, ManualClock, RequireAuth, SystemClock,
+    CHARGED_IN_HANDLER,
+};
 pub use sessions::{
     load_session_keys, session_host, KeyArgs, RegionsService, SessionConfig, SessionKeys,
     SessionsService,

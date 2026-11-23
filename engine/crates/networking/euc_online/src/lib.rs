@@ -76,9 +76,9 @@ pub use beacon::{
     beacon_reply, BeaconLimits, BeaconResponder, BeaconStats, PingVector, RegionPing, RegionPinger,
 };
 pub use client::{
-    Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode, DEFAULT_TIMEOUT,
-    INVITES_POLL_INTERVAL, PARTY_POLL_INTERVAL, PRESENCE_POLL_INTERVAL, PRESENCE_REFRESH_INTERVAL,
-    REPLY_LINGER,
+    Budget, Call, CallId, CallPoll, Method, OnlineClient, OnlineTransport, StatusCode,
+    DEFAULT_TIMEOUT, INVITES_POLL_INTERVAL, PARTY_POLL_INTERVAL, PRESENCE_POLL_INTERVAL,
+    PRESENCE_REFRESH_INTERVAL, REPLY_LINGER,
 };
 pub use fake::{FakeConfig, FakeOnline};
 #[cfg(not(target_family = "wasm"))]

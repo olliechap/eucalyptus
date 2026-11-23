@@ -318,7 +318,7 @@ fn plugin_builds_headless() {
         app.step_frames(1, 1.0 / 60.0);
         assert_eq!(app.plugins(), &[TRANSPORT_PLUGIN, REPLICATION_PLUGIN]);
     }
-    for role in [NetRole::Gateway, NetRole::Shard, NetRole::ReplayPlayback] {
+    for role in [NetRole::Gateway, NetRole::Shard] {
         assert!(matches!(
             ReplicationPlugin::new(role, parts().1),
             Err(ReplicationError::UnsupportedRole(r)) if r == role
