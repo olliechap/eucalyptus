@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done), highways and spline masks (PROC-09, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1305,7 +1305,7 @@ surface, whole-world regeneration under 10 minutes, runtime generation for onlin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08 | todo |
+| P4 | M | PROC-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4), for What to build item
 7's "alignment, clustering", which PROC-08 did not build. A placement can align to the ground's
@@ -1317,11 +1317,44 @@ radius, with ids from the parent's cell and the child's index (the `index` argum
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (item 7).
 
+**Built (review).** In `euc_procgen/src/nodes/scatter.rs`, `points.rs` and `ddc.rs`;
+tests in `tests/scatter.rs`. Provisional on: nothing (PROC-08 is done). The ruling this WP cites
+(`reviews/done-sweep/batch15-ruling-c.md`) is not in this repository; the WP's text was the
+brief. Choices made here, for a person to confirm:
+- **Alignment is on `scatter.place@1`** (`align_to_normal`, 0 to 1, default 0), where the height
+  is read: the normal is the bilinear surface's at the point, from the same four samples as the
+  height, so it needs no wider halo. Between 0 and 1 the up axis is the normalised blend of world
+  Y and the normal (`aligned_up`, basic operations and a square root only). Placements gain
+  `up: [f32; 3]`; an upright placement hashes as before (the axis is left out of
+  `write_bits` when it is `Placement::UPRIGHT`), so existing content hashes hold; the proc DDC
+  entry stores it always, so `PROC_DDC_VERSION` is 2 (old entries miss once).
+- **Clustering is on `scatter.poisson@1`**, so a child's id comes from its parent's lattice cell
+  and its index (`OutputElementId::in_cell(node, cx, cz, i)`, the parent being index 0), as the
+  ruling asked: `cluster_min` to `cluster_max` children (hashed from the cell), uniform over a
+  disc of `cluster_radius_m` (`det::soft` sine and cosine), and `cluster_keep_parent`. The halo
+  grows by the radius; a child is dropped on the exclude mask or near the avoid set, but children
+  keep no spacing from each other or from other parents' children (a clump). Defaults change
+  nothing: `scatter_output_is_pinned` is unchanged.
+- Tests: `an_aligned_placement_leans_toward_the_ground_by_its_weight` (the tilt grows with the
+  weight and is the slope at 1), `upright_placements_hash_as_before_and_alignment_passes_the_tiling_gate`,
+  `clusters_put_children_around_their_parents` (counts, radius and ids),
+  `clusters_pass_the_tiling_gate` (clusters wider than the spacing and the tiles, with an exclude
+  mask and an avoid set, at tile sizes 4 to 4,096 m).
+
+Still open:
+- Person check: the cluster and alignment parameters and that clustering lives on
+  `scatter.poisson@1` (no separate `scatter.cluster` node).
+- Terrain's `FoliagePlacement` takes a full rotation; turning a placement's `up` and `yaw` into it
+  belongs to the bake (with PROC-20's edge to `euc_terrain`).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed here.
+
+
 ### PROC-19 Scatter distances without `powi`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PROC-08 | todo |
+| P4 | XS | PROC-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4, C10). `euc_procgen` is a
 shared crate whose output is pinned; Rust documents `powi`'s precision as unspecified.
@@ -1332,6 +1365,13 @@ shared crate whose output is pinned; Rust documents `powi`'s precision as unspec
 **Review.** Nothing in `euc_procgen` calls `powi` or a platform transcendental on an output path.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (determinism).
+
+**Built (review).** The three distances are `distance_sq`, a written-out `dx * dx + dz * dz`;
+`scatter_output_is_pinned` is unchanged (229 points, the same hash). Nothing else in
+`euc_procgen`'s source calls `powi` or a platform transcendental on an output path (the one
+`sin` is in a DDC unit test); PROC-18's clusters use `euc_math::det::soft`. Provisional on:
+nothing. Still open: the board was not updated (no MCP server here).
+
 
 ### PROC-20 Generated splines into terrain roads
 
