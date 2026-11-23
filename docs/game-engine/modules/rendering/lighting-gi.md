@@ -23,7 +23,7 @@
 ## Implementation status
 
 **Done.** The Phase 2 path above, in `euc_lighting`. `LightingFeature` replaces the renderer's The `light_*` surface lives in `euc_lighting` behind its `tools` feature and reaches a session through `euc_agent_surface`'s session access; `euc_engine_mcp` registers it (LGT-13).
-basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views, and `sky_radiance` reads back the two hemispheres the resolve uses, which the environment's drawn sky can follow.
+basic lighting resolve; `LightingHandle` sets lights, sky, probes, settings and debug views, and `sky_radiance` reads back the two hemispheres the resolve uses, which the environment's drawn sky can follow. `LightingHandle::set_sun_occlusion` takes a `SunOcclusion`, a map of the share of the first directional light that gets through occluders the cascades do not hold, lying on a horizontal plane and made along a stated direction; the resolve multiplies that light by the map where its ray through the surface crosses the plane. The environment's cloud shadows reach surfaces this way (ENV-06, review); without a map the resolve is unchanged.
 Light components (`PointLight`, `SpotLight`, `DirectionalLight`, `SkyLight`, `LightCommon`) use
 lumens, lux and nits, and are read from the ECS with `euc_physics::WorldTransform`. GPU
 clustered assignment matches the CPU oracle `assign_lights`. The resolve uses GGX and Lambert

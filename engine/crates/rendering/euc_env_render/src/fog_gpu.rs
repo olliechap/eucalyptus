@@ -31,7 +31,7 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
 /// The lit-media and integrated volumes' format.
 pub const FOG_FORMAT: Format = Format::Rgba16Float;
 /// Bytes of the per-view fog uniform.
-pub(crate) const FOG_UNIFORM_BYTES: u64 = 96;
+pub(crate) const FOG_UNIFORM_BYTES: u64 = 128;
 /// Bytes of one volume record.
 const VOLUME_BYTES: u64 = 64;
 
@@ -47,8 +47,12 @@ struct FogUniform {
     albedo: vec4<f32>,
     // The scene origin's noise lattice coordinate, one over the noise cell.
     noise: vec4<f32>,
-    // The view's near plane in metres; unused.
+    // The view's near plane in metres; the cloud shadow on (1) or off; unused.
     view: vec4<f32>,
+    // The cloud shadow map's centre relative to the scene origin (y is its plane), extent.
+    occlusion_map: vec4<f32>,
+    // The direction it was made along, its fade height.
+    occlusion_dir: vec4<f32>,
 };
 
 const FOG_PI: f32 = 3.14159265;
@@ -96,6 +100,33 @@ struct FogVolumeRecord {
 @group(1) @binding(0) var<uniform> fog: FogUniform;
 @group(1) @binding(1) var<storage, read> fog_volumes: array<FogVolumeRecord>;
 @group(1) @binding(2) var lit_out: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(3) var occlusion_tex: texture_2d<f32>;
+
+// Lighting's sun_occlusion (euc_lighting::SunOcclusion::at) over the clouds' shadow map.
+fn fog_cloud_shadow(p: vec3<f32>) -> f32 {
+    if (fog.view.y < 0.5) {
+        return 1.0;
+    }
+    let m = fog.occlusion_map;
+    let l = fog.occlusion_dir;
+    let n = i32(textureDimensions(occlusion_tex).x);
+    let t = (m.y - p.y) / l.y;
+    let q = (p.xz - m.xz) + l.xz * t;
+    let top = f32(n - 1);
+    let f = clamp(q * (f32(n) / m.w) + vec2<f32>(0.5 * f32(n) - 0.5), vec2<f32>(0.0), vec2<f32>(top));
+    let f0 = floor(f);
+    let w = f - f0;
+    let i0 = vec2<i32>(f0);
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(n - 1));
+    let a = textureLoad(occlusion_tex, i0, 0).r;
+    let b = textureLoad(occlusion_tex, vec2<i32>(i1.x, i0.y), 0).r;
+    let c = textureLoad(occlusion_tex, vec2<i32>(i0.x, i1.y), 0).r;
+    let d = textureLoad(occlusion_tex, i1, 0).r;
+    let upper = a + (b - a) * w.x;
+    let v = upper + ((c + (d - c) * w.x) - upper) * w.y;
+    let above = clamp((p.y - m.y) / l.w, 0.0, 1.0);
+    return v + (1.0 - v) * above;
+}
 
 fn fog_hash(c: vec3<i32>) -> f32 {
     let m = FOG_NOISE_MASK;
@@ -261,7 +292,7 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let travel = d.dir.xyz;
         var shadow = 1.0;
         if (i == 0u) {
-            shadow = fwd_sun_shadow(p, -travel, -travel, depth, phi);
+            shadow = fwd_sun_shadow(p, -travel, -travel, depth, phi) * fog_cloud_shadow(p);
         }
         light = light + d.color.rgb * (shadow * fog_hg(dot(travel, to_eye), g));
     }
@@ -366,6 +397,8 @@ fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 /// The fog's pipelines and shared buffers.
 pub(crate) struct FogGpu {
+    /// One texel of 1, bound when no cloud shadow falls.
+    pub no_occlusion: Texture,
     pub light_pipeline: PipelineHandle,
     pub light_layout: BindGroupLayout,
     pub forward_layout: BindGroupLayout,
@@ -403,6 +436,7 @@ impl FogGpu {
                 BindingType::UniformBuffer,
                 BindingType::STORAGE_READ,
                 storage,
+                BindingType::TEXTURE_2D_UNFILTERED,
             ],
         )?;
         let forward_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
@@ -472,7 +506,21 @@ impl FogGpu {
             anisotropy: 1,
             compare: None,
         })?;
+        let no_occlusion = device.create_texture(&euc_rhi::TextureDesc::d2(
+            "env.fog_no_cloud_shadow",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(
+            no_occlusion,
+            &euc_rhi::TextureRegion::full(1, 1),
+            &1.0f32.to_le_bytes(),
+            None,
+        )?;
         Ok(Self {
+            no_occlusion,
             light_pipeline,
             light_layout,
             forward_layout,
@@ -537,6 +585,7 @@ impl FogGpu {
 }
 
 /// The per-view fog uniform's bytes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fog_uniform(
     grid: &FroxelGrid,
     volumes: u32,
@@ -545,6 +594,7 @@ pub(crate) fn fog_uniform(
     cap: f32,
     debug: f32,
     near_m: f32,
+    occlusion: Option<&euc_lighting::SunOcclusion>,
 ) -> Vec<u8> {
     let m = media.cleaned();
     let base = (m.base_y_m - origin.0.y) as f32;
@@ -571,10 +621,27 @@ pub(crate) fn fog_uniform(
         q.z,
         1.0 / m.noise_cell_m,
         near_m,
-        0.0,
+        if occlusion.is_some() { 1.0 } else { 0.0 },
         0.0,
         0.0,
     ];
+    let occlusion_values = match occlusion {
+        Some(o) => {
+            let c = o.centre.relative_to(origin);
+            [
+                c.x,
+                c.y,
+                c.z,
+                o.extent_m.max(1e-3),
+                o.to_light.x,
+                o.to_light.y.max(1e-3),
+                o.to_light.z,
+                o.fade_m.max(1e-3),
+            ]
+        }
+        None => [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0],
+    };
+    let floats: Vec<f32> = floats.into_iter().chain(occlusion_values).collect();
     for f in floats {
         out.extend_from_slice(&f.to_le_bytes());
     }

@@ -1,5 +1,5 @@
 //! The `r.env.*` settings the sky, the atmosphere and height fog honour, from
-//! `environment.settings.ron`. Keys for clouds and water wait for those features.
+//! `environment.settings.ron`. Keys for water wait for that feature.
 
 use euc_reflect::settings::SettingValue;
 
@@ -19,6 +19,15 @@ pub const AERIAL_FAR_KM: &str = "r.env.aerial_far_km";
 /// `r.env.fog_slices`: depth slices in the volumetric fog's froxel grid (ENV-05).
 pub const FOG_SLICES: &str = "r.env.fog_slices";
 
+/// `r.env.cloud_steps`: view march steps through a cloud layer (ENV-06).
+pub const CLOUD_STEPS: &str = "r.env.cloud_steps";
+/// `r.env.cloud_light_steps`: steps toward the light at each cloud sample.
+pub const CLOUD_LIGHT_STEPS: &str = "r.env.cloud_light_steps";
+/// `r.env.cloud_res_div`: the clouds march at the view's resolution divided by this.
+pub const CLOUD_RES_DIV: &str = "r.env.cloud_res_div";
+/// `r.env.cloud_shadow_res`: texels a side of the cloud shadow map.
+pub const CLOUD_SHADOW_RES: &str = "r.env.cloud_shadow_res";
+
 /// Every key [`EnvSettings::apply`] reads.
 pub const KEYS: &[&str] = &[
     FOG_FAR_M,
@@ -28,6 +37,10 @@ pub const KEYS: &[&str] = &[
     AERIAL_PERSPECTIVE,
     AERIAL_FAR_KM,
     FOG_SLICES,
+    CLOUD_STEPS,
+    CLOUD_LIGHT_STEPS,
+    CLOUD_RES_DIV,
+    CLOUD_SHADOW_RES,
 ];
 
 /// What the environment pass shows in place of the scene.
@@ -66,6 +79,10 @@ pub struct EnvSettings {
     pub aerial_perspective: bool,
     pub aerial_far_km: f32,
     pub fog_slices: u32,
+    pub cloud_steps: u32,
+    pub cloud_light_steps: u32,
+    pub cloud_res_div: u32,
+    pub cloud_shadow_res: u32,
 }
 
 impl Default for EnvSettings {
@@ -78,6 +95,10 @@ impl Default for EnvSettings {
             aerial_perspective: true,
             aerial_far_km: 64.0,
             fog_slices: 64,
+            cloud_steps: 64,
+            cloud_light_steps: 6,
+            cloud_res_div: 4,
+            cloud_shadow_res: 2_048,
         }
     }
 }
@@ -143,6 +164,18 @@ impl EnvSettings {
                 }
                 None => false,
             },
+            CLOUD_STEPS | CLOUD_LIGHT_STEPS | CLOUD_RES_DIV | CLOUD_SHADOW_RES => {
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                match key {
+                    CLOUD_STEPS => self.cloud_steps = v.clamp(16.0, 128.0) as u32,
+                    CLOUD_LIGHT_STEPS => self.cloud_light_steps = v.clamp(2.0, 16.0) as u32,
+                    CLOUD_RES_DIV => self.cloud_res_div = v.clamp(1.0, 8.0) as u32,
+                    _ => self.cloud_shadow_res = v.clamp(256.0, 4_096.0) as u32,
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -183,7 +216,7 @@ mod tests {
         assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Int(128)));
         assert_eq!(s.aerial_far_km, 128.0);
         assert!(!s.apply(FOG_FAR_M, &SettingValue::Text("far".into())));
-        assert!(!s.apply("r.env.cloud_steps", &SettingValue::Int(32)));
+        assert!(!s.apply("r.env.ocean_cascades", &SettingValue::Int(2)));
         assert_eq!(s.fog_far_m, 500.0);
     }
 
@@ -196,5 +229,33 @@ mod tests {
         assert!(s.apply(FOG_SLICES, &SettingValue::Int(4)));
         assert_eq!(s.fog_slices, 16);
         assert!(!s.apply(FOG_SLICES, &SettingValue::Text("many".into())));
+    }
+
+    #[test]
+    fn cloud_settings_are_read_and_clamped() {
+        let mut s = EnvSettings::default();
+        assert_eq!(
+            (
+                s.cloud_steps,
+                s.cloud_light_steps,
+                s.cloud_res_div,
+                s.cloud_shadow_res
+            ),
+            (64, 6, 4, 2_048)
+        );
+        assert!(s.apply(CLOUD_STEPS, &SettingValue::Int(500)));
+        assert!(s.apply(CLOUD_LIGHT_STEPS, &SettingValue::Int(1)));
+        assert!(s.apply(CLOUD_RES_DIV, &SettingValue::Int(2)));
+        assert!(s.apply(CLOUD_SHADOW_RES, &SettingValue::Int(64)));
+        assert_eq!(
+            (
+                s.cloud_steps,
+                s.cloud_light_steps,
+                s.cloud_res_div,
+                s.cloud_shadow_res
+            ),
+            (128, 2, 2, 256)
+        );
+        assert!(!s.apply(CLOUD_STEPS, &SettingValue::Text("lots".into())));
     }
 }

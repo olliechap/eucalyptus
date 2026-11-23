@@ -39,6 +39,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -52,6 +53,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Public API sketch",
         ),
         (
@@ -64,7 +66,26 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
+        ),
+        (
+            // 2048 at High is the spec's map ("Volumetric clouds": 2048², 32 km). Low, Medium and
+            // Ultra were chosen here (ENV-06).
+            key: "r.env.cloud_shadow_res",
+            name: "Cloud shadow resolution",
+            help: "Texels a side of the cloud shadow map, which spans 32 km about the camera. Fewer texels blur the edges of cloud shadows on the ground and in fog.",
+            section: "Clouds",
+            kind: Int(min: 256, max: 4096),
+            default: 2048,
+            tiers: (low: 512, medium: 1024, high: 2048, ultra: 2048),
+            unit: "texels",
+            scope: Game,
+            player: Machine,
+            cost: [Gpu, Vram],
+            phase: 4,
+            live: true,
+            spec: "How it works",
         ),
         (
             // 64 at High is the spec's value. Low, Medium and Ultra were chosen here.
