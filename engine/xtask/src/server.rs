@@ -247,11 +247,23 @@ pub fn check_lean(json: &Value, rules: &[(&str, &[&str])]) -> Result<usize, Stri
     }
 }
 
+/// `cargo metadata --no-deps --offline`: the workspace members as their manifests declare them,
+/// with no network and no resolve (BUILD-23). The manifest cross-check test reads it.
+#[cfg(test)]
+pub fn local_metadata(root: &Path) -> Result<Value, String> {
+    metadata_with(root, &["--no-deps", "--offline"])
+}
+
 /// The parsed `cargo metadata` document of the workspace at `root`.
 pub fn metadata(root: &Path) -> Result<Value, String> {
+    metadata_with(root, &[])
+}
+
+fn metadata_with(root: &Path, extra: &[&str]) -> Result<Value, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = std::process::Command::new(cargo)
         .args(["metadata", "--format-version", "1"])
+        .args(extra)
         .current_dir(root)
         .output()
         .map_err(|err| format!("cargo metadata: {err}"))?;

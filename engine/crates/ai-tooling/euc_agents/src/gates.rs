@@ -20,6 +20,15 @@
 //! Visibility through private modules is not followed, so a `pub` item in a private module
 //! counts as public (a false positive, never a miss). A file that does not parse falls back to
 //! its changed `pub` lines.
+//!
+//! Code can reach a crate from a file not ending in `.rs`, through `#[path = "x.txt"] mod x;`,
+//! `include!`, `include_str!` or `include_bytes!` (AGENT-18). A changed file a changed `.rs`
+//! file names that way is scanned for `unsafe` and security as Rust, and raises the naming
+//! crate's `public_api` gate, since its items are not read as API; adding, removing or changing
+//! such a name raises it too. Source over [`SCAN_MAX_BYTES`] or nested deeper than
+//! [`NEST_MAX`] is never parsed (a parser's recursion could overflow the stack): it is line
+//! scanned, and a file over the size is not read at all and raises every gate its kind of file
+//! could, with the evidence that it was not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -31,6 +40,14 @@ use serde::{Deserialize, Serialize};
 use crate::approval::glob;
 use crate::plan::ProtectedAreas;
 
+/// The largest file side the engine reads (AGENT-18). A larger one is not read, and the file
+/// raises every gate its kind of file could, so a reviewer looks at it by hand.
+pub const SCAN_MAX_BYTES: u64 = 4 << 20;
+
+/// The deepest `(`, `[` or `{` nesting the engine hands to `syn` or walks (AGENT-18). Deeper
+/// source is line scanned, so balanced delimiters cannot overflow the stack.
+pub const NEST_MAX: usize = 128;
+
 /// One file of a change: its project-relative path and its bytes before and after (`None` when
 /// it did not exist on that side).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,6 +55,8 @@ pub struct FileChange {
     pub path: String,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
+    /// A side was over [`SCAN_MAX_BYTES`], so neither was read (AGENT-18).
+    pub oversized: bool,
 }
 
 impl FileChange {
@@ -162,6 +181,7 @@ impl Gates {
 /// The gates `change` needs, sorted by kind then id.
 pub fn required_gates(change: &ChangeSet, protected: &ProtectedAreas) -> Vec<ApprovalGate> {
     let mut gates = Gates::default();
+    let included = included_files(change);
     for file in &change.files {
         let path = file.path.as_str();
         for area in &protected.areas {
@@ -176,13 +196,246 @@ pub fn required_gates(change: &ChangeSet, protected: &ProtectedAreas) -> Vec<App
                 );
             }
         }
+        if file.oversized {
+            unread(&mut gates, file, included.get(path));
+            continue;
+        }
         if path.ends_with(".rs") {
             rust_file(&mut gates, file);
+        } else if let Some(by) = included.get(path) {
+            included_file(&mut gates, file, by);
         }
         manifest(&mut gates, file);
         docs(&mut gates, file);
     }
     gates.finish()
+}
+
+/// A file over [`SCAN_MAX_BYTES`]: every gate its kind of file could raise, unread.
+fn unread(gates: &mut Gates, file: &FileChange, included_by: Option<&String>) {
+    let path = file.path.as_str();
+    let why = format!(
+        "over {} MiB, so not read: review it by hand",
+        SCAN_MAX_BYTES >> 20
+    );
+    if path.ends_with(".rs") || included_by.is_some() {
+        let owner = included_by.map_or(path, String::as_str);
+        let krate = crate_of(owner).unwrap_or_else(|| owner.to_string());
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            [why.clone()],
+        );
+        gates.raise(GateKind::Unsafe, None, &[], path, [why.clone()]);
+        gates.raise(GateKind::Security, None, &["security"], path, [why.clone()]);
+    }
+    let name = file_name(path);
+    if name == "Cargo.toml" || name == "Cargo.lock" {
+        gates.raise(
+            GateKind::Dependency,
+            None,
+            &["licence-owner"],
+            path,
+            [why.clone()],
+        );
+    }
+    let upper = name.to_ascii_uppercase();
+    if name == "deny.toml"
+        || name == "Cargo.toml"
+        || ["LICENSE", "LICENCE", "COPYING"]
+            .iter()
+            .any(|l| upper.starts_with(l))
+    {
+        gates.raise(
+            GateKind::Licence,
+            None,
+            &["licence-owner"],
+            path,
+            [why.clone()],
+        );
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("budget") || lower.contains("baseline") {
+        gates.raise(GateKind::Budget, None, &[], path, [why.clone()]);
+    }
+    if path.starts_with("docs/game-engine/") && path.ends_with(".md") {
+        gates.raise(GateKind::Spec, None, &["architect"], path, [why.clone()]);
+        gates.raise(GateKind::Budget, None, &[], path, [why]);
+    }
+}
+
+/// The crate a path is in: the folder before its `src/`, `tests/`, `benches/` or `examples/`.
+fn crate_of(path: &str) -> Option<String> {
+    ["/src/", "/tests/", "/benches/", "/examples/"]
+        .iter()
+        .filter_map(|dir| path.split_once(dir))
+        .map(|(root, _)| root.rsplit('/').next().unwrap_or(root).to_string())
+        .find(|krate| !krate.is_empty())
+}
+
+/// Changed files that are not `.rs` but that a changed `.rs` file names through `#[path]`,
+/// `include!`, `include_str!` or `include_bytes!`, on either side, each with the first `.rs`
+/// file naming it.
+fn included_files(change: &ChangeSet) -> BTreeMap<String, String> {
+    let changed: BTreeSet<&str> = change.files.iter().map(|f| f.path.as_str()).collect();
+    let mut out = BTreeMap::new();
+    for file in change.files.iter().filter(|f| f.path.ends_with(".rs")) {
+        for side in [file.before_text(), file.after_text()] {
+            for (_, name) in inclusions(side) {
+                let Some(name) = name else { continue };
+                let Some(target) = resolve(&file.path, &name) else {
+                    continue;
+                };
+                if !target.ends_with(".rs") && changed.contains(target.as_str()) {
+                    out.entry(target).or_insert_with(|| file.path.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `name` relative to the folder of the `.rs` file at `from`, with `.` and `..` resolved; `None`
+/// for an absolute name or one that climbs out of the project.
+fn resolve(from: &str, name: &str) -> Option<String> {
+    if name.starts_with('/') || name.contains('\\') || name.contains(':') {
+        return None;
+    }
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Every `#[path = "…"]`, `include!`, `include_str!` and `include_bytes!` in `src`: the form
+/// and the literal path, or `None` for a path that is not one string literal (`concat!`,
+/// `env!`). Read from tokens, or from lines when the source does not tokenise or is too deep.
+fn inclusions(src: &str) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    match tokens_of(src) {
+        Some(stream) => walk_inclusions(stream, &mut out, 0),
+        None => {
+            for line in src.lines() {
+                let code = line.split("//").next().unwrap_or("");
+                for form in ["include!", "include_str!", "include_bytes!", "#[path"] {
+                    if code.contains(form) {
+                        let name = code.split('"').nth(1).map(str::to_string);
+                        out.push((form.trim_start_matches("#[").to_string(), name));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn walk_inclusions(stream: TokenStream, out: &mut Vec<(String, Option<String>)>, depth: usize) {
+    if depth > NEST_MAX {
+        return;
+    }
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let literal = |t: Option<&TokenTree>| match t {
+        Some(TokenTree::Literal(l)) => {
+            let text = l.to_string();
+            text.strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .filter(|t| !t.contains('\\'))
+                .map(str::to_string)
+        }
+        _ => None,
+    };
+    for (i, tree) in tokens.iter().enumerate() {
+        match tree {
+            TokenTree::Ident(id)
+                if matches!(
+                    id.to_string().as_str(),
+                    "include" | "include_str" | "include_bytes"
+                ) && matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
+            {
+                let name = match tokens.get(i + 2) {
+                    Some(TokenTree::Group(g)) => {
+                        let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                        if inner.len() == 1 {
+                            literal(inner.first())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                out.push((format!("{id}!"), name));
+            }
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Bracket => {
+                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                if matches!(inner.first(), Some(TokenTree::Ident(id)) if id == "path")
+                    && matches!(inner.get(1), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+                {
+                    let name = if inner.len() == 3 {
+                        literal(inner.get(2))
+                    } else {
+                        None
+                    };
+                    out.push(("path".to_string(), name));
+                } else {
+                    walk_inclusions(g.stream(), out, depth + 1);
+                }
+            }
+            TokenTree::Group(g) => walk_inclusions(g.stream(), out, depth + 1),
+            _ => {}
+        }
+    }
+}
+
+/// A non-`.rs` file a changed `.rs` file names: scanned as Rust for `unsafe` and security, and
+/// the naming crate's API gate raised, since its items are not read.
+fn included_file(gates: &mut Gates, file: &FileChange, by: &str) {
+    let path = file.path.as_str();
+    let krate = crate_of(by).unwrap_or_else(|| by.to_string());
+    gates.raise(
+        GateKind::PublicApi,
+        Some(&krate),
+        &["architect"],
+        path,
+        [format!(
+            "{path} is compiled into {krate} from {by}; its items are not read as API"
+        )],
+    );
+    unsafe_and_security(gates, file);
+}
+
+/// Source the engine may parse: within [`SCAN_MAX_BYTES`] and [`NEST_MAX`], tokenised.
+fn tokens_of(src: &str) -> Option<TokenStream> {
+    if src.len() as u64 > SCAN_MAX_BYTES || nesting(src) > NEST_MAX {
+        return None;
+    }
+    TokenStream::from_str(src).ok()
+}
+
+/// The deepest `(`, `[` and `{` nesting in `src`, counting every one, in strings and comments
+/// too: an overcount only sends a file to the line scan.
+fn nesting(src: &str) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    for b in src.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
 }
 
 /// The gates of task `id`'s workspace diff against the project's protected-area map, or `None`
@@ -193,9 +446,60 @@ pub fn review_gates(
     project: &std::path::Path,
     id: u64,
 ) -> Result<Option<Vec<ApprovalGate>>, String> {
+    Ok(review_change(project, id)?.map(|review| review.gates))
+}
+
+/// A task's gates, and a digest of the diff they came from (AGENT-18).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateReview {
+    pub gates: Vec<ApprovalGate>,
+    /// blake3 of every changed path and both sides' bytes, in path order: equal gates over a
+    /// different diff have a different digest.
+    pub digest: String,
+}
+
+/// The digest of a change: each file's path, whether it was read, and both sides' bytes, each
+/// length-prefixed so no two changes run together into one.
+pub fn change_digest(change: &ChangeSet) -> String {
+    let mut files: Vec<&FileChange> = change.files.iter().collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut hasher = blake3::Hasher::new();
+    let mut put = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => {
+            hasher.update(&[1]);
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    };
+    for file in files {
+        put(Some(file.path.as_bytes()));
+        put(Some(&[u8::from(file.oversized)]));
+        put(file.before.as_deref());
+        put(file.after.as_deref());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// [`review_gates`] with the diff's digest. A task whose worktree is gone but whose `.base` file
+/// or branch remains had a workspace: that is an error, never "no workspace" (AGENT-18).
+pub fn review_change(project: &std::path::Path, id: u64) -> Result<Option<GateReview>, String> {
     let workspace = match crate::Workspace::open(project, &id.to_string()) {
         Ok(workspace) => workspace,
-        Err(crate::WorkspaceError::Missing(_)) => return Ok(None),
+        Err(crate::WorkspaceError::Missing(_)) => {
+            let left = crate::Workspace::leftovers(project, &id.to_string());
+            if left.is_empty() {
+                return Ok(None);
+            }
+            return Err(format!(
+                "task {id}'s worktree is gone but its workspace is not ({}), so its approval \
+                 gates cannot be worked out. Put the worktree back, or remove the workspace \
+                 whole",
+                left.join(", ")
+            ));
+        }
         Err(err) => {
             return Err(format!(
                 "task {id}'s workspace is there but does not open, so its approval gates cannot \
@@ -209,7 +513,10 @@ pub fn review_gates(
         )
     })?;
     let protected = ProtectedAreas::load(project)?;
-    Ok(Some(required_gates(&change, &protected)))
+    Ok(Some(GateReview {
+        gates: required_gates(&change, &protected),
+        digest: change_digest(&change),
+    }))
 }
 
 /// Why a task whose review showed `shown` cannot move to done when its diff now needs `now`,
@@ -231,7 +538,7 @@ pub fn gates_changed(id: u64, shown: &[ApprovalGate], now: &[ApprovalGate]) -> O
     };
     let (was, is) = (ids(shown), ids(now));
     let what = if was == is {
-        format!("the same gates ({is}) with different paths or evidence")
+        format!("the same gates ({is}) with different paths, evidence or approvers")
     } else {
         format!("the review showed {was}, and the diff now needs {is}")
     };
@@ -281,6 +588,33 @@ fn rust_file(gates: &mut Gates, file: &FileChange) {
         }
     }
 
+    // A name added, removed or changed for code or data outside the `.rs` files (AGENT-18).
+    let names = |src: &str| -> Vec<String> {
+        inclusions(src)
+            .into_iter()
+            .map(|(form, name)| format!("{form}({})", name.as_deref().unwrap_or("not a literal")))
+            .collect()
+    };
+    let (old, new) = (names(before), names(after));
+    let named = diff_multiset(&old, &new);
+    if !named.is_empty() {
+        let krate = crate_of(path).unwrap_or_else(|| path.to_string());
+        gates.raise(
+            GateKind::PublicApi,
+            Some(&krate),
+            &["architect"],
+            path,
+            named,
+        );
+    }
+
+    unsafe_and_security(gates, file);
+}
+
+/// The `unsafe` and security gates of a file read as Rust.
+fn unsafe_and_security(gates: &mut Gates, file: &FileChange) {
+    let (before, after) = (file.before_text(), file.after_text());
+    let path = file.path.as_str();
     let fresh = new_unsafe(before, after);
     let (added, removed) = changed_lines(before, after);
     let lint = added
@@ -333,6 +667,10 @@ fn crate_module(path: &str) -> Option<(String, String)> {
 
 /// Every public item of a source file, as one normalised line each.
 fn public_items(src: &str, module: &str) -> Option<BTreeSet<String>> {
+    // `syn` recurses on nesting: deep or huge source takes the line fallback (AGENT-18).
+    if src.len() as u64 > SCAN_MAX_BYTES || nesting(src) > NEST_MAX {
+        return None;
+    }
     let file = syn::parse_file(src).ok()?;
     let mut out = BTreeSet::new();
     items(&file.items, module, &mut out);
@@ -509,7 +847,7 @@ fn count(spans: Vec<String>) -> BTreeMap<String, usize> {
 /// or `;`. Comments and strings are not tokens, so they never count. Source that does not
 /// tokenise falls back to its lines that say `unsafe`.
 fn unsafe_spans(src: &str) -> Vec<String> {
-    let Ok(stream) = TokenStream::from_str(src) else {
+    let Some(stream) = tokens_of(src) else {
         return src
             .lines()
             .filter(|l| {

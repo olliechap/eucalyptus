@@ -46,6 +46,10 @@
 
 **Done (a missing tool fails ci, BUILD-19, done).** `xtask ci` fails a step whose `requires` tool is missing, unless the run passes `--allow-missing <tool>` (repeatable, or comma-separated), which skips the step instead; that is also the opt-out for a machine that cannot reach the advisory database. cargo-deny older than 0.20, the schema `deny.toml` is written against, counts as missing (`euc_build::tool_floor` and `tool_missing` read `cargo deny --version`). A skipped step is `skipped` in `target/ci/report.json` with its reason, and the last line names every skipped step (`CiReport::ok_line`), as in `ci ok (skipped: cargo deny, not installed)`. `CONTRIBUTING.md` lists `cargo install cargo-deny --locked --version 0.20.2` as a setup step. `.github/workflows/engine.yml` pins cargo-deny 0.20.2 (`euc_build::RECOMMENDED_DENY`). A passed `review by` date in a `deny.toml` ignore is not checked yet. Tests: `euc_build`'s `cargo_deny_below_0_20_counts_as_missing` and `the_ok_line_names_every_skipped_step`.
 
+**Done (changed manifests reach the cross-check, BUILD-23, review).** A changed manifest always reaches the manifest cross-check under `--affected`, and the cross-check runs offline.
+
+**Done (peers on one layer, BUILD-25, review).** A peer edge in the layer map joins two crates on one layer; a peer across layers is refused by every reader.
+
 **Still to do.** The RON layer map checked against `cargo metadata`, the editor, console and cook-worker profiles, a remote sccache, the codegen tools the driver execs, the hot-build benchmark, cook and verify steps, `cargo-vet`, warm snapshots, the forge hook and the agent surface. Remote execution is v2.
 
 ## Purpose and scope

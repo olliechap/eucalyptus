@@ -422,8 +422,8 @@ mod tests {
         // A store left by a crashed server: no lock is held.
         fs::create_dir_all(base.join("crashed")).unwrap();
         fs::write(base.join("crashed").join(LOCK_FILE), b"").unwrap();
-        // Age both past the sweep's day.
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 3600);
+        // Age both past the sweep's day: set them to the epoch.
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(24 * 3600);
         for name in ["1", "crashed"] {
             fs::File::open(base.join(name))
                 .unwrap()

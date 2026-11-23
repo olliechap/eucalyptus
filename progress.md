@@ -276,6 +276,10 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 budgets per subsystem · P5 ↑ 
 - Leak sampling (tools builds only, behind `leak-sampling`): one in N allocations and every large one with its call site, marks and live-set diffs by site, and diagnostics' `mem_*` surface behind its `tools` feature, which `euc_engine_mcp` registers (MEM-05, done).
 - Cell arenas (MEM-06, review): `CellArena`, a bump allocator per streamed world cell over reserved address space, committed as it fills and charged to its tag, and `CellArenas`, a subsystem's set, which frees a cell in one call and reports used, committed and reserved bytes by cell.
 - Scoped pressure (MEM-06, review): a level per budgeted tag and one for the platform limit, each with its own hysteresis; `MemorySystem::end_frame` evaluates once a frame, lets a refusal decay after 60 frames, and calls frame subscribers of one scope on the thread that ends the frame. `MemTag::World` and `MemTag::Streaming`.
+- debug arenas write a canary after each allocation and count overruns at reset (MEM-14, review).
+- the virtual memory and virtual frame-arena tests run under Miri (MEM-15, review).
+- the leak sampler's alloc, realloc and free paths run under Miri (MEM-16, review).
+- the Miri step's skip-or-fail rule is a tested function (MEM-17, review).
 
 **To do**
 - **P1 debt:** reading the pressure settings at boot, `no_alloc_scope!` guards, naming leak sites.
@@ -321,6 +325,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - A headless world on a kernel `App` runs 10,000 fixed ticks with structural changes, and one seed always gives the same snapshot hash (`tests/headless.rs`).
 - `EntityGuid` (ECS-09, done): immutable persistent identity, a per-world index kept by a crate-private hook table, and a built-in snapshot column.
 - a snapshot restore decodes every row before it changes the world (ECS-31, review).
+- the chunk tests run under Miri, required when the chunk storage changes (ECS-29, review).
 
 **To do**
 - **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
@@ -1232,6 +1237,7 @@ Roadmap: P1 **v1** task board · P2 ↑ content tasks · P3 ↑ · P4 v2 · P5 �
 - Review links: `TaskLinks` lists a task's assets and golden proposals with their review state, golden proposals through a `LinkSource` that `euc_verify` implements (AGENT-06, done).
 - `tasks_get` returns a task's review links, from its assets (read without writing) and verification's golden store (AGENT-14, done).
 - A task's `game` is one plain folder name, refused otherwise at creation and update, and approvals never reach a folder whose real path leaves `engine/games/` (AGENT-19, done).
+- approval gates cover `#[path]` and `include!` targets and the gate map, cap parsing, fail closed on a half-removed workspace, and check a diff digest at done (AGENT-18, review).
 
 **To do**
 - **P1 debt (v1 contents):** the merge queue; post-merge rollback; the orchestrator writing provenance trailers; links from collaboration's changelist review (the studio's).
@@ -1262,6 +1268,9 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - Resource store: results over `mcp.inline_result_max_bytes` go to a capped `euc://` store (`mcp.resource_store_max_mb`) with a preview or a thumbnail inline, read through `resources/*` or paged with `resource_read`; `bench_capture_1080p` (MCP-07, done).
 - The typed client caps replies at 64 MiB, times a whole reply and connects with a timeout (MCP-32, review).
 - `SessionAccess::ids` fails fast inside `with_session` (MCP-26, review).
+- a started sync-lane call reports its real outcome, and abandoned calls are pruned (MCP-28, review).
+- session children, live, warm and UDP, count against one server-wide budget of 64 (MCP-30, review).
+- stored results are read by range, files are per kind, live stores are locked against sweeps, and text pages always advance (MCP-31, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.
@@ -1310,6 +1319,8 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - `engine/ci/nightly.ron` runs every Nightly gate through `euc-verify run --trigger nightly --all` (`xtask ci --pipeline ci/nightly.ron`); nothing schedules it yet.
 - Build profiles in `engine/ci/profiles.ron` (`dev`, `headless`, `client-ship`, `server-ship`) and `xtask build --profile`, which refuses an editor or tools feature in a shipping profile and a client or tool crate in a `server-ship` build, and puts sccache in front of rustc when it is installed (BUILD-07, done).
 - `xtask hot-build -p <plugin>` builds a plugin crate's library in the dev profile, copies it under a name of its own in `target/hot/` and reports the build fingerprint read back out of it; `xtask check-hot-reload` lints plugin crates for statics, thread-locals and `'static` borrows; `xtask codegen` and `xtask schema` run the codegen steps in order and name the crate and spec of any tool not built yet (BUILD-09, done).
+- a changed `Cargo.toml` selects xtask under `--affected`, and the manifest cross-check runs offline (BUILD-23, review).
+- a peer edge across two layers is refused by the layer map and the layer check alike (BUILD-25, review).
 
 **To do**
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; advisories and `cargo-vet`; forge hook; agent surface.

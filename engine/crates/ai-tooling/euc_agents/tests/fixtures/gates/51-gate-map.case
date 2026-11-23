@@ -1,0 +1,8 @@
+# The protected-area map itself.
+expect: protected:agents/protected-areas.ron
+false_positives: 
+=== agents/protected-areas.ron
+--- before
+(areas: [])
+--- after
+(areas: [(path: "x", owners: [], why: "")])
