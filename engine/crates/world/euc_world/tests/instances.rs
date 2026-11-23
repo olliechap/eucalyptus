@@ -800,6 +800,31 @@ fn instance_spawning_is_sliced_and_undone_part_way() {
     assert_eq!(counters.entities_spawned, counters.entities_despawned);
 }
 
+/// WPART-24: every level is parsed once when the cell is staged, not again for each
+/// instance of it on each tick.
+#[test]
+fn each_level_is_parsed_once_however_many_instances_and_ticks() {
+    let c = cell(8, 9);
+    let mut list = InstanceListBuilder::new();
+    for i in 0..10u64 {
+        list.add(instance(0xD00 + i, CAMP, at(i as f64 * 100.0, 0.0, 0.0)));
+    }
+    let payloads = cell_payloads(c, None, &list, &levels());
+    let level_payloads = payloads.iter().filter(|p| p.1 == LEVEL).count() as u64;
+    assert!(level_payloads >= 1);
+    let mut rig = Rig::new(&payloads, 3);
+    rig.streamer.set_wanted(c, true, None);
+    let mut ticks = 0;
+    while rig.streamer.state(c) != CellState::Active {
+        rig.step();
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert_eq!(rig.activation.live_entities(), 100);
+    assert!(ticks >= 100 / 3);
+    assert_eq!(rig.activation.counters().payloads_parsed, level_payloads);
+}
+
 #[test]
 fn an_instance_entity_that_is_already_live_is_skipped_not_failed() {
     let c = cell(9, 9);

@@ -764,6 +764,31 @@ fn a_night_layer_toggles_without_the_base_being_despawned_or_read_again() {
     assert!(rig.cells_off.is_empty());
 }
 
+/// WPART-24: a layer switched on over many ticks has its entity payload parsed once per
+/// switch, not once a tick.
+#[test]
+fn a_layers_entity_payload_is_parsed_once_per_switch_on() {
+    let c = cell(5, 9);
+    let mut rig = Rig::new(&night_cell(c, 40, 60), 4);
+    rig.want(c);
+    rig.settle();
+    assert_eq!(rig.streamer.state(c), CellState::Active);
+    assert_eq!(rig.activation.counters().payloads_parsed, 1);
+    for round in 1..=2u64 {
+        rig.streamer.set_layer_state(NIGHT, LayerState::Active);
+        let before = rig.tick;
+        rig.settle();
+        assert!(
+            rig.tick - before >= 60 / 4,
+            "the layer spawned over many ticks"
+        );
+        assert_eq!(rig.activation.layer_entities(c, NIGHT).len(), 60);
+        assert_eq!(rig.activation.counters().payloads_parsed, 1 + round);
+        rig.streamer.set_layer_state(NIGHT, LayerState::Inactive);
+        rig.settle();
+    }
+}
+
 #[test]
 fn a_cell_requested_with_the_layer_on_comes_up_with_it_in_one_load() {
     let c = cell(2, 2);

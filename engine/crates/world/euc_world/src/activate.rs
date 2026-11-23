@@ -18,6 +18,7 @@ use euc_ecs::{Entity, World};
 
 mod instances;
 mod layers;
+mod parsed;
 mod persist;
 
 use layers::{place_entity, LiveLayer, Overridden, Placed};
@@ -29,9 +30,10 @@ pub use persist::{
 use persist::{CellPersist, PersistShared};
 
 use instances::{plan_run, step_runs, InstanceRun};
+use parsed::{parse_payloads, Parsed};
 
-use crate::entities::{parse_entities, ENTITIES_KIND};
-use crate::instance::{InstancePlacer, LevelPayload, INSTANCES_KIND, LEVEL_KIND};
+use crate::entities::ENTITIES_KIND;
+use crate::instance::{InstancePlacer, INSTANCES_KIND, LEVEL_KIND};
 use crate::{
     payload_kind_hash, ActivationBudget, CellActivated, CellActivator, CellDeactivated, CellId,
     DataLayerId, LoadedPayload, PartitionRole, StepProgress, WorldError,
@@ -115,6 +117,9 @@ pub struct ActivationCounters {
     pub instances_spawned: u64,
     /// Instance overrides patched into a component as its entity was spawned.
     pub instance_overrides_applied: u64,
+    /// Entity and level payloads parsed: each one once when its cell or data layer is
+    /// staged, however many ticks it takes to spawn (WPART-24).
+    pub payloads_parsed: u64,
 }
 
 #[derive(Debug, Default)]
@@ -136,6 +141,9 @@ struct LiveCell {
     overridden: BTreeMap<u64, Overridden>,
     /// The cell's instance lists, expanded, with how far each has been spawned (WPART-11).
     instance_runs: Vec<InstanceRun>,
+    /// The cell's entity and level payloads, parsed once when it was staged (WPART-24).
+    /// Emptied when the cell is active.
+    parsed: Parsed,
     /// The cell's delta and the entities persistence follows (WPART-13).
     persist: CellPersist,
 }
@@ -264,30 +272,17 @@ impl Activation {
         payloads: &[LoadedPayload],
         world: &mut World,
     ) -> Result<(), WorldError> {
-        let entities_hash = payload_kind_hash(ENTITIES_KIND);
+        // Entity payloads and cooked levels are checked before anything is spawned, so a
+        // damaged one fails the cell with nothing to undo, and kept for spawning.
+        let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
         let instances_hash = payload_kind_hash(INSTANCES_KIND);
-        let level_hash = payload_kind_hash(LEVEL_KIND);
         let server = self.is_server();
         for (at, payload) in payloads.iter().enumerate() {
-            if payload.record.kind == entities_hash {
-                // Checked before anything is spawned, so a damaged payload fails the cell
-                // with nothing to undo.
-                parse_entities(cell, &payload.bytes)?;
-                continue;
-            }
-            if payload.record.kind == level_hash {
-                // A cooked level: read by the instances that place it. Checked here too.
-                LevelPayload::parse(&payload.bytes).map_err(|reason| {
-                    WorldError::PayloadDecode {
-                        cell,
-                        kind: LEVEL_KIND,
-                        reason,
-                    }
-                })?;
+            if parsed.contains_key(&at) {
                 continue;
             }
             if payload.record.kind == instances_hash {
-                let run = plan_run(cell, payloads, at)?;
+                let run = plan_run(cell, payloads, at, &parsed)?;
                 self.cells.entry(cell).or_default().instance_runs.push(run);
                 continue;
             }
@@ -316,6 +311,7 @@ impl Activation {
             }
             kind.on_loaded(cell, payload.record.layer, &payload.bytes, world)?;
         }
+        self.cells.entry(cell).or_default().parsed = parsed;
         Ok(())
     }
 
@@ -344,35 +340,49 @@ impl Activation {
         let Some(live) = self.cells.get_mut(&cell) else {
             return Ok(StepProgress::Working);
         };
-        while live.next.0 < payloads.len() {
-            let payload = &payloads[live.next.0];
-            if payload.record.kind != entities_hash {
+        // Out of the cell while `place_entity` borrows it, and back whatever happens.
+        let parsed = std::mem::take(&mut live.parsed);
+        let mut spawn = || -> Result<StepProgress, WorldError> {
+            while live.next.0 < payloads.len() {
+                let payload = &payloads[live.next.0];
+                let entities = match parsed.get(&live.next.0) {
+                    Some(entities) if payload.record.kind == entities_hash => {
+                        entities.payload(&payload.bytes)
+                    }
+                    _ => {
+                        live.next = (live.next.0 + 1, 0);
+                        continue;
+                    }
+                };
+                while live.next.1 < entities.len() {
+                    if budget.entities_left == 0 {
+                        return Ok(StepProgress::Working);
+                    }
+                    let index = live.next.1;
+                    live.next.1 += 1;
+                    let placed = place_entity(
+                        &mut self.counters,
+                        &mut self.persist,
+                        &self.layer_priorities,
+                        live,
+                        cell,
+                        payload.record.layer,
+                        &entities,
+                        index,
+                        world,
+                    )?;
+                    if placed != Placed::Skipped {
+                        budget.entities_left -= 1;
+                    }
+                }
                 live.next = (live.next.0 + 1, 0);
-                continue;
             }
-            let parsed = parse_entities(cell, &payload.bytes)?;
-            while live.next.1 < parsed.len() {
-                if budget.entities_left == 0 {
-                    return Ok(StepProgress::Working);
-                }
-                let index = live.next.1;
-                live.next.1 += 1;
-                let placed = place_entity(
-                    &mut self.counters,
-                    &mut self.persist,
-                    &self.layer_priorities,
-                    live,
-                    cell,
-                    payload.record.layer,
-                    &parsed,
-                    index,
-                    world,
-                )?;
-                if placed != Placed::Skipped {
-                    budget.entities_left -= 1;
-                }
-            }
-            live.next = (live.next.0 + 1, 0);
+            Ok(StepProgress::Done)
+        };
+        let spawned = spawn();
+        live.parsed = parsed;
+        if spawned? == StepProgress::Working {
+            return Ok(StepProgress::Working);
         }
         // Then the level instances, base content's and each layer's that came with the cell.
         let mut runs = std::mem::take(&mut live.instance_runs);
@@ -424,6 +434,7 @@ impl Activation {
         }
         if !live.activated {
             live.activated = true;
+            live.parsed.clear();
             // Layers that came with the cell are complete with it.
             for layer in live.layers.values_mut() {
                 layer.activated = true;

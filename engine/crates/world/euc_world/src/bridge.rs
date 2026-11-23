@@ -46,18 +46,7 @@ impl IoBridge {
 
 impl CellIo for IoBridge {
     fn request(&mut self, request: &PayloadRequest) -> IoTicket {
-        let (priority, deadline) = match (request.due_tick, self.time) {
-            (Some(due), Some((tick, now, tick_len))) => {
-                let ticks_left = u32::try_from(due.saturating_sub(tick)).unwrap_or(u32::MAX);
-                match now.checked_add(tick_len.saturating_mul(ticks_left)) {
-                    // Needed now or already late: ahead of everything but other critical reads.
-                    Some(_) if ticks_left == 0 => (IoPriority::Critical, Deadline::Asap),
-                    Some(at) => (IoPriority::Visible, Deadline::By(at)),
-                    None => (IoPriority::Near, Deadline::None),
-                }
-            }
-            _ => (IoPriority::Near, Deadline::None),
-        };
+        let (priority, deadline) = due_priority(request.due_tick, self.time);
         let handle = self.io.request(
             IoRequest::asset(request.asset, request.level, priority)
                 .with_deadline(deadline)
@@ -90,6 +79,29 @@ impl CellIo for IoBridge {
     fn cancel(&mut self, ticket: IoTicket) {
         // Dropping the handle cancels a queued read and frees the bytes of a finished one.
         self.handles.remove(&ticket);
+    }
+}
+
+/// The IO priority and deadline of a read due at `due_tick`, given `time`: the current tick,
+/// the wall time it began and a tick's length ([`IoBridge::set_time`]). A read due now or
+/// already late is critical and wanted as soon as possible; one due later is visible, with
+/// a deadline at the start of its due tick; one with no due tick, or before the time is set,
+/// or too far ahead to name an `Instant`, is near with no deadline.
+fn due_priority(
+    due_tick: Option<u64>,
+    time: Option<(u64, Instant, Duration)>,
+) -> (IoPriority, Deadline) {
+    match (due_tick, time) {
+        (Some(due), Some((tick, now, tick_len))) => {
+            let ticks_left = u32::try_from(due.saturating_sub(tick)).unwrap_or(u32::MAX);
+            match now.checked_add(tick_len.saturating_mul(ticks_left)) {
+                // Needed now or already late: ahead of everything but other critical reads.
+                Some(_) if ticks_left == 0 => (IoPriority::Critical, Deadline::Asap),
+                Some(at) => (IoPriority::Visible, Deadline::By(at)),
+                None => (IoPriority::Near, Deadline::None),
+            }
+        }
+        _ => (IoPriority::Near, Deadline::None),
     }
 }
 
@@ -130,14 +142,17 @@ mod tests {
         }
     }
 
-    /// Polls until the read finishes. The IO threads are real, so this yields between polls.
+    /// Polls until the read finishes. The IO threads are real, so this yields between polls,
+    /// and gives up (failing the test) after a bound no healthy read comes near.
     fn settle(bridge: &mut IoBridge, ticket: IoTicket) -> IoPoll {
-        loop {
+        const MAX_POLLS: u32 = 50_000_000;
+        for _ in 0..MAX_POLLS {
             match bridge.poll(ticket) {
                 IoPoll::Pending => std::thread::yield_now(),
                 done => return done,
             }
         }
+        panic!("ticket {} still pending after {MAX_POLLS} polls", ticket.0);
     }
 
     #[test]
@@ -183,5 +198,44 @@ mod tests {
             let ticket = bridge.request(&request(2, due));
             assert_eq!(settle(&mut bridge, ticket), IoPoll::Ready(vec![2; 4_096]));
         }
+    }
+
+    #[test]
+    fn due_ticks_map_to_a_deadline_and_priority() {
+        // An `Instant` from the test, not from the bridge: it reads no clock.
+        #[allow(clippy::disallowed_methods)]
+        let now = Instant::now();
+        let tick_len = Duration::from_micros(16_667);
+        let time = Some((100, now, tick_len));
+        // Before the time is set, nothing has a deadline.
+        for due in [Some(90), Some(100), Some(160), None] {
+            assert_eq!(due_priority(due, None), (IoPriority::Near, Deadline::None));
+        }
+        // Late or due now: critical, as soon as possible.
+        assert_eq!(
+            due_priority(Some(90), time),
+            (IoPriority::Critical, Deadline::Asap)
+        );
+        assert_eq!(
+            due_priority(Some(100), time),
+            (IoPriority::Critical, Deadline::Asap)
+        );
+        // Due later: visible, by the start of the due tick.
+        assert_eq!(
+            due_priority(Some(101), time),
+            (IoPriority::Visible, Deadline::By(now + tick_len))
+        );
+        assert_eq!(
+            due_priority(Some(160), time),
+            (IoPriority::Visible, Deadline::By(now + tick_len * 60))
+        );
+        // No due tick: near, no deadline.
+        assert_eq!(due_priority(None, time), (IoPriority::Near, Deadline::None));
+        // Too far ahead to name an `Instant`: near, no deadline, and no overflow.
+        let forever = Some((0, now, Duration::MAX));
+        assert_eq!(
+            due_priority(Some(2), forever),
+            (IoPriority::Near, Deadline::None)
+        );
     }
 }

@@ -220,8 +220,11 @@ pub fn lookahead_samples(
     for i in 1..=count {
         let t = horizon * i as f64 / count as f64;
         let (dx, dz, along) = ahead(t);
-        // A turn of up to `turn_rate × t` moves the far end of the path sideways.
-        let spread = along * (turn_rate * t).min(std::f64::consts::FRAC_PI_2).sin() * 0.5;
+        // A turn of up to `turn_rate × t` moves the far end of the path sideways. The server
+        // plans too, so the sine goes through `det::sin`: strict mode gives the same bits on
+        // every platform.
+        let turn = (turn_rate * t).min(std::f64::consts::FRAC_PI_2) as f32;
+        let spread = along * f64::from(euc_math::det::sin(turn)) * 0.5;
         out.push(LookaheadSample {
             time_s: t as f32,
             position: WorldPos(DVec3::new(

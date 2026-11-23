@@ -159,7 +159,7 @@ fn an_entity_payload_reads_back_what_was_written() {
     assert!(!payload.is_empty());
     let mut types = vec![prop_path(), label_path()];
     types.sort_unstable();
-    assert_eq!(payload.types(), types.as_slice());
+    assert_eq!(payload.types().collect::<Vec<_>>(), types);
     for i in 0..7usize {
         assert_eq!(payload.guid(i), Some(guid(c, i as u32)));
         let components: Vec<_> = payload.components(i).collect();
@@ -377,6 +377,40 @@ fn spawning_and_despawning_never_exceed_the_slice_in_a_tick() {
     }
     assert!(drops.iter().all(|c| *c <= 100), "{drops:?}");
     assert_eq!(rig.world.alive_count(), 0);
+}
+
+/// WPART-24: a cell spawned over many ticks has each entity payload parsed once, not once a
+/// tick.
+#[test]
+fn each_entity_payload_is_parsed_once_however_many_ticks_it_spawns_over() {
+    let a = cell(10, 10);
+    let b = cell(11, 10);
+    let mut rig = Rig::new(
+        &[
+            (a, ENTITIES, None, props(a, 250)),
+            (b, ENTITIES, None, props(b, 130)),
+        ],
+        10,
+    );
+    rig.streamer.set_wanted(a, true, None);
+    rig.streamer.set_wanted(b, true, None);
+    let mut ticks = 0;
+    while rig.streamer.state(a) != CellState::Active || rig.streamer.state(b) != CellState::Active {
+        rig.step();
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert!(ticks >= 38, "380 entities at 10 a tick took {ticks} ticks");
+    assert_eq!(rig.world.alive_count(), 380);
+    assert_eq!(rig.activation.counters().payloads_parsed, 2);
+    // Once more when the cell comes back: a new activation.
+    rig.streamer.set_wanted(a, false, None);
+    rig.run(60);
+    assert_eq!(rig.streamer.state(a), CellState::Unloaded);
+    rig.streamer.set_wanted(a, true, None);
+    rig.run(60);
+    assert_eq!(rig.streamer.state(a), CellState::Active);
+    assert_eq!(rig.activation.counters().payloads_parsed, 3);
 }
 
 #[test]
