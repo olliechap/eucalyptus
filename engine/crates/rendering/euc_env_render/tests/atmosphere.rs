@@ -17,6 +17,8 @@ use euc_env_render::{
     AERIAL_VOLUME_SIZE, ATMOSPHERE_PASS, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, STARS_PASS,
     TRANSMITTANCE_LUT_SIZE,
 };
+use euc_env_render::{capture_sky, SkySh};
+use euc_lighting::{LightingFeature, LightingHandle};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -185,9 +187,24 @@ impl Rig {
     /// A renderer with the environment in its atmosphere model; with `fill`, the lit HDR is
     /// set to one value before it.
     fn new(size: [u32; 2], fill: bool) -> Option<Self> {
+        Self::build(size, fill, None)
+    }
+
+    /// With lighting in the renderer and handed to the environment.
+    fn lit(size: [u32; 2]) -> Option<(Self, LightingHandle)> {
+        let lighting = LightingFeature::new();
+        let handle = lighting.handle();
+        Some((Self::build(size, false, Some(lighting))?, handle))
+    }
+
+    fn build(size: [u32; 2], fill: bool, lighting: Option<LightingFeature>) -> Option<Self> {
         let device = Device::headless().ok()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-        let env = EnvironmentFeature::new();
+        let mut env = EnvironmentFeature::new();
+        if let Some(lighting) = lighting {
+            env = env.with_lighting(lighting.handle());
+            r.add_feature(Box::new(lighting)).expect("lighting");
+        }
         let handle = env.handle();
         let nits = Arc::new(Mutex::new(0.0));
         if fill {
@@ -995,4 +1012,122 @@ fn night_sky_golden() {
     assert!(*lumas.last().unwrap() > 100.0, "the moon is in the frame");
     let image = tonemap(&gpu, exposure_for(median * 4.0));
     against_golden(rig.r.device(), "sky_night_stars", &image);
+}
+
+/// Renders frames until a sky capture has been read back since `before`, at most `frames`.
+fn until_captured(rig: &mut Rig, view: &View, before: u64, frames: u32) -> SkySh {
+    for _ in 0..frames {
+        rig.render(view);
+        if rig.env.sky_captures() > before {
+            return rig.env.sky_sh().expect("a capture");
+        }
+    }
+    panic!("no sky capture came back in {frames} frames");
+}
+
+/// A late-afternoon sun and the moon up, so both light the capture.
+fn capture_inputs() -> SkyInputs {
+    SkyInputs {
+        to_sun: Vec3::new(0.6, 0.35, -0.7).normalize_or_zero(),
+        to_moon: Vec3::new(-0.5, 0.4, 0.3).normalize_or_zero(),
+        moon_phase: 0.4,
+        ..SkyInputs::default()
+    }
+}
+
+#[test]
+fn the_sky_capture_matches_the_cpu_reference() {
+    let Some(mut rig) = Rig::new([32, 32], false) else {
+        return;
+    };
+    let sky = starless();
+    let inputs = capture_inputs();
+    rig.env.set_sky_inputs(inputs);
+    let view = rig.camera(at(0.0, EYE_M, 0.0), at(0.0, EYE_M, -1.0));
+    // Off by default: nothing is captured.
+    for _ in 0..3 {
+        rig.render(&view);
+    }
+    assert!(!rig.env.sky_capture());
+    assert_eq!((rig.env.sky_captures(), rig.env.sky_sh()), (0, None));
+    rig.env.set_sky_capture(true);
+    let got = until_captured(&mut rig, &view, 0, 8);
+    let luts = AtmosphereLuts::build(&sky.params);
+    let want = capture_sky(&sky, &inputs, &luts, EYE_KM, 32);
+    // The GPU reads the sky-view table where the reference marches: each coefficient within
+    // 5% of the sky's mean (the first coefficient), channel by channel.
+    for c in 0..3 {
+        let scale = want.coefficients[0][c].abs();
+        assert!(scale > 0.0);
+        for k in 0..9 {
+            let (g, w) = (got.coefficients[k][c], want.coefficients[k][c]);
+            assert!(
+                (g - w).abs() <= 0.05 * scale,
+                "coefficient {k}, channel {c}: {g} against {w}"
+            );
+        }
+    }
+    let ((gu, gd), (wu, wd)) = (got.hemispheres(), want.hemispheres());
+    for c in 0..3 {
+        assert!(rel(gu[c], wu[c], 1e-3) < 0.05, "{gu:?} against {wu:?}");
+        assert!(rel(gd[c], wd[c], 1e-3) < 0.05, "{gd:?} against {wd:?}");
+    }
+    let counters = rig.r.feature_counters(EnvironmentFeature::NAME);
+    assert!(counters.contains(&("env.sky_captures", 1)), "{counters:?}");
+}
+
+/// The gate: lighting's sky light is the captured sky's, follows the sun, and is left alone
+/// without a capture.
+#[test]
+fn lighting_takes_the_captured_sky() {
+    let Some((mut rig, lighting)) = Rig::lit([32, 32]) else {
+        return;
+    };
+    let mut inputs = capture_inputs();
+    rig.env.set_sky_inputs(inputs);
+    let view = rig.camera(at(0.0, EYE_M, 0.0), at(0.0, EYE_M, -1.0));
+    // The atmosphere alone leaves lighting's sky light unset.
+    for _ in 0..3 {
+        rig.render(&view);
+    }
+    assert_eq!(lighting.sky_radiance(), None);
+
+    rig.env.set_sky_capture(true);
+    let first = until_captured(&mut rig, &view, 0, 8);
+    // The resolve's sky is the capture's, read on the next frame.
+    rig.render(&view);
+    assert_eq!(lighting.sky_radiance(), Some(first.hemispheres()));
+    let (upper, lower) = first.hemispheres();
+    assert!(upper
+        .iter()
+        .chain(&lower)
+        .all(|v| v.is_finite() && *v > 0.0));
+
+    // A sun standing still is not captured again.
+    for _ in 0..4 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.env.sky_captures(), 1);
+
+    // The sun sets: the sky-view table is baked again, captured, and lighting follows.
+    inputs.to_sun = Vec3::new(0.6, 0.03, -0.7).normalize_or_zero();
+    rig.env.set_sky_inputs(inputs);
+    let dusk = until_captured(&mut rig, &view, 1, 8);
+    rig.render(&view);
+    assert_eq!(lighting.sky_radiance(), Some(dusk.hemispheres()));
+    assert!(
+        dusk.hemispheres().0[1] < 0.5 * upper[1],
+        "{:?} {upper:?}",
+        dusk.hemispheres()
+    );
+
+    // Off: the sun moves on, and lighting keeps the last captured sky.
+    rig.env.set_sky_capture(false);
+    inputs.to_sun = Vec3::new(0.6, 0.8, -0.7).normalize_or_zero();
+    rig.env.set_sky_inputs(inputs);
+    for _ in 0..4 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.env.sky_captures(), 2);
+    assert_eq!(lighting.sky_radiance(), Some(dusk.hemispheres()));
 }

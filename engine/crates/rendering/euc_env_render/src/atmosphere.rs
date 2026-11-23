@@ -1174,6 +1174,35 @@ fn limit_nits(c: V3) -> V3 {
     }
 }
 
+/// The sky's light along `dir` without the sun and moon discs: the atmosphere's scattering
+/// with `steps` samples and, below the horizon, the lit ground seen through the air. What the
+/// sky light capture projects (ENV-04): the discs reach surfaces as lighting's directional
+/// light. Under the half-float limit with the hue held, as the sky pass writes it.
+pub fn atmosphere_sky_light(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+) -> [f32; 3] {
+    let p = &luts.params;
+    let bottom = f64::from(p.bottom_km());
+    let d = unit(v3(dir));
+    let r = eye_radius(p, altitude_km);
+    let (end, ground) = sky_march(luts, lights, altitude_km, dir, steps);
+    let mut out = end.luminance.map(|v| v.min(f64::from(SUN_DISC_MAX_NITS)));
+    if ground {
+        let t = end.throughput;
+        let mean_t = (t[0] + t[1] + t[2]) / 3.0;
+        let hit = axpy([0.0, r, 0.0], distance_to_ground(bottom, r, d[1]), d);
+        let lit = ground_radiance(luts, lights, unit(hit));
+        for c in 0..3 {
+            out[c] += lit[c] * mean_t;
+        }
+    }
+    to_f32(limit_nits(out))
+}
+
 /// What the sky pass writes for a sky pixel along `dir`, before height fog and stars: the
 /// atmosphere's scattering with `steps` samples, the lit ground below the horizon, and the sun
 /// and moon discs, kept under the half-float limit with the hue held. The GPU reads the scattering from its sky-view LUT; this marches it.
