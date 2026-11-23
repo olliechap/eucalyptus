@@ -385,11 +385,114 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-04 | todo |
+| P4 | M | ENV-04 | doing |
 
-**Scope.** Split from ENV-04. The 128² sky cubemap, amortised over six frames, for reflections;
-and lighting reading the captured L2 SH (or the cubemap) instead of two hemispheres, which
-changes lighting's `SkyLight` and its resolve (with the lighting owner).
+**Goal.** With sky capture on, lighting is lit by the sky the atmosphere draws, not by two flat
+hemispheres: diffuse ambient from the captured L2 SH (so a low sun lights the side of a wall
+that faces it more than the far side), and the sky's specular from a 128² cubemap prefiltered
+for roughness (so a glossy floor reflects the horizon's gradient and a rough one its blur). The
+cubemap is drawn a face a frame while the sky changes and not at all while it holds still.
+
+Split from ENV-04, which captured the SH and handed lighting its two hemispheres.
+
+**Read first.** Module spec: What to build 3, "Integration contracts" (lighting-gi: "Sky SH/cubemap
+… for `SkyLight`"), the invariants. The ENV-04 Built paragraph above. `euc_env_render`:
+`capture.rs`, `atmosphere_gpu.rs` (`SKY_LIGHT_WGSL`'s `atmo_sky_light`, the capture pass),
+`feature.rs` (the capture's gate, readback and hand-off). `euc_lighting`: `SkyLight`,
+`LightingHandle::set_sky` and `set_sun_occlusion` (the pattern for a texture another feature
+fills), `AMBIENT_WGSL` (`sky_radiance`, `sky_irradiance`, `ambient_radiance`), the resolve's
+indirect specular and `SSR_WGSL`'s miss, `probes.rs` (`ShL2`, the same basis as `SkySh`). Lighting's
+module spec, "Reflections" and "Ambient".
+
+**Change.** `euc_env_render`: `src/capture.rs` (the cube's face directions, mips and roughness,
+the GGX prefilter and its CPU twin), `src/atmosphere_gpu.rs` (the `env.sky_cubemap` shader and
+pipeline), `src/feature.rs` (the cube texture, the face schedule, the pass, the hand-off),
+`src/lib.rs`, `tests/atmosphere.rs`. `euc_lighting` (a minimal hook, with the lighting owner):
+`src/feature.rs` (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes more uniform and two
+flags; the cube and its sampler in the resolve's group 3 and the SSR group), `src/shaders.rs`
+(the sky from the SH and the specular sky from the cube), `src/lib.rs`. No new crate edge; no
+setting.
+
+**API.**
+
+```rust
+// euc_env_render, capture.rs
+pub const SKY_CUBEMAP_SIZE: u32 = 128;
+pub const SKY_CUBEMAP_MIPS: u32 = 8;                  // 128² down to 1²
+pub const SKY_PREFILTER_SAMPLES: u32 = 64;
+/// The direction through (u, v) of a cube face (0..6 is +X, −X, +Y, −Y, +Z, −Z; v down), as
+/// the GPU samples a cube texture.
+pub fn cube_face_direction(face: u32, u: f32, v: f32) -> Vec3;
+pub fn cube_texel_direction(face: u32, mip: u32, x: u32, y: u32) -> Vec3;
+/// GGX roughness a mip is filtered for (mip / (mips − 1)), and back.
+pub fn cube_mip_roughness(mip: u32) -> f32;
+/// The CPU twin of a prefiltered texel: GGX importance samples about `n` (n = v = r),
+/// weighted by n·l, of `radiance`; roughness 0 is `radiance(n)`.
+pub fn prefilter_sky(radiance: impl Fn(Vec3) -> [f32; 3], n: Vec3, roughness: f32) -> [f32; 3];
+pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
+
+impl EnvironmentHandle {
+    /// The sky cubemap once all six faces are drawn (with sky capture on).
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap>;
+    pub fn sky_cube_faces(&self) -> u64;
+}
+
+// euc_lighting
+pub struct SkyCubemap { pub texture: Texture, pub mips: u32 }
+impl LightingHandle {
+    /// The sky's radiance as L2 SH (`ShL2`): replaces the two hemispheres for diffuse ambient
+    /// and the sky where nothing better covers a reflection; None (the default) keeps them.
+    pub fn set_sky_sh(&self, sh: Option<ShL2>);
+    pub fn sky_sh(&self) -> Option<ShL2>;
+    /// A cube texture of the sky's radiance, mip m prefiltered for GGX roughness
+    /// m / (mips − 1): the sky in reflections where no probe covers the point.
+    pub fn set_sky_cubemap(&self, cube: Option<SkyCubemap>);
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap>;
+}
+```
+
+**Steps.**
+1. On the CPU: the cube's face mapping (the Vulkan and D3D convention wgpu samples by), the texel
+   directions per mip, roughness per mip, a Hammersley set of 64 GGX half-vectors and
+   `prefilter_sky` over them.
+2. `env.sky_cubemap` (compute, the main view, after `env.atmosphere`): for one face, every mip,
+   one invocation a texel: mip 0 is `atmo_sky_light` at the texel's direction; mip m is the
+   prefilter of `atmo_sky_light` at roughness m / 7 (the sky is read from the sky-view table,
+   not from mip 0, so a face never waits on the others). One dispatch a mip into a storage view
+   of that face and mip; a 256-byte uniform slot a mip holds the face and mip.
+3. The schedule: a sky-view bake marks all six faces due (as it marks the SH capture due); each
+   frame the next due face is drawn, so a moving sun redraws each face every six frames and a
+   still sky draws nothing. Once all six have been drawn the handle offers the cube and, with a
+   lighting handle, hands it over (`set_sky_cubemap`); turning capture off takes it back.
+4. The SH capture's hand-off adds `set_sky_sh` with the captured SH (the hemispheres are still
+   set, for the forward-lighting contract that translucent surfaces read).
+5. Lighting: with an SH set, `sky_radiance` and `sky_irradiance` read it (the probes' own
+   `sh_radiance`, `sh_irradiance`); with a cube set, the resolve's indirect specular, where no
+   probe covers the point, samples it at mip `roughness × (mips − 1)`, and an SSR miss at mip 0
+   (its ray already follows the lobe). Neither set: the resolve is the same, bit for bit.
+
+**Tests.** Unit (`capture.rs`): the face mapping covers the sphere once (each axis lands on the
+centre of its face, neighbouring faces meet at their edges); the prefilter of a constant sky is
+that constant at every roughness, of a linear sky at roughness 0 the sky itself, and it blurs a
+step more at higher roughness. GPU (lavapipe, `tests/atmosphere.rs`):
+`the_sky_cubemap_matches_the_cpu_reference` (mip 0 texels on every face against
+`atmosphere_sky_light`, and prefiltered texels against `prefilter_sky` over the CPU sky, each
+within 5% of the face's brightest texel; sampled as a cube through a test pipeline at the axes, so
+the face convention is the GPU's); `the_cubemap_is_drawn_a_face_a_frame_and_not_while_still`;
+`lighting_takes_the_sky_sh_and_cubemap` (with capture on, lighting holds the capture's SH and the
+cube; a lit wall facing a low sun is brighter than one facing away under the SH, where the
+hemispheres give both the same; a mirror floor with no probes reflects the cube's mip 0 at the
+reflected direction within 5%; off, lighting's resolve image is bit for bit what it was before the
+change). Lighting's own tests pass unchanged.
+
+**Settings.** None: the cubemap follows `EnvironmentHandle::set_sky_capture`.
+
+**Done when.** `cargo test -p euc_env_render -p euc_lighting`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Without an SH or a cube set, lighting's output is unchanged bit for bit. No pass runs
+while the sky holds still. The sky the cube and the SH see is the sky the pass draws, minus the
+discs. Lighting knows nothing of the atmosphere: it takes an SH and a cube texture.
 
 **Spec.** What to build 3; Integration contracts (lighting-gi).
 
