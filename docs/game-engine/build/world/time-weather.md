@@ -987,7 +987,7 @@ competitive sessions, snapshot cost inside the 12 ms tick. Gate: the client-set 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-03 | todo |
+| P4 | S | WTHR-03 | review |
 
 **Goal.** Write `bench_regions` against `verify/baselines/reference/euc_weather.json`; its budget
 row is in the module spec and has a target in the baselines (VER-12), and no WP owned it. The row
@@ -1001,6 +1001,43 @@ gate. Filed by the WTHR-03 done ruling (`reviews/done-sweep/batch4-ruling-b.md` 
 other benches are.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (budgets).
+
+**Built (review).** `euc_weather/tests/bench.rs`, with `euc_verify_harness` as a
+dev-dependency: `bench_regions` and, folded in since their WPs are done, `bench_celestial`,
+`bench_fronts`, `bench_wind_one`, `bench_wind_batch` and `bench_wetness`, each under the name
+its baseline row has. `bench_snapshot` is not written: the snapshot is WTHR-06's. A plain test,
+`the_bench_fixtures_do_their_work`, checks each fixture does what its bench claims to time
+(every region decides, the fronts all move, the field follows the weather and the batch
+equals one query at a time, the surface integrates). The fixture is a 16 × 16 grid of
+default regions (the budget's 256 near regions) on the temperate climate, with 32 fronts of
+every kind for the fronts, wind and wetness benches. Provisional on: nothing (WTHR-03 and the
+folded-in WPs are done). Choices made here:
+- **`bench_regions` times the worst tick, unsliced:** one `WeatherGrid::update` in which every
+  one of the 256 regions takes its decision (the clock moved by the climate's longest dwell),
+  on a fresh copy of the started grid each sample, scaled to 256 decisions. The event-driven
+  grid takes a decision only when one is due, so a typical tick does none; the budget's
+  "sliced across the 1 Hz bucket" wording is left for a person to restate (a budget; not
+  changed here).
+- **`bench_fronts` is one tick at the default time scale** (two game seconds a tick), the cost
+  a game pays: the fronts move, and about one tick in thirty a region's decision falls in
+  (printed).
+- **`bench_celestial` is one tick of the clock and `celestial`**, and `bench_wind_one` one
+  query, each timed over a thousand and divided, since one is too short to time.
+- **`bench_wetness` times the coarse surface's integration** (every region one step, once a
+  game second): the budget names the P5 clipmap, which is not built.
+
+Measured on the cloud container (4 cores, shared, release, medians of 15): celestial
+0.8 µs, fronts 0.02 µs, regions 0.025 ms, wind one 160 ns, wind batch 0.13 ms, wetness
+0.12 ms. These are not the reference runner's numbers.
+
+Still open:
+- `bench_wind_one` (160 ns, target 80 ns) and `bench_wind_batch` (0.13 ms, hard limit 0.12 ms)
+  were over their targets here for a field that follows the weather (two epoch draws while
+  the wind turns, and the region factors blended per query); whether they hold on the
+  reference runner is for the perf gate to say. Not changed here.
+- Person check: a run on the reference runner to fill `samples` in
+  `verify/baselines/reference/euc_weather.json` (baselines are a protected area; not written).
+- Person check: restate the `bench_regions` row's "sliced across the 1 Hz bucket" wording.
 
 ## Module rules for implementers
 
