@@ -94,6 +94,15 @@ that shrink and drop out between 60 % and 100 % of the cull distance and lean wi
 velocity or the environment's wind volume, given through `GroundCoverHandle`). The GPU's instances
 equal the CPU twin's bit for bit on the test adapter.
 
+Ground cover by splines and clamps (TERR-19, review): a rule can carry a spline-distance curve
+(the eighth curve, up to 63.75 m); `GroundCoverSplines` (from `euc_terrain_cook::ground_cover_splines`
+over the roads) gives each tile view a byte a spline kind a sample, the distance from the nearest
+edge in quarter metres, computed once on the CPU, and both scatters blend it like a layer weight.
+`GroundCoverHandle::set_splines` hands them to the feature. With `gameplay.competitive` on, the
+feature holds the distance at 80 m or more and the density at 1. A gate scene's 100 chunks scatter
+to a fixed checksum on the CPU and to the same set on the GPU (lavapipe here); a second vendor and
+the budget bench on reference hardware are still to run.
+
 Editing (TERR-12, review): `euc_terrain_cook::TerrainDocument` holds a world's authored
 inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
 rules, placements and exclusions) and takes `TerrainEdit`s, plain data commands: a
@@ -169,7 +178,7 @@ tools need `world.write` because they change the session's document, not project
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes, with a material and with shadows (TERR-19), the collider export with its
+them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes, with a material and with shadows (TERR-21), the collider export with its
 per-quad physics materials, source tiles on disk with the asset-pipeline cook of an edit, captured debug images, `erode`, and the brush and re-cook benches (TERR-20). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental

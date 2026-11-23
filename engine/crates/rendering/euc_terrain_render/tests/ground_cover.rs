@@ -2,7 +2,9 @@
 //! return early without an adapter.
 //!
 //! The scatter is checked on numbers: every chunk the GPU scattered equals the CPU twin's,
-//! bit for bit. The draw is checked on the G-buffer's albedo: grass where it should be near,
+//! bit for bit, and the determinism gate's scene (integer ground, a road, every kind of rule)
+//! scatters to a fixed checksum, so a run on any adapter compares with every other (TERR-19).
+//! `bench_ground_cover` (GPU time on hardware) is ignored. The draw is checked on the G-buffer's albedo: grass where it should be near,
 //! none past the distance, and leaning with the wind.
 
 use std::collections::BTreeSet;
@@ -22,13 +24,13 @@ use euc_rhi::{
 };
 use euc_terrain::{
     scatter_ground_cover, DensityCurve, FoliageTier, FoliageType, GroundCoverChunk,
-    GroundCoverRules, GroundCoverTile, HeightfieldTile, ScatterNoise, ScatterRule, Terrain,
-    TerrainLayerId, TileParts,
+    GroundCoverRules, GroundCoverSpline, GroundCoverSplines, GroundCoverTile, HeightfieldTile,
+    ScatterNoise, ScatterRule, SplineKind, Terrain, TerrainLayerId, TileParts,
 };
 use euc_terrain_render::{
     GroundCoverFeature, GroundCoverHandle, GroundCoverTypeDraw, GroundCoverWind, GroundWindVolume,
     LodConfig, TerrainDebugView, TerrainFeature, TerrainRenderConfig, GROUND_COVER_DENSITY,
-    GROUND_COVER_DISTANCE, MAX_SCATTERS_PER_FRAME,
+    GROUND_COVER_DISTANCE, GROUND_COVER_PASS, MAX_SCATTERS_PER_FRAME, SCATTER_PASS,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -268,6 +270,15 @@ impl Rig {
 
     /// Every chunk the GPU holds, checked against the CPU twin; returns them.
     fn check_against_cpu(&self, rules: &GroundCoverRules) -> Vec<GroundCoverChunk> {
+        self.check_against_cpu_with(rules, &GroundCoverSplines::default())
+    }
+
+    /// [`Rig::check_against_cpu`] with the tile views measuring distance from `splines`.
+    fn check_against_cpu_with(
+        &self,
+        rules: &GroundCoverRules,
+        splines: &GroundCoverSplines,
+    ) -> Vec<GroundCoverChunk> {
         let device = self.r.device();
         let g = grid();
         let mut cpu = Vec::new();
@@ -278,7 +289,9 @@ impl Rig {
                 .read_instances(device, chunk)
                 .expect("read back");
             let tile = self.terrain().tile(chunk.cell(&g)).expect("tile");
-            let view = GroundCoverTile::new(tile, &g).unwrap();
+            let view = GroundCoverTile::new(tile, &g)
+                .unwrap()
+                .with_splines(splines, &g);
             scatter_ground_cover(&view, rules, chunk, &g, &mut cpu);
             cpu.sort_unstable();
             assert_eq!(gpu.len(), cpu.len(), "{chunk:?}: instance counts");
@@ -648,4 +661,260 @@ fn ground_cover_leans_with_the_wind() {
     // Screen left and right halves both move toward the middle.
     assert!(split.0 - calm.0 > 0.5, "left half {split:?} {calm:?}");
     assert!(split.1 - calm.1 < -0.5, "right half {split:?} {calm:?}");
+}
+
+// ---------- TERR-19: splines, the determinism gate and the budget ----------
+
+/// The determinism gate's ground, from integer arithmetic only (no `sin`, so every machine
+/// builds the same tiles): ridges of triangle waves in 1/8 m, painted bands, a hole.
+fn gate_terrain() -> Terrain {
+    let tri = |v: i64, period: i64| ((v.rem_euclid(period)) - period / 2).abs();
+    let height = |x: f64, z: f64| {
+        let (x, z) = (x as i64, z as i64);
+        (tri(7 * x + 3 * z, 400) + tri(2 * x - 5 * z, 260) / 2) as f64 * 0.125 - 20.0
+    };
+    let paint = |x: f64, z: f64| tri(x as i64 - 2 * z as i64, 128) as f64 / 64.0;
+    let hole = |x: f64, z: f64| (x - 40.0).abs() < 6.0 && (z + 100.0).abs() < 9.0;
+    let mut terrain = Terrain::new(grid());
+    for cz in 6..11 {
+        for cx in 6..11 {
+            terrain
+                .insert_tile(tile(cx, cz, &height, &paint, &hole))
+                .unwrap();
+        }
+    }
+    terrain
+}
+
+/// A road across the gate's block and a path along it.
+fn gate_splines() -> GroundCoverSplines {
+    GroundCoverSplines::new(vec![
+        GroundCoverSpline {
+            kind: SplineKind::Road,
+            points: vec![[-300.0, -40.0], [0.0, 10.0], [120.0, 30.0], [400.0, 200.0]],
+            half_widths_m: vec![3.5, 3.5, 4.0, 4.0],
+        },
+        GroundCoverSpline {
+            kind: SplineKind::Path,
+            points: vec![[-200.0, 300.0], [300.0, -250.0]],
+            half_widths_m: vec![1.0, 1.0],
+        },
+    ])
+    .unwrap()
+}
+
+/// [`mixed_rules`] with the grass kept 2 to 5 m off the road, and stones only along the path.
+fn gate_rules() -> Vec<ScatterRule> {
+    let mut rules = mixed_rules();
+    rules[0].spline_distance = Some((SplineKind::Road, DensityCurve::rising(2.0, 5.0).unwrap()));
+    let mut stones = ScatterRule::new(1, 0.6, 9);
+    stones.spline_distance = Some((SplineKind::Path, DensityCurve::falling(0.0, 3.0).unwrap()));
+    rules.push(stones);
+    rules
+}
+
+/// FNV-1a over every chunk's sorted instances, in chunk order.
+fn checksum(sets: &[(GroundCoverChunk, Vec<euc_terrain::GroundCoverInstance>)]) -> (u64, usize) {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut count = 0;
+    for (chunk, set) in sets {
+        for word in [chunk.x, chunk.z, set.len() as u32]
+            .into_iter()
+            .chain(set.iter().flat_map(|i| i.words()))
+        {
+            for byte in word.to_le_bytes() {
+                h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        count += set.len();
+    }
+    (h, count)
+}
+
+/// The checksum and instance count of the gate scene's 100 chunks on the CPU. A change to the
+/// scatter that moves a plant changes it: the person check of the determinism rules.
+const GATE_CHECKSUM: (u64, usize) = (34_471_878_904_926_925, 158_098);
+
+/// The cross-vendor determinism gate (module spec, Testing): the gate scene's 100 chunks
+/// scatter to [`GATE_CHECKSUM`] on the CPU, and the GPU's instances equal the CPU's bit for
+/// bit. Run on two GPU vendors and wgpu backends, it shows they grow the same set.
+#[test]
+fn the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter() {
+    let g = grid();
+    let terrain = gate_terrain();
+    let splines = gate_splines();
+    let cpu_rules = GroundCoverRules::new(42, &types(), &gate_rules()).unwrap();
+    let mut sets = Vec::new();
+    for cz in 6..11 {
+        for cx in 6..11 {
+            let cell = CellId::new(0, cx, cz, 0).unwrap();
+            let view = GroundCoverTile::new(terrain.tile(cell).unwrap(), &g)
+                .unwrap()
+                .with_splines(&splines, &g);
+            for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let chunk = GroundCoverChunk {
+                    x: cx * 2 + dx,
+                    z: cz * 2 + dz,
+                };
+                let mut out = Vec::new();
+                scatter_ground_cover(&view, &cpu_rules, chunk, &g, &mut out);
+                out.sort_unstable();
+                sets.push((chunk, out));
+            }
+        }
+    }
+    sets.sort_by_key(|(c, _)| (c.z, c.x));
+    assert_eq!(checksum(&sets), GATE_CHECKSUM);
+
+    let Some(mut rig) = Rig::new(
+        gate_terrain(),
+        &gate_rules(),
+        vec![None, None],
+        &[(GROUND_COVER_DISTANCE, 250.0)],
+        false,
+    ) else {
+        return;
+    };
+    rig.handle.set_splines(gate_splines());
+    let mut checked = BTreeSet::new();
+    let eyes = [
+        (64.0, 64.0),
+        (-192.0, -192.0),
+        (320.0, 320.0),
+        (-192.0, 320.0),
+        (320.0, -192.0),
+    ];
+    for eye in eyes.map(|(x, z)| at(x, 60.0, z)) {
+        for _ in 0..24 {
+            rig.frame(&sky_view(eye), 0.0);
+        }
+        for chunk in rig.check_against_cpu_with(&cpu_rules, &splines) {
+            checked.insert(chunk);
+        }
+    }
+    let block = checked
+        .iter()
+        .filter(|c| {
+            let cell = c.cell(&g);
+            (6..11).contains(&cell.x()) && (6..11).contains(&cell.y())
+        })
+        .count();
+    assert_eq!(block, 100, "every chunk of the 25 tiles was checked");
+}
+
+/// Splines set after the chunks exist scatter them again with the distances.
+#[test]
+fn setting_splines_scatters_the_chunks_again() {
+    let mut road_rule = ScatterRule::new(0, 3.0, 4);
+    road_rule.spline_distance = Some((SplineKind::Road, DensityCurve::rising(3.0, 6.0).unwrap()));
+    let rules = vec![road_rule];
+    let Some(mut rig) = Rig::new(flat_terrain(), &rules, vec![None], &[], false) else {
+        return;
+    };
+    let cpu_rules = GroundCoverRules::new(42, &types(), &rules).unwrap();
+    let eye = at(0.0, 30.0, 0.0);
+    for _ in 0..16 {
+        rig.frame(&sky_view(eye), 0.0);
+    }
+    let count = |rig: &Rig| -> usize {
+        let device = rig.r.device();
+        rig.handle
+            .chunks()
+            .iter()
+            .map(|c| rig.handle.read_instances(device, *c).unwrap().len())
+            .sum()
+    };
+    let before = count(&rig);
+    rig.check_against_cpu(&cpu_rules);
+    let road = GroundCoverSplines::new(vec![GroundCoverSpline {
+        kind: SplineKind::Road,
+        points: vec![[-500.0, 0.0], [500.0, 0.0]],
+        half_widths_m: vec![4.0, 4.0],
+    }])
+    .unwrap();
+    rig.handle.set_splines(road.clone());
+    for _ in 0..16 {
+        rig.frame(&sky_view(eye), 0.0);
+    }
+    rig.check_against_cpu_with(&cpu_rules, &road);
+    let after = count(&rig);
+    assert!(
+        after < before,
+        "{after} plants with the road, {before} without"
+    );
+    // Nothing within 3 m of the road's edge.
+    for chunk in rig.handle.chunks() {
+        let corner = chunk.min_corner(&grid()).0;
+        for p in rig.handle.read_instances(rig.r.device(), chunk).unwrap() {
+            let z = corner.z + f64::from(p.offset_m().z);
+            assert!(z.abs() - 4.0 > 2.8, "a plant at z = {z}");
+        }
+    }
+}
+
+/// GPU milliseconds of `foliage.scatter` and `foliage.ground_cover` per frame over a dense
+/// meadow at the default 80 m, at 1440p, with the camera moving at 300 km/h so chunks are
+/// scattered every frame: the budget row (at most 1.2 ms, hard 2.0 ms).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_ground_cover() {
+    const NAME: &str = "euc_terrain::bench_ground_cover";
+    let Ok(device) = Device::headless() else {
+        println!("{NAME}: not measured: no GPU adapter");
+        return;
+    };
+    let info = device.info();
+    if info.is_software() {
+        println!(
+            "{NAME}: not measured: {} is a software rasteriser",
+            info.name
+        );
+        return;
+    }
+    if device.caps().timestamp_period_ns <= 0.0 || !device.caps().timestamps_in_encoders {
+        println!("{NAME}: not measured: no timestamps inside encoders");
+        return;
+    }
+    // The densest meadow: every point of the point tile grows a tuft.
+    let mut terrain = Terrain::new(grid());
+    for cz in 4..12 {
+        for cx in 4..12 {
+            terrain
+                .insert_tile(tile(cx, cz, &|_, _| 0.0, &|_, _| 1.0, &|_, _| false))
+                .unwrap();
+        }
+    }
+    let Some(mut rig) = Rig::new(
+        terrain,
+        &[ScatterRule::new(0, 4.0, 11)],
+        vec![Some(green_draw(0.5))],
+        &[],
+        true,
+    ) else {
+        return;
+    };
+    rig.r.set_pass_timing(true);
+    let mut samples = Vec::new();
+    for f in 0..16 + euc_verify_harness::bench::sample_count() {
+        // 300 km/h at 60 fps: 1.39 m a frame along X.
+        let x = -200.0 + 1.39 * f as f64;
+        let eye = at(x, 1.7, 0.0);
+        let view =
+            View::perspective(ViewId(0), eye, 1.2, 2560, 1440).looking_at(at(x + 30.0, 0.0, 0.0));
+        rig.frame(&view, f as f32 / 60.0);
+        if f >= 16
+            && let Some((_, passes)) = rig.r.wait_pass_timings()
+        {
+            let ms: f64 = passes
+                .iter()
+                .filter(|(name, _)| {
+                    name.ends_with(&format!("/{SCATTER_PASS}"))
+                        || name.ends_with(&format!("/{GROUND_COVER_PASS}"))
+                })
+                .map(|(_, ms)| ms)
+                .sum();
+            samples.push(ms);
+        }
+    }
+    euc_verify_harness::bench::record(NAME, "ms", &samples);
 }
