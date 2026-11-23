@@ -56,7 +56,8 @@ pub use deferred::{
     SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS, WINDING_BINS,
 };
 pub use feature::{
-    order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
+    order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
+    ResourceUse, UseKind,
 };
 pub use forward_light::{
     forward_light_layout_entries, ForwardBindings, ForwardCascade, ForwardDirectional,

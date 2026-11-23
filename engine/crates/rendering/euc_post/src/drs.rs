@@ -105,7 +105,11 @@ impl DrsSettings {
 }
 
 fn finite_or(v: f32, fallback: f32) -> f32 {
-    if v.is_finite() { v } else { fallback }
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
 }
 
 /// What the caller knows about the frames ahead.
@@ -253,7 +257,12 @@ impl DynamicResolution {
     /// landed) and what the caller knows about the frames ahead. Call once a frame, with
     /// rising frame numbers; a sample no newer than the last one used is ignored, as is one
     /// for a frame the controller did not hand a scale to.
-    pub fn update(&mut self, frame: u64, sample: Option<GpuFrameSample>, hint: FrameCostHint) -> f32 {
+    pub fn update(
+        &mut self,
+        frame: u64,
+        sample: Option<GpuFrameSample>,
+        hint: FrameCostHint,
+    ) -> f32 {
         let settings = self.settings;
         let (lo, hi) = settings.bounds();
         let target = settings.target();
@@ -319,11 +328,9 @@ impl DynamicResolution {
             step_down(self.estimate).clamp(lo, hi)
         };
         let hysteresis = finite_or(settings.hysteresis, 0.02).max(0.0);
-        let next = if candidate < self.scale
-            && (hinted || self.scale - self.estimate >= hysteresis)
-        {
-            candidate
-        } else if candidate > self.scale && self.estimate - self.scale >= hysteresis {
+        let falls = candidate < self.scale && (hinted || self.scale - self.estimate >= hysteresis);
+        let rises = candidate > self.scale && self.estimate - self.scale >= hysteresis;
+        let next = if falls || rises {
             candidate
         } else {
             self.scale.clamp(lo, hi)
@@ -478,14 +485,22 @@ mod tests {
         let settled = &sim.scales[60..];
         assert!(settled.iter().all(|s| *s == settled[0]), "{settled:?}");
         let cost = sim.costs[119];
-        assert!(cost <= 15.0 * 1.04 && cost >= 15.0 * 0.85, "cost {cost}");
+        assert!((15.0 * 0.85..=15.0 * 1.04).contains(&cost), "cost {cost}");
         assert!(sim.longest_over(10, on().budget_ms()) == 0);
         // From below it climbs to the same step or one below it, never past the target.
         let mut low = Sim::new(on(), 0.5, 3.0, 20.0);
         low.run(120);
         let s = low.scales[119];
-        assert!(s == settled[0] || s == settled[0] - DRS_STEP, "{s} vs {}", settled[0]);
-        assert!(low.costs.iter().all(|c| *c <= on().budget_ms()), "{:?}", low.costs);
+        assert!(
+            s == settled[0] || s == settled[0] - DRS_STEP,
+            "{s} vs {}",
+            settled[0]
+        );
+        assert!(
+            low.costs.iter().all(|c| *c <= on().budget_ms()),
+            "{:?}",
+            low.costs
+        );
     }
 
     /// The spec's `test_drs_steady`: under timing noise the scale holds still.
@@ -500,7 +515,10 @@ mod tests {
             let min = tail.iter().copied().fold(f32::MAX, f32::min);
             let mean = tail.iter().sum::<f32>() / tail.len() as f32;
             let amplitude = (max - min) / 2.0 / mean;
-            assert!(amplitude <= 0.02, "{fixed}+{per_frame}: amplitude {amplitude}");
+            assert!(
+                amplitude <= 0.02,
+                "{fixed}+{per_frame}: amplitude {amplitude}"
+            );
         }
     }
 
@@ -518,11 +536,18 @@ mod tests {
         let over = sim.longest_over(60, budget);
         assert_eq!(over, sim.delay as usize, "costs {:?}", &sim.costs[58..70]);
         assert!(over <= 4, "the spec's hard limit");
-        assert!(sim.scales[60 + sim.delay as usize] < 1.0, "reacts on the frame it can");
+        assert!(
+            sim.scales[60 + sim.delay as usize] < 1.0,
+            "reacts on the frame it can"
+        );
         assert!(sim.costs[64..].iter().all(|c| *c <= budget));
         // The two frames still in flight at the old scale do not drop it again.
         let first = sim.scales[63];
-        assert!(sim.scales[63..70].iter().all(|s| *s == first), "{:?}", &sim.scales[60..70]);
+        assert!(
+            sim.scales[63..70].iter().all(|s| *s == first),
+            "{:?}",
+            &sim.scales[60..70]
+        );
         // The same spike announced a frame ahead is never over budget.
         let mut hinted = Sim::new(on(), 1.0, 3.0, 12.0);
         hinted.run(60);
@@ -531,7 +556,12 @@ mod tests {
             expected_extra_ms: 12.0 * 0.4,
         });
         hinted.run(59);
-        assert_eq!(hinted.longest_over(60, budget), 0, "{:?}", &hinted.costs[58..66]);
+        assert_eq!(
+            hinted.longest_over(60, budget),
+            0,
+            "{:?}",
+            &hinted.costs[58..66]
+        );
         assert_eq!(hinted.drs.report().longest_over_budget_run, 0);
         assert_eq!(sim.drs.report().longest_over_budget_run, 3);
     }
@@ -545,14 +575,20 @@ mod tests {
             sim.step(FrameCostHint::None);
         }
         let falling = &sim.scales[..200];
-        assert!(falling.windows(2).all(|w| w[1] <= w[0]), "never up while load rises");
+        assert!(
+            falling.windows(2).all(|w| w[1] <= w[0]),
+            "never up while load rises"
+        );
         assert!(falling[199] < 0.75, "{}", falling[199]);
         for i in 0..200 {
             sim.per_frame = 30.0 - i as f32 * 0.1;
             sim.step(FrameCostHint::None);
         }
         let rising = &sim.scales[200..];
-        assert!(rising.windows(2).all(|w| w[1] >= w[0]), "never down while load falls");
+        assert!(
+            rising.windows(2).all(|w| w[1] >= w[0]),
+            "never down while load falls"
+        );
         assert!(sim.longest_over(0, on().budget_ms()) <= 3);
     }
 
@@ -574,7 +610,10 @@ mod tests {
             sim.per_frame = 30.0;
             sim.run(100);
             let after = &sim.scales[30..];
-            assert!(after.windows(2).all(|w| w[1] <= w[0]), "delay {delay}: {after:?}");
+            assert!(
+                after.windows(2).all(|w| w[1] <= w[0]),
+                "delay {delay}: {after:?}"
+            );
             let changes = after.windows(2).filter(|w| w[1] != w[0]).count();
             assert!(changes <= 2, "delay {delay}: {changes} changes {after:?}");
         }
@@ -614,11 +653,25 @@ mod tests {
         let mut drs = DynamicResolution::new(on(), 0.75);
         drs.update(0, None, FrameCostHint::None);
         // 4% over the target wants about 2% less scale: held.
-        drs.update(1, Some(GpuFrameSample { frame: 0, gpu_ms: 15.6 }), FrameCostHint::None);
+        drs.update(
+            1,
+            Some(GpuFrameSample {
+                frame: 0,
+                gpu_ms: 15.6,
+            }),
+            FrameCostHint::None,
+        );
         assert_eq!(drs.scale(), 0.75);
         assert!(drs.estimate() < 0.75);
         // 12% over wants about 6% less: dropped to the step below the estimate.
-        drs.update(2, Some(GpuFrameSample { frame: 1, gpu_ms: 16.8 }), FrameCostHint::None);
+        drs.update(
+            2,
+            Some(GpuFrameSample {
+                frame: 1,
+                gpu_ms: 16.8,
+            }),
+            FrameCostHint::None,
+        );
         let wanted = 0.75 * (15.0f32 / 16.8).sqrt();
         assert_eq!(drs.scale(), step_down(wanted));
         // With no hysteresis the first change would have been taken.
@@ -630,7 +683,14 @@ mod tests {
             0.75,
         );
         eager.update(0, None, FrameCostHint::None);
-        eager.update(1, Some(GpuFrameSample { frame: 0, gpu_ms: 15.6 }), FrameCostHint::None);
+        eager.update(
+            1,
+            Some(GpuFrameSample {
+                frame: 0,
+                gpu_ms: 15.6,
+            }),
+            FrameCostHint::None,
+        );
         assert!(eager.scale() < 0.75);
     }
 
@@ -671,7 +731,10 @@ mod tests {
         let s = sim.step(FrameCostHint::HeavyAhead {
             expected_extra_ms: 100.0,
         });
-        assert!(s < before && s >= before * 0.9 - DRS_STEP, "{before} -> {s}");
+        assert!(
+            s < before && s >= before * 0.9 - DRS_STEP,
+            "{before} -> {s}"
+        );
         // A hint with no time behind it changes nothing.
         let mut quiet = Sim::new(on(), 1.0, 3.0, 12.0);
         quiet.run(30);
@@ -689,10 +752,24 @@ mod tests {
         }
         drs.update(4, None, FrameCostHint::CameraCut);
         // A slow frame from before the cut lands: ignored.
-        drs.update(5, Some(GpuFrameSample { frame: 2, gpu_ms: 40.0 }), FrameCostHint::None);
+        drs.update(
+            5,
+            Some(GpuFrameSample {
+                frame: 2,
+                gpu_ms: 40.0,
+            }),
+            FrameCostHint::None,
+        );
         assert_eq!(drs.scale(), 1.0);
         // One from after it is used.
-        drs.update(6, Some(GpuFrameSample { frame: 4, gpu_ms: 40.0 }), FrameCostHint::None);
+        drs.update(
+            6,
+            Some(GpuFrameSample {
+                frame: 4,
+                gpu_ms: 40.0,
+            }),
+            FrameCostHint::None,
+        );
         assert!(drs.scale() < 0.7, "{}", drs.scale());
     }
 
@@ -701,10 +778,22 @@ mod tests {
         let mut drs = DynamicResolution::new(on(), 1.0);
         drs.update(10, None, FrameCostHint::None);
         for bad in [
-            GpuFrameSample { frame: 3, gpu_ms: 50.0 },   // a frame it never scaled
-            GpuFrameSample { frame: 10, gpu_ms: 0.0 },   // no time
-            GpuFrameSample { frame: 10, gpu_ms: f32::INFINITY },
-            GpuFrameSample { frame: 10, gpu_ms: -1.0 },
+            GpuFrameSample {
+                frame: 3,
+                gpu_ms: 50.0,
+            }, // a frame it never scaled
+            GpuFrameSample {
+                frame: 10,
+                gpu_ms: 0.0,
+            }, // no time
+            GpuFrameSample {
+                frame: 10,
+                gpu_ms: f32::INFINITY,
+            },
+            GpuFrameSample {
+                frame: 10,
+                gpu_ms: -1.0,
+            },
         ] {
             drs.update(11, Some(bad), FrameCostHint::None);
             assert_eq!(drs.scale(), 1.0, "{bad:?}");
@@ -712,9 +801,23 @@ mod tests {
         // A timing already used is not used again.
         let mut drs = DynamicResolution::new(on(), 1.0);
         drs.update(0, None, FrameCostHint::None);
-        drs.update(1, Some(GpuFrameSample { frame: 0, gpu_ms: 30.0 }), FrameCostHint::None);
+        drs.update(
+            1,
+            Some(GpuFrameSample {
+                frame: 0,
+                gpu_ms: 30.0,
+            }),
+            FrameCostHint::None,
+        );
         let after = drs.estimate();
-        drs.update(2, Some(GpuFrameSample { frame: 0, gpu_ms: 30.0 }), FrameCostHint::None);
+        drs.update(
+            2,
+            Some(GpuFrameSample {
+                frame: 0,
+                gpu_ms: 30.0,
+            }),
+            FrameCostHint::None,
+        );
         assert_eq!(drs.estimate(), after);
         assert_eq!(drs.report().samples[2].measured, None);
     }

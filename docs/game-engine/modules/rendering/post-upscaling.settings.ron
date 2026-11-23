@@ -83,6 +83,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -95,6 +96,7 @@
             unit: "ms",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -106,6 +108,7 @@
             default: 0.5,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -117,6 +120,7 @@
             default: 1.0,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -128,6 +132,7 @@
             default: 0.02,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (

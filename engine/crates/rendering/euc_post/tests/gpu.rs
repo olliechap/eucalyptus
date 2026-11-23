@@ -2582,7 +2582,10 @@ fn drs_stack(target_gpu_ms: f32) -> PostStack {
     let mut stack = PostStack::default();
     for (key, value) in [
         ("r.post.drs", SettingValue::Bool(true)),
-        ("r.post.drs_target_ms", SettingValue::Float(f64::from(target_gpu_ms))),
+        (
+            "r.post.drs_target_ms",
+            SettingValue::Float(f64::from(target_gpu_ms)),
+        ),
         ("r.post.drs_min_scale", SettingValue::Float(0.5)),
         ("r.post.drs_max_scale", SettingValue::Float(1.0)),
     ] {
@@ -2605,7 +2608,10 @@ fn dynamic_resolution_follows_the_gpu_frame_time() {
         assert!(!rig.r.timing_frames());
         return;
     }
-    assert!(rig.r.timing_frames(), "post asks for the frame time while DRS is on");
+    assert!(
+        rig.r.timing_frames(),
+        "post asks for the frame time while DRS is on"
+    );
     let widths: Vec<u32> = (0..12).map(|_| drs_frame(&mut rig)).collect();
     eprintln!("render widths under an impossible target: {widths:?}");
     assert_eq!(widths[0], SIZE, "the first frame has no timing yet");
@@ -2614,8 +2620,18 @@ fn dynamic_resolution_follows_the_gpu_frame_time() {
     // It reacts on the first frame its timing reaches: frame 0's time lands for frame 1.
     assert!(widths[1] < SIZE, "{widths:?}");
     let report = rig.post.drs_report();
-    assert!(report.samples.iter().filter(|s| s.measured.is_some()).count() >= 10);
-    assert!(report.longest_over_budget_run >= 10, "every frame is over a 0.11 ms budget");
+    assert!(
+        report
+            .samples
+            .iter()
+            .filter(|s| s.measured.is_some())
+            .count()
+            >= 10
+    );
+    assert!(
+        report.longest_over_budget_run >= 10,
+        "every frame is over a 0.11 ms budget"
+    );
     // Room to spare: back up to native in steps, never past it.
     rig.post.update(|s| s.drs.target_gpu_ms = 1000.0);
     let widths: Vec<u32> = (0..40).map(|_| drs_frame(&mut rig)).collect();

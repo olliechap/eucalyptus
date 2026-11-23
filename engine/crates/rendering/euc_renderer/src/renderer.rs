@@ -14,7 +14,8 @@ use euc_rhi::{
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
 use crate::feature::{
-    order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
+    order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
+    ResourceUse, UseKind,
 };
 use crate::graph::{
     AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
@@ -503,7 +504,11 @@ impl Renderer {
     fn frame_stamp(&self, pool: euc_rhi::TimestampPool, slot: u32) -> euc_rhi::CommandList {
         let mut encoder = self.device.encoder_labeled(
             QueueKind::Graphics,
-            &format!("renderer.frame{}.{}", self.frame, ["start", "end"][slot as usize]),
+            &format!(
+                "renderer.frame{}.{}",
+                self.frame,
+                ["start", "end"][slot as usize]
+            ),
         );
         encoder.write_timestamp(euc_rhi::GpuTimestamp { pool, index: slot });
         if slot == 1 {

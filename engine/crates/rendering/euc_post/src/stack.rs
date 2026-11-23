@@ -9,9 +9,7 @@ use crate::access::{
     SHARPEN,
 };
 use crate::color::{ColorGrade, Tonemapper};
-use crate::drs::{
-    DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS,
-};
+use crate::drs::{DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS};
 use crate::effects::{
     DofQuality, DofSettings, LensSettings, MotionBlurSettings, CHROMATIC_ABERRATION, DOF,
     DOF_QUALITY, EFFECT_TOGGLES, GRAIN, LENS_DIRT, LENS_FLARE, MOTION_BLUR, VIGNETTE,

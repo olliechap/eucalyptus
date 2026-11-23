@@ -1239,7 +1239,11 @@ impl RenderFeature for PostFeature {
             let (drs, start) = (s.stack.drs, s.stack.upscale.scale);
             s.drs.configure(drs, start);
             if drs.enabled {
-                let hint = if reset { FrameCostHint::CameraCut } else { hint };
+                let hint = if reset {
+                    FrameCostHint::CameraCut
+                } else {
+                    hint
+                };
                 let sample = ctx.gpu_frame.map(|t| GpuFrameSample {
                     frame: t.frame,
                     gpu_ms: t.gpu_ms as f32,

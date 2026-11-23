@@ -675,7 +675,10 @@ fn frame_timing_measures_the_whole_frame_a_feature_asks_for() {
     // The feature saw earlier frames' times, never its own frame's.
     let seen = seen.lock().unwrap().clone();
     assert!(!seen.is_empty());
-    assert!(seen.iter().all(|(now, t)| t.frame < *now && t.gpu_ms > 0.0), "{seen:?}");
+    assert!(
+        seen.iter().all(|(now, t)| t.frame < *now && t.gpu_ms > 0.0),
+        "{seen:?}"
+    );
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
