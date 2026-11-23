@@ -115,8 +115,28 @@ impl RenderFeature for Grab {
     }
 }
 
+/// Sets the frame's forward light after the renderer's own stand-in, for tests without a
+/// lighting feature.
+struct LightSetter(Arc<Mutex<Option<ForwardLight>>>);
+
+impl RenderFeature for LightSetter {
+    fn name(&self) -> &'static str {
+        "test.forward_light"
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        if let Some(light) = self.0.lock().unwrap().clone() {
+            ctx.scene.set_forward_light(light);
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, _graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {}
+}
+
 struct Rig {
     r: Renderer,
+    light: Arc<Mutex<Option<ForwardLight>>>,
     env: EnvironmentHandle,
     lighting: Option<LightingHandle>,
     grab: Arc<Mutex<Option<Texture>>>,
@@ -130,6 +150,9 @@ impl Rig {
         let mut env = EnvironmentFeature::new();
         let handle = env.handle();
         let mut lit = None;
+        let light = Arc::default();
+        r.add_feature(Box::new(LightSetter(Arc::clone(&light))))
+            .expect("light setter");
         if lighting {
             let feature = LightingFeature::new();
             lit = Some(feature.handle());
@@ -151,6 +174,7 @@ impl Rig {
         let cube = r.scene_mut().meshes_mut().single(mesh).expect("geometry");
         Some(Self {
             r,
+            light,
             env: handle,
             lighting: lit,
             grab,
@@ -248,9 +272,9 @@ fn test_media() -> FogMedia {
 
 fn test_volume() -> FogVolume {
     FogVolume {
-        centre: at(0.0, 3.0, -30.0),
+        centre: at(0.0, 3.0, -35.0),
         shape: FogShape::Box {
-            half_extents: Vec3::new(6.0, 4.0, 10.0),
+            half_extents: Vec3::new(20.0, 10.0, 20.0),
         },
         extinction_per_m: 0.05,
         albedo: [0.2, 0.9, 0.3],
@@ -286,7 +310,7 @@ fn the_lit_volume_matches_the_cpu_twin() {
         ..FogSettings::default()
     });
     let light = test_light();
-    rig.r.scene_mut().set_forward_light(light.clone());
+    *rig.light.lock().unwrap() = Some(light.clone());
     rig.add_box(Vec3::new(0.0, -0.5, -100.0), Vec3::new(400.0, 1.0, 400.0));
     let eye = at(0.0, 3.0, 0.0);
     let view = camera(eye, at(0.2, 2.5, -1.0));
@@ -380,7 +404,7 @@ fn a_uniform_fog_over_a_wall_is_the_closed_form() {
         ..FogMedia::NONE
     }));
     let ambient = 40.0f32;
-    rig.r.scene_mut().set_forward_light(ForwardLight {
+    *rig.light.lock().unwrap() = Some(ForwardLight {
         directional: Vec::new(),
         sky_up: [ambient; 3],
         sky_down: [ambient; 3],
@@ -489,7 +513,7 @@ fn competitive_play_caps_the_fog() {
 fn room_inscatter(sealed: bool) -> Option<f32> {
     let mut rig = Rig::new(false, true)?;
     let lighting = rig.lighting.clone().unwrap();
-    rig.set("r.env.fog_slices", SettingValue::Int(32));
+    rig.set("r.env.fog_slices", SettingValue::Int(64));
     rig.set("r.env.fog_far_m", SettingValue::Int(200));
     rig.env.set_fog_media(Some(FogMedia {
         density: 0.05,

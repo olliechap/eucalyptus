@@ -393,7 +393,7 @@ changes lighting's `SkyLight` and its resolve (with the lighting owner).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03 | doing |
+| P4 | L | ENV-03 | review |
 
 **Goal.** Fog and dust are participating media lit like the scene: a froxel volume per view
 holds the medium (a height-fog layer, the weather's fog or dust drifting on the wind, and
@@ -536,6 +536,69 @@ no shadow of its own (invariant 6): the sun's shadow is lighting's cascades. Off
 scenes without `set_fog_media` look as before. Every pass has its CPU twin (module rule 3).
 
 **Spec.** Task slicing step 4.
+
+**Built (review).** As above: `src/fog.rs` (`FogMedia`, `FogVolume`, `FogShape`, `FroxelGrid`,
+`medium_at`, `henyey_greenstein`, `lit_point`, `integrate_column`), `src/fog_gpu.rs` (the three
+passes), the handle and per-view volumes in `feature.rs` (`set_fog_media`, `set_fog_volumes`,
+`fog_outputs`, `fog_frames`; the `env.fog_frames` counter), `r.env.fog_slices` live, and
+`SkyInputs::from_weather` without fog haze. Provisional on: nothing (ENV-03 is done). Choices
+made here, for a person to confirm:
+- **Its own froxel grid, lighting's light lists.** The fog's grid is 16-pixel tiles by
+  `r.env.fog_slices` (the spec's 160 × 90 × 64 at 1440p), finer than lighting's 64-pixel,
+  32-slice light grid, because god rays need it. ENV-D3's point, one light list and no second
+  cull, holds: each froxel looks up lighting's froxel at its centre (`fwd_froxel`) and walks that
+  list. It does not wait for LGT-16, which is a coarse irradiance volume for particles (ambient
+  plus a dominant direction, no shadows) and cannot carry shafts; the two can share data later.
+- **Lit through the renderer's forward-lighting contract**, not lighting's internals: the light
+  pass binds `forward.*` at group 2 bindings 2..=9 like a translucent surface (the sun through
+  lighting's cascades, no shadow pass of its own; probes or sky for ambient). It works with no
+  lighting feature too, lit by the renderer's stand-in light. Its WGSL owns only groups 1 and 2
+  and has the shape of a materials `VolumeStage`.
+- **MAT-16's stage contract fits, unchanged.** A stage owns groups 1 and 2 and may read
+  `u_view`; the light pass needs exactly that, with the forward bindings in group 2's slots
+  2..=9 and its own data in group 1. Group 2's layout is the stage's `inputs_layout`. ENV-15
+  registers it as a stage; nothing in `euc_materials` changed here, and no new crate edge.
+- **Slices on the square of the view depth**, as the aerial-perspective volume's are: the first
+  slice is under half a metre deep at 64 slices over 2 km, the last 62 m. A froxel nearer than
+  the near plane is sampled on it (before, the eye's own froxel saw the sun through the roof).
+- **Weather to medium:** `fog_density` 1 is 50 m visibility (Koschmieder: 3.912 / 50 per
+  metre), linear below; fog is white droplets (albedo 0.97, anisotropy 0.6) in a 60 m layer,
+  a sandstorm tan dust (0.8, 0.62, 0.45; 0.5) in a 400 m one with more noise. Value noise
+  (64-cell period, integer hash shared by the CPU and the GPU) drifts by the wind times game
+  time. ENV-03's haze now reads humidity only; its sky goldens are unchanged.
+- **Applied after the atmosphere**, premultiplied, over the sky (at `r.env.fog_far_m`), the
+  aerial perspective and the stars: the media sit in front of the air. The analytic height fog
+  is off while the volume is on, and stays the default.
+- **Ambient is isotropic**: the probes' mean radiance (`c0 · Y0`) where they cover the point,
+  else the mean of the sky's hemispheres; directional and local lights by Henyey-Greenstein.
+- **No temporal pass yet**, so the volume is stable but as coarse as its froxels (ENV-15).
+
+Tests: in `fog.rs`, `the_slice_mapping_round_trips`,
+`a_layer_thins_with_height_and_volumes_add_their_medium`,
+`noise_stays_within_its_share_and_drifts_with_the_offset`, `henyey_greenstein_integrates_to_one`,
+`a_uniform_medium_is_the_closed_form_in_any_number_of_slices`, `weather_maps_to_fog_or_dust`; in
+`settings.rs`, `fog_slices_are_read_and_clamped`; `atmosphere.rs`'s haze test now checks fog is
+not haze. `tests/fog.rs` (lavapipe): `the_lit_volume_matches_the_cpu_twin` (a noisy height
+layer and a fog volume lit by a sun and a sky: every froxel's extinction and scattering within
+1% of `lit_point`, and every integrated froxel within 1% of `integrate_column` of the GPU's lit
+froxels), `a_uniform_fog_over_a_wall_is_the_closed_form` (the composited pixel within 2% of
+`albedo·L·(1 − e^{−σd})`), `no_fog_leaves_the_atmosphere_untouched` (an empty medium leaves
+the atmosphere's image bit for bit), `competitive_play_caps_the_fog` (and the slices setting
+resizes the grid), `a_sealed_room_does_not_leak` (the gate: lighting's sun overhead with
+cascades and a zero probe grid in a closed room: in-scatter within 2.5 m is at most 1% of the
+open air's; it measured 0). On lavapipe at 64 × 64 the light, integrate and apply passes took
+about 0.2, 0.23 and 0.33 ms; not a budget.
+
+Still open:
+- ENV-15: Volume materials in fog volumes, temporal reprojection with jitter, VFX's smoke
+  density target, cloud shadows (with ENV-06), `env_fog_apply()` for translucent surfaces,
+  water and particles.
+- The sky's ambient leaks where no probes cover the fog (the spec's "sheltered map" trap); the
+  sealed-room gate holds because its room has probes.
+- Person check: a run on real GPU hardware and the spec's budget (0.6 ms inject, light and
+  integrate at 1440p); the tests ran on lavapipe only. No golden was added.
+- Person check: the weather-to-medium numbers and the look of fog and dust in a game.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-15 Fog materials, temporal fog and fog on translucents
 

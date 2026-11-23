@@ -1178,6 +1178,10 @@ impl EnvironmentFeature {
             frame.origin,
             frame.cap,
             frame.debug,
+            match view.projection {
+                Projection::Perspective { near, .. } => near,
+                _ => 0.0,
+            },
         );
         graph.import_texture(FOG_LIT, lit, TextureState::Undefined);
         graph.import_texture(FOG_INTEGRATED, integrated, TextureState::Undefined);

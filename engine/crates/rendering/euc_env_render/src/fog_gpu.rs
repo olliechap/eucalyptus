@@ -47,7 +47,8 @@ struct FogUniform {
     albedo: vec4<f32>,
     // The scene origin's noise lattice coordinate, one over the noise cell.
     noise: vec4<f32>,
-    unused: vec4<f32>,
+    // The view's near plane in metres; unused.
+    view: vec4<f32>,
 };
 
 const FOG_PI: f32 = 3.14159265;
@@ -244,7 +245,8 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let pixel = fog_tile_pixel(id.x, id.y);
     let ray = fog_ray(pixel);
-    let depth = fog_slice_depth(f32(id.z) + 0.5);
+    // A froxel before the near plane is sampled on it: nothing nearer is drawn or shadowed.
+    let depth = max(fog_slice_depth(f32(id.z) + 0.5), fog.view.x);
     let p = u_view.camera_pos.xyz + ray.xyz * (depth / ray.w);
     let to_eye = -ray.xyz;
     var m = fog_medium(p);
@@ -542,6 +544,7 @@ pub(crate) fn fog_uniform(
     origin: WorldPos,
     cap: f32,
     debug: f32,
+    near_m: f32,
 ) -> Vec<u8> {
     let m = media.cleaned();
     let base = (m.base_y_m - origin.0.y) as f32;
@@ -567,7 +570,7 @@ pub(crate) fn fog_uniform(
         q.y,
         q.z,
         1.0 / m.noise_cell_m,
-        0.0,
+        near_m,
         0.0,
         0.0,
         0.0,
