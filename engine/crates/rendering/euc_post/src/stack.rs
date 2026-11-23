@@ -9,6 +9,9 @@ use crate::access::{
     SHARPEN,
 };
 use crate::color::{ColorGrade, Tonemapper};
+use crate::drs::{
+    DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS,
+};
 use crate::effects::{
     DofQuality, DofSettings, LensSettings, MotionBlurSettings, CHROMATIC_ABERRATION, DOF,
     DOF_QUALITY, EFFECT_TOGGLES, GRAIN, LENS_DIRT, LENS_FLARE, MOTION_BLUR, VIGNETTE,
@@ -66,6 +69,11 @@ pub const SETTINGS: &[&str] = &[
     HDR_MODE,
     HDR_PEAK_NITS,
     PAPER_WHITE,
+    DRS,
+    DRS_TARGET_MS,
+    DRS_MIN_SCALE,
+    DRS_MAX_SCALE,
+    DRS_HYSTERESIS,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -168,6 +176,9 @@ pub struct PostStack {
     pub bloom: BloomSettings,
     pub taa: TaaSettings,
     pub upscale: UpscaleSettings,
+    /// Dynamic resolution (`r.post.drs`), off by default: while on, it picks the render scale
+    /// within its bounds and `upscale.scale` is only where it starts.
+    pub drs: DrsSettings,
     /// Depth of field (`r.post.dof`), off by default.
     pub dof: DofSettings,
     /// Motion blur (`r.post.mblur`), off by default.
@@ -224,6 +235,7 @@ impl Default for PostStack {
             bloom: BloomSettings::default(),
             taa: TaaSettings::default(),
             upscale: UpscaleSettings::default(),
+            drs: DrsSettings::default(),
             dof: DofSettings::default(),
             motion_blur: MotionBlurSettings::default(),
             lens: LensSettings::default(),
@@ -314,6 +326,16 @@ impl PostStack {
         if let Some(v) = rules.nearest(SCALE, &scale).and_then(|v| v.as_f64()) {
             self.upscale.scale = v as f32;
         }
+        for (key, value) in [
+            (DRS_MIN_SCALE, &mut self.drs.min_scale),
+            (DRS_MAX_SCALE, &mut self.drs.max_scale),
+            (DRS_TARGET_MS, &mut self.drs.target_gpu_ms),
+        ] {
+            let current = SettingValue::Float(f64::from(*value));
+            if let Some(v) = rules.nearest(key, &current).and_then(|v| v.as_f64()) {
+                *value = v as f32;
+            }
+        }
     }
 
     /// Applies one `r.post.*` setting, refusing a value the profile's rules forbid. `Ok(true)`
@@ -374,6 +396,26 @@ impl PostStack {
             }),
             SCALE => value.as_f64().is_some_and(|v| {
                 self.upscale.scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS => value.as_bool().is_some_and(|on| {
+                self.drs.enabled = on;
+                true
+            }),
+            DRS_TARGET_MS => value.as_f64().is_some_and(|v| {
+                self.drs.target_gpu_ms = (v as f32).clamp(1.0, 50.0);
+                true
+            }),
+            DRS_MIN_SCALE => value.as_f64().is_some_and(|v| {
+                self.drs.min_scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS_MAX_SCALE => value.as_f64().is_some_and(|v| {
+                self.drs.max_scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS_HYSTERESIS => value.as_f64().is_some_and(|v| {
+                self.drs.hysteresis = (v as f32).clamp(0.0, 0.1);
                 true
             }),
             BLOOM => value.as_bool().is_some_and(|on| {
@@ -638,5 +680,37 @@ mod tests {
         assert!(stack
             .try_setting(MOTION_BLUR, &SettingValue::Bool(true))
             .is_err());
+    }
+
+    #[test]
+    fn drs_settings_apply_by_key_and_the_competitive_rules_bound_them() {
+        let mut stack = PostStack::default();
+        assert!(!stack.drs.enabled, "off unless settings turn it on");
+        for (key, value) in [
+            (DRS, SettingValue::Bool(true)),
+            (DRS_TARGET_MS, SettingValue::Float(12.0)),
+            (DRS_MIN_SCALE, SettingValue::Float(0.55)),
+            (DRS_MAX_SCALE, SettingValue::Float(0.9)),
+            (DRS_HYSTERESIS, SettingValue::Float(0.03)),
+        ] {
+            assert!(stack.apply_setting(key, &value), "{key}");
+            assert!(SETTINGS.contains(&key), "{key}");
+        }
+        let d = stack.drs;
+        assert!(d.enabled && d.target_gpu_ms == 12.0 && d.hysteresis == 0.03);
+        assert_eq!((d.min_scale, d.max_scale), (0.55, 0.9));
+        assert!(!stack.apply_setting(DRS, &SettingValue::Float(1.0)));
+        // Competitive: at least 67% and at most 7.5 ms, pulled inside and refused outside.
+        stack.set_profile(PostProfile::Competitive);
+        assert_eq!(stack.drs.min_scale, 0.67);
+        assert_eq!(stack.drs.target_gpu_ms, 7.5);
+        assert!(stack
+            .try_setting(DRS_MIN_SCALE, &SettingValue::Float(0.5))
+            .is_err());
+        assert!(stack
+            .try_setting(DRS_TARGET_MS, &SettingValue::Float(15.0))
+            .is_err());
+        assert!(stack.apply_setting(DRS_TARGET_MS, &SettingValue::Float(6.0)));
+        assert_eq!(stack.drs.bounds(), (0.67, 0.9));
     }
 }

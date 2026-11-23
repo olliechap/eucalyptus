@@ -36,6 +36,7 @@ use euc_rhi::{
 
 use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
 use crate::color::{ColorGrade, CubeLut, Lut3d};
+use crate::drs::{DrsReport, DynamicResolution, FrameCostHint, GpuFrameSample};
 use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
 use crate::output::OutputMode;
@@ -152,6 +153,11 @@ struct Shared {
     view_stacks: HashMap<ViewId, PostStack>,
     stats: PostStats,
     timer: GpuTimer,
+    /// Dynamic resolution (POST-05): updated once a frame in `prepare` while the stack has it
+    /// on, and read by the render-scale hook.
+    drs: DynamicResolution,
+    /// What the caller said about the next frame's cost, used by the next `prepare`.
+    drs_hint: FrameCostHint,
 }
 
 /// Shared access to a [`PostFeature`] after it was added to a renderer.
@@ -221,9 +227,22 @@ impl PostHandle {
         Ok(())
     }
 
-    /// A camera cut: next frame every view drops its TAA history and snaps exposure.
+    /// A camera cut: next frame every view drops its TAA history and snaps exposure, and
+    /// dynamic resolution ignores timings of frames drawn before it.
     pub fn reset_history(&self) {
         self.lock().reset_all = true;
+    }
+
+    /// Tells dynamic resolution about the next frame: a heavy frame drops the scale ahead of
+    /// it ([`FrameCostHint::HeavyAhead`]). The last hint before a frame wins; a camera cut
+    /// from [`Self::reset_history`] wins over any hint.
+    pub fn hint_frame_cost(&self, hint: FrameCostHint) {
+        self.lock().drs_hint = hint;
+    }
+
+    /// Dynamic resolution's recent scales and GPU times.
+    pub fn drs_report(&self) -> DrsReport {
+        self.lock().drs.report()
     }
 
     /// Copies these stages of every view each frame, for [`Self::read_capture`].
@@ -1213,8 +1232,20 @@ impl RenderFeature for PostFeature {
         let (stack, reset, timer, dirt) = {
             let mut s = self.shared.lock();
             let reset = std::mem::take(&mut s.reset_all);
+            let hint = std::mem::take(&mut s.drs_hint);
             self.frame_volumes.clone_from(&s.volumes);
             self.frame_overrides.clone_from(&s.view_overrides);
+            // Dynamic resolution picks this frame's scale before the renderer asks for it.
+            let (drs, start) = (s.stack.drs, s.stack.upscale.scale);
+            s.drs.configure(drs, start);
+            if drs.enabled {
+                let hint = if reset { FrameCostHint::CameraCut } else { hint };
+                let sample = ctx.gpu_frame.map(|t| GpuFrameSample {
+                    frame: t.frame,
+                    gpu_ms: t.gpu_ms as f32,
+                });
+                s.drs.update(ctx.frame, sample, hint);
+            }
             (s.stack.clone(), reset, s.timer.clone(), s.dirt.take())
         };
         timer.begin_frame();
@@ -1246,11 +1277,22 @@ impl RenderFeature for PostFeature {
         Ok(())
     }
 
-    /// `r.post.scale` for main and editor views below native. Capture and shadow views stay
-    /// native. With TAA off a scaled view is upscaled bilinearly.
+    /// `r.post.scale`, or dynamic resolution's scale while it is on, for main and editor views
+    /// below native. Capture and shadow views stay native. With TAA off a scaled view is
+    /// upscaled bilinearly.
     fn render_scale(&mut self, view: &View, _frame: u64) -> Option<f32> {
-        let scale = self.shared.lock().stack.upscale.scale;
+        let s = self.shared.lock();
+        let scale = if s.stack.drs.enabled {
+            s.drs.scale()
+        } else {
+            s.stack.upscale.scale
+        };
         (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
+    }
+
+    /// Dynamic resolution reads the renderer's whole-frame GPU time while it is on.
+    fn wants_gpu_frame_time(&self) -> bool {
+        self.shared.lock().stack.drs.enabled
     }
 
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {

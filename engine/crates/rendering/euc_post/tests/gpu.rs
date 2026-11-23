@@ -2565,3 +2565,100 @@ fn a_volume_cannot_turn_on_what_the_profile_forbids() {
         assert!(on.iter().any(|n| n.ends_with(pass)), "{pass}: {on:?}");
     }
 }
+
+/// Renders one frame and waits for its whole-frame GPU time, so the next frame's dynamic
+/// resolution sees it: on lavapipe the controller then gets a timing every frame, one frame
+/// late.
+fn drs_frame(rig: &mut Rig) -> u32 {
+    rig.render(1, 1.0 / 60.0);
+    rig.r.wait_gpu_frame_time();
+    rig.post
+        .read_capture(rig.r.device(), ViewId(0), Stage::PreUpscale)
+        .expect("capture")
+        .width
+}
+
+fn drs_stack(target_gpu_ms: f32) -> PostStack {
+    let mut stack = PostStack::default();
+    for (key, value) in [
+        ("r.post.drs", SettingValue::Bool(true)),
+        ("r.post.drs_target_ms", SettingValue::Float(f64::from(target_gpu_ms))),
+        ("r.post.drs_min_scale", SettingValue::Float(0.5)),
+        ("r.post.drs_max_scale", SettingValue::Float(1.0)),
+    ] {
+        assert!(stack.apply_setting(key, &value), "{key}");
+    }
+    stack.drs.target_gpu_ms = target_gpu_ms;
+    stack
+}
+
+#[test]
+fn dynamic_resolution_follows_the_gpu_frame_time() {
+    // A target no frame can meet drives the scale to its lowest; one every frame meets brings
+    // it back to native.
+    let Some((mut rig, _)) = taa_rig(drs_stack(0.1)) else {
+        return;
+    };
+    if !rig.r.device().caps().timestamps_in_encoders {
+        // No timings: the scale stays where it started.
+        assert_eq!(drs_frame(&mut rig), SIZE);
+        assert!(!rig.r.timing_frames());
+        return;
+    }
+    assert!(rig.r.timing_frames(), "post asks for the frame time while DRS is on");
+    let widths: Vec<u32> = (0..12).map(|_| drs_frame(&mut rig)).collect();
+    eprintln!("render widths under an impossible target: {widths:?}");
+    assert_eq!(widths[0], SIZE, "the first frame has no timing yet");
+    assert_eq!(*widths.last().unwrap(), SIZE / 2, "the lowest scale");
+    assert!(widths.windows(2).all(|w| w[1] <= w[0]), "{widths:?}");
+    // It reacts on the first frame its timing reaches: frame 0's time lands for frame 1.
+    assert!(widths[1] < SIZE, "{widths:?}");
+    let report = rig.post.drs_report();
+    assert!(report.samples.iter().filter(|s| s.measured.is_some()).count() >= 10);
+    assert!(report.longest_over_budget_run >= 10, "every frame is over a 0.11 ms budget");
+    // Room to spare: back up to native in steps, never past it.
+    rig.post.update(|s| s.drs.target_gpu_ms = 1000.0);
+    let widths: Vec<u32> = (0..40).map(|_| drs_frame(&mut rig)).collect();
+    eprintln!("render widths with room to spare: {widths:?}");
+    assert!(widths.windows(2).all(|w| w[1] >= w[0]), "{widths:?}");
+    assert_eq!(*widths.last().unwrap(), SIZE);
+    assert_eq!(rig.post.drs_report().scale, 1.0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn dynamic_resolution_at_full_scale_draws_what_native_draws() {
+    // With room to spare and the highest scale at 1, the view is never scaled, so the output
+    // is native TAA's texel for texel.
+    let mut drs = drs_stack(1000.0);
+    drs.taa.enabled = true;
+    let mut native = drs.clone();
+    native.drs.enabled = false;
+    let mut finals = Vec::new();
+    for stack in [drs, native] {
+        let Some((mut rig, _)) = taa_rig(stack) else {
+            return;
+        };
+        for _ in 0..6 {
+            drs_frame(&mut rig);
+        }
+        finals.push(rig.read(Stage::Final));
+    }
+    assert_eq!(finals[0], finals[1]);
+}
+
+#[test]
+fn the_competitive_profile_keeps_dynamic_resolution_at_67_percent() {
+    let mut stack = drs_stack(0.1);
+    stack.set_profile(PostProfile::Competitive);
+    assert_eq!(stack.drs.bounds().0, 0.67);
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    let widths: Vec<u32> = (0..12).map(|_| drs_frame(&mut rig)).collect();
+    let lowest = euc_renderer::scaled_size([SIZE, SIZE], 0.67)[0];
+    assert!(widths.iter().all(|w| *w >= lowest), "{widths:?}");
+    if rig.r.device().caps().timestamps_in_encoders {
+        assert_eq!(*widths.last().unwrap(), lowest, "{widths:?}");
+    }
+}
