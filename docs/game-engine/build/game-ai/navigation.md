@@ -45,8 +45,11 @@
 - Lane graphs (NAV-06, review): `lane.rs`, `lane_follow.rs` and `lane_format.rs` in `euc_nav`
   (`LaneGraph` from per-cell `.mlane` chunks, routes, the pure-pursuit follower) and `lanes.rs`
   in `euc_nav_build` (`cook_lane_chunks`). Tests in `euc_nav_build/tests/lanes.rs`.
+- Streamed lanes (NAV-16, review): `euc_nav_world`'s `"lane"` payload kind (`LaneChunkKind`,
+  `StreamedLaneGraph`, `LaneCellLayout`) and the per-cell cook `cook_lane_cell`. Tests in
+  `euc_nav_world/tests/lanes.rs`.
 - **Missing:** hierarchical paths, sidewalk graphs, flow fields, flight and water, a renderer
-  path for the debug draws, lane chunks streamed with the world (NAV-16). Settings: 28 keys, 19
+  path for the debug draws. Settings: 28 keys, 19
   live (`flowfield_min_agents` and the debug draws are not).
 
 ## Work packages
@@ -741,7 +744,7 @@ a tile with overlapping detail ranges is refused, or checked in time linear in i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06, NAV-07 | doing |
+| P4 | S | NAV-06, NAV-07 | review |
 
 **Goal.** The lane graph streams with the world. A cell's cooked `.mlane` chunk is its
 `"lane"` payload; world partition loads it with the cell, and its lanes go into the world's
@@ -889,6 +892,43 @@ check-deps`; `check-server`; `check-plan`; `cargo run -p xtask -- ci`.
 kind never reads a file or blocks; a failed `on_loaded` stages nothing. No hash-ordered
 container decides the order chunks enter the graph. `cook_lane_cell` and `cook_lane_chunks`
 share one code path, so they cannot drift.
+
+**Built (review).** As above. Provisional on: NAV-06 (review; the kind streams its `LaneGraph`
+and the cook step is its cook), carrying its person checks (the lane golden and the turn-lane
+rule). NAV-07 is done. Choices made here, for a person to confirm:
+- **The payload is the `.mlane` chunk itself**, not a wrapper as `"nav"`'s `MNVC` is: a chunk
+  already names its cell (`LaneChunkKey` is the cell's bits) and has magic and a version, so
+  there is one lane format, read by one reader. No new cooked format.
+- **A layer's chunk replaces the cell's whole chunk**, not lane by lane. A chunk's junction
+  curves name the lanes they join, so a chunk is one consistent piece; a per-lane merge would
+  let a layer's curve meet a base lane it was not cooked against. A road closure is the cell
+  cooked again without the closed lanes; curves in neighbouring cells into a closed lane stop
+  resolving, as when that cell is not loaded. Ranking is `NavTileKind`'s: any layer over the
+  base, then priority, then id.
+- **`StreamedLaneGraph` wraps the graph**, as `StreamedNavMesh` does (the orphan rule keeps
+  `Resource` off `LaneGraph`, and `euc_nav` stays free of `euc_ecs`). `graph_mut` is for signal
+  states and congestion. Signal states of a cell's junctions go when its chunk is swapped or
+  leaves (`LaneGraph::remove_chunk` drops them); population writes them again.
+- **The cook step is a function, not a processor.** `cook_lane_cell` shares the whole-world
+  cook's code with a filter on whose junctions are cooked, so the two cannot drift, and a
+  road edit re-cooks only the cells it touches and their neighbours. It is right when a
+  junction's arms end in its cell or the eight around it (a junction smaller than a cell);
+  nothing checks that, because an arm with no lanes looks the same as an arm into an unloaded
+  cell. The asset pipeline's `LaneGraphProcessor` waits with the nav cook processor.
+- **Leaf cells of slab 0 only**, as nav tiles; `LaneCellLayout` refuses other cells' payloads.
+- **Servers load the kind**: traffic is simulated on the server.
+- No settings: the kind takes `LaneSettings` from the caller, and uses no cell arena yet
+  (WPART-30 changes the payload kind contract).
+
+Still open:
+- Person check: whole-chunk replacement as the meaning of a data layer's lane chunk (road
+  closures and diversions are the cell cooked again), and that signal states are dropped and
+  rewritten by population when a cell's chunk is swapped.
+- Person check (carried from NAV-06): the lane golden
+  `euc_nav_build/tests/golden/lane_block.txt` and the turn-lane rule.
+- Not built: the `LaneGraphProcessor` in the asset pipeline, a plugin that registers the kind,
+  a check that a junction's arms end within the cells around it.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Lane and sidewalk graphs;
 Integration points, world-partition).
