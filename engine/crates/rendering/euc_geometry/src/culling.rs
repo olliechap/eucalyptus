@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 
+use crate::impostor::{Impostors, IMPOSTOR_HANDOVER};
 use crate::instancing::{
     batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling,
 };
@@ -43,6 +44,7 @@ use crate::visbuffer::{
     initial_draws, vis_record_capacity, VisRaster, VisReader, VisTargets, ID_RASTER_WGSL,
     VIS_DRAWS, VIS_DRAW_WORDS, VIS_GROUPS,
 };
+use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
@@ -50,8 +52,8 @@ use euc_renderer::vis::{VIS_CLUSTER_STRIDE, VIS_CLUSTER_TRIANGLES};
 use euc_renderer::{
     visbuffer_active, BufferWrite, BuildContext, GpuScene, GraphBufferDesc, GraphTexture,
     GraphTextureDesc, InsertionPoint, PassContext, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH,
+    Projection, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
+    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH,
     LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
@@ -76,9 +78,9 @@ pub const TWO_PASS_OCCLUSION: &str = "geo.two_pass_occlusion";
 /// then one `slot | lod << 28` word each.
 const LATE_CANDIDATES: &str = "geometry.late.candidates";
 /// Storage buffers per stage the cull's `visbuffer` variant binds: the scene's nine, and its own
-/// nine. Adapters with fewer (D3D12 resource binding tiers 1 and 2 report 16) cull without it,
+/// ten. Adapters with fewer (D3D12 resource binding tiers 1 and 2 report 16) cull without it,
 /// and the renderer's own id raster draws the visibility buffer there.
-pub const VIS_CULL_STORAGE_BUFFERS: u32 = 18;
+pub const VIS_CULL_STORAGE_BUFFERS: u32 = 19;
 /// `u32` counters in a view's stats buffer ([`CullStats`]).
 const STATS_WORDS: u64 = 16;
 /// The batcher's table, per view ([`crate::instancing`]).
@@ -95,6 +97,9 @@ struct CullParams {
     hzb_height: f32,
     // Records each group of `vis_clusters` holds.
     vis_capacity: u32,
+    // With `FLAG_IMPOSTORS`: the point impostor distances are measured from (this view's
+    // camera, or a shadow view's frame's first main perspective view), from the scene origin.
+    eye: vec4<f32>,
 };
 struct DrawArgs {
     index_count: u32,
@@ -127,6 +132,8 @@ const FLAG_VIS: u32 = 16u;
 const FLAG_MESHLET_SLOTS: u32 = 32u;
 // `cull_data` holds per-instance cull data.
 const FLAG_CULL_DATA: u32 = 64u;
+// Hand instances past their impostor distance to the impostor path (GEOM-24).
+const FLAG_IMPOSTORS: u32 = 128u;
 // The renderer's draw bins (`euc_renderer::bin_of`): skinned adds 1, mirrored
 // (`INSTANCE_MIRRORED`) adds 2, a two-sided material (`MATERIAL_TWO_SIDED`) adds 4.
 const DRAW_BINS: u32 = 8u;
@@ -138,6 +145,21 @@ fn draw_bin(info: vec4<u32>) -> u32 {
 }
 const INSTANCE_CAST_SHADOW: u32 = 1u;
 const INSTANCE_HIDDEN: u32 = 2u;
+
+// One more than the index of the impostor `geometry`'s instances are handed to, 0 for none:
+// one `u32` per geometry after the per-slot cull data (`crate::instancing`).
+fn impostor_kind(geometry: u32) -> u32 {
+    return bitcast<u32>(cull_data[params.capacity + geometry / 4u][geometry % 4u]);
+}
+
+// Appends `slot` to impostor `kind`'s run of the view's hand-over buffer: six more vertices in
+// its draw, whose first vertex is six times the run's first word.
+fn hand_over(slot: u32, kind: u32) {
+    atomicAdd(&stats[13], 1u);
+    let n = atomicAdd(&handover[kind * 4u], 6u) / 6u;
+    let first = atomicLoad(&handover[kind * 4u + 2u]) / 6u;
+    atomicStore(&handover[first + n], slot);
+}
 
 "#;
 
@@ -229,6 +251,9 @@ fn occluded_in(c: vec3<f32>, r: f32, view_proj: mat4x4<f32>) -> bool {
 /// The visibility buffer's bindings and record writes, in the cull's `visbuffer` variant
 /// ([`VIS_CULL_STORAGE_BUFFERS`]); it follows the id raster filter.
 const CULL_VIS_WGSL: &str = r#"
+// The instances handed to the impostor path (`FLAG_IMPOSTORS`): one indirect draw per impostor,
+// then each impostor's run of slots.
+@group(2) @binding(11) var<storage, read_write> handover: array<atomic<u32>>;
 // The visibility buffer's records and draws (`crate::visbuffer`), written with `FLAG_VIS`.
 @group(2) @binding(8) var<storage, read_write> vis_clusters: array<vec4<u32>>;
 @group(2) @binding(9) var<storage, read_write> vis_draws: array<atomic<u32>>;
@@ -282,6 +307,8 @@ fn vis_late_begin() {
 
 /// The cull without the visibility buffer: no bindings past 7, no records.
 const CULL_NO_VIS_WGSL: &str = r#"
+// The instances handed to the impostor path, as in the `visbuffer` variant.
+@group(2) @binding(8) var<storage, read_write> handover: array<atomic<u32>>;
 fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {}
 
 "#;
@@ -320,6 +347,20 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             let distance = length(c - u_view.camera_pos.xyz);
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
                 atomicAdd(&stats[11], 1u);
+                return;
+            }
+        }
+        // Past its impostor distance an instance whose geometry has an impostor is drawn as it
+        // (GEOM-24): tested against last frame's HZB, then handed over, never drawn as a mesh.
+        if ((params.flags & FLAG_IMPOSTORS) != 0u && data.w > 0.0
+            && length(c - params.eye.xyz) >= data.w) {
+            let kind = impostor_kind(info.x);
+            if (kind != 0u) {
+                if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
+                    atomicAdd(&stats[2], 1u);
+                    return;
+                }
+                hand_over(slot, kind - 1u);
                 return;
             }
         }
@@ -456,6 +497,9 @@ pub struct CullStats {
     /// Indirect draws in the renderer's eight bins after batching, both passes: one per bin,
     /// geometry and LOD with any instance kept (0 with batching off).
     pub draws: u32,
+    /// Instances past their impostor distance handed to the impostor path (GEOM-24): counted
+    /// in [`Self::tested`], not in [`Self::visible`].
+    pub impostors: u32,
 }
 
 /// A shared handle to read culling results after a frame.
@@ -480,6 +524,7 @@ impl CullStatsReader {
             late_clusters: w[10],
             distance_culled: w[11],
             draws: w[12],
+            impostors: w[13],
         })
     }
 }
@@ -579,6 +624,8 @@ struct CullGpu {
     dummy_slots: Buffer,
     /// Bound in place of the per-slot cull data without an [`InstanceCulling`] table.
     dummy_cull_data: Buffer,
+    /// Bound in place of the impostor hand-over buffer where no instance is handed over.
+    dummy_handover: Buffer,
     /// Regroups the draw lists into instanced draws ([`crate::instancing`]).
     batcher: Batcher,
 }
@@ -705,6 +752,12 @@ pub struct CullingFeature {
     batching: bool,
     /// Per view: the batcher's parameters.
     batch_params: HashMap<ViewId, Buffer>,
+    /// The impostor table instances are handed to past their impostor distance
+    /// ([`Self::with_impostors`]).
+    impostors: Option<Impostors>,
+    /// This frame's first main perspective view's position: where shadow views measure
+    /// impostor distances from.
+    lod_eye: Option<WorldPos>,
 }
 
 impl Default for CullingFeature {
@@ -730,6 +783,8 @@ impl Default for CullingFeature {
             instance_cull: None,
             batching: true,
             batch_params: HashMap::new(),
+            impostors: None,
+            lod_eye: None,
         }
     }
 }
@@ -791,6 +846,17 @@ impl CullingFeature {
     /// ([`crate::instancing`]).
     pub fn with_instance_culling(mut self, table: InstanceCulling) -> Self {
         self.instance_cull = Some(CullDataBuffer::new(table));
+        self
+    }
+
+    /// Hands instances past their impostor distance ([`crate::InstanceCullData::imposter_distance`],
+    /// from the [`InstanceCulling`] table) whose geometry has an impostor in `impostors`
+    /// ([`Impostors::set_geometry_impostor`]) to the [`crate::ImpostorFeature`] drawing that
+    /// table, instead of drawing their mesh (GEOM-24). In main perspective views from the
+    /// camera; in shadow views from the frame's first main perspective view, so a far instance
+    /// casts its impostor's shadow. Orthographic main views and frozen views draw meshes.
+    pub fn with_impostors(mut self, impostors: Impostors) -> Self {
+        self.impostors = Some(impostors);
         self
     }
 
@@ -871,7 +937,7 @@ impl CullingFeature {
         let params = device
             .create_buffer(&BufferDesc::new(
                 "geometry.cull.params",
-                32,
+                48,
                 BufferUsage::UNIFORM,
             ))
             .ok()?;
@@ -956,7 +1022,9 @@ impl RenderFeature for CullingFeature {
             BindingType::STORAGE_RW,
             BindingType::STORAGE_READ,
         ];
-        let cull_layout = layout(device, "geometry.cull", cull_entries.clone())?;
+        let mut plain_entries = cull_entries.clone();
+        plain_entries.push(BindingType::STORAGE_RW);
+        let cull_layout = layout(device, "geometry.cull", plain_entries)?;
         let hzb_layout_copy = layout(
             device,
             "geometry.hzb.copy",
@@ -977,6 +1045,7 @@ impl RenderFeature for CullingFeature {
                 BindingType::STORAGE_RW,
                 BindingType::STORAGE_RW,
                 BindingType::STORAGE_READ,
+                BindingType::STORAGE_RW,
             ]);
             let layout = layout(device, "geometry.cull.vis", cull_entries)?;
             let source = cull_source(true);
@@ -1048,6 +1117,7 @@ impl RenderFeature for CullingFeature {
             dummy_candidates: storage("geometry.late.none", 16)?,
             dummy_slots: storage("geometry.meshlet.slots.none", 16)?,
             dummy_cull_data: storage("geometry.instance_cull.none", 16)?,
+            dummy_handover: storage("geometry.impostors.handover.none", 16)?,
             batcher: Batcher::register(ctx, |label, source, entry, layouts| {
                 compute(ctx, label, source, entry, layouts)
             })?,
@@ -1077,7 +1147,7 @@ impl RenderFeature for CullingFeature {
         let cull_data = self
             .instance_cull
             .as_mut()
-            .and_then(|c| c.sync(ctx.device, ctx.scene));
+            .and_then(|c| c.sync(ctx.device, ctx.scene, self.impostors.as_ref()));
         let capacity = ctx.scene.capacity();
         let instance_count = ctx.scene.len();
         let shadow = view.kind == ViewKind::Shadow;
@@ -1107,6 +1177,40 @@ impl RenderFeature for CullingFeature {
             );
         }
         let two_pass = !shadow && self.occlusion && self.two_pass && !self.freeze;
+        // Instances handed to the impostor path (GEOM-24): with the impostor table and cull
+        // data, impostors drawn, from a camera that measures distance, never in a frozen view.
+        let origin = ctx.scene.origin();
+        let eye = if shadow {
+            self.lod_eye.map(|e| e.relative_to(origin))
+        } else if matches!(view.projection, Projection::Perspective { .. }) && !self.freeze {
+            Some(view.position.relative_to(origin))
+        } else {
+            None
+        };
+        let handover = self
+            .instance_cull
+            .as_ref()
+            .map(|c| c.handover.clone())
+            .filter(|h| !h.kinds.is_empty() && cull_data.is_some())
+            .filter(|_| self.impostors.as_ref().is_some_and(Impostors::drawing))
+            .zip(eye);
+        if let Some((h, _)) = &handover {
+            graph.create_buffer(
+                IMPOSTOR_HANDOVER,
+                GraphBufferDesc {
+                    size: u64::from(h.words) * 4,
+                },
+            );
+        }
+        let handover_args: Option<(Vec<u8>, Vec3)> = handover.map(|(h, eye)| {
+            let mut bytes = Vec::with_capacity(h.kinds.len() * 16);
+            for (_, first, _) in &h.kinds {
+                for word in [0, 1, 6 * first, 0] {
+                    bytes.extend(word.to_le_bytes());
+                }
+            }
+            (bytes, eye)
+        });
         if two_pass {
             let late = DRAW_BINS as u64 * capacity as u64;
             let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
@@ -1212,6 +1316,7 @@ impl RenderFeature for CullingFeature {
         let dummy_candidates = gpu.dummy_candidates;
         let (vis_cull, dummy_slots) = (gpu.vis, gpu.dummy_slots);
         let (batcher, dummy_cull_data) = (gpu.batcher, gpu.dummy_cull_data);
+        let dummy_handover = gpu.dummy_handover;
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let threshold = self.threshold_px;
         let (width, height) = (view.width, view.height);
@@ -1228,6 +1333,7 @@ impl RenderFeature for CullingFeature {
                 let mut write = |name: &str| pass.buffer(name).map(|b| pass.write_buffer(b, usage));
                 let outputs = (write(DRAW_ARGS), write(DRAW_COUNTS), write(DRAW_VISIBLE));
                 let candidates = write(LATE_CANDIDATES);
+                let handover_out = write(IMPOSTOR_HANDOVER);
                 let table = if replay.is_none() {
                     write(BATCH_TABLE)
                 } else {
@@ -1276,6 +1382,9 @@ impl RenderFeature for CullingFeature {
                     let hzb_valid = previous.is_some_and(|t| ctx.resources.history_valid(t))
                         && hzb_texture.is_some();
                     let candidates = candidates.and_then(|b| ctx.buffer(b));
+                    let handover = handover_out
+                        .and_then(|b| ctx.buffer(b))
+                        .zip(handover_args.as_ref());
                     let flags = u32::from(hzb_valid)
                         | if shadow { 2 } else { 0 }
                         | if list_culled { 4 } else { 0 }
@@ -1286,8 +1395,9 @@ impl RenderFeature for CullingFeature {
                         } else {
                             0
                         }
-                        | if cull_data.is_some() { 64 } else { 0 };
-                    let mut bytes = Vec::with_capacity(32);
+                        | if cull_data.is_some() { 64 } else { 0 }
+                        | if handover.is_some() { 128 } else { 0 };
+                    let mut bytes = Vec::with_capacity(48);
                     for word in [instance_count, capacity, flags, mips as u32] {
                         bytes.extend(word.to_le_bytes());
                     }
@@ -1295,7 +1405,14 @@ impl RenderFeature for CullingFeature {
                         bytes.extend(value.to_le_bytes());
                     }
                     bytes.extend(vis_capacity.to_le_bytes());
+                    let eye = handover.map_or(Vec3::ZERO, |(_, (_, eye))| *eye);
+                    for value in [eye.x, eye.y, eye.z, 0.0] {
+                        bytes.extend(value.to_le_bytes());
+                    }
                     ctx.encoder.update_buffer(params_buffer, 0, &bytes);
+                    if let Some((buffer, (args, _))) = handover {
+                        ctx.encoder.update_buffer(buffer, 0, args);
+                    }
                     ctx.encoder.clear_buffer(args, 0, None);
                     ctx.encoder.clear_buffer(counts, 0, None);
                     ctx.encoder.clear_buffer(stats_buffer, 0, None);
@@ -1327,6 +1444,9 @@ impl RenderFeature for CullingFeature {
                         }
                         _ => (cull, cull_layout),
                     };
+                    entries.push(BindingResource::buffer(
+                        handover.map_or(dummy_handover, |(b, _)| b),
+                    ));
                     let view_group = BindGroupDesc::sequential(
                         "geometry.view",
                         view_layout,
@@ -1382,6 +1502,7 @@ impl RenderFeature for CullingFeature {
         {
             let cull = MeshletCull {
                 threshold_px: self.threshold_px,
+                impostors: handover_args.is_some(),
                 data: cull_data,
                 dummy_data: dummy_cull_data,
                 lod_handoff: instance_vis && meshlet_slots.is_some(),
@@ -1497,6 +1618,7 @@ impl RenderFeature for CullingFeature {
                             }
                             _ => (cull_late, cull_layout, None),
                         };
+                        entries.push(BindingResource::buffer(dummy_handover));
                         let group =
                             BindGroupDesc::sequential("geometry.cull_late", layout, entries);
                         let view_group = BindGroupDesc::sequential(
@@ -1565,6 +1687,13 @@ impl RenderFeature for CullingFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.lod_eye = ctx
+            .views
+            .iter()
+            .find(|v| {
+                v.kind != ViewKind::Shadow && matches!(v.projection, Projection::Perspective { .. })
+            })
+            .map(|v| v.position);
         if !self.freeze {
             for (_, snapshot) in self.frozen.drain() {
                 snapshot.destroy(ctx.device);
@@ -1583,6 +1712,8 @@ impl RenderFeature for CullingFeature {
         vec![
             // Each main view's HZB history, which the impostor feature's GPU cull reads.
             ResourceUse::creates(HZB),
+            // The instances handed to the impostor path, which the impostor feature draws.
+            ResourceUse::creates(IMPOSTOR_HANDOVER),
             ResourceUse::creates(VIS_IDS),
             ResourceUse::creates(VIS_CLUSTERS),
             ResourceUse::new(
@@ -1656,10 +1787,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_visbuffer_variant_binds_past_fifteen_storage_buffers() {
+    fn only_the_visbuffer_variant_binds_past_sixteen_storage_buffers() {
         let storage = |source: &str| source.matches("var<storage").count() as u32;
-        // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage.
-        assert_eq!(storage(&cull_source(false)), 15);
+        // The cull without records fits the 16 that D3D12 binding tiers 1 and 2 give a stage,
+        // the impostor hand-over included.
+        assert_eq!(storage(&cull_source(false)), 16);
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
     }
 }

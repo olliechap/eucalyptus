@@ -29,9 +29,8 @@ pub use feature::{
     GROUND_WRAP_M, KEYS, MAX_POOL_SLOTS, TERRAIN_PASS, TERRAIN_SHADOW_PASS, TERRAIN_STAGE,
 };
 pub use foliage::{
-    foliage_ranges, impostor_group_key, FoliageCounters, FoliageDraw, FoliageFeature,
-    FoliageTypeDraw, DEFAULT_IMPOSTOR_DISTANCE_M, FOLIAGE_IMPOSTOR_SCOPE, IMPOSTOR_DISTANCE,
-    MAX_FOLIAGE_DRAW_TYPES,
+    foliage_cull, FoliageCounters, FoliageDraw, FoliageFeature, FoliageTypeDraw,
+    DEFAULT_IMPOSTOR_DISTANCE_M, IMPOSTOR_DISTANCE,
 };
 pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
 pub use maps::{TerrainLayerMaps, TerrainMapError};
