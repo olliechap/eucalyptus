@@ -65,6 +65,13 @@ impl SessionInput {
         })
     }
 
+    /// Sets the frame limit of later recordings (`input.record.max_frames`, INPUT-18). A
+    /// running recording is discarded.
+    pub fn set_recording_limit(&mut self, max_frames: usize) {
+        self.recorder = InputFrameRecorder::with_max_frames(max_frames);
+        self.recording_players.clear();
+    }
+
     /// The sandbox actions with a keyboard, mouse and pad context.
     pub fn sandbox() -> Self {
         let [mv, look, jump, fire, interact, pause] = SANDBOX_ACTIONS;
@@ -324,22 +331,32 @@ fn call_input(
             let mut previous = tick
                 .checked_sub(1)
                 .map(|before| input.frame(player, before));
+            let mut capped = false;
             for t in tick..tick + ticks {
                 let frame = input
                     .assembler
                     .synthesize(previous.as_ref(), t, &values)
                     .map_err(|e| ToolError::invalid("/actions", e.to_string()))?;
-                if input.recording_players.contains(&player) {
-                    input.recorder.record(player, &frame);
+                if input.recording_players.contains(&player)
+                    && !input.recorder.record(player, &frame)
+                {
+                    capped = input.recorder.is_capped();
                 }
                 input.injected.push(player, frame.clone());
                 previous = Some(frame);
             }
-            json!({
+            let mut out = json!({
                 "player": player.0,
                 "applied_ticks": { "from": tick, "to": tick + ticks - 1 },
                 "queued": input.injected.queued(player),
-            })
+            });
+            if capped {
+                out["recording_capped"] = json!(format!(
+                    "the recording reached its limit of {} frames and keeps no more; input_record_stop ends it",
+                    input.recorder.max_frames()
+                ));
+            }
+            out
         }
         "input_record_start" => {
             if input.recorder.is_recording() {
@@ -367,6 +384,7 @@ fn call_input(
             json!({ "start_tick": tick })
         }
         "input_record_stop" => {
+            let capped = input.recorder.is_capped();
             let recording = input.recorder.stop().ok_or_else(|| {
                 ToolError::failed(
                     "no recording is running; input_record_start starts one".to_string(),
@@ -383,7 +401,7 @@ fn call_input(
                 recordings.kept.remove(0);
             }
             recordings.kept.push((id.clone(), recording));
-            json!({ "recording_id": id, "frames": frames, "bytes": bytes.len(), "hash": bytes_hash(&bytes) })
+            json!({ "recording_id": id, "frames": frames, "bytes": bytes.len(), "hash": bytes_hash(&bytes), "capped": capped })
         }
         "input_overlay" => {
             let player = player(args)?;
@@ -524,7 +542,7 @@ impl AgentSurface for InputSurface {
                 "Where two recordings from input_record_stop first differ, in any sessions: player, tick and field, or `same`.",
                 Permission::WorldRead,
             )
-            .example("Two runs of the same input", serde_json::json!({"a": "recordings/run-1.inputs", "b": "recordings/run-2.inputs"}))
+            .example("Two runs of the same input", serde_json::json!({"a": "r1", "b": "r2"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -574,5 +592,47 @@ impl AgentSurface for InputSurface {
         })?;
         value["session"] = json!(id);
         Ok(ToolOutput::new(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// INPUT-18 through the surface: inject reports the cap once it is reached, and stop says
+    /// the recording was capped and kept exactly the limit.
+    #[test]
+    fn inject_and_stop_report_a_capped_recording() {
+        let mut input = SessionInput::sandbox();
+        input.set_recording_limit(5);
+        let mut recordings = Recordings::default();
+        let mut call = |input: &mut SessionInput, tick: u64, tool: &str, args: Value| {
+            call_input(input, &mut recordings, tick, tool, Args(&args))
+        };
+        call(&mut input, 0, "input_record_start", json!({})).unwrap();
+        let under = call(
+            &mut input,
+            0,
+            "input_inject",
+            json!({ "actions": { "sandbox.jump": true }, "ticks": 5 }),
+        )
+        .unwrap();
+        assert!(under.get("recording_capped").is_none(), "{under}");
+        let over = call(
+            &mut input,
+            5,
+            "input_inject",
+            json!({ "actions": { "sandbox.jump": true }, "ticks": 2 }),
+        )
+        .unwrap();
+        assert!(
+            over["recording_capped"]
+                .as_str()
+                .is_some_and(|s| s.contains("limit of 5 frames")),
+            "{over}"
+        );
+        let stopped = call(&mut input, 7, "input_record_stop", json!({})).unwrap();
+        assert_eq!(stopped["capped"], true);
+        assert_eq!(stopped["frames"], 5);
     }
 }

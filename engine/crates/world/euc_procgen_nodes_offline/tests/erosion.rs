@@ -210,13 +210,14 @@ fn the_erosion_nodes_register_as_offline_only() {
     assert_eq!(
         names,
         [
+            "road.highway@1",
             "terrain.erode_hydraulic@1",
             "terrain.erode_thermal@1",
             "terrain.hydrology@1"
         ]
     );
     for desc in registry.schemas() {
-        assert!(desc.category == "erosion" || desc.category == "hydrology");
+        assert!(["erosion", "hydrology", "roads"].contains(&desc.category.as_str()));
         assert!(!registry.get(&desc.name).expect("node").runtime_allowed());
         for param in &desc.params {
             assert!(

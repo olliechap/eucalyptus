@@ -54,9 +54,14 @@ pub(crate) struct Consumer<T> {
     ring: Arc<Ring<T>>,
 }
 
+/// The slots [`channel`] allocates for `capacity` items: a power of two, at least 2.
+pub(crate) fn ring_slots(capacity: usize) -> usize {
+    capacity.max(2).next_power_of_two()
+}
+
 /// A ring holding at least `capacity` items (rounded up to a power of two).
 pub(crate) fn channel<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
-    let capacity = capacity.max(2).next_power_of_two();
+    let capacity = ring_slots(capacity);
     let slots = (0..capacity)
         .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
         .collect::<Vec<_>>()
@@ -76,6 +81,12 @@ pub(crate) fn channel<T: Send>(capacity: usize) -> (Producer<T>, Consumer<T>) {
 }
 
 impl<T: Send> Producer<T> {
+    /// The slots the ring allocated.
+    #[cfg(test)]
+    pub(crate) fn slots(&self) -> usize {
+        self.ring.mask + 1
+    }
+
     /// Adds an item, or gives it back when the ring is full.
     pub fn push(&mut self, value: T) -> Result<(), T> {
         let ring = &*self.ring;

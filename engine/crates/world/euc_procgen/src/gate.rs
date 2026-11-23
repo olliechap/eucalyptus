@@ -51,6 +51,7 @@ pub fn same_bits(a: &PinData, b: &PinData) -> bool {
         | (PinData::Mask(x), PinData::Mask(y)) => x.same_bits(y),
         (PinData::PointSet(x), PinData::PointSet(y)) => x.same_bits(y),
         (PinData::Placements(x), PinData::Placements(y)) => x.same_bits(y),
+        (PinData::SplineSet(x), PinData::SplineSet(y)) => x.same_bits(y),
         (x, y) => x == y,
     }
 }
