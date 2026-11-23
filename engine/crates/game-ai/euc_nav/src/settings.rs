@@ -182,21 +182,80 @@ impl LaneSettings {
         let mut out = Self::default();
         for (key, lo, hi, slot) in [
             ("nav.lane_lookahead_s", 0.1, 5.0, &mut out.lookahead_s),
-            ("nav.lane_lookahead_min_m", 0.5, 50.0, &mut out.lookahead_min_m),
-            ("nav.lane_junction_penalty_s", 0.0, 60.0, &mut out.junction_penalty_s),
-            ("nav.lane_change_length_m", 5.0, 200.0, &mut out.change_length_m),
-            ("nav.lane_change_penalty_s", 0.0, 60.0, &mut out.change_penalty_s),
-            ("nav.lane_stop_decel_mps2", 0.5, 10.0, &mut out.stop_decel_mps2),
-            ("nav.lane_lateral_accel_mps2", 0.5, 10.0, &mut out.lateral_accel_mps2),
-            ("nav.lane_connector_step_m", 0.25, 10.0, &mut out.connector_step_m),
+            (
+                "nav.lane_lookahead_min_m",
+                0.5,
+                50.0,
+                &mut out.lookahead_min_m,
+            ),
+            (
+                "nav.lane_junction_penalty_s",
+                0.0,
+                60.0,
+                &mut out.junction_penalty_s,
+            ),
+            (
+                "nav.lane_change_length_m",
+                5.0,
+                200.0,
+                &mut out.change_length_m,
+            ),
+            (
+                "nav.lane_change_penalty_s",
+                0.0,
+                60.0,
+                &mut out.change_penalty_s,
+            ),
+            (
+                "nav.lane_stop_decel_mps2",
+                0.5,
+                10.0,
+                &mut out.stop_decel_mps2,
+            ),
+            (
+                "nav.lane_lateral_accel_mps2",
+                0.5,
+                10.0,
+                &mut out.lateral_accel_mps2,
+            ),
+            (
+                "nav.lane_connector_step_m",
+                0.25,
+                10.0,
+                &mut out.connector_step_m,
+            ),
         ] {
             if let Some(v) = num(key, lo, hi) {
                 *slot = v;
             }
         }
-        if let Some(v) = values.get("nav.lane_u_turns").and_then(SettingValue::as_bool) {
+        if let Some(v) = values
+            .get("nav.lane_u_turns")
+            .and_then(SettingValue::as_bool)
+        {
             out.u_turns = v;
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod lane_settings_tests {
+    use super::*;
+
+    #[test]
+    fn lane_settings_read_their_keys_and_keep_defaults_out_of_range() {
+        let mut values = Values::default();
+        values.set("nav.lane_lookahead_s", SettingValue::Float(1.2));
+        values.set("nav.lane_change_length_m", SettingValue::Float(1.0));
+        values.set("nav.lane_u_turns", SettingValue::Bool(true));
+        let s = LaneSettings::from_values(&values);
+        assert_eq!(s.lookahead_s, 1.2);
+        assert_eq!(s.change_length_m, 20.0);
+        assert!(s.u_turns);
+        assert_eq!(
+            LaneSettings::from_values(&Values::default()),
+            LaneSettings::default()
+        );
     }
 }

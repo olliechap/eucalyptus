@@ -163,9 +163,8 @@ impl LaneFollower {
         speed_mps: f32,
     ) -> LaneFollowTarget {
         let settings = graph.settings();
-        let look = f64::from(
-            (speed_mps.max(0.0) * settings.lookahead_s).max(settings.lookahead_min_m),
-        );
+        let look =
+            f64::from((speed_mps.max(0.0) * settings.lookahead_s).max(settings.lookahead_min_m));
         let pts = &route.points;
         let total = route.length_m;
         let first_lane = route.steps.first().map_or(LaneId::from_bits(0), |s| s.lane);
@@ -197,7 +196,18 @@ impl LaneFollower {
             }
             let ab = b.pos.relative_to(a.pos);
             let p = pos.relative_to(a.pos);
-            let (q, t) = closest(Vec3::ZERO, ab, p);
+            // The part of the segment inside the window.
+            let seg = b.along_m - a.along_m;
+            let (t_lo, t_hi) = if seg > 0.0 {
+                (
+                    ((lo - a.along_m) / seg).clamp(0.0, 1.0) as f32,
+                    ((hi - a.along_m) / seg).clamp(0.0, 1.0) as f32,
+                )
+            } else {
+                (0.0, 1.0)
+            };
+            let t = closest(Vec3::ZERO, ab, p).1.clamp(t_lo, t_hi);
+            let q = ab * t;
             let d = (p - q).length();
             if best.is_none_or(|x| d < x.0) {
                 let flat = Vec3::new(ab.x, 0.0, ab.z).normalize_or_zero();
@@ -206,7 +216,12 @@ impl LaneFollower {
                 let side = off.x * -flat.z + off.z * flat.x;
                 let horizontal = off.length();
                 let signed = if side < 0.0 { -horizontal } else { horizontal };
-                best = Some((d, a.along_m + f64::from(t) * (b.along_m - a.along_m), signed, i));
+                best = Some((
+                    d,
+                    a.along_m + f64::from(t) * (b.along_m - a.along_m),
+                    signed,
+                    i,
+                ));
             }
         }
         let (_, along, cross, seg) = best.unwrap_or((0.0, self.along_m, 0.0, 0));
@@ -215,10 +230,7 @@ impl LaneFollower {
         let remaining = (total - along).max(0.0);
         let target = route.point_at(along + look);
         let decel = f64::from(settings.stop_decel_mps2);
-        let max_limit = pts
-            .iter()
-            .map(|p| p.speed_limit_mps)
-            .fold(0.0f32, f32::max);
+        let max_limit = pts.iter().map(|p| p.speed_limit_mps).fold(0.0f32, f32::max);
         let horizon = f64::from(max_limit).powi(2) / (2.0 * decel) + look;
         let mut speed = pts[seg].speed_limit_mps.min(pts[seg + 1].speed_limit_mps);
         for p in &pts[seg + 1..] {
@@ -234,7 +246,13 @@ impl LaneFollower {
             .signals
             .iter()
             .find(|s| s.along_m >= along - 1.0)
-            .map(|s| (s.slot, graph.signal_state(s.slot), (s.along_m - along) as f32));
+            .map(|s| {
+                (
+                    s.slot,
+                    graph.signal_state(s.slot),
+                    (s.along_m - along) as f32,
+                )
+            });
         LaneFollowTarget {
             target,
             target_speed_mps: if arrived { 0.0 } else { speed },
@@ -289,7 +307,11 @@ fn bezier(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
 }
 
 /// Builds a route's path from its steps. `cost_s` is the search's cost.
-pub(crate) fn flatten_route(graph: &LaneGraph, steps: Vec<LaneRouteStep>, cost_s: f32) -> LaneRoute {
+pub(crate) fn flatten_route(
+    graph: &LaneGraph,
+    steps: Vec<LaneRouteStep>,
+    cost_s: f32,
+) -> LaneRoute {
     let mut b = PathBuilder { points: Vec::new() };
     let mut signals_at: Vec<(usize, SignalSlotId)> = Vec::new();
     let mut eta = 0.0f32;
@@ -351,7 +373,9 @@ pub(crate) fn flatten_route(graph: &LaneGraph, steps: Vec<LaneRouteStep>, cost_s
     let advised: Vec<f32> = (0..pts.len())
         .map(|i| {
             let r = radius_at(&pts, i);
-            let curve = (f64::from(lateral) * r).sqrt().min(f64::from(MAX_ADVISED_MPS)) as f32;
+            let curve = (f64::from(lateral) * r)
+                .sqrt()
+                .min(f64::from(MAX_ADVISED_MPS)) as f32;
             pts[i].speed_limit_mps.min(curve)
         })
         .collect();
@@ -388,9 +412,7 @@ fn radius_at(pts: &[RoutePoint], i: usize) -> f64 {
         .iter()
         .rev()
         .find(|p| at - p.along_m >= CURVE_SPAN_M);
-    let after = pts[i + 1..]
-        .iter()
-        .find(|p| p.along_m - at >= CURVE_SPAN_M);
+    let after = pts[i + 1..].iter().find(|p| p.along_m - at >= CURVE_SPAN_M);
     let (Some(a), Some(c)) = (before, after) else {
         return f64::INFINITY;
     };
@@ -405,4 +427,95 @@ fn radius_at(pts: &[RoutePoint], i: usize) -> f64 {
     let (dx, dz) = (cx - ax, cz - az);
     let lac = (dx * dx + dz * dz).sqrt();
     la * lc * lac / (2.0 * cross.abs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lane::{ChunkLane, LaneChunk, LaneCost, LaneKey, LaneKind};
+    use crate::LaneSettings;
+    use euc_math::DVec3;
+
+    /// One lane bent into a hairpin: 40 m east, a half circle of radius 3 m, 40 m back west.
+    fn hairpin() -> (LaneGraph, LaneId) {
+        let mut points: Vec<Vec3> = (0..=20)
+            .map(|i| Vec3::new(2.0 * i as f32, 0.0, 0.0))
+            .collect();
+        for k in 1..24 {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * k as f32 / 24.0;
+            points.push(Vec3::new(40.0 + 3.0 * a.cos(), 0.0, 3.0 + 3.0 * a.sin()));
+        }
+        points.extend((0..=20).rev().map(|i| Vec3::new(2.0 * i as f32, 0.0, 6.0)));
+        let mut g = LaneGraph::new(LaneSettings::default());
+        g.insert_chunk(LaneChunk {
+            key: LaneChunkKey(1),
+            origin: WorldPos(DVec3::new(1000.0, 0.0, 1000.0)),
+            lanes: vec![ChunkLane {
+                key: LaneKey {
+                    road: 1,
+                    lane: 0,
+                    reverse: false,
+                },
+                kind: LaneKind::Car,
+                width_m: 3.5,
+                speed_limit_mps: 10.0,
+                s_entry_m: 0.0,
+                s_exit_m: 89.4,
+                points,
+                left: None,
+                right: None,
+            }],
+            connectors: vec![],
+            junctions: vec![],
+        })
+        .unwrap();
+        let id = g.lanes().next().unwrap().0;
+        (g, id)
+    }
+
+    #[test]
+    fn the_follower_keeps_to_its_own_leg_of_a_hairpin() {
+        let (g, id) = hairpin();
+        let route = g
+            .route((id, 0.0), (id, 100.0), &LaneCost::default())
+            .unwrap();
+        assert!((route.length_m - 89.4).abs() < 0.1, "{}", route.length_m);
+        let at = |x: f64, z: f64| WorldPos(DVec3::new(1000.0 + x, 0.0, 1000.0 + z));
+        // Nearer the return leg than the outward one: a search of the whole route takes the
+        // return leg; a follower that has driven 18 m stays on the outward leg.
+        let pos = at(20.0, 3.2);
+        let whole = lane_follow_target(&g, &route, pos, 5.0);
+        assert!(
+            (whole.along_m - (route.length_m - 20.0)).abs() < 0.01,
+            "{}",
+            whole.along_m
+        );
+        let mut follower = LaneFollower::new();
+        follower.target(&g, &route, at(18.0, 0.0), 5.0);
+        let t = follower.target(&g, &route, pos, 5.0);
+        assert!((t.along_m - 20.0).abs() < 0.01, "{}", t.along_m);
+        assert!((t.cross_track_m.abs() - 3.2).abs() < 0.01);
+        // Looking ahead max(0.8 s × 5 m/s, 4 m) = 4 m.
+        let ahead = t.target.relative_to(at(24.0, 0.0));
+        assert!(ahead.length() < 0.01);
+        assert!(!t.arrived);
+    }
+
+    #[test]
+    fn the_advised_speed_slows_for_the_bend_and_stops_at_the_end() {
+        let (g, id) = hairpin();
+        let route = g
+            .route((id, 0.0), (id, 100.0), &LaneCost::default())
+            .unwrap();
+        let at = |x: f64, z: f64| WorldPos(DVec3::new(1000.0 + x, 0.0, 1000.0 + z));
+        let mut follower = LaneFollower::new();
+        let far = follower.target(&g, &route, at(2.0, 0.0), 10.0);
+        assert_eq!(far.target_speed_mps, 10.0);
+        let near = follower.target(&g, &route, at(38.0, 0.0), 10.0);
+        assert!(near.target_speed_mps < 6.0, "{}", near.target_speed_mps);
+        let mut end = LaneFollower::new();
+        let last = end.target(&g, &route, at(0.2, 6.0), 1.0);
+        assert!(last.arrived);
+        assert_eq!(last.target_speed_mps, 0.0);
+    }
 }

@@ -403,20 +403,20 @@ mod tests {
             LaneChunk::decode(&b)
         };
         for (at, value) in [
-            (0, b'X'),   // magic
-            (4, 9),      // version
-            (6, 1),      // reserved
-            (40, 200),   // lane count past the chunk
-            (44, 200),   // connector count past the chunk
-            (48, 200),   // junction count past the chunk
-            (57, 2),     // reverse flag
-            (58, 7),     // lane kind
-            (59, 1),     // lane padding
-            (63, 0xFF),  // width becomes NaN
-            (75, 0xC1),  // s_exit becomes negative
-            (76, 5),     // left neighbour out of range
-            (80, 1),     // point count 1
-            (80, 0xFF),  // point count past the chunk
+            (0, b'X'),  // magic
+            (4, 9),     // version
+            (6, 1),     // reserved
+            (40, 200),  // lane count past the chunk
+            (44, 200),  // connector count past the chunk
+            (48, 200),  // junction count past the chunk
+            (57, 2),    // reverse flag
+            (58, 7),    // lane kind
+            (59, 1),    // lane padding
+            (63, 0xFF), // width becomes NaN
+            (75, 0xC1), // s_exit becomes negative
+            (76, 5),    // left neighbour out of range
+            (80, 1),    // point count 1
+            (80, 0xFF), // point count past the chunk
         ] {
             assert!(
                 matches!(damaged(at, value), Err(NavError::BadLaneChunk(_))),

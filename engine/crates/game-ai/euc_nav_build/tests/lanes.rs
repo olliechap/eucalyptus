@@ -51,7 +51,7 @@ fn runs(
     s0: f32,
     span: (f32, f32),
     lanes: &[LaneSpec],
-    out: &mut Vec<LaneCellInput>,
+    out: &mut [LaneCellInput],
 ) {
     let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
     let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
@@ -144,14 +144,38 @@ fn block() -> Vec<LaneCellInput> {
     let two = [car(-1.75, Backward), car(1.75, Forward)];
     // The avenue runs east along z = 64 through both junctions.
     for span in [(0.0, 64.0 - R), (64.0 + R, 192.0 - R), (192.0 + R, 256.0)] {
-        runs(AVENUE, (0.0, 64.0), (256.0, 64.0), 0.0, span, &avenue, &mut cells);
+        runs(
+            AVENUE,
+            (0.0, 64.0),
+            (256.0, 64.0),
+            0.0,
+            span,
+            &avenue,
+            &mut cells,
+        );
     }
     // The cross street runs south to north along x = 64.
     for span in [(0.0, 64.0 - R), (64.0 + R, 128.0)] {
-        runs(CROSS, (64.0, 0.0), (64.0, 128.0), 0.0, span, &two, &mut cells);
+        runs(
+            CROSS,
+            (64.0, 0.0),
+            (64.0, 128.0),
+            0.0,
+            span,
+            &two,
+            &mut cells,
+        );
     }
     // The side street leaves the T junction to the north.
-    runs(SIDE, (192.0, 64.0), (192.0, 128.0), 0.0, (R, 64.0), &two, &mut cells);
+    runs(
+        SIDE,
+        (192.0, 64.0),
+        (192.0, 128.0),
+        0.0,
+        (R, 64.0),
+        &two,
+        &mut cells,
+    );
     let arm = |road, s_m| JunctionArmInput { road, s_m };
     cells[0].junctions.push(JunctionInput {
         id: J_FOUR,
@@ -202,7 +226,12 @@ fn lane(g: &LaneGraph, road: u32, index: u8, reverse: bool, s_entry_m: f32) -> L
 }
 
 fn key_text(k: LaneKey) -> String {
-    format!("r{}.{}{}", k.road, k.lane, if k.reverse { "b" } else { "f" })
+    format!(
+        "r{}.{}{}",
+        k.road,
+        k.lane,
+        if k.reverse { "b" } else { "f" }
+    )
 }
 
 fn golden_text(chunks: &[LaneChunk]) -> String {
@@ -281,14 +310,19 @@ fn the_block_is_wired_as_drawn() {
     let chunks = cook();
     assert_eq!(chunks.len(), 2);
     let all = |f: &dyn Fn(&ChunkConnector) -> bool| {
-        chunks.iter().flat_map(|c| &c.connectors).filter(|c| f(c)).count()
+        chunks
+            .iter()
+            .flat_map(|c| &c.connectors)
+            .filter(|c| f(c))
+            .count()
     };
     // Sidewalks get no connectors; buses join the car lanes.
     assert_eq!(all(&|c| c.from.lane == 5 && c.from.road == AVENUE), 0);
     assert!(all(&|c| c.from.lane == 4 && c.from.road == AVENUE) > 0);
     // No U-turns by default.
     assert_eq!(
-        all(&|c| c.from.road == c.to.road && c.from.reverse != c.to.reverse
+        all(&|c| c.from.road == c.to.road
+            && c.from.reverse != c.to.reverse
             && (c.from_s_m - c.to_s_m).abs() < 0.01),
         0
     );
@@ -324,7 +358,9 @@ fn the_block_is_wired_as_drawn() {
 /// A seeded shuffle, so the test needs no RNG crate.
 fn shuffle<T>(v: &mut [T], seed: &mut u64) {
     for i in (1..v.len()).rev() {
-        *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let j = ((*seed >> 33) as usize) % (i + 1);
         v.swap(i, j);
     }
@@ -384,7 +420,9 @@ fn a_route_turns_through_the_junction_and_changes_lane_to_do_it() {
     let route = g.route((from, 1.0), (to, 40.0), &cars()).unwrap();
     let vias: Vec<RouteVia> = route.steps.iter().map(|s| s.via).collect();
     assert_eq!(
-        vias.iter().filter(|v| matches!(v, RouteVia::Junction { .. })).count(),
+        vias.iter()
+            .filter(|v| matches!(v, RouteVia::Junction { .. }))
+            .count(),
         2
     );
     assert_eq!(vias.iter().filter(|v| **v == RouteVia::Change).count(), 1);
@@ -443,7 +481,10 @@ fn routes_respect_kinds_width_and_turn_radius() {
         width_m: 4.0,
         ..cars()
     };
-    assert_eq!(g.route((from, 1.0), (to, 40.0), &wide), Err(NavError::NoLaneRoute));
+    assert_eq!(
+        g.route((from, 1.0), (to, 40.0), &wide),
+        Err(NavError::NoLaneRoute)
+    );
     // A turning circle larger than the corner allows straight on but not the turn.
     let stiff = LaneCost {
         min_turn_radius_m: 100.0,
@@ -472,9 +513,17 @@ fn a_red_signal_or_congestion_reroutes_or_costs() {
         g.set_congestion(*id, 60.0);
     }
     let jammed = g.route((from, 1.0), (to, 40.0), &cars()).unwrap();
-    assert!(jammed.lanes().all(|id| !used.contains(&id)), "{:?}", jammed.steps);
+    assert!(
+        jammed.lanes().all(|id| !used.contains(&id)),
+        "{:?}",
+        jammed.steps
+    );
     assert_eq!(
-        jammed.steps.iter().filter(|s| s.via == RouteVia::Change).count(),
+        jammed
+            .steps
+            .iter()
+            .filter(|s| s.via == RouteVia::Change)
+            .count(),
         1
     );
     assert_ne!(
@@ -516,7 +565,8 @@ fn cells_join_in_any_order_and_part_cleanly() {
     let route_len = |g: &LaneGraph| {
         let from = lane(g, AVENUE, 2, false, 0.0);
         let to = lane(g, AVENUE, 3, false, 192.0 + R);
-        g.route((from, 1.0), (to, 40.0), &cars()).map(|r| r.length_m)
+        g.route((from, 1.0), (to, 40.0), &cars())
+            .map(|r| r.length_m)
     };
     let joined = route_len(&g).unwrap();
     assert_eq!(joined, route_len(&graph()).unwrap());
@@ -550,7 +600,10 @@ fn cells_join_in_any_order_and_part_cleanly() {
     // A chunk whose lanes another chunk already holds is refused, and nothing changes.
     let mut copy = chunks[0].clone();
     copy.key = LaneChunkKey(0xC);
-    assert!(matches!(g.insert_chunk(copy), Err(NavError::BadLaneChunk(_))));
+    assert!(matches!(
+        g.insert_chunk(copy),
+        Err(NavError::BadLaneChunk(_))
+    ));
     assert_eq!(g.lane_count(), lanes);
 }
 
@@ -580,7 +633,7 @@ fn nearest_lane_finds_the_lane_going_your_way() {
     // heading east picks the inner eastbound lane.
     let pos = WorldPos(DVec3::new(20.0, 0.0, 63.0));
     let (west, _) = g.nearest_lane(pos, Vec3::ZERO, LaneKindMask::ALL).unwrap();
-    assert_eq!(g.lane(west).unwrap().key().reverse, true);
+    assert!(g.lane(west).unwrap().key().reverse);
     let (east, off) = g
         .nearest_lane(pos, Vec3::X, LaneKindMask::of(LaneKind::Car))
         .unwrap();
@@ -649,7 +702,12 @@ fn the_follower_drives_every_route_with_zero_lane_departures() {
         .map(|(id, _)| *id)
         .filter(|id| g.successors(*id).is_empty())
         .collect();
-    assert!(starts.len() >= 6 && ends.len() >= 6, "{} {}", starts.len(), ends.len());
+    assert!(
+        starts.len() >= 6 && ends.len() >= 6,
+        "{} {}",
+        starts.len(),
+        ends.len()
+    );
     let mut driven = 0;
     let mut worst: f32 = 0.0;
     for &s in &starts {
@@ -684,7 +742,12 @@ fn the_follower_drives_every_route_with_zero_lane_departures() {
                 }
                 car.step(&t);
                 ticks += 1.0;
-                assert!(ticks < limit, "did not arrive: {} of {} m", t.along_m, route.length_m);
+                assert!(
+                    ticks < limit,
+                    "did not arrive: {} of {} m",
+                    t.along_m,
+                    route.length_m
+                );
             }
             driven += 1;
         }

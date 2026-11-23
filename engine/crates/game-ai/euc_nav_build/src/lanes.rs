@@ -95,12 +95,20 @@ fn finite(v: Vec3) -> bool {
 fn check(cell: &LaneCellInput) -> Result<(), NavError> {
     let o = cell.origin.0;
     if !(o.x.is_finite() && o.y.is_finite() && o.z.is_finite()) {
-        return Err(bad(format!("lane cell {:#x}: origin is not a number", cell.chunk.0)));
+        return Err(bad(format!(
+            "lane cell {:#x}: origin is not a number",
+            cell.chunk.0
+        )));
     }
     for run in &cell.runs {
-        let name = format!("lane cell {:#x} road {} lane {}", cell.chunk.0, run.road, run.lane);
+        let name = format!(
+            "lane cell {:#x} road {} lane {}",
+            cell.chunk.0, run.road, run.lane
+        );
         if run.points.len() < 2 || !run.points.iter().all(|p| finite(*p)) {
-            return Err(bad(format!("{name}: fewer than two points, or one is not a number")));
+            return Err(bad(format!(
+                "{name}: fewer than two points, or one is not a number"
+            )));
         }
         if !(run.width_m > 0.0
             && run.width_m.is_finite()
@@ -154,7 +162,10 @@ fn midpoint(points: &[Vec3]) -> (Vec3, Vec3) {
         d += seg;
     }
     let n = points.len();
-    (points[n - 1], (points[n - 1] - points[n - 2]).normalize_or_zero())
+    (
+        points[n - 1],
+        (points[n - 1] - points[n - 2]).normalize_or_zero(),
+    )
 }
 
 /// Right of travel, flat, with y up.
@@ -200,7 +211,11 @@ fn cell_lanes(cell: &LaneCellInput) -> Result<Vec<ChunkLane>, NavError> {
         }
         let mut make = |reverse: bool| {
             let (s_entry_m, s_exit_m, points) = if reverse {
-                (run.s_end_m, run.s_start_m, points.iter().rev().copied().collect())
+                (
+                    run.s_end_m,
+                    run.s_start_m,
+                    points.iter().rev().copied().collect(),
+                )
             } else {
                 (run.s_start_m, run.s_end_m, points.clone())
             };
@@ -241,7 +256,10 @@ fn cell_lanes(cell: &LaneCellInput) -> Result<Vec<ChunkLane>, NavError> {
         }
     }
     if lanes.len() > usize::from(u16::MAX) {
-        return Err(bad(format!("lane cell {:#x}: more than 65,535 lanes", cell.chunk.0)));
+        return Err(bad(format!(
+            "lane cell {:#x}: more than 65,535 lanes",
+            cell.chunk.0
+        )));
     }
     Ok(lanes)
 }
@@ -253,7 +271,12 @@ fn link_neighbours(lanes: &mut [ChunkLane]) {
     for (i, l) in lanes.iter().enumerate() {
         if l.kind.road_group().is_some() {
             groups
-                .entry((l.key.road, l.key.reverse, s_cm(l.s_entry_m), s_cm(l.s_exit_m)))
+                .entry((
+                    l.key.road,
+                    l.key.reverse,
+                    s_cm(l.s_entry_m),
+                    s_cm(l.s_exit_m),
+                ))
                 .or_default()
                 .push(i);
         }
@@ -263,8 +286,8 @@ fn link_neighbours(lanes: &mut [ChunkLane]) {
         for &a in members {
             let (p, dir) = midpoint(&lanes[a].points);
             let right = right_of(dir);
-            let (mut left_best, mut right_best): (Option<(f32, usize)>, Option<(f32, usize)>) =
-                (None, None);
+            let mut left_best: Option<(f32, usize)> = None;
+            let mut right_best: Option<(f32, usize)> = None;
             for &b in members {
                 if a == b || lanes[a].kind.road_group() != lanes[b].kind.road_group() {
                     continue;
@@ -304,7 +327,9 @@ fn min_radius(p: [Vec3; 4]) -> f32 {
     for k in 0..=MEASURE_SAMPLES {
         let t = k as f32 / MEASURE_SAMPLES as f32;
         let u = 1.0 - t;
-        let d1 = (p[1] - p[0]) * (3.0 * u * u) + (p[2] - p[1]) * (6.0 * u * t) + (p[3] - p[2]) * (3.0 * t * t);
+        let d1 = (p[1] - p[0]) * (3.0 * u * u)
+            + (p[2] - p[1]) * (6.0 * u * t)
+            + (p[3] - p[2]) * (3.0 * t * t);
         let d2 = (p[2] - p[1] * 2.0 + p[0]) * (6.0 * u) + (p[3] - p[2] * 2.0 + p[1]) * (6.0 * t);
         let speed2 = d1.x * d1.x + d1.z * d1.z;
         let cross = (d1.x * d2.z - d1.z * d2.x).abs();
@@ -351,6 +376,9 @@ fn turn(d_in: Vec3, d_out: Vec3) -> Turn {
         Turn::Straight
     }
 }
+
+/// A lane by its chunk and index in it.
+type LaneAt = (usize, usize);
 
 /// Every lane, world-wide, by `(key, s in cm)` of one of its ends: (cell, lane).
 type EndIndex = BTreeMap<(LaneKey, i64), (usize, usize)>;
@@ -443,7 +471,7 @@ pub fn cook_lane_chunks(
                 ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
                 ranked.into_iter().map(|(_, _, at)| at).collect::<Vec<_>>()
             };
-            let arms: Vec<(Vec<(usize, usize)>, Vec<(usize, usize)>)> = j
+            let arms: Vec<(Vec<LaneAt>, Vec<LaneAt>)> = j
                 .arms
                 .iter()
                 .map(|a| {
@@ -481,25 +509,26 @@ pub fn cook_lane_chunks(
                         if n == 0 || m == 0 {
                             continue;
                         }
-                        let pairs = match turn(world_end(inc[0], true).1, world_end(out[0], false).1) {
-                            Turn::Straight => {
-                                let mut pairs = BTreeSet::new();
-                                for i in 0..n {
-                                    pairs.insert((i, i * m / n));
+                        let pairs =
+                            match turn(world_end(inc[0], true).1, world_end(out[0], false).1) {
+                                Turn::Straight => {
+                                    let mut pairs = BTreeSet::new();
+                                    for i in 0..n {
+                                        pairs.insert((i, i * m / n));
+                                    }
+                                    for k in 0..m {
+                                        pairs.insert((k * n / m, k));
+                                    }
+                                    pairs
                                 }
-                                for k in 0..m {
-                                    pairs.insert((k * n / m, k));
+                                // Turns come from the lanes on their own side, leftmost to leftmost
+                                // or rightmost to rightmost, so turning lanes never cross.
+                                Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
+                                Turn::Right => {
+                                    let k = n.min(m);
+                                    (0..k).map(|i| (n - k + i, m - k + i)).collect()
                                 }
-                                pairs
-                            }
-                            // Turns come from the lanes on their own side, leftmost to leftmost
-                            // or rightmost to rightmost, so turning lanes never cross.
-                            Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
-                            Turn::Right => {
-                                let k = n.min(m);
-                                (0..k).map(|i| (n - k + i, m - k + i)).collect()
-                            }
-                        };
+                            };
                         for (i, k) in pairs {
                             let (from, to) = (inc[i], out[k]);
                             if from == to {
@@ -514,7 +543,8 @@ pub fn cook_lane_chunks(
                                 d3,
                                 step_m,
                             );
-                            let (fl, tl) = (&chunks[from.0].lanes[from.1], &chunks[to.0].lanes[to.1]);
+                            let (fl, tl) =
+                                (&chunks[from.0].lanes[from.1], &chunks[to.0].lanes[to.1]);
                             connectors.push(ChunkConnector {
                                 from: fl.key,
                                 from_s_m: fl.s_exit_m,
@@ -553,13 +583,7 @@ mod tests {
 
     #[test]
     fn a_straight_curve_has_the_straight_radius_and_a_quarter_turn_a_round_one() {
-        let (pts, r) = curve(
-            Vec3::ZERO,
-            Vec3::X,
-            Vec3::new(10.0, 0.0, 0.0),
-            Vec3::X,
-            1.0,
-        );
+        let (pts, r) = curve(Vec3::ZERO, Vec3::X, Vec3::new(10.0, 0.0, 0.0), Vec3::X, 1.0);
         assert_eq!(r, STRAIGHT_RADIUS_M);
         assert_eq!(pts.len(), 11);
         let (_, r) = curve(

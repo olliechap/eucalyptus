@@ -244,7 +244,9 @@ impl LaneChunk {
         let mut entries = BTreeSet::new();
         for lane in &self.lanes {
             if lane.points.len() < 2 || !lane.points.iter().all(|p| finite3(*p)) {
-                return Err(bad("a lane has fewer than two points or a point that is not a number"));
+                return Err(bad(
+                    "a lane has fewer than two points or a point that is not a number",
+                ));
             }
             if polyline_length(&lane.points) <= 0.0 {
                 return Err(bad("a lane has no length"));
@@ -275,7 +277,9 @@ impl LaneChunk {
         }
         for c in &self.connectors {
             if c.points.len() < 2 || !c.points.iter().all(|p| finite3(*p)) {
-                return Err(bad("a connector has fewer than two points or a point that is not a number"));
+                return Err(bad(
+                    "a connector has fewer than two points or a point that is not a number",
+                ));
             }
             if !(c.min_radius_m > 0.0
                 && c.min_radius_m.is_finite()
@@ -381,7 +385,11 @@ impl Lane {
         };
         let (a, b) = (self.points[i], self.points[i + 1]);
         let seg = self.dist[i + 1] - self.dist[i];
-        let t = if seg > 0.0 { (d - self.dist[i]) / seg } else { 0.0 };
+        let t = if seg > 0.0 {
+            (d - self.dist[i]) / seg
+        } else {
+            0.0
+        };
         (a.lerp(b, t.clamp(0.0, 1.0)), (b - a).normalize_or_zero())
     }
 
@@ -570,12 +578,12 @@ impl LaneGraph {
         let replaced = self.chunks.get(&chunk.key);
         for lane in &chunk.lanes {
             let key = (lane.key, s_cm(lane.s_entry_m));
-            if let Some(slot) = self.entries.get(&key) {
-                if !replaced.is_some_and(|c| c.slots.contains(slot)) {
-                    return Err(NavError::BadLaneChunk(
-                        "a lane is already loaded from another chunk",
-                    ));
-                }
+            if let Some(slot) = self.entries.get(&key)
+                && !replaced.is_some_and(|c| c.slots.contains(slot))
+            {
+                return Err(NavError::BadLaneChunk(
+                    "a lane is already loaded from another chunk",
+                ));
             }
         }
         let loaded = self.lane_count() - replaced.map_or(0, |c| c.slots.len());
@@ -606,8 +614,7 @@ impl LaneGraph {
                 d += (w[1] - w[0]).length();
                 dist.push(d);
             }
-            self.entries
-                .insert((lane.key, s_cm(lane.s_entry_m)), slot);
+            self.entries.insert((lane.key, s_cm(lane.s_entry_m)), slot);
             self.exits.insert((lane.key, s_cm(lane.s_exit_m)), slot);
             self.slots[slot as usize].lane = Some(Lane {
                 key: lane.key,
@@ -696,23 +703,21 @@ impl LaneGraph {
         for list in &mut self.successors {
             list.clear();
         }
-        for a in &mut self.approach {
-            *a = None;
-        }
+        self.approach.fill(None);
         let mut max_speed: f32 = MIN_ROUTE_SPEED_MPS;
         for (slot, s) in self.slots.iter().enumerate() {
             let Some(lane) = &s.lane else { continue };
             max_speed = max_speed.max(lane.speed_limit_mps);
-            if let Some(next) = find_near(&self.entries, lane.key, lane.s_exit_m) {
-                if next as usize != slot {
-                    self.successors[slot].push(LaneConnector {
-                        to: LaneId::new(next, self.slots[next as usize].generation),
-                        kind: ConnectorKind::Continue,
-                        length_m: 0.0,
-                        min_radius_m: 10_000.0,
-                        curve: None,
-                    });
-                }
+            if let Some(next) = find_near(&self.entries, lane.key, lane.s_exit_m)
+                && next as usize != slot
+            {
+                self.successors[slot].push(LaneConnector {
+                    to: LaneId::new(next, self.slots[next as usize].generation),
+                    kind: ConnectorKind::Continue,
+                    length_m: 0.0,
+                    min_radius_m: 10_000.0,
+                    curve: None,
+                });
             }
         }
         for (key, chunk) in &self.chunks {
@@ -945,7 +950,9 @@ impl LaneGraph {
             }
             if !changed {
                 for side in [lane.left, lane.right].into_iter().flatten() {
-                    let Some(t) = self.slot_of(side) else { continue };
+                    let Some(t) = self.slot_of(side) else {
+                        continue;
+                    };
                     if !usable(t) {
                         continue;
                     }
