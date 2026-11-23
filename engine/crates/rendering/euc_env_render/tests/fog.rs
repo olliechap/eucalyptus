@@ -228,14 +228,25 @@ impl Rig {
         .expect("instance")
     }
 
-    /// Waits for every material pipeline, then renders `view` twice so instances are bound.
+    /// Waits for every material pipeline and renders `view` until a frame draws every
+    /// material volume with its own pipeline (no `standard.volume` fallback), so instances
+    /// are bound however slowly the pipelines compiled.
     fn settle(&mut self, view: &View) {
-        if let Some(runtime) = &self.materials {
-            runtime.lock().unwrap().wait_idle(Duration::from_secs(120));
-        }
         for _ in 0..2 {
             self.frame(std::slice::from_ref(view));
         }
+        let Some(runtime) = self.materials.clone() else {
+            return;
+        };
+        for _ in 0..60 {
+            runtime.lock().unwrap().wait_idle(Duration::from_secs(120));
+            let before = self.env.fog_material_fallbacks();
+            self.frame(std::slice::from_ref(view));
+            if self.env.fog_material_fallbacks() == before {
+                return;
+            }
+        }
+        panic!("material volumes still draw standard.volume after 60 frames");
     }
 
     fn add_box(&mut self, center: Vec3, size: Vec3) {
@@ -844,7 +855,13 @@ fn material_volumes_match_the_cpu_twin() {
     rig.env.set_fog_media(Some(media));
     rig.env.set_fog_volumes(volumes.to_vec());
     rig.settle(&view);
+    let before = rig.env.fog_material_fallbacks();
     rig.frame(std::slice::from_ref(&view));
+    assert_eq!(
+        rig.env.fog_material_fallbacks(),
+        before,
+        "the material's own pipeline drew"
+    );
     let material = Medium {
         density: 0.04,
         albedo,
