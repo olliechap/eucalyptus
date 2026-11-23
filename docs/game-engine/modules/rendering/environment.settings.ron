@@ -80,6 +80,7 @@
             player: Machine,
             cost: [Gpu, Vram],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
