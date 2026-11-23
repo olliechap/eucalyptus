@@ -227,7 +227,9 @@ pub struct ClientReplicationStats {
     pub bytes_by_class: Vec<ByteCount>,
     pub bytes_by_component: Vec<ByteCount>,
     /// The [`TOP_ENTITIES`] entities with the most snapshot bytes a second, largest first, then
-    /// by entity (REPL-37). An entity's count restarts when its id is reused.
+    /// by entity (REPL-37). An entity's count restarts when its id is reused. Kept only in
+    /// `tools` builds, where it costs 16 bytes a client for each entity index up to the highest
+    /// one sent to that client; empty without `tools`.
     pub bytes_by_entity_top20: Vec<EntityBytes>,
     pub mean_staleness_ms: f32,
     /// The fraction of sends that hit the byte budget.

@@ -85,8 +85,9 @@ pub enum Fault {
     MovedCopy { client: usize },
     /// One client gets a clean link instead of the configured one.
     CleanLinkFor { client: usize },
-    /// One client's copy of its own weapon's `NetWeapon` gets seven more rounds after everyone
-    /// has stood still, outside prediction; its pawn's position stays right (VER-13, N2).
+    /// The first `NetWeapon` in one client's world (whichever its query returns first, not
+    /// necessarily its own weapon) gets seven more rounds after everyone has stood still,
+    /// outside prediction; its pawn's position stays right (VER-13, N2).
     CorruptedWeapon { client: usize },
     /// The server clears one client's fire button from the first press after T0 to its
     /// release, after taking the input and before gameplay reads it: the frames arrive, so no

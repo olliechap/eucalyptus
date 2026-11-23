@@ -185,20 +185,28 @@ struct Bandwidth {
     by_class: Vec<u64>,
     by_component: Vec<u64>,
     /// Bits by entity index, with the id they count for (REPL-37): a reused index starts over.
+    /// Under `tools` only (PR #630 review S3): 16 bytes a slot up to the highest index sent to
+    /// the client, about 1 MB a client at 60,000 indices, so a shipping server keeps none.
+    #[cfg(feature = "tools")]
     by_entity: Vec<(NetEntity, u64)>,
 }
 
 impl Bandwidth {
     fn add(&mut self, net: NetEntity, class: Option<NetClass>, body: Body, parts: &[(u16, u32)]) {
-        let i = net.index() as usize;
-        if self.by_entity.len() <= i {
-            self.by_entity.resize(i + 1, (NetEntity::from_bits(0), 0));
+        #[cfg(feature = "tools")]
+        {
+            let i = net.index() as usize;
+            if self.by_entity.len() <= i {
+                self.by_entity.resize(i + 1, (NetEntity::from_bits(0), 0));
+            }
+            let slot = &mut self.by_entity[i];
+            if slot.0 != net {
+                *slot = (net, 0);
+            }
+            slot.1 += u64::from(body.bits);
         }
-        let slot = &mut self.by_entity[i];
-        if slot.0 != net {
-            *slot = (net, 0);
-        }
-        slot.1 += u64::from(body.bits);
+        #[cfg(not(feature = "tools"))]
+        let _ = net;
         if let Some(c) = class {
             let i = usize::from(c.index());
             if self.by_class.len() <= i {
@@ -925,7 +933,10 @@ impl ReplicationServer {
                 },
                 per_send,
             ),
+            #[cfg(feature = "tools")]
             bytes_by_entity_top20: top_entities(&view.bandwidth.by_entity, per_send),
+            #[cfg(not(feature = "tools"))]
+            bytes_by_entity_top20: Vec::new(),
         })
     }
 
@@ -4969,9 +4980,8 @@ pub struct EncodedComponent<'a> {
     pub bytes: &'a [u8],
 }
 
-/// `bits` by index as named byte counts a second, by `per_send` (bits over the sends), largest
-/// first, then by name; zero entries and unnamed indices left out (REPL-11).
 /// The [`crate::TOP_ENTITIES`] entities with the most bits, as bytes by `per_send`.
+#[cfg(feature = "tools")]
 fn top_entities(
     bits: &[(NetEntity, u64)],
     per_send: impl Fn(f64) -> f64,
@@ -4987,6 +4997,8 @@ fn top_entities(
         .collect()
 }
 
+/// `bits` by index as named byte counts a second, by `per_send` (bits over the sends), largest
+/// first, then by name; zero entries and unnamed indices left out (REPL-11).
 fn named(
     bits: &[u64],
     name: impl Fn(usize) -> Option<String>,

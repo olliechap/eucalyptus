@@ -85,7 +85,8 @@ impl ReplayPlayer {
 
     /// Opens `source` for playback, replacing any file open now. The next tick starts it at
     /// its first recorded tick, unless a seek or a pause comes first. A file that is refused
-    /// leaves no file open, applies nothing, and is kept as [`Self::last_error`].
+    /// leaves no file open, applies nothing, and is kept as [`Self::last_error`]; the client
+    /// keeps the state the last file left in its world.
     pub fn open(&mut self, source: ReplaySource) -> Result<(), ReplicationError> {
         self.reader = None;
         self.seek = None;
