@@ -16,6 +16,11 @@
 //! edges; chunks differ by their hashes. Each point keeps at most one rule's plant: one 16-bit
 //! draw is compared with the running sum of the rules' chances there, so rules share points and
 //! never stack.
+//!
+//! A rule can keep plants off roads, rivers, paths or rails, or grow them along one, by its
+//! spline-distance curve (TERR-19): the tile view carries each sample's distance to the nearest
+//! spline edge of each kind, in quarter metres up to [`MAX_GROUND_COVER_SPLINE_M`], computed on
+//! the CPU from [`GroundCoverSplines`] and uploaded like the slopes.
 
 use std::sync::OnceLock;
 
@@ -24,7 +29,7 @@ use euc_math::{mix64, DVec3, Vec3, WorldPos};
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    DensityCurve, FoliageTier, FoliageType, HeightfieldTile, ScatterRule, TerrainError,
+    DensityCurve, FoliageTier, FoliageType, HeightfieldTile, ScatterRule, SplineKind, TerrainError,
     MAX_CURVE_POINTS, MAX_TILE_LAYERS, TILE_RESOLUTION,
 };
 
@@ -36,6 +41,10 @@ pub const GROUND_COVER_FIXED: i32 = 1024;
 pub const MAX_GROUND_COVER_RULES: usize = 16;
 /// Most layers one ground-cover rule can list.
 pub const MAX_GROUND_COVER_RULE_LAYERS: usize = 4;
+/// The farthest a ground-cover rule reads spline distance, in metres: a sample keeps its
+/// distance to each kind of spline in a byte of quarter metres. A rule's spline-distance curve
+/// must end by then.
+pub const MAX_GROUND_COVER_SPLINE_M: f32 = 63.75;
 
 /// A chunk's side in fixed units: 65,536, so an offset in a chunk is a `u16`.
 const CHUNK_Q: u32 = 65_536;
@@ -246,6 +255,156 @@ impl GroundCoverChunk {
 
 // ---------- The tile view ----------
 
+// ---------- Splines ----------
+
+/// A road, river, path or rail as ground cover measures distance from it: its centre line on
+/// the ground and its half width, straight between points. Made from the cook's road curves
+/// (`euc_terrain_cook::ground_cover_splines`) or by a game.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GroundCoverSpline {
+    pub kind: SplineKind,
+    /// World X and Z of each point of the centre line.
+    pub points: Vec<[f64; 2]>,
+    /// Half the width at each point, in metres: distance is measured from the edge.
+    pub half_widths_m: Vec<f32>,
+}
+
+/// The splines a world's ground cover measures distance from.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct GroundCoverSplines {
+    splines: Vec<GroundCoverSpline>,
+    /// Each spline's box on the ground grown by its widest half width: min X, min Z, max X,
+    /// max Z.
+    bounds: Vec<[f64; 4]>,
+}
+
+impl GroundCoverSplines {
+    /// Refuses a spline with no points, a half width for each point missing, or a point or
+    /// half width that is not finite (or a half width below 0).
+    pub fn new(splines: Vec<GroundCoverSpline>) -> Result<GroundCoverSplines, TerrainError> {
+        let bad = TerrainError::BadFoliage;
+        let mut bounds = Vec::with_capacity(splines.len());
+        for spline in &splines {
+            if spline.points.is_empty() || spline.points.len() != spline.half_widths_m.len() {
+                return Err(bad(
+                    "a ground-cover spline needs a half width for each of its points",
+                ));
+            }
+            if spline.points.iter().flatten().any(|v| !v.is_finite())
+                || spline
+                    .half_widths_m
+                    .iter()
+                    .any(|h| !(h.is_finite() && *h >= 0.0))
+            {
+                return Err(bad(
+                    "a ground-cover spline's point or half width is not finite",
+                ));
+            }
+            let wide = spline
+                .half_widths_m
+                .iter()
+                .fold(0.0f64, |m, h| m.max(f64::from(*h)));
+            let mut b = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for p in &spline.points {
+                b = [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ];
+            }
+            bounds.push([b[0] - wide, b[1] - wide, b[2] + wide, b[3] + wide]);
+        }
+        Ok(GroundCoverSplines { splines, bounds })
+    }
+
+    pub fn len(&self) -> usize {
+        self.splines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.splines.is_empty()
+    }
+
+    pub fn splines(&self) -> &[GroundCoverSpline] {
+        &self.splines
+    }
+
+    /// Writes into `out` (`n * n` words, `n` samples a side from `(x0, z0)`, `spacing` apart)
+    /// each sample's distance to the nearest edge of each kind, a byte a kind (road, river,
+    /// path, rail from the low byte), in quarter metres, 255 for [`MAX_GROUND_COVER_SPLINE_M`]
+    /// or more. Only `f64` add, multiply, divide, round and square root are used, so every
+    /// machine writes the same words.
+    fn distances(&self, x0: f64, z0: f64, spacing: f64, n: usize, out: &mut [u32]) {
+        out.fill(u32::MAX);
+        let reach = f64::from(MAX_GROUND_COVER_SPLINE_M);
+        let last = (n - 1) as f64;
+        let (x1, z1) = (x0 + spacing * last, z0 + spacing * last);
+        for (spline, b) in self.splines.iter().zip(&self.bounds) {
+            if b[0] - reach > x1 || b[2] + reach < x0 || b[1] - reach > z1 || b[3] + reach < z0 {
+                continue;
+            }
+            let shift = 8 * kind_index(spline.kind);
+            let points = &spline.points;
+            let segments = points.len().max(2) - 1;
+            for k in 0..segments {
+                let (a, ha) = (points[k], f64::from(spline.half_widths_m[k]));
+                let (c, hc) = if points.len() > 1 {
+                    (points[k + 1], f64::from(spline.half_widths_m[k + 1]))
+                } else {
+                    (a, ha)
+                };
+                let grow = reach + ha.max(hc);
+                let range = |lo: f64, hi: f64, origin: f64| {
+                    let i0 = ((lo - grow - origin) / spacing).ceil().clamp(0.0, last) as usize;
+                    let i1 = ((hi + grow - origin) / spacing).floor().clamp(-1.0, last);
+                    (i0, i1)
+                };
+                let (i0, i1) = range(a[0].min(c[0]), a[0].max(c[0]), x0);
+                let (j0, j1) = range(a[1].min(c[1]), a[1].max(c[1]), z0);
+                if i1 < 0.0 || j1 < 0.0 {
+                    continue;
+                }
+                let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
+                let len2 = dx * dx + dz * dz;
+                for j in j0..=j1 as usize {
+                    let z = z0 + spacing * j as f64;
+                    for i in i0..=i1 as usize {
+                        let x = x0 + spacing * i as f64;
+                        let t = if len2 > 0.0 {
+                            (((x - a[0]) * dx + (z - a[1]) * dz) / len2).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let (px, pz) = (x - (a[0] + dx * t), z - (a[1] + dz * t));
+                        let edge = (px * px + pz * pz).sqrt() - (ha + (hc - ha) * t);
+                        let q = (edge.max(0.0) * 4.0).round().min(255.0) as u32;
+                        let word = &mut out[j * n + i];
+                        if q < (*word >> shift) & 255 {
+                            *word = *word & !(255 << shift) | q << shift;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A spline kind's byte in a distance word.
+fn kind_index(kind: SplineKind) -> u32 {
+    match kind {
+        SplineKind::Road => 0,
+        SplineKind::River => 1,
+        SplineKind::Path => 2,
+        SplineKind::Rail => 3,
+    }
+}
+
 /// A leaf tile as the scatter reads it: plain `u32` words that the GPU is given as they are.
 ///
 /// [`GroundCoverTile::words`] holds the 129² heights two a word (low half first), then the two
@@ -265,14 +424,17 @@ pub struct GroundCoverTile {
 const HEIGHT_WORDS: usize = SAMPLES * SAMPLES / 2 + 1;
 const WEIGHT_WORDS: usize = 2 * SAMPLES * SAMPLES;
 const QUAD_WORDS: usize = QUADS * QUADS;
+const SPLINE_WORDS: usize = SAMPLES * SAMPLES;
 
 impl GroundCoverTile {
     /// Words a tile view holds.
-    pub const WORDS: usize = HEIGHT_WORDS + WEIGHT_WORDS + QUAD_WORDS;
+    pub const WORDS: usize = HEIGHT_WORDS + WEIGHT_WORDS + QUAD_WORDS + SPLINE_WORDS;
     /// Where the weights start in [`GroundCoverTile::words`].
     pub const WEIGHTS_AT: usize = HEIGHT_WORDS;
     /// Where the quads start.
     pub const QUADS_AT: usize = HEIGHT_WORDS + WEIGHT_WORDS;
+    /// Where the spline distances start: a word a sample, a byte a spline kind (TERR-19).
+    pub const SPLINES_AT: usize = HEIGHT_WORDS + WEIGHT_WORDS + QUAD_WORDS;
 
     /// The view of `tile`. Only 129² tiles whose sample spacing is a whole number of 1/1024 m,
     /// in a grid whose leaf is a whole number of chunks, are taken.
@@ -328,6 +490,8 @@ impl GroundCoverTile {
                 words.push(lower | hole | upper << 16);
             }
         }
+        // No splines: every sample is far from all of them.
+        words.resize(Self::WORDS, u32::MAX);
         let ids = tile.layer_ids();
         let slot = |k: usize| ids.get(k).map_or(255u32, |id| u32::from(id.0.min(254)));
         let packed = |from: usize| (0..4).fold(0u32, |w, k| w | slot(from + k) << (8 * k));
@@ -345,6 +509,19 @@ impl GroundCoverTile {
             ],
             words,
         })
+    }
+
+    /// The view with each sample's distance to `splines` (it starts far from every spline).
+    pub fn with_splines(
+        mut self,
+        splines: &GroundCoverSplines,
+        grid: &GridDesc,
+    ) -> GroundCoverTile {
+        let min = self.cell.bounds(grid).min.0;
+        let spacing = f64::from(self.params[2]) / f64::from(GROUND_COVER_FIXED);
+        let out = &mut self.words[Self::SPLINES_AT..];
+        splines.distances(min.x, min.z, spacing, SAMPLES, out);
+        self
     }
 
     pub fn cell(&self) -> CellId {
@@ -379,6 +556,11 @@ impl GroundCoverTile {
         self.words[Self::QUADS_AT + j * QUADS + i]
     }
 
+    /// The distance word of sample `(i, j)`.
+    fn spline(&self, i: usize, j: usize) -> u32 {
+        self.words[Self::SPLINES_AT + j * SAMPLES + i]
+    }
+
     /// The slot of world layer `id` in this tile.
     fn slot_of(&self, id: u32) -> Option<usize> {
         (0..MAX_TILE_LAYERS).find(|&k| (self.params[3 + k / 4] >> (8 * (k % 4))) & 255 == id)
@@ -392,14 +574,16 @@ const WEIGHT_UNITS: f64 = 255.0 * 1024.0;
 const SLOPE_UNITS: f64 = 128.0;
 const ALTITUDE_UNITS: f64 = 1024.0;
 const NOISE_UNITS: f64 = 32_768.0;
+/// Spline distance: quarter-metre bytes blended in 1/1024 (TERR-19).
+const SPLINE_UNITS: f64 = 4.0 * 1024.0;
 
 /// Words of a curve: its count, then up to 16 `(x, y)` pairs.
 const CURVE_WORDS: usize = 1 + 2 * MAX_CURVE_POINTS;
-/// Curves a rule has: four layers, slope, altitude, noise.
-const RULE_CURVES: usize = MAX_GROUND_COVER_RULE_LAYERS + 3;
+/// Curves a rule has: four layers, slope, altitude, noise, spline distance.
+const RULE_CURVES: usize = MAX_GROUND_COVER_RULE_LAYERS + 4;
 const RULE_HEADER: usize = 8;
 /// Words a rule takes in [`GroundCoverRules::rule_words`].
-pub const GROUND_COVER_RULE_WORDS: usize = 240;
+pub const GROUND_COVER_RULE_WORDS: usize = 272;
 /// Words before the first rule in [`GroundCoverRules::rule_words`].
 pub const GROUND_COVER_RULES_HEADER: usize = 4;
 const RULE_WORDS: usize = GROUND_COVER_RULE_WORDS;
@@ -466,9 +650,8 @@ pub struct GroundCoverRules {
 impl GroundCoverRules {
     /// The `GroundCover` rules of `rules`, whose types are in `types`. Refuses more than
     /// [`MAX_GROUND_COVER_RULES`] of them, one listing more than
-    /// [`MAX_GROUND_COVER_RULE_LAYERS`] layers, one with a spline distance (ground cover does
-    /// not read splines yet: paint the road's layer and let the layer curves keep plants off
-    /// it), and a bad rule or type.
+    /// [`MAX_GROUND_COVER_RULE_LAYERS`] layers, one whose spline-distance curve goes on past
+    /// [`MAX_GROUND_COVER_SPLINE_M`], and a bad rule or type.
     pub fn new(
         world_seed: u64,
         types: &[FoliageType],
@@ -485,9 +668,14 @@ impl GroundCoverRules {
             if ty.tier != FoliageTier::GroundCover {
                 continue;
             }
-            if rule.spline_distance.is_some() {
+            if let Some((_, curve)) = &rule.spline_distance
+                && curve
+                    .points()
+                    .last()
+                    .is_some_and(|p| p[0] > MAX_GROUND_COVER_SPLINE_M)
+            {
                 return Err(bad(
-                    "ground cover does not read spline distance; paint the spline's layer instead",
+                    "a ground-cover rule's spline-distance curve must end by 63.75 m",
                 ));
             }
             if rule.layer_weights.len() > MAX_GROUND_COVER_RULE_LAYERS {
@@ -540,10 +728,11 @@ impl GroundCoverRules {
         self.rules[rule].type_index
     }
 
-    /// The words the GPU reads: `[rule count, world hash, 0, 0]`, then 240 words a rule:
-    /// `[keep chance in 1/65,536, type | layers << 16 | has noise << 24, seed hash, noise seed
-    /// hash, noise period in 1/1024 m, listed layer ids (a byte each, 255 for none), 0, 0]` and
-    /// seven curves (four layers, slope, altitude, noise) of a count and 16 `(x, y)` pairs.
+    /// The words the GPU reads: `[rule count, world hash, 0, 0]`, then 272 words a rule:
+    /// `[keep chance in 1/65,536, type | layers << 16 | has noise << 24 | has spline << 25 |
+    /// spline kind << 26, seed hash, noise seed hash, noise period in 1/1024 m, listed layer ids
+    /// (a byte each, 255 for none), 0, 0]` and eight curves (four layers, slope, altitude,
+    /// noise, spline distance in 1/4096 m) of a count and 16 `(x, y)` pairs.
     pub fn rule_words(&self) -> Vec<u32> {
         self.words.clone()
     }
@@ -564,7 +753,11 @@ impl GroundCoverRules {
             w[0] = (chance.clamp(0.0, 1.0) * 65_536.0).round() as u32;
             w[1] = u32::from(rule.type_index)
                 | (rule.layer_weights.len() as u32) << 16
-                | u32::from(rule.noise.is_some()) << 24;
+                | u32::from(rule.noise.is_some()) << 24
+                | rule
+                    .spline_distance
+                    .as_ref()
+                    .map_or(0, |(kind, _)| 1 << 25 | kind_index(*kind) << 26);
             w[2] = fold(
                 u64::from(self.world)
                     ^ mix64(rule.seed ^ (u64::from(rule.type_index) << 48))
@@ -597,6 +790,13 @@ impl GroundCoverRules {
                     &noise.curve,
                     NOISE_UNITS,
                     &mut w[curve_at_word(6)..][..CURVE_WORDS],
+                );
+            }
+            if let Some((_, curve)) = &rule.spline_distance {
+                bake_curve(
+                    curve,
+                    SPLINE_UNITS,
+                    &mut w[curve_at_word(7)..][..CURVE_WORDS],
                 );
             }
         }
@@ -801,6 +1001,14 @@ fn scatter_point(
         if (w[1] >> 24) & 1 != 0 {
             let n = value_noise(w[3], w[4], world_x, world_z);
             chance = (chance * curve_at(curve(6), n) as u32) >> 15;
+        }
+        if (w[1] >> 25) & 1 != 0 {
+            let shift = 8 * ((w[1] >> 26) & 3);
+            let s = |i: usize, j: usize| (tile.spline(i, j) >> shift) & 255;
+            let a = s(qi, qj) * (1024 - fx) + s(qi + 1, qj) * fx;
+            let b = s(qi, qj + 1) * (1024 - fx) + s(qi + 1, qj + 1) * fx;
+            let d = ((a * (1024 - fz) + b * fz) >> 10) as i32;
+            chance = (chance * curve_at(curve(7), d) as u32) >> 15;
         }
         sum += chance;
         if u < sum {
@@ -1176,6 +1384,78 @@ mod tests {
     }
 
     #[test]
+    fn spline_distance_keeps_plants_off_a_road_measured_from_its_edge() {
+        let g = grid();
+        let ground = flat();
+        let min = ground.cell().bounds(&g).min.0;
+        // A road 6 m wide along X through the middle of the tile.
+        let z = min.z + 64.0;
+        let road = GroundCoverSpline {
+            kind: SplineKind::Road,
+            points: vec![[min.x - 50.0, z], [min.x + 60.0, z], [min.x + 200.0, z]],
+            half_widths_m: vec![3.0, 3.0, 3.0],
+        };
+        let splines = GroundCoverSplines::new(vec![road]).unwrap();
+        let view = GroundCoverTile::new(&ground, &g)
+            .unwrap()
+            .with_splines(&splines, &g);
+        // On the centre line, 3 m past the edge, and 61 m past it (in quarter metres); every
+        // other kind is far.
+        assert_eq!(view.spline(10, 64) & 255, 0);
+        assert_eq!(view.spline(10, 70) & 255, 12);
+        assert_eq!(view.spline(10, 0) & 255, 244);
+        assert_eq!(view.spline(10, 70) >> 8, 0xff_ffff);
+        // Without splines every sample is far from everything.
+        let bare = GroundCoverTile::new(&ground, &g).unwrap();
+        assert_eq!(bare.spline(10, 64), u32::MAX);
+
+        let mut kept = ScatterRule::new(0, 3.0, 1);
+        kept.spline_distance = Some((SplineKind::Road, DensityCurve::rising(2.0, 4.0).unwrap()));
+        let rules_off = rules(vec![kept.clone()]);
+        let mut out = Vec::new();
+        let mut far = 0;
+        for c in chunks() {
+            scatter_ground_cover(&view, &rules_off, c, &g, &mut out);
+            let corner = c.min_corner(&g).0;
+            for p in &out {
+                let edge = (corner.z + f64::from(p.offset_m().z) - z).abs() - 3.0;
+                assert!(edge > 1.8, "a plant {edge} m from the road's edge");
+                far += usize::from(edge > 4.0);
+            }
+        }
+        assert!(far > 30_000, "{far}");
+        // A rule measured from paths grows as if there were no splines; so does the road
+        // rule on a tile view without them.
+        kept.spline_distance = Some((SplineKind::Path, DensityCurve::rising(2.0, 4.0).unwrap()));
+        let plain = rules(vec![ScatterRule::new(0, 3.0, 1)]);
+        let path = rules(vec![kept]);
+        let mut total = |view: &GroundCoverTile, rules: &GroundCoverRules| {
+            chunks()
+                .iter()
+                .map(|&c| {
+                    scatter_ground_cover(view, rules, c, &g, &mut out);
+                    out.len()
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(total(&view, &path), total(&view, &plain));
+        assert_eq!(total(&bare, &rules_off), total(&bare, &plain));
+        // Bad splines are refused.
+        let bad = |points: Vec<[f64; 2]>, half: Vec<f32>| {
+            GroundCoverSplines::new(vec![GroundCoverSpline {
+                kind: SplineKind::Road,
+                points,
+                half_widths_m: half,
+            }])
+        };
+        assert!(bad(vec![], vec![]).is_err());
+        assert!(bad(vec![[0.0, 0.0]], vec![]).is_err());
+        assert!(bad(vec![[f64::NAN, 0.0]], vec![1.0]).is_err());
+        assert!(bad(vec![[0.0, 0.0]], vec![-1.0]).is_err());
+        assert!(bad(vec![[0.0, 0.0]], vec![1.0]).is_ok());
+    }
+
+    #[test]
     fn rules_that_ground_cover_cannot_read_are_refused() {
         let tree = FoliageType::new("tree", FoliageTier::Persistent, 4.0);
         let types = [grass(), tree];
@@ -1183,8 +1463,10 @@ mod tests {
         let kept = GroundCoverRules::new(1, &types, &[ScatterRule::new(1, 0.1, 1)]).unwrap();
         assert!(kept.is_empty());
         let mut road = ScatterRule::new(0, 1.0, 2);
+        road.spline_distance = Some((SplineKind::Road, DensityCurve::rising(0.0, 64.0).unwrap()));
+        assert!(GroundCoverRules::new(1, &types, &[road.clone()]).is_err());
         road.spline_distance = Some((SplineKind::Road, DensityCurve::rising(0.0, 2.0).unwrap()));
-        assert!(GroundCoverRules::new(1, &types, &[road]).is_err());
+        assert!(GroundCoverRules::new(1, &types, &[road]).is_ok());
         let mut layers = ScatterRule::new(0, 1.0, 3);
         layers.layer_weights = (0..5)
             .map(|k| (TerrainLayerId(k), DensityCurve::one()))

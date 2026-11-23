@@ -61,9 +61,9 @@ pub use foliage_type::{
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
 pub use ground_cover::{
     scatter_ground_cover, GroundCoverChunk, GroundCoverInstance, GroundCoverPoints,
-    GroundCoverRules, GroundCoverTile, GROUND_COVER_CHUNK_M, GROUND_COVER_FIXED,
-    GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS, MAX_GROUND_COVER_RULES,
-    MAX_GROUND_COVER_RULE_LAYERS,
+    GroundCoverRules, GroundCoverSpline, GroundCoverSplines, GroundCoverTile, GROUND_COVER_CHUNK_M,
+    GROUND_COVER_FIXED, GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS, MAX_GROUND_COVER_RULES,
+    MAX_GROUND_COVER_RULE_LAYERS, MAX_GROUND_COVER_SPLINE_M,
 };
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
