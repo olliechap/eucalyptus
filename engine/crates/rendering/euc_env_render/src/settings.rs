@@ -1,6 +1,5 @@
 //! The `r.env.*` settings the sky, the atmosphere and height fog honour, from
-//! `environment.settings.ron`. Keys for clouds, volumetric fog grids and water wait for those
-//! features.
+//! `environment.settings.ron`. Keys for clouds and water wait for those features.
 
 use euc_reflect::settings::SettingValue;
 
@@ -17,6 +16,8 @@ pub const SKY_VIEW_STEPS: &str = "r.env.sky_view_steps";
 pub const AERIAL_PERSPECTIVE: &str = "r.env.aerial_perspective";
 /// `r.env.aerial_far_km`: how far the aerial-perspective volume reaches, in kilometres.
 pub const AERIAL_FAR_KM: &str = "r.env.aerial_far_km";
+/// `r.env.fog_slices`: depth slices in the volumetric fog's froxel grid (ENV-05).
+pub const FOG_SLICES: &str = "r.env.fog_slices";
 
 /// Every key [`EnvSettings::apply`] reads.
 pub const KEYS: &[&str] = &[
@@ -26,6 +27,7 @@ pub const KEYS: &[&str] = &[
     SKY_VIEW_STEPS,
     AERIAL_PERSPECTIVE,
     AERIAL_FAR_KM,
+    FOG_SLICES,
 ];
 
 /// What the environment pass shows in place of the scene.
@@ -63,6 +65,7 @@ pub struct EnvSettings {
     pub sky_view_steps: u32,
     pub aerial_perspective: bool,
     pub aerial_far_km: f32,
+    pub fog_slices: u32,
 }
 
 impl Default for EnvSettings {
@@ -74,6 +77,7 @@ impl Default for EnvSettings {
             sky_view_steps: 32,
             aerial_perspective: true,
             aerial_far_km: 64.0,
+            fog_slices: 64,
         }
     }
 }
@@ -132,6 +136,13 @@ impl EnvSettings {
                 }
                 None => false,
             },
+            FOG_SLICES => match value.as_f64() {
+                Some(slices) => {
+                    self.fog_slices = slices.clamp(16.0, 128.0) as u32;
+                    true
+                }
+                None => false,
+            },
             _ => false,
         }
     }
@@ -174,5 +185,16 @@ mod tests {
         assert!(!s.apply(FOG_FAR_M, &SettingValue::Text("far".into())));
         assert!(!s.apply("r.env.cloud_steps", &SettingValue::Int(32)));
         assert_eq!(s.fog_far_m, 500.0);
+    }
+
+    #[test]
+    fn fog_slices_are_read_and_clamped() {
+        let mut s = EnvSettings::default();
+        assert_eq!(s.fog_slices, 64);
+        assert!(s.apply(FOG_SLICES, &SettingValue::Int(32)));
+        assert_eq!(s.fog_slices, 32);
+        assert!(s.apply(FOG_SLICES, &SettingValue::Int(4)));
+        assert_eq!(s.fog_slices, 16);
+        assert!(!s.apply(FOG_SLICES, &SettingValue::Text("many".into())));
     }
 }

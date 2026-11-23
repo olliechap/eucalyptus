@@ -74,7 +74,27 @@ shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step
 nothing). Not built: congestion aggregates per lane (traffic, POP-02), schedules and places
 (POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
 
-**Still to do.** Everything that spawns or simulates: traffic (POP-02), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
+**Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
+gives an agent's tier from its ground distance to the nearest source (Active, Reduced, Minimal
+within `pop.tier_distances_m`, else Virtual) with the spec's hysteresis: up at a threshold,
+down only past it by 20 %, and 2 s between changes; an agent in some source's `ViewCone` (half
+the field of view plus 10°) is held one tier higher, so never despawned. The `TierPlanner`
+plans each tick: live agents' tier changes and demotions (farthest first, `pop.despawns_per_tick`)
+and promotions of virtual agents in the cells around each source that no source sees and that
+are past `pop.min_spawn_dist_m.on_foot` (nearest first, `pop.spawns_per_tick`).
+`population_tick` steps the virtual simulation, reads each live member's `MemberPose`, and
+applies the plan through one command buffer: a promotion spawns an entity with a
+`PopulationMember` (id, kind, tier, archetype, notable, appearance seed, activity, last seen)
+and calls the game's `MemberHooks`; a demotion writes the pose and activity back to the record,
+where a trip under way carries on to its destination by its arrival tick. A killed member leaves
+the store unless notable. `PopulationPlugin` installs the resources, reads nine `pop.*`
+settings (`PopulationConfig::from_settings`) and runs it in `FramePhase::Tick`. Tests:
+`tests/tiers.rs` (the gate: promote then demote keeps id, position and activity exactly; trips
+across tiers; zero flips inside the band; spawns out of view and past the minimum; agents in
+view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
+density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
+
+**Still to do.** Everything that spawns or simulates: traffic (POP-02), density spawning (POP-11), the agent surface (POP-05), pedestrians, dispatch,
 schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.

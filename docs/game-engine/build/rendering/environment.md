@@ -21,9 +21,12 @@
   fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
 - Sky light capture (ENV-04): `env.sky_capture` projects the main view's sky onto L2 SH
   (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
-- **Missing:** the sky cubemap, light pollution, volumetric clouds and fog, water and `WaterQuery`,
+- Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
+  a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
+- **Missing:** the sky cubemap, light pollution, volumetric clouds, fog materials, temporal fog and
+  fog on translucents (ENV-15), water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 17 keys, 5 live.
+  Settings: 17 keys, 6 live.
 
 ## Work packages
 
@@ -390,11 +393,228 @@ changes lighting's `SkyLight` and its resolve (with the lighting owner).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03 | todo |
+| P4 | L | ENV-03 | review |
 
-**Scope.** Froxel fog on lighting's clusters, dust from weather. Replace ENV-03's humidity and fog haze placeholder. Gate: leaking test, budgets.
+**Goal.** Fog and dust are participating media lit like the scene: a froxel volume per view
+holds the medium (a height-fog layer, the weather's fog or dust drifting on the wind, and
+local `FogVolume`s), lights it by the sun through lighting's shadow cascades, the local lights
+in lighting's froxel lists and the probes or the sky, integrates it front to back and lays it
+over everything drawn and the sky. God rays fall out of the shadowed sun; a sealed room stays
+dark. The weather's fog no longer thickens the whole atmosphere (ENV-03's haze placeholder).
+
+This WP was "Volumetric fog and dust" at size L. It is split: the volume, its media, its
+lighting, the integration and the composite are here; Volume materials in fog volumes (the
+MAT-16 stage), temporal reprojection with jittered samples, VFX's smoke density target and
+the fog for translucent surfaces and particles (`env_fog_apply()`) are ENV-15.
+
+**Read first.** Module spec: "Volumetric fog", What to build 5, 14 and 15, the invariants (5
+and 6), the leaking row of "Testing and acceptance criteria", "Performance budgets" (fog row),
+ENV-D3. The ENV-03 and ENV-04 Built paragraphs above. The renderer's forward-lighting contract:
+`euc_renderer/src/forward_light.rs` and `FORWARD_LIGHT_WGSL` in `shaders.rs` (`fwd_sun_shadow`,
+`fwd_froxel`, `fwd_probe_sh`, `fwd_sky_radiance`). Materials' MAT-16 Built paragraph
+(`volume::twin::Integration`, the stage contract). Lighting's LGT-16 outline. `euc_weather`:
+`WeatherState::fog_density`, `WeatherKind::Sandstorm`, `WindField::sample`.
+
+**Change.** `euc_env_render`: `src/fog.rs` (new: the media, the froxel grid, the CPU twin),
+`src/fog_gpu.rs` (new: the three passes' WGSL and pipelines), `src/feature.rs` (per-view
+volumes, the passes, the handle), `src/atmosphere.rs` (`SkyInputs::from_weather` without fog
+haze), `src/settings.rs`, `src/lib.rs`; `tests/fog.rs` (new). `environment.settings.ron`:
+`r.env.fog_slices` becomes live. No new crate edge; `euc_weather` gains nothing.
+
+**API.**
+
+```rust
+// fog.rs
+/// The medium everywhere: a height layer, with detail noise that drifts on the wind.
+pub struct FogMedia {
+    /// Extinction per metre at and below `base_y_m`; above it falls off as
+    /// exp(-(y - base) / scale_height).
+    pub density: f32, pub base_y_m: f64, pub scale_height_m: f32,
+    pub albedo: [f32; 3],
+    /// Henyey-Greenstein anisotropy of directional and local light, -0.9 to 0.9.
+    pub anisotropy: f32,
+    /// Share of the density modulated by value noise (0 smooth), its cell size, and where the
+    /// noise has drifted to (wind times game time).
+    pub noise: f32, pub noise_cell_m: f32, pub noise_offset_m: DVec3,
+}
+impl FogMedia {
+    pub const NONE: FogMedia;
+    /// Weather fog or dust at the place: `fog_density` 1 is 50 m visibility (Koschmieder,
+    /// 3.912 / 50 per metre); a sandstorm's is dust (tan, a deeper layer, more noise); the
+    /// noise drifts with `wind_m_s` over `t_game_s`.
+    pub fn from_weather(weather: &WeatherState, ground_y_m: f64, wind_m_s: Vec3, t_game_s: f64) -> Self;
+    pub fn extinction_at(&self, p: WorldPos) -> f32;
+}
+pub enum FogShape { Box { half_extents: Vec3 }, Sphere { radius: f32 } }
+/// Local media: tunnels, swamps, smoke-filled rooms. Added to the global medium.
+pub struct FogVolume {
+    pub centre: WorldPos, pub shape: FogShape,
+    pub extinction_per_m: f32, pub albedo: [f32; 3], pub emission: [f32; 3],
+    /// The density ramps from 0 at the surface to full this far inside.
+    pub falloff_m: f32,
+}
+pub const MAX_FOG_VOLUMES: usize = 64;
+pub const FOG_TILE_PX: u32 = 16;
+/// The froxel grid of one view: 16-pixel tiles, `slices` slices to `far_m` on the square of
+/// the view depth.
+pub struct FroxelGrid { pub size: [u32; 3], pub far_m: f32 }
+impl FroxelGrid {
+    pub fn for_view(width: u32, height: u32, slices: u32, far_m: f32) -> Self;
+    pub fn slice_depth(&self, s: f32) -> f32;     // view depth at slice coordinate s
+    pub fn slice_of(&self, view_depth: f32) -> f32;
+}
+pub struct FogPoint { pub scattering: [f32; 3], pub extinction: f32 }
+pub fn medium_at(media: &FogMedia, volumes: &[FogVolume], p: WorldPos) -> Medium;
+pub fn henyey_greenstein(cos_theta: f32, g: f32) -> f32;
+/// The CPU twin of a froxel's light without shadows, probes or local lights.
+pub fn lit_point(medium: &Medium, sun: Option<(Vec3, [f32; 3])>, ambient: [f32; 3],
+    g: f32, to_eye: Vec3) -> FogPoint;
+/// The CPU twin of `env.fog_integrate` along one column: (in-scatter, transmittance) at the
+/// far side of every slice.
+pub fn integrate_column(points: &[FogPoint], steps_m: &[f32]) -> Vec<([f32; 3], f32)>;
+
+// feature.rs
+impl EnvironmentHandle {
+    /// Volumetric fog with this medium; `None` (the default) is the analytic height fog.
+    pub fn set_fog_media(&self, media: Option<FogMedia>);
+    pub fn fog_media(&self) -> Option<FogMedia>;
+    pub fn set_fog_volumes(&self, volumes: Vec<FogVolume>);
+    pub fn fog_outputs(&self, view: ViewId) -> Option<FogOutputs>;
+}
+pub struct FogOutputs { pub grid: FroxelGrid, pub lit_media: Texture, pub integrated: Texture }
+pub const FOG_LIGHT_PASS: &str = "env.fog_light";
+pub const FOG_INTEGRATE_PASS: &str = "env.fog_integrate";
+pub const FOG_APPLY_PASS: &str = "env.fog_apply";
+```
+
+**Steps.**
+1. The media on the CPU, with the froxel grid's maths and the twin of each pass. A medium
+   sample is MAT-16's (`density`, `albedo`, `emission`), so ENV-15 can add Volume materials
+   without changing the sums; the integration step is MAT-16's exact step
+   (`(S − S·T) / σ`), copied here until ENV-15 brings the materials edge.
+2. `env.fog_light` (compute, one invocation a froxel): the medium at the froxel's centre
+   (camera-relative, so origin shifts change nothing), lit by the forward contract it reads
+   like a translucent surface: directional light 0 through `fwd_sun_shadow`, the others
+   unshadowed, each by Henyey-Greenstein; the local lights in lighting's froxel at that point
+   (`fwd_froxel`), by the record's windowed attenuation; the probes' mean radiance where they
+   cover the point, else the sky's. Writes scattered radiance per metre and extinction to the
+   view's lit-media volume (`Rgba16Float`, 3D). The competitive cap clamps extinction.
+3. `env.fog_integrate` (compute, one invocation a column): front to back over the slices,
+   each step the slice's length along the column's ray; writes in-scatter and transmittance at
+   the far side of each slice to the integrated volume.
+4. `env.fog_apply` (raster, after the sky, aerial perspective and the stars): each pixel takes
+   the integrated volume at its view depth (the sky at `r.env.fog_far_m`), blended
+   premultiplied, so the media sit in front of the atmosphere's. The analytic height fog is off
+   while the volume is on. `fog_media` and `fog_inscatter` debug views show it.
+5. `SkyInputs::from_weather`: humidity still thickens the aerosols; fog and dust go to
+   `FogMedia::from_weather`.
+6. Settings and the outputs.
+
+**Tests.** `fog.rs` unit tests: the slice mapping round trips; `medium_at` of a layer and of a
+box and a sphere with falloff; noise stays within its share and drifts with the offset; HG
+integrates to one; a uniform medium integrated in any number of slices is the closed form
+(`albedo·L·(1 − e^{−σd})`, `e^{−σd}`); `from_weather` maps clear to nothing, fog density 1 to
+50 m visibility, a sandstorm to dust; `from_weather`'s haze no longer reads fog.
+`tests/fog.rs` (lavapipe): `the_lit_volume_matches_the_cpu_twin` (sun and ambient from
+lighting, no shadows: froxels read back against `lit_point`); `integration_matches_the_twin`;
+`a_uniform_fog_over_a_wall_is_the_closed_form` (the composited pixel against the closed form);
+`no_fog_leaves_the_atmosphere_untouched` (media of zero density: the image equals the
+atmosphere's, so fog agrees with aerial perspective); `god_rays_follow_the_sun_shadow` (a
+shadowed half of the view has less in-scatter); `a_sealed_room_does_not_leak` (the gate: sun
+overhead with cascades, a zero probe grid in the room: in-scatter inside at most 1% of
+outside); `fog_volumes_add_their_medium`; `fog_slices_setting_resizes_the_grid`; pass timings
+printed.
+
+**Settings.** `r.env.fog_slices` (Int 16 to 128, default 64, live). `r.env.fog_far_m` (live)
+is also the volume's reach. The 16-pixel tile is a constant.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The fog culls no light itself (ENV-D3): it walks lighting's froxel lists. It casts
+no shadow of its own (invariant 6): the sun's shadow is lighting's cascades. Off by default:
+scenes without `set_fog_media` look as before. Every pass has its CPU twin (module rule 3).
 
 **Spec.** Task slicing step 4.
+
+**Built (review).** As above: `src/fog.rs` (`FogMedia`, `FogVolume`, `FogShape`, `FroxelGrid`,
+`medium_at`, `henyey_greenstein`, `lit_point`, `integrate_column`), `src/fog_gpu.rs` (the three
+passes), the handle and per-view volumes in `feature.rs` (`set_fog_media`, `set_fog_volumes`,
+`fog_outputs`, `fog_frames`; the `env.fog_frames` counter), `r.env.fog_slices` live, and
+`SkyInputs::from_weather` without fog haze. Provisional on: nothing (ENV-03 is done). Choices
+made here, for a person to confirm:
+- **Its own froxel grid, lighting's light lists.** The fog's grid is 16-pixel tiles by
+  `r.env.fog_slices` (the spec's 160 × 90 × 64 at 1440p), finer than lighting's 64-pixel,
+  32-slice light grid, because god rays need it. ENV-D3's point, one light list and no second
+  cull, holds: each froxel looks up lighting's froxel at its centre (`fwd_froxel`) and walks that
+  list. It does not wait for LGT-16, which is a coarse irradiance volume for particles (ambient
+  plus a dominant direction, no shadows) and cannot carry shafts; the two can share data later.
+- **Lit through the renderer's forward-lighting contract**, not lighting's internals: the light
+  pass binds `forward.*` at group 2 bindings 2..=9 like a translucent surface (the sun through
+  lighting's cascades, no shadow pass of its own; probes or sky for ambient). It works with no
+  lighting feature too, lit by the renderer's stand-in light. Its WGSL owns only groups 1 and 2
+  and has the shape of a materials `VolumeStage`.
+- **MAT-16's stage contract fits, unchanged.** A stage owns groups 1 and 2 and may read
+  `u_view`; the light pass needs exactly that, with the forward bindings in group 2's slots
+  2..=9 and its own data in group 1. Group 2's layout is the stage's `inputs_layout`. ENV-15
+  registers it as a stage; nothing in `euc_materials` changed here, and no new crate edge.
+- **Slices on the square of the view depth**, as the aerial-perspective volume's are: the first
+  slice is under half a metre deep at 64 slices over 2 km, the last 62 m. A froxel nearer than
+  the near plane is sampled on it (before, the eye's own froxel saw the sun through the roof).
+- **Weather to medium:** `fog_density` 1 is 50 m visibility (Koschmieder: 3.912 / 50 per
+  metre), linear below; fog is white droplets (albedo 0.97, anisotropy 0.6) in a 60 m layer,
+  a sandstorm tan dust (0.8, 0.62, 0.45; 0.5) in a 400 m one with more noise. Value noise
+  (64-cell period, integer hash shared by the CPU and the GPU) drifts by the wind times game
+  time. ENV-03's haze now reads humidity only; its sky goldens are unchanged.
+- **Applied after the atmosphere**, premultiplied, over the sky (at `r.env.fog_far_m`), the
+  aerial perspective and the stars: the media sit in front of the air. The analytic height fog
+  is off while the volume is on, and stays the default.
+- **Ambient is isotropic**: the probes' mean radiance (`c0 · Y0`) where they cover the point,
+  else the mean of the sky's hemispheres; directional and local lights by Henyey-Greenstein.
+- **No temporal pass yet**, so the volume is stable but as coarse as its froxels (ENV-15).
+
+Tests: in `fog.rs`, `the_slice_mapping_round_trips`,
+`a_layer_thins_with_height_and_volumes_add_their_medium`,
+`noise_stays_within_its_share_and_drifts_with_the_offset`, `henyey_greenstein_integrates_to_one`,
+`a_uniform_medium_is_the_closed_form_in_any_number_of_slices`, `weather_maps_to_fog_or_dust`; in
+`settings.rs`, `fog_slices_are_read_and_clamped`; `atmosphere.rs`'s haze test now checks fog is
+not haze. `tests/fog.rs` (lavapipe): `the_lit_volume_matches_the_cpu_twin` (a noisy height
+layer and a fog volume lit by a sun and a sky: every froxel's extinction and scattering within
+1% of `lit_point`, and every integrated froxel within 1% of `integrate_column` of the GPU's lit
+froxels), `a_uniform_fog_over_a_wall_is_the_closed_form` (the composited pixel within 2% of
+`albedo·L·(1 − e^{−σd})`), `no_fog_leaves_the_atmosphere_untouched` (an empty medium leaves
+the atmosphere's image bit for bit), `competitive_play_caps_the_fog` (and the slices setting
+resizes the grid), `a_sealed_room_does_not_leak` (the gate: lighting's sun overhead with
+cascades and a zero probe grid in a closed room: in-scatter within 2.5 m is at most 1% of the
+open air's; it measured 0). On lavapipe at 64 × 64 the light, integrate and apply passes took
+about 0.2, 0.23 and 0.33 ms; not a budget.
+
+Still open:
+- ENV-15: Volume materials in fog volumes, temporal reprojection with jitter, VFX's smoke
+  density target, cloud shadows (with ENV-06), `env_fog_apply()` for translucent surfaces,
+  water and particles.
+- The sky's ambient leaks where no probes cover the fog (the spec's "sheltered map" trap); the
+  sealed-room gate holds because its room has probes.
+- Person check: a run on real GPU hardware and the spec's budget (0.6 ms inject, light and
+  integrate at 1440p); the tests ran on lavapipe only. No golden was added.
+- Person check: the weather-to-medium numbers and the look of fog and dust in a game.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-15 Fog materials, temporal fog and fog on translucents
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ENV-05, MAT-16 | todo |
+
+**Scope.** Split from ENV-05. `FogVolume`s that name a Volume material: `env.fog_light`
+registered as a MAT-16 `VolumeStage` (its group 2 holds the forward-lighting bindings) and
+dispatched once for the global medium and once per material volume, with `standard.volume`
+while one compiles; this needs the `euc_env_render → euc_materials` peer edge. Temporal
+reprojection with jittered froxel samples (90% history, rejection); VFX's
+`media_density_target`; cloud shadows on the sun once ENV-06 has them; `env_fog_apply()` so
+translucent surfaces, water and particles take the integrated volume.
+
+**Spec.** What to build 5; "Volumetric fog"; Integration points (materials, vfx).
 
 ### ENV-06 Clouds v1 and cloud shadows
 

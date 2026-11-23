@@ -28,6 +28,8 @@ pub struct VirtualAgentStore {
     archetype: Vec<ArchetypeId>,
     seed: Vec<u64>,
     tier: Vec<PopTier>,
+    /// The tick of the last tier change; none for a record still in the tier it came in with.
+    tier_tick: Vec<Option<u64>>,
     flags: Vec<VirtualFlags>,
     pos: Vec<WorldPos>,
     activity: Vec<ActivityRef>,
@@ -58,6 +60,7 @@ impl VirtualAgentStore {
             archetype: Vec::new(),
             seed: Vec::new(),
             tier: Vec::new(),
+            tier_tick: Vec::new(),
             flags: Vec::new(),
             pos: Vec::new(),
             activity: Vec::new(),
@@ -119,6 +122,7 @@ impl VirtualAgentStore {
                 self.archetype[s] = agent.archetype;
                 self.seed[s] = agent.seed;
                 self.tier[s] = agent.tier;
+                self.tier_tick[s] = None;
                 self.flags[s] = agent.flags;
                 self.pos[s] = agent.pos;
                 self.activity[s] = agent.activity;
@@ -136,6 +140,7 @@ impl VirtualAgentStore {
                 self.archetype.push(agent.archetype);
                 self.seed.push(agent.seed);
                 self.tier.push(agent.tier);
+                self.tier_tick.push(None);
                 self.flags.push(agent.flags);
                 self.pos.push(agent.pos);
                 self.activity.push(agent.activity);
@@ -211,13 +216,80 @@ impl VirtualAgentStore {
         true
     }
 
-    /// Records the agent's tier. The virtual simulation steps only [`PopTier::Virtual`] agents;
-    /// an agent in a live tier belongs to its entity (POP-04). False if unknown.
-    pub fn set_tier(&mut self, id: AgentId, tier: PopTier) -> bool {
+    /// Records the agent's tier and the tick it changed. The virtual simulation steps only
+    /// [`PopTier::Virtual`] agents; an agent in a live tier belongs to its entity (POP-04).
+    /// False if unknown.
+    pub fn set_tier(&mut self, id: AgentId, tier: PopTier, tick: u64) -> bool {
         let Some(slot) = self.slot_of(id) else {
             return false;
         };
-        self.tier[slot as usize] = tier;
+        let s = slot as usize;
+        if self.tier[s] != tier {
+            self.tier[s] = tier;
+            self.tier_tick[s] = Some(tick);
+        }
+        true
+    }
+
+    /// The tick of the agent's last tier change; none if unknown or never changed.
+    pub fn tier_since(&self, id: AgentId) -> Option<u64> {
+        self.slot_of(id)
+            .and_then(|slot| self.tier_tick[slot as usize])
+    }
+
+    /// Takes a virtual agent into a live `tier` at `tick`: the record keeps its place at that
+    /// tick and its trip, so a demotion soon after carries on. Returns the record as promoted;
+    /// none if the agent is unknown, already live, or `tier` is not a live tier.
+    pub fn promote(&mut self, id: AgentId, tier: PopTier, tick: u64) -> Option<VirtualAgent> {
+        let slot = self.slot_of(id)?;
+        let s = slot as usize;
+        if self.tier[s] != PopTier::Virtual || tier == PopTier::Virtual {
+            return None;
+        }
+        let pos = self.position_of(slot, tick);
+        let (activity, cursor, motion) = (self.activity[s], self.cursor[s], self.motion[s]);
+        self.apply(slot, pos, activity, cursor, motion);
+        self.tier[s] = tier;
+        self.tier_tick[s] = Some(tick);
+        Some(self.agent_at(slot))
+    }
+
+    /// Brings a live agent back to the virtual tier at `tick`, where its entity left it: its
+    /// position and activity are written back. A dwell keeps its end; a trip under way goes
+    /// on from `pos` to the same destination by the same arrival tick (at least one tick on),
+    /// direct, its route released. The simulation steps it again within one near period.
+    /// False if the agent is unknown, already virtual, or `pos` is not finite.
+    pub fn demote(&mut self, id: AgentId, pos: WorldPos, activity: ActivityRef, tick: u64) -> bool {
+        let Some(slot) = self.slot_of(id) else {
+            return false;
+        };
+        let s = slot as usize;
+        if self.tier[s] == PopTier::Virtual || !finite(pos) {
+            return false;
+        }
+        let motion = match self.motion[s] {
+            dwell @ VirtualMotion::Dwell { .. } => dwell,
+            VirtualMotion::Travel {
+                to,
+                arrive_tick,
+                dwell_ticks,
+                ..
+            } => VirtualMotion::Travel {
+                from: pos,
+                to,
+                depart_tick: tick,
+                arrive_tick: arrive_tick.max(tick + 1),
+                dwell_ticks,
+                route: None,
+            },
+        };
+        let cursor = self.cursor[s];
+        self.apply(slot, pos, activity, cursor, motion);
+        self.tier[s] = PopTier::Virtual;
+        self.tier_tick[s] = Some(tick);
+        // A new generation drops its far-rate schedule entry; it is scheduled afresh.
+        self.generation[s] = self.generation[s].wrapping_add(1);
+        self.added.push(slot);
         true
     }
 
@@ -497,13 +569,14 @@ mod tests {
         assert_eq!(store.ids().collect::<Vec<_>>(), [AgentId(2), AgentId(5)]);
         assert!(store.mark_notable(AgentId(5)));
         assert!(store.get(AgentId(5)).unwrap().is_notable());
-        assert!(store.set_tier(AgentId(5), PopTier::Minimal));
+        assert!(store.set_tier(AgentId(5), PopTier::Minimal, 3));
+        assert_eq!(store.tier_since(AgentId(5)), Some(3));
         let slot = store.slot_of(AgentId(5)).unwrap();
         let removed = store.remove(AgentId(5)).unwrap();
         assert_eq!(removed.tier, PopTier::Minimal);
         assert_eq!(store.get(AgentId(5)), None);
         assert!(!store.mark_notable(AgentId(5)));
-        assert!(!store.set_tier(AgentId(5), PopTier::Virtual));
+        assert!(!store.set_tier(AgentId(5), PopTier::Virtual, 4));
         // The slot is reused, under a new generation.
         let g = store.generation(slot);
         store.insert(agent(7, at(0.0, 0.0))).unwrap();
@@ -683,5 +756,62 @@ mod tests {
             VirtualMotion::Dwell { until_tick: 500 },
         );
         assert!(store.routes().is_empty());
+    }
+
+    #[test]
+    fn promote_and_demote_keep_the_record() {
+        let mut store = VirtualAgentStore::new(grid());
+        store.insert(agent(1, at(0.0, 0.0))).unwrap();
+        let slot = store.slot_of(AgentId(1)).unwrap();
+        store.apply(
+            slot,
+            at(0.0, 0.0),
+            ActivityRef(4),
+            2,
+            VirtualMotion::Travel {
+                from: at(0.0, 0.0),
+                to: at(100.0, 0.0),
+                depart_tick: 0,
+                arrive_tick: 100,
+                dwell_ticks: 30,
+                route: None,
+            },
+        );
+        assert_eq!(store.promote(AgentId(1), PopTier::Virtual, 10), None);
+        let p = store.promote(AgentId(1), PopTier::Minimal, 40).unwrap();
+        assert_eq!(p.pos, at(40.0, 0.0));
+        assert_eq!(p.tier, PopTier::Minimal);
+        assert_eq!(store.tier_since(AgentId(1)), Some(40));
+        assert_eq!(store.promote(AgentId(1), PopTier::Active, 41), None);
+        let g = store.generation(slot);
+        // Back at a pose off the line, with a new activity: the trip goes on from there.
+        assert!(!store.demote(AgentId(1), at(f64::NAN, 0.0), ActivityRef(5), 60));
+        assert!(store.demote(AgentId(1), at(55.0, 3.0), ActivityRef(5), 60));
+        let a = store.get(AgentId(1)).unwrap();
+        assert_eq!(a.pos, at(55.0, 3.0));
+        assert_eq!(a.activity, ActivityRef(5));
+        assert_eq!(a.cursor, 2);
+        assert_eq!(a.tier, PopTier::Virtual);
+        assert_eq!(
+            a.motion,
+            VirtualMotion::Travel {
+                from: at(55.0, 3.0),
+                to: at(100.0, 0.0),
+                depart_tick: 60,
+                arrive_tick: 100,
+                dwell_ticks: 30,
+                route: None,
+            }
+        );
+        assert_eq!(store.generation(slot), g + 1);
+        assert!(!store.demote(AgentId(1), at(0.0, 0.0), ActivityRef(5), 61));
+        // A dwell keeps its end.
+        store.insert(agent(2, at(0.0, 0.0))).unwrap();
+        store.promote(AgentId(2), PopTier::Active, 5).unwrap();
+        assert!(store.demote(AgentId(2), at(1.0, 1.0), ActivityRef(1), 9));
+        assert_eq!(
+            store.get(AgentId(2)).unwrap().motion,
+            VirtualMotion::Dwell { until_tick: 100 }
+        );
     }
 }

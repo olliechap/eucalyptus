@@ -354,7 +354,7 @@ fn live_tiers_are_left_alone() {
     store
         .insert(agent(1, AgentKind::Pedestrian, at(0.0, 0.0), 0))
         .unwrap();
-    store.set_tier(AgentId(1), PopTier::Active);
+    store.set_tier(AgentId(1), PopTier::Active, 0);
     let mut sim = sim(VirtualSimConfig::default());
     let planner = BoxPlanner { half: 100.0 };
     let before = store.get(AgentId(1)).unwrap();
@@ -375,7 +375,7 @@ fn live_tiers_are_left_alone() {
     assert_eq!(total.live, 3);
     assert_eq!(total.errands, 0);
     // Back to virtual, it carries on from its record at its next check.
-    store.set_tier(AgentId(1), PopTier::Virtual);
+    store.set_tier(AgentId(1), PopTier::Virtual, 1300);
     for tick in 1301..=2000 {
         sim.step(
             tick,
