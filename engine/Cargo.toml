@@ -32,6 +32,7 @@ members = [
     "crates/rendering/euc_char_render",
     "crates/rendering/euc_lighting",
     "crates/rendering/euc_env_render",
+    "crates/rendering/euc_env_water",
     "crates/rendering/euc_voxel",
     "crates/world/euc_weather",
     "crates/world/euc_tilemap",
@@ -139,6 +140,7 @@ euc_geometry_build = { path = "crates/rendering/euc_geometry_build" }
 euc_char_render = { path = "crates/rendering/euc_char_render" }
 euc_lighting = { path = "crates/rendering/euc_lighting" }
 euc_env_render = { path = "crates/rendering/euc_env_render" }
+euc_env_water = { path = "crates/rendering/euc_env_water" }
 euc_voxel = { path = "crates/rendering/euc_voxel" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }

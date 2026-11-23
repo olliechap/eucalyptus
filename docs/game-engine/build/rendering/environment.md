@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/environment.md](../../modules/rendering/environment.md) |
-| Crates | `euc_env_render` (L3); `euc_env_water` and `euc_env_render_cook` are specified, not built |
+| Crates | `euc_env_render` (L3), `euc_env_water` (L3, shared; ENV-02); `euc_env_render_cook` is specified, not built |
 | Level now | P2 stub: analytic sky, height fog, wind volume; the v1 atmosphere in review (ENV-03) |
 | Next level | settings (M1), v1 sky, clouds, fog and water queries (P4), v2 water and rain (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -29,10 +29,14 @@
   atmosphere, covered by the weather and drifting on the wind; `env.cloud_shadow` (in prepare),
   `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
   `SunOcclusion` and the fog's sun directly; `clouds.rs` is the twin.
+- Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
+  pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
+  spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
+  through `WaterOverBed`, and `Underwater`.
 - **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
   (ENV-16), fog materials (ENV-15), temporal fog (ENV-17), VFX smoke in the fog (ENV-18), fog on
-  translucents (ENV-19), water and `WaterQuery`,
-  weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  translucents (ENV-19), drawing water (ENV-07, ENV-08), a water query that meets its budget
+  (ENV-07's CPU grid), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 18 keys, 10 live.
 
 ## Work packages
@@ -58,12 +62,202 @@ the wind volume uploads as a GPU texture for VFX and foliage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MATH-05 | todo |
+| P4 | L | MATH-05 | review |
 
-**Scope.** `euc_env_water` (server-safe, no renderer): `WaterQuery` with flat lakes, Gerstner swell,
-then a CPU FFT cascade. First, because vehicles' boats depend on it. Gate: determinism and perf.
+**Goal.** Gameplay, vehicles, AI, VFX and audio can ask where the water is and how it moves,
+on a client and on a dedicated server, and get the same answer on every machine: the surface
+height, normal, flow and depth at a point, for many points at once, and a fast "no water
+here". The answer comes from one model of the world's water: an ocean whose swell the weather's
+wind raises, lakes, pools and rivers (terrain's river splines among them), over the ground.
 
-**Spec.** Task slicing step 1.
+The outline's scope was "flat lakes, Gerstner swell, then a CPU FFT cascade". This WP is the
+query model and its data: the first two and rivers. Drawing the water is ENV-07 (ocean) and
+ENV-08 (rivers and lakes), which already depend on this WP; the CPU FFT cascade belongs with
+ENV-07, where it must match the GPU's, and so does the per-tick CPU grid that brings a sample
+to its budget (see Built).
+
+**Read first.** Module spec: "Water", "Public API sketch" (the `euc_env_water` half), "Data
+formats and schemas" (`WaterShape`), "Performance budgets" (the `WaterQuery` rows),
+"Testing and acceptance criteria" (Determinism, Large world), the invariants (2 and 3),
+ENV-D4 and ENV-D5, Interface requests. Vehicles spec: `VehicleStepContext::water` and its
+Interface requests (`Option<&dyn WaterQuery>`). `euc_math`: `det.rs` (`soft`), `spline.rs`,
+`DAabb`, `Rng`. `euc_weather`: `WindField::prevailing`, `WeatherState`,
+`WeatherKind::wind_factor`. `euc_terrain`: `Terrain::sample`, `SplineRoad`, `SplineKind`.
+
+**Change.** New crate `crates/rendering/euc_env_water` (`side = "shared"`): `src/lib.rs`
+(`WaterQuery`, `WaterSample`, `WaterBed`, `WaterOverBed`, `Underwater`, `WaterError`),
+`src/body.rs`, `src/waves.rs`, `src/trig.rs`, `src/world.rs`, `tests/water.rs`,
+`tests/bench.rs`. `engine/Cargo.toml` (member and workspace dependency), `engine/layers.ron`
+(the crate at L3, peers `euc_env_water` → `euc_weather` and → `euc_terrain`). The module spec,
+the terrain spec's Used by row and `progress.md`.
+
+**API.**
+
+```rust
+pub trait WaterQuery: Send + Sync {
+    fn sample(&self, pos: WorldPos, tick: u64) -> Option<WaterSample>;
+    fn sample_batch(&self, positions: &[WorldPos], tick: u64, out: &mut [Option<WaterSample>]);
+    fn has_water(&self, bounds: &DAabb) -> bool;
+}
+pub struct WaterSample { pub surface_height_m: f64, pub normal: Vec3, pub flow_mps: Vec3,
+    pub depth_m: f32, pub body: Option<WaterBodyId> }
+pub struct WaterBodyId(pub u32);
+pub enum WaterBodyKind { Ocean, River, Lake, Pool }
+pub enum WaterShape { Ocean, Lake(StillWater), Pool(StillWater), River { points: Vec<RiverPoint> } }
+pub struct StillWater { pub outline: Vec<[f64; 2]>, pub level_m: f64, pub depth_m: f32 }
+pub struct RiverPoint { pub pos: WorldPos, pub width_m: f32, pub depth_m: f32, pub speed_mps: f32 }
+impl WaterShape {
+    pub fn kind(&self) -> WaterBodyKind;
+    pub fn river_from_spline(spline: &SplineRoad, depth_m: f32, speed_mps: f32)
+        -> Result<WaterShape, WaterError>;
+    pub fn validate(&self) -> Result<(), WaterError>;
+}
+pub struct WaterBody { pub shape: WaterShape, pub priority: i16 }
+impl WaterBody { pub fn new(shape: WaterShape) -> WaterBody; pub fn kind(&self) -> WaterBodyKind; }
+
+pub struct GerstnerWave { pub direction: Vec2, pub wavelength_m: f32, pub amplitude_m: f32,
+    pub chop_m: f32, pub phase_rad: f32 }
+pub enum WaveSpectrum { PiersonMoskowitz, Jonswap { fetch_km: f32, peak_enhancement: f32 } }
+pub struct OceanWind { pub direction: Vec2, pub speed_mps: f32 }
+impl OceanWind {
+    pub const CALM: OceanWind;
+    pub fn from_weather(wind: &WindField, weather: &WeatherState, t_game_s: f64) -> OceanWind;
+}
+pub enum OceanWaves {
+    Spectrum { spectrum: WaveSpectrum, wind: OceanWind, count: u8, spread: f32,
+               choppiness: f32, amplitude_scale: f32 },
+    Waves(Vec<GerstnerWave>),
+}
+pub struct OceanSettings { pub sea_level_m: f64, pub seed: u64, pub waves: OceanWaves, pub depth_m: f32 }
+impl OceanSettings {
+    pub fn calm(sea_level_m: f64) -> OceanSettings;
+    pub fn wind_sea(sea_level_m: f64, seed: u64, wind: OceanWind) -> OceanSettings;
+    pub fn waves(&self) -> Result<Vec<GerstnerWave>, WaterError>;   // what the GPU uploads
+}
+
+pub struct WaterWorld { /* bodies by id, a ground-cell index, the ocean and the one it replaced */ }
+impl WaterWorld {
+    pub fn new(tick_hz: u32) -> Result<WaterWorld, WaterError>;
+    pub fn tick_hz(&self) -> u32;
+    pub fn time_s(&self, tick: u64) -> f64;
+    pub fn set_ocean(&mut self, settings: OceanSettings, at_tick: u64, blend_ticks: u32)
+        -> Result<(), WaterError>;
+    pub fn ocean(&self) -> &OceanSettings;
+    pub fn insert(&mut self, id: WaterBodyId, body: WaterBody) -> Result<(), WaterError>;
+    pub fn remove(&mut self, id: WaterBodyId) -> Option<WaterBody>;
+    pub fn body(&self, id: WaterBodyId) -> Option<&WaterBody>;
+    pub fn bodies(&self) -> impl ExactSizeIterator<Item = (WaterBodyId, &WaterBody)> + '_;
+    pub fn bodies_in(&self, bounds: &DAabb, out: &mut Vec<WaterBodyId>);
+}
+impl WaterQuery for WaterWorld {}
+
+pub trait WaterBed: Send + Sync { fn bed_height_m(&self, pos: WorldPos) -> Option<f64>; }
+impl WaterBed for Terrain {}
+pub struct WaterOverBed<'a, W: ?Sized, B: ?Sized> { pub water: &'a W, pub bed: &'a B }
+impl<'a, W: WaterQuery + ?Sized, B: WaterBed + ?Sized> WaterOverBed<'a, W, B> {
+    pub fn new(water: &'a W, bed: &'a B) -> Self;
+}
+impl<W: WaterQuery + ?Sized, B: WaterBed + ?Sized> WaterQuery for WaterOverBed<'_, W, B> {}
+
+pub struct Underwater { pub depth_m: f32 }          // an ECS component
+impl Underwater { pub fn at(water: &dyn WaterQuery, pos: WorldPos, tick: u64) -> Option<Underwater>; }
+
+pub enum WaterError { BadOcean(&'static str), BadShape(&'static str),
+    DuplicateBody(WaterBodyId), BadTickRate }
+pub const GRAVITY: f64; pub const MAX_WAVES: usize = 32; pub const DEFAULT_WAVE_COUNT: u8 = 12;
+pub const MAX_CHOPPINESS: f32 = 0.9; pub const NEWTON_STEPS: usize = 2;
+pub const MAX_OUTLINE_POINTS: usize; pub const MAX_RIVER_POINTS: usize;
+pub const MAX_RIVER_WIDTH_M: f32; pub const RIVER_STEP_M: f32 = 2.0;
+```
+
+**Steps.**
+1. The crate, its layer and its two peer edges; `check-deps` and `check-server` pass.
+2. Bodies: validation, the still-water even-odd test, rivers cut every 2 m along the same
+   curve terrain splines use, indexed by 32 m cells; `river_from_spline`.
+3. The ocean: the spectrum draw (seeded `Rng` stream, `det::soft` `exp`, `ln` and `atan2`),
+   the Gerstner evaluation in `f64` with a fused deterministic `sin_cos`, the Newton inversion
+   of the horizontal displacement, the normal from the surface tangents and the flow from the
+   time derivative; `OceanWind::from_weather`.
+4. `WaterWorld`: bodies by id with a 256 m ground-cell index, the overlap rule, the ocean's
+   blend and its one remembered change, the batch reusing the tick's phases, `has_water`.
+5. `WaterBed` for `Terrain`, `WaterOverBed`, `Underwater`.
+6. Tests and the two benches.
+
+**Tests.** Unit (`waves.rs`, `trig.rs`): one wave against its closed form (height, normal,
+vertical velocity); Newton's residual at the steepest sea; the drawn sea's significant height
+against 0.21 U²/g; a short fetch raises less; choppiness held and folding waves refused; the
+draw a pure function of the seed; `sin_cos` against `det::soft` and std. `tests/water.rs`: an
+L-shaped lake; a straight river's fall, current, parabola across, banks and ends; a curved
+river follows its spline; a terrain river spline becomes a river; overlap by priority, then
+surface, then id; insert, remove, list and refusals; `has_water`; the ocean against its closed
+form over a million ticks; chop sharpens crests; the normal is the gradient and the flow the
+surface's rate (finite differences); the same water gives the same bits over 10,000 points at
+100 ticks, and the batch is the single sample; the answer does not depend on worker count or
+`det` strict mode; 90 km from the origin within 1e-4 m; a change of sea blends; the weather
+raises the sea; the bed sets the depth and the shore; terrain is a bed; `Underwater`.
+`tests/bench.rs`: `bench_water_sample`, `bench_water_batch` (ignored; recorded under the
+module's first crate, `euc_env_render::`, where `budgets-sync` files the rows).
+
+**Settings.** None. The waves are world data a server and its clients must share
+(`OceanSettings`), not a player's or a machine's choice; `r.env.water.cpu_fft_res` waits for
+ENV-07's CPU grid.
+
+**Done when.** `cargo test -p euc_env_water`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No renderer, `std::time` or default-hasher type in the crate; every
+transcendental on a sampled path is IEEE-only. `WaterQuery` answers depend on nothing but the
+world's bodies, its ocean settings and the tick.
+
+**Built (review).** As above. Provisional on: none (MATH-05 is done). Choices made here:
+- **A crate of its own, as the spec has it (ENV-D5).** `euc_env_water` is `shared` at L3 with
+  peers `euc_weather` (the wind that raises the sea) and `euc_terrain` (the bed, river
+  splines). The terrain edge is new to the spec's Interface requests ("depends only on core/*
+  and `euc_weather`"), so the bed lives with water rather than every caller passing depths;
+  terrain never depends on water.
+- **Simulation time, not game time.** Tick `n` is `n / tick_hz` seconds. Game time runs at the
+  clock's time scale (120 by default), which would make waves race; the spec's
+  `EnvironmentSnapshot` world time does not exist yet, so the tick is the shared clock.
+- **Gerstner swell first, the FFT later.** A sum of up to 32 Gerstner waves is exact to
+  evaluate anywhere, needs no per-tick work and is the same list the GPU can draw (ENV-07
+  adds its detail cascades over it, visual only). The CPU FFT cascade comes with ENV-07, where
+  it must match the GPU's.
+- **The point above `(x, z)` by Newton.** Gerstner waves move water sideways, so the surface
+  over a point is where some other point's water went. Two Newton steps on the 2×2
+  displacement Jacobian invert it to well under a millimetre at the steepest allowed sea
+  (`MAX_CHOPPINESS` 0.9 keeps the surface from folding); a fixed count keeps it deterministic.
+- **Own fused `sin_cos`.** `det::soft` reduces the argument twice for a sine and a cosine of the
+  same phase. `trig.rs` reduces once with the same Cody-Waite split and polynomials, rounding
+  with the 1.5·2^52 trick instead of a libm call; it matches `det::soft` within 1e-12. It is
+  IEEE-only, so the answer is the same whatever `det::set_strict` says.
+- **Bodies are named by the caller** (`insert(id, body)`), so server and clients name a body
+  alike whatever order its cell streamed in. Overlaps go by priority, then the higher surface,
+  then the greater id; the defaults put rivers over the ocean they run into.
+- **Rivers from terrain splines stand on the spline.** The cook flattens a river spline's
+  ground to the spline's height, so that is the bed on the centre line and the water stands
+  `depth_m` above it.
+- **`has_water` takes `&DAabb`**, world bounds in `f64`, where the spec sketch had a local
+  `Aabb`; a query far from the origin has no local frame to be in.
+- **A new sea blends** over `blend_ticks` and the one before is remembered, so a rollback of a
+  few ticks reads what it read before.
+- Not built: drawing (ENV-07, ENV-08), flow maps, lake wind waves, ripples (visual only),
+  the CPU FFT cascade, the agent surface (`r.env.water_sample`, `r.env.list_water_bodies`),
+  a plugin that keeps a `WaterWorld` in step with streamed `WaterBody` entities.
+
+Still open:
+- **Perf: the budget is not met.** On this container (Xeon at 2.1 GHz, where the platform's
+  `sin` plus `cos` take 15 ns) a sample over the bench's 12-wave sea took 0.94 µs and a
+  64-point batch 40 µs, against 80 ns (hard 150 ns) and 2 µs (hard 4 µs). A direct sum costs
+  waves × three passes; the spec's budget assumes grid lookups. The way to it is ENV-07's per-
+  tick CPU grid (the 64² cascade, sampled by lookup); until then a game can draw fewer waves.
+- Person check: `engine/layers.ron` is protected: the new crate at L3 and the peers
+  `euc_env_water` → `euc_weather` and `euc_env_water` → `euc_terrain`.
+- Person check: the benches on the reference runner (none recorded here).
+- Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
+  `the_same_water_gives_the_same_bits` against x86-64's bits is not done.
+- Lake outlines are tested point by point (fine for hundreds of points, slow for tens of
+  thousands); no holes (an island is dry bed or a body of its own).
+- The board was not updated (the engine MCP server did not connect).
 
 ### ENV-03 Atmosphere LUTs, sky and aerial perspective
 
@@ -1321,7 +1515,10 @@ owner); the cloud density debug views.
 |---|---|---|---|
 | P5 | L | ENV-02 | todo |
 
-**Scope.** GPU FFT ocean on a projected grid, with shading. Gate: GPU and CPU agree.
+**Scope.** GPU FFT ocean on a projected grid, with shading, over ENV-02's Gerstner swell
+(`OceanSettings::waves`). The matching CPU cascade in `euc_env_water` as a per-tick grid that
+`WaterQuery` samples by lookup, which is how `bench_water_sample` meets its budget (ENV-02's
+direct sum does not), with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
 
 **Spec.** Task slicing step 6.
 

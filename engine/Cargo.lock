@@ -1301,6 +1301,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_env_water"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_math",
+ "euc_terrain",
+ "euc_verify_harness",
+ "euc_weather",
+ "euc_world",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_gameplay"
 version = "0.1.0"
 dependencies = [
