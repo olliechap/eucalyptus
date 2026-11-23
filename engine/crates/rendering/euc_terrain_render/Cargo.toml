@@ -30,6 +30,7 @@ euc_verify = { workspace = true }
 euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
 euc_terrain_cook = { workspace = true }
+euc_verify_harness = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

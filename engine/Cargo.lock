@@ -2017,6 +2017,7 @@ dependencies = [
  "euc_terrain",
  "euc_terrain_cook",
  "euc_verify",
+ "euc_verify_harness",
  "euc_world",
 ]
 
