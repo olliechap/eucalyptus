@@ -23,9 +23,22 @@
 
 ## Implementation status
 
-**Done.** Not started.
+**Done.** `euc_population` (L3, shared) holds the data model every later package builds on
+(POP-01, review): `PopulationProfile` (weighted archetypes by role, pedestrian and vehicle
+densities as a base times a `Curve24h` multiplier, weekday and weather-kind modifiers; versioned
+RON with range checks), `DistrictRules` with IDM/MOBIL `DriverParams`, police presence and a
+response ETA floor (a `DistrictTable` in RON), `PopulationTables` resolving each district's
+profile once, a `DistrictMap` over world partition's leaf cells (an 8 × 8 raster per leaf, 16 m
+on the default grid, plus priority-ordered polygon overrides bucketed by grid level), spawn tiles
+of a quarter leaf (32 m) with a `CapacityMap` of sidewalk area and lane length, and the
+`DensityField`: target pedestrians and vehicles for every spawn tile within range of a set of
+sources, averaged over four district samples a tile, in tile order, allocation-free once warm.
 
-**Still to do.** This module, as specified below.
+**Still to do.** Everything that spawns or simulates: traffic (POP-02), the virtual store
+(POP-03), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
+schedules and overrides (P5), and the cooked district and capacity cell payloads (POP-10).
+Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
+packages that use them.
 
 ## Purpose and scope
 

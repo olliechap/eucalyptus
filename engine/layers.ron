@@ -106,6 +106,9 @@
         // nor euc_world depends on it.
         "euc_nav_world": 3,
         "euc_behavior": 3,
+        // Population: profiles, districts and the density field, and later traffic, virtual
+        // agents, spawning and dispatch (population spec, Crate(s); POP-01).
+        "euc_population": 3,
         "euc_weather": 3,
         "euc_tilemap": 3,
         // Procedural generation: the graph asset, node registry, compiler and tiled evaluator
@@ -312,6 +315,14 @@
         // points). Navigation never depends on behaviour; AI data reaches it as QueryFilter/area-cost
         // data, events, or traits defined in euc_nav.
         ("euc_behavior", "euc_nav"),
+        // Districts sit on euc_world's leaf cells and spawn tiles quarter them; later population
+        // data streams as their payloads (population spec, Depends on; world partition spec,
+        // Used by and Integration points; POP-01). euc_world never depends on population.
+        ("euc_population", "euc_world"),
+        // The density field reads the world clock and weather kind, and profiles use its
+        // Curve24h (population spec, Depends on; time-weather spec, Used by; POP-01).
+        // euc_weather never depends on population.
+        ("euc_population", "euc_weather"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),
