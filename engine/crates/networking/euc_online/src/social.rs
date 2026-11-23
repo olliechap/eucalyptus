@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{AccountId, ModeId, Party, PartyId, PartyInvite, PartyMember};
+use crate::{AccountId, Budget, ModeId, Party, PartyId, PartyInvite, PartyMember};
 
 /// How long an invite lives.
 pub const INVITE_LIFE_S: u64 = 300;
@@ -45,6 +45,19 @@ pub const READ_BURST: u32 = 30;
 /// The read bucket gains one read every this many seconds, up to [`READ_BURST`]: a steady
 /// read a second.
 pub const READ_REFILL_S: u64 = 1;
+/// The writes (every authenticated call that changes state: profile bytes, deletion, party,
+/// presence, block and session calls) an account may make at once before its write bucket runs
+/// dry (ONLN-17). A constant, as [`READ_BURST`] is: the SDK's only steady write is its presence
+/// refresh every 30 s, far under the refill, and a test in `euc_online_svc` holds it there.
+pub const WRITE_BURST: u32 = 20;
+/// The write bucket gains one write every this many seconds, up to [`WRITE_BURST`].
+pub const WRITE_REFILL_S: u64 = 2;
+/// The `ExportAccount` calls an account may make at once: an export copies the whole account,
+/// so it has its own small bucket (ONLN-17).
+pub const EXPORT_BURST: u32 = 2;
+/// The export bucket gains one export every this many seconds, up to [`EXPORT_BURST`]: an
+/// export an hour.
+pub const EXPORT_REFILL_S: u64 = 3600;
 /// The most accounts one block list holds.
 pub const MAX_BLOCKED: usize = 1000;
 /// How long a presence lasts unless it is set again.
@@ -236,6 +249,10 @@ pub enum SocialError {
     BlockListFull,
     /// `ResourceExhausted`: the caller's read bucket is empty (ONLN-16).
     TooManyReads,
+    /// `ResourceExhausted`: the caller's write bucket is empty (ONLN-17).
+    TooManyWrites,
+    /// `ResourceExhausted`: the caller's export bucket is empty (ONLN-17).
+    TooManyExports,
     /// `InvalidArgument`: a kick or block of the caller.
     SelfTarget,
     /// `InvalidArgument`: more than [`MAX_PRESENCE_QUERY`] ids.
@@ -254,6 +271,8 @@ impl SocialError {
             SocialError::TooManyInvites => "too many invites",
             SocialError::BlockListFull => "block list is full",
             SocialError::TooManyReads => "too many reads",
+            SocialError::TooManyWrites => "too many writes",
+            SocialError::TooManyExports => "too many exports",
             SocialError::SelfTarget => "that names the caller",
             SocialError::QueryTooLarge => "too many ids",
         }
@@ -271,7 +290,9 @@ impl SocialError {
             SocialError::NotLeader => PermissionDenied,
             SocialError::TooManyInvites
             | SocialError::BlockListFull
-            | SocialError::TooManyReads => ResourceExhausted,
+            | SocialError::TooManyReads
+            | SocialError::TooManyWrites
+            | SocialError::TooManyExports => ResourceExhausted,
             SocialError::SelfTarget | SocialError::QueryTooLarge => InvalidArgument,
         }
     }
@@ -377,6 +398,10 @@ pub struct Social {
     buckets: BTreeMap<AccountId, Bucket>,
     /// Read buckets, by caller (ONLN-16).
     read_buckets: BTreeMap<AccountId, Bucket>,
+    /// Each account's write bucket (ONLN-17).
+    write_buckets: BTreeMap<AccountId, Bucket>,
+    /// Each account's export bucket (ONLN-17).
+    export_buckets: BTreeMap<AccountId, Bucket>,
     /// Private sessions, by party (ONLN-04): a party's session ends with the party.
     pub(crate) sessions: crate::session::Sessions,
 }
@@ -406,6 +431,8 @@ impl Social {
             presence: BTreeMap::new(),
             buckets: BTreeMap::new(),
             read_buckets: BTreeMap::new(),
+            write_buckets: BTreeMap::new(),
+            export_buckets: BTreeMap::new(),
             sessions: crate::session::Sessions::default(),
         }
     }
@@ -654,8 +681,8 @@ impl Social {
     /// `Parties`, `Social`, `Sessions` and `Regions` read, under the same lock as the read, so
     /// one account's polling of those reads is bounded to [`READ_BURST`] and then one a
     /// [`READ_REFILL_S`]. It does not bound the `Accounts` reads or any write, which take the
-    /// same lock uncharged: a per-account budget for every call is ONLN-17. Another account's
-    /// bucket is its own. [`SocialError::TooManyReads`] when empty.
+    /// same lock uncharged here: the authenticator charges them through [`Social::charge_budget`]
+    /// (ONLN-17). Another account's bucket is its own. [`SocialError::TooManyReads`] when empty.
     pub fn charge_read(&mut self, caller: AccountId, now_s: u64) -> Result<(), SocialError> {
         if Bucket::charge(
             &mut self.read_buckets,
@@ -667,6 +694,40 @@ impl Social {
             Ok(())
         } else {
             Err(SocialError::TooManyReads)
+        }
+    }
+
+    /// Charges one call of class `budget` to `caller`'s bucket for it (ONLN-17): the read
+    /// bucket as [`Social::charge_read`] does, the write bucket ([`WRITE_BURST`], one a
+    /// [`WRITE_REFILL_S`]) or the export bucket ([`EXPORT_BURST`], one a [`EXPORT_REFILL_S`]).
+    /// [`Budget::Open`] charges nothing. Each bucket runs dry on its own: a caller out of writes
+    /// still reads.
+    pub fn charge_budget(
+        &mut self,
+        caller: AccountId,
+        budget: Budget,
+        now_s: u64,
+    ) -> Result<(), SocialError> {
+        let (buckets, burst, refill_s, err) = match budget {
+            Budget::Open => return Ok(()),
+            Budget::Read => return self.charge_read(caller, now_s),
+            Budget::Write => (
+                &mut self.write_buckets,
+                WRITE_BURST,
+                WRITE_REFILL_S,
+                SocialError::TooManyWrites,
+            ),
+            Budget::Export => (
+                &mut self.export_buckets,
+                EXPORT_BURST,
+                EXPORT_REFILL_S,
+                SocialError::TooManyExports,
+            ),
+        };
+        if Bucket::charge(buckets, caller, now_s, burst, refill_s) {
+            Ok(())
+        } else {
+            Err(err)
         }
     }
 
@@ -1057,6 +1118,8 @@ impl Social {
         self.presence.remove(&account);
         self.buckets.remove(&account);
         self.read_buckets.remove(&account);
+        self.write_buckets.remove(&account);
+        self.export_buckets.remove(&account);
         self.sessions.remove_player(account);
     }
 
@@ -1080,6 +1143,14 @@ impl Social {
             b.refill(now_s, READ_BURST, READ_REFILL_S);
             b.tokens < READ_BURST
         });
+        self.write_buckets.retain(|_, b| {
+            b.refill(now_s, WRITE_BURST, WRITE_REFILL_S);
+            b.tokens < WRITE_BURST
+        });
+        self.export_buckets.retain(|_, b| {
+            b.refill(now_s, EXPORT_BURST, EXPORT_REFILL_S);
+            b.tokens < EXPORT_BURST
+        });
     }
 
     /// How many records of each kind are held, for the sweep's tests.
@@ -1090,7 +1161,10 @@ impl Social {
             self.parties.values().map(|p| p.invites.len()).sum(),
             self.received.values().map(Vec::len).sum(),
             self.presence.len(),
-            self.buckets.len() + self.read_buckets.len(),
+            self.buckets.len()
+                + self.read_buckets.len()
+                + self.write_buckets.len()
+                + self.export_buckets.len(),
         ]
     }
 }
@@ -1205,6 +1279,53 @@ mod tests {
         s.charge_read(D, 100).unwrap();
         s.remove_account(D);
         assert!(!s.read_buckets.contains_key(&D));
+    }
+
+    /// ONLN-17: the write and export buckets run dry on their own, per account, refill at
+    /// their own pace, are swept when full and go with a deleted account.
+    #[test]
+    fn writes_and_exports_have_their_own_buckets() {
+        let mut s = Social::default();
+        for _ in 0..WRITE_BURST {
+            s.charge_budget(A, Budget::Write, 0).unwrap();
+        }
+        assert_eq!(
+            s.charge_budget(A, Budget::Write, 0),
+            Err(SocialError::TooManyWrites)
+        );
+        // Out of writes, it still reads and exports; another account still writes.
+        s.charge_budget(A, Budget::Read, 0).unwrap();
+        s.charge_budget(A, Budget::Export, 0).unwrap();
+        s.charge_budget(B, Budget::Write, 0).unwrap();
+        for _ in 1..EXPORT_BURST {
+            s.charge_budget(A, Budget::Export, 0).unwrap();
+        }
+        assert_eq!(
+            s.charge_budget(A, Budget::Export, 0),
+            Err(SocialError::TooManyExports)
+        );
+        for err in [SocialError::TooManyWrites, SocialError::TooManyExports] {
+            assert_eq!(err.code(), crate::StatusCode::ResourceExhausted);
+        }
+        // Open calls are never charged.
+        for _ in 0..100 {
+            s.charge_budget(A, Budget::Open, 0).unwrap();
+        }
+        // Each refills at its own pace.
+        s.charge_budget(A, Budget::Write, WRITE_REFILL_S).unwrap();
+        assert_eq!(
+            s.charge_budget(A, Budget::Export, WRITE_REFILL_S),
+            Err(SocialError::TooManyExports)
+        );
+        s.charge_budget(A, Budget::Export, EXPORT_REFILL_S).unwrap();
+        // Full buckets are swept.
+        s.sweep(EXPORT_REFILL_S * (u64::from(EXPORT_BURST) + 1));
+        assert!(s.write_buckets.is_empty() && s.export_buckets.is_empty());
+        // A deleted account's buckets go with it.
+        s.charge_budget(D, Budget::Write, 100).unwrap();
+        s.charge_budget(D, Budget::Export, 100).unwrap();
+        s.remove_account(D);
+        assert!(!s.write_buckets.contains_key(&D) && !s.export_buckets.contains_key(&D));
     }
 
     #[test]
