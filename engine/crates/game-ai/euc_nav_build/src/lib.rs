@@ -40,7 +40,8 @@ pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
 pub use heightgrid::HeightGrid;
 pub use lanes::{
-    cook_lane_chunks, JunctionArmInput, JunctionInput, LaneCellInput, LaneRunInput, LaneTravel,
+    cook_lane_cell, cook_lane_chunks, JunctionArmInput, JunctionInput, LaneCellInput, LaneRunInput,
+    LaneTravel,
 };
 #[cfg(feature = "physics")]
 pub use physics::PhysicsSource;
