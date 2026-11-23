@@ -2022,6 +2022,25 @@ person (module rule 3).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
 
+### TRAN-32 Count the handshake holds that end on the cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TRAN-24 | todo |
+
+**Goal.** Filed by the PR #626 review (K3, `reviews/p4m-b3a-pr626-review.md`). Ruling J7 asked for
+a count of the server's handshake loss holds that end on the 1 s cap (`HANDSHAKE_HOLD_US`), not by
+the round trip closing. `handshake_loss_holds` counts the scans that were held. Add
+`TransportStats::handshake_holds_expired`, raised once per connection whose hold ends on the cap.
+
+**Tests.** `the_handshake_hold_ends_after_a_second` asserts the new count is 1; a connection whose
+`Connected` round trip closes in time leaves it at 0.
+
+**Review.** Touches the handshake hold in `endpoint.rs`, so the TRAN-24 handshake sign-off (K12)
+covers it only if nothing on J2's list changes; otherwise a person (module rule 3).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (handshake).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.
