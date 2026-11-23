@@ -13,7 +13,7 @@
 //! instance the feature is given, or with `standard.terrain`. Far heightfields are not drawn
 //! yet. Persistent foliage (TERR-18): [`FoliageFeature`] draws each active cell's
 //! `FoliageInstances` as one geometry instance batch a type, switching each type that has an
-//! impostor to it past `foliage.impostor_distance_m` ([`foliage_ranges`]).
+//! impostor to it past `foliage.impostor_distance_m` ([`foliage_cull`], GEOM-24).
 
 #![forbid(unsafe_code)]
 
