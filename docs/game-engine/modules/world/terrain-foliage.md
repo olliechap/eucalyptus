@@ -36,13 +36,17 @@ cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::
 priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
 `extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
-navigation reads as data.
+navigation reads as data. Its decoder refuses every non-finite float (TERR-17, review).
 
 Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render feature that
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
 and draws CDLOD patches, selected on the CPU and blended between levels in the vertex shader,
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
-`terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
+`terrain.morph_ratio` and `terrain.tile_pool_slots` are read. The feature keys its mirror on
+`Terrain::instance_id` (a number no other `Terrain` value in the process has, a clone included)
+and the revision, so a replaced `Terrain` resource is mirrored afresh whatever its revision, and it
+holds the pool to 2..=`MAX_POOL_SLOTS` (65535) slots, starting the mirror again if a sync before
+the pool was made handed out slots it lacks (TERR-16, review).
 
 Streaming (TERR-02, done): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
 (`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's
