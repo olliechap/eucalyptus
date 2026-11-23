@@ -585,3 +585,187 @@ fn the_shader_picks_the_frames_its_cpu_twin_picks() {
     assert!(compared > 2500, "{compared}");
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+// ----- shadows (GEOM-22) -----
+
+const SHADOW: u32 = 128;
+const SHADOW_EXTENT: f32 = 4.0;
+const SHADOW_DEPTH_M: f32 = 40.0;
+
+/// A shadow view `distance` metres from `target` against `travel` (the way the light goes),
+/// looking at it.
+fn shadow_view(target: WorldPos, travel: Vec3, distance: f32) -> View {
+    let t = travel * (1.0 / travel.length());
+    let eye = target.offset(t * -distance);
+    View::shadow(ViewId(1), eye, SHADOW_EXTENT, SHADOW_DEPTH_M, SHADOW).looking_at(target)
+}
+
+impl Rig {
+    /// The shadow view's depth as metres from the light; `None` where nothing was drawn.
+    fn shadow_depths(&mut self, shadow: &View) -> Vec<Option<f32>> {
+        let main = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
+        for _ in 0..2 {
+            self.r
+                .render(&FrameInput {
+                    views: &[main.clone(), shadow.clone()],
+                    time: 0.0,
+                })
+                .expect("frame");
+        }
+        assert_eq!(self.r.device().take_validation_errors(), Vec::new());
+        let data = self.r.capture(shadow.id).unwrap();
+        data.to_f32()
+            .unwrap()
+            .iter()
+            .map(|t| (t[0] > 0.0).then(|| (1.0 - t[0]) * SHADOW_DEPTH_M))
+            .collect()
+    }
+}
+
+/// Coverage IoU of two shadow depths, the mean distance from the light of the second minus the
+/// first where both cover, and the share of those texels where the second is nearer the light
+/// than the first by more than `texels` shadow texels.
+fn compare_depths(a: &[Option<f32>], b: &[Option<f32>], texels: f32) -> (f32, f32, f32, usize) {
+    let texel = SHADOW_EXTENT / SHADOW as f32;
+    let (mut both, mut either, mut nearer) = (0usize, 0usize, 0usize);
+    let mut diff = 0.0f64;
+    for (x, y) in a.iter().zip(b) {
+        if x.is_some() || y.is_some() {
+            either += 1;
+        }
+        if let (Some(x), Some(y)) = (x, y) {
+            both += 1;
+            diff += f64::from(y - x);
+            if y - x < -texels * texel {
+                nearer += 1;
+            }
+        }
+    }
+    (
+        both as f32 / either.max(1) as f32,
+        (diff / both.max(1) as f64) as f32,
+        nearer as f32 / both.max(1) as f32,
+        either,
+    )
+}
+
+#[test]
+fn an_impostor_casts_the_shadow_its_mesh_casts() {
+    let Some(mut rig) = rig() else {
+        return;
+    };
+    let mesh = slab([0.9, 0.5, 0.3]);
+    let impostor = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Sphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    let position = at(0.4, 0.2, -12.0);
+    let rotation = Quat::from_axis_angle(Vec3::new(0.3, 1.0, 0.1), 2.0);
+    let scale = Vec3::new(1.0, 1.2, 0.9);
+    // From above, low from the side, and from below the horizon's other side.
+    for (k, travel) in [
+        Vec3::new(-0.2, -1.0, -0.1),
+        Vec3::new(1.0, -0.4, 0.3),
+        Vec3::new(-0.5, -0.7, 0.8),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let view = shadow_view(position, travel, 15.0);
+        let mut desc = InstanceDesc::new(geometry, position);
+        desc.rotation = rotation;
+        desc.scale = scale;
+        let id = rig.r.scene_mut().spawn(desc).unwrap();
+        let cast = rig.shadow_depths(&view);
+        rig.r.scene_mut().despawn(id);
+        rig.impostors
+            .set_group(
+                1,
+                vec![ImpostorPlacement {
+                    impostor,
+                    position,
+                    rotation,
+                    scale,
+                }],
+            )
+            .unwrap();
+        let faked = rig.shadow_depths(&view);
+        rig.impostors.remove_group(1);
+        let (iou, mean, nearer, texels) = compare_depths(&cast, &faked, 1.0);
+        println!(
+            "light {k}: {texels} texels, IoU {iou:.3}, mean {mean:.3} m further, {:.1}% nearer",
+            nearer * 100.0
+        );
+        assert!(texels > 1_000, "{texels}");
+        assert!(iou >= 0.9, "light {k}: IoU {iou}");
+        // Behind the mesh's surface by about the bias, never far in front of it: the impostor
+        // shadows what the mesh shadows and does not shadow its own lit side.
+        assert!((0.0..=0.15).contains(&mean), "light {k}: mean {mean}");
+        assert!(nearer <= 0.05, "light {k}: {nearer}");
+    }
+    assert!(rig.counter("impostor.shadow_drawn") >= 6);
+}
+
+#[test]
+fn an_impostors_shadow_fades_and_the_settings_turn_it_off() {
+    let Some(mut rig) = rig() else {
+        return;
+    };
+    let mesh = slab([0.9, 0.9, 0.9]);
+    let impostor = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Sphere))
+        .unwrap();
+    let position = at(0.0, 0.0, -8.0);
+    let view = shadow_view(position, Vec3::new(-0.3, -1.0, -0.2), 15.0);
+    // One placement in the shadow view, one far outside it.
+    rig.impostors
+        .set_group(
+            3,
+            vec![
+                ImpostorPlacement::new(impostor, position),
+                ImpostorPlacement::new(impostor, at(60.0, 0.0, -8.0)),
+            ],
+        )
+        .unwrap();
+    let count = |depths: &[Option<f32>]| depths.iter().filter(|d| d.is_some()).count();
+    let whole = count(&rig.shadow_depths(&view));
+    assert_eq!(rig.counter("impostor.shadow_drawn"), 2);
+    assert_eq!(rig.counter("impostor.shadow_culled"), 2);
+    rig.impostors.set_opacity(3, 0.5);
+    let half = count(&rig.shadow_depths(&view));
+    rig.impostors.set_opacity(3, 0.0);
+    let none = count(&rig.shadow_depths(&view));
+    println!("whole {whole}, half {half}, none {none}");
+    assert!(whole > 2_000, "{whole}");
+    assert!(
+        (half as f32) > whole as f32 * 0.3 && (half as f32) < whole as f32 * 0.7,
+        "{half} of {whole}"
+    );
+    assert_eq!(none, 0);
+    rig.impostors.set_opacity(3, 1.0);
+    let main = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
+    let lit = rig.image(&main);
+    // Shadows off: no shadow, and the main view's image as it was.
+    let set = |rig: &mut Rig, key: &'static str, on: bool| {
+        let applied = rig
+            .r
+            .apply_settings(&|k| (k == key).then_some(SettingValue::Bool(on)));
+        assert!(applied.iter().any(|k| k == key));
+    };
+    set(&mut rig, "geo.imposter_shadows", false);
+    assert_eq!(count(&rig.shadow_depths(&view)), 0);
+    assert_eq!(rig.image(&main), lit);
+    assert!(!rig
+        .r
+        .last_report()
+        .passes
+        .iter()
+        .any(|p| p.ends_with("geometry.impostors.shadow")));
+    set(&mut rig, "geo.imposter_shadows", true);
+    assert_eq!(count(&rig.shadow_depths(&view)), whole);
+    // Impostors off: neither.
+    set(&mut rig, "geo.imposters", false);
+    assert_eq!(count(&rig.shadow_depths(&view)), 0);
+}
