@@ -317,7 +317,7 @@ cloud layer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-05, ENV-01 | todo |
+| P4 | S | WTHR-05, ENV-01 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WTHR-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A8). The GPU `WindTexture`
 takes a following field's prevailing wind and per-region speed and gust factors, so VFX and foliage
@@ -327,6 +327,56 @@ see the weather's wind; today it uploads the P2 parameters.
 `wind_volume_texture_matches_cpu` uses.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (wind).
+
+**Built (review).** What the ruling saw is that nothing fed the texture from the world: a
+`WindVolume` already samples through `WindField::sample_batch`, which brings a following field's
+weather, but only a caller's own volume reached the GPU (`EnvironmentHandle::set_wind`). Now
+`EnvironmentHandle::follow_world_wind(Some(WorldWind { size, extent_m, ground_y_m }))` makes the
+feature build it: `extract` copies the world's `WindField` resource (`clone_from`, so a
+following field's region factors are a copy, not a borrow of the ECS) and the `WorldClock`'s game
+seconds; `prepare` rebuilds the kept volume around the main view (the first view when there is
+no main one) and uploads it into the same texture while its size holds.
+`EnvironmentHandle::wind_bounds` returns the uploaded volume's minimum corner and extent, which
+VFX's `WindVolumeRef` needs and a caller of the followed volume cannot otherwise know.
+`WindVolume::extent_m` is new for it. `euc_env_render` gains a normal dependency on `euc_ecs`
+(lower layer) to name the `World` in `extract`. Provisional on: nothing (WTHR-05 and ENV-01 are
+done). Choices made here:
+- **Opt-in, off by default.** A game that builds its own volume keeps `set_wind`; while
+  following, the followed volume replaces it in the same prepare.
+- **Time is the `WorldClock`'s game seconds, 0 without a clock**, as `WindField::sample` takes
+  game time and the weather plugin advances the clock.
+- **The ground is a plane at `ground_y_m`** (0 by default): `WindField` has no terrain either.
+  Following terrain under the camera is for when foliage reads `env_wind()`.
+- **A frame whose world has no `WindField` keeps the last volume**, and turning following off
+  keeps it too, so readers never see a texture vanish.
+- **The old texture is destroyed** when a volume of another size replaces it; before, it leaked
+  until the device went.
+
+Test: `the_wind_texture_follows_the_worlds_weather_wind` (lavapipe): a 4 × 4 grid with a storm
+front over the volume, a `WindField` following it and a `WorldClock` in a `World`; after
+`Renderer::extract` and a frame, every texel read back equals `WindVolume::rebuild` of the same
+field at the clock's time around the camera (bit for bit, the bound
+`wind_volume_texture_matches_cpu` uses), differs from the profile's steady wind, follows the
+camera and the clock on the next frame into the same texture, and `wind_bounds` matches.
+
+Still open:
+- The default `WorldWind` is the spec's 128 × 16 × 128 volume: 262,144 samples a frame on the
+  CPU, about 40 ms at `bench_wind_one`'s 160 ns for a following field. A game that follows the
+  world's wind now uses a smaller volume; evaluating the wind on the GPU is ENV-13.
+- Person check: a run on real GPU hardware (the test ran on lavapipe).
+
+### ENV-13 Wind volume evaluated on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-12 | todo |
+
+**Scope.** Filed by ENV-12: the specified 128 × 16 × 128 wind volume rebuilt each frame on the
+CPU costs about 40 ms. Evaluate `WindField::sample` (prevailing wind, region factors, gusts and
+turbulence) in a compute pass into the wind texture, with the CPU `WindVolume` as its reference
+(module rule 3), or rebuild on the CPU in slices; then `env_wind()` for shaders.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (What to build 16).
 
 ## Module rules for implementers
 

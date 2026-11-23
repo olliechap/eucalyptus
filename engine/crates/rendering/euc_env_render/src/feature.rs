@@ -12,6 +12,9 @@
 //! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
 //! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
 //! `r.env.debug_view`, and uploads the wind volume given to [`EnvironmentHandle::set_wind`].
+//! With [`EnvironmentHandle::follow_world_wind`] it builds that volume itself each frame instead,
+//! from the world's [`WindField`] (which follows the weather when the world has a grid) at the
+//! [`WorldClock`]'s time, around the main view (ENV-12).
 //!
 //! With [`EnvironmentHandle::set_atmosphere`] the sky is the physically based atmosphere
 //! (ENV-03) instead: `env.atmosphere` bakes the view's sky-view table and aerial-perspective
@@ -50,7 +53,10 @@ use crate::sky::{
 };
 use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
-use crate::WindVolume;
+use crate::{WindVolume, WorldWind};
+use euc_math::{Vec3, WorldPos};
+use euc_renderer::RenderWorld;
+use euc_weather::{WindField, WorldClock};
 
 /// The sky and fog pass, as it appears in the graph and in timings.
 pub const SKY_FOG_PASS: &str = "env.sky_fog";
@@ -204,6 +210,10 @@ struct Shared {
     /// A wind volume to upload in the next prepare.
     wind_pending: Option<WindVolume>,
     wind: Option<Texture>,
+    /// The uploaded volume's minimum corner and extent.
+    wind_bounds: Option<(WorldPos, Vec3)>,
+    /// Build the wind volume from the world's wind each frame.
+    world_wind: Option<WorldWind>,
     pool: Option<TimestampPool>,
     stamps: u32,
     spans: Vec<(String, u32)>,
@@ -300,6 +310,29 @@ impl EnvironmentHandle {
     /// The wind volume's GPU texture (see [`WindTexture`]), once one was uploaded.
     pub fn wind_texture(&self) -> Option<Texture> {
         self.lock().wind
+    }
+
+    /// Where the uploaded wind volume is: its minimum corner in the world and its extent in
+    /// metres, as VFX's wind volume takes them. `None` before the first upload.
+    pub fn wind_bounds(&self) -> Option<(WorldPos, Vec3)> {
+        self.lock().wind_bounds
+    }
+
+    /// With `Some`, the feature builds the wind volume itself each frame: it copies the
+    /// world's [`WindField`] resource and the [`WorldClock`]'s game time in extract (time 0
+    /// without a clock), samples the field over `wind` around the main view in prepare, and
+    /// uploads it. A field that follows a weather grid (the weather plugin makes it follow)
+    /// brings the weather's prevailing wind and each region's speed and gust factors with it,
+    /// so VFX and foliage read the wind gameplay feels. A frame whose world has no `WindField`
+    /// keeps the last volume. While on, a volume given to [`Self::set_wind`] is replaced in
+    /// the same prepare. `None` (the default) stops it and leaves the last volume.
+    pub fn follow_world_wind(&self, wind: Option<WorldWind>) {
+        self.lock().world_wind = wind;
+    }
+
+    /// See [`Self::follow_world_wind`].
+    pub fn world_wind(&self) -> Option<WorldWind> {
+        self.lock().world_wind
     }
 
     /// Sky and fog draws so far.
@@ -443,6 +476,10 @@ pub struct EnvironmentFeature {
     views: HashMap<ViewId, Buffer>,
     active: bool,
     wind: Option<WindTexture>,
+    /// The world's wind and game time as of the last extract, while following it.
+    world_wind: Option<(WindField, f64)>,
+    /// The volume built from it, kept so its buffers are reused.
+    world_volume: Option<WindVolume>,
     atmosphere: Option<AtmosphereGpu>,
     frame_atmosphere: Option<FrameAtmosphere>,
     view_luts: HashMap<ViewId, ViewLuts>,
@@ -478,6 +515,8 @@ impl EnvironmentFeature {
             views: HashMap::new(),
             active: false,
             wind: None,
+            world_wind: None,
+            world_volume: None,
             atmosphere: None,
             frame_atmosphere: None,
             view_luts: HashMap::new(),
@@ -834,9 +873,82 @@ impl EnvironmentFeature {
     }
 }
 
+/// Uploads `volume` into the wind texture `wind`, a new one if its size changed, and tells
+/// the handle where it is.
+fn upload_wind(
+    wind: &mut Option<WindTexture>,
+    shared: &EnvironmentHandle,
+    device: &Device,
+    volume: &WindVolume,
+) -> Result<(), RenderError> {
+    match wind.as_ref().filter(|t| t.size() == volume.size()) {
+        Some(texture) => texture.upload(device, volume)?,
+        None => {
+            if let Some(old) = wind.take() {
+                device.destroy_texture(old.texture());
+            }
+            *wind = Some(WindTexture::new(device, volume)?);
+        }
+    }
+    let mut s = shared.lock();
+    s.wind = wind.as_ref().map(WindTexture::texture);
+    s.wind_bounds = Some((volume.min_corner(), volume.extent_m()));
+    Ok(())
+}
+
+/// Samples the world's wind (`world_wind`, from the last extract) around the main view into
+/// the followed volume `kept`, reused while its size holds, and uploads it.
+fn follow_wind(
+    ctx: &PrepareContext<'_>,
+    follow: WorldWind,
+    world_wind: Option<&(WindField, f64)>,
+    kept: &mut Option<WindVolume>,
+    wind: &mut Option<WindTexture>,
+    shared: &EnvironmentHandle,
+) -> Result<(), RenderError> {
+    let eye = ctx
+        .views
+        .iter()
+        .find(|view| view.kind == ViewKind::Main)
+        .or(ctx.views.first())
+        .map(|view| view.position);
+    let (Some((field, t)), Some(eye)) = (world_wind, eye) else {
+        return Ok(());
+    };
+    let size = follow.size.map(|s| s.max(1));
+    let volume = match kept {
+        Some(volume) if volume.size() == size && volume.extent_m() == follow.extent_m => volume,
+        _ => kept.insert(WindVolume::new(follow.size, follow.extent_m)),
+    };
+    volume.rebuild(field, eye, follow.ground_y_m, *t);
+    upload_wind(wind, shared, ctx.device, volume)
+}
+
 impl RenderFeature for EnvironmentFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Copies the world's wind and game time while the handle follows the world's wind.
+    fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
+        if self.shared.lock().world_wind.is_none() {
+            self.world_wind = None;
+            return;
+        }
+        let Some(field) = world.resource::<WindField>() else {
+            self.world_wind = None;
+            return;
+        };
+        let t = world
+            .resource::<WorldClock>()
+            .map_or(0.0, WorldClock::seconds);
+        match &mut self.world_wind {
+            Some((copy, time)) => {
+                copy.clone_from(field);
+                *time = t;
+            }
+            None => self.world_wind = Some((field.clone(), t)),
+        }
     }
 
     /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
@@ -902,7 +1014,7 @@ impl RenderFeature for EnvironmentFeature {
             .as_ref()
             .and_then(|l| l.sun())
             .map(sun_from_lighting);
-        let (sky, sky_on, own_sun, mut fog, settings, competitive, wind) = {
+        let (sky, sky_on, own_sun, mut fog, settings, competitive, wind, world_wind) = {
             let mut s = self.shared.lock();
             s.stamps = 0;
             s.spans.clear();
@@ -914,6 +1026,7 @@ impl RenderFeature for EnvironmentFeature {
                 s.settings,
                 s.competitive,
                 s.wind_pending.take(),
+                s.world_wind,
             )
         };
         let (atmosphere, inputs, stars_pending, stars_set) = {
@@ -967,12 +1080,21 @@ impl RenderFeature for EnvironmentFeature {
             self.shared.lock().stars_pending = Some(stars);
         }
         if let Some(volume) = wind {
-            let reuse = self.wind.as_ref().filter(|t| t.size() == volume.size());
-            match reuse {
-                Some(texture) => texture.upload(ctx.device, &volume)?,
-                None => self.wind = Some(WindTexture::new(ctx.device, &volume)?),
+            upload_wind(&mut self.wind, &self.shared, ctx.device, &volume)?;
+        }
+        match world_wind {
+            Some(follow) => follow_wind(
+                ctx,
+                follow,
+                self.world_wind.as_ref(),
+                &mut self.world_volume,
+                &mut self.wind,
+                &self.shared,
+            )?,
+            None => {
+                self.world_wind = None;
+                self.world_volume = None;
             }
-            self.shared.lock().wind = self.wind.as_ref().map(WindTexture::texture);
         }
         if competitive {
             let cap = settings.competitive_max_extinction;

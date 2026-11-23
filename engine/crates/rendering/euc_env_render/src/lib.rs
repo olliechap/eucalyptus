@@ -67,6 +67,30 @@ pub fn wind_at(field: &WindField, pos: WorldPos, altitude_m: f32, t_game_s: f64)
     field.sample(pos, altitude_m, t_game_s).velocity_m_s
 }
 
+/// How the environment feature samples the world's wind each frame
+/// ([`EnvironmentHandle::follow_world_wind`]): a volume of `size` texels over `extent_m`,
+/// centred on the main view, its bottom at `ground_y_m`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldWind {
+    pub size: [u32; 3],
+    pub extent_m: Vec3,
+    /// World height of the volume's bottom: texel heights above it are the altitude the
+    /// field is sampled at.
+    pub ground_y_m: f64,
+}
+
+impl Default for WorldWind {
+    /// The specified volume ([`WindVolume::SIZE`] over [`WindVolume::EXTENT_M`]) on the
+    /// plane `y = 0`.
+    fn default() -> Self {
+        Self {
+            size: WindVolume::SIZE,
+            extent_m: WindVolume::EXTENT_M,
+            ground_y_m: 0.0,
+        }
+    }
+}
+
 /// CPU reference for the global wind volume: the wind field on a grid around the camera.
 ///
 /// Each texel holds `[x, y, z, gust]`, the layout of [`WindTexture`] on the GPU. The `env_wind()`
@@ -139,6 +163,11 @@ impl WindVolume {
 
     pub fn size(&self) -> [u32; 3] {
         self.size
+    }
+
+    /// What the volume covers, in metres.
+    pub fn extent_m(&self) -> Vec3 {
+        self.extent_m
     }
 
     /// Size of one texel in metres.
