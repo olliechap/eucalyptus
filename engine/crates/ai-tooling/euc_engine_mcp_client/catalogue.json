@@ -7912,6 +7912,969 @@
       ]
     },
     {
+      "name": "terrain",
+      "summary": "A session's terrain as an editable document: sculpt, paint and cut holes with brush strokes, place and remove road splines, place and erase foliage, undo and redo, cook the edited region again, and read the ground, tiles, history and debug views.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "limit": 500,
+                "max": [
+                  128,
+                  128
+                ],
+                "min": [
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "Lines over one cell"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "holes": {
+                "description": "Hole crosses. Default true.",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "Most lines returned. Default 2000.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max": {
+                "description": "The far corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "min": {
+                "description": "The near corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "splines": {
+                "description": "Spline lines. Default true.",
+                "type": "boolean"
+              },
+              "tiles": {
+                "description": "Tile outlines. Default true.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "session",
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_debug_lines",
+          "permission": "world.read",
+          "summary": "Draws the debug lines over a rectangle, as a studio overlay would: each resident tile's outline along its surface, a cross over each hole, and each spline's centre line and edges. Lines are [ax, ay, az, bx, by, bz] in metres from origin (the rectangle's near corner at height 0).",
+          "title": "Read the debug lines",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "max": [
+                  256,
+                  256
+                ],
+                "min": [
+                  0,
+                  0
+                ],
+                "session": "s1",
+                "spacing_m": 8,
+                "view": "height"
+              },
+              "title": "Heights every 8 m"
+            },
+            {
+              "args": {
+                "max": [
+                  128,
+                  128
+                ],
+                "min": [
+                  0,
+                  0
+                ],
+                "session": "s1",
+                "spacing_m": 16,
+                "type": 0,
+                "view": "density"
+              },
+              "title": "Tree density"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "layer": {
+                "description": "The layer of the weight view.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "max": {
+                "description": "The far corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "min": {
+                "description": "The near corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "spacing_m": {
+                "description": "Default 4.",
+                "maximum": 1024,
+                "minimum": 0.25,
+                "type": "number"
+              },
+              "type": {
+                "description": "Only this foliage type in the density view.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "view": {
+                "enum": [
+                  "height",
+                  "slope",
+                  "layer",
+                  "weight",
+                  "surface",
+                  "holes",
+                  "density"
+                ]
+              }
+            },
+            "required": [
+              "session",
+              "view",
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_debug_view",
+          "permission": "world.read",
+          "summary": "Reads a debug view on a grid of points over a rectangle (at most 4,096 points): height (m), slope (degrees), layer (the dominant layer's id), weight (one layer's weight, 0 to 1), surface (the dominant layer's surface type), holes (1 or 0), or density (persistent foliage instances per m², of one type or all). Values run row by row along Z, each point a square's centre; null where no tile is resident. Returns the grid, the values and their min, max and mean.",
+          "title": "Read a debug view as numbers",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "max": [
+                  120,
+                  120
+                ],
+                "min": [
+                  100,
+                  100
+                ],
+                "session": "s1"
+              },
+              "title": "Clear a 20 m square"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "max": {
+                "description": "The far corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "min": {
+                "description": "The near corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "min",
+              "max"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_foliage_erase",
+          "permission": "world.write",
+          "summary": "Removes the hand placements inside a rectangle on the ground and keeps scattered foliage out of it, as one undoable edit. Then cooks the stale foliage again unless recook is false.",
+          "title": "Erase foliage from a rectangle",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "placements": [
+                  {
+                    "pos": [
+                      64,
+                      80,
+                      64
+                    ],
+                    "scale": 1.5,
+                    "type": 1,
+                    "yaw_deg": 30
+                  }
+                ],
+                "session": "s1"
+              },
+              "title": "A tree on a hill"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "placements": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "pos": {
+                      "description": "World position [x, y, z] in metres.",
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "scale": {
+                      "description": "Default 1.",
+                      "maximum": 15.9,
+                      "minimum": 0.0625,
+                      "type": "number"
+                    },
+                    "type": {
+                      "description": "A foliage type index from terrain_info.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "yaw_deg": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "pos"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 4096,
+                "minItems": 1,
+                "type": "array"
+              },
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "placements"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_foliage_place",
+          "permission": "world.write",
+          "summary": "Adds hand placements of persistent foliage types as one undoable edit. A placement is kept as given and never thinned; scattered instances near it make room. Then cooks the stale foliage again unless recook is false.",
+          "title": "Place foliage by hand",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The history of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_history",
+          "permission": "world.read",
+          "summary": "Lists the edits that can be undone, oldest first, and those that can be redone, next first, each with its number, kind and a summary, and the size of the history as an edit log.",
+          "title": "List the edits",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The terrain of s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_info",
+          "permission": "world.read",
+          "summary": "Returns the cells and their bounds, the layer table, the splines, the foliage types with the counts of rules, hand placements, exclusions and cooked instances, the undo and redo depths, how many tiles and foliage lists are stale, and the Terrain resource's revision.",
+          "title": "Describe the session's terrain",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Cook what is stale"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "all": {
+                "description": "Cook every tile and foliage list. Default false.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_recook",
+          "permission": "world.write",
+          "summary": "Cooks again the tiles and foliage lists the edits made stale (or every one with all), into the session's Terrain and FoliageInstances. Returns the cells cooked and the new revision.",
+          "title": "Cook the stale region again",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Redo"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_redo",
+          "permission": "world.write",
+          "summary": "Applies again the edit undone last. A new edit clears the redo list. Then cooks the stale region again unless recook is false. Fails when there is nothing to redo.",
+          "title": "Redo the edit undone last",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "points": [
+                  [
+                    10,
+                    0,
+                    10
+                  ],
+                  [
+                    200,
+                    0,
+                    64
+                  ]
+                ],
+                "session": "s1"
+              },
+              "title": "Two points"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "points": {
+                "items": {
+                  "description": "A world position [x, y, z] in metres.",
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "points"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_sample",
+          "permission": "world.read",
+          "summary": "Samples the cooked ground under each point (its y is ignored): height, normal, the dominant layer, its surface type, whether the quad is a hole, and what was read (a tile, a far heightfield or nothing).",
+          "title": "Sample the ground",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "A 2 x 2 cell forest"
+            },
+            {
+              "args": {
+                "cells_per_side": 3,
+                "foliage": false,
+                "session": "s1"
+              },
+              "title": "Bare ground, 3 x 3 cells"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cells_per_side": {
+                "description": "Cells along each side. Default 2 (256 m).",
+                "maximum": 4,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "foliage": {
+                "description": "Cook persistent foliage. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_setup",
+          "permission": "world.write",
+          "summary": "Puts the engine's forest test world in a session as an editable terrain document and cooks it: rolling hills of 128 m cells from the world origin towards +X and +Z, four layers (forest floor 0, rock 1, meadow 2, road 3), a road along X through the middle (spline 1), and persistent foliage (five tree, bush and rock types and a grass) unless foliage is false. The session's world then holds the Terrain and FoliageInstances resources other systems read. Call it once per session before the other terrain_* tools. Returns what terrain_info returns.",
+          "title": "Give a session a terrain",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "spline": {
+                  "id": 7,
+                  "kind": "road",
+                  "points": [
+                    {
+                      "pos": [
+                        20,
+                        70,
+                        30
+                      ],
+                      "width_m": 5
+                    },
+                    {
+                      "pos": [
+                        120,
+                        72,
+                        90
+                      ],
+                      "width_m": 5
+                    },
+                    {
+                      "pos": [
+                        220,
+                        70,
+                        120
+                      ],
+                      "width_m": 5
+                    }
+                  ],
+                  "surface_layer": 3
+                }
+              },
+              "title": "A track across the forest"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "spline": {
+                "additionalProperties": false,
+                "properties": {
+                  "flatten_falloff_m": {
+                    "description": "Default 4.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "id": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "kind": {
+                    "enum": [
+                      "road",
+                      "river",
+                      "path",
+                      "rail"
+                    ]
+                  },
+                  "lanes": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "direction": {
+                          "enum": [
+                            "forward",
+                            "backward",
+                            "both"
+                          ]
+                        },
+                        "kind": {
+                          "enum": [
+                            "car",
+                            "bus",
+                            "bike",
+                            "tram",
+                            "rail",
+                            "sidewalk",
+                            "parking"
+                          ]
+                        },
+                        "offset_m": {
+                          "type": "number"
+                        },
+                        "speed_limit_mps": {
+                          "type": "number"
+                        },
+                        "width_m": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "offset_m",
+                        "width_m"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "lift_m": {
+                    "description": "Metres the road mesh sits above the ground. Default 0.",
+                    "type": "number"
+                  },
+                  "points": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "bank_rad": {
+                          "type": "number"
+                        },
+                        "pos": {
+                          "description": "A control point [x, y, z] in world metres.",
+                          "items": {
+                            "type": "number"
+                          },
+                          "maxItems": 3,
+                          "minItems": 3,
+                          "type": "array"
+                        },
+                        "width_m": {
+                          "exclusiveMinimum": 0,
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "pos",
+                        "width_m"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 4096,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "priority": {
+                    "description": "The greater wins where splines overlap. Default 0.",
+                    "type": "integer"
+                  },
+                  "shoulder_layer": {
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "surface_layer": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "points",
+                  "surface_layer"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "spline"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_spline_place",
+          "permission": "world.write",
+          "summary": "Adds a spline, or replaces the one with its id, as one undoable edit. A road flattens the ground to its banked surface and paints surface_layer under it and shoulder_layer beside it; a path only paints. Control points carry their own heights: read them with terrain_sample. Then cooks the stale region again unless recook is false.",
+          "title": "Place a road, river, path or rail spline",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "id": 1,
+                "session": "s1"
+              },
+              "title": "Remove the forest road"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_spline_remove",
+          "permission": "world.write",
+          "summary": "Removes the spline with an id as one undoable edit; the ground under it comes back as authored. Then cooks the stale region again unless recook is false.",
+          "title": "Remove a spline",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "op": "raise",
+                "radius_m": 20,
+                "samples": [
+                  [
+                    64,
+                    64
+                  ]
+                ],
+                "session": "s1",
+                "strength": 5
+              },
+              "title": "Raise a hill"
+            },
+            {
+              "args": {
+                "layer": 2,
+                "op": "paint",
+                "radius_m": 8,
+                "samples": [
+                  [
+                    20,
+                    20,
+                    1.0
+                  ],
+                  [
+                    40,
+                    20,
+                    0.5
+                  ]
+                ],
+                "session": "s1",
+                "strength": 1
+              },
+              "title": "Paint meadow along a line"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "falloff": {
+                "description": "0 is a hard edge, 1 falls off from the centre. Default 0.5.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "height_m": {
+                "description": "The height flatten moves the ground towards.",
+                "type": "number"
+              },
+              "layer": {
+                "description": "The layer paint paints, from terrain_info.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "op": {
+                "enum": [
+                  "raise",
+                  "lower",
+                  "smooth",
+                  "flatten",
+                  "paint",
+                  "hole",
+                  "fill"
+                ]
+              },
+              "radius_m": {
+                "exclusiveMinimum": 0,
+                "maximum": 512.0,
+                "type": "number"
+              },
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "samples": {
+                "items": {
+                  "description": "A dab [x, z] or [x, z, pressure 0 to 1] in world metres.",
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "maxItems": 4096,
+                "minItems": 1,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "strength": {
+                "maximum": 64.0,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session",
+              "op",
+              "samples",
+              "radius_m",
+              "strength"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_stroke",
+          "permission": "world.write",
+          "summary": "Applies a brush stroke to the source tiles as one undoable edit: raise or lower (strength in metres a dab), smooth, flatten to height_m, paint a layer, cut holes or fill them (strength 0 to 1). The brush dabs at each sample in turn; a dab weighs 1 inside radius_m x (1 - falloff) and falls to 0 at radius_m, times strength and the sample's pressure. A paint that would put a ninth layer in a tile is refused. Then cooks the stale region again unless recook is false.",
+          "title": "Apply a brush stroke",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "pos": [
+                  10,
+                  0,
+                  10
+                ],
+                "session": "s1"
+              },
+              "title": "The tile at a position"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "description": "A leaf cell as level/x/y/slab.",
+                "type": "string"
+              },
+              "pos": {
+                "description": "A world position [x, y, z] in the cell.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_tile_info",
+          "permission": "world.read",
+          "summary": "Describes the tile of a leaf cell, given as level/x/y/slab or by a position in it: its source layers and whether it is stale, and when resident its resolution, layers, holes, height range and step, payload bytes and revision.",
+          "title": "Describe one tile",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Undo"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "recook": {
+                "description": "Cook the stale region again after the edit, so the read tools see it. Default true.",
+                "type": "boolean"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_undo",
+          "permission": "world.write",
+          "summary": "Undoes the newest edit, putting back exactly what it changed, and moves it to the redo list. Then cooks the stale region again unless recook is false. Fails when there is nothing to undo.",
+          "title": "Undo the newest edit",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "ui",
       "summary": "The engine's sample menu and HUD: dump the widget tree, focus a node, press menu keys through the player's input path, read text.",
       "tools": [

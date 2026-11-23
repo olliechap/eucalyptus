@@ -94,6 +94,10 @@
         "euc_char_render": 3,
         "euc_lighting": 3,
         "euc_env_render": 3,
+        // The environment module's water model: water bodies, the ocean's waves and WaterQuery,
+        // with no renderer type, so a dedicated server links it (environment spec, Crate(s) and
+        // ENV-D5; ENV-02).
+        "euc_env_water": 3,
         "euc_voxel": 3,
         "euc_animation": 3,
         // Vehicles: the `VehicleDesc` schema and the API skeleton, and later the wheel, tyre,
@@ -320,6 +324,13 @@
         // Depends on and Integration points; materials spec, Used by; ENV-15). Materials never
         // depends on the environment.
         ("euc_env_render", "euc_materials"),
+        // The ocean's waves are raised by the weather's prevailing wind and kind (environment
+        // spec, Depends on; ENV-02). euc_weather never depends on water.
+        ("euc_env_water", "euc_weather"),
+        // The ground under the water is the terrain, and rivers come from terrain's river
+        // splines (environment spec, Integration points; terrain spec, TERR-07; ENV-02).
+        // Terrain never depends on water.
+        ("euc_env_water", "euc_terrain"),
         // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
         // spec, Integration points).
         ("euc_voxel", "euc_renderer"),

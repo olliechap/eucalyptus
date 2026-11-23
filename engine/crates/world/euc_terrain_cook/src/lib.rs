@@ -9,8 +9,12 @@
 //! for the road and junction meshes, and [`cook_road_data`] for each cell's lane records.
 //! Far heightfields (TERR-02): [`SourceSet::cook_far`]. Persistent foliage (TERR-08):
 //! [`FoliageScatter`] turns foliage types, scatter rules and hand placements into each cell's
-//! instance list, and [`forest::forest_dense`] is the dense-forest test world. The source files
-//! on disk and the asset-pipeline processors that wrap this are later work packages.
+//! instance list, and [`forest::forest_dense`] is the dense-forest test world. Editing
+//! (TERR-12): a [`TerrainDocument`] takes [`TerrainEdit`]s (strokes, splines, foliage) with
+//! undo and redo, serialises its history ([`encode_edits`]; magic `MTED`) and cooks again
+//! only the region an edit made stale; with the `tools` feature the `terrain_*` agent surface
+//! ([`TerrainSurface`]) drives it in a headless session. The source files on disk and the
+//! asset-pipeline processors that wrap this are later work packages.
 //!
 //! # Shared edges
 //!
@@ -34,6 +38,11 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
+mod debug;
+mod edit;
+mod edit_log;
 mod far;
 mod foliage;
 pub mod forest;
@@ -50,6 +59,15 @@ use euc_terrain::{
 };
 use euc_world::{CellId, GridDesc};
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{install_document, SessionTerrain, TerrainSurface, TERRAIN_INVARIANTS};
+pub use debug::draw_splines;
+pub use edit::{
+    BrushOp, BrushStroke, EditId, EditReceipt, FoliageInputs, RecookReport, StrokeSample,
+    TerrainDocument, TerrainEdit, MAX_BRUSH_RADIUS_M, MAX_EDIT_PLACEMENTS, MAX_RAISE_PER_DAB_M,
+    MAX_STROKE_SAMPLES, MAX_UNDO,
+};
+pub use edit_log::{decode_edits, encode_edits, EDIT_LOG_MAGIC, EDIT_LOG_VERSION};
 pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
@@ -130,6 +148,12 @@ pub enum TerrainCookError {
     /// scatter (TERR-08).
     #[error(transparent)]
     Foliage(TerrainError),
+    /// An editor command the document cannot apply (TERR-12).
+    #[error("bad edit: {0}")]
+    BadEdit(&'static str),
+    /// Bytes that are not an edit log this build reads (TERR-12).
+    #[error("edit log does not decode: {0}")]
+    EditLogDecode(&'static str),
     #[error("cooked tile for cell {cell} is not valid: {source}")]
     Tile { cell: CellId, source: TerrainError },
 }

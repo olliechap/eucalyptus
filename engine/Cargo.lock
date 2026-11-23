@@ -1259,6 +1259,7 @@ dependencies = [
  "euc_rhi",
  "euc_script",
  "euc_settings",
+ "euc_terrain_cook",
  "euc_transport",
  "euc_ui",
  "euc_verify",
@@ -1296,6 +1297,19 @@ dependencies = [
  "euc_rhi",
  "euc_verify",
  "euc_weather",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_env_water"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_math",
+ "euc_terrain",
+ "euc_verify_harness",
+ "euc_weather",
+ "euc_world",
  "thiserror 2.0.21",
 ]
 
@@ -1987,6 +2001,7 @@ dependencies = [
 name = "euc_terrain"
 version = "0.1.0"
 dependencies = [
+ "euc_diagnostics",
  "euc_ecs",
  "euc_math",
  "euc_reflect",
@@ -1999,7 +2014,9 @@ dependencies = [
 name = "euc_terrain_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_math",
  "euc_nav",
@@ -2007,6 +2024,7 @@ dependencies = [
  "euc_terrain",
  "euc_world",
  "euc_world_cook",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
