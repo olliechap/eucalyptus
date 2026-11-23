@@ -741,14 +741,154 @@ a tile with overlapping detail ranges is refused, or checked in time linear in i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06, NAV-07 | todo |
+| P4 | S | NAV-06, NAV-07 | doing |
 
-**Scope.** Filed by NAV-06. A `"lane"` cell payload kind in `euc_nav_world` beside `"nav"`: a
-cell's `.mlane` chunk goes into the world's `LaneGraph` resource when the cell activates and out
-when it goes (`insert_chunk`, `remove_chunk`; cells join by lane keys in any order), with data
-layers replacing a cell's chunk by priority (road closures), and the world's lane cook as a
-cook step over the cells' road data. Gate: a route crosses a cell edge on world partition's
-scripted IO, and a layer's chunk swaps in and gives the base back.
+**Goal.** The lane graph streams with the world. A cell's cooked `.mlane` chunk is its
+`"lane"` payload; world partition loads it with the cell, and its lanes go into the world's
+lane graph when the cell activates and leave when it goes, joined by lane key to the chunks of
+whichever cells are there, in any order. A route crosses a cell edge as it crosses any lane
+end. A data layer can carry its own chunk for a cell (a road closure, a diversion), which
+stands in for the base chunk while the layer is on. The world's lane cook becomes a per-cell
+step that reads the cells around the one it cooks. Filed by NAV-06.
+
+**Read first.** Module spec: "Lane and sidewalk graphs", item 15 and item 19 (streaming
+integration) of "What to build", "Data formats and schemas" (`.mlane`), the world-partition
+and asset-pipeline rows of Integration points. This build spec's NAV-06 (the graph is
+per-cell chunks joined by key; its Built paragraph says why streaming waited) and NAV-07 (the
+worked example of a nav payload kind: `euc_nav_world/src/kind.rs`, its test rig in
+`euc_nav_world/tests/streaming.rs`). `CellPayloadKind` and `Activation` in
+`euc_world/src/activate.rs`; `GridDesc` and `CellId` in `euc_world/src/grid.rs`.
+`LaneGraph::insert_chunk` and `remove_chunk` in `euc_nav/src/lane.rs`; `cook_lane_chunks` in
+`euc_nav_build/src/lanes.rs`.
+
+**Change.**
+- `euc_nav_world`: `src/lane.rs` (new: `LaneCellLayout`, `LaneChunkKind`,
+  `StreamedLaneGraph`, `register_lane_payload_kind`), `src/lib.rs`, `tests/lanes.rs` (new).
+- `euc_nav_build`: `cook_lane_cell` in `src/lanes.rs` (the per-cell cook over the cells
+  around it), exported from `src/lib.rs`; a test in `tests/lanes.rs`.
+- Module spec: Implementation status. `progress.md`.
+- No new crate, dependency, layer edge, setting or cooked format.
+
+**API.**
+
+```rust
+// euc_nav_build
+/// Cooks `cell`'s chunk, reading the lanes of the cells in `around`: the same chunk
+/// `cook_lane_chunks` gives for `cell` over the whole world, when `around` holds every cell a
+/// lane at one of `cell`'s junction arms lies in. A cell given twice is an error.
+pub fn cook_lane_cell(cell: &LaneCellInput, around: &[LaneCellInput], settings: &LaneSettings)
+    -> Result<LaneChunk, NavError>;
+
+// euc_nav_world
+pub const LANE_KIND: &str = "lane";
+
+/// How a world's leaf cells name their lane chunks.
+pub struct LaneCellLayout { /* grid */ }
+impl LaneCellLayout {
+    pub fn new(grid: GridDesc) -> Result<LaneCellLayout, NavError>;
+    pub fn grid(&self) -> &GridDesc;
+    /// The chunk key of a cell: its bits.
+    pub fn chunk_key(&self, cell: CellId) -> LaneChunkKey;
+    /// The leaf cell of slab 0 a chunk key names, if the grid has it.
+    pub fn cell_of(&self, key: LaneChunkKey) -> Option<CellId>;
+    /// The cell's minimum corner at height 0: the origin its chunk is cooked from.
+    pub fn cell_origin(&self, cell: CellId) -> WorldPos;
+    /// The cells whose road data a cell's cook reads besides its own: the leaf cells around
+    /// it that the grid has, ascending.
+    pub fn cells_around(&self, cell: CellId) -> Vec<CellId>;
+}
+
+/// The world's lane graph while it streams, and whose chunk each cell has in it.
+pub struct StreamedLaneGraph { /* … */ }
+impl Resource for StreamedLaneGraph {}
+impl StreamedLaneGraph {
+    pub fn graph(&self) -> &LaneGraph;
+    /// For signals and congestion. Chunks of streamed cells are the kind's: insert or remove
+    /// one here and the kind puts its own back at the cell's next change.
+    pub fn graph_mut(&mut self) -> &mut LaneGraph;
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_;
+    /// Which chunk `cell` has in the graph: `Some(None)` the base, `Some(Some(layer))` a
+    /// layer's, `None` none.
+    pub fn cell_chunk(&self, cell: CellId) -> Option<Option<DataLayerId>>;
+    /// Chunks the graph refused (a lane already loaded from another cell). 0 when healthy.
+    pub fn refused_chunks(&self) -> u64;
+}
+
+pub struct LaneChunkKind { /* … */ }
+impl LaneChunkKind {
+    pub fn new(layout: LaneCellLayout, settings: LaneSettings) -> LaneChunkKind;
+    /// Where two data layers carry a chunk for one cell, the greater priority wins, then the
+    /// greater id; any layer wins over the base. Unset layers have priority 0.
+    pub fn set_layer_priority(&mut self, layer: DataLayerId, priority: i16);
+    pub fn staged_cells(&self) -> usize;
+}
+impl CellPayloadKind for LaneChunkKind { /* … */ }
+pub fn register_lane_payload_kind(activation: &mut Activation, layout: LaneCellLayout,
+    settings: LaneSettings) -> Result<(), WorldError>;
+```
+
+**Steps.**
+1. **The payload is the `.mlane` chunk, unchanged.** Unlike `.mnav` tiles, a chunk already
+   names its cell (`LaneChunkKey`, the cell's bits) and has a version, so there is no wrapper
+   format. `on_loaded` decodes it (which validates it) and refuses it unless its key is the
+   cell's and the cell is a leaf of slab 0 on the layout's grid.
+2. **A layer's chunk replaces the cell's whole chunk.** Lanes are joined by key and junction
+   curves by the lanes they name, so a chunk is one consistent piece; mixing a layer's lanes
+   with the base's lane by lane would let a layer's curve name a lane the base still has at a
+   different place. A road closure is the cell's chunk cooked again without the closed lanes
+   (and so without the curves into them); a diversion adds lanes or curves the same way.
+   Curves in a neighbouring cell that lead into a closed lane stop resolving on their own, as
+   when that cell is not loaded. Per cell, the active chunk of the greatest rank is in the
+   graph: a layer over the base, then layer priority, then layer id, as `NavTileKind` ranks
+   tile sets.
+3. The kind keeps, per cell, the chunks it has loaded (base and one per layer) and which are
+   active. Every callback works out the winner and compares it with what the cell has in the
+   graph: nothing to do, `insert_chunk` (which replaces a chunk with the same key in one step),
+   or `remove_chunk`. A refused insert leaves the graph as it was and is counted. A layer's
+   signal states go with its junctions when the chunk is swapped; population writes them again.
+4. **`StreamedLaneGraph` is the world's lane graph resource**, made on the first chunk with the
+   kind's `LaneSettings` (the caller reads them with `LaneSettings::from_values`).
+   `LaneGraph` is `euc_nav`'s and `Resource` is `euc_ecs`'s, so the wrapper lives here, as
+   `StreamedNavMesh` does.
+5. **The cook step.** A junction's curves join lanes that may lie in the cells around it, so a
+   cell's chunk cannot be cooked from its own road data alone. `cook_lane_cell` cooks one
+   cell from its road data and that of `LaneCellLayout::cells_around`: the lanes of every
+   cell are cut the same way, and only the junctions of the cell itself are cooked, so the
+   chunk is the one the whole-world cook gives as long as a junction's arms end in the cell
+   or the eight around it (a junction smaller than a cell). Per-cell cooking keeps the cook
+   incremental: a road edit re-cooks the cells it touches and their neighbours, never the
+   world.
+6. Leaf cells of slab 0 only. Servers load the kind: traffic is simulated on the server.
+
+**Tests.**
+- `euc_nav_build` `tests/lanes.rs`: `each_cell_cooked_with_its_neighbours_is_the_whole_cook`
+  (every chunk of the test block from `cook_lane_cell` equals `cook_lane_chunks`' chunk for
+  the cell; a cell given twice is refused).
+- `euc_nav_world` unit tests: `chunk_keys_are_leaf_cells`, `cells_around_stay_in_the_world`,
+  `a_layer_chunk_wins_by_priority_and_gives_the_base_back` (callbacks straight on the kind),
+  `a_chunk_for_another_cell_is_refused`.
+- `euc_nav_world` `tests/lanes.rs`, on world partition's scripted IO, over a generated
+  three-cell road (a two-way avenue east across three cells, a four-way junction in the middle
+  cell near its west edge with a cross street; no game data):
+  `lanes_arrive_with_their_cell_and_leave_with_it`, `a_route_crosses_a_cell_edge` (the gate: a
+  route from the west cell through the junction into the east cell exists once all three are
+  active, not while the middle is missing, again after it comes back in the other order, and a
+  lane id of a cell that left stops resolving), `a_closure_layer_swaps_in_and_gives_the_base_back`
+  (the gate's second half: with a mission layer's closure chunk on, the route turns off the
+  closed avenue or fails, and the base comes back when the layer goes; with the layer on before
+  the cell loads too), `the_higher_priority_layer_wins`, `a_bad_payload_fails_its_cell_and_leaves_nothing`,
+  `a_server_loads_lanes`, `the_middle_cell_needs_its_neighbours_to_cook_its_junction`.
+
+**Settings.** None. The kind takes `LaneSettings` (the `nav.lane_*` keys, live since NAV-06)
+from the caller.
+
+**Done when.** `cargo test -p euc_nav_build -p euc_nav_world`; `cargo run -p xtask --
+check-deps`; `check-server`; `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_nav` gains no dependency and no change. `euc_world` names no lane type. The
+kind never reads a file or blocks; a failed `on_loaded` stages nothing. No hash-ordered
+container decides the order chunks enter the graph. `cook_lane_cell` and `cook_lane_chunks`
+share one code path, so they cannot drift.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Lane and sidewalk graphs;
 Integration points, world-partition).
