@@ -1,6 +1,6 @@
 //! Persistent foliage as data: the instances of one cell, their payload, and the resource
 //! that holds the instances of active cells (TERR-02). What scatters them is the cook
-//! (TERR-08); what draws them is geometry's instancing.
+//! (TERR-08); what draws them is geometry's instancing (TERR-18).
 
 use std::collections::BTreeMap;
 

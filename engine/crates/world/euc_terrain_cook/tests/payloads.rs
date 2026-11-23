@@ -1,15 +1,17 @@
 //! Terrain's payload kinds on world partition's fake IO (TERR-02): cooked tiles, far
 //! heightfields and foliage stream in with their cells, become the world's `Terrain` and
-//! `FoliageInstances`, and leave with their cells.
+//! `FoliageInstances`, and leave with their cells; foliage from the cook's scatter (TERR-08)
+//! streams the same way.
 
 use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_terrain::{
     register_payload_kinds, FoliageCellData, FoliageInstance, FoliageInstanceId, FoliageInstances,
-    SamplePrecision, Terrain, FOLIAGE_KIND, TERRAIN_HLOD_KIND, TERRAIN_KIND,
+    FoliageTier, FoliageType, SamplePrecision, ScatterRule, Terrain, FOLIAGE_KIND,
+    TERRAIN_HLOD_KIND, TERRAIN_KIND,
 };
-use euc_terrain_cook::{SourceSet, SourceTile};
+use euc_terrain_cook::{FoliageScatter, SourceSet, SourceTile};
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellState, CellStreamer, GridDesc, PartitionRole,
     PayloadRecord, ScriptedIo, StreamConfig, WorldManifest,
@@ -273,4 +275,55 @@ fn a_payload_that_is_not_a_tile_of_its_cell_fails_the_cell_and_leaves_nothing() 
         .world
         .resource::<FoliageInstances>()
         .is_none_or(FoliageInstances::is_empty));
+}
+
+#[test]
+fn cooked_foliage_streams_in_with_its_cells() {
+    // The foliage cook (TERR-08) over the four cooked tiles: each cell's list streams in
+    // with its cell, byte for byte the cook's, and a server loads it too.
+    let mut ground = Terrain::new(grid());
+    for tile in sources().cook_all().unwrap() {
+        ground.insert_tile(tile).unwrap();
+    }
+    let scatter = FoliageScatter::new(
+        grid(),
+        vec![
+            FoliageType::new("tree", FoliageTier::Persistent, 4.0),
+            FoliageType::new("bush", FoliageTier::Persistent, 1.5),
+        ],
+        vec![ScatterRule::new(0, 0.03, 1), ScatterRule::new(1, 0.1, 2)],
+        21,
+    )
+    .unwrap();
+    let cooked = scatter.cook_all(&ground).unwrap();
+    assert_eq!(cooked.len(), 4);
+    let payloads: Vec<(CellId, u64, Vec<u8>)> = cooked
+        .iter()
+        .map(|d| (d.cell, FOLIAGE, d.encode()))
+        .collect();
+    for role in [PartitionRole::Client, PartitionRole::Server] {
+        let mut rig = Rig::new(&payloads, role);
+        rig.streamer.set_wanted(cell(1, 1), true, None);
+        rig.streamer.set_wanted(cell(0, 1), true, None);
+        rig.run(12);
+        let resident = rig.world.resource::<FoliageInstances>().expect("foliage");
+        assert_eq!(
+            resident.cells().collect::<Vec<_>>(),
+            vec![cell(0, 1), cell(1, 1)]
+        );
+        for d in cooked.iter().filter(|d| d.cell.y() == cell(0, 1).y()) {
+            assert_eq!(resident.cell(d.cell), &d.instances[..]);
+        }
+        let expected: usize = cooked
+            .iter()
+            .filter(|d| d.cell.y() == cell(0, 1).y())
+            .map(|d| d.instances.len())
+            .sum();
+        assert_eq!(resident.len(), expected);
+        assert!(expected > 1_000);
+        rig.streamer.set_wanted(cell(1, 1), false, None);
+        rig.run(12);
+        let resident = rig.world.resource::<FoliageInstances>().unwrap();
+        assert_eq!(resident.cells().collect::<Vec<_>>(), vec![cell(0, 1)]);
+    }
 }

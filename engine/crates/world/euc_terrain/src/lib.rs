@@ -12,12 +12,14 @@
 //! and persistent foliage instances as data ([`FoliageCellData`]; magic `MTFL`;
 //! [`FoliageInstances`]) (TERR-02); a world's layer table ([`TerrainLayer`],
 //! [`Terrain::set_layers`]) (TERR-05); the nav and surface exports ([`TerrainNavGrid`],
-//! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11). The plain-data types the rest of the module is written
+//! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11); foliage types, scatter rules and
+//! hand placements as data ([`FoliageType`], [`ScatterRule`], [`DensityCurve`],
+//! [`FoliagePlacement`]), which `euc_terrain_cook::FoliageScatter` cooks into instance lists
+//! (TERR-08). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
-//! Colliders, layers as assets, the foliage bake and editing are later work packages, and
-//! the types that need them (`FoliageType`, `ScatterRule`, `TerrainEditor`,
-//! `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
+//! Colliders, layers as assets, drawing foliage and editing are later work packages, and
+//! the types that need them (`TerrainEditor`, `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
 //! along world Z. Sample `(i, j)` of a tile is `i` steps along X and `j` along Z from the
@@ -30,6 +32,7 @@
 #![forbid(unsafe_code)]
 
 mod foliage;
+mod foliage_type;
 mod format;
 mod layer;
 mod nav;
@@ -42,6 +45,11 @@ mod types;
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,
+};
+pub use foliage_type::{
+    DensityCurve, FoliagePlacement, FoliageType, ScatterNoise, ScatterRule, FOLIAGE_FLAG_PLACED,
+    MAX_CURVE_POINTS, MAX_FOLIAGE_SCALE, MAX_FOLIAGE_SPACING_M, MIN_FOLIAGE_SCALE,
+    MIN_FOLIAGE_SPACING_M,
 };
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
