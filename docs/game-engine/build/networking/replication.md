@@ -2573,7 +2573,7 @@ is this WP's (arenas and change events), not the budgeter's.
 - **REPL-33's N5.** A buffered state the prune drops is remembered (at most 1,024 entities); a `Spawn` older than it, with nothing newer held, asks for full state in the same receive's `SnapshotNack` and counts `pruned_heals`. `tests/notify.rs` `a_spawn_older_than_a_pruned_state_asks_for_full_state`; `tests/delivery.rs` `the_client_heal_corrects_a_held_spawn_without_the_rule` shows it corrects REPL-33's case with the server rule off, so `without_the_rule_a_held_spawn_leaves_the_client_behind` turns the heal off too (`faults::set_pruned_heal_off`).
 - **REPL-08 N1.** A replaced pending owner change removes its old `owner_due` entry: `a_replaced_owner_change_leaves_the_queue`.
 - **Not taken up.** The sink record stays in `Sinks::records`, per entity and component, its bytes reused in place: a steady routed receive already allocates nothing, which the gate shows, so moving it into the index would change no count. The REPL-07 note on the server's gather (62 µs a tick) is untouched: it is server-side, and the client arenas do not reach it.
-- **Bench.** BENCH_PLACEHOLDER
+- **Bench.** `cargo test -p euc_replication --release --test bench -- --ignored`, same machine, against main a16e453 run after it (`ci-logs/p4m/repl23-bench.log`): client receive mean `bench_repl_16x60` 0.214 ms (0.293 before), `bench_repl_16x60_unbudgeted` 0.372 ms (0.598 before). Candidates, writes and bytes a client are identical, so the wire is unchanged.
 
 
 ### REPL-24 Owned entities in every snapshot
