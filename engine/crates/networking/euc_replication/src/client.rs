@@ -1137,6 +1137,20 @@ impl ReplicationClient {
         state
     }
 
+    /// What this client's world holds for its proxies, every replicated component as the world
+    /// has it, sink-routed ones included (VER-13): unlike [`Self::state`], a predicted value is
+    /// the client's own, not the server's record. For checks that compare a client's world
+    /// with the server's view.
+    pub fn world_state(&self, world: &World) -> ReplicatedState {
+        let mut state = ReplicatedState::default();
+        for (net, entity) in self.map.iter() {
+            if world.is_alive(entity) {
+                state.add(&self.registry, world, net, entity, |_| true);
+            }
+        }
+        state
+    }
+
     /// Despawns every proxy and forgets the handshake.
     fn reset(&mut self, world: &mut World, report: &mut ApplyReport) {
         let mapped: Vec<(NetEntity, Entity)> = self.map.iter().collect();
