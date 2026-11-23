@@ -5,19 +5,26 @@
 //! bit for bit, and the determinism gate's scene (integer ground, a road, every kind of rule)
 //! scatters to a fixed checksum, so a run on any adapter compares with every other (TERR-19).
 //! `bench_ground_cover` (GPU time on hardware) is ignored. The draw is checked on the G-buffer's albedo: grass where it should be near,
-//! none past the distance, and leaning with the wind.
+//! none past the distance, and leaning with the wind. The material and shadows (TERR-21) are
+//! checked on numbers too: a Foliage material's colour and alpha cut in the G-buffer, and the
+//! shadow depth's covered texels, turned back into world points, against the CPU scatter's
+//! tufts.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use euc_ecs::{World, WorldDesc};
-use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings, SharedRuntime};
+use euc_materials::{
+    standard_foliage_material, Material, MaterialDomain, MaterialFeature, MaterialGraph,
+    MaterialInstance, MaterialRuntime, MaterialSettings, NodeOp, ParameterDecl, ParameterValue,
+    SharedRuntime,
+};
 use euc_math::{DVec3, OctNormal16, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    BuildContext, FrameInput, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, Renderer, RendererDesc, TextureRead, View, ViewId, GBUFFER_ALBEDO,
+    BuildContext, FrameInput, InsertionPoint, MaterialId, PassKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, Renderer, RendererDesc, TextureRead, View, ViewId, GBUFFER_ALBEDO,
 };
 use euc_rhi::{
     Device, Format, Texture, TextureDesc, TextureDimension, TextureRegion, TextureUsage,
@@ -25,12 +32,13 @@ use euc_rhi::{
 use euc_terrain::{
     scatter_ground_cover, DensityCurve, FoliageTier, FoliageType, GroundCoverChunk,
     GroundCoverRules, GroundCoverSpline, GroundCoverSplines, GroundCoverTile, HeightfieldTile,
-    ScatterNoise, ScatterRule, SplineKind, Terrain, TerrainLayerId, TileParts,
+    ScatterNoise, ScatterRule, ShadowMode, SplineKind, Terrain, TerrainLayerId, TileParts,
 };
 use euc_terrain_render::{
     GroundCoverFeature, GroundCoverHandle, GroundCoverTypeDraw, GroundCoverWind, GroundWindVolume,
     LodConfig, TerrainDebugView, TerrainFeature, TerrainRenderConfig, GROUND_COVER_DENSITY,
-    GROUND_COVER_DISTANCE, GROUND_COVER_PASS, MAX_SCATTERS_PER_FRAME, SCATTER_PASS,
+    GROUND_COVER_DISTANCE, GROUND_COVER_PASS, GROUND_COVER_SHADOW_DISTANCE, MAX_SCATTERS_PER_FRAME,
+    SCATTER_PASS,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -175,6 +183,7 @@ fn green_draw(height_m: f32) -> GroundCoverTypeDraw {
         tip_colour: [0.0, 0.9, 0.0],
         stiffness_m_s: 4.0,
         cull_distance_m: 0.0,
+        shadows: ShadowMode::All,
     }
 }
 
@@ -183,7 +192,7 @@ struct Rig {
     world: World,
     handle: GroundCoverHandle,
     grab: Arc<Mutex<Option<Texture>>>,
-    _runtime: Option<SharedRuntime>,
+    runtime: SharedRuntime,
 }
 
 impl Rig {
@@ -197,13 +206,12 @@ impl Rig {
     ) -> Option<Rig> {
         let device = Device::headless().ok()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
-        let mut runtime = None;
+        let shared = MaterialRuntime::new(&device, MaterialSettings::default())
+            .expect("materials")
+            .shared();
+        r.add_feature(Box::new(MaterialFeature::new(shared.clone())))
+            .expect("materials");
         if draw_ground {
-            let shared = MaterialRuntime::new(&device, MaterialSettings::default())
-                .expect("materials")
-                .shared();
-            r.add_feature(Box::new(MaterialFeature::new(shared.clone())))
-                .expect("materials");
             let ground = TerrainFeature::new(
                 shared.clone(),
                 TerrainRenderConfig {
@@ -214,10 +222,9 @@ impl Rig {
                 },
             );
             r.add_feature(Box::new(ground)).expect("terrain");
-            runtime = Some(shared);
         }
         let rules = GroundCoverRules::new(42, &types(), rules).unwrap();
-        let mut feature = GroundCoverFeature::new(grid(), rules, draw).unwrap();
+        let mut feature = GroundCoverFeature::new(shared.clone(), grid(), rules, draw).unwrap();
         for (key, value) in settings {
             assert!(feature.apply_setting(key, &SettingValue::Float(*value)));
         }
@@ -228,15 +235,13 @@ impl Rig {
             .expect("grab");
         let mut world = World::new(WorldDesc::default());
         world.insert_resource(terrain);
-        if let Some(runtime) = &runtime {
-            runtime.lock().unwrap().wait_idle(Duration::from_secs(300));
-        }
+        shared.lock().unwrap().wait_idle(Duration::from_secs(300));
         Some(Rig {
             r,
             world,
             handle,
             grab,
-            _runtime: runtime,
+            runtime: shared,
         })
     }
 
@@ -917,4 +922,396 @@ fn bench_ground_cover() {
         }
     }
     euc_verify_harness::bench::record(NAME, "ms", &samples);
+}
+
+// ---------- TERR-21: the material and shadows ----------
+
+/// A Foliage material of one colour, whatever the stage's colour.
+fn flat_colour_material(name: &str, colour: [f32; 4]) -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Foliage);
+    graph.parameters = vec![ParameterDecl::color("colour", colour)];
+    let c = graph.add(NodeOp::Parameter {
+        name: "colour".into(),
+    });
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(c, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    Material::new(name, graph)
+}
+
+impl Rig {
+    /// Adds `material` (unless the runtime has it) and an instance of it with `values`; waits
+    /// for its pipelines.
+    fn instance(
+        &mut self,
+        material: Material,
+        instance: &str,
+        values: &[(&str, ParameterValue)],
+    ) -> MaterialId {
+        let mut runtime = self.runtime.lock().unwrap();
+        let name = material.name.clone();
+        let _ = runtime.add_material(material);
+        let mut desc = MaterialInstance::new(instance, &name);
+        for (key, value) in values {
+            desc = desc.with(*key, value.clone());
+        }
+        let id = runtime.add_instance(self.r.scene_mut(), desc).unwrap();
+        runtime.wait_idle(Duration::from_secs(300));
+        id
+    }
+}
+
+fn is_red(p: &[u8; 4]) -> bool {
+    p[0] > 200 && p[1] < 30 && p[2] < 30
+}
+
+fn near_view() -> View {
+    View::perspective(ViewId(0), at(0.0, 6.0, 0.0), 1.2, SIZE, SIZE).looking_at(at(0.0, 0.0, 30.0))
+}
+
+#[test]
+fn the_grass_material_shades_the_ground_cover() {
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &[ScatterRule::new(0, 4.0, 11)],
+        vec![Some(green_draw(0.5))],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let view = near_view();
+    for _ in 0..10 {
+        rig.frame(&view, 0.0);
+    }
+    // standard.foliage: the type's greens.
+    let green = rig.albedo();
+    let grass: Vec<bool> = green.iter().map(grassy).collect();
+    let n = grass.iter().filter(|g| **g).count();
+    assert!(n > 500, "{n} grass pixels");
+    assert_eq!(green.iter().filter(|p| is_red(p)).count(), 0);
+    // A red Foliage material: the same blades, red.
+    let red = rig.instance(
+        flat_colour_material("grass.flat", [1.0, 0.0, 0.0, 1.0]),
+        "grass.red",
+        &[],
+    );
+    rig.handle.set_material(Some(red));
+    rig.frame(&view, 0.0);
+    let shaded = rig.albedo();
+    let reds: Vec<bool> = shaded.iter().map(is_red).collect();
+    assert_eq!(reds, grass, "the red blades cover the green ones' pixels");
+    assert_eq!(rig.counter("ground_cover.fallback"), 0);
+    // A parameter reaches the blades at the next frame.
+    rig.runtime
+        .lock()
+        .unwrap()
+        .set_parameter(
+            "grass.red",
+            "colour",
+            ParameterValue::Vec4([0.0, 0.0, 1.0, 1.0]),
+        )
+        .unwrap();
+    rig.frame(&view, 0.0);
+    let blue = rig.albedo();
+    assert_eq!(
+        blue.iter().filter(|p| p[2] > 200 && p[0] < 30).count(),
+        n,
+        "blue blades"
+    );
+    // An id of another domain draws nothing, and says so.
+    let opaque = {
+        let mut runtime = rig.runtime.lock().unwrap();
+        runtime
+            .add_material(euc_materials::standard_material(MaterialDomain::Surface))
+            .unwrap();
+        runtime
+            .add_instance(
+                rig.r.scene_mut(),
+                MaterialInstance::new("wall", euc_materials::STANDARD_OPAQUE),
+            )
+            .unwrap()
+    };
+    rig.handle.set_material(Some(opaque));
+    rig.frame(&view, 0.0);
+    assert!(rig.counter("ground_cover.unshaded") > 0);
+    assert_eq!(rig.albedo().iter().filter(|p| grassy(p)).count(), 0);
+    // Back to standard.foliage: the greens again, pixel for pixel.
+    rig.handle.set_material(None);
+    rig.frame(&view, 0.0);
+    assert_eq!(rig.albedo(), green);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+const SHADOW: u32 = 256;
+const SHADOW_EXTENT: f32 = 16.0;
+const SHADOW_DEPTH_M: f32 = 200.0;
+
+/// The main view: the eye 6 m over the origin, looking over the square (0..16, 0..16).
+fn caster_view() -> View {
+    View::perspective(ViewId(0), at(0.0, 6.0, 0.0), 1.2, SIZE, SIZE).looking_at(at(8.0, 0.0, 8.0))
+}
+
+/// A shadow view of the square (0..16, 0..16), the light slanting down so blades cast area.
+fn shadow_view() -> View {
+    let target = at(8.0, 0.0, 8.0);
+    View::shadow(
+        ViewId(1),
+        target.offset(Vec3::new(-40.0, 80.0, -25.0)),
+        SHADOW_EXTENT,
+        SHADOW_DEPTH_M,
+        SHADOW,
+    )
+    .looking_at(target)
+}
+
+impl Rig {
+    /// The shadow view's covered texels (nothing but ground cover is drawn into it) as points
+    /// on its plane in metres from its centre, after a few frames of the main and shadow views.
+    /// Depth is left out: the shadow bias moves it, not the coverage.
+    fn shadow_texels(&mut self, main: &View, shadow: &View) -> Vec<[f32; 2]> {
+        for _ in 0..6 {
+            self.r.extract(&self.world);
+            self.r
+                .render(&FrameInput {
+                    views: &[main.clone(), shadow.clone()],
+                    time: 0.0,
+                })
+                .expect("frame");
+        }
+        assert_eq!(self.r.device().take_validation_errors(), Vec::new());
+        let data = self.r.capture(shadow.id).unwrap().to_f32().unwrap();
+        let half = SHADOW_EXTENT / 2.0;
+        data.iter()
+            .enumerate()
+            .filter(|(_, t)| t[0] > 0.0)
+            .map(|(k, _)| {
+                let (i, j) = ((k as u32 % SHADOW) as f32, (k as u32 / SHADOW) as f32);
+                [
+                    ((i + 0.5) / SHADOW as f32 * 2.0 - 1.0) * half,
+                    (1.0 - (j + 0.5) / SHADOW as f32 * 2.0) * half,
+                ]
+            })
+            .collect()
+    }
+
+    /// The CPU scatter's tufts (world x and z of each root) in the nine 64 m chunks around the
+    /// origin's.
+    fn tufts(&self, rules: &[ScatterRule]) -> Vec<[f64; 2]> {
+        let g = grid();
+        let rules = GroundCoverRules::new(42, &types(), rules).unwrap();
+        let mut out = Vec::new();
+        for (x, z) in [-56.0, 8.0, 72.0]
+            .into_iter()
+            .flat_map(|x| [-56.0, 8.0, 72.0].map(|z| (x, z)))
+        {
+            let chunk = GroundCoverChunk::containing(at(x, 0.0, z), &g);
+            let tile = self.terrain().tile(chunk.cell(&g)).unwrap();
+            let view = GroundCoverTile::new(tile, &g).unwrap();
+            let mut found = Vec::new();
+            scatter_ground_cover(&view, &rules, chunk, &g, &mut found);
+            let corner = chunk.min_corner(&g).0;
+            out.extend(found.iter().map(|i| {
+                let o = i.offset_m();
+                [corner.x + f64::from(o.x), corner.z + f64::from(o.z)]
+            }));
+        }
+        out
+    }
+}
+
+/// A tuft as the shadow view sees it: its root and its top (0.6 m up) on the view's plane, in
+/// metres from the centre.
+struct Shade {
+    root: [f32; 2],
+    top: [f32; 2],
+}
+
+fn shades(shadow: &View, origin: WorldPos, tufts: &[[f64; 2]]) -> Vec<Shade> {
+    let vp = shadow.view_proj(origin);
+    let half = SHADOW_EXTENT / 2.0;
+    let on_plane = |x: f64, y: f64, z: f64| {
+        let q = vp.project_point(at(x, y, z).relative_to(origin));
+        [q.x * half, q.y * half]
+    };
+    tufts
+        .iter()
+        .map(|t| Shade {
+            root: on_plane(t[0], 0.0, t[1]),
+            top: on_plane(t[0], 0.6, t[1]),
+        })
+        .collect()
+}
+
+/// Distance in metres on the shadow plane from `p` to the segment `a`..`b`.
+fn to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+}
+
+fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// Whether a tuft's root lies in the shadow view's inner part, `margin` metres in from each
+/// edge.
+fn inside(shade: &Shade, margin: f32) -> bool {
+    let half = SHADOW_EXTENT / 2.0 - margin;
+    shade.root[0].abs() < half && shade.root[1].abs() < half
+}
+
+/// Blades 0.6 m tall (7 cm wide at the root, up to 11 cm from the tuft's centre).
+fn caster(shadows: ShadowMode) -> GroundCoverTypeDraw {
+    GroundCoverTypeDraw {
+        shadows,
+        ..green_draw(0.6)
+    }
+}
+
+/// On the shadow plane: blades lie within this of their tuft's root-to-top segment (the
+/// spread of 11 cm, half a blade's width and a texel).
+const BLADE_REACH_M: f32 = 0.22;
+/// A tuft casts when a covered texel lies this near its root's shadow.
+const ROOT_REACH_M: f32 = 0.15;
+
+#[test]
+fn ground_cover_casts_shadows_where_its_tufts_stand() {
+    let rules = [ScatterRule::new(0, 1.0, 13)];
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &rules,
+        vec![Some(caster(ShadowMode::All))],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let (main, shadow) = (caster_view(), shadow_view());
+    let texels = rig.shadow_texels(&main, &shadow);
+    let origin = rig.r.scene_mut().origin();
+    let shades = shades(&shadow, origin, &rig.tufts(&rules));
+    assert!(rig.counter("ground_cover.shadow_drawn") > 0);
+    // Every covered texel is on some tuft's blades.
+    assert!(texels.len() > 1000, "{} covered texels", texels.len());
+    for p in &texels {
+        let near = shades
+            .iter()
+            .map(|s| to_segment(*p, s.root, s.top))
+            .fold(f32::MAX, f32::min);
+        assert!(
+            near < BLADE_REACH_M,
+            "{p:?} is {near} m from every tuft's shadow"
+        );
+    }
+    // Every tuft well inside the view casts at its root.
+    let seen: Vec<&Shade> = shades.iter().filter(|s| inside(s, 1.0)).collect();
+    assert!(seen.len() > 100, "{} tufts in view", seen.len());
+    let cast = seen
+        .iter()
+        .filter(|s| texels.iter().any(|p| dist2(*p, s.root) < ROOT_REACH_M))
+        .count();
+    assert!(
+        cast * 100 >= seen.len() * 95,
+        "{cast} of {} tufts cast at their roots",
+        seen.len()
+    );
+}
+
+#[test]
+fn near_shadows_end_at_the_shadow_distance() {
+    let rules = [ScatterRule::new(0, 1.0, 13)];
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &rules,
+        vec![Some(caster(ShadowMode::Near))],
+        &[
+            (GROUND_COVER_DISTANCE, 40.0),
+            (GROUND_COVER_SHADOW_DISTANCE, 9.0),
+        ],
+        false,
+    ) else {
+        return;
+    };
+    let (main, shadow) = (caster_view(), shadow_view());
+    let texels = rig.shadow_texels(&main, &shadow);
+    let origin = rig.r.scene_mut().origin();
+    let tufts = rig.tufts(&rules);
+    let from_eye: Vec<f64> = tufts.iter().map(|t| t[0].hypot(t[1])).collect();
+    let shades = shades(&shadow, origin, &tufts);
+    // Covered texels only on tufts within 9 m of the camera (the eye is over the origin).
+    assert!(texels.len() > 200, "{} covered texels", texels.len());
+    for p in &texels {
+        let near = shades
+            .iter()
+            .zip(&from_eye)
+            .filter(|(_, d)| **d < 9.05)
+            .map(|(s, _)| to_segment(*p, s.root, s.top))
+            .fold(f32::MAX, f32::min);
+        assert!(
+            near < BLADE_REACH_M,
+            "{p:?} casts from beyond the shadow distance"
+        );
+    }
+    // Those within 8 m cast at their roots.
+    let near: Vec<bool> = shades
+        .iter()
+        .zip(&from_eye)
+        .filter(|(s, d)| **d < 8.0 && inside(s, 1.0))
+        .map(|(s, _)| texels.iter().any(|p| dist2(*p, s.root) < ROOT_REACH_M))
+        .collect();
+    assert!(near.len() > 20, "{} near tufts in view", near.len());
+    assert!(near.iter().filter(|c| **c).count() * 100 >= near.len() * 95);
+
+    // A type that casts no shadow draws nothing into shadow views.
+    let Some(mut none) = Rig::new(
+        flat_terrain(),
+        &rules,
+        vec![Some(caster(ShadowMode::None))],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    assert!(none.shadow_texels(&main, &shadow).is_empty());
+    assert_eq!(none.counter("ground_cover.shadow_drawn"), 0);
+    assert!(none.counter("ground_cover.drawn") > 0);
+}
+
+#[test]
+fn an_alpha_cut_material_draws_and_casts_nothing() {
+    let rules = [ScatterRule::new(0, 1.0, 13)];
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &rules,
+        vec![Some(caster(ShadowMode::All))],
+        &[(GROUND_COVER_DISTANCE, 40.0)],
+        false,
+    ) else {
+        return;
+    };
+    let (main, shadow) = (caster_view(), shadow_view());
+    // standard.foliage with its cutoff over the mask's 1: every blade is cut.
+    let cut = rig.instance(
+        standard_foliage_material(),
+        "grass.cut",
+        &[("alpha_cutoff", ParameterValue::Float(2.0))],
+    );
+    rig.handle.set_material(Some(cut));
+    assert!(rig.shadow_texels(&main, &shadow).is_empty());
+    assert_eq!(rig.albedo().iter().filter(|p| grassy(p)).count(), 0);
+    assert!(rig.counter("ground_cover.shadow_drawn") > 0 && rig.counter("ground_cover.drawn") > 0);
+    // At the default cutoff the blades are back, in both views.
+    rig.runtime
+        .lock()
+        .unwrap()
+        .set_parameter("grass.cut", "alpha_cutoff", ParameterValue::Float(0.5))
+        .unwrap();
+    assert!(!rig.shadow_texels(&main, &shadow).is_empty());
+    assert!(rig.albedo().iter().filter(|p| grassy(p)).count() > 50);
 }

@@ -118,6 +118,11 @@ Tests: the Ui cases in `compile.rs`, `ui.rs`'s unit tests, `ui_permutations_coun
 
 **Done (decal upload retries, MAT-19, review).** A failed decal upload loses nothing: unwritten slots are retried and a failed full upload is redone, and the dirty list is bounded by the slots.
 
+**Built (foliage domain, TERR-21, review).** A Foliage material shades one point of a blade, card or leaf whose vertices a caller's stage makes, writes the G-buffer cut by its alpha mask, and draws the same cut into shadow views. Built in terrain's TERR-21 for ground cover, its first caller; it follows the terrain and volume domains' pattern.
+- **The graph.** `evaluate_material(s)` with `s.uv` across the blade and from its tip (0) to its root (1), `s.color` the plant's colour from the stage (`material.vertex_color` reads it in the Foliage domain as in particles and UI), `s.normal` the stage's normal (a back face mirrors it across the vertical), `s.world_position` and screen differences. The outputs read are base colour, normal, roughness, metallic, emissive, occlusion, `opacity_mask` and `alpha_cutoff`; others warn. A registered shading model may be named (its id goes in the model word). `MaterialOutput` and the shared templates are unchanged, so **no other module's hash changed** (`other_modules_hash_as_before` holds the standard opaque module's).
+- **The stage.** `FoliageStage` (WGSL owning groups 1 and 2, a vertex entry and an optional shadow vertex entry, both returning the template's `FoliageVarying`) through `add_foliage_stage`. Each Foliage module gets two pipelines for each stage (`foliage_pipeline`): `materials.<m>.foliage.<stage>` (`fs_material_foliage`, the G-buffer's targets and reverse-Z depth) and `materials.<m>.foliage_shadow.<stage>` (`fs_material_foliage_depth`, depth only, the renderer's shadow bias), no culling. `foliage_draw(material, stage, pass)` gives the pipeline and group 3, or `standard.foliage` (the stage's colour times a factor and an optional card map, cut at 0.5, roughness 0.85) while compiling, after a failure (`fallback: true`, counted in `foliage_fallback`) and for no material. The manifest and `PsoCook::add_foliage_stage` hold the same records; Foliage permutations times stages count against `mat.surface_permutation_budget`.
+Tests: the Foliage cases in `compile.rs` (`the_standard_foliage_material_compiles_to_gbuffer_and_depth_entries`, `foliage_reads_the_surface_outputs_and_the_mask`, `vertex_colour_reads_the_stage_in_foliage`, `foliage_takes_a_registered_shading_model`, `other_modules_hash_as_before`), `foliage.rs`'s unit tests, `foliage_permutations_count_twice_a_stage_against_the_surface_budget`, `the_prewarm_gate_counts_a_foliage_fallback`, and on a device `euc_terrain_render`'s `tests/ground_cover.rs` (a Foliage material's colour and alpha cut in the G-buffer and in shadows).
+
 **Still to do.**
 
 - Slang codegen and the `ShaderCompiler` cache, with SPIR-V, DXIL and MetalLib targets.
@@ -148,7 +153,7 @@ The two hard requirements are **no shader-compile hitches ever** (competitive re
 - Material graph model and compiler (`MaterialGraph` → Slang), with type checking, constant folding and dead-node elimination.
 - `Material` (compiled shader + parameter layout) and `MaterialInstance` (parameter overrides, no recompilation).
 - Layered BSDF ("substrate-style" slabs and operators) and the shading-model extension point used by character rendering (skin, hair, eyes) and others.
-- `MaterialDomain`s: Surface (opaque/masked), Translucent, Decal, Terrain, Volume, PostProcess, Ui, plus registered domains from other crates.
+- `MaterialDomain`s: Surface (opaque/masked), Translucent, Decal, Terrain, Volume, PostProcess, Ui, Foliage (TERR-21), plus registered domains from other crates.
 - Visibility-buffer material resolve passes (per material bin) and forward passes for translucency.
 - PSO key enumeration, manifests, pre-compilation (cook, install, boot), runtime fallback pipelines.
 - Hot reload of shaders, graphs and instance parameters.
@@ -553,7 +558,7 @@ pub enum ShaderError {
 | [lighting-gi](lighting-gi.md) | `lighting.slang` light loop, imported at shader level (no crate edge; lighting depends on this crate) | Surface BSDF evaluation and a hit-lighting permutation (albedo, normal, emissive) |
 | [environment](environment.md) | — | `MaterialDomain::Volume` density functions |
 | [vfx](vfx.md) | — | `MaterialDomain::Particle` |
-| [terrain-foliage](../world/terrain-foliage.md) | — | `MaterialDomain::Terrain` |
+| [terrain-foliage](../world/terrain-foliage.md) | — | `MaterialDomain::Terrain`, `MaterialDomain::Foliage` (TERR-21) |
 | [post-upscaling](post-upscaling.md) | — | `MaterialDomain::PostProcess` |
 | [ui-runtime](../gameplay/ui-runtime.md) | — | `MaterialDomain::Ui` |
 | graph-tools (studio) | — | `MaterialGraph`, `ShaderCompiler` and preview hooks for its material adapter |

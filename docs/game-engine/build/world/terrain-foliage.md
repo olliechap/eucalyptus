@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), the editor data model, debug views and agent surface (TERR-12, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), the editor data model, debug views and agent surface (TERR-12, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -37,10 +37,10 @@ drives it in a headless session. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
-Settings: 12 keys, 8 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
+Settings: 13 keys, 9 live (`terrain.lod_ranges_m`, `terrain.morph_ratio`,
 `terrain.tile_pool_slots`, `terrain.layer_map_size`, `terrain.nav_steep_grade_pct`,
 `foliage.impostor_distance_m`, `foliage.groundcover_distance_m`,
-`foliage.groundcover_density_scale`). Each WP makes the keys it reads live.
+`foliage.groundcover_density_scale`, `foliage.groundcover_shadow_distance_m`). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -2422,7 +2422,7 @@ software rasteriser and measures nothing here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-19, MAT-10 | in_progress |
+| P4 | M | TERR-19, MAT-10 | review |
 
 **Goal.** Ground cover is shaded by a material, and near ground cover casts shadows. The tufts
 TERR-09 draws are no longer shaded by a fixed fragment of the feature's own: a new staged material
@@ -2579,6 +2579,58 @@ this would say so loudly. Shaders read uniforms before branching. What grows is 
 checksum). Shadows are drawing only: they never change the set.
 
 **Spec.** Task slicing step 10; What to build 8, 10 and 18; Everything needed (grass card shaders).
+
+**Built (review).** As in Change, API and Tests. Provisional on: TERR-09 and TERR-19 (review),
+MAT-16's staged-domain pattern (review). On lavapipe the tufts drawn through `standard.foliage`
+write a G-buffer albedo byte-identical to TERR-09's own fragment (checked before and after the
+change on the near-and-far and wind scenes; not kept as a test, since a byte hash holds for one
+GPU class), every existing ground-cover test passes unchanged, and the determinism gate's
+checksum `(34_471_878_904_926_925, 158_098)` is unchanged (nothing in `euc_terrain` changed).
+**No other material module's hash changes**: the standard opaque module hashes to
+`ContentHash(4357457279617358560)` on `main` and here, and `other_modules_hash_as_before` holds
+it; cooked PSO payloads stay valid and need no new cook unless a game adds Foliage materials or
+registers the ground-cover stage (then the payload gains their records). Choices the specs leave
+open, made here for a person to confirm:
+- **A new built-in domain, Foliage, not `Custom`.** The materials spec lists "plus registered
+  domains from other crates" and a two-sided foliage shading model; `register_domain` is not
+  built, and a domain other modules (geometry's cards, TERR-22's meshes, a future foliage
+  shading model) will share belongs with the others. It is staged like Terrain and Volume: the
+  caller's stage owns groups 1 and 2 and the vertex entries; the module owns the fragment.
+- **Two pipelines a module and stage**, G-buffer and shadow, so a card's alpha mask cuts its
+  shadow too; a stage may give a separate shadow vertex entry. Shadow pipelines take the
+  renderer's shadow depth bias, as masked materials' do.
+- **Foliage permutations count against `mat.surface_permutation_budget`**, as translucent ones
+  do: no new materials setting. A library registers no stage, so its report counts none.
+- **What a Foliage material sees**: `uv` across the blade and from tip (0) to root (1), the
+  plant's colour as `material.vertex_color`, the stage's normal (a back face mirrors it across
+  the vertical, as the tufts did), screen differences for normal maps; it may name a registered
+  shading model. `standard.foliage` is vertex colour × factor × an optional card map, cut at
+  0.5, roughness 0.85: TERR-09's tufts exactly with its defaults.
+- **One material for all ground cover** (`GroundCoverHandle::set_material`), not one per type:
+  per-type materials need per-type draws, which come with TERR-22's compaction. An id of another
+  domain draws nothing and counts `ground_cover.unshaded`.
+- **Shadows from the main view's eye.** The draw uniform carries the main eye, and every view
+  fades by distance from it, so a shadow view draws exactly the tufts the camera sees; reach is
+  0 for `None`, `foliage.groundcover_shadow_distance_m` (default 30 m, tiers 0/15/30/60, chosen
+  here) for `Near`, the cull distance for `All`. Shadow views draw the chunks within the largest
+  reach that their frustum touches. The type table gained a fourth row (the reach); changing
+  the shadow distance rewrites it without scattering again.
+- **GEOM-27's rule** holds in the new stage: `gc_vertex` reads `u_gc`, `u_view` and the wind
+  volume's size before its first branch, and `gc_wind` takes the uniform as a value
+  (`the_stage_reads_its_uniforms_before_branching`).
+- **`GroundCoverFeature::new` takes the material runtime** (a breaking change to TERR-09's
+  signature; its only caller was its own tests).
+- **Split**: meshes are TERR-22 (outline).
+
+Still open:
+- Person check: the Foliage domain as a materials-module interface (MAT review): its inputs,
+  outputs, the back-face normal, the budget it counts against, and the two pipelines a stage.
+- Person check: the ground-cover shadow budget ("Shadow passes share (terrain + foliage)",
+  1.0 ms) on reference hardware: not measured; `bench_ground_cover` draws no shadow view yet.
+- Person check: a look at lit, shadowed ground cover in wind on real hardware (no golden added).
+- Person check: `foliage.groundcover_shadow_distance_m`'s default and tiers.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed here.
 
 ### TERR-22 Ground cover drawn as meshes
 

@@ -967,9 +967,11 @@ impl RenderFeature for GroundCoverFeature {
             };
             match runtime.foliage_stage(GROUND_COVER_STAGE) {
                 Some(stage) => stage,
-                None => runtime.add_foliage_stage(ground_cover_stage()).map_err(|err| {
-                    RenderError::Rhi(RhiError::Device(format!("ground cover: {err}")))
-                })?,
+                None => runtime
+                    .add_foliage_stage(ground_cover_stage())
+                    .map_err(|err| {
+                        RenderError::Rhi(RhiError::Device(format!("ground cover: {err}")))
+                    })?,
             }
         };
         let data_layout = device.create_bind_group_layout(&data_layout_desc())?;
@@ -1357,7 +1359,11 @@ impl RenderFeature for GroundCoverFeature {
                 let Some(v) = value.as_f64() else {
                     return false;
                 };
-                let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 250.0) as f32 };
+                let v = if v.is_nan() {
+                    0.0
+                } else {
+                    v.clamp(0.0, 250.0) as f32
+                };
                 if v != self.shadow_distance_m {
                     self.shadow_distance_m = v;
                     // The type table holds the reaches; what grows is unchanged.
@@ -1934,9 +1940,13 @@ mod tests {
     #[test]
     fn competitive_modes_clamp_the_distance_and_the_density() {
         let rules = GroundCoverRules::new(1, &[], &[]).unwrap();
-        let mut f =
-            GroundCoverFeature::with_runtime(None, GridDesc::new(128.0, 3, 4, 64.0).unwrap(), rules, Vec::new())
-                .unwrap();
+        let mut f = GroundCoverFeature::with_runtime(
+            None,
+            GridDesc::new(128.0, 3, 4, 64.0).unwrap(),
+            rules,
+            Vec::new(),
+        )
+        .unwrap();
         assert!(f.settings().contains(&COMPETITIVE));
         assert!(f.apply_setting(GROUND_COVER_DISTANCE, &SettingValue::Int(40)));
         assert!(f.apply_setting(GROUND_COVER_DENSITY, &SettingValue::Float(0.25)));
@@ -2013,7 +2023,10 @@ mod tests {
         )
         .unwrap();
         assert!(RenderFeature::settings(&f).contains(&GROUND_COVER_SHADOW_DISTANCE));
-        assert_eq!(f.shadow_distance_m(), DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M);
+        assert_eq!(
+            f.shadow_distance_m(),
+            DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M
+        );
         f.rules_dirty = false;
         f.types_dirty = false;
         assert!(f.apply_setting(GROUND_COVER_SHADOW_DISTANCE, &SettingValue::Float(400.0)));

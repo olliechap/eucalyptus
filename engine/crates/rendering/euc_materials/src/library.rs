@@ -13,10 +13,10 @@ use crate::compile::{
 use crate::graph::MaterialGraph;
 use crate::graph::{MaterialDomain, ShadingModelId};
 use crate::material::{
-    standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_foliage_material, standard_particle_material, standard_post_material,
-    standard_terrain_material,
-    standard_ui_material, standard_volume_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_decal_material, standard_foliage_material, standard_material,
+    standard_particle_flipbook_material, standard_particle_material, standard_post_material,
+    standard_terrain_material, standard_ui_material, standard_volume_material, Material,
+    MaterialInstance, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;

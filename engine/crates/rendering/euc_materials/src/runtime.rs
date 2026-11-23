@@ -48,13 +48,15 @@ use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
 };
 use crate::decal::{DecalTable, Decals, DECAL_RECORD_BYTES};
+use crate::foliage::{
+    self, foliage_module, FoliageDraw, FoliagePass, FoliageStage, FoliageStageId,
+};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
-use crate::foliage::{self, foliage_module, FoliageDraw, FoliagePass, FoliageStage, FoliageStageId};
 use crate::material::{
     standard_foliage_material, standard_particle_material, standard_terrain_material,
-    standard_volume_material, DecalReceiver,
-    Material, MaterialInstance, ParticleLighting, MAX_INSTANCE_DEPTH,
+    standard_volume_material, DecalReceiver, Material, MaterialInstance, ParticleLighting,
+    MAX_INSTANCE_DEPTH,
 };
 use crate::params::{
     BuiltinTexture, ParameterBlock, ParameterValue, SamplerAddress, SamplerFilter, SamplerValue,
@@ -68,9 +70,9 @@ use crate::post::PostDraw;
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    decal_pipeline, foliage_pipeline, material_layout_desc, material_pipeline, particle_pipeline, post_pipeline,
-    resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc, volume_pipeline,
-    MaterialPass, SceneLayouts, VertexPath,
+    decal_pipeline, foliage_pipeline, material_layout_desc, material_pipeline, particle_pipeline,
+    post_pipeline, resolve_pipeline, terrain_pipeline, ui_pipeline, volume_material_layout_desc,
+    volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -2846,7 +2848,8 @@ impl MaterialRuntime {
             return Err(MaterialError::Unknown(crate::STANDARD_FOLIAGE.into()));
         };
         let id = FoliageStageId(self.foliage_stages.len() as u32);
-        self.foliage_stages.push(FoliageStageEntry { stage, standard });
+        self.foliage_stages
+            .push(FoliageStageEntry { stage, standard });
         // Every foliage module gets the stage's pipelines.
         let slots: Vec<(String, BTreeMap<String, bool>)> = self
             .materials
@@ -4696,7 +4699,12 @@ mod tests {
         // groups 0 to 3.
         for (record, entry, fragment, targets) in [
             (&fits.records[0], "vs_unit", crate::FS_FOLIAGE, 5),
-            (&fits.records[1], "vs_unit_shadow", crate::FS_FOLIAGE_DEPTH, 0),
+            (
+                &fits.records[1],
+                "vs_unit_shadow",
+                crate::FS_FOLIAGE_DEPTH,
+                0,
+            ),
         ] {
             match &record.spec {
                 crate::PipelineSpec::Graphics {
@@ -4708,7 +4716,10 @@ mod tests {
                     depth: Some(depth),
                     ..
                 } => {
-                    assert_eq!((vertex.entry.as_str(), fs.entry.as_str()), (entry, fragment));
+                    assert_eq!(
+                        (vertex.entry.as_str(), fs.entry.as_str()),
+                        (entry, fragment)
+                    );
                     assert_eq!(color_targets.len(), targets);
                     assert_eq!(raster.cull, euc_rhi::CullMode::None);
                     assert!(depth.write);

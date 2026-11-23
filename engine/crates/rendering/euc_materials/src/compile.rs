@@ -29,17 +29,17 @@ use euc_renderer::shaders::{
 use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
 
+use crate::foliage::{FS_FOLIAGE, FS_FOLIAGE_DEPTH};
 use crate::graph::{
     InputPin, MaterialDomain, MaterialGraph, MaterialNode, NodeId, NodeOp, PinDefault, PinKind,
     ShadingModelId, ValueType,
 };
-use crate::foliage::{FS_FOLIAGE, FS_FOLIAGE_DEPTH};
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
-    DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
-    MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
-    VOLUME_TEMPLATE_WGSL,
+    DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL,
+    MATERIAL_FORWARD_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
+    UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 
 /// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
@@ -2914,7 +2914,9 @@ mod tests {
             let cut = body.find("if (m.opacity_mask < m.alpha_cutoff)").unwrap();
             assert!(surface < cut, "{body}");
         }
-        assert!(wgsl.contains("return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 0u));"));
+        assert!(wgsl.contains(
+            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 0u));"
+        ));
     }
 
     #[test]
@@ -2939,7 +2941,10 @@ mod tests {
         let half = graph.add(NodeOp::Constant { value: vec![0.5] });
         graph.connect_output(half, "out", "opacity");
         let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
-        assert!(compiled.warnings.iter().any(|w| w.message.contains("does not use opacity")));
+        assert!(compiled
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("does not use opacity")));
         // A normal map perturbs the stage's normal by screen differences (no stored tangent).
         let mut graph = MaterialGraph::new(MaterialDomain::Foliage);
         let n = graph.add(NodeOp::Constant {

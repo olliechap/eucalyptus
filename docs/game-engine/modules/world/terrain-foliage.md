@@ -103,6 +103,16 @@ feature holds the distance at 80 m or more and the density at 1. A gate scene's 
 to a fixed checksum on the CPU and to the same set on the GPU (lavapipe here); a second vendor and
 the budget bench on reference hardware are still to run.
 
+Ground cover shaded by a material, with shadows (TERR-21, review): the tufts are a stage of
+`euc_materials`' Foliage domain (`ground_cover_stage`, `materials.<m>.foliage.ground_cover`):
+the feature's vertex entries make the blades and a Foliage-domain material shades them,
+`standard.foliage` (TERR-09's look, pixel for pixel) unless `GroundCoverHandle::set_material`
+names another. The material's alpha mask cuts in the G-buffer and in shadow depth alike.
+Ground cover casts into shadow views by each type's `ShadowMode`: `Near` within
+`foliage.groundcover_shadow_distance_m` of the camera, `All` to its cull distance, `None` never;
+every view fades the tufts by their distance from the main view, so shadows fall from exactly
+the tufts the camera sees. `GroundCoverFeature::new` takes the material runtime.
+
 Editing (TERR-12, review): `euc_terrain_cook::TerrainDocument` holds a world's authored
 inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
 rules, placements and exclusions) and takes `TerrainEdit`s, plain data commands: a
@@ -166,7 +176,9 @@ around the camera, not per visible tile; every chunk uses one point tile unshift
 their hashes); a point grows at most one rule's plant (rules share points by a running sum of
 chances); a ground-cover rule's spline distance is refused and its noise is integer value noise,
 not `euc_math` noise; the plants are procedural tufts drawn by the feature, not a `GrassCard`
-mesh of the type. For editing (TERR-12): the editor model is
+mesh of the type. For its material and shadows (TERR-21): one Foliage-domain material shades all
+ground cover, not one a type; `Near` shadows end at `foliage.groundcover_shadow_distance_m` from
+the main view. For editing (TERR-12): the editor model is
 `TerrainDocument` in `euc_terrain_cook`, not a `TerrainEditor` trait in `euc_terrain` behind an
 `editor` feature (it edits source tiles, which only the cook has); a stroke's samples are
 ground positions with a pressure, not `WorldPos`; undo is a linear history, not a patch by id;
@@ -178,7 +190,7 @@ tools need `world.write` because they change the session's document, not project
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes, with a material and with shadows (TERR-21), the collider export with its
+them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes (TERR-22), the collider export with its
 per-quad physics materials, source tiles on disk with the asset-pipeline cook of an edit, captured debug images, `erode`, and the brush and re-cook benches (TERR-20). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental

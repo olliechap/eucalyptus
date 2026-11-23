@@ -191,7 +191,10 @@ mod tests {
                 |s| s.shadow_vertex_entry = Some(String::new()),
                 "needs a vertex entry",
             ),
-            (|s| s.vertex_entry = "vs_other".into(), "vertex entry vs_other"),
+            (
+                |s| s.vertex_entry = "vs_other".into(),
+                "vertex entry vs_other",
+            ),
             (
                 |s| s.shadow_vertex_entry = Some("vs_gone".into()),
                 "vertex entry vs_gone",
