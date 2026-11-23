@@ -607,6 +607,31 @@ struct Sample {
     metallic: f32,
 }
 
+/// The bytes a bake of `settings` holds at its peak, for a mesh of `vertices` with `workers`
+/// drawing frames at once (GEOM-20): every frame's `f32` texels at level 0 and the next level
+/// down, the three atlases at every level, and per worker a frame's samples and depths, its
+/// projected vertices and its texels. A step reserves it through the cook's memory gate before
+/// baking. 0 for settings [`ImpostorBake::new`] refuses.
+pub fn bake_memory_estimate(settings: &ImpostorSettings, vertices: usize, workers: usize) -> u64 {
+    let Ok(frame_px) = check_settings(settings) else {
+        return 0;
+    };
+    let px = u64::from(frame_px);
+    let side = u64::from(settings.frames);
+    let texel = size_of::<Texel>() as u64;
+    let frame_texels = px * px;
+    // Level 0's frames and the halved ones made from them: a third more at most.
+    let frames = side * side * frame_texels * texel * 4 / 3;
+    let atlas = side * px;
+    let atlases = 3 * 4 * atlas * atlas * 4 / 3;
+    let samples_px = px * u64::from(settings.supersample);
+    let sample = (size_of::<Sample>() + size_of::<f32>()) as u64;
+    let per_worker = samples_px * samples_px * sample
+        + vertices as u64 * size_of::<[f64; 3]>() as u64
+        + 2 * frame_texels * texel;
+    frames + atlases + workers.max(1) as u64 * per_worker
+}
+
 /// A checked mesh, its materials and settings, ready to draw frames.
 pub struct ImpostorBake<'a> {
     mesh: BakeMesh<'a>,
@@ -1270,6 +1295,33 @@ fn bounds_of(positions: &[[f32; 3]], frame_px: u16) -> Result<Sphere, ImpostorBa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_memory_estimate_follows_the_atlas() {
+        // The settings cap: an 8192 atlas of 12 views a side, 672-texel frames. Its f32 frames
+        // alone are about 2.6 GB, as the GEOM-05 ruling measured.
+        let cap = ImpostorSettings {
+            atlas_px: 8192,
+            ..ImpostorSettings::default()
+        };
+        let frames = 144 * 672 * 672 * size_of::<Texel>() as u64;
+        let one = bake_memory_estimate(&cap, 10_000, 1);
+        assert!(one >= frames && one < 2 * frames, "{one}");
+        assert!(one > 2_600_000_000);
+        // More workers, more sample buffers.
+        let eight = bake_memory_estimate(&cap, 10_000, 8);
+        let samples = 672u64 * 2 * 672 * 2 * (size_of::<Sample>() + 4) as u64;
+        assert!(eight - one >= 7 * samples);
+        // The default 2048 atlas is a sixteenth of it, give or take a frame's rounding.
+        let default = bake_memory_estimate(&ImpostorSettings::default(), 10_000, 1);
+        assert!(default * 12 < one && default * 20 > one, "{default} {one}");
+        // Settings the baker refuses hold nothing.
+        let refused = ImpostorSettings {
+            supersample: 0,
+            ..ImpostorSettings::default()
+        };
+        assert_eq!(bake_memory_estimate(&refused, 10, 1), 0);
+    }
 
     #[test]
     fn the_srgb_curve_matches_the_standard_and_round_trips() {
