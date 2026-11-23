@@ -574,6 +574,13 @@ impl<'a> LevelPayload<'a> {
         &self.entities
     }
 
+    /// The level's entities alone, for a caller that keeps their layout (WPART-24). They
+    /// start `LEVEL_HEADER_LEN` bytes into the level, and the payload's own length
+    /// says where they end.
+    pub(crate) fn into_entities(self) -> EntityPayload<'a> {
+        self.entities
+    }
+
     /// The instances placed inside the level, with guids local to the level.
     pub fn instances(&self) -> &InstanceList<'a> {
         &self.instances

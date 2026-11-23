@@ -2890,7 +2890,7 @@ sets from replication's mesh, persistent online dirty state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-03 | todo |
+| P4 | XS | WPART-03 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-03 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B1).
 `due_ticks_become_deadlines_once_the_time_is_set` (`bridge.rs`) asserts only that the request ends
@@ -2903,11 +2903,24 @@ unbounded with `yield_now`: give it an iteration bound in the same change.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
 
+**Built (review).** As above. Provisional on: none (WPART-03 is done). The mapping is
+`due_priority(due_tick, time) -> (IoPriority, Deadline)` in `bridge.rs`, private, and
+`IoBridge::request` calls it. `due_ticks_map_to_a_deadline_and_priority` asserts every branch:
+no time set gives `(Near, None)` for any due tick; late and due-now give `(Critical, Asap)`; due
+later gives `(Visible, By(now + tick_len × ticks_left))`; no due tick gives `(Near, None)`; a
+deadline past what an `Instant` can hold gives `(Near, None)` without overflowing. The
+`(Near, None)` mutation fails the critical and visible asserts. The tests' `settle` loop gives
+up and panics after 50,000,000 polls, a bound no healthy read in the simulated device comes
+near, instead of spinning forever. The old end-to-end test stays.
+
+Still open:
+- none.
+
 ### WPART-24 Parse each entity payload once per activation
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-06 | todo |
+| P4 | XS | WPART-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-06 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B1). `activate` calls
 `parse_entities` again on every tick while a cell is Activating and then skips to `live.next.1`,
@@ -2923,11 +2936,39 @@ WPART-14's.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (activation).
 
+**Built (review).** As above. Provisional on: none (WPART-06, WPART-10 and WPART-11 are
+done). Choices made here:
+- **A layout kept beside the bytes.** `EntityPayload` is now its bytes plus an
+  `EntityLayout` (where each type path and entity record starts), owned after `parse` or
+  borrowed from a kept one through `EntityPayload::with_layout` (crate-private). The streamer
+  owns the payload bytes and lends them to each tick's call, so the activation state cannot
+  hold a borrowed `EntityPayload` across ticks; it holds the layout, and each tick rebuilds the
+  view in O(1). A type path is checked as UTF-8 again when a component is read (the cost of
+  the path, not the payload) so the crate stays free of `unsafe`.
+- **Parsed when staged, all at once.** `activate/parsed.rs` parses every entity payload and
+  every cooked level among a cell's (or a switched-on layer's) payloads once, before anything
+  is spawned, as the old check did, and keeps the result in `LiveCell` (or `LiveLayer`) until
+  the cell (or layer) is active. Each level instance run copies the layouts of the levels it
+  places when it is planned, so `step_runs` reads a level's entities with no parse.
+- **Counted.** `ActivationCounters::payloads_parsed` counts entity and level payloads parsed by
+  the pipeline: one each per activation. The instance expansion's own reading of levels when a
+  list is planned is the expansion's (WPART-11) and is not counted.
+- **Public API:** `EntityPayload::types` returns an iterator of `&str` instead of a slice,
+  since the paths are no longer held as a `Vec<&str>`.
+
+Tests: `each_entity_payload_is_parsed_once_however_many_ticks_it_spawns_over` (380 entities at
+10 a tick, two parses, a third when a cell comes back), `a_layers_entity_payload_is_parsed_once_per_switch_on`
+and `each_level_is_parsed_once_however_many_instances_and_ticks` (ten instances of a nested
+level at 3 entities a tick, one parse per level payload).
+
+Still open:
+- none. The activation bench stays WPART-14's.
+
 ### WPART-25 HLOD cook: an empty level range that cannot panic
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-08 | todo |
+| P4 | XS | WPART-08 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-08 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B4). `level_range`
 (`euc_world_cook/src/hlod.rs`) falls back to `CellId::from_bits(1)..=CellId::from_bits(0)` as "an
@@ -2937,6 +2978,15 @@ loop runs over `1..=grid.top_level()`. Return early, or use an empty `Option`, a
 **Tests.** The fallback is exercised directly and gives no proxies, with no panic.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+**Built (review).** As above. Provisional on: none (WPART-08 is done). `level_range` is gone:
+`at_level(map, level)` gives the entries of a cell-keyed map at one level, and a level no
+`CellId` can have gives none, since `CellId::new` refuses it and no range is made. The unit
+test calls it past the last level and at `u8::MAX` (nothing, no panic) and at real levels
+(their cells only).
+
+Still open:
+- none.
 
 ### WPART-26 Key or version MCEL values by component layout
 
@@ -2999,7 +3049,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-05 | todo |
+| P4 | XS | WPART-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-05 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C10, C11). `euc_world` is
 a shared crate, and the server runs the look-ahead planner, whose wanted set and due ticks decide
@@ -3010,6 +3060,16 @@ which gameplay cells a server requests and activates; `planner.rs`:224 takes the
 **Tests.** With strict mode on, an `Air` source's spreads equal the `det::sin` formula to the bit.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (look-ahead).
+
+**Built (review).** As above. Provisional on: none (WPART-05 is done). The spread is
+`along × det::sin(min(turn_rate × t, π/2) as f32) × 0.5`, with the angle narrowed to `f32`
+first as the WP says; the rest of the look-ahead is basic operations, which are already the
+same on every platform. `tests/lookahead_strict.rs` runs in its own binary because strict mode
+is process-wide: with it on, every sample of an `Air` source turning fast enough to reach the
+quarter-turn cap has the spread of the formula over `det::soft::sin`, to the bit.
+
+Still open:
+- none.
 
 ## Module rules for implementers
 

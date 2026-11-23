@@ -361,7 +361,8 @@ pub fn crates_from_metadata(
         let text = if first_party {
             None
         } else {
-            licence_text(package, licence_texts)?.or_else(|| standard_text(package))
+            licence_text(package, licence_texts, meta.workspace_root.as_deref())?
+                .or_else(|| standard_text(package))
         };
         out.push(CrateNotice {
             name: package.name.clone(),
@@ -444,9 +445,45 @@ pub fn cargo_metadata(
     String::from_utf8(output.stdout).map_err(|err| PackageError::format("cargo metadata", err))
 }
 
+/// The largest licence text read from a dependency's folder: 1 MiB.
+const MAX_LICENCE_TEXT_BYTES: u64 = 1 << 20;
+
+/// Refuses a dependency's licence file whose real path leaves the crate's own folder (PKG-22):
+/// a manifest's `license-file`, or a link beside it, cannot make the pack read an arbitrary
+/// file into `NOTICES.txt`. A registry or git crate (one with a `source`) is held to its own
+/// folder, where all its files are; only a path crate (no `source`) may also use the workspace,
+/// for the usual `license-file = "../../LICENSE"`. Path crates are first-party today and their
+/// texts are not read, so in practice every text read is from the crate's own folder.
+fn contained_licence(
+    package: &Package,
+    crate_dir: &Path,
+    workspace: Option<&Path>,
+    path: &Path,
+) -> Result<(), PackageError> {
+    let real = path
+        .canonicalize()
+        .map_err(|err| PackageError::io(path, err))?;
+    let inside = |root: &Path| root.canonicalize().is_ok_and(|root| real.starts_with(root));
+    let path_crate = package.source.is_none();
+    if inside(crate_dir) || (path_crate && workspace.is_some_and(inside)) {
+        return Ok(());
+    }
+    Err(PackageError::Invalid(format!(
+        "{} {}'s licence file {} is outside the crate{}; put its text in \
+         licence_texts/{}-{}.txt instead",
+        package.name,
+        package.version,
+        path.display(),
+        if path_crate { " and the workspace" } else { "" },
+        package.name,
+        package.version
+    )))
+}
+
 fn licence_text(
     package: &Package,
     overrides: Option<&Path>,
+    workspace: Option<&Path>,
 ) -> Result<Option<String>, PackageError> {
     if let Some(dir) = overrides {
         for name in [
@@ -465,6 +502,7 @@ fn licence_text(
     if let Some(file) = &package.license_file {
         let path = dir.join(file);
         if path.is_file() {
+            contained_licence(package, dir, workspace, &path)?;
             return read_text(&path).map(Some);
         }
     }
@@ -478,6 +516,7 @@ fn licence_text(
     files.sort();
     let mut parts = Vec::new();
     for path in files {
+        contained_licence(package, dir, workspace, &path)?;
         let text = read_text(&path)?;
         if !text.trim().is_empty() {
             parts.push(text.trim_end().to_string());
@@ -618,7 +657,18 @@ fn is_licence_name(path: &Path) -> bool {
 
 /// Licence text with `\r\n` normalised, so the same crate gives the same bytes on every host.
 fn read_text(path: &Path) -> Result<String, PackageError> {
-    let bytes = std::fs::read(path).map_err(|err| PackageError::io(path, err))?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|err| PackageError::io(path, err))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_LICENCE_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| PackageError::io(path, err))?;
+    if bytes.len() as u64 > MAX_LICENCE_TEXT_BYTES {
+        return Err(PackageError::Invalid(format!(
+            "{} is larger than {MAX_LICENCE_TEXT_BYTES} bytes, too large for a licence text",
+            path.display()
+        )));
+    }
     Ok(String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
 }
 
@@ -630,6 +680,8 @@ fn one_line(text: &str) -> String {
 struct Metadata {
     packages: Vec<Package>,
     workspace_members: Vec<String>,
+    #[serde(default)]
+    workspace_root: Option<PathBuf>,
     resolve: Option<Resolve>,
 }
 
@@ -800,6 +852,69 @@ pub(crate) mod tests {
         let again = Notices::new("game", reversed, content).unwrap();
         assert_eq!(again.to_text(), text);
         assert_eq!(again.to_json().unwrap(), json);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_licence_file_outside_the_crate_and_workspace_is_refused() {
+        let dir = temp_dir("escape");
+        let secret = dir.join("secret.txt");
+        std::fs::write(&secret, "not a licence\n").unwrap();
+        let fixture = fixture(&dir, true);
+        // beta's manifest names a licence file that climbs out of its folder.
+        let climbing = fixture.replace(
+            r#""license_file": "COPYING.txt""#,
+            r#""license_file": "../secret.txt""#,
+        );
+        assert_ne!(climbing, fixture);
+        let err = crates_from_metadata(&climbing, "game", None).unwrap_err();
+        assert!(err.to_string().contains("outside the crate"), "{err}");
+        // beta is a registry crate: inside the workspace is still outside its own folder.
+        let with_root = climbing.replace(
+            r#""workspace_members""#,
+            &format!(
+                r#""workspace_root": {:?}, "workspace_members""#,
+                dir.display().to_string()
+            ),
+        );
+        let err = crates_from_metadata(&with_root, "game", None).unwrap_err();
+        assert!(err.to_string().contains("outside the crate;"), "{err}");
+        // A path crate (no source) may name a licence file in the workspace.
+        let path_crate = |source: Option<&str>| Package {
+            name: "local".into(),
+            version: "0.1.0".into(),
+            id: "local".into(),
+            license: None,
+            license_file: Some("../secret.txt".into()),
+            manifest_path: dir.join("alpha/Cargo.toml").display().to_string(),
+            source: source.map(str::to_string),
+            authors: Vec::new(),
+            targets: Vec::new(),
+        };
+        let crate_dir = dir.join("alpha");
+        contained_licence(&path_crate(None), &crate_dir, Some(&dir), &secret).unwrap();
+        assert!(contained_licence(
+            &path_crate(Some(
+                "registry+https://github.com/rust-lang/crates.io-index"
+            )),
+            &crate_dir,
+            Some(&dir),
+            &secret
+        )
+        .is_err());
+        assert!(contained_licence(&path_crate(None), &crate_dir, None, &secret).is_err());
+        #[cfg(unix)]
+        {
+            // A LICENSE link beside a crate's manifest that points out of it is refused too.
+            let alpha = dir.join("alpha");
+            std::fs::remove_file(alpha.join("LICENSE-MIT")).unwrap();
+            std::os::unix::fs::symlink(&secret, alpha.join("LICENSE-MIT")).unwrap();
+            let err = crates_from_metadata(&fixture, "game", None).unwrap_err();
+            assert!(
+                err.to_string().contains("alpha 1.2.0's licence file"),
+                "{err}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

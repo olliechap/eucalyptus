@@ -1492,7 +1492,7 @@ test fails when the tool leaves any new file under the project root.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-04 | todo |
+| P4m | XS | APIPE-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-06 ruling (`reviews/done-sweep/batch11-ruling-b.md` B2), like AUD-16.
 `content.rs` loads runtime content with `CompressedClip::decode(...)` and then `clip.to_ir()`.
@@ -1504,6 +1504,8 @@ duration × rate and the expansion against a budget.
 allocates.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (animation import).
+
+**Built (review).** `CompressedClip::decode` refuses a header the cook cannot write: a rate outside (0, `MAX_CLIP_SAMPLE_RATE` = 1000], a duration outside 0 to `MAX_CLIP_SECONDS` (3600), or a frame count other than `ceil(duration × rate) + 1`; and it sums the values `to_ir` would make (frames × (1 + channels) a track) as it reads tracks, refusing past `MAX_CLIP_IR_VALUES` (64 Mi, 256 MiB of `f32`) before allocating. `compress_clip` refuses a clip over the same budget, so the cook never writes one the runtime refuses. Tests: `anim::tests::a_crafted_clip_with_a_huge_frame_count_is_refused_before_it_allocates` (a 60-byte `u32::MAX`-frame header; 64 wide tracks of 0-bit channels at the largest legal header; bad rates and durations) and `the_cook_refuses_a_clip_over_the_expansion_budget`.
 
 ### APIPE-30 Per-host step keys use the full host triple and a maths fingerprint in every build
 
@@ -1571,7 +1573,7 @@ robustness run.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-03 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B1.3), from
 `reviews/apipe02-pr532-review.md` T7: on a case-insensitive file system each spelling of one `.mtl`
@@ -1582,6 +1584,8 @@ import (for example at `MAX_OBJ_BYTES`).
 **Tests.** An OBJ naming one `.mtl` in many spellings is refused once the total read passes the cap.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers).
+
+**Built (review).** `import_obj` counts the bytes its `read` callback returns for `mtllib` files and fails the import once the total passes `MAX_OBJ_MTL_BYTES` (equal to `MAX_OBJ_BYTES`, 1 GiB), so many spellings of one `.mtl` on a case-insensitive file system cannot read it again and again. Test: `obj_import::tests::one_mtl_in_many_spellings_is_refused_once_the_total_read_passes_the_cap`.
 
 ### APIPE-33 The robustness bound sees refused requests, and the nightly run checks overflow
 
@@ -1639,6 +1643,24 @@ scene and a sound (PR #266 review N1). (c) Skip KTX2 jobs when `source_key` adds
 inputs.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (textures).
+
+### APIPE-36 One `.mtl` read is bounded too
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | APIPE-32 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the review of PR #584 (`reviews/p4m-b1-pr584-review.md` S4). APIPE-32 bounds the total
+`.mtl` bytes one OBJ import reads, but each of the three `read` callbacks (`cook.rs`'s
+`std::fs::read`, `lib.rs`'s `vfs.read`, `content.rs`'s `fetch_path`) reads one `.mtl` whole
+before any size check, so one huge `.mtl` is still read whole once, and `load_mesh` appends every
+`.mtl` it reads to `extra`. Pass the bytes left under `MAX_OBJ_MTL_BYTES` into the callback, so
+each read stops at the limit, and keep `extra` within it.
+
+**Tests.** A single `.mtl` over the cap is refused without being read past the cap through each of
+the three callbacks.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (OBJ import).
 
 ## Module rules for implementers
 

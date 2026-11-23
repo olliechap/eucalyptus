@@ -1253,7 +1253,7 @@ directory survive each other's sweep; a page cut inside a UTF-8 sequence still a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-08 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A3, F1).
 `euc_engine_mcp_client`'s `send` uses `read_to_string` and `Stdio::request` uses `read_line`; both
@@ -1264,6 +1264,8 @@ through `Read::take`) and use `connect_timeout`.
 **Tests.** A fake server that streams past the cap gets `ClientError::Protocol`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (typed client).
+
+**Built (review).** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
 
 ## Module rules for implementers
 

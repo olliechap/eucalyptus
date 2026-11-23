@@ -19,9 +19,9 @@
 
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio as Piped};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use euc_agent_surface::{CallContext, Registry, ToolError};
 use serde::Serialize;
@@ -34,6 +34,10 @@ pub const REFRESH: &str = "cargo run --manifest-path engine/Cargo.toml -p euc_en
 
 /// How long a wire transport waits for the server to read or answer one message.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The largest reply a wire transport reads from the server: 64 MiB. A larger one, or a pipe
+/// line that never ends, is [`ClientError::Protocol`] rather than unbounded memory (MCP-32).
+pub const MAX_REPLY_BYTES: usize = 64 << 20;
 
 /// The protocol revision the wire transports ask for.
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -180,11 +184,37 @@ impl<W: Write, R: BufRead> Stdio<W, R> {
     fn request(&mut self, message: &Value) -> Result<Value, ClientError> {
         writeln!(self.to_server, "{message}")?;
         self.to_server.flush()?;
-        let mut line = String::new();
-        if self.from_server.read_line(&mut line)? == 0 {
+        let line = read_line_capped(&mut self.from_server, MAX_REPLY_BYTES)?;
+        if line.is_empty() {
             return Err(ClientError::Protocol("the server closed the pipe".into()));
         }
-        serde_json::from_str(&line).map_err(|e| ClientError::Protocol(e.to_string()))
+        serde_json::from_slice(&line).map_err(|e| ClientError::Protocol(e.to_string()))
+    }
+}
+
+/// One line from `from`, its newline included, refusing one longer than `max` bytes without
+/// reading past it. Empty at the end of the stream.
+fn read_line_capped(from: &mut impl BufRead, max: usize) -> Result<Vec<u8>, ClientError> {
+    let mut line = Vec::new();
+    loop {
+        let buf = from.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(line);
+        }
+        let (take, done) = match buf.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buf.len(), false),
+        };
+        if line.len() + take > max {
+            return Err(ClientError::Protocol(format!(
+                "a reply is longer than {max} bytes"
+            )));
+        }
+        line.extend_from_slice(&buf[..take]);
+        from.consume(take);
+        if done {
+            return Ok(line);
+        }
     }
 }
 
@@ -285,8 +315,36 @@ fn send(
     session: Option<&str>,
     message: Option<&Value>,
 ) -> Result<Reply, ClientError> {
-    let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    send_capped(addr, method, session, message, MAX_REPLY_BYTES, TIMEOUT)
+}
+
+/// Connects to the first of `addr`'s addresses that answers within `timeout`.
+fn connect(addr: &str, timeout: Duration) -> Result<TcpStream, ClientError> {
+    let mut last = None;
+    for to in addr.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&to, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last
+        .map(ClientError::Io)
+        .unwrap_or_else(|| ClientError::Protocol(format!("{addr} has no address"))))
+}
+
+/// [`send`] with the reply cap and the whole reply's deadline given: the deadline covers every
+/// read, so a server that trickles bytes cannot hold the call open past it (MCP-32).
+fn send_capped(
+    addr: &str,
+    method: &str,
+    session: Option<&str>,
+    message: Option<&Value>,
+    max_reply: usize,
+    timeout: Duration,
+) -> Result<Reply, ClientError> {
+    let deadline = Instant::now() + timeout;
+    let mut stream = connect(addr, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let body = message.map(Value::to_string).unwrap_or_default();
     let mut head = format!(
@@ -299,8 +357,31 @@ fn send(
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
     stream.write_all(body.as_bytes())?;
-    let mut text = String::new();
-    stream.read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| ClientError::Protocol("the server's reply took too long".into()))?;
+        stream.set_read_timeout(Some(left))?;
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
+            break;
+        }
+        if bytes.len() + n > max_reply {
+            return Err(ClientError::Protocol(format!(
+                "a reply is longer than {max_reply} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| ClientError::Protocol("the reply is not UTF-8".into()))?;
     let (head, body) = text
         .split_once("\r\n\r\n")
         .ok_or_else(|| ClientError::Protocol("no HTTP head".into()))?;
@@ -323,4 +404,82 @@ fn send(
         Some(serde_json::from_str(body).map_err(|e| ClientError::Protocol(e.to_string()))?)
     };
     Ok((headers, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn a_pipe_line_past_the_cap_is_a_protocol_error() {
+        let mut long = Cursor::new(vec![b'x'; 100]);
+        let err = read_line_capped(&mut long, 64).unwrap_err();
+        assert!(matches!(err, ClientError::Protocol(_)), "{err}");
+        let mut two = BufReader::with_capacity(4, Cursor::new(b"{}\n{\"a\":1}\n".to_vec()));
+        assert_eq!(read_line_capped(&mut two, 64).unwrap(), b"{}\n");
+        assert_eq!(read_line_capped(&mut two, 64).unwrap(), b"{\"a\":1}\n");
+        assert!(read_line_capped(&mut two, 64).unwrap().is_empty());
+    }
+
+    /// A server that answers every connection with `reply`, written in pieces of `piece`
+    /// bytes with `pause` between them.
+    fn fake_server(reply: Vec<u8>, piece: usize, pause: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            for stream in listener.incoming().take(1) {
+                let Ok(mut stream) = stream else { return };
+                let mut head = [0u8; 1024];
+                let _ = stream.read(&mut head);
+                for part in reply.chunks(piece) {
+                    if stream.write_all(part).is_err() {
+                        return;
+                    }
+                    thread::sleep(pause);
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn a_server_that_streams_past_the_cap_gets_a_protocol_error() {
+        let mut reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".to_vec();
+        reply.extend(std::iter::repeat_n(b' ', 8 * 1024));
+        let addr = fake_server(reply, 1024, Duration::ZERO);
+        let err = send_capped(&addr, "POST", None, None, 4 * 1024, TIMEOUT).unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Protocol(m) if m.contains("longer than")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_trickling_server_runs_into_the_whole_reply_deadline() {
+        let reply = b"HTTP/1.1 200 OK\r\n\r\n{}".to_vec();
+        let addr = fake_server(reply, 1, Duration::from_millis(100));
+        let started = Instant::now();
+        let err = send_capped(
+            &addr,
+            "POST",
+            None,
+            None,
+            MAX_REPLY_BYTES,
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Protocol(m) if m.contains("too long"))
+                || matches!(&err, ClientError::Io(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
+            "{err}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 }

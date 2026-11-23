@@ -1051,6 +1051,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "euc_audio_codec",
+ "euc_memory",
  "opus",
  "opusic-sys",
  "thiserror 2.0.21",

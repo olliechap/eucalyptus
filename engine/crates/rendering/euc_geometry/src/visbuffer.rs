@@ -47,7 +47,8 @@ use euc_rhi::{
 };
 
 /// The graph buffer with the id raster's indirect draws: three `[384, records, 0, first]` for
-/// the first pass's records (one-sided, mirrored, two-sided), then three for the late pass's.
+/// the first pass's records (one-sided, mirrored, two-sided), then three for the late pass's,
+/// then each group's records dropped at its region's end and a pad word.
 pub const VIS_DRAWS: &str = "geometry.vis.draws";
 /// Record groups: one-sided, one-sided mirrored (clockwise front faces), two-sided.
 pub const VIS_GROUPS: u32 = 3;
@@ -56,7 +57,7 @@ pub const VIS_RASTER_PASS: &str = "geometry.vis_raster";
 /// The id raster of the late cull's records (two-pass occlusion, `visbuffer` only).
 pub const VIS_RASTER_LATE_PASS: &str = "geometry.vis_raster_late";
 /// `u32` words of [`VIS_DRAWS`].
-pub(crate) const VIS_DRAW_WORDS: u64 = 24;
+pub(crate) const VIS_DRAW_WORDS: u64 = 28;
 /// Corners drawn per record: [`VIS_CLUSTER_TRIANGLES`] × 3.
 const CORNERS: u32 = VIS_CLUSTER_TRIANGLES * 3;
 
@@ -110,7 +111,10 @@ fn vis_clamp() {
     // Group 1's first-pass draw starts at the capacity (`initial_draws`).
     let capacity = draws[7];
     for (var g = 0u; g < 3u; g = g + 1u) {
-        draws[g * 4u + 1u] = min(draws[g * 4u + 1u], capacity);
+        let wanted = draws[g * 4u + 1u];
+        // Records past the region: counted, so a reader sees the bound was reached (GEOM-18).
+        draws[24u + g] = draws[24u + g] + (wanted - min(wanted, capacity));
+        draws[g * 4u + 1u] = min(wanted, capacity);
         let first = draws[12u + g * 4u + 3u];
         let end = (g + 1u) * capacity;
         let inside = first >= g * capacity && first < end;
@@ -130,6 +134,9 @@ pub struct VisFrame {
     pub late: [u32; 3],
     /// Records each group's region holds.
     pub capacity: u32,
+    /// Records each group's culls meant to write past its region's end, which no raster draws.
+    /// Zero unless the record space met its bound ([`vis_record_capacity`]).
+    pub dropped: [u32; 3],
     /// The indirect draws as the last raster read them: three `[384, records, 0, first]` for the
     /// first pass, then three for the late pass.
     pub draws: Vec<u32>,
@@ -186,6 +193,7 @@ impl VisReader {
         let capacity = targets.capacity;
         let mut frame = VisFrame {
             capacity,
+            dropped: [draws[24], draws[25], draws[26]],
             draws: draws.clone(),
             ..VisFrame::default()
         };
@@ -254,13 +262,26 @@ impl VisReader {
     }
 }
 
-/// The draws a frame starts from: no records, each group's first record at its region.
+/// The draws a frame starts from: no records, each group's first record at its region, none
+/// dropped.
 pub(crate) fn initial_draws(capacity: u32) -> Vec<u8> {
     (0..VIS_GROUPS)
         .flat_map(|g| [CORNERS, 0, 0, g * capacity])
         .chain((0..VIS_GROUPS).flat_map(|_| [CORNERS, 0, 0, 0]))
+        .chain([0; 4])
         .flat_map(u32::to_le_bytes)
         .collect()
+}
+
+/// Records per group the record space holds for `wanted` (GEOM-18): `wanted`, or as many as
+/// fit `binding_bytes` (the device's storage binding and buffer limits) across the three
+/// groups, whichever is fewer. `wanted` is the upper bound kept on the CPU, every instance at
+/// its largest LOD plus every meshlet; what culling keeps is far fewer, so a bounded space
+/// still holds a frame's records, and the clamp drops (and counts) any past it rather than the
+/// renderer's unculled raster taking over.
+pub fn vis_record_capacity(wanted: u32, binding_bytes: u64) -> u32 {
+    let fit = binding_bytes / (VIS_GROUPS as u64 * VIS_CLUSTER_STRIDE);
+    wanted.max(1).min(fit.min(u32::MAX as u64) as u32).max(1)
 }
 
 /// The id raster's pipelines.
@@ -446,6 +467,21 @@ mod tests {
             .collect();
         assert_eq!(words.len() as u64, VIS_DRAW_WORDS);
         assert_eq!(words[..12], [384, 0, 0, 0, 384, 0, 0, 100, 384, 0, 0, 200]);
-        assert_eq!(words[12..], [384, 0, 0, 0, 384, 0, 0, 0, 384, 0, 0, 0]);
+        assert_eq!(words[12..24], [384, 0, 0, 0, 384, 0, 0, 0, 384, 0, 0, 0]);
+        assert_eq!(words[24..], [0; 4]);
+    }
+
+    #[test]
+    fn the_record_space_stays_inside_the_binding() {
+        let mib = 1u64 << 20;
+        // A small scene keeps its upper bound.
+        assert_eq!(vis_record_capacity(1_000, 128 * mib), 1_000);
+        // GEOM-15's forest under the visbuffer wants about 2.8M records a group; three groups
+        // of 16 B records fit 2,796,202 in WebGPU's 128 MiB.
+        let capacity = vis_record_capacity(2_800_000, 128 * mib);
+        assert_eq!(capacity, 2_796_202);
+        assert!(VIS_GROUPS as u64 * capacity as u64 * VIS_CLUSTER_STRIDE <= 128 * mib);
+        assert_eq!(vis_record_capacity(0, 128 * mib), 1);
+        assert_eq!(vis_record_capacity(u32::MAX, u64::MAX), u32::MAX);
     }
 }
