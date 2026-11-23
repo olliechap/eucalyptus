@@ -133,6 +133,10 @@
         // Crate(s) and Depends on, "only with the client feature"; TERR-04). A crate of its own
         // because a shared crate may not depend on the renderer, even optionally.
         "euc_terrain_render": 3,
+        // World partition's client side: the HLOD proxy render feature (world partition spec,
+        // Crate(s); WPART-27). A crate of its own because euc_world is shared and names no render
+        // type, and geometry never learns about cells.
+        "euc_world_render": 3,
         // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
@@ -295,6 +299,12 @@
         // stage with the material runtime and draws with its pipelines (terrain spec, Depends
         // on; materials spec, Used by; MAT-10). Materials never depends on a terrain crate.
         ("euc_terrain_render", "euc_materials"),
+        // The HLOD feature draws euc_world's shown proxies: their meshes in a G-buffer pass of
+        // euc_renderer and their impostors through geometry's Impostors (world partition spec,
+        // HLOD; geometry spec, Used by; WPART-27). None of the three depends on it.
+        ("euc_world_render", "euc_world"),
+        ("euc_world_render", "euc_geometry"),
+        ("euc_world_render", "euc_renderer"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
