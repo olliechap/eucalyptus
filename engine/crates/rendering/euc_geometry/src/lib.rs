@@ -13,6 +13,7 @@
 
 pub mod culling;
 pub mod debug;
+pub mod impostor;
 pub mod instancing;
 pub mod meshlet;
 pub mod skinning;
@@ -24,6 +25,10 @@ pub use culling::{
     FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION, VIS_CULL_STORAGE_BUFFERS,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
+pub use impostor::{
+    placement_frames, ImpostorCounters, ImpostorFeature, ImpostorId, ImpostorPlacement, Impostors,
+    IMPOSTERS, IMPOSTOR_FRAMES_WGSL, IMPOSTOR_PASS,
+};
 pub use instancing::{
     batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,
 };
