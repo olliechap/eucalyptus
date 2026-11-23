@@ -1,7 +1,11 @@
-//! The cluster mesh's rendered quality gate (GEOM-14): a cut the runtime rule picks at one pixel
-//! of error, drawn at three distances, against the full-resolution mesh, by FLIP. The module
-//! spec asks for a mean of at most 0.01 per test mesh at three distances. Runs on whatever
-//! adapter is present (lavapipe in CI) and returns early without one.
+//! The cluster mesh's rendered quality gate (GEOM-14, GEOM-21): a cut the runtime rule picks at
+//! one pixel of error, drawn at three distances, against the full-resolution mesh, by FLIP. The
+//! module spec asks for a mean of at most 0.01 per test mesh at three distances. The test mesh
+//! carries smooth normals, as every cooked mesh does, so the builder weighs a normal's change
+//! in its error as the cook step builds it. Runs on whatever adapter is present (lavapipe in
+//! CI) and returns early without one.
+
+use std::collections::BTreeMap;
 
 use euc_geometry_build::{build_cluster_mesh, ClusterBuildSettings, ClusterMesh, Cut, SourceMesh};
 use euc_math::{DVec3, WorldPos};
@@ -16,7 +20,8 @@ const FLIP_MEAN: f32 = 0.01;
 /// Pixels per degree for FLIP: a 256-pixel view one radian high.
 const PPD: f32 = SIZE as f32 / (FOV * 180.0 / std::f32::consts::PI);
 
-/// A lumpy sphere about 1.1 m across of `rings × sides` quads: a stand-in for a scanned rock.
+/// A lumpy sphere about 1.1 m across of `rings × sides` quads with smooth normals: a stand-in
+/// for a scanned rock.
 fn rock(rings: u32, sides: u32) -> SourceMesh {
     let mut mesh = SourceMesh::default();
     for ring in 0..=rings {
@@ -47,13 +52,46 @@ fn rock(rings: u32, sides: u32) -> SourceMesh {
             mesh.indices.extend([a, c, b, b, c, d]);
         }
     }
+    mesh.normals = welded_normals(&mesh);
     mesh
+}
+
+/// Smooth normals, area-weighted over every triangle at a position, so the two copies of a
+/// vertex on the uv seam share one, as an importer computes them.
+fn welded_normals(mesh: &SourceMesh) -> Vec<[f32; 3]> {
+    let key = |p: [f32; 3]| p.map(f32::to_bits);
+    let mut sums: BTreeMap<[u32; 3], [f64; 3]> = BTreeMap::new();
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize].map(f64::from));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        for i in t {
+            let sum = sums.entry(key(mesh.positions[*i as usize])).or_default();
+            for k in 0..3 {
+                sum[k] += n[k];
+            }
+        }
+    }
+    mesh.positions
+        .iter()
+        .map(|p| {
+            let n = sums[&key(*p)];
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-30);
+            n.map(|c| (c / length) as f32)
+        })
+        .collect()
 }
 
 fn mesh_data(clusters: &ClusterMesh, indices: Vec<u32>) -> MeshData {
     let mut data = MeshData::new(clusters.positions.clone(), indices);
     data.uvs = clusters.uv0.clone();
-    // Smooth normals of the full mesh for both, so the comparison is of shape alone.
+    // The source's normals for both, as the runtime draws a cut.
+    data.normals = clusters.normals.clone();
     data
 }
 
@@ -92,9 +130,8 @@ fn flip_at(distances: &[f32], threshold_px: f32) -> Option<Vec<(f32, f32, u32, u
     let source = rock(240, 320);
     let (clusters, stats) = build_cluster_mesh(&source, &ClusterBuildSettings::default()).unwrap();
     assert!(stats.levels >= 5, "{stats:?}");
-    let mut full_mesh = mesh_data(&clusters, clusters.cut_indices(&Cut::Error(0.0)));
-    full_mesh.normals = full_mesh.computed_normals();
-    let normals = full_mesh.normals.clone();
+    assert_eq!(clusters.normals.len(), clusters.positions.len());
+    let full_mesh = mesh_data(&clusters, clusters.cut_indices(&Cut::Error(0.0)));
     // One pixel of error at the view's centre: the angle a pixel covers.
     let error_per_distance = threshold_px * 2.0 * (FOV * 0.5).tan() / SIZE as f32;
     let mut out = Vec::new();
@@ -103,8 +140,7 @@ fn flip_at(distances: &[f32], threshold_px: f32) -> Option<Vec<(f32, f32, u32, u
             eye: [0.0, 0.0, *distance],
             error_per_distance,
         };
-        let mut cut_mesh = mesh_data(&clusters, clusters.cut_indices(&cut));
-        cut_mesh.normals = normals.clone();
+        let cut_mesh = mesh_data(&clusters, clusters.cut_indices(&cut));
         let full = draw(&mut r, &full_mesh, *distance);
         let drawn = draw(&mut r, &cut_mesh, *distance);
         let result = flip(&full, &drawn, PPD, &[]).unwrap();
@@ -133,14 +169,12 @@ fn a_one_pixel_cut_looks_like_the_full_mesh_at_three_distances() {
         results.iter().all(|(_, _, full, cut)| cut < full),
         "{results:?}"
     );
-    // The spec's bound holds where the rock covers part of the view. At 2.5 m it fills the
-    // view and the mean is about 0.017 on lavapipe: recorded as a difference with a person
-    // check (GEOM-14), not tuned away; half a pixel still gives 0.013 there. It is held below 0.02 so it cannot grow unseen.
+    // The spec's bound at every distance (GEOM-21). On lavapipe the means are about 0.0090,
+    // 0.0023 and 0.0007.
     for (distance, mean, _, _) in &results {
-        let bound = if *distance < 3.0 { 0.02 } else { FLIP_MEAN };
         assert!(
-            *mean <= bound,
-            "at {distance} m the cut's FLIP mean is {mean}, over {bound}"
+            *mean <= FLIP_MEAN,
+            "at {distance} m the cut's FLIP mean is {mean}, over {FLIP_MEAN}"
         );
     }
 }
