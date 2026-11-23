@@ -30,7 +30,8 @@
   `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
   `SunOcclusion` and the fog's sun directly; `clouds.rs` is the twin.
 - **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
-  (ENV-16), fog materials, temporal fog and fog on translucents (ENV-15), water and `WaterQuery`,
+  (ENV-16), fog materials (ENV-15), temporal fog (ENV-17), VFX smoke in the fog (ENV-18), fog on
+  translucents (ENV-19), water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 18 keys, 10 live.
 
@@ -757,9 +758,9 @@ open air's; it measured 0). On lavapipe at 64 × 64 the light, integrate and app
 about 0.2, 0.23 and 0.33 ms; not a budget.
 
 Still open:
-- ENV-15: Volume materials in fog volumes, temporal reprojection with jitter, VFX's smoke
-  density target, cloud shadows (with ENV-06), `env_fog_apply()` for translucent surfaces,
-  water and particles.
+- ENV-15: Volume materials in fog volumes; ENV-17: temporal reprojection with jitter; ENV-18:
+  VFX's smoke density target; ENV-19: `env_fog_apply()` for translucent surfaces, water and
+  particles. Cloud shadows on the fog were built by ENV-06.
 - The sky's ambient leaks where no probes cover the fog (the spec's "sheltered map" trap); the
   sealed-room gate holds because its room has probes.
 - Person check: a run on real GPU hardware and the spec's budget (0.6 ms inject, light and
@@ -767,21 +768,217 @@ Still open:
 - Person check: the weather-to-medium numbers and the look of fog and dust in a game.
 - The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
-### ENV-15 Fog materials, temporal fog and fog on translucents
+### ENV-15 Volume materials in fog volumes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-05, MAT-16 | todo |
+| P4 | M | ENV-05, MAT-16 | review |
 
-**Scope.** Split from ENV-05. `FogVolume`s that name a Volume material: `env.fog_light`
-registered as a MAT-16 `VolumeStage` (its group 2 holds the forward-lighting bindings) and
-dispatched once for the global medium and once per material volume, with `standard.volume`
-while one compiles; this needs the `euc_env_render → euc_materials` peer edge. Temporal
-reprojection with jittered froxel samples (90% history, rejection); VFX's
-`media_density_target`; `env_fog_apply()` so
-translucent surfaces, water and particles take the integrated volume.
+**Goal.** A fog volume can be a material: a smoke-filled hall whose smoke thins toward the
+ceiling, a swamp whose mist curls with a noise texture, a glowing spore cloud. A `FogVolume` that
+names a Volume-domain material instance takes its medium (density, scattering colour, emission)
+from that material at every froxel inside its shape, lit like the rest of the fog. Until now a
+fog volume was a uniform medium with a ramp at its edge.
 
-**Spec.** What to build 5; "Volumetric fog"; Integration points (materials, vfx).
+This WP was "Fog materials, temporal fog and fog on translucents" at size L, split from ENV-05.
+It is split again: Volume materials are here; temporal reprojection with jitter is ENV-17, VFX's
+smoke density target ENV-18, and `env_fog_apply()` for translucent surfaces, water and particles
+ENV-19. Cloud shadows on the fog, also in the old scope, were built by ENV-06 (`env.fog_light`
+reads the cloud shadow map).
+
+**Read first.** Module spec: "Volumetric fog" (inject, light, integrate), What to build 5,
+Integration points (materials: "`MaterialDomain::Volume` density functions"). The ENV-05 Built
+paragraph above. Materials' MAT-16 Built paragraph and `euc_materials/src/volume.rs`
+(`VolumeStage`, `VolumeDispatch`, `twin`), `runtime.rs` (`add_volume_stage`, `volume_dispatch`),
+`tests/volume.rs` (a stage of a test's own); the terrain feature's use of its stage, the pattern.
+`euc_env_render/src/fog.rs` and `fog_gpu.rs`.
+
+**Change.** `euc_env_render`: `src/fog.rs` (`FogVolume::material`, `medium_at_with`,
+`FroxelGrid::volume_range`), `src/fog_gpu.rs` (the inject stage's WGSL, the accumulator in the
+light pass), `src/feature.rs` (`with_materials`, the stage's registration, the dispatches, the
+counters), `src/lib.rs`, `Cargo.toml` (`euc_materials`), `tests/fog.rs`. `engine/layers.ron`: the
+peer edge `("euc_env_render", "euc_materials")` (protected: a person check). No setting.
+
+**API.**
+
+```rust
+// fog.rs
+pub struct FogVolume {
+    // ... as before, and:
+    /// A Volume-domain material instance whose medium fills the shape (weighted by the
+    /// falloff) in place of `extinction_per_m`, `albedo` and `emission`. Needs the feature's
+    /// material runtime (`EnvironmentFeature::with_materials`); without it the volume keeps
+    /// its own medium.
+    pub material: Option<MaterialId>,
+}
+impl FogVolume { pub fn uniform(centre, shape, extinction_per_m, albedo) -> Self; }
+/// `medium_at` with the medium of each material volume from `material(index, p)` (None: the
+/// volume's own), as the GPU sums them.
+pub fn medium_at_with(media: &FogMedia, volumes: &[FogVolume], p: WorldPos,
+    material: impl Fn(usize, WorldPos) -> Option<Medium>) -> Medium;
+impl FroxelGrid {
+    /// The froxels (min inclusive, max exclusive) whose centres can lie inside `volume`, seen
+    /// by `view`; None when none can.
+    pub fn volume_range(&self, view: &View, volume: &FogVolume, near_m: f32)
+        -> Option<([u32; 3], [u32; 3])>;
+}
+
+// feature.rs
+impl EnvironmentFeature {
+    /// Fog volumes may name Volume materials, evaluated by this runtime.
+    pub fn with_materials(self, runtime: SharedRuntime) -> Self;
+}
+pub const FOG_INJECT_STAGE: &str = "env_fog_inject";
+impl EnvironmentHandle { pub fn fog_material_dispatches(&self) -> u64; pub fn fog_material_fallbacks(&self) -> u64; }
+```
+
+**Steps.**
+1. On the CPU: `material` on `FogVolume` (and a constructor, so callers need not name it), the
+   twin's `medium_at_with`, and each volume's froxel range from its bounding box's corners
+   (the whole grid's tiles when a corner is behind the near plane).
+2. The inject stage, a MAT-16 `VolumeStage` named `env_fog_inject`: group 1 is the fog's uniform,
+   the volume records and the view's accumulator (two `vec4`s of packed halves a froxel: the
+   scattering colour times density and the density; the emission); group 2 the dispatch's
+   target (the volume's index and froxel range). One invocation a froxel of the range: the
+   froxel's centre (as the light pass places it), the volume's falloff weight there, and, inside,
+   `mat_volume_medium(centre, game time)` times the weight added to the accumulator.
+3. The light pass: with any material volume this frame, the accumulator is cleared and each
+   material volume dispatched with its `VolumeDispatch` (its own pipeline, or `standard.volume`
+   while it compiles), each in its own compute pass, then the light dispatch adds the
+   accumulator's medium to the froxel's (the fog's own layer and plain volumes) before lighting
+   the sum once. Material volumes are left out of the plain volumes' records. Lighting is
+   linear in the medium, so this is the same as lighting each medium apart, at one light
+   evaluation a froxel.
+4. Registration: the stage is registered with the runtime the first frame a material volume
+   appears (MAT-16 compiles `standard.volume` for it then, blocking, once); a runtime that
+   refuses it is logged once and material volumes keep their own media.
+5. Counters (`env.fog_material_dispatches`, `env.fog_material_fallbacks`) and the docs.
+
+**Tests.** Unit (`fog.rs`): `medium_at_with` of no material is `medium_at`; a material volume's
+medium replaces its own and takes the falloff; `volume_range` holds every froxel whose centre lies
+inside a box or a sphere (checked against every froxel of a small grid, in front, astride and
+behind the eye) and nothing for a volume behind it. GPU (lavapipe, `tests/fog.rs`, with a material
+runtime): `a_volume_material_matches_the_height_layer_it_replaces` (a box over the whole view whose
+material is the height layer's exponential, under a fog of zero density: every lit froxel within
+1% of the same fog's height layer); `material_volumes_match_the_cpu_twin` (a sphere with a falloff
+and a constant material over a height layer: every lit froxel within 1% of `lit_point` of
+`medium_at_with`); `volumes_without_materials_are_unchanged` (with the runtime and the stage, a
+plain volume's lit volume is bit for bit what it was without them);
+`a_material_volume_without_the_runtime_keeps_its_own_medium`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No material volume, no change: the inject passes run only for volumes that name a
+material. The stage declares groups 1 and 2 only. Materials gain nothing from the environment
+(the edge is one way). The medium is lit once a froxel.
+
+**Spec.** What to build 5; "Volumetric fog"; Integration points (materials).
+
+**Built (review).** As above: `FogVolume::material`, `FogVolume::uniform`, `with_material`,
+`half_extents`, `medium_at_with`, `FroxelGrid::volume_range` and `froxel_centre` in `fog.rs`;
+`fog_inject_stage` (`FOG_INJECT_STAGE`, `env_fog_inject`), the shared volume WGSL and the
+accumulator in `fog_gpu.rs`; `EnvironmentFeature::with_materials`, the stage's registration,
+the dispatches inside `env.fog_light` (`FOG_INJECT_PASS`) and
+`EnvironmentHandle::fog_material_dispatches`, `fog_material_fallbacks` and
+`fog_material_error` (with the `env.fog_material_*` counters) in `feature.rs`; the peer edge in
+`layers.ron`. Provisional on: ENV-05 and MAT-16 (review). Choices made here, for a person to
+confirm:
+- **The material is evaluated by an inject stage, not by the light pass.** The outline had
+  `env.fog_light` registered as the stage and run once a material volume. Lighting is linear in
+  the medium, so the stage only says what the medium is: each material volume's dispatch adds
+  its medium to a per-view accumulator, and the light pass (still the environment's own
+  pipeline) adds that to the froxel's layer and plain volumes and lights the sum once. Material
+  pipelines stay small (no forward-lighting code compiled into each), the light is evaluated
+  once a froxel whatever the number of volumes, and overlapping volumes mix their albedo by
+  extinction exactly as plain ones do. It is the module spec's "inject, then light".
+- **The stage owns groups 1 and 2 only**: group 1 the fog's uniform, the volume records and the
+  accumulator (read-write); group 2 the dispatch's target, the volume's index and froxel range at
+  a 256-byte stride. It reads `u_view` for the froxel's ray and the frame's time
+  (`u_view.params.z`, the time surface materials see). The froxel's centre is the light pass's,
+  one shared WGSL function.
+- **The accumulator is two `vec4`s of halves packed into a `vec4<u32>` a froxel** (16 bytes;
+  15 MB at 1440p with 64 slices), made the first frame a view draws a material volume. Half
+  precision is the lit volume's own. Each dispatch runs in its own compute pass, so the next sees
+  what it added; WGSL has no float atomics and needs none here.
+- **Each volume is dispatched over the froxels it can cover**, from its bounding box's corners
+  projected into tiles and slices (`volume_range`), the whole tile grid from the first slice when
+  a corner is behind the near plane, and not at all when it is behind the eye or past the far
+  slice. A unit test checks every froxel centre inside a box or sphere against the range.
+- **A material volume's own medium is the fallback**: without a runtime, while the runtime
+  refused the stage (`fog_material_error`), or for an id that names no Volume-domain instance,
+  the volume uses `extinction_per_m`, `albedo` and `emission`. While its pipeline compiles,
+  MAT-16's rule applies: `standard.volume` (grey, 0.02 per metre) draws in its shape, counted by
+  `fog_material_fallbacks`.
+- **Registered on first use**, so a game with no material volume pays nothing, not even the
+  blocking compile of `standard.volume` for the stage.
+- **A constructor for `FogVolume`** (`uniform`, `with_material`), because the struct gained a
+  field; callers that built it field by field add `material: None`.
+
+Tests: in `fog.rs`, `a_material_volume_takes_its_medium_from_the_material` and
+`a_volume_range_holds_every_froxel_inside_the_volume`; in `tests/fog.rs` (lavapipe, with a
+material runtime), `a_volume_material_matches_the_height_layer_it_replaces` (every lit froxel of
+a box whose material is the layer's exponential within 1% of the fog's own layer, with the
+material's own pipeline, not the fallback), `material_volumes_match_the_cpu_twin` (a sphere with
+a falloff beside a plain box over a noisy layer, within 1% of `medium_at_with`), and
+`volumes_without_materials_are_unchanged` (bit for bit with the stage registered and without a
+runtime; a volume naming a material without a runtime keeps its own medium, bit for bit). ENV-05's
+tests pass unchanged.
+
+Still open:
+- ENV-17 (temporal fog), ENV-18 (VFX smoke), ENV-19 (fog on translucents).
+- Materials' MAT-16 Built paragraph still says nothing in the engine consumes the stage; the
+  materials owner may update it.
+- Person check: the new peer edge `("euc_env_render", "euc_materials")` in the protected
+  `layers.ron` (both module specs name it: environment's Depends on and Integration points,
+  materials' Used by).
+- Person check: a run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-17 Temporal volumetric fog
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-05 | todo |
+
+**Scope.** Split from ENV-15. Jittered froxel samples (a per-frame offset along the slice and
+within the tile) and temporal reprojection of the lit volume into the last frame's froxels,
+blended at 90% history with rejection where the reprojected froxel left the grid or its medium or
+light changed sharply, so shafts are finer than the froxels at the same cost. Tests on numbers:
+on a static scene the blended volume converges to the twin's average over the jitter set; a moving
+camera rejects what it should; off, the volume is bit for bit ENV-05's.
+
+**Spec.** What to build 5; "Volumetric fog" (step 3).
+
+### ENV-18 VFX smoke in the fog
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-15 | todo |
+
+**Scope.** Split from ENV-15. The `media_density_target`: a per-view 3D render-graph resource on
+the fog's froxel grid that VFX writes smoke into before the fog's light pass (density, scattering
+colour and emission, as the inject accumulator holds them), so particles' smoke is lit, shadowed
+and integrated with the fog. The environment declares and clears it and reads it; VFX's writer is
+a WP of its own with the VFX owner.
+
+**Spec.** "Volumetric fog" (inject); Integration points (vfx).
+
+### ENV-19 Fog on translucent surfaces, water and particles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-05 | todo |
+
+**Scope.** Split from ENV-15. `env_fog_apply()`, a shared shader function registered with
+materials, so translucent surfaces, water and particles drawn after the fog take the integrated
+volume at their own depth (and aerial perspective with it, `env_aerial_perspective()`), instead of
+the fog laid over what is behind them. Needs the materials owner for the translucent template and
+the order of the translucent pass against `env.fog_apply`.
+
+**Spec.** What to build 5; Integration points (materials: `env_fog_apply()`).
 
 ### ENV-06 Clouds v1 and cloud shadows
 

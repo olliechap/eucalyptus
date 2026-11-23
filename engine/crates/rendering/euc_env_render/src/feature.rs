@@ -61,7 +61,10 @@ use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS}
 use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
 use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
 use crate::fog::{FogMedia, FogVolume, FroxelGrid};
-use crate::fog_gpu::{fog_texture, fog_uniform, FogGpu, FOG_UNIFORM_BYTES};
+use crate::fog_gpu::{
+    fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_UNIFORM_BYTES,
+    INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
+};
 use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
@@ -70,6 +73,7 @@ use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
 use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
+use euc_materials::{SharedRuntime, VolumeDispatch, VolumeStageId};
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
 use euc_weather::{WeatherGrid, WindField, WorldClock};
@@ -88,6 +92,8 @@ pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
 const ALL_FACES: u8 = 0b11_1111;
 /// The pass that lights the fog's medium at every froxel (ENV-05).
 pub const FOG_LIGHT_PASS: &str = "env.fog_light";
+/// The compute passes, inside `env.fog_light`, that add fog volumes' materials (ENV-15).
+pub const FOG_INJECT_PASS: &str = "env.fog_inject";
 /// The pass that integrates the lit froxels front to back.
 pub const FOG_INTEGRATE_PASS: &str = "env.fog_integrate";
 /// The pass that lays the integrated fog over the lit HDR.
@@ -318,6 +324,11 @@ struct Shared {
     fog_volumes: Vec<FogVolume>,
     fog_outputs: HashMap<ViewId, FogOutputs>,
     fog_frames: u64,
+    /// Material volume dispatches and those that drew `standard.volume` in its place (ENV-15).
+    fog_material_dispatches: u64,
+    fog_material_fallbacks: u64,
+    /// Why the material runtime refused the fog's inject stage, if it did.
+    fog_material_error: Option<String>,
     /// The clouds; `None` draws none.
     clouds: Option<Clouds>,
     /// A game's own cover, in place of the world's weather.
@@ -533,6 +544,24 @@ impl EnvironmentHandle {
         self.lock().fog_frames
     }
 
+    /// Dispatches of fog volumes' materials so far (ENV-15): one a material volume, a view and
+    /// a frame, for volumes the view can see.
+    pub fn fog_material_dispatches(&self) -> u64 {
+        self.lock().fog_material_dispatches
+    }
+
+    /// Of [`Self::fog_material_dispatches`], those that drew `standard.volume` while the
+    /// volume's own material compiled.
+    pub fn fog_material_fallbacks(&self) -> u64 {
+        self.lock().fog_material_fallbacks
+    }
+
+    /// Why the material runtime refused the fog's inject stage, if it did; material volumes
+    /// then keep their own media.
+    pub fn fog_material_error(&self) -> Option<String> {
+        self.lock().fog_material_error.clone()
+    }
+
     /// Clouds over the atmosphere (ENV-06); `None` (the default) draws none. Clouds draw only
     /// with the atmosphere on ([`Self::set_atmosphere`]). While they draw, the feature hands a
     /// lighting handle the cloud shadow map ([`euc_lighting::SunOcclusion`]), the volumetric
@@ -729,6 +758,8 @@ struct FogView {
     lit: Texture,
     integrated: Texture,
     uniform: Buffer,
+    /// The material volumes' medium per froxel, made the first frame one draws.
+    media_acc: Option<Buffer>,
 }
 
 /// The volumetric fog as prepared for this frame.
@@ -786,6 +817,12 @@ pub struct EnvironmentFeature {
     drift_time: Option<f64>,
     /// The sun occlusion this feature gave lighting, to take back when clouds stop.
     occlusion_given: bool,
+    /// Evaluates fog volumes' Volume materials (ENV-15).
+    materials: Option<SharedRuntime>,
+    /// The fog's inject stage once registered; `Some(None)` when the runtime refused it.
+    fog_stage: Option<Option<VolumeStageId>>,
+    /// This frame's fog volumes, for the material dispatches.
+    frame_fog_volumes: Vec<FogVolume>,
 }
 
 impl Default for EnvironmentFeature {
@@ -838,6 +875,9 @@ impl EnvironmentFeature {
             world_coverage: None,
             drift_time: None,
             occlusion_given: false,
+            materials: None,
+            fog_stage: None,
+            frame_fog_volumes: Vec::new(),
         }
     }
 
@@ -845,6 +885,40 @@ impl EnvironmentFeature {
     pub fn with_lighting(mut self, lighting: LightingHandle) -> Self {
         self.lighting = Some(lighting);
         self
+    }
+
+    /// Fog volumes may name Volume-domain materials ([`FogVolume::material`]), evaluated by
+    /// this runtime (ENV-15). The fog registers its inject stage with it the first frame a
+    /// material volume appears.
+    pub fn with_materials(mut self, runtime: SharedRuntime) -> Self {
+        self.materials = Some(runtime);
+        self
+    }
+
+    /// Registers the inject stage when a material volume first needs it.
+    fn ensure_fog_stage(&mut self, volumes: &[FogVolume]) {
+        if self.fog_stage.is_some() || !volumes.iter().any(|v| v.material.is_some()) {
+            return;
+        }
+        let Some(runtime) = &self.materials else {
+            return;
+        };
+        let registered = match runtime.lock() {
+            Ok(mut rt) => match rt.volume_stage(crate::fog_gpu::FOG_INJECT_STAGE) {
+                Some(id) => Ok(id),
+                None => rt
+                    .add_volume_stage(fog_inject_stage())
+                    .map_err(|e| e.to_string()),
+            },
+            Err(_) => Err("the material runtime's lock is poisoned".to_string()),
+        };
+        match registered {
+            Ok(id) => self.fog_stage = Some(Some(id)),
+            Err(e) => {
+                self.fog_stage = Some(None);
+                self.shared.lock().fog_material_error = Some(e);
+            }
+        }
     }
 
     pub fn handle(&self) -> EnvironmentHandle {
@@ -1445,6 +1519,9 @@ impl EnvironmentFeature {
                     ctx.device.destroy_texture(old.lit);
                     ctx.device.destroy_texture(old.integrated);
                     ctx.device.destroy_buffer(old.uniform);
+                    if let Some(acc) = old.media_acc {
+                        ctx.device.destroy_buffer(acc);
+                    }
                 }
                 let made = (|| -> Result<FogView, RenderError> {
                     Ok(FogView {
@@ -1460,6 +1537,7 @@ impl EnvironmentFeature {
                             FOG_UNIFORM_BYTES,
                             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
                         ))?,
+                        media_acc: None,
                     })
                 })();
                 let Ok(made) = made else { return };
@@ -1467,6 +1545,59 @@ impl EnvironmentFeature {
             }
         };
         let (lit, integrated, uniform) = (fog_view.lit, fog_view.integrated, fog_view.uniform);
+        let near_m = match view.projection {
+            Projection::Perspective { near, .. } => near,
+            _ => 0.0,
+        };
+        // Material volumes: each one's dispatch, and the froxels it can cover in this view.
+        let mut material_mask = 0u64;
+        let mut injects: Vec<(u32, VolumeDispatch, [u32; 3], [u32; 3])> = Vec::new();
+        if let (Some(runtime), Some(Some(stage))) = (&self.materials, self.fog_stage)
+            && let Ok(mut rt) = runtime.lock()
+        {
+            for (i, v) in self
+                .frame_fog_volumes
+                .iter()
+                .enumerate()
+                .take(frame.volumes as usize)
+            {
+                let Some(dispatch) = v.material.and_then(|m| rt.volume_dispatch(Some(m), stage))
+                else {
+                    continue;
+                };
+                material_mask |= 1 << i;
+                if let Some((lo, hi)) = grid.volume_range(view, v, near_m) {
+                    injects.push((i as u32, dispatch, lo, hi));
+                }
+            }
+        }
+        let media_acc = if material_mask != 0 {
+            let fog_view = self.fog_views.get_mut(&view.id).expect("the view's fog");
+            if fog_view.media_acc.is_none() {
+                fog_view.media_acc = ctx
+                    .device
+                    .create_buffer(&BufferDesc::new(
+                        format!("env.fog_media{}", view.id.0),
+                        grid.froxels().max(1) * MEDIA_ACC_BYTES,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    ))
+                    .ok();
+            }
+            fog_view.media_acc
+        } else {
+            None
+        };
+        let material_mask = media_acc.map(|_| material_mask);
+        if material_mask.is_some() {
+            let mut s = self.shared.lock();
+            s.fog_material_dispatches += injects.len() as u64;
+            s.fog_material_fallbacks += injects.iter().filter(|d| d.1.fallback).count() as u64;
+        }
+        let mut target_bytes = vec![0u8; injects.len() * INJECT_TARGET_STRIDE as usize];
+        for (k, (index, _, lo, hi)) in injects.iter().enumerate() {
+            let at = k * INJECT_TARGET_STRIDE as usize;
+            target_bytes[at..at + 32].copy_from_slice(&inject_target_bytes(*index, *lo, *hi));
+        }
         {
             let mut s = self.shared.lock();
             s.fog_frames += 1;
@@ -1486,11 +1617,9 @@ impl EnvironmentFeature {
             frame.origin,
             frame.cap,
             frame.debug,
-            match view.projection {
-                Projection::Perspective { near, .. } => near,
-                _ => 0.0,
-            },
+            near_m,
             self.frame_clouds.as_ref().map(|c| &c.occlusion),
+            material_mask,
         );
         let occlusion = self
             .frame_clouds
@@ -1505,6 +1634,12 @@ impl EnvironmentFeature {
             gpu.forward_layout,
             gpu.volumes,
         );
+        let (inject_layout, inject_target_layout, inject_targets) = (
+            gpu.inject_layout,
+            gpu.inject_target_layout,
+            gpu.inject_targets,
+        );
+        let media = media_acc.unwrap_or(gpu.no_media);
         let shared = self.shared.clone();
         let name = format!("view{}/{FOG_LIGHT_PASS}", view.id.0);
         graph.add_pass(
@@ -1532,17 +1667,57 @@ impl EnvironmentFeature {
                         layout: forward_layout,
                         entries: reads.entries(ctx, &bindings),
                     };
+                    let view_group = BindGroupDesc::sequential(
+                        "env.view",
+                        view_layout,
+                        vec![BindingResource::buffer(view_uniforms)],
+                    );
+                    // The material volumes' media first, each dispatch in its own pass so the
+                    // next sees what it added.
+                    if let Some(acc) = media_acc {
+                        ctx.encoder.clear_buffer(acc, 0, None);
+                        if !target_bytes.is_empty() {
+                            ctx.encoder.update_buffer(inject_targets, 0, &target_bytes);
+                        }
+                        for (k, (_, dispatch, lo, hi)) in injects.iter().enumerate() {
+                            ctx.encoder
+                                .begin_compute_pass(&ComputePassDesc::new(FOG_INJECT_PASS));
+                            ctx.encoder.set_pipeline(dispatch.pipeline);
+                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.encoder.bind_transient(
+                                1,
+                                &BindGroupDesc::sequential(
+                                    FOG_INJECT_PASS,
+                                    inject_layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(volumes),
+                                        BindingResource::buffer(acc),
+                                    ],
+                                ),
+                            );
+                            ctx.encoder.bind_transient(
+                                2,
+                                &BindGroupDesc::sequential(
+                                    FOG_INJECT_PASS,
+                                    inject_target_layout,
+                                    vec![BindingResource::Buffer {
+                                        buffer: inject_targets,
+                                        offset: k as u64 * INJECT_TARGET_STRIDE,
+                                        size: Some(32),
+                                    }],
+                                ),
+                            );
+                            ctx.encoder.set_bind_group(3, dispatch.bind_group);
+                            let n = [0, 1, 2].map(|a| (hi[a] - lo[a]).div_ceil(4));
+                            ctx.encoder.dispatch(n[0], n[1], n[2]);
+                            ctx.encoder.end_compute_pass();
+                        }
+                    }
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(FOG_LIGHT_PASS));
                     ctx.encoder.set_pipeline(light_pipeline);
-                    ctx.encoder.bind_transient(
-                        0,
-                        &BindGroupDesc::sequential(
-                            "env.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_uniforms)],
-                        ),
-                    );
+                    ctx.encoder.bind_transient(0, &view_group);
                     ctx.encoder.bind_transient(
                         1,
                         &BindGroupDesc::sequential(
@@ -1553,6 +1728,7 @@ impl EnvironmentFeature {
                                 BindingResource::buffer(volumes),
                                 BindingResource::Texture(out),
                                 BindingResource::Texture(occlusion),
+                                BindingResource::buffer(media),
                             ],
                         ),
                     );
@@ -2389,6 +2565,8 @@ impl RenderFeature for EnvironmentFeature {
             if let Some(fog_gpu) = &self.fog_gpu {
                 let origin = ctx.scene.origin();
                 let volumes = fog_gpu.write_volumes(ctx.device, &fog_volumes, origin)?;
+                self.ensure_fog_stage(&fog_volumes);
+                self.frame_fog_volumes = fog_volumes;
                 let debug = match settings.debug_view {
                     EnvDebugView::FogMedia | EnvDebugView::FogInscatter => {
                         settings.debug_view.code()
@@ -2621,6 +2799,8 @@ impl RenderFeature for EnvironmentFeature {
             ("env.sky_captures", s.sky_captures),
             ("env.sky_cube_faces", s.sky_cube_faces),
             ("env.fog_frames", s.fog_frames),
+            ("env.fog_material_dispatches", s.fog_material_dispatches),
+            ("env.fog_material_fallbacks", s.fog_material_fallbacks),
             ("env.cloud_frames", s.cloud_frames),
         ]
     }
