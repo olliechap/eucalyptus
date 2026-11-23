@@ -2638,9 +2638,117 @@ Still open:
 |---|---|---|---|
 | P4 | M | TERR-21 | todo |
 
-**Scope.** Split from TERR-21. Ground-cover types drawn as meshes (flowers, small stones): the
-scatter's instances compacted by type into per-type indirect draws, a mesh vertex stage of the
-Foliage domain reading a type's mesh (one LOD, from geometry or a mesh handed in as data), and a
-material per type. The tufts and the integer scatter stay as they are.
+**Goal.** Ground-cover types can be drawn as small meshes (flowers, pebbles, stones, leaf
+litter) as well as TERR-09's tufts, through the same integer scatter and the Foliage domain, each
+mesh type with a material of its own. What grows does not change: the scatter, its CPU twin and
+the determinism gate's checksum stay as they are; meshes are drawing only. A type's draw entry
+says whether it is a tuft or which of the feature's meshes it is; after a chunk is scattered, a
+compaction pass sorts its mesh instances by type into a list and writes one `draw_indirect` a
+mesh type and chunk, which a second Foliage stage of the feature (`ground_cover_mesh`) draws by
+pulling the mesh's vertices and the instance from storage buffers. Mesh types fade, sway and
+cast shadows by the same rules as tufts.
 
-**Spec.** Task slicing step 10; What to build 8 and 10.
+This WP was the outline "Ground cover drawn as meshes" (split from TERR-21). Per-type materials
+for tufts, more than one level of detail a mesh, and mesh assets read by the asset pipeline stay
+out (see Built).
+
+**Read first.** Module spec: What to build 8 and 10, "Foliage and scatter" (the ground-cover
+tier: "grass, flowers, small stones, leaf litter"), the ground-cover budget row, invariants 2
+and 6. TERR-09, TERR-19 and TERR-21 above (the scatter's instance layout, the slot of a chunk,
+the type table, the tuft stage, the shadow reach, GEOM-27's rule for uniforms). Materials:
+`foliage.rs` (`FoliageStage`, a module's two pipelines a stage), `runtime.rs`
+(`add_foliage_stage`, `foliage_draw`). `euc_geometry_format::FallbackMesh` (GEOM-14), the plain
+indexed mesh a cook gives a mesh as.
+
+**Change.**
+- `euc_terrain_render` (`src/ground_cover.rs`): `GroundCoverShape` and
+  `GroundCoverTypeDraw::shape`; `GroundCoverMesh` (one LOD as data) and its checks;
+  `GroundCoverFeature::with_meshes`; the mesh table, the compaction pass
+  (`foliage.ground_cover_compact`, run in the scatter's submission for the chunks it scattered),
+  the per-slot instance list and mesh draw arguments; the mesh stage (`ground_cover_mesh_stage`,
+  `GROUND_COVER_MESH_STAGE`); the mesh draws in the ground-cover pass and its shadow pass;
+  `GroundCoverHandle::set_type_material`, `type_material` and `read_mesh_instances`; counter
+  `ground_cover.mesh_drawn`; `lib.rs` exports. `tests/ground_cover.rs`.
+- No change in `euc_terrain` (the scatter and its checksum), none in `euc_materials` (a second
+  stage of the existing domain), so **no material module's hash changes**. No new crate, no crate
+  edge (a `FallbackMesh` is copied field for field; the test uses the existing dev-dependency),
+  no `layers.ron` change, no setting.
+
+**API.**
+
+```rust
+// euc_terrain_render
+pub const GROUND_COVER_MESH_STAGE: &str = "ground_cover_mesh";
+pub const GROUND_COVER_COMPACT_PASS: &str = "foliage.ground_cover_compact";
+pub const MAX_GROUND_COVER_MESHES: usize = 16;            // and mesh types
+pub const MAX_GROUND_COVER_MESH_VERTICES: usize = 4096;   // a mesh
+pub const MAX_GROUND_COVER_MESH_INDICES: usize = 12288;   // a mesh
+pub enum GroundCoverShape { Tuft, Mesh(u16) }             // an index into the feature's meshes
+pub struct GroundCoverTypeDraw { /* … */ pub shape: GroundCoverShape }
+impl GroundCoverTypeDraw { pub fn mesh(ty: &FoliageType, mesh: u16) -> Self; }
+/// One level of detail, in the type's space at scale 1: y up, the ground at y 0.
+pub struct GroundCoverMesh { pub positions: Vec<[f32; 3]>, pub normals: Vec<[f32; 3]>,
+    pub uv0: Vec<[f32; 2]>, pub colours: Vec<[f32; 4]>, pub indices: Vec<u32> }
+impl GroundCoverMesh { pub fn validate(&self) -> Result<(), TerrainError>; }
+impl GroundCoverFeature {
+    pub fn with_meshes(self, meshes: Vec<GroundCoverMesh>) -> Result<Self, TerrainError>;
+}
+impl GroundCoverHandle {
+    pub fn set_type_material(&self, type_index: u16, material: Option<MaterialId>);
+    pub fn type_material(&self, type_index: u16) -> Option<MaterialId>;
+    pub fn read_mesh_instances(&self, device: &Device, chunk: GroundCoverChunk)
+        -> Option<Vec<(u16, Vec<GroundCoverInstance>)>>;   // by mesh type, sorted
+}
+pub fn ground_cover_mesh_stage() -> FoliageStage;
+```
+
+**Steps.**
+1. **Shapes and meshes.** A type's draw entry has a shape: `Tuft` (TERR-09's three blades) or
+   `Mesh(i)`, the feature's `i`th mesh. `with_meshes` checks every mesh (whole triangles,
+   indices in range, finite, at most 4,096 vertices and 12,288 indices, normals, uvs and colours
+   empty or one a vertex) and that every mesh shape names one, at most 16 mesh types, type
+   indices below 256. Normals default to up, uvs to 0, colours to white.
+2. **The type table.** A mesh type's tuft height is 0, so the tuft stage hides it (as it hides a
+   type with no entry); its row 0 holds the mesh's top instead (for the sway), row 3 its class.
+   The mesh table (a word a type: its class or none; four a class: first index, index count) and
+   the pooled vertices and indices are uploaded once.
+3. **Compaction.** For each chunk scattered this frame, one workgroup counts the chunk's mesh
+   instances by class in workgroup memory, writes each class's `draw_indirect` arguments (the
+   mesh's index count and first index, the count, the first instance in the slot's list) and then
+   the list itself (indices into the instance buffer, grouped by class). It runs after the scatter
+   in the same submission; with no mesh type nothing is compacted or allocated.
+4. **The mesh stage.** `vs_ground_cover_mesh` reads the instance through the list, the index and
+   vertex from the pools, turns the mesh by the instance's yaw, scales it by the type's scale range
+   and the fade, bends it with the wind by its height over the mesh's top squared (a type whose
+   stiffness is infinite stands still), and colours it vertex colour × base-to-tip × the
+   instance's tint. It fades, drops out and stops casting by the main eye exactly as tufts do, and
+   reads every uniform before its first branch (GEOM-27).
+5. **Materials.** A mesh type draws with `set_type_material`'s instance, or the handle's ground
+   cover material, or `standard.foliage`. Draws are grouped by material: one pipeline and group 3
+   a mesh type and pass, then a `draw_indirect` a chunk in view. A material of another domain
+   draws nothing for that type (`ground_cover.unshaded`).
+6. **Shadows and culling.** Shadow views draw a mesh type in the chunks within the shadow reach;
+   chunk boxes grow by the tallest and widest mesh.
+
+**Tests.** `euc_terrain_render` unit: `a_ground_cover_mesh_is_checked`,
+`mesh_types_have_a_class_and_no_tuft`, `the_mesh_stage_reads_its_uniforms_before_branching`, the
+shader-layout test covers the compaction and mesh shaders. GPU (any adapter, numbers):
+`the_compaction_sorts_each_chunks_mesh_instances_by_type` (every chunk's list for each mesh type
+equals the CPU scatter's instances of that type, and the tufts' scatter still equals the CPU's),
+`mesh_ground_cover_draws_where_the_scatter_put_it` (a top view: covered pixels lie on CPU
+instances of the mesh type, and most instances in view cover a pixel),
+`each_mesh_type_draws_with_its_own_material` (red and blue materials on two mesh types; clearing
+one falls back), `mesh_ground_cover_casts_shadows_by_its_shadow_mode`. The existing ground-cover
+tests pass unchanged in what they assert, and the gate's checksum is unchanged.
+
+**Settings.** None. The ground-cover distance, density and shadow distance apply to meshes as to
+tufts.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_render`; `cargo run -p xtask -- ci`.
+
+**Review.** What grows is unchanged (no change in `euc_terrain`; the checksum). No material
+module's hash changes (no change in `euc_materials`). Shaders read uniforms before branching. The
+compaction is drawing only: the list's order within a type is the GPU's, never read back as a
+result.
+
+**Spec.** Task slicing step 10; What to build 8 and 10; "Foliage and scatter" (ground cover).
