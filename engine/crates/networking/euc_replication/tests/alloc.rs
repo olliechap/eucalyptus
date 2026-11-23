@@ -579,10 +579,13 @@ enum Fixture {
     Notify,
 }
 
+/// The receives a client warms for before the client gates count.
+const WARM_RECEIVES: usize = 1000;
+
 /// REPL-23's gate: a steady client receive allocates nothing in total, the world and event
 /// queues included. 4 clients, 200 entities, 20 value changes a tick (15 `Position`, in the
-/// world, and 5 `Pose`, routed to a sink), no structural change and no change events; 400
-/// receives a client to warm, then 200 counted. The structural and change-event fixtures are
+/// world, and 5 `Pose`, routed to a sink), no structural change and no change events;
+/// [`WARM_RECEIVES`] receives a client to warm, then 200 counted. The structural and change-event fixtures are
 /// reported, not gated.
 fn a_steady_client_receive_allocates_nothing() {
     let (steady, handed) = client_receives(Fixture::Steady);
@@ -648,14 +651,18 @@ fn client_receives(fixture: Fixture) -> (u64, u64) {
             s.server.world.insert(e, Pose { lean: 0.5 }).unwrap();
             entities.push(e);
         }
-        let used = step_counting(s).1;
-        // A frame's schedule run flips the event queues, outside the count.
+        let mut used = step_counting(s).1;
+        // The frame's schedule run flips the event queues the receive filled: counted too.
         for c in &mut s.clients {
+            let before = allocations();
             c.world.run_schedule();
+            used += allocations() - before;
         }
         used
     };
-    for _ in 0..400 {
+    // Long enough for every entity's history index to reach the most states it holds at once
+    // (it starts small and grows: REPL-23 review S2).
+    for _ in 0..WARM_RECEIVES {
         tick(&mut s);
     }
     let counted: u64 = (0..200).map(|_| tick(&mut s)).sum();

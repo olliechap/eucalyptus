@@ -146,6 +146,30 @@ struct Arena {
 
 type Index = VecDeque<(u64, Place)>;
 
+/// The entries an entity's index starts with, 24 bytes each (REPL-23 review S2). A full index
+/// grows to [`INDEX_STEP`], then doubles, never past the ring and one newer state; it keeps its
+/// capacity when it goes back to `spare`. So an entity costs 192 bytes of index, 768 once it has
+/// held more than 8 states at once, and at most `24 × (ring + 2)` (3.1 KB at the default ring of
+/// 128, 12.3 KB at the largest a server may announce, 512) for one that changed nearly every
+/// tick of the ring. Each held state is bytes the server sent within the ring, so a server
+/// grows an index no faster than it fills the arenas.
+const INDEX_START: usize = 8;
+/// The first growth of a full index.
+const INDEX_STEP: usize = 32;
+
+/// Room for one more entry in `index`: a full one grows to [`INDEX_STEP`], then doubles, capped
+/// at `ring + 2` (the ring and one newer state before the prune).
+fn grow(index: &mut Index, ring: usize) {
+    if index.len() < index.capacity() {
+        return;
+    }
+    let cap = (index.capacity() * 2)
+        .max(INDEX_STEP)
+        .min(ring + 2)
+        .max(index.len() + 1);
+    index.reserve_exact(cap - index.len());
+}
+
 #[derive(Debug)]
 pub(crate) struct History {
     ring: u64,
@@ -271,12 +295,11 @@ impl History {
             if let Some(place) = place {
                 let (spare, ring) = (&mut self.spare, self.ring as usize);
                 let index = self.entities.entry(net).or_insert_with(|| {
-                    // At most the ring and one newer state before the prune: an entity's index
-                    // never grows after its first state.
                     let mut index = spare.pop().unwrap_or_default();
-                    index.reserve(ring + 2);
+                    index.reserve_exact(INDEX_START.saturating_sub(index.len()));
                     index
                 });
+                grow(index, ring);
                 let at = index
                     .binary_search_by_key(&tick, |(at, _)| *at)
                     .unwrap_or_else(|at| at);
@@ -454,4 +477,137 @@ fn copy_into(state: StateRef<'_>, comps: &mut Vec<Comp>, bytes: &mut Vec<u8>) {
     comps.clear();
     bytes.clear();
     append(state, comps, bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: ComponentNetId = ComponentNetId::new(3);
+
+    fn net(i: u32) -> NetEntity {
+        NetEntity::new(i, 0).unwrap()
+    }
+
+    fn put(h: &mut History, i: u32, tick: u64, byte: u8) {
+        h.insert_parts(net(i), tick, &[(ID, 8, &[byte])]);
+    }
+
+    /// The one component's byte in `i`'s state at `tick`.
+    fn byte(h: &History, i: u32, tick: u64) -> Option<u8> {
+        let state = h.get(net(i), tick)?;
+        assert_eq!(state.len(), 1);
+        let (bits, encoding) = state.get(ID)?;
+        assert_eq!((bits, encoding.len()), (8, 1));
+        Some(encoding[0])
+    }
+
+    /// A reclaimed arena moves an entity's newest state to the kept store, where `get` still
+    /// finds its bytes; a state that was not the newest leaves its entity's index.
+    #[test]
+    fn a_reclaim_keeps_the_newest_state() {
+        let mut h = History::new(4);
+        h.set_newest(1);
+        put(&mut h, 0, 1, 10);
+        put(&mut h, 1, 1, 11);
+        h.set_newest(2);
+        put(&mut h, 1, 2, 12);
+        // Tick 5 takes tick 1's arena (slot 1).
+        h.set_newest(5);
+        put(&mut h, 2, 5, 25);
+        assert_eq!(byte(&h, 0, 1), Some(10), "entity 0's newest, kept");
+        assert_eq!(h.newest_tick(net(0)), Some(1));
+        assert_eq!(h.len(net(0)), 1);
+        assert_eq!(
+            byte(&h, 1, 1),
+            None,
+            "not entity 1's newest: gone with its arena"
+        );
+        assert_eq!(byte(&h, 1, 2), Some(12));
+        assert_eq!(byte(&h, 2, 5), Some(25));
+        // The kept state outlives the next reclaims too, until a newer state replaces it.
+        h.set_newest(9);
+        put(&mut h, 2, 9, 29);
+        assert_eq!(byte(&h, 0, 1), Some(10));
+        put(&mut h, 0, 9, 19);
+        assert_eq!(byte(&h, 0, 1), None);
+        assert_eq!(byte(&h, 0, 9), Some(19));
+        assert_eq!(h.len(net(0)), 1);
+    }
+
+    /// A state older than the ring is held only while it is its entity's newest, before and
+    /// after its arena is reclaimed.
+    #[test]
+    fn a_state_older_than_the_ring_is_gone_unless_it_is_the_newest() {
+        let mut h = History::new(4);
+        h.set_newest(3);
+        put(&mut h, 0, 1, 1);
+        put(&mut h, 0, 3, 3);
+        // The ring is ticks 3 to 6: tick 1's arena is still filled, but tick 1 left the ring.
+        h.set_newest(6);
+        assert_eq!(byte(&h, 0, 1), None);
+        assert_eq!(byte(&h, 0, 3), Some(3));
+        assert_eq!(h.len(net(0)), 1);
+        // Past the ring, 3 is still entity 0's newest.
+        h.set_newest(20);
+        assert_eq!(byte(&h, 0, 3), Some(3));
+        assert_eq!(byte(&h, 0, 1), None);
+        // A late state older than the newest and outside the ring is not taken.
+        put(&mut h, 0, 2, 2);
+        assert_eq!(byte(&h, 0, 2), None);
+        assert_eq!(h.newest_tick(net(0)), Some(3));
+    }
+
+    /// `remove` leaves the entity in its arena's owners; a reinsert at the same tick adds it
+    /// again. The reclaim skips the stale entry and keeps the new state's bytes.
+    #[test]
+    fn a_stale_owner_entry_after_remove_and_reinsert_is_skipped() {
+        let mut h = History::new(4);
+        h.set_newest(1);
+        put(&mut h, 0, 1, 1);
+        put(&mut h, 1, 1, 7);
+        assert_eq!(h.remove(net(0)), Some(1));
+        assert!(!h.contains(net(0)));
+        put(&mut h, 0, 1, 2);
+        // Removed and given a state at another tick: its old arena entry is stale too.
+        assert_eq!(h.remove(net(1)), Some(1));
+        h.set_newest(2);
+        put(&mut h, 1, 2, 8);
+        // Tick 5 reclaims tick 1's arena, which lists entity 0 twice and entity 1 once.
+        h.set_newest(5);
+        put(&mut h, 2, 5, 5);
+        assert_eq!(byte(&h, 0, 1), Some(2), "the reinserted state, kept");
+        assert_eq!(h.len(net(0)), 1);
+        assert_eq!(byte(&h, 1, 2), Some(8));
+        assert_eq!(byte(&h, 1, 1), None);
+        assert_eq!(h.len(net(1)), 1);
+    }
+
+    /// An index starts small, grows to what the entity holds at once, and stops at the ring
+    /// and one newer state (REPL-23 review S2).
+    #[test]
+    fn an_index_grows_with_its_states_and_stops_at_the_ring() {
+        let ring = 128u16;
+        let mut h = History::new(ring);
+        h.set_newest(0);
+        put(&mut h, 0, 0, 0);
+        put(&mut h, 1, 0, 0);
+        let cap = |h: &History, i| h.entities[&net(i)].capacity();
+        assert_eq!(cap(&h, 0), INDEX_START);
+        for tick in 1..1000u64 {
+            h.set_newest(tick);
+            put(&mut h, 0, tick, tick as u8);
+        }
+        assert_eq!(h.len(net(0)), usize::from(ring));
+        let full = cap(&h, 0);
+        assert!(
+            (usize::from(ring)..=usize::from(ring) + 2).contains(&full),
+            "{full} entries"
+        );
+        assert_eq!(
+            cap(&h, 1),
+            INDEX_START,
+            "a quiet entity keeps its small index"
+        );
+    }
 }

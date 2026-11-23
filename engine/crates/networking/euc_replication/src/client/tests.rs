@@ -743,3 +743,103 @@ fn a_replaced_owner_change_leaves_the_queue() {
         [(50, net)]
     );
 }
+
+/// REPL-23 review, point 1: a late `SnapshotMsg` whose delta names a baseline still inside its
+/// own ring but older than the client's, and not the entity's newest, finds no baseline. It
+/// takes the missing-baseline path and applies nothing. Only the newest message nacks (a late
+/// one's entity comes again in newer ones), so this one asks for nothing; the same delta in the
+/// newest message asks for full state.
+#[test]
+fn a_late_delta_against_a_baseline_older_than_the_ring_applies_nothing() {
+    let (mut world, mut client, spot, _) = setup();
+    let ring = u64::from(client.ring_ticks);
+    let one = NetEntity::new(1, 0).unwrap();
+    let full = |tick: u64, index: u32, x: f32| {
+        snapshot(tick, vec![(0, vec![(index, spot_body(spot, x))])])
+    };
+    // Entity 1's states at 10 and 12, then the newest snapshot moves the ring past both.
+    feed(&mut world, &mut client, &full(10, 1, 1.0));
+    feed(&mut world, &mut client, &full(12, 1, 2.0));
+    feed(&mut world, &mut client, &full(ring + 15, 0, 9.0));
+    assert_eq!(client.history.newest_tick(one), Some(12));
+    assert!(client.history.get(one, 10).is_none());
+    let proxy = client.map.entity(one).unwrap();
+    let before = world.get::<Spot>(proxy).cloned();
+    assert!(before.as_ref().is_some_and(|s| (s.x - 2.0).abs() < 0.01));
+    // A message from tick 9 + ring, late: a delta against tick 10, inside its own ring.
+    let late = ring + 9;
+    let m = snapshot(
+        late,
+        vec![(
+            late - 10,
+            vec![(
+                1,
+                Box::new(|w: &mut BitWriter<'_>| {
+                    w.write_bool(false).unwrap();
+                    w.write_bool(false).unwrap();
+                }) as BodyFn<'_>,
+            )],
+        )],
+    );
+    let (tick, staged) = client.decode(&m).unwrap();
+    assert_eq!(staged.entities.len(), 1);
+    assert!(staged.entities[0].state.is_none(), "the body was skipped");
+    let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+    client
+        .apply_snapshot(&mut world, tick, &staged, &mut nacks, &mut report)
+        .unwrap();
+    assert_eq!(report.missing_baseline, 1);
+    assert!(nacks.is_empty(), "a late message nacks nothing");
+    assert_eq!(world.get::<Spot>(proxy).cloned(), before, "nothing applied");
+    assert_eq!(client.history.newest_tick(one), Some(12));
+    // The same delta in the newest message: no baseline, a nack for full state.
+    let newest = ring + 16;
+    let m = snapshot(
+        newest,
+        vec![(
+            newest - 20,
+            vec![(
+                1,
+                Box::new(|w: &mut BitWriter<'_>| {
+                    w.write_bool(false).unwrap();
+                    w.write_bool(false).unwrap();
+                }) as BodyFn<'_>,
+            )],
+        )],
+    );
+    let (tick, staged) = client.decode(&m).unwrap();
+    let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+    client
+        .apply_snapshot(&mut world, tick, &staged, &mut nacks, &mut report)
+        .unwrap();
+    assert_eq!((report.missing_baseline, nacks), (1, vec![one]));
+    assert_eq!(world.get::<Spot>(proxy).cloned(), before, "nothing applied");
+}
+
+/// REPL-23 review, N4: change events queued while a message applies are sent once it has
+/// applied, and dropped when it failed.
+#[test]
+fn a_failed_message_drops_its_change_events() {
+    let (mut world, mut client, spot, _) = setup();
+    client.notify::<Spot>().unwrap();
+    let apply = |world: &mut World, client: &mut ReplicationClient, tick: u64| {
+        let m = snapshot(tick, vec![(0, vec![(2, spot_body(spot, tick as f32))])]);
+        let (tick, staged) = client.decode(&m).unwrap();
+        let (mut nacks, mut report) = (Vec::new(), ApplyReport::default());
+        client
+            .apply_snapshot(world, tick, &staged, &mut nacks, &mut report)
+            .unwrap();
+        assert_eq!(client.notices.len(), 1, "one change queued");
+    };
+    let sent = |world: &mut World| {
+        world.run_schedule();
+        world.read_events::<crate::NetReplicated<Spot>>().len()
+    };
+    apply(&mut world, &mut client, 20);
+    client.end_message(&mut world, &Err::<(), _>(ReplicationError::NotifyClosed));
+    assert!(client.notices.is_empty());
+    assert_eq!(sent(&mut world), 0, "the failed message sent nothing");
+    apply(&mut world, &mut client, 21);
+    client.end_message(&mut world, &Ok(()));
+    assert_eq!(sent(&mut world), 1);
+}

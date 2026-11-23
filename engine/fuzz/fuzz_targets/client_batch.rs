@@ -5,7 +5,5 @@
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut r = euc_fuzz::replication();
-    let r = &mut *r;
     let _ = euc_replication::fuzz::client_batch(&r.registry, r.channels, &mut r.world, bytes);
-    r.world.run_schedule();
 });

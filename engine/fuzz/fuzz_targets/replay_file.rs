@@ -12,13 +12,10 @@
 
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     let mut r = euc_fuzz::replication();
-    let r = &mut *r;
     let mut input = bytes.to_vec();
     if input.len() >= 24 {
         input[8..16].copy_from_slice(&r.registry.schema_hash().to_le_bytes());
         input[16..24].copy_from_slice(&r.registry.class_table_hash().to_le_bytes());
     }
     let _ = euc_replication::fuzz::replay_file(&r.registry, r.channels, &mut r.world, &input);
-    // The spawn and despawn events the proxies left: a frame's schedule clears them.
-    r.world.run_schedule();
 });
