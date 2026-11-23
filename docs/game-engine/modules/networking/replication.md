@@ -95,9 +95,11 @@
   (duplicates, ranges, lengths, padding, deltas against its history) before applying any of it.
   Its history keeps, per NetEntity, mapped or not, each received tick's full state for the
   server's `ring_ticks` behind the newest `SnapshotMsg`, always keeping each entity's newest;
-  an entity's older states go when it gets a new one. It is a `BTreeMap` per entity of `Vec`
-  states, not arenas (R4): REPL-23 moves it to per-tick arenas before it gates client
-  allocations, and `tests/alloc.rs` reports 144 allocations per steady receive. It
+  an entity's older states go when it gets a new one. States live in per-tick arenas, one per
+  tick of the ring, with a reused per-entity index; an arena is reclaimed when a tick of the
+  ring needs it, and a state in it that is still its entity's newest moves to a kept store
+  first. A message decodes into a reused scratch before anything applies, and a steady receive
+  allocates nothing (REPL-23, `tests/alloc.rs`). It
   applies a state only when it is not older than the entity's state tick. An unmapped entity's
   states are the 1 s buffer, kept in order of their newest tick: dropped 1 s after their
   newest, at most 1,024 entities, oldest dropped first, so pruning costs what it removes; a `Spawn` applies the newest buffered state newer than it. A missing baseline
@@ -479,6 +481,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (replay privacy by field, REPL-29, review).** The replay privacy check reads component and multicast RPC fields by name, type and variant, to depth 16, and refuses a recording naming each personal field as `Type.field`. A multicast RPC's field types are walked as a component's nested types are; the check fails closed, refusing an RPC whose fields `#[rpc]` did not describe, a field whose type is neither reflected nor plain, and a type nested past depth 16, until the RPC or component is listed.
 
+**Done (client arenas, change events and the allocation gate, REPL-23, review).** The client history is per-tick arenas, as above (`src/client/history.rs`), and a steady client receive allocates nothing in total, the world and event queues included: 4 clients, 200 entities, 20 value changes a tick (15 in the world, 5 routed to a sink), 400 receives to warm and 200 counted (`tests/alloc.rs`; it was 145 a receive before). A spawn and a despawn a tick, and change events, are reported, not gated (about 38 and 18 a receive: the ECS boxes each event). `ReplicationClient::notify::<T>()`, before the first `receive`, turns on `NetReplicated<T> { entity, net, tick }` and `NetRemoved` for `T`; they are sent after the whole message that carried them applies, when a value differs from the one held (a `Spawn`'s values count; a sink's value counts when it changes), and never with none turned on. `NetReplicated` is the spec's `Replicated<T>` (item 14): the derive trait holds that name. A `Spawn` older than a buffered state the prune dropped asks for full state in that receive's `SnapshotNack` (`pruned_heals`; REPL-33's N5), and a replaced pending owner change leaves the owner queue (REPL-08 review, N1). Sink records stay per entity and component with their bytes reused in place, which allocates nothing steady.
+
 **Done (fuzz targets, REPL-28 and REPL-34, review).** `engine/fuzz` has a `cargo fuzz` target for every replication decoder a peer's bytes reach: `replay_file` (opens a file and plays it to its end), `server_rpc`, `client_rpc` and `client_batch`, each calling its `euc_replication::fuzz` entry with the test registry (`tests/common`, shared by path). An RPC input is a flags byte (bit 0: the message came on `events`) and the message. The replay target sets each input's two registry hashes to its own registry's, since the names carry their crate's module path, so mutations reach the chunks, blocks and records. Seeds are checked in under `engine/fuzz/seeds/`: the replay reader's short recording and a structure-aware chunk and index entry near `u64::MAX` (`tests/replay.rs`), each client-to-server RPC on its channel and one a validator refuses, each server-to-client RPC, and three `SpawnBatch`es, one with a count its entries do not fill (`tests/fuzz_seeds.rs`). The tests check each seed against its entry and fail when a file is stale (`EUC_FUZZ_BLESS=1` rewrites them). 10,000 runs of each target pass with no crash, under cargo-fuzz's 64 MB malloc limit, and the replay target under a 5 s limit an input. The targets link only default features. The nightly hour is not scheduled yet; CI's deterministic sweeps still cover the same entries.
 
 **Replay file under loss (J12, REPL-38).** The replay file is the same with no clients and with clients on clean links; with lossy clients it is equal only up to net-id renaming under loss, because the recorder writes the server's net ids and an index is reused only after every client acks its `Despawn`. REPL-38 gives the recorder ids of its own.
@@ -487,7 +491,7 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (replication tooling follow-ups, REPL-37, review).** `client_stats` and `repl_bandwidth` report the top 20 entities by snapshot bytes, and under `tools` `repl_last_verdict` returns the last relevancy policy verdict per client and entity. `bench_repl_16x60` shows no measurable cost from the always-on accounting (REPL-11's N1).
 
-**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
+**Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
 

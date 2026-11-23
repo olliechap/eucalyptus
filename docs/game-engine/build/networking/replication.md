@@ -2529,7 +2529,7 @@ in the world. A sink owns a routed component's value.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | REPL-22 | todo |
+| P4m | M | REPL-22 | review |
 
 **Goal.** A steady client receive allocates nothing. The spec's `Replicated<T>` change events
 (item 14) exist for the types that ask for them.
@@ -2565,6 +2565,16 @@ change). Not required by REPL-33.
 is this WP's (arenas and change events), not the budgeter's.
 
 **From the REPL-08 done review** (`reviews/done-sweep/batch14-ruling-a.md` A2, N1). When the client replaces an entity's `pending` owner change, it does not remove the old `(old_at, net)` entry from `owner_due` (`client.rs`:1523). Fix when the file next changes (XS): `owner_due.remove(&(old_at, net))` when `pending` is replaced.
+
+**Built (review).**
+- **Arenas.** `src/client/history.rs`: one arena a tick of the ring (`tick % ring_ticks`), each its components and encodings; per entity a sorted deque of `(tick, place)`, reserved at the ring plus two when the entity first appears, so it never grows after. A tick that needs an arena whose tick left the ring reclaims it: a state there that is still its entity's newest moves to a kept store (pooled slots), and any other leaves its entity's index. A state is held while it is in the ring or is its entity's newest, as the spec says; one older than the ring is no longer kept as a baseline just because nothing newer reached the entity. `Staged` decodes into a reused `Decoded` (entities, components, bytes, the duplicate set and a delta's flags), and a `Spawn` applies a buffered state through a reused copy.
+- **Gate.** `tests/alloc.rs` `a_steady_client_receive_allocates_nothing`: 4 clients, 200 entities, 15 `Position` changes a tick in the world and 5 `Pose` changes routed to a test sink, 400 warm and 200 counted receives a client: **0** (it was 145 a receive; the history and its decode were all of them). Reported, not gated: a spawn and a despawn a tick, 30,788 in 800 receives; change events on for both components, 14,552 (each ECS event is a box). `steady_send_allocates_nothing` still reports 0 a receive.
+- **Change events.** `ReplicationClient::notify::<T>()` before the first `receive` (`NotifyClosed` after it, `ComponentNotRegistered` for a type not in the registry) turns on `NetReplicated<T> { entity, net, tick }` and `NetRemoved { entity, net, component, tick }` for `T`. They are held until the message that carried them has applied and dropped if it failed. A value counts when the world's changes (`apply` returns true), when a routed value's record changes, or on a `Spawn`; a removal counts when the proxy stays (a despawn sends `NetDespawned` only). `NetReplicated` is the spec's `Replicated<T>`: the derive trait has that name in the same crate. Test: `tests/notify.rs` `replicated_events_fire_on_change_only` (spawn, same value, new value, a stale state, removal, a despawn, and a client with none on), `notify_refuses_a_type_not_registered`.
+- **REPL-33's N5.** A buffered state the prune drops is remembered (at most 1,024 entities); a `Spawn` older than it, with nothing newer held, asks for full state in the same receive's `SnapshotNack` and counts `pruned_heals`. `tests/notify.rs` `a_spawn_older_than_a_pruned_state_asks_for_full_state`; `tests/delivery.rs` `the_client_heal_corrects_a_held_spawn_without_the_rule` shows it corrects REPL-33's case with the server rule off, so `without_the_rule_a_held_spawn_leaves_the_client_behind` turns the heal off too (`faults::set_pruned_heal_off`).
+- **REPL-08 N1.** A replaced pending owner change removes its old `owner_due` entry: `a_replaced_owner_change_leaves_the_queue`.
+- **Not taken up.** The sink record stays in `Sinks::records`, per entity and component, its bytes reused in place: a steady routed receive already allocates nothing, which the gate shows, so moving it into the index would change no count. The REPL-07 note on the server's gather (62 µs a tick) is untouched: it is server-side, and the client arenas do not reach it.
+- **Bench.** BENCH_PLACEHOLDER
+
 
 ### REPL-24 Owned entities in every snapshot
 

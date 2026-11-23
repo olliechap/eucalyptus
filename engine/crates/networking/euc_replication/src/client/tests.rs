@@ -715,3 +715,31 @@ fn the_last_spawn_batch_seq_is_refused() {
         "the join ends on the batch before the refused one"
     );
 }
+
+/// The REPL-08 done review's N1: a pending owner change that a later `Ownership` replaces
+/// leaves the queue, so only the change that stands is due.
+#[test]
+fn a_replaced_owner_change_leaves_the_queue() {
+    let (mut world, mut client, _, _) = setup();
+    let net = NetEntity::new(2, 0).unwrap();
+    let ownership = |tick: u64, owned: bool, at: u64| {
+        msg(|w| {
+            w.write_bits(u64::from(KIND_OWNERSHIP), 8).unwrap();
+            w.write_bits(tick, 64).unwrap();
+            w.write_bits(u64::from(net.to_bits()), 32).unwrap();
+            w.write_bool(owned).unwrap();
+            w.write_bits(at, 64).unwrap();
+        })
+    };
+    let mut report = ApplyReport::default();
+    for (tick, owned, at) in [(10, true, 30), (11, false, 40), (12, true, 50)] {
+        let m = ownership(tick, owned, at);
+        client.validate_event(&m).unwrap();
+        client.apply_event(&mut world, &m, &mut report).unwrap();
+    }
+    assert_eq!(report.ownership, 3);
+    assert_eq!(
+        client.owner_due.iter().copied().collect::<Vec<_>>(),
+        [(50, net)]
+    );
+}
