@@ -238,7 +238,14 @@ impl Workspace {
         paths.dedup_by(|a, b| a.0 == b.0);
         let mut files = Vec::new();
         for (path, special) in paths {
-            let (before, after) = if special || path_problem(&path).is_some() {
+            // A side over the scan limit is not read: the gate engine gates it unread (AGENT-18).
+            let oversized = !special
+                && path_problem(&path).is_none()
+                && (self.base_size(&path) > crate::gates::SCAN_MAX_BYTES
+                    || (!self.through_symlink(&path)
+                        && std::fs::metadata(self.path.join(&path))
+                            .is_ok_and(|meta| meta.len() > crate::gates::SCAN_MAX_BYTES)));
+            let (before, after) = if special || oversized || path_problem(&path).is_some() {
                 (None, None)
             } else {
                 let before = git(
@@ -257,9 +264,38 @@ impl Workspace {
                 path,
                 before,
                 after,
+                oversized,
             });
         }
         Ok(crate::gates::ChangeSet { files })
+    }
+
+    /// The size of `path` at the base commit, or 0 when it was not there.
+    fn base_size(&self, path: &str) -> u64 {
+        git(
+            &self.path,
+            &["cat-file", "-s", &format!("{}:{path}", self.base_commit)],
+        )
+        .ok()
+        .and_then(|out| String::from_utf8_lossy(&out).trim().parse().ok())
+        .unwrap_or(0)
+    }
+
+    /// What is left of `task`'s workspace when its worktree is gone: its `.base` file and its
+    /// branch, each named if there (AGENT-18). Either means the task had a workspace.
+    pub fn leftovers(repo: &Path, task: &str) -> Vec<String> {
+        let Ok((_, base_file)) = Self::at(repo, task) else {
+            return Vec::new();
+        };
+        let mut left = Vec::new();
+        if base_file.exists() {
+            left.push(base_file.display().to_string());
+        }
+        let branch = format!("refs/heads/{BRANCH_PREFIX}{task}");
+        if git(repo, &["rev-parse", "--verify", "--quiet", &branch]).is_ok() {
+            left.push(format!("branch {BRANCH_PREFIX}{task}"));
+        }
+        left
     }
 
     /// Whether a folder on the way to `path`, or the file itself, is a symlink on disk.

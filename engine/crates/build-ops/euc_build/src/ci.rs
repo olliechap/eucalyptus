@@ -351,6 +351,16 @@ pub fn affected_crates(members: &[Member], changed: &[String]) -> Option<BTreeSe
             .max_by_key(|m| m.dir.len())?;
         hit.insert(owner.name.clone());
     }
+    // A changed manifest reaches xtask, whose test checks every manifest reads as Cargo reads
+    // it: the reader never errors, so that test is the only catch for a shape it misreads
+    // (BUILD-23).
+    if changed
+        .iter()
+        .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+        && members.iter().any(|m| m.name == "xtask")
+    {
+        hit.insert("xtask".to_string());
+    }
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for member in members {
         for dep in &member.deps {
@@ -612,6 +622,23 @@ mod tests {
             dir: format!("engine/crates/{name}"),
             deps: deps.iter().map(|d| d.to_string()).collect(),
         }
+    }
+
+    /// BUILD-23: a changed member manifest under `--affected` selects xtask.
+    #[test]
+    fn a_changed_manifest_selects_xtask() {
+        let members = [
+            member("euc_math", &[]),
+            member("xtask", &[]),
+            member("euc_ui", &[]),
+        ];
+        let hit =
+            affected_crates(&members, &["engine/crates/euc_math/Cargo.toml".to_string()]).unwrap();
+        assert!(hit.contains("euc_math") && hit.contains("xtask"), "{hit:?}");
+        assert!(!hit.contains("euc_ui"));
+        let source =
+            affected_crates(&members, &["engine/crates/euc_math/src/lib.rs".to_string()]).unwrap();
+        assert!(!source.contains("xtask"), "{source:?}");
     }
 
     #[test]

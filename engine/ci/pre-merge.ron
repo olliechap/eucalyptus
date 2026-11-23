@@ -53,9 +53,10 @@
         // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
         (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
         (name: "determinism", step: Xtask(["determinism"])),
-        // euc_memory's library tests under Miri on the nightly xtask pins, skipped when it is not
-        // installed; the virtual-memory tests are left out, since Miri has no PROT_NONE (MEM-10).
-        // Then euc_kernel's scoped-job tests, whose jobs borrow through an erased lifetime (KERN-03).
+        // euc_memory's library tests under Miri on the nightly xtask pins, the virtual-memory tests
+        // on its heap backend (MEM-15); then euc_kernel's scoped-job tests, whose jobs borrow
+        // through an erased lifetime (KERN-03), and euc_ecs's chunk tests (ECS-29). With Miri not
+        // installed the step skips, unless the change touches those paths or the pin (MEM-17).
         (name: "miri", step: Xtask(["miri"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),

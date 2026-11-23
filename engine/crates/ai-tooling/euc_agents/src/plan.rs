@@ -243,8 +243,34 @@ impl LayerMap {
         }
     }
 
+    /// Reads a map, refusing one that breaks [`Self::check`].
     pub fn from_ron(text: &str) -> Result<Self, String> {
-        ron::from_str(text).map_err(|e| e.to_string())
+        let map: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        map.check()?;
+        Ok(map)
+    }
+
+    /// The map's own rule, which every reader applies through [`Self::from_ron`],
+    /// [`Self::load`] or the workspace's layer check (BUILD-25): a peer edge joins two crates on
+    /// one layer. An edge down a layer needs no peer, and an edge up one is never allowed, so a
+    /// peer across two layers is refused, not read as either.
+    pub fn check(&self) -> Result<(), String> {
+        let across: Vec<String> = self
+            .peers
+            .iter()
+            .filter_map(|(a, b)| match (self.layers.get(a), self.layers.get(b)) {
+                (Some(la), Some(lb)) if la != lb => Some(format!(
+                    "peer edge {a} (L{la}) -> {b} (L{lb}) joins two layers; a peer edge joins two \
+                     crates on one layer"
+                )),
+                _ => None,
+            })
+            .collect();
+        if across.is_empty() {
+            Ok(())
+        } else {
+            Err(across.join("\n"))
+        }
     }
 
     /// The map as RON, without the comments the file keeps.

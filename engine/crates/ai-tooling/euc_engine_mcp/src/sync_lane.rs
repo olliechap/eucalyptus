@@ -8,7 +8,9 @@
 //! then the only place those closures run, with the world at a tick boundary. Each drain runs
 //! calls in arrival order until the budget is spent, and always at least one, so a slow call
 //! cannot starve the queue; the rest wait for the next frame. A call whose caller stopped
-//! waiting (timed out or dropped its [`SyncTicket`]) is skipped, never run late.
+//! waiting (timed out or dropped its [`SyncTicket`]) before the drain claimed it is skipped,
+//! never run late; a call the drain claimed first runs, and its caller waits for that outcome
+//! (MCP-28). One state word per call decides which side won, by compare-exchange.
 //!
 //! In-process headless sessions do not use the lane: they are paused between steps, and a
 //! paused session may be touched from the server's thread (invariant 1).
@@ -18,7 +20,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -33,11 +35,16 @@ pub type CallResult = Result<ToolOutput, ToolError>;
 
 type Call<W> = Box<dyn FnOnce(&mut W) -> CallResult + Send>;
 
+/// A call's state word: queued, then either claimed by a drain or withdrawn by its caller,
+/// whichever compare-exchange wins (MCP-28).
+const QUEUED: u8 = 0;
+const CLAIMED: u8 = 1;
+const WITHDRAWN: u8 = 2;
+
 struct Pending<W> {
     call: Call<W>,
     reply: Sender<CallResult>,
-    /// Cleared when the caller stops waiting.
-    wanted: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 }
 
 type Queue<W> = Arc<Mutex<VecDeque<Pending<W>>>>;
@@ -128,7 +135,11 @@ impl<W: Send + 'static> SyncLane<W> {
             };
             // The world runs the call with the queue unlocked, so callers can keep queueing.
             drop(queue);
-            if !pending.wanted.load(Ordering::Acquire) {
+            if pending
+                .state
+                .compare_exchange(QUEUED, CLAIMED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
                 report.abandoned += 1;
                 continue;
             }
@@ -160,16 +171,20 @@ impl<W> Clone for SyncHandle<W> {
 }
 
 impl<W> SyncHandle<W> {
-    /// Queues `call` for the next `AgentSync` phase.
+    /// Queues `call` for the next `AgentSync` phase. Calls their callers withdrew are pruned
+    /// first, so with no frame running the queue holds only calls someone still waits for
+    /// (MCP-28).
     pub fn submit(&self, call: impl FnOnce(&mut W) -> CallResult + Send + 'static) -> SyncTicket {
         let (reply, result) = channel();
-        let wanted = Arc::new(AtomicBool::new(true));
-        lock(&self.queue).push_back(Pending {
+        let state = Arc::new(AtomicU8::new(QUEUED));
+        let mut queue = lock(&self.queue);
+        queue.retain(|pending| pending.state.load(Ordering::Acquire) != WITHDRAWN);
+        queue.push_back(Pending {
             call: Box::new(call),
             reply,
-            wanted: Arc::clone(&wanted),
+            state: Arc::clone(&state),
         });
-        SyncTicket { result, wanted }
+        SyncTicket { result, state }
     }
 
     /// Queues `call` and waits up to `timeout` for a frame to run it.
@@ -185,7 +200,7 @@ impl<W> SyncHandle<W> {
 /// A queued call's result, once a frame ran it. Dropping the ticket withdraws the call.
 pub struct SyncTicket {
     result: Receiver<CallResult>,
-    wanted: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 }
 
 impl SyncTicket {
@@ -194,14 +209,35 @@ impl SyncTicket {
         self.result.try_recv().ok()
     }
 
-    /// Waits up to `timeout`. On a timeout the call is withdrawn, so it never runs late.
+    /// Withdraws the call if no drain has claimed it. False once a drain has: the call runs,
+    /// or has run, and its result is on the way.
+    fn withdraw(&self) -> bool {
+        match self
+            .state
+            .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(state) => state == WITHDRAWN,
+        }
+    }
+
+    /// Waits up to `timeout` for a frame to start the call. On a timeout a call no drain has
+    /// claimed is withdrawn and never runs. A call a drain claimed before the timeout runs, and
+    /// this waits for its real outcome however long it takes, so a caller that retries after a
+    /// timeout never applies a call twice (MCP-28).
     pub fn wait(self, timeout: Duration) -> CallResult {
         match self.result.recv_timeout(timeout) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(ToolError::failed(format!(
+            Err(RecvTimeoutError::Timeout) if self.withdraw() => Err(ToolError::failed(format!(
                 "the world did not reach its AgentSync phase within {} ms; is it running?",
                 timeout.as_millis()
             ))),
+            // Claimed: the call is running now. A drain that panics in it drops the reply.
+            Err(RecvTimeoutError::Timeout) => self.result.recv().unwrap_or_else(|_| {
+                Err(ToolError::failed(
+                    "the world stopped while running the call",
+                ))
+            }),
             Err(RecvTimeoutError::Disconnected) => Err(ToolError::failed(
                 "the world stopped before running the call",
             )),
@@ -211,7 +247,7 @@ impl SyncTicket {
 
 impl Drop for SyncTicket {
     fn drop(&mut self) {
-        self.wanted.store(false, Ordering::Release);
+        self.withdraw();
     }
 }
 
@@ -331,7 +367,69 @@ mod tests {
         assert!(err.to_string().contains("AgentSync"), "{err}");
         let mut world = 0;
         let report = lane.drain(&mut world);
-        assert_eq!((report.ran, report.abandoned, world), (0, 2, 0));
+        // The second submit pruned the first, dropped, call; the drain skips the timed-out one.
+        assert_eq!((report.ran, report.abandoned, world), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_call_running_across_its_timeout_reports_its_outcome_and_runs_once() {
+        let lane = Arc::new(SyncLane::<u32>::new(1_000));
+        let handle = lane.handle();
+        let (started_tx, started) = channel();
+        let (release, release_rx) = channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let ticket = handle.submit(move |world: &mut u32| {
+            started_tx.send(()).unwrap();
+            // Block until the caller's timeout has passed.
+            lock(&release_rx).recv().unwrap();
+            *world += 1;
+            Ok(json!(*world).into())
+        });
+        let drainer = {
+            let lane = Arc::clone(&lane);
+            std::thread::spawn(move || {
+                let mut world = 0;
+                let report = lane.drain(&mut world);
+                (report, world)
+            })
+        };
+        started.recv().unwrap();
+        let waiter = std::thread::spawn(move || ticket.wait(Duration::from_millis(20)));
+        std::thread::sleep(Duration::from_millis(60));
+        release.send(()).unwrap();
+        let outcome = waiter
+            .join()
+            .unwrap()
+            .expect("the real outcome, not a timeout");
+        assert_eq!(outcome.value, 1);
+        let (report, world) = drainer.join().unwrap();
+        assert_eq!((report.ran, report.abandoned, world), (1, 0, 1));
+        assert!(lane.is_empty());
+    }
+
+    #[test]
+    fn timed_out_calls_with_no_frame_running_leave_the_queue_bounded() {
+        let lane = SyncLane::<u32>::new(1_000);
+        let handle = lane.handle();
+        for _ in 0..100 {
+            let err = handle
+                .call(
+                    |world: &mut u32| {
+                        *world += 1;
+                        Ok(json!(null).into())
+                    },
+                    Duration::from_millis(0),
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("AgentSync"), "{err}");
+        }
+        assert!(lane.len() <= 1, "{} calls queued", lane.len());
+        let live = handle.submit(|world: &mut u32| Ok(json!(*world).into()));
+        assert_eq!(lane.len(), 1, "only the live call is left");
+        let mut world = 0;
+        let report = lane.drain(&mut world);
+        assert_eq!((report.ran, world), (1, 0));
+        assert!(live.try_take().is_some());
     }
 
     #[test]

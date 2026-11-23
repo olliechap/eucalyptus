@@ -606,6 +606,54 @@ fn process_sessions_share_the_session_cap() {
     assert!(full.contains("8 sessions are open"), "{full}");
 }
 
+#[test]
+fn registries_from_one_config_share_the_child_budget() {
+    let root = project("budget");
+    let (exe, _) = built();
+    let mut config = ProcessConfig::load(&root, exe.clone());
+    config.pool_size = 0;
+    config.budget = euc_engine_mcp::ChildBudget::new(3);
+    // As `serve --http` does for two MCP sessions: two registries from one config.
+    let mut first = process_registry(&root, Grants::all(), config.clone()).unwrap();
+    let mut second = process_registry(&root, Grants::all(), config.clone()).unwrap();
+    let mut opened = Vec::new();
+    for which in [0, 0, 1] {
+        let registry = if which == 0 { &mut first } else { &mut second };
+        let session = call(registry, "session_open", json!({ "mode": "process" })).unwrap();
+        opened.push(session["session"].as_str().unwrap().to_string());
+    }
+    assert_eq!(config.budget.used(), 3);
+    let full = call(&mut second, "session_open", json!({ "mode": "process" })).unwrap_err();
+    assert!(full.contains("3 session children"), "{full}");
+    // In-process sessions take no child, so they still open.
+    call(&mut second, "session_open", json!({})).unwrap();
+    // A closed session's child gives its place back (a pool of 0 keeps none warm).
+    call(&mut first, "session_close", json!({ "session": opened[0] })).unwrap();
+    assert_eq!(config.budget.used(), 2);
+    call(&mut second, "session_open", json!({ "mode": "process" })).unwrap();
+    drop(first);
+    drop(second);
+    assert_eq!(config.budget.used(), 0, "every child gave its place back");
+}
+
+#[test]
+fn warm_children_leave_room_for_live_sessions() {
+    let root = project("budget_warm");
+    let (exe, _) = built();
+    let mut config = ProcessConfig::load(&root, exe.clone());
+    config.pool_size = 64;
+    let mut registry = process_registry(&root, Grants::all(), config.clone()).unwrap();
+    call(&mut registry, "session_open", json!({ "mode": "process" })).unwrap();
+    let max = euc_engine_mcp::MAX_CHILDREN;
+    let used = config.budget.used();
+    assert!(
+        used < max,
+        "{used} of {max}: warm children took every place"
+    );
+    // Eight live sessions and a UDP session's 33 children always fit.
+    assert!(max - used + 1 >= 8 + 33, "{used} of {max}");
+}
+
 /// Seconds the test clock runs ahead of the system's.
 static AHEAD_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -762,6 +810,12 @@ fn a_replayed_log_runs_only_session_tools() {
     let mut registry = engine_registry(&root, replay_grants(&call_log)).unwrap();
     let refused = replay_calls(&mut registry, &call_log, &json!({})).unwrap_err();
     assert!(refused.contains("call 0 (tasks_create)"), "{refused}");
+    // Refused for the permission, not only for the `session` argument its schema does not take
+    // (MCP-30): under every grant the same call is refused by its schema instead.
+    assert!(
+        refused.contains("needs the `") && refused.contains("permission"),
+        "{refused}"
+    );
     // Whatever the registry grants, only the two opening tools open a replay.
     let mut all = engine_registry(&root, Grants::all()).unwrap();
     let refused =

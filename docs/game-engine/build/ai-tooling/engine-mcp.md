@@ -1160,7 +1160,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-05 | todo |
+| P4m | S | MCP-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-05 done ruling (`reviews/done-sweep/batch6-ruling-a.md` A5a).
 - A call can run after its caller was told it timed out. `SyncTicket::wait`
@@ -1178,6 +1178,8 @@ Still open:
 timed-out calls with no frame running leave the queue bounded.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sync lane).
+
+**Built (review).** Each queued call has one state word (queued, claimed, withdrawn) that the drain and the waiter change by compare-exchange. A drain runs only a call it claimed; a waiter that times out withdraws a call no drain has claimed, and otherwise waits for the claimed call's real outcome, so a call that started never reports a timeout and a retry never applies it twice. A drain that panics in a call drops its reply, and the waiter reports that the world stopped. `submit` prunes withdrawn calls first, so with no frame running the queue holds only calls someone still waits for. `SyncTicket::wait`'s doc and the module doc say which calls never run. Tests in `sync_lane.rs`: `a_call_running_across_its_timeout_reports_its_outcome_and_runs_once` (the call blocks past a 20 ms timeout; the caller gets its value, and it ran once) and `timed_out_calls_with_no_frame_running_leave_the_queue_bounded` (100 timed-out calls leave at most one entry). `abandoned_calls_never_run` now counts one abandoned call, since the second submit pruned the first.
 
 ### MCP-29 HTTP: read requests off the serving thread
 
@@ -1214,7 +1216,7 @@ fake listener, a connection error leaves `serve` serving and a listener error st
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-04, MCP-06 | todo |
+| P4m | S | MCP-04, MCP-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the review of #528 (`reviews/mcp06-nav12-pr528-review.md`
 Y7 and Y5). MCP-06 capped process sessions at 8 per registry, but `serve --http` builds one
@@ -1234,11 +1236,13 @@ properties), so the test passes under `Grants::all()`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions, transports). Read
 alongside MCP-04's M2 by its reviewer.
 
+**Built (review).** Built the budget, not only the doc. `ProcessConfig` carries a `ChildBudget` (a shared count with a maximum, `MAX_CHILDREN` = 64) that every registry made from the config or its clones shares. Every session child holds a `ChildPermit` that gives its place back when the child is dropped, after the child is stopped: a live session's child takes one place or the open is refused with the count; a warm child takes one only while 41 places stay free (8 live sessions and a UDP session's server and 32 clients), so warm pools cannot starve live sessions; a UDP session takes 1 + clients places before any child starts. `serve --http`'s `Maker` makes the config once and passes it to each MCP session's registry through the new `serve_registry_with`, so the server as a whole runs at most 64 session children. `MAX_SESSIONS` (8) stays per registry, and its doc and the module spec now say so: over HTTP it is per MCP session. Tests in `tests/process.rs`: `registries_from_one_config_share_the_child_budget` (two registries, a budget of 3: the fourth process session is refused, an in-process one still opens, a close frees a place, and dropping both registries returns every place) and `warm_children_leave_room_for_live_sessions` (a pool size of 64 leaves room for 8 live sessions and a UDP session). `a_replayed_log_runs_only_session_tools` now asserts that the refused call names the missing permission.
+
 ### MCP-31 Resource store reads by range and robust paging
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MCP-07 | todo |
+| P4m | S | MCP-07 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-07 ruling (`reviews/done-sweep/batch12-ruling-a.md` A4). `read_range` seeks and
 reads the range, not `fs::read` of the whole file per page; file names keep a per-kind name rather
@@ -1250,6 +1254,8 @@ progress on a multi-byte boundary.
 directory survive each other's sweep; a page cut inside a UTF-8 sequence still advances.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (resources).
+
+**Built (review).** `Resources::read_range` seeks to the range and reads only it from a store on disk; a store in memory slices as before. A resource's file is named by its kind, hex-encoded, and its hash, so two kinds with one hash keep their own files. A store on disk holds `.lock` in its directory locked (`File::try_lock`) while it lives: `sweep_stale` skips a directory whose lock is held, however old, and `on_disk` refuses a directory another live store holds. `resource_read`'s `offset` is a 64-bit count (`i64`, refused below 0). A text page ends on a character boundary by `valid_up_to`; a limit shorter than the first character takes that character whole, an offset inside a character starts at the next one, and bytes that are not UTF-8 advance one at a time, so every page moves on. Tests: `euc_agent_surface/tests/resource_pages.rs::a_large_resource_is_read_one_page_at_a_time` (64 pages of a 64 MiB resource, with `CountingAllocator`: the largest allocation is at most two pages), `resources::tests::two_kinds_with_one_hash_keep_their_own_files`, `a_live_store_survives_another_servers_sweep` (Unix), and in `euc_engine_mcp` `resources::tests::a_page_cut_inside_a_character_still_advances` (limits 1, 2 and 3 over a, é, €, an emoji and b) and `an_offset_past_u32_is_taken`.
 
 ### MCP-32 The typed client bounds a server's replies
 

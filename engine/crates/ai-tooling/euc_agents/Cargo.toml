@@ -12,6 +12,8 @@ side = "tool"
 ships = false
 
 [dependencies]
+# The digest of a reviewed diff, checked again at done (AGENT-18).
+blake3 = { workspace = true }
 euc_asset_db = { workspace = true }
 euc_reflect = { workspace = true }
 # The approval gate engine reads public items and `unsafe` from changed sources (AGENT-05).
