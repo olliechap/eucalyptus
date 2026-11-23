@@ -206,7 +206,8 @@ fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
     let cur = px.cur_clip.xy / px.cur_clip.w;
     let prev = px.prev_clip.xy / px.prev_clip.w;
     out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
-    out.ids = (px.ids.x + 1u) | (min(px.ids.y, 15u) << 28u);
+    // `ids.y` is the LOD, with a fading instance's share above it (GEOM-25).
+    out.ids = (px.ids.x + 1u) | (min(px.ids.y & 0xffu, 15u) << 28u);
     return out;
 }
 "#;
@@ -231,7 +232,7 @@ struct MatVsOut {
 };
 
 fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, uv1: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     var out: MatVsOut;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
     out.cur_clip = out.clip;
@@ -241,7 +242,8 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     out.uv1 = uv1;
     out.tangent = tangent;
     out.world = world;
-    out.ids = vec2<u32>(slot, entry >> 28u);
+    // The LOD, and the impostor's share of a fading instance above it (GEOM-25).
+    out.ids = vec2<u32>(slot, draw_lod(entry) | (draw_fade(entry) << 8u));
     // Instances of other materials: outside every view, dropped before raster.
     if (instance_info[slot].y != u_mat.header.x) {
         out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -259,7 +261,7 @@ fn vs_material_static(
     @location(4) uv1: vec2<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, uv1, instance_tangent(slot, tangent));
 }
 
@@ -275,7 +277,7 @@ fn vs_material_skinned(
     @location(6) tangent: vec4<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     let base = instance_info[slot].w;
     var local = position;
     var prev_local = position;
@@ -315,6 +317,10 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
 }
 
 fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
+    // A fading instance's mesh leaves the impostor's pixels (GEOM-25).
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
     var px: MatPixel;
     px.ids = in.ids;
     px.cur_clip = in.cur_clip;
