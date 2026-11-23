@@ -13,6 +13,10 @@ ships = true
 
 [dependencies]
 blake3 = { workspace = true }
+# The proc DDC (PROC-04): node results in the derived-data cache, zstd-compressed through the
+# engine's one wrapper. Both are L0 and ship already.
+euc_compress = { workspace = true }
+euc_ddc = { workspace = true }
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }

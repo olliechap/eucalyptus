@@ -10,7 +10,8 @@
 //! lattice ([`GridRect`], [`TileKey`]) generation is laid out on (PROC-01), and the compiler
 //! ([`compile`]), which checks a graph against the registry and orders it for evaluation
 //! (PROC-02), and the tiled [`Evaluator`], which runs a compiled graph over a region on kernel
-//! jobs with an in-memory [`ProcCache`] (PROC-03), and the first of the node library in [`nodes`]: noise, remaps,
+//! jobs with an in-memory [`ProcCache`] (PROC-03) and, for offline runs, the derived-data cache
+//! behind it ([`ProcDdc`], PROC-04), and the first of the node library in [`nodes`]: noise, remaps,
 //! blends, terraces and slope, curvature and distance masks (PROC-05). [`gate`] is the tiling
 //! check every node must pass.
 //!
@@ -25,6 +26,7 @@
 
 mod compile;
 mod context;
+mod ddc;
 mod domain;
 mod error;
 mod evaluator;
@@ -44,6 +46,7 @@ pub use compile::{
     MAX_HALO_SAMPLES,
 };
 pub use context::{EvalMode, GenContext};
+pub use ddc::{ProcDdc, ProcDdcStats, PROC_DDC_STEP, PROC_DDC_VERSION};
 pub use domain::{GridRect, TileKey};
 pub use error::ProcError;
 pub use evaluator::{

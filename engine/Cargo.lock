@@ -1799,6 +1799,8 @@ name = "euc_procgen"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "euc_compress",
+ "euc_ddc",
  "euc_kernel",
  "euc_math",
  "euc_reflect",

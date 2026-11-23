@@ -261,7 +261,12 @@ fn a_second_run_comes_from_the_cache_and_a_change_recomputes_only_what_reads_it(
         )
         .expect("runs");
     assert_eq!(second.stats.computed(), 0);
-    assert_eq!(second.stats.cache_hits(), first.stats.computed());
+    // Every piece of the output node was a hit, so nothing upstream was run or loaded
+    // (PROC-04): the run touched exactly the output node's pieces.
+    let output_pieces = first.stats.nodes.last().expect("stats").pieces;
+    assert_eq!(second.stats.nodes.len(), 1);
+    assert_eq!(second.stats.nodes[0].node, NodeStableId(6));
+    assert_eq!(second.stats.cache_hits(), u64::from(output_pieces));
     assert_same(&second, &first, "cached");
 
     // Change the second blur: nodes 1 to 4 come from the cache, 5 and 6 are computed. The

@@ -6,7 +6,12 @@
 //! parallel. A piece's inputs are stitched from the pieces upstream that cover it plus the
 //! node's halo, so a node never sees a tile edge. Results are memoised in a [`ProcCache`]
 //! keyed by everything they depend on, so a second run, or a run after a change downstream,
-//! computes only what changed.
+//! computes only what changed. An offline run with a [`ProcDdc`] also reads pieces from and
+//! writes them to the derived-data cache, so a later process or another machine gets them too.
+//!
+//! Before anything runs, the run looks pieces up from the requested outputs upstream: a node
+//! whose readers found every piece they need in a cache is not run or loaded at all, so a warm
+//! run reads only the outputs asked for.
 //!
 //! The output does not depend on the tile size, the worker count or the order jobs finish in:
 //! each piece is a pure function of its inputs, results are stored by index, and the first
@@ -20,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use euc_kernel::JobSystem;
 use euc_reflect::settings::SettingValue;
 
+use crate::ddc::ProcDdc;
 use crate::field::MAX_FIELD_SAMPLES;
 use crate::{
     CompiledGraph, CompiledNode, EvalMode, Field, GenContext, GridRect, InputSource, NodeInputs,
@@ -107,12 +113,15 @@ pub struct NodeStats {
     pub node: NodeStableId,
     /// Pieces of this node the run needed.
     pub pieces: u32,
-    /// How many of them came from the cache.
+    /// How many of them came from a cache, in memory or the derived-data cache.
     pub cache_hits: u32,
+    /// How many of the cache hits came from the derived-data cache ([`ProcDdc`]).
+    pub ddc_hits: u32,
 }
 
-/// What a run did, node by node in evaluation order (nodes the outputs do not depend on are
-/// left out).
+/// What a run did, node by node in evaluation order. Nodes the outputs do not depend on are
+/// left out, and so are nodes no piece computed in the run reads: when every piece of the
+/// requested outputs comes from a cache, only their nodes are listed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenStats {
     pub nodes: Vec<NodeStats>,
@@ -127,12 +136,17 @@ impl GenStats {
             .sum()
     }
 
-    /// Pieces taken from the cache.
+    /// Pieces taken from a cache.
     pub fn cache_hits(&self) -> u64 {
         self.nodes
             .iter()
             .map(|node| u64::from(node.cache_hits))
             .sum()
+    }
+
+    /// Pieces taken from the derived-data cache.
+    pub fn ddc_hits(&self) -> u64 {
+        self.nodes.iter().map(|node| u64::from(node.ddc_hits)).sum()
     }
 }
 
@@ -267,8 +281,19 @@ impl ProcCache {
     }
 }
 
-/// What running a piece gives: its outputs, and whether they came from the cache.
-type PieceResult = Result<(Arc<NodeOutputs>, bool), ProcError>;
+/// Where a piece's outputs came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Computed,
+    Memory,
+    Ddc,
+}
+
+/// A piece's outputs and where they came from.
+type Sourced = (Arc<NodeOutputs>, Source);
+
+/// What running a piece gives.
+type PieceResult = Result<Sourced, ProcError>;
 
 /// One job: a node over one rectangle.
 #[derive(Clone, Copy)]
@@ -318,6 +343,7 @@ pub struct Evaluator<'r> {
     registry: &'r NodeRegistry,
     cache: ProcCache,
     config: EvalConfig,
+    ddc: Option<Arc<ProcDdc>>,
 }
 
 impl<'r> Evaluator<'r> {
@@ -326,11 +352,24 @@ impl<'r> Evaluator<'r> {
             registry,
             cache,
             config,
+            ddc: None,
         }
+    }
+
+    /// The evaluator with a derived-data cache behind its memory cache. Offline runs read a
+    /// piece from it before computing the piece and write every piece they compute; runtime
+    /// runs never touch it.
+    pub fn with_ddc(mut self, ddc: Arc<ProcDdc>) -> Self {
+        self.ddc = Some(ddc);
+        self
     }
 
     pub fn cache(&self) -> &ProcCache {
         &self.cache
+    }
+
+    pub fn ddc(&self) -> Option<&Arc<ProcDdc>> {
+        self.ddc.as_ref()
     }
 
     pub fn config(&self) -> EvalConfig {
@@ -466,14 +505,56 @@ impl<'r> Evaluator<'r> {
             nodes.push(Some(implementation));
         }
 
-        // Run: sources first; one node's pieces in parallel.
-        let mut stats = GenStats::default();
-        for index in 0..graph.nodes().len() {
+        // Look up: from the requested outputs upstream, take every piece a cache holds. A node
+        // is wanted when a requested pin is on it or a wanted node reads it and has a piece no
+        // cache holds; nodes that are not wanted neither run nor load.
+        let count = graph.nodes().len();
+        let mut wanted = vec![false; count];
+        for pin in &request.outputs {
+            wanted[graph.output(pin)?.node] = true;
+        }
+        let mut found: Vec<Vec<Option<Sourced>>> = vec![Vec::new(); count];
+        for index in (0..count).rev() {
             let Some(plan) = &plans[index] else { continue };
+            if !wanted[index] {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(ProcError::Cancelled);
+            }
+            let node = &graph.nodes()[index];
+            let slots: Vec<Mutex<Option<Sourced>>> =
+                plan.pieces.iter().map(|_| Mutex::new(None)).collect();
+            jobs.parallel_for(0..plan.pieces.len(), 1, |at| {
+                let piece = plan.pieces[at];
+                let key = cache_key(graph, node, piece, request, &plan.domain);
+                *lock(&slots[at]) = self.lookup(node, piece, &key, !runtime);
+            });
+            let hits: Vec<_> = slots
+                .into_iter()
+                .map(|slot| slot.into_inner().unwrap_or_else(PoisonError::into_inner))
+                .collect();
+            if hits.iter().any(Option::is_none) {
+                for source in node.inputs.iter().flatten() {
+                    wanted[source.node] = true;
+                }
+            }
+            found[index] = hits;
+        }
+
+        // Run: sources first; the pieces of one node no cache held, in parallel.
+        let mut stats = GenStats::default();
+        for index in 0..count {
+            let Some(plan) = &plans[index] else { continue };
+            if !wanted[index] {
+                continue;
+            }
             let node = &graph.nodes()[index];
             let implementation = nodes[index].expect("planned nodes have an implementation");
+            let found = std::mem::take(&mut found[index]);
+            let missing: Vec<usize> = (0..found.len()).filter(|at| found[*at].is_none()).collect();
             let slots: Vec<Mutex<Option<PieceResult>>> =
-                plan.pieces.iter().map(|_| Mutex::new(None)).collect();
+                missing.iter().map(|_| Mutex::new(None)).collect();
             let run_piece = |at: usize| {
                 let result = if cancel.is_cancelled() {
                     Err(ProcError::Cancelled)
@@ -482,29 +563,38 @@ impl<'r> Evaluator<'r> {
                         graph,
                         node,
                         implementation,
-                        plan.pieces[at],
+                        plan.pieces[missing[at]],
                         &plans,
                         request,
                     )
                 };
                 *lock(&slots[at]) = Some(result);
             };
-            jobs.parallel_for(0..plan.pieces.len(), 1, run_piece);
+            jobs.parallel_for(0..missing.len(), 1, run_piece);
 
-            let mut results = Vec::with_capacity(slots.len());
-            let mut hits = 0;
-            for slot in slots {
-                let (outputs, hit) = slot
-                    .into_inner()
+            // Results in piece order, so the first error is the first piece's, whatever ran
+            // first.
+            let mut computed = slots.into_iter().map(|slot| {
+                slot.into_inner()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .expect("every piece ran")?;
-                hits += u32::from(hit);
+                    .expect("every piece ran")
+            });
+            let mut results = Vec::with_capacity(found.len());
+            let (mut hits, mut ddc_hits) = (0, 0);
+            for hit in found {
+                let (outputs, source) = match hit {
+                    Some(hit) => hit,
+                    None => computed.next().expect("one result per missing piece")?,
+                };
+                hits += u32::from(source != Source::Computed);
+                ddc_hits += u32::from(source == Source::Ddc);
                 results.push(outputs);
             }
             stats.nodes.push(NodeStats {
                 node: node.id,
                 pieces: results.len() as u32,
                 cache_hits: hits,
+                ddc_hits,
             });
             plans[index].as_mut().expect("planned").results = results;
         }
@@ -519,7 +609,28 @@ impl<'r> Evaluator<'r> {
         Ok(GenOutput { outputs, stats })
     }
 
-    /// One piece: from the cache, or computed and stored. The flag is true for a cache hit.
+    /// A piece from the memory cache, or from the derived-data cache on an offline run. An
+    /// entry whose pins do not match what the node declares is a miss.
+    fn lookup(
+        &self,
+        node: &CompiledNode,
+        piece: Piece,
+        key: &[u8; 32],
+        offline: bool,
+    ) -> Option<Sourced> {
+        if let Some(outputs) = self.cache.get(key) {
+            return Some((outputs, Source::Memory));
+        }
+        let ddc = self.ddc.as_ref().filter(|_| offline)?;
+        let outputs = ddc.get(key)?;
+        check_outputs(node, &outputs, piece.rect).ok()?;
+        let outputs = Arc::new(outputs);
+        self.cache.insert(*key, Arc::clone(&outputs));
+        Some((outputs, Source::Ddc))
+    }
+
+    /// One piece computed, then stored in the memory cache and, on an offline run, the
+    /// derived-data cache.
     fn piece(
         &self,
         graph: &CompiledGraph,
@@ -534,9 +645,6 @@ impl<'r> Evaluator<'r> {
             .expect("a running node is planned")
             .domain;
         let key = cache_key(graph, node, piece, request, &domain);
-        if let Some(outputs) = self.cache.get(&key) {
-            return Ok((outputs, true));
-        }
         let reads = piece.rect.expand(node.halo);
         let mut values: Vec<Option<PinData>> = Vec::with_capacity(node.inputs.len());
         for source in &node.inputs {
@@ -577,9 +685,16 @@ impl<'r> Evaluator<'r> {
             failed(format!("panicked: {message}"))
         })??;
         check_outputs(node, &outputs, piece.rect).map_err(failed)?;
+        if let Some(ddc) = self
+            .ddc
+            .as_ref()
+            .filter(|_| request.mode == EvalMode::Offline)
+        {
+            ddc.put(&key, &outputs);
+        }
         let outputs = Arc::new(outputs);
         self.cache.insert(key, Arc::clone(&outputs));
-        Ok((outputs, false))
+        Ok((outputs, Source::Computed))
     }
 }
 
