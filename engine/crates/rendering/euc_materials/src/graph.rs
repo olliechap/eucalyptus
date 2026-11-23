@@ -38,6 +38,8 @@ pub enum MaterialDomain {
     /// What one pixel of a view becomes, from the scene's colour and depth: post draws it over
     /// the view's HDR before the grade (MAT-17).
     PostProcess,
+    /// One pixel of a UI quad, from its uv and tint: the UI renderer draws it in its place in
+    /// the draw list, unlit and blended (MAT-18).
     Ui,
     /// A fragment stage fed by a caller's particle vertex stage, drawn in the caller's pass
     /// (MAT-07).
@@ -48,7 +50,7 @@ pub enum MaterialDomain {
 
 impl MaterialDomain {
     /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain,
-    /// PostProcess.
+    /// PostProcess, Ui.
     pub fn is_built(self) -> bool {
         matches!(
             self,
@@ -59,6 +61,7 @@ impl MaterialDomain {
                 | MaterialDomain::Particle
                 | MaterialDomain::Terrain
                 | MaterialDomain::PostProcess
+                | MaterialDomain::Ui
         )
     }
 
@@ -68,7 +71,7 @@ impl MaterialDomain {
     }
 
     /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle,
-    /// Terrain, PostProcess.
+    /// Terrain, PostProcess, Ui.
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
@@ -79,6 +82,7 @@ impl MaterialDomain {
                 | MaterialDomain::Particle
                 | MaterialDomain::Terrain
                 | MaterialDomain::PostProcess
+                | MaterialDomain::Ui
         )
     }
 
@@ -89,10 +93,10 @@ impl MaterialDomain {
     }
 
     /// Drawn in another module's pass, which binds groups 1 and 2 and may still hold this
-    /// frame's bind group when an instance is removed: the staged domains and PostProcess. Its
-    /// modules have no scene group.
+    /// frame's bind group when an instance is removed: the staged domains, PostProcess and Ui.
+    /// Its modules have no scene group.
     pub fn is_caller_drawn(self) -> bool {
-        self.is_staged() || self == MaterialDomain::PostProcess
+        self.is_staged() || matches!(self, MaterialDomain::PostProcess | MaterialDomain::Ui)
     }
 
     pub fn name(self) -> String {
@@ -214,8 +218,9 @@ pub enum NodeOp {
     ViewDirection,
     /// Seconds since the renderer started.
     Time,
-    /// The particle's colour from its vertex stage: outputs `rgba`, `rgb`, `a`. White (1, 1, 1, 1)
-    /// outside the particle domain.
+    /// The particle's colour from its vertex stage, or a UI quad's tint (linear, straight
+    /// alpha): outputs `rgba`, `rgb`, `a`. White (1, 1, 1, 1) outside the particle and UI
+    /// domains.
     VertexColor,
     /// Particle domain only: outputs `age` (seconds), `random` ([0, 1), fixed per particle),
     /// `frame_blend` ([0, 1], the flipbook blend between `uv` and `uv1`) and `frame_size` (one

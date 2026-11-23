@@ -105,7 +105,10 @@ pub use euc_reflect::LocKey;
 pub use euc_ui_core::{hud_data, widget};
 pub use feature::UiFeature;
 pub use geom::{Color, Dir, Edges, Rect, Size};
-pub use gpu::{UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer, INSTANCE_BYTES};
+pub use gpu::{
+    instance_layout, layout_descs, UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer,
+    INSTANCE_BYTES,
+};
 pub use hud::{
     control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
     SubtitleSettings, Toast, ToastFeed,
