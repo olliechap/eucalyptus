@@ -1550,3 +1550,10 @@ by LOD, with a cross-fade at the switch (both drawn with complementary screen-do
 over a band) and the impostor's shadow in shadow views. A test: the mesh and its impostor hand
 over at one distance with no gap and no double draw outside the band.
 
+Note (TERR-18): persistent foliage already hands over per instance without a gap, with no GPU
+impostor path: its batches are drawn to the impostor distance (`InstanceCullData::max_distance`)
+and its impostor groups from it (`ImpostorRange`, tested per placement on the CPU). When this WP
+lands, `euc_terrain_render::FoliageFeature` should drop its impostor groups and give its batches
+the per-instance `imposter_distance` instead, so the switch, its cross-fade and the impostor's
+shadow are on the GPU; `ImpostorRange` can then stay for small CPU groups.
+

@@ -302,6 +302,10 @@
         // stage with the material runtime and draws with its pipelines (terrain spec, Depends
         // on; materials spec, Used by; MAT-10). Materials never depends on a terrain crate.
         ("euc_terrain_render", "euc_materials"),
+        // Persistent foliage draws as geometry's instance batches, with its cull data, and as its
+        // impostors past the impostor distance (terrain spec, Integration points; geometry spec,
+        // Used by; TERR-18). Geometry never depends on a terrain crate.
+        ("euc_terrain_render", "euc_geometry"),
         // The HLOD feature draws euc_world's shown proxies: their meshes in a G-buffer pass of
         // euc_renderer and their impostors through geometry's Impostors (world partition spec,
         // HLOD; geometry spec, Used by; WPART-27). None of the three depends on it.
@@ -336,6 +340,10 @@
         // Curve24h (population spec, Depends on; time-weather spec, Used by; POP-01).
         // euc_weather never depends on population.
         ("euc_population", "euc_weather"),
+        // Virtual agents follow coarse routes on the lane graph, and traffic later writes its
+        // signal slots (population spec, Depends on and Integration points; navigation spec,
+        // Used by, Integration points and NAV-D7; POP-03). Navigation never depends on population.
+        ("euc_population", "euc_nav"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),

@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    placement_frames, ImpostorFeature, ImpostorId, ImpostorPlacement, Impostors,
+    placement_frames, ImpostorFeature, ImpostorId, ImpostorPlacement, ImpostorRange, Impostors,
     IMPOSTOR_FRAMES_WGSL,
 };
 use euc_geometry_build::impostor::{
@@ -18,7 +18,8 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::{
     BufferWrite, BuildContext, FrameInput, InsertionPoint, InstanceDesc, MeshData, PassKind,
-    PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc, View, ViewId,
+    PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc,
+    View, ViewId,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -358,6 +359,55 @@ fn placements_from_hlod_parts_are_culled_by_the_view() {
     // Removing the impostor removes its placements.
     rig.impostors.remove(impostor);
     assert_eq!(rig.impostors.placement_count(), 0);
+}
+
+#[test]
+fn a_ranged_group_draws_only_its_placements_in_range() {
+    let Some(mut rig) = rig() else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let impostor = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    // A row ahead of the camera, 5 m apart; the slab's bounds' centre is its position.
+    let row: Vec<_> = (1..=10)
+        .map(|i| ImpostorPlacement::new(impostor, at(0.0, 0.0, -5.0 * i as f64)))
+        .collect();
+    let range = ImpostorRange {
+        min_distance: 12.5,
+        max_distance: 32.5,
+        shadows: false,
+    };
+    // A scope of its own: its key 9 is not scope 0's.
+    let ranged = rig.impostors.scoped(3);
+    ranged.set_group(9, row.clone()).unwrap();
+    ranged.set_range(9, range).unwrap();
+    let expected = row
+        .iter()
+        .filter(|p| range.in_range(p.position.relative_to(WorldPos::ORIGIN).length()))
+        .count() as u64;
+    assert_eq!(expected, 4);
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.6, SIZE, SIZE);
+    rig.image(&view);
+    // Two frames.
+    assert_eq!(rig.counter("impostor.drawn"), 2 * expected);
+    assert_eq!(rig.counter("impostor.distance_culled"), 2 * (10 - expected));
+    assert_eq!(rig.counter("impostor.culled"), 0);
+    // An orthographic main view tests no distance, so a ranged group is left to the mesh.
+    let mut ortho = view.clone();
+    ortho.projection = Projection::Orthographic {
+        height: 20.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    rig.image(&ortho);
+    assert_eq!(rig.counter("impostor.drawn"), 2 * expected);
+    // Lifting the range draws the whole row.
+    ranged.set_range(9, ImpostorRange::ALL).unwrap();
+    rig.image(&view);
+    assert_eq!(rig.counter("impostor.drawn"), 2 * expected + 20);
 }
 
 #[test]
