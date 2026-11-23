@@ -17,8 +17,11 @@ use euc_env_render::{
     AERIAL_VOLUME_SIZE, ATMOSPHERE_PASS, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, STARS_PASS,
     TRANSMITTANCE_LUT_SIZE,
 };
-use euc_env_render::{capture_sky, SkySh};
-use euc_lighting::{LightingFeature, LightingHandle};
+use euc_env_render::{
+    capture_sky, cube_mip_size, cube_texel_direction, sky_cube_texel, SkySh, SKY_CUBEMAP_MIPS,
+    SKY_CUBEMAP_SIZE,
+};
+use euc_lighting::{LightingFeature, LightingHandle, ShL2};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
@@ -1130,4 +1133,143 @@ fn lighting_takes_the_captured_sky() {
     }
     assert_eq!(rig.env.sky_captures(), 2);
     assert_eq!(lighting.sky_radiance(), Some(dusk.hemispheres()));
+}
+
+/// Renders `view` until the sky cubemap is whole.
+fn until_cubed(rig: &mut Rig, view: &View, frames: u32) -> euc_lighting::SkyCubemap {
+    for _ in 0..frames {
+        rig.render(view);
+        if let Some(cube) = rig.env.sky_cubemap() {
+            return cube;
+        }
+    }
+    panic!("the sky cubemap was not drawn in {frames} frames");
+}
+
+/// The cubemap holds the sky the capture sees: every face's mirror mip against the CPU
+/// march at the texel's direction, and the prefiltered mips against the CPU prefilter of it.
+#[test]
+fn the_sky_cubemap_matches_the_cpu_reference() {
+    let Some(mut rig) = Rig::new([32, 32], false) else {
+        return;
+    };
+    let sky = starless();
+    let inputs = capture_inputs();
+    rig.env.set_sky_inputs(inputs);
+    let view = rig.camera(at(0.0, EYE_M, 0.0), at(0.0, EYE_M, -1.0));
+    for _ in 0..3 {
+        rig.render(&view);
+    }
+    // Off by default: no face is drawn.
+    assert_eq!((rig.env.sky_cubemap(), rig.env.sky_cube_faces()), (None, 0));
+    rig.env.set_sky_capture(true);
+    let cube = until_cubed(&mut rig, &view, 12);
+    assert_eq!(cube.mips, SKY_CUBEMAP_MIPS);
+    let luts = AtmosphereLuts::build(&sky.params);
+    let device = rig.r.device();
+    let (mut worst, mut checked) = (0.0f32, 0);
+    for face in 0..6u32 {
+        for mip in 0..SKY_CUBEMAP_MIPS {
+            let texels = device
+                .read_texture(cube.texture, mip, face)
+                .expect("cube readback")
+                .to_f32()
+                .expect("float texels");
+            let n = cube_mip_size(mip);
+            assert_eq!(texels.len() as u32, n * n);
+            // A grid of texels on the sharp mips, every texel on the small ones.
+            let step = (n / 6).max(1);
+            for y in (0..n).step_by(step as usize) {
+                for x in (0..n).step_by(step as usize) {
+                    let dir = cube_texel_direction(face, mip, x, y);
+                    // The horizon, where one ulp decides ground or sky, is skipped on the mirror.
+                    if mip == 0 && dir.y.abs() < 0.02 {
+                        continue;
+                    }
+                    let want = sky_cube_texel(&sky, &inputs, &luts, EYE_KM, 32, face, mip, (x, y));
+                    let got = texels[(y * n + x) as usize];
+                    let floor = luma(want) * 0.1;
+                    for c in 0..3 {
+                        let e = rel(got[c], want[c], floor);
+                        assert!(
+                            e < 0.06,
+                            "face {face} mip {mip} texel {x},{y} ({dir:?}): {got:?} against {want:?}"
+                        );
+                        worst = worst.max(e);
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
+    eprintln!("sky cubemap: worst {worst} over {checked} texels");
+    assert!(checked > 300, "{checked}");
+    assert_eq!(SKY_CUBEMAP_SIZE, 128);
+}
+
+/// A face a frame after a bake, nothing while the sky holds still, all six again when the
+/// sun moves.
+#[test]
+fn the_cubemap_is_drawn_a_face_a_frame_and_not_while_still() {
+    let Some(mut rig) = Rig::new([16, 16], false) else {
+        return;
+    };
+    let mut inputs = capture_inputs();
+    rig.env.set_sky_inputs(inputs);
+    let view = rig.camera(at(0.0, EYE_M, 0.0), at(0.0, EYE_M, -1.0));
+    rig.env.set_sky_capture(true);
+    for frame in 1..=6u64 {
+        rig.render(&view);
+        assert_eq!(rig.env.sky_cube_faces(), frame);
+        assert_eq!(rig.env.sky_cubemap().is_some(), frame == 6);
+    }
+    for _ in 0..4 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.env.sky_cube_faces(), 6, "a still sky draws nothing");
+    inputs.to_sun = Vec3::new(0.6, 0.1, -0.7).normalize_or_zero();
+    rig.env.set_sky_inputs(inputs);
+    for _ in 0..10 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.env.sky_cube_faces(), 12);
+    let counters = rig.r.feature_counters(EnvironmentFeature::NAME);
+    assert!(
+        counters.contains(&("env.sky_cube_faces", 12)),
+        "{counters:?}"
+    );
+    // Off: the sun moves and nothing is drawn.
+    rig.env.set_sky_capture(false);
+    inputs.to_sun = Vec3::new(0.6, 0.5, -0.7).normalize_or_zero();
+    rig.env.set_sky_inputs(inputs);
+    for _ in 0..4 {
+        rig.render(&view);
+    }
+    assert_eq!(rig.env.sky_cube_faces(), 12);
+}
+
+/// The gate: with capture on, lighting holds the captured SH and the whole cubemap.
+#[test]
+fn lighting_takes_the_sky_sh_and_cubemap() {
+    let Some((mut rig, lighting)) = Rig::lit([16, 16]) else {
+        return;
+    };
+    rig.env.set_sky_inputs(capture_inputs());
+    let view = rig.camera(at(0.0, EYE_M, 0.0), at(0.0, EYE_M, -1.0));
+    for _ in 0..3 {
+        rig.render(&view);
+    }
+    assert_eq!((lighting.sky_sh(), lighting.sky_cubemap()), (None, None));
+    rig.env.set_sky_capture(true);
+    let sh = until_captured(&mut rig, &view, 0, 8);
+    rig.render(&view);
+    assert_eq!(
+        lighting.sky_sh(),
+        Some(ShL2 {
+            coeffs: sh.coefficients
+        })
+    );
+    let cube = until_cubed(&mut rig, &view, 8);
+    rig.render(&view);
+    assert_eq!(lighting.sky_cubemap(), Some(cube));
 }
