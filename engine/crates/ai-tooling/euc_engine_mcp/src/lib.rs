@@ -88,6 +88,7 @@ pub use euc_nav_build::NavSurface;
 pub use euc_netcode::NetcodeSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
+pub use euc_population::PopSurface;
 pub use euc_post::PostSurface;
 pub use euc_renderer::RenderSurface;
 pub use euc_replication::ReplSurface;
@@ -244,6 +245,7 @@ fn with_surfaces_at(
     registry.register(MemorySurface)?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(EnvSurface::new(sessions.clone()))?;
+    registry.register(PopSurface::new(sessions.clone()))?;
     registry.register(WorldSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface::new(sessions.clone()))?;

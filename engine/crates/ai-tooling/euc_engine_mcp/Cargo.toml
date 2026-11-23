@@ -38,6 +38,8 @@ euc_asset_pipeline = { workspace = true, features = ["tools", "opus"] }
 euc_renderer = { workspace = true, features = ["tools"] }
 euc_physics = { workspace = true, features = ["tools"] }
 euc_weather = { workspace = true, features = ["tools"] }
+# Population hosts the pop_* surface (POP-05); this crate registers it.
+euc_population = { workspace = true, features = ["tools"] }
 euc_world_cook = { workspace = true, features = ["tools"] }
 euc_animation = { workspace = true, features = ["tools"] }
 # Diagnostics hosts the mem_* surface (MEM-05); this crate registers it.

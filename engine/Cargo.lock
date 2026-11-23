@@ -1251,6 +1251,7 @@ dependencies = [
  "euc_package",
  "euc_physics",
  "euc_platform",
+ "euc_population",
  "euc_post",
  "euc_reflect",
  "euc_renderer",
@@ -1772,6 +1773,7 @@ dependencies = [
 name = "euc_population"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_ecs",
  "euc_kernel",
@@ -1784,6 +1786,7 @@ dependencies = [
  "euc_world",
  "euc_world_cook",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

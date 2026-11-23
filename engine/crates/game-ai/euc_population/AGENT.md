@@ -2,7 +2,7 @@
 
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
-(POP-03), tiers and the plugin (POP-04), and later traffic, density spawning, pedestrians
+(POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), and later traffic, density spawning, pedestrians
 and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
@@ -34,4 +34,9 @@ and dispatch. Spec:
   `MemberHooks`. Promotion happens only out of every source's view and demotion never in view
   (`tests/tiers.rs`); a member keeps its `AgentId` and seed for life.
 - Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
-- Tests: `cargo test -p euc_population` (the density gate is `tests/density.rs`).
+- The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
+  (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test
+  data for sessions, not a game's; tools read whatever population resources a session's world
+  holds, so a host's own population takes the same tools.
+- Tests: `cargo test -p euc_population` (the density gate is `tests/density.rs`);
+  `cargo test -p euc_population --features tools --test agent_surface` for the surface.

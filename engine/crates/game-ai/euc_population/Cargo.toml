@@ -10,7 +10,14 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `pop_*` agent surface over a host's headless sessions (POP-05): tools builds only.
+# `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 # The job system the virtual simulation spreads its agents over (POP-03).
 euc_kernel = { workspace = true }
@@ -26,6 +33,9 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 # The allocation counts in tests/density_alloc.rs and tests/virtual_alloc.rs.
 euc_memory = { workspace = true }
 # tests/streaming.rs streams cooked cells through world partition's fake IO (POP-10).
@@ -42,6 +52,10 @@ harness = false
 [[test]]
 name = "virtual_alloc"
 harness = false
+
+[[test]]
+name = "agent_surface"
+required-features = ["tools"]
 
 [lints.rust]
 unsafe_code = "forbid"
