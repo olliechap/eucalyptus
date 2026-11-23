@@ -477,7 +477,7 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     };
     let spec =
         parse_rpc(args_of(&parsed)).map_err(|e| attr_error(&e, &parsed, fallback, &place))?;
-    let imp = rpc_impl(ident, &name, &spec, &item_words(&item));
+    let imp = rpc_impl(ident, &name, &spec, &item_words(&item), &item_types(&item));
     Ok(quote! {
         #item
         #imp
@@ -516,6 +516,35 @@ fn item_words(item: &syn::Item) -> Vec<String> {
     words
 }
 
+/// Each field of a struct or enum for `Rpc::field_types` (REPL-29, review S1): where it is
+/// (`field`, `Variant.field`, a tuple field by its index) and its type, in source order.
+fn item_types(item: &syn::Item) -> Vec<(String, syn::Type)> {
+    let mut out = Vec::new();
+    let mut fields = |prefix: Option<String>, fields: &syn::Fields| {
+        for (i, field) in fields.iter().enumerate() {
+            let name = match &field.ident {
+                Some(ident) => ident.unraw().to_string(),
+                None => i.to_string(),
+            };
+            let at = match &prefix {
+                Some(p) => format!("{p}.{name}"),
+                None => name,
+            };
+            out.push((at, field.ty.clone()));
+        }
+    };
+    match item {
+        syn::Item::Struct(s) => fields(None, &s.fields),
+        syn::Item::Enum(e) => {
+            for v in &e.variants {
+                fields(Some(v.ident.unraw().to_string()), &v.fields);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// A type as written, without the spaces `quote` puts between tokens.
 fn type_words(ty: &syn::Type) -> String {
     quote!(#ty).to_string().replace(' ', "")
@@ -527,7 +556,19 @@ fn rpc_impl(
     name: &str,
     spec: &euc_replication_attrs::RpcSpec,
     words: &[String],
+    types: &[(String, syn::Type)],
 ) -> TokenStream {
+    let probes = types.iter().map(|(at, ty)| {
+        let written = type_words(ty);
+        quote! {
+            ::euc_replication::RpcFieldType {
+                at: #at,
+                type_name: #written,
+                info: (&::euc_replication::TypeProbe::<#ty>(::core::marker::PhantomData))
+                    .probe_info(),
+            }
+        }
+    });
     let direction = match spec.direction {
         Direction::ToServer => quote!(ToServer),
         Direction::ToClient => quote!(ToClient),
@@ -544,6 +585,13 @@ fn rpc_impl(
             const MAX_PER_SECOND: u16 = #max;
             const FIELDS: ::core::option::Option<&'static [&'static str]> =
                 ::core::option::Option::Some(&[#(#words),*]);
+            fn field_types() -> ::core::option::Option<
+                ::std::vec::Vec<::euc_replication::RpcFieldType>,
+            > {
+                #[allow(unused_imports)]
+                use ::euc_replication::{ProbeOpaque as _, ProbeReflected as _};
+                ::core::option::Option::Some(::std::vec![#(#probes),*])
+            }
         }
     }
 }
@@ -605,6 +653,7 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
     }
     let mut fields = Vec::new();
     let mut words = Vec::new();
+    let mut types: Vec<(String, syn::Type)> = Vec::new();
     for input in &f.sig.inputs {
         let p = match input {
             syn::FnArg::Receiver(r) => {
@@ -646,6 +695,7 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
         let ty = &p.ty;
         words.push(ident.unraw().to_string());
         words.push(type_words(ty));
+        types.push((ident.unraw().to_string(), (**ty).clone()));
         fields.push((ident.clone(), quote!(#(#net)* pub #ident: #ty)));
     }
     let name_ident = syn::Ident::new(&struct_name, f.sig.ident.span());
@@ -670,7 +720,7 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
     let decls = fields.iter().map(|(_, decl)| decl);
     let names = fields.iter().map(|(ident, _)| ident);
     let doc = format!("The message of RPC function `{fn_name}`, from `#[rpc]`.");
-    let rpc = rpc_impl(&name_ident, &struct_name, &spec, &words);
+    let rpc = rpc_impl(&name_ident, &struct_name, &spec, &words, &types);
     Ok(quote! {
         #f
 

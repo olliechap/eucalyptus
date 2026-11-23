@@ -1061,6 +1061,76 @@ fn a_personal_field_name_refuses_to_start_and_is_named() {
     );
 }
 
+/// PR #626 review S1: a multicast RPC whose field is a reflected type with a personal field.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct ProbeShout {
+    pub who: Holder,
+    pub volume: u8,
+}
+
+/// A field type that is not reflected, so the check cannot read it.
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Blob {
+    pub n: u8,
+}
+
+/// PR #626 review S1: a multicast RPC whose fields are an enum variant's, one plain and one
+/// not reflected.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub enum ProbeSignal {
+    At(euc_replication::NetEntity),
+    Carry { blob: Blob },
+}
+
+/// REPL-29, PR #626 review S1: a multicast RPC's nested types are read as a component's are,
+/// and a field whose type is neither reflected nor plain is refused until the RPC is listed.
+/// The first case recorded with no refusal before the review's fix.
+#[test]
+fn a_multicast_rpc_is_refused_for_a_personal_field_in_a_nested_type() {
+    let shout = <ProbeShout as euc_replication::Rpc>::NAME.to_string();
+    let signal = <ProbeSignal as euc_replication::Rpc>::NAME.to_string();
+    let start = |rpc: &dyn Fn(&mut euc_replication::ReplicationRegistryBuilder),
+                 public: &[&String]| {
+        let mut b = rpc_builder();
+        rpc(&mut b);
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    let probe = |b: &mut euc_replication::ReplicationRegistryBuilder| {
+        b.register_rpc::<ProbeShout>().unwrap();
+    };
+    assert!(matches!(
+        start(&probe, &[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == [format!("{shout}.who.user_id")]
+    ));
+    assert!(start(&probe, &[&shout]).is_ok());
+    let types = <ProbeShout as euc_replication::Rpc>::field_types().unwrap();
+    let read: Vec<_> = types
+        .iter()
+        .map(|t| (t.at, t.type_name, t.info.map(|i| i.name)))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("who", "Holder", Some("Holder")),
+            ("volume", "u8", Some("u8"))
+        ]
+    );
+    let signal_rpc = |b: &mut euc_replication::ReplicationRegistryBuilder| {
+        b.register_rpc::<ProbeSignal>().unwrap();
+    };
+    assert!(matches!(
+        start(&signal_rpc, &[]),
+        Err(ReplicationError::ReplayPrivacy(n))
+            if n == [format!("{signal}.Carry.blob (type Blob not reflected)")]
+    ));
+    assert!(start(&signal_rpc, &[&signal]).is_ok());
+}
+
 /// REPL-29: a hand-written multicast RPC does not describe its fields, so it is refused from a
 /// recording until it is listed.
 #[test]

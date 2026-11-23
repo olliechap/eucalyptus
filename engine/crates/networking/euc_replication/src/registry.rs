@@ -141,6 +141,8 @@ pub struct RegisteredRpc {
     pub plan: Option<&'static NetPlan>,
     /// [`Rpc::FIELDS`]: the words the replay privacy check reads.
     pub fields: Option<&'static [&'static str]>,
+    /// [`Rpc::field_types`]: each field's type, which the privacy check walks.
+    pub field_types: Option<Vec<crate::RpcFieldType>>,
     pub(crate) type_id: TypeId,
     pub(crate) deliver: Arc<dyn Deliver>,
 }
@@ -414,6 +416,7 @@ impl ReplicationRegistryBuilder {
             max_bits: R::MAX_BITS,
             plan: R::NET_PLAN,
             fields: R::FIELDS,
+            field_types: R::field_types(),
             type_id,
             deliver,
         });

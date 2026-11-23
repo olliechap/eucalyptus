@@ -210,15 +210,18 @@ pub(crate) fn filter(
             if reads_as_personal(r.name) {
                 personal.push(r.name.to_string());
             }
-            match r.fields {
-                Some(words) => {
+            match (r.fields, &r.field_types) {
+                (Some(words), Some(types)) => {
                     for word in words {
                         if reads_as_personal(word) {
                             personal.push(format!("{}.{word}", r.name));
                         }
                     }
+                    for field in types {
+                        rpc_field_types(r.name, field, &mut personal);
+                    }
                 }
-                None => personal.push(format!("{} (fields not described)", r.name)),
+                _ => personal.push(format!("{} (fields not described)", r.name)),
             }
         }
         skip_rpc[i] = excluded;
@@ -231,8 +234,60 @@ pub(crate) fn filter(
     Ok((skip, skip_rpc))
 }
 
-/// Deepest nesting the privacy check reads; a type nested deeper is named at that depth.
+/// Deepest nesting the privacy check reads; a type nested deeper is refused, named at that
+/// depth.
 const PRIVACY_DEPTH: usize = 16;
+
+/// Types an RPC field may have without being reflected: they hold no name a person could be
+/// known by (REPL-29, PR #626 review S1).
+const PLAIN_TYPES: &[&str] = &[
+    "bool",
+    "char",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "f32",
+    "f64",
+    "NetEntity",
+];
+
+/// Reads one multicast RPC field's type the way a component's nested type is read. A reflected
+/// type is walked; a type that is neither reflected nor plain, or that is reflected by hand
+/// without describing itself, is refused until the RPC is listed, so the check fails closed.
+fn rpc_field_types(rpc: &str, field: &crate::RpcFieldType, out: &mut Vec<String>) {
+    let at = format!("{rpc}.{}", field.at);
+    match field.info {
+        Some(info) if info.kind == TypeKind::Primitive => {}
+        Some(info) if info.kind == TypeKind::Opaque => {
+            out.push(format!("{at} (type {} not described)", field.type_name));
+        }
+        Some(info) => {
+            if reads_as_personal(info.name) {
+                out.push(at.clone());
+            }
+            personal_fields(info, &at, &mut Vec::new(), out);
+        }
+        None => {
+            let last = field
+                .type_name
+                .rsplit("::")
+                .next()
+                .unwrap_or(field.type_name);
+            if !PLAIN_TYPES.contains(&last) {
+                out.push(format!("{at} (type {} not reflected)", field.type_name));
+            }
+        }
+    }
+}
 
 /// Pushes `at.field` for each field of `info` (every variant's, for an enum) whose name, or
 /// whose type's name, reads as personal, and recurses into each field's reflected type. A
@@ -244,7 +299,11 @@ fn personal_fields(
     seen: &mut Vec<&'static str>,
     out: &mut Vec<String>,
 ) {
-    if seen.contains(&info.path) || seen.len() >= PRIVACY_DEPTH {
+    if seen.contains(&info.path) {
+        return;
+    }
+    if seen.len() >= PRIVACY_DEPTH {
+        out.push(format!("{at} (nested past {PRIVACY_DEPTH})"));
         return;
     }
     seen.push(info.path);
