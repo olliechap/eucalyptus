@@ -263,8 +263,10 @@ pub fn publish_staging(metrics: &euc_diagnostics::Metrics, stats: &StagingStats)
     }
 }
 
+/// `value` rounded up to a multiple of `to`, saturating at `u64::MAX` (RHI-28): a size near
+/// the top can then only fail as too large, never wrap to a small one.
 fn round_up(value: u64, to: u64) -> u64 {
-    value.div_ceil(to) * to
+    value.checked_next_multiple_of(to).unwrap_or(u64::MAX)
 }
 
 fn validation(message: impl Into<String>) -> RhiError {
@@ -527,7 +529,7 @@ impl StagingCore {
     fn fits(&self, padded: u64, align: u64) -> bool {
         self.bump.is_some_and(|id| {
             let chunk = &self.chunks[id as usize];
-            round_up(chunk.used, align) + padded <= chunk.size
+            round_up(chunk.used, align).saturating_add(padded) <= chunk.size
         })
     }
 
@@ -542,7 +544,7 @@ impl StagingCore {
         let mut created = None;
         let (id, offset) = if padded > STAGING_CHUNK_BYTES {
             let size = round_up(padded, DEDICATED_ROUND);
-            let class = if self.live_bytes() + size <= self.cap {
+            let class = if self.live_bytes().saturating_add(size) <= self.cap {
                 ChunkClass::Dedicated
             } else {
                 ChunkClass::OverCap
@@ -1144,6 +1146,10 @@ impl StagingRing {
     }
 
     /// Places a slice, lets `record` add its copy under the ring lock, then fills it outside.
+    ///
+    /// A fill runs into scratch before anything is placed or recorded, and a mapped chunk's
+    /// range is mapped before its copy is recorded (RHI-28): a fill that panics, or a map that
+    /// fails, records no copy, so no upload ever carries bytes it did not write.
     fn stage<F: FnOnce(&mut [u8])>(
         &self,
         bytes: u64,
@@ -1152,6 +1158,33 @@ impl StagingRing {
         upload: Upload<'_, F>,
         record: impl FnOnce(&mut Inner, &wgpu::Buffer, u64),
     ) -> Result<StagingSlice, RhiError> {
+        // Bounded before any scratch is taken (RHI-28): a slice no buffer could hold is an
+        // error, not an allocation of `bytes`.
+        let max = self.device.limits().max_buffer_size;
+        let len = usize::try_from(bytes)
+            .ok()
+            .filter(|_| bytes <= max)
+            .ok_or_else(|| {
+                validation(format!(
+                    "a staging slice of {bytes} bytes is over the {max}-byte buffer limit"
+                ))
+            })?;
+        // A fill runs into the scratch with no lock held and no view open, so it may upload
+        // again on either backing; the arena lock is then held only for the copy.
+        let (scratch, upload) = match upload {
+            Upload::With(fill) => {
+                let mut scratch = take_scratch(len);
+                let _guard = FillGuard::enter();
+                fill(&mut scratch[..len]);
+                (Some(scratch), None)
+            }
+            other => (None, Some(other)),
+        };
+        let upload = match (&scratch, upload) {
+            (_, Some(upload)) => upload,
+            (Some(scratch), None) => Upload::Bytes(&scratch[..len]),
+            (None, None) => unreachable!(),
+        };
         let (slice, chunk) = {
             let mut inner = self.lock();
             if inner.core.would_grow(bytes, align, kind) {
@@ -1184,6 +1217,14 @@ impl StagingRing {
             let Some(chunk) = inner.gpu[placement.chunk as usize].clone() else {
                 return Err(RhiError::Device("staging chunk missing".into()));
             };
+            if chunk.arena.is_none() {
+                // Map before recording: a range that cannot be mapped gets no copy.
+                let padded = round_up(bytes, 4);
+                let range = placement.offset..placement.offset + padded;
+                if let Err(err) = chunk.buffer.slice(range).get_mapped_range_mut() {
+                    return Err(RhiError::Device(format!("staging map: {err}")));
+                }
+            }
             record(&mut inner, &chunk.buffer, placement.offset);
             chunk.writers.fetch_add(1, Ordering::AcqRel);
             let slice = StagingSlice {
@@ -1197,22 +1238,6 @@ impl StagingRing {
         };
         let _writer = WriterGuard(&chunk.writers);
         let (offset, padded) = (slice.offset, slice.copy_size());
-        // A fill runs into the scratch with no lock held and no view open, so it may upload again
-        // on either backing; the arena lock is then held only for the copy.
-        let (scratch, upload) = match upload {
-            Upload::With(fill) => {
-                let mut scratch = take_scratch(bytes as usize);
-                let _guard = FillGuard::enter();
-                fill(&mut scratch[..bytes as usize]);
-                (Some(scratch), None)
-            }
-            other => (None, Some(other)),
-        };
-        let upload = match (&scratch, upload) {
-            (_, Some(upload)) => upload,
-            (Some(scratch), None) => Upload::Bytes(&scratch[..bytes as usize]),
-            (None, None) => unreachable!(),
-        };
         match &chunk.arena {
             Some(arena) => {
                 let mut arena = arena
@@ -1459,7 +1484,9 @@ impl TexelLayout {
             )));
         }
         let (bw, bh, block) = format.block_size();
-        let row = w.div_ceil(bw) * block;
+        // Checked (RHI-28): an extent whose rows or size overflow is refused.
+        let too_large = || validation(format!("texture upload of {w}x{h}x{d} texels is too large"));
+        let row = w.div_ceil(bw).checked_mul(block).ok_or_else(too_large)?;
         let rows = h.div_ceil(bh);
         let src_pitch = bytes_per_row.unwrap_or(row);
         if src_pitch < row {
@@ -1467,14 +1494,23 @@ impl TexelLayout {
                 "texture upload rows of {src_pitch} bytes are shorter than {row}"
             )));
         }
-        let needed = u64::from(src_pitch) * u64::from(rows) * u64::from(d);
+        let needed = u64::from(src_pitch)
+            .checked_mul(u64::from(rows))
+            .and_then(|n| n.checked_mul(u64::from(d)))
+            .ok_or_else(too_large)?;
         if (data.len() as u64) < needed {
             return Err(validation(format!(
                 "texture upload needs {needed} bytes, got {}",
                 data.len()
             )));
         }
-        let pitch = row.div_ceil(ROW_PITCH) * ROW_PITCH;
+        let pitch = row
+            .checked_next_multiple_of(ROW_PITCH)
+            .ok_or_else(too_large)?;
+        let size = u64::from(pitch)
+            .checked_mul(u64::from(rows))
+            .and_then(|n| n.checked_mul(u64::from(d)))
+            .ok_or_else(too_large)?;
         Ok(Self {
             format,
             extent,
@@ -1483,7 +1519,7 @@ impl TexelLayout {
             pitch,
             rows,
             depth: d,
-            size: u64::from(pitch) * u64::from(rows) * u64::from(d),
+            size,
         })
     }
 

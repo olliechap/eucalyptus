@@ -47,7 +47,7 @@ use euc_rhi::{
 use crate::compile::{
     switch_permutations, CompileOptions, CompiledGraph, ShaderDiagnostic, ShaderVariant,
 };
-use crate::decal::{Decals, DECAL_RECORD_BYTES};
+use crate::decal::{DecalTable, Decals, DECAL_RECORD_BYTES};
 use crate::graph::{MaterialDomain, MaterialGraph, NodeOp, ShadingModelId};
 use crate::library::{permutation_count, resolve_chain, ResolvedInstance};
 use crate::material::{
@@ -402,12 +402,80 @@ pub(crate) fn terrain_standard_record(
 }
 
 /// The decal table's GPU side.
+/// Writes the decal records an upload needs through `write(offset, bytes)`, consecutive slots
+/// in one write: every slot when `full`, else the marked ones (MAT-19). On a failed write the
+/// slots not yet written are marked again, so the next upload retries them; a failed full
+/// upload is retried whole by the caller.
+fn upload_decal_records<E>(
+    table: &mut DecalTable,
+    full: bool,
+    origin: WorldPos,
+    mut write: impl FnMut(u64, &[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let dirty: Vec<u32> = if full {
+        // A full upload covers every mark.
+        table.take_dirty();
+        (0..table.slot_count() as u32).collect()
+    } else {
+        table.take_dirty()
+    };
+    let mut i = 0;
+    while i < dirty.len() {
+        let first = i;
+        let start = dirty[i];
+        let mut end = start;
+        while i + 1 < dirty.len() && dirty[i + 1] == end + 1 {
+            i += 1;
+            end = dirty[i];
+        }
+        let mut bytes =
+            Vec::with_capacity(((end - start + 1) as u64 * DECAL_RECORD_BYTES) as usize);
+        for slot in start..=end {
+            let record = table
+                .desc_at(slot)
+                .map_or([0.0; 16], |desc| desc.record(origin));
+            for value in record {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        if let Err(e) = write(u64::from(start) * DECAL_RECORD_BYTES, &bytes) {
+            for &slot in &dirty[first..] {
+                table.mark_dirty(slot);
+            }
+            return Err(e);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Uploads the records the GPU copy needs: every one while `needs_full` is set (a new buffer, a
+/// moved origin, or a full upload that failed), else the marked ones. `needs_full` clears only
+/// once a full upload succeeds, so a buffer that starts at zeros is never left with zero
+/// records after a failure (MAT-19).
+fn sync_decal_records<E>(
+    table: &mut DecalTable,
+    needs_full: &mut bool,
+    origin: WorldPos,
+    write: impl FnMut(u64, &[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let full = *needs_full;
+    upload_decal_records(table, full, origin, write)?;
+    if full {
+        *needs_full = false;
+    }
+    Ok(())
+}
+
 struct DecalGpu {
     records: Buffer,
     order: Buffer,
     capacity: u32,
     /// The scene origin the records were last written relative to.
     origin: WorldPos,
+    /// Every record must be written: set when the buffer is made, cleared only once a full
+    /// upload succeeds (MAT-19), so a failure mid-upload never leaves zero records behind.
+    needs_full: bool,
     /// Slots in draw order, as last uploaded.
     order_slots: Vec<u32>,
 }
@@ -1698,7 +1766,6 @@ impl MaterialRuntime {
         let decals = self.decals.clone();
         let mut table = decals.lock();
         let slots = table.slot_count() as u32;
-        let mut full = self.decal_gpu.as_ref().is_none_or(|g| g.origin != origin);
         if self.decal_gpu.as_ref().is_none_or(|g| g.capacity < slots) {
             let mut capacity = self
                 .decal_gpu
@@ -1726,47 +1793,22 @@ impl MaterialRuntime {
                 order,
                 capacity,
                 origin,
+                needs_full: true,
                 order_slots: Vec::new(),
             });
-            full = true;
             table.order_dirty = true;
         }
         let Some(gpu) = self.decal_gpu.as_mut() else {
             return Ok(());
         };
-        let mut dirty: Vec<u32> = if full {
-            (0..slots).collect()
-        } else {
-            std::mem::take(&mut table.dirty)
-        };
-        let record = |slot: u32| -> [f32; 16] {
-            table
-                .desc_at(slot)
-                .map_or([0.0; 16], |desc| desc.record(origin))
-        };
-        dirty.sort_unstable();
-        dirty.dedup();
-        // Coalesce consecutive slots into one write each.
-        let mut i = 0;
-        while i < dirty.len() {
-            let start = dirty[i];
-            let mut end = start;
-            while i + 1 < dirty.len() && dirty[i + 1] == end + 1 {
-                i += 1;
-                end = dirty[i];
-            }
-            let mut bytes =
-                Vec::with_capacity(((end - start + 1) as u64 * DECAL_RECORD_BYTES) as usize);
-            for slot in start..=end {
-                for value in record(slot) {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
-            }
-            self.device
-                .write_buffer(gpu.records, u64::from(start) * DECAL_RECORD_BYTES, &bytes)?;
-            i += 1;
+        let records = gpu.records;
+        let device = &self.device;
+        if gpu.origin != origin {
+            gpu.needs_full = true;
         }
-        table.dirty.clear();
+        sync_decal_records(&mut table, &mut gpu.needs_full, origin, |offset, bytes| {
+            device.write_buffer(records, offset, bytes)
+        })?;
         if table.order_dirty {
             gpu.order_slots = table.order();
             if !gpu.order_slots.is_empty() {
@@ -3435,6 +3477,117 @@ fn modified(path: &Path) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ten decals at distinct positions, and their records' bytes relative to the origin.
+    fn ten_decals() -> (Decals, Vec<crate::DecalId>) {
+        let decals = Decals::new();
+        let ids = (0..10)
+            .map(|i| {
+                let at = WorldPos::ORIGIN.offset(euc_math::Vec3::new(i as f32, 0.0, 0.0));
+                decals
+                    .add(crate::DecalDesc::new(
+                        MaterialId(3),
+                        at,
+                        euc_math::Quat::IDENTITY,
+                    ))
+                    .unwrap()
+            })
+            .collect();
+        (decals, ids)
+    }
+
+    fn expected(table: &DecalTable) -> Vec<u8> {
+        (0..table.slot_count() as u32)
+            .flat_map(|slot| {
+                table
+                    .desc_at(slot)
+                    .map_or([0.0; 16], |d| d.record(WorldPos::ORIGIN))
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect()
+    }
+
+    /// Uploads into `memory`, failing the `fail_at`-th write (from 0); returns the writes made.
+    fn upload(
+        table: &mut DecalTable,
+        full: bool,
+        memory: &mut [u8],
+        fail_at: Option<usize>,
+    ) -> (Result<(), ()>, usize) {
+        let mut writes = 0;
+        let result = upload_decal_records(table, full, WorldPos::ORIGIN, |offset, bytes| {
+            let k = writes;
+            writes += 1;
+            if Some(k) == fail_at {
+                return Err(());
+            }
+            memory[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        });
+        (result, writes)
+    }
+
+    #[test]
+    fn a_failed_decal_upload_retries_every_unwritten_slot() {
+        let (decals, ids) = ten_decals();
+        let mut table = decals.lock();
+        let mut memory = vec![0u8; 10 * DECAL_RECORD_BYTES as usize];
+
+        // The growth path, through the flag `update_decals` keeps: a new buffer is all zeros
+        // and needs a full upload. The first fails after one write, so the flag stays set and
+        // the next upload, which nothing marked, is full again and leaves no slot zero.
+        let mut needs_full = true;
+        let mut writes = 0;
+        let failed = sync_decal_records(&mut table, &mut needs_full, WorldPos::ORIGIN, |_, _| {
+            writes += 1;
+            Err(())
+        });
+        assert_eq!((failed, writes), (Err(()), 1));
+        assert!(needs_full, "a failed full upload keeps the flag");
+        assert!(memory.iter().all(|b| *b == 0));
+        // The failure marks the unwritten slots again too. Drop those marks, so only the flag
+        // can make the retry cover every slot.
+        assert_eq!(table.dirty_len(), 10);
+        table.take_dirty();
+        let mut writes = 0;
+        sync_decal_records(
+            &mut table,
+            &mut needs_full,
+            WorldPos::ORIGIN,
+            |offset, bytes| {
+                writes += 1;
+                let at = offset as usize;
+                memory[at..at + bytes.len()].copy_from_slice(bytes);
+                Ok::<(), ()>(())
+            },
+        )
+        .unwrap();
+        assert!(!needs_full);
+        assert_eq!(writes, 1, "one write covers every slot");
+        assert_eq!(memory, expected(&table));
+        assert!(
+            memory
+                .chunks(DECAL_RECORD_BYTES as usize)
+                .all(|record| record.iter().any(|b| *b != 0)),
+            "no slot is left at zero"
+        );
+        assert_eq!(table.dirty_len(), 0);
+        drop(table);
+
+        // The incremental path: three ranges, the second write fails.
+        for &k in &[2, 3, 5, 7, 8] {
+            decals.set_fade(ids[k], 0.25).unwrap();
+        }
+        let mut table = decals.lock();
+        let (result, writes) = upload(&mut table, false, &mut memory, Some(1));
+        assert_eq!((result, writes), (Err(()), 2));
+        // Slots 5, 7 and 8 were not written and are marked again; 2 and 3 landed.
+        assert_eq!(table.dirty_len(), 3);
+        assert_ne!(memory, expected(&table));
+        assert_eq!(upload(&mut table, false, &mut memory, None), (Ok(()), 2));
+        assert_eq!(memory, expected(&table));
+        assert_eq!(table.dirty_len(), 0);
+    }
 
     /// A `domain` material with `switches` static switches, each choosing its own colour.
     fn switched(name: &str, domain: MaterialDomain, switches: usize) -> Material {

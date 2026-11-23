@@ -124,4 +124,16 @@ fn smoke_spawn_data_round_trips_exactly() {
         ..NetSightBlocker::capture(&spawns()[0])
     };
     assert_eq!(bad.spawn(), None);
+    // A volume that fails `SightVolume::is_valid` comes back as no spawn (GAME-47).
+    let infinite = NetSightBlocker {
+        core_depth: f32::INFINITY,
+        ..NetSightBlocker::capture(&spawns()[0])
+    };
+    assert_eq!(infinite.spawn(), None);
+    let skewed = NetSightBlocker {
+        shape: 1,
+        rot_w: 2.0,
+        ..NetSightBlocker::capture(&spawns()[0])
+    };
+    assert_eq!(skewed.spawn(), None);
 }

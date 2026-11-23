@@ -32,8 +32,8 @@ use euc_io::{
 };
 
 use crate::cook::{
-    decode_audio, decode_material, decode_skeleton, importer_for, texture_usage, CookedScene,
-    PACKAGE_FILE,
+    check_texture_usage, decode_audio, decode_material, decode_skeleton, importer_for,
+    texture_usage, CookedScene, PACKAGE_FILE,
 };
 use crate::ir::{SceneTexture, TextureSource};
 use crate::placeholder::{
@@ -433,6 +433,7 @@ impl Content {
         let scope = LoadingScope::begin(format!("texture {path}"));
         let bytes = self.fetch_path(path, StreamCategory::Textures, &scope)?;
         let importer = self.folder_meta(path, &scope).map(|meta| meta.importer);
+        check_texture_usage(importer.as_ref()).map_err(|e| context(path, e))?;
         let usage = texture_usage(path, importer.as_ref());
         let mut texture = match usage {
             TextureUsage::Data => decode_data_texture(&bytes).map_err(|e| context(path, e))?,

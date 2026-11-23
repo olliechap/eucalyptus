@@ -1148,7 +1148,7 @@ P3b → P4 gate. Filed by the review of the VFX-05 fix (`reviews/combined-pr529-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-11, GAME-47 | todo |
+| P4m | S | VFX-11, GAME-47 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-11 done ruling (`reviews/done-sweep/batch12-ruling-a.md` A5) for
 `reviews/vfx11-pr279-review.md` N2, N3 and N6. Refuse (`VfxError`) an occluder with a non-finite
@@ -1162,6 +1162,8 @@ review reads this with it.
 opacity is unchanged against the twin; a dropped view frees its buffer.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (smoke grenades and competitive fairness).
+
+**Built (review).** `Occluder::is_valid` is `SightVolume::is_valid` (GAME-47's rule) plus a finite, non-negative colour. `VfxWorld::spawn`, `Vfx::spawn` and `set_occluder` refuse an invalid occluder with `VfxError::InvalidOccluder` and keep a running volume; the ECS paths log it and count it in `occluder_errors` (an `Emitter` changed to a bad volume ends its effect, as a mismatch does). A refused `Emitter` is tried again every frame, so it spawns once a slot frees, but it is logged and counted once until it spawns or its `Emitter` changes (review M2; `VfxWorld::refused_emitters` keeps the change tick of each refusal). `SightShape::Box`'s doc says the rotation is a unit quaternion. Occluding paint has its own Game-scope cap, `vfx.occluding_particles` (default 200,000, the same on every tier, live): an occluding effect over it runs with no particles and its volume draws in its flat colour, counted in `unpainted_occluders`. The composite's per-pixel loop is bounded: at most `MAX_OCCLUDERS` (64) occluding effects run at once, a spawn past it is refused with `VfxError::TooManyOccluders` so every running volume is drawn, and the shader also clamps its count to 64. A view's `smoke_buffers` entry records the frame it last drew and is freed two frames after its view goes away, as the lighting feature frees its per-view state; stale `smoke_draws` go with it. Tests in `tests/smoke.rs`: `invalid_occluders_are_refused` (seven bad volumes on spawn, `set_occluder` and the `Emitter` path), `occluders_past_the_composite_bound_are_refused`, `a_refused_emitter_is_counted_once_and_spawns_when_a_slot_frees` (ten frames of one refusal count one; a changed emitter and a NaN one count once each), `occluding_paint_over_its_cap_drops_and_the_volume_stays`, and on the GPU `a_nan_occluder_draws_nothing` (the frame equals the frame with no smoke, every value finite), `unpainted_smoke_over_the_cap_keeps_its_opacity` (cap 0, opacity against the twin within 1/255) and `a_dropped_view_frees_its_smoke_buffer`. The review of #589 (`reviews/p4m-b2-pr589-review.md`) keeps the refusal past 64 for now: gameplay may still block sight with a 65th volume the VFX side refused, which the error and count make visible. One shared cap enforced by gameplay is filed as VFX-25.
 
 ### VFX-23 Weather under cover, splashes and gusts
 
@@ -1185,7 +1187,7 @@ wind texture is refused.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VFX-09 | todo |
+| P4m | S | VFX-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the VFX-09 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B2), from the non-blocking
 notes 3 and 4 of `reviews/vfx09-pr225-review.md`. The `as u16` casts in `impact.rs` silently truncate
@@ -1197,6 +1199,36 @@ refuses and counts as `failed`: refuse it in the cook, or treat 0 as "no mark".
 behaviour.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (impacts).
+
+**Built (review).** `ImpactTable::cook` refuses a table with more cues, effect names or decal names than `MAX_IMPACT_TABLE_ENTRIES` (65,534) with `ImpactTableIssue::TooLarge { what, count }`. The `u16` indices are narrowed while the table is built and the size is checked after, so a table over the limit is refused before its truncated indices can be used. A NaN scale also places no mark now, where before it counted as `failed`. `Impacts::fire` spawns no decal when the cue's scale is 0: no mark at that energy is the curve's answer, not a failure, so `stats().failed` stays put. Tests: `tests/impacts.rs::a_table_over_the_index_limit_is_refused` and `a_zero_scale_leaves_no_mark_and_fails_nothing`.
+
+### VFX-25 One occluder cap, enforced by gameplay
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | VFX-22, GAME-47 | todo |
+
+**Scope.** VFX-22 refuses the 65th occluding effect on the VFX side, which breaks VFX-11's rule
+that a client draws smoke exactly where the server's sight stops: gameplay's `SightBlocker` for
+that smoke still blocks sight while the player sees through it. Filed by the review of #589
+(`reviews/p4m-b2-pr589-review.md`, VFX-22 design), with the refusal kept until this lands.
+1. One cap, enforced by gameplay. A single `MAX_LIVE_SIGHT_BLOCKERS`, equal to `MAX_OCCLUDERS`,
+   in `euc_math` or gameplay; the server refuses (or merges) a smoke spawn past it, so no
+   invisible blocker can exist and every client agrees.
+2. The occluding slot frees when the gameplay volume ends, not when the game despawns the
+   entity.
+3. If more than 64 are wanted later, the composite's work is bounded per screen tile, not by
+   how many may exist: occluders culled to the view and binned per tile, at most 64 per tile in
+   a stable order, so nothing on screen is dropped.
+
+How the cap and merging behave is a design question for a person before this starts.
+
+**Tests.** A server refuses the spawn past the cap and no client draws or blocks it; a volume
+that ends frees its slot in the same frame; with tiles, 100 smokes spread over the screen all
+draw.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md) (Smoke grenades and competitive fairness),
+[gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
 ## Module rules for implementers
 

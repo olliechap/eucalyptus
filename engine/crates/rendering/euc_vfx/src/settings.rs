@@ -48,7 +48,11 @@ pub const SETTING_KEYS: &[&str] = &[
     "vfx.budget.weather.particles",
     "vfx.budget.cinematic.particles",
     "vfx.competitive_smoke_floor",
+    "vfx.occluding_particles",
 ];
+
+/// `vfx.occluding_particles`' default.
+pub const DEFAULT_OCCLUDING_PARTICLES: u32 = 200_000;
 
 /// The settings the runtime uses, with the High preset's values by default.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +67,9 @@ pub struct VfxSettings {
     /// `vfx.competitive_smoke_floor`: occluding smoke's opacity as a fraction of its gameplay
     /// volume's, from 0 to 1 (VFX-11).
     pub smoke_floor: f32,
+    /// `vfx.occluding_particles`: most live particles painting occluding smoke, whatever the
+    /// tier (VFX-22). Over it an occluding effect runs with no paint; its volume still draws.
+    pub occluding_particles: u32,
 }
 
 impl Default for VfxSettings {
@@ -81,6 +88,7 @@ impl Default for VfxSettings {
             ],
             decal_pool: crate::DEFAULT_DECAL_POOL,
             smoke_floor: 1.0,
+            occluding_particles: DEFAULT_OCCLUDING_PARTICLES,
         }
     }
 }
@@ -107,6 +115,10 @@ impl VfxSettings {
         let number = number.min(u32::MAX as f64) as u32;
         if key == "vfx.decal_pool" {
             self.decal_pool = number.clamp(1024, 16384);
+            return true;
+        }
+        if key == "vfx.occluding_particles" {
+            self.occluding_particles = number.min(4_000_000);
             return true;
         }
         if key == "vfx.heap_mb" {

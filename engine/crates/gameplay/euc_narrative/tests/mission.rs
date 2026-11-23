@@ -391,3 +391,77 @@ fn retries_never_apply_an_effect_twice() {
         assert_eq!(journal(&g.world).node(&g.graph, 50), Some(NodeState::Armed));
     }
 }
+
+/// Writes `game`'s checkpoint slot with a save whose playtime is `marker`, so a test can tell
+/// whether a retry applied it.
+fn write_checkpoint_from(g: &mut Game, from: &mut World, marker: f64) {
+    from.resource_mut::<Saves>().unwrap().playtime_secs = marker;
+    Saves::save_now(from, "checkpoint", SaveKind::Checkpoint).unwrap();
+    let bytes = from
+        .resource::<Saves>()
+        .unwrap()
+        .storage
+        .read("checkpoint")
+        .unwrap();
+    let saves = g.world.resource::<Saves>().unwrap();
+    saves.storage.write("checkpoint", &bytes).unwrap();
+}
+
+#[test]
+fn a_retry_ignores_a_checkpoint_save_of_another_mission() {
+    let mut g = game(HEIST, true);
+    g.world.resource_mut::<Saves>().unwrap().checkpoint_saves = false;
+    // Another mission under way in another world, saved into this game's checkpoint slot.
+    let other = Arc::new(
+        QuestSource::from_ron(HEIST)
+            .unwrap()
+            .cook(AssetId(0x52))
+            .unwrap(),
+    );
+    assert_ne!(other.mission(), g.graph.mission());
+    let mut elsewhere = World::new(WorldDesc::default());
+    let mut s = Saves::new(MemorySaveStorage::new());
+    s.participants
+        .push(Arc::new(JournalSaves::from_graphs([other.clone()])));
+    elsewhere.insert_resource(s);
+    let mut j = MissionJournal::new(&other, 7);
+    j.apply_event(&other, QuestEvent::Start, &mut Vec::new())
+        .unwrap();
+    elsewhere.insert_resource(j);
+    write_checkpoint_from(&mut g, &mut elsewhere, 1234.0);
+
+    to_checkpoint(&mut g);
+    hurt(&mut g.world, g.player, 500.0);
+    g.world.run_fixed_ticks(2);
+    assert_eq!(
+        retry_mission(&mut g.world).unwrap(),
+        MissionRetried { from: Some(1) }
+    );
+    assert_eq!(journal(&g.world).mission, g.graph.mission());
+    assert_eq!(journal(&g.world).checkpoint, Some(1));
+    assert!(
+        g.world.resource::<Saves>().unwrap().playtime_secs < 1000.0,
+        "the other mission's save was not applied"
+    );
+}
+
+#[test]
+fn a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint() {
+    let mut g = game(HEIST, true);
+    // A save from before checkpoint 1; the checkpoint's own save never came (saves at
+    // checkpoints are off, or it is still pending).
+    g.world.resource_mut::<Saves>().unwrap().playtime_secs = 1234.0;
+    Saves::save_now(&g.world, "checkpoint", SaveKind::Checkpoint).unwrap();
+    let saves = g.world.resource_mut::<Saves>().unwrap();
+    saves.playtime_secs = 0.0;
+    saves.checkpoint_saves = false;
+    to_checkpoint(&mut g);
+    hurt(&mut g.world, g.player, 500.0);
+    g.world.run_fixed_ticks(2);
+    assert_eq!(
+        retry_mission(&mut g.world).unwrap(),
+        MissionRetried { from: Some(1) }
+    );
+    assert_eq!(journal(&g.world).checkpoint, Some(1));
+    assert!(g.world.resource::<Saves>().unwrap().playtime_secs < 1000.0);
+}

@@ -16,8 +16,15 @@ pub struct SightVolume {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SightShape {
-    Sphere { radius: f32 },
-    Box { half_extents: Vec3, rotation: Quat },
+    Sphere {
+        radius: f32,
+    },
+    /// An oriented box. `rotation` is a unit quaternion: a non-unit one scales the box, and
+    /// [`SightVolume::is_valid`] refuses it.
+    Box {
+        half_extents: Vec3,
+        rotation: Quat,
+    },
 }
 
 impl SightShape {
@@ -32,7 +39,44 @@ impl SightShape {
     }
 }
 
+/// How far a box's rotation may be from unit length, as |x² + y² + z² + w² − 1|, and still be
+/// a valid [`SightVolume`].
+pub const SIGHT_ROTATION_TOLERANCE: f32 = 1e-3;
+
+/// The largest size or `core_depth` a valid [`SightVolume`] may have: 100 km. Far past any
+/// smoke, and far below where a size squared overflows `f32` (about 1.8e19), so the
+/// intersection maths of a valid volume never meets an infinity or NaN.
+pub const SIGHT_MAX_SIZE: f32 = 1.0e5;
+
 impl SightVolume {
+    /// The one validity rule for a sight-blocking volume, shared by gameplay's spawns, their
+    /// replication and VFX (GAME-47): a finite centre, a size and `core_depth` from 0 to
+    /// [`SIGHT_MAX_SIZE`], and a box rotation of unit length within
+    /// [`SIGHT_ROTATION_TOLERANCE`]. A volume that fails it neither blocks sight nor draws.
+    pub fn is_valid(&self) -> bool {
+        let c = self.centre.0;
+        // NaN fails both comparisons.
+        let size_ok = |v: f32| (0.0..=SIGHT_MAX_SIZE).contains(&v);
+        let shape_ok = match self.shape {
+            SightShape::Sphere { radius } => size_ok(radius),
+            SightShape::Box {
+                half_extents: h,
+                rotation: q,
+            } => {
+                let len2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+                size_ok(h.x)
+                    && size_ok(h.y)
+                    && size_ok(h.z)
+                    && (len2 - 1.0).abs() <= SIGHT_ROTATION_TOLERANCE
+            }
+        };
+        c.x.is_finite()
+            && c.y.is_finite()
+            && c.z.is_finite()
+            && size_ok(self.core_depth)
+            && shape_ok
+    }
+
     /// Extinction per metre: `core_depth` over the core line's length; 0 for an empty shape.
     pub fn extinction(&self) -> f32 {
         let core = self.shape.core_length();

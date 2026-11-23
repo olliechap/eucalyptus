@@ -1475,7 +1475,7 @@ under the project root (path, size, modification time) with the state before; it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | APIPE-04 | todo |
+| P4m | XS | APIPE-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-04 fix review (`reviews/sweep-fixes-pr527-review.md` W2).
 - `validate` drops `db.problems()`: a sidecar newer than the build, or an unreadable or orphaned
@@ -1487,6 +1487,8 @@ under the project root (path, size, modification time) with the state before; it
 test fails when the tool leaves any new file under the project root.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+**Built (review).** `asset_validate` returns the database's `problems` (unreadable, orphaned or newer sidecars, duplicate ids). `validate_changes_nothing_in_the_project` compares a whole-tree snapshot (path, size, modified time) of the project root and checks a `format: 99` sidecar is reported.
 
 ### APIPE-29 Bounded clip decode
 
@@ -1629,7 +1631,7 @@ shorter than one frame; 11, the WAV scale is 32767 against 32768; 8, an `eam_dec
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-19 | todo |
+| P4m | S | APIPE-19 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-19 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A2, F1), from the entry's
 follow-ups that guard correctness. (a) Refuse an unknown `usage` string (such as `"pixle"`) instead
@@ -1643,6 +1645,8 @@ scene and a sound (PR #266 review N1). (c) Skip KTX2 jobs when `source_key` adds
 inputs.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (textures).
+
+**Built (review).** `check_texture_usage` refuses a `usage` the cook does not know, in the cook and in a folder read. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` pins one key each for a PNG, a scene and a sound with fixed ids, and checks a KTX2's key is the same under `exact` and `filtered`. The `2d_top_down` template now sets `cook.color_images: "exact"` in `new-game.ron` (it did not before), checked by `template_settings_are_saved`. Test: `an_unknown_texture_usage_is_refused`.
 
 ### APIPE-36 One `.mtl` read is bounded too
 

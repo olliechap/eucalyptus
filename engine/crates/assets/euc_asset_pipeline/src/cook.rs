@@ -466,6 +466,20 @@ pub fn texture_usage_in(
     }
 }
 
+/// Refuses an image whose `.meta` sets `usage` to anything [`TextureUsage::parse`] does not
+/// know (APIPE-35), such as `"pixle"`, rather than falling back to the name rules.
+pub fn check_texture_usage(importer: Option<&ImporterMeta>) -> Result<(), AssetError> {
+    let Some(value) = importer.and_then(|i| i.settings.get("usage")) else {
+        return Ok(());
+    };
+    match value.as_str() {
+        Some(text) if TextureUsage::parse(text).is_some() => Ok(()),
+        _ => Err(AssetError::Format(format!(
+            "usage {value:?} is not color, normal, linear, data or pixel"
+        ))),
+    }
+}
+
 /// The importer's own `usage` setting, when it names one.
 fn explicit_usage(importer: Option<&ImporterMeta>) -> Option<TextureUsage> {
     importer
@@ -1483,6 +1497,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             outputs = process_scene(ctx, job.id, &job.importer, &scene, &mut out.warnings)?;
         }
         types::TEXTURE if is_ktx2(&job.bytes) => {
+            check_texture_usage(Some(&job.importer))?;
             // Refused with the same error a folder read gives. The project's colour default
             // does not reach a KTX2: its levels are already made.
             match texture_usage(&job.path, Some(&job.importer)) {
@@ -1513,6 +1528,7 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
         }
         types::TEXTURE => {
+            check_texture_usage(Some(&job.importer))?;
             let usage = texture_usage_in(&job.path, Some(&job.importer), ctx.color_images);
             if ctx.color_images == ColorImages::Exact
                 && usage == TextureUsage::Normal

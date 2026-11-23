@@ -310,7 +310,7 @@ fn the_screen_lists_sessions_and_the_party() {
     assert_eq!(
         rig.rows(),
         [
-            "Session C  Versus  eu-west  5/8  31 ms",
+            "Session C  Versus  eu-west  5/8  31 ms  Your party",
             "Session A  Co-op  eu-west  3/8  48 ms",
             "Session B  Co-op  us-east  8/8  121 ms",
             "Session D  Versus  ap-south  2/8",
@@ -326,7 +326,7 @@ fn the_screen_lists_sessions_and_the_party() {
     assert_eq!(
         members,
         [
-            "Player one  Ready",
+            "Player one  Leader  Ready",
             "Player two  Not ready",
             "Player three  In a match",
         ]

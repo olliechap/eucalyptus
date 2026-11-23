@@ -96,6 +96,8 @@ Tests: the Terrain cases in `compile.rs`, `terrain.rs`'s unit tests (`the_twin_c
 
   Tests: `registry_refuses_bad_ids`, `compile_accepts_registered_model_and_refuses_unregistered`, `decal_pipelines_never_write_emissive_alpha`, and in `tests/decals.rs` `standard_pixels_write_word_zero` and `decals_leave_the_metallic_slot_of_other_models`.
 
+**Done (decal upload retries, MAT-19, review).** A failed decal upload loses nothing: unwritten slots are retried and a failed full upload is redone, and the dirty list is bounded by the slots.
+
 **Still to do.**
 
 - Slang codegen and the `ShaderCompiler` cache, with SPIR-V, DXIL and MetalLib targets.

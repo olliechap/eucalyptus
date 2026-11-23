@@ -403,7 +403,7 @@ Test (`trigger.rs`): the key-repeat case in `tap_double_tap_and_pulse`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | INPUT-01 | todo |
+| P4m | XS | INPUT-01 | review |
 
 **Goal.** `InputSchema::new` refuses empty, duplicate and NUL-containing button and axis names. With
 NUL, buttons `["a\0", "b"]` and `["a", "\0b"]` hash alike while their indices mean different
@@ -414,6 +414,8 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 **Tests.** Empty, duplicate and NUL-containing names are refused; the pinned hash test still passes.
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (schemas).
+
+**Built (review).** `InputSchema::new` checks its button names and its axis names: an empty name, a name holding NUL, or a name used twice within buttons or within axes is an `InputError` naming it. Test: `frame::name_tests::empty_duplicate_and_nul_names_are_refused`.
 
 ### INPUT-17 Run aim assist each tick
 

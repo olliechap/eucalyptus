@@ -120,8 +120,10 @@ pub(crate) struct DecalTable {
     slots: Vec<(u32, Option<Entry>)>,
     free: Vec<u32>,
     next_serial: u64,
-    /// Slots whose record changed since the last upload.
-    pub(crate) dirty: Vec<u32>,
+    /// Slots whose record changed since the last upload, each once (MAT-19): `dirty_bit`
+    /// holds whether a slot is listed, so the list never outgrows the slots.
+    dirty: Vec<u32>,
+    dirty_bit: Vec<bool>,
     /// Membership, a sort or a material changed since the last upload.
     pub(crate) order_dirty: bool,
 }
@@ -139,6 +141,34 @@ impl DecalTable {
             .collect();
         live.sort_unstable();
         live.into_iter().map(|(.., i)| i).collect()
+    }
+
+    /// Marks a slot's record for the next upload; a slot already marked is not listed again.
+    pub(crate) fn mark_dirty(&mut self, slot: u32) {
+        let i = slot as usize;
+        if self.dirty_bit.len() <= i {
+            self.dirty_bit.resize(i + 1, false);
+        }
+        if !self.dirty_bit[i] {
+            self.dirty_bit[i] = true;
+            self.dirty.push(slot);
+        }
+    }
+
+    /// The marked slots, ascending, and unmarks them.
+    pub(crate) fn take_dirty(&mut self) -> Vec<u32> {
+        let mut dirty = std::mem::take(&mut self.dirty);
+        for &slot in &dirty {
+            self.dirty_bit[slot as usize] = false;
+        }
+        dirty.sort_unstable();
+        dirty
+    }
+
+    /// How many slots are marked.
+    #[cfg(test)]
+    pub(crate) fn dirty_len(&self) -> usize {
+        self.dirty.len()
     }
 
     pub(crate) fn slot_count(&self) -> usize {
@@ -227,7 +257,7 @@ impl Decals {
             }
         };
         let generation = t.slots[index as usize].0;
-        t.dirty.push(index);
+        t.mark_dirty(index);
         t.order_dirty = true;
         Ok(DecalId { index, generation })
     }
@@ -239,7 +269,7 @@ impl Decals {
         let entry = t.entry_mut(id)?;
         let reorder = entry.desc.sort != desc.sort || entry.desc.material != desc.material;
         entry.desc = desc;
-        t.dirty.push(id.index);
+        t.mark_dirty(id.index);
         t.order_dirty |= reorder;
         Ok(())
     }
@@ -248,7 +278,7 @@ impl Decals {
         validate_fade(fade)?;
         let mut t = self.lock();
         t.entry_mut(id)?.desc.fade = fade;
-        t.dirty.push(id.index);
+        t.mark_dirty(id.index);
         Ok(())
     }
 
@@ -446,6 +476,20 @@ mod tests {
 
     fn desc() -> DecalDesc {
         DecalDesc::new(MaterialId(3), WorldPos::ORIGIN, Quat::IDENTITY)
+    }
+
+    #[test]
+    fn decal_dirty_list_is_bounded_by_the_slots() {
+        let decals = Decals::new();
+        let ids: Vec<DecalId> = (0..10).map(|_| decals.add(desc()).unwrap()).collect();
+        for k in 0..10_000 {
+            decals.set_fade(ids[k % 10], (k % 3) as f32 / 2.0).unwrap();
+            decals.set(ids[(k + 3) % 10], desc()).unwrap();
+        }
+        let mut table = decals.lock();
+        assert_eq!(table.dirty_len(), 10);
+        assert_eq!(table.take_dirty(), (0..10).collect::<Vec<u32>>());
+        assert_eq!(table.dirty_len(), 0);
     }
 
     #[test]
