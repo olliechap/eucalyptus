@@ -45,13 +45,16 @@
 - Impostor rendering (GEOM-16, review): `Impostors` holds registered impostors and keyed,
   fadeable groups of placements; `ImpostorFeature` draws each main view's placements into the
   G-buffer as camera-facing quads that blend the three frames around the view with depth
-  parallax; `geo.imposters` live. The instance switch, shadows and volume are GEOM-22.
+  parallax; `geo.imposters` live.
+- Impostor shadows (GEOM-22, review): shadow views draw each placement's depth with the same
+  frames and coverage, biased in shadow texels; `geo.imposter_shadows` live. GPU culling at
+  volume and the instance switch are GEOM-23 and GEOM-24.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), impostors for placed instances and their shadows (GEOM-22), the
-  other `geo.debug_view` values, the agent surface. Settings: 15 keys, 5 live, 2 more read.
+  raster, streamed pages, per-cell instance ranges (GEOM-09), GPU culling of impostor placements (GEOM-23), impostors for placed instances (GEOM-24), the
+  other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
 
 ## Work packages
 
@@ -1404,27 +1407,146 @@ on every compared direction (3,002 of 4,000; the rest lie within 0.001 of a grid
 - Provisional on: GEOM-05 (done), GEOM-13 (done).
 - Choices: the quad faces the camera and depth comes from the frames, so the quad's own plane
   never shows; one parallax step per frame (the cost of a second sample) rather than a search;
-  CPU culling per view, which is enough for HLOD's placements (thousands) and is what GEOM-22's
+  CPU culling per view, which is enough for HLOD's placements (thousands) and is what GEOM-23's
   GPU cull replaces at foliage scale; one draw per impostor kind with its own textures, rather
   than an atlas array, because impostors differ in size and format; the fade is a screen-door
   dither, as character rendering fades, so impostors stay in the opaque G-buffer; the id word is
   0 because a placement is not a GPU scene instance. The pass runs at `VisibilityBuffer` with the
   G-buffer, as terrain's does, so under the `visbuffer` pipeline it draws where terrain draws.
-- Still open: GEOM-22 (the instance switch at an impostor distance with a cross-fade, shadow
-  casting, GPU culling at volume); BC planes are uploaded but the tests bake RGBA8 (the BC7
+- Still open: GEOM-22 (shadow casting), GEOM-23 (GPU culling at volume), GEOM-24 (the instance
+  switch at an impostor distance with a cross-fade); BC planes are uploaded but the tests bake RGBA8 (the BC7
   encoder is the asset pipeline's); impostors draw no shadows yet.
 - Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet. Now that it draws, look at a real tree's and building's impostor in a viewport against the mesh at the switch distance, and run `tests/impostor.rs` on real GPU hardware.
 
-### GEOM-22 Impostors for placed instances, shadows and volume
+### GEOM-22 Impostor shadows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-16, GEOM-15 | todo |
+| P4 | S | GEOM-16 | review |
 
-**Scope.** Split from GEOM-16. A GPU scene instance with an impostor (props, foliage instance
-batches) is drawn as its impostor past its impostor distance (`InstanceCullData`, the cull
-handing the instance to the impostor path as GEOM-19 hands meshlet instances over by LOD), with
-a cross-fade at the switch; impostors cast shadows into shadow views (a depth-only variant of the
-G-buffer pass with the same coverage test); placements culled on the GPU into indirect draws
-when there are too many for the CPU (foliage at volume). Module spec: Imposters, GEO-D7; the
-per-instance `imposter_distance` and `IMPOSTER_ALLOWED` of the spec's `InstanceCullData`.
+**Goal.** Placed impostors cast shadows: every shadow view draws each placement's depth from
+the light's side with the same frames, parallax and coverage test as the G-buffer pass, so a
+far tree or building drawn as an impostor (world partition's level 2 HLOD, WPART-27) shadows
+the ground as its mesh would.
+
+**Split.** The outline held three pieces, each a review of its own: impostor shadows (this
+WP: a variant of GEOM-16's pass, no new data path); placements culled on the GPU into indirect
+draws for foliage at volume (**GEOM-23**, below); and a GPU scene instance with an impostor
+switching to it past its impostor distance, with a cross-fade (**GEOM-24**, below), which needs
+GEOM-23's GPU-written placements, since the switch is decided by the GPU cull. Shadows come
+first because they need neither and the HLOD feature already places impostors.
+
+**Read first.** Module spec: Imposters, GEO-D7. GEOM-16 above and `euc_geometry/src/impostor.rs`
+(the pass, `door`, the orthographic branches). `euc_terrain_render/src/feature.rs` (a feature
+that draws into `SHADOW_DEPTH` of shadow views at `VisibilityBuffer`). `euc_renderer/src/deferred.rs`
+(`ScenePipelines::shadow`: reverse-Z, the slope bias a raster caster gets; `SHADOW_SLOPE_BIAS`,
+`SHADOW_CONSTANT_BIAS`). `euc_renderer/src/view.rs` (`View::shadow`, orthographic).
+
+**Change.**
+- `euc_geometry/src/impostor.rs`: a depth-only pipeline (`fs_impostor_shadow`), the shadow
+  branch in `build`, the setting, counters.
+- `euc_geometry/tests/impostor.rs`: the shadow tests.
+- `geometry.settings.ron`: `geo.imposter_shadows` (new, live).
+
+**API.**
+
+```rust
+pub const IMPOSTOR_SHADOW_PASS: &str = "geometry.impostors.shadow";
+pub const IMPOSTER_SHADOWS: &str = "geo.imposter_shadows";
+pub struct ImpostorCounters { /* + */ pub shadow_drawn: u64, pub shadow_culled: u64 }
+```
+
+**Steps.**
+1. A second pipeline from the same WGSL: the vertex stage as it is (in an orthographic view the
+   quad faces the light and the frames are those around the light's direction), a fragment
+   stage that runs the same three-frame read and coverage test and writes only `frag_depth`,
+   with no colour target, into `Depth32Float`.
+2. Bias in the shader: a fragment that writes its depth gets no raster bias, so the surface
+   point moves away from the light by `SHADOW_CONSTANT_BIAS`-like texels plus a slope term
+   from the blended normal against the light (`SHADOW_SLOPE_BIAS`), measured in the shadow
+   view's texels (its orthographic height over its height in pixels), so a lit impostor does
+   not shadow itself and a mesh and its impostor shadow alike.
+3. The level in a shadow view: the one whose texels are about a shadow texel (the sphere's
+   diameter over the view's texel size), not level 0.
+4. `build`: a shadow view (`ViewKind::Shadow`) culls placements against its own frustum,
+   writes them into the frame's shared placement buffer as a main view does, and adds
+   `IMPOSTOR_SHADOW_PASS` on `SHADOW_DEPTH`; `uses` adds `SHADOW_DEPTH` at `VisibilityBuffer`.
+   A group's screen-door opacity applies, so a fading HLOD proxy's shadow fades with it.
+5. `geo.imposter_shadows` off draws no shadow pass; `geo.imposters` off draws neither.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- From a shadow view at three light directions, the slab's impostor against the slab drawn as
+  a mesh: the shadow depth's coverage (texels nearer than the far plane) IoU and the mean depth
+  difference in metres where both cover, within a texel and a few centimetres.
+- A lit impostor does not shadow itself: in the same comparison its shadow depth lies behind
+  the mesh's on average and in front of it by more than a texel on at most 5% of the texels.
+- At opacity 0.5 about half the impostor's shadow texels are written, 0 none, 1 all; shadow
+  views cull placements outside them (`shadow_culled`); `geo.imposter_shadows` off writes none
+  and leaves the G-buffer image unchanged; `geo.imposters` off writes neither.
+
+**Settings.** `geo.imposter_shadows` (new, live): on by default; a low tier turns it off.
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Review.** That the shadow pass reads the same frames and coverage as the G-buffer pass (one
+WGSL, two fragment stages), and that the bias is in shadow texels, not a constant in metres.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe, from a
+128² shadow view 4 m across (3.1 cm texels) at three light directions, the slab's impostor
+against the slab drawn as a mesh: coverage IoU 0.971, 0.990 and 0.984; the impostor's depth lies
+8.1, 5.0 and 6.4 cm further from the light on average where both cover, and nearer by more than
+a texel on 1.3%, 1.3% and 3.8% of those texels. At opacity 0.5 the shadow covers 2,334 of 4,679
+texels. The G-buffer pass draws what it drew before (the GEOM-16 slab comparison gives the same
+IoU and colour numbers to the digit).
+- Provisional on: GEOM-16 (review).
+- **Split.** GEOM-22 was the outline of three pieces; it is now the shadows, and the GPU cull at
+  volume and the instance switch are GEOM-23 and GEOM-24 (outlines below), in that order because
+  the switch is decided on the GPU and needs placements the GPU writes.
+- **One shader, two fragment stages.** `impostor_surface` is the three-frame read, blend and
+  coverage test both stages call, so what casts is what is drawn; the shadow stage writes only
+  `frag_depth`.
+- **The bias is in the shader, in shadow texels.** A fragment that writes its depth gets no raster
+  bias, so the depth pipeline's slope bias would do nothing: the surface point moves along the
+  light by `IMPOSTOR_SHADOW_CONSTANT_TEXELS` (1.5) plus `SHADOW_SLOPE_BIAS` (2, a mesh caster's
+  slope factor) times the tangent of the blended normal against the light, capped at 10. The
+  constant part is there because an impostor's depth is a one-step parallax blend, good to about
+  a texel; a mesh needs none.
+- **The level in an orthographic view** is the one whose texels are about the view's pixel: the
+  vertex stage used the perspective formula for every view, which in an orthographic view always
+  gave level 0. This also changes an orthographic main view (an editor's), for the better.
+- **The fade applies to shadows**, so a fading HLOD proxy's impostors fade their shadow with them.
+- New setting `geo.imposter_shadows` (live), so a low tier can keep impostors and drop their
+  shadows.
+
+Still open:
+- Proxy meshes of world partition's HLOD feature (`euc_world_render`) cast no shadow yet; it is
+  the same depth-only variant of that feature's pass (world partition).
+- Person check: look at a real tree's and building's impostor shadow on the ground in a viewport against its mesh's, and run `tests/impostor.rs` on real GPU hardware.
+
+### GEOM-23 Impostor placements culled on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-22, GEOM-15 | todo |
+
+**Scope.** Split from GEOM-22. GEOM-16 culls every placement per view on the CPU and writes the
+visible ones each frame, which holds for HLOD (thousands) and not for foliage (millions): the
+placements of a group live in a GPU buffer written when the group changes, a compute pass per
+view (main and shadow) culls them against the frustum (and the HZB in main views, as the
+instance cull does) and writes per-impostor indirect draws, as GEOM-15's batching does for
+instances. The CPU path stays for small groups; a test draws the same image both ways.
+
+### GEOM-24 GPU scene instances drawn as their impostor past an impostor distance
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-23 | todo |
+
+**Scope.** Split from GEOM-22. A GPU scene instance whose geometry has an impostor (props,
+foliage instance batches) draws as it past its impostor distance: the spec's per-instance
+`imposter_distance` and `IMPOSTER_ALLOWED` in `InstanceCullData`, the instance cull handing the
+instance to the impostor path (GEOM-23's GPU placements) as GEOM-19 hands meshlet instances over
+by LOD, with a cross-fade at the switch (both drawn with complementary screen-door thresholds
+over a band) and the impostor's shadow in shadow views. A test: the mesh and its impostor hand
+over at one distance with no gap and no double draw outside the band.
+
