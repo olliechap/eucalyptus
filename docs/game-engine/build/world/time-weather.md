@@ -1026,18 +1026,32 @@ folded-in WPs are done). Choices made here:
 - **`bench_wetness` times the coarse surface's integration** (every region one step, once a
   game second): the budget names the P5 clipmap, which is not built.
 
-Measured on the cloud container (4 cores, shared, release, medians of 15): celestial
-0.8 µs, fronts 0.02 µs, regions 0.025 ms, wind one 160 ns, wind batch 0.13 ms, wetness
-0.12 ms. These are not the reference runner's numbers.
+Measured on the cloud container (4 cores, release, one test thread, medians of 15):
+celestial 0.84 µs, fronts 0.03 µs, regions 0.024 ms, wind one 163 ns, wind batch 0.16 ms,
+wetness 0.11 ms. These are not the reference runner's numbers.
 
 Still open:
-- `bench_wind_one` (160 ns, target 80 ns) and `bench_wind_batch` (0.13 ms, hard limit 0.12 ms)
-  were over their targets here for a field that follows the weather (two epoch draws while
-  the wind turns, and the region factors blended per query); whether they hold on the
-  reference runner is for the perf gate to say. Not changed here.
+- `bench_wind_one` (163 ns: over its 80 ns target, under its 200 ns hard limit) and
+  `bench_wind_batch` (0.16 ms: over its 0.12 ms hard limit) for a field that follows the
+  weather (an epoch draw, two while the wind turns, and the region factors blended per
+  query). Not changed here: filed as WTHR-13.
 - Person check: a run on the reference runner to fill `samples` in
   `verify/baselines/reference/euc_weather.json` (baselines are a protected area; not written).
 - Person check: restate the `bench_regions` row's "sliced across the 1 Hz bucket" wording.
+
+### WTHR-13 Wind sampling within its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WTHR-12 | todo |
+
+**Scope.** Filed by WTHR-12: a `WindField` that follows the weather samples in about 163 ns a
+query and 0.16 ms for 1,024 on the cloud container, against 80 ns (hard 200 ns) and 0.05 ms
+(hard 0.12 ms). Make `sample_batch` share the epoch draws and region lookups across a batch
+(one draw per epoch, not per query) and trim `sample`, keeping every result bit-identical to
+today's; measure on the reference runner.
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) (budgets).
 
 ## Module rules for implementers
 
