@@ -1196,6 +1196,11 @@ fn a_forest_of_placements_culls_on_the_gpu() {
 /// feature: the instance cull data table and the cull's stats. No occlusion, so the CPU can
 /// say what each view keeps.
 fn switch_rig() -> Option<(Rig, CullStatsReader, InstanceCulling)> {
+    switch_rig_with_band(0.0)
+}
+
+/// [`switch_rig`] with a cross-fade band of `band_m` (GEOM-25); 0 is GEOM-24's hard switch.
+fn switch_rig_with_band(band_m: f32) -> Option<(Rig, CullStatsReader, InstanceCulling)> {
     let device = Device::headless().ok()?;
     if !device.caps().gpu_driven() {
         return None;
@@ -1207,6 +1212,7 @@ fn switch_rig() -> Option<(Rig, CullStatsReader, InstanceCulling)> {
         .with_instance_culling(culling.clone())
         .with_impostors(impostors.clone());
     cull.occlusion = false;
+    cull.imposter_fade_m = band_m;
     let stats = cull.stats();
     r.add_feature(Box::new(cull)).unwrap();
     r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
@@ -1423,5 +1429,163 @@ fn a_far_instance_casts_its_impostors_shadow() {
     // The impostor's shadow covers about what the mesh's does.
     let (a, b) = (cast(&with_main) as f32, cast(&alone) as f32);
     assert!(a > 50.0 && (a - b).abs() <= b * 0.1, "{a} against {b}");
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+// The mesh and impostor cross-fade (GEOM-25).
+
+/// [`twin`] with a cross-fade band: instances in the band count as a mesh and an impostor.
+fn twin_with_band(
+    row: &[BatchTransform],
+    view: &View,
+    radius: f32,
+    data: InstanceCullData,
+    band_m: f32,
+) -> (u32, u32, u32) {
+    let planes = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+    let eye = view.position.relative_to(WorldPos::ORIGIN);
+    let (mut meshes, mut impostors, mut fading) = (0, 0, 0);
+    for t in row {
+        let c = t.position.relative_to(WorldPos::ORIGIN);
+        let r = radius * t.scale.x.max(t.scale.y).max(t.scale.z);
+        if planes
+            .iter()
+            .any(|q| q[0] * c.x + q[1] * c.y + q[2] * c.z + q[3] < -r)
+        {
+            continue;
+        }
+        let d = (c - eye).length();
+        let fade = data.fade(d, band_m);
+        meshes += u32::from(data.draws_mesh(d) || fade > 0);
+        impostors += u32::from(data.draws_impostor(d));
+        fading += u32::from(fade > 0);
+    }
+    (meshes, impostors, fading)
+}
+
+#[test]
+fn instances_cross_fade_over_the_band() {
+    const BAND: f32 = 8.0;
+    let Some((mut rig, stats, culling)) = switch_rig_with_band(BAND) else {
+        return;
+    };
+    let mesh = slab([0.5, 1.0, 0.5]);
+    let kind = rig
+        .impostors
+        .register(bake(&mesh, ImpostorLayout::Hemisphere))
+        .unwrap();
+    let geometry = rig.mesh(&mesh);
+    rig.impostors
+        .set_geometry_impostor(geometry, Some(kind))
+        .unwrap();
+    let radius = (0.5f32 * 0.5 + 1.0 + 0.5 * 0.5).sqrt();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
+
+    // The row: the instances in the band are drawn by both paths, the rest by one.
+    let row = slab_row();
+    let data = InstanceCullData::NONE.with_impostor(30.0);
+    let batch = InstanceBatch::spawn(
+        rig.r.scene_mut(),
+        geometry,
+        MaterialId::DEFAULT,
+        FLAG_CAST_SHADOW,
+        &row,
+        Some((&culling, data)),
+    )
+    .unwrap();
+    rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    let (meshes, impostors, fading) = twin_with_band(&row, &view, radius, data, BAND);
+    println!("band of {BAND} m: {meshes} meshes, {impostors} impostors, {fading} in both; {s:?}");
+    assert!(fading >= 2, "{fading} in the band");
+    assert_eq!((s.visible, s.impostors), (meshes, impostors), "{s:?}");
+    // `geo.imposter_fade_m` 0 is the hard switch.
+    rig.r
+        .apply_settings(&|key| (key == "geo.imposter_fade_m").then_some(SettingValue::Float(0.0)));
+    rig.image(&view);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    let (meshes, impostors) = twin(&row, &view, radius, data);
+    assert_eq!((s.visible, s.impostors), (meshes, impostors), "{s:?}");
+    rig.r.apply_settings(&|key| {
+        (key == "geo.imposter_fade_m").then_some(SettingValue::Float(f64::from(BAND)))
+    });
+    for id in &batch.instances {
+        rig.r.scene_mut().despawn(*id);
+    }
+
+    // One large slab, its mesh red and its impostor grey, at three places in the band. Where
+    // both its mesh alone and its impostor alone cover a pixel, the cross-fade covers it too,
+    // with the mesh's share of those pixels falling across the band as the fade says.
+    let red = rig
+        .r
+        .scene_mut()
+        .add_material(euc_renderer::MaterialParams {
+            base_color: [0.9, 0.05, 0.05, 1.0],
+            ..euc_renderer::MaterialParams::default()
+        });
+    let background = {
+        let (mut empty, _) = rig_with(|f| f, false).unwrap();
+        empty.image(&view)
+    };
+    let mut last_share = 1.0;
+    for past in [1.0f64, 4.0, 7.0] {
+        let d = 30.0 + past;
+        let one = [BatchTransform {
+            position: at(0.0, 0.0, -d),
+            rotation: Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.6),
+            scale: Vec3::new(4.0, 4.0, 4.0),
+        }];
+        let slab = InstanceBatch::spawn(
+            rig.r.scene_mut(),
+            geometry,
+            red,
+            FLAG_CAST_SHADOW,
+            &one,
+            Some((&culling, data)),
+        )
+        .unwrap();
+        let mut picture = |cull: InstanceCullData| {
+            culling.set_many(&slab.instances, cull).unwrap();
+            rig.image(&view)
+        };
+        let both = picture(data);
+        let mesh_only = picture(InstanceCullData::NONE);
+        let impostor_only = picture(InstanceCullData::NONE.with_impostor(1.0));
+        let (m, i, b) = (
+            covered(&mesh_only, &background),
+            covered(&impostor_only, &background),
+            covered(&both, &background),
+        );
+        let is_red = |image: &[u8], k: usize| {
+            let p = &image[k * 4..k * 4 + 4];
+            i32::from(p[0]) > i32::from(p[1]) + 40
+        };
+        let shared: Vec<usize> = (0..m.len()).filter(|k| m[*k] && i[*k]).collect();
+        let gaps = shared.iter().filter(|k| !b[**k]).count();
+        let mesh_px = shared.iter().filter(|k| is_red(&both, **k)).count();
+        let share = mesh_px as f32 / shared.len().max(1) as f32;
+        let fade = data.fade(d as f32, BAND);
+        let want = 1.0 - fade as f32 / 16.0;
+        println!(
+            "{past} m into the band: fade {fade}, {} shared pixels, {gaps} gaps, mesh share {share:.3} (want {want:.3})",
+            shared.len()
+        );
+        assert!(shared.len() > 300, "{} shared pixels", shared.len());
+        assert_eq!(gaps, 0, "pixels neither path drew");
+        // Every red pixel of the cross-fade is one the mesh alone covers, and the mesh alone is
+        // red where it covers.
+        assert!((0..m.len()).all(|k| !is_red(&both, k) || m[k]));
+        assert!(shared.iter().all(|k| is_red(&mesh_only, *k)));
+        assert!(shared.iter().all(|k| !is_red(&impostor_only, *k)));
+        assert!(
+            (share - want).abs() <= 0.08,
+            "mesh share {share}, want {want}"
+        );
+        assert!(share < last_share);
+        last_share = share;
+        for id in &slab.instances {
+            rig.r.scene_mut().despawn(*id);
+        }
+    }
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

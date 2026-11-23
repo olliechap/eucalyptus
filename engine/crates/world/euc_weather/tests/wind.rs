@@ -471,3 +471,46 @@ fn a_frame_evaluates_to_the_same_bits_as_sample() {
     );
     assert_ne!(turning.flows[0].salt, turning.flows[1].salt);
 }
+
+/// A digest of a following field's samples over three days of epochs, turns included, and of
+/// the plain field: WTHR-13 made sampling faster and kept every bit, which this pins.
+#[test]
+fn wind_samples_keep_their_bits() {
+    let (grid, wind, clock) = build(21, ClimateProfile::temperate(), 1.0);
+    let now = clock.seconds();
+    let mut digest = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |sample: &WindSample| {
+        for word in bits(sample) {
+            digest = (digest ^ u64::from(word)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let plain = WindField::default();
+    let mut queries = Vec::new();
+    for k in 0..600u32 {
+        let f = f64::from(k);
+        let pos = at(
+            (f * 137.0) % 16_000.0 - 8_000.0,
+            (f * 251.0) % 16_000.0 - 8_000.0,
+        );
+        let altitude_m = (k % 7) as f32 * 9.0;
+        // From two epochs back to three ahead, across turns and out of any cache.
+        let t = now + (f / 600.0 * 5.0 - 2.0) * WIND_EPOCH_S;
+        eat(&wind.sample(pos, altitude_m, t));
+        eat(&plain.sample(pos, altitude_m, t));
+        queries.push(WindQuery {
+            pos,
+            altitude_m,
+            t_game_s: t,
+        });
+    }
+    let mut out = vec![WindSample::default(); queries.len()];
+    wind.sample_batch(&queries, &mut out);
+    out.iter().for_each(&mut eat);
+    for k in 0..40 {
+        let (direction, speed) = wind.prevailing(now + f64::from(k) * 3_000.0);
+        digest = (digest ^ u64::from(direction.x.to_bits() ^ speed.to_bits()))
+            .wrapping_mul(0x0100_0000_01b3);
+    }
+    assert!(grid.region_count() > 0);
+    assert_eq!(digest, 0x68d5_9cb9_6c83_acaf, "{digest:#x}");
+}
