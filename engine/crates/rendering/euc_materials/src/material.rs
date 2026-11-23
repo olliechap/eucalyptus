@@ -41,6 +41,9 @@ pub const STANDARD_UI: &str = "standard.ui";
 /// The standard volume material: a uniform medium from its parameters.
 pub const STANDARD_VOLUME: &str = "standard.volume";
 
+/// The standard foliage material: the plant's colour from its stage over an optional card map.
+pub const STANDARD_FOLIAGE: &str = "standard.foliage";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -774,6 +777,44 @@ pub fn standard_volume_material() -> Material {
     let emission = param(&mut graph, "emission");
     graph.connect_output(emission, "out", "emissive");
     Material::new(STANDARD_VOLUME, graph)
+}
+
+/// `standard.foliage` (TERR-21): Foliage domain. Base colour is the stage's colour
+/// (`material.vertex_color`) times `base_color_factor` (white) times `base_color_map` (white by
+/// default) at the blade's uv; the map's alpha is the mask, cut at `alpha_cutoff` (0.5);
+/// roughness is `roughness_factor` (0.85), not metallic. With the default map it draws ground
+/// cover's tufts exactly as TERR-09's own fragment did. The starting graph for a grass or card
+/// material, and what a foliage stage draws while a material compiles.
+pub fn standard_foliage_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Foliage);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+        ParameterDecl::float(ROUGHNESS_FACTOR, 0.85),
+        ParameterDecl::float(ALPHA_CUTOFF, 0.5),
+    ];
+    let param =
+        |graph: &mut MaterialGraph, name: &str| graph.add(NodeOp::Parameter { name: name.into() });
+    let texture = param(&mut graph, BASE_COLOR_MAP);
+    let map = graph.add(NodeOp::TextureSample);
+    graph.connect(texture, "out", map, "texture");
+    let factor = param(&mut graph, BASE_COLOR_FACTOR);
+    let tinted = graph.add(NodeOp::Multiply);
+    graph.connect(map, "rgba", tinted, "a");
+    graph.connect(factor, "out", tinted, "b");
+    let plant = graph.add(NodeOp::VertexColor);
+    let colour = graph.add(NodeOp::Multiply);
+    graph.connect(plant, "rgba", colour, "a");
+    graph.connect(tinted, "out", colour, "b");
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(colour, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    graph.connect_output(map, "a", "opacity_mask");
+    let cutoff = param(&mut graph, ALPHA_CUTOFF);
+    graph.connect_output(cutoff, "out", "alpha_cutoff");
+    let roughness = param(&mut graph, ROUGHNESS_FACTOR);
+    graph.connect_output(roughness, "out", "roughness");
+    Material::new(STANDARD_FOLIAGE, graph)
 }
 
 /// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is
