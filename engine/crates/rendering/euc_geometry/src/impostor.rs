@@ -25,8 +25,13 @@
 //! because a fragment that writes its depth gets no raster bias. `geo.imposter_shadows` turns
 //! the shadows off alone.
 //!
+//! Ranges and scopes (TERR-18): a group can have a draw distance range ([`ImpostorRange`],
+//! [`Impostors::set_range`]), tested per placement by the same CPU cull, so a GPU scene
+//! instance drawn to a distance and its impostor drawn from it hand over at one distance; and
+//! callers that share a table key their groups in scopes of their own ([`Impostors::scoped`]).
+//!
 //! Not here yet: GPU culling of placements at volume (GEOM-23) and switching a GPU scene
-//! instance to its impostor past an impostor distance (GEOM-24).
+//! instance to its impostor past an impostor distance on the GPU, with a cross-fade (GEOM-24).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,9 +42,9 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
-    GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, Projection, RenderError,
+    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
+    GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -142,32 +147,97 @@ fn finite(values: &[f32]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
 
+/// A group's draw distance range ([`Impostors::set_range`]): the GPU scene instance cull's
+/// distance test ([`crate::InstanceCullData`]) seen from the other side, so an instance drawn
+/// to `max_distance` and its impostor drawn from `min_distance` on, with the two equal, hand
+/// over at one distance with no gap and no overlap. Distances are from the placement's bounds'
+/// centre, as the instance cull's are from the instance's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpostorRange {
+    /// Drawn in a main perspective view from this distance on, in metres.
+    pub min_distance: f32,
+    /// Not drawn from this distance on, in metres; 0 is no limit.
+    pub max_distance: f32,
+    /// Whether shadow views draw the group. They test no distance, as the instance cull's do
+    /// not; a group standing in for meshes that cast at every distance leaves it off.
+    pub shadows: bool,
+}
+
+impl ImpostorRange {
+    /// Every distance, shadows too: what a group has until its range is set.
+    pub const ALL: Self = Self {
+        min_distance: 0.0,
+        max_distance: 0.0,
+        shadows: true,
+    };
+
+    /// Whether a main perspective view `distance` metres from a placement's bounds' centre
+    /// draws it: the complement of [`crate::InstanceCullData::in_range`] for an instance drawn
+    /// to `min_distance`.
+    pub fn in_range(&self, distance: f32) -> bool {
+        distance >= self.min_distance && (self.max_distance <= 0.0 || distance < self.max_distance)
+    }
+
+    /// Whether the range limits distance at all.
+    fn limited(&self) -> bool {
+        self.min_distance > 0.0 || self.max_distance > 0.0
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let ok = self.min_distance.is_finite()
+            && self.max_distance.is_finite()
+            && self.min_distance >= 0.0
+            && self.max_distance >= 0.0;
+        if !ok {
+            return Err(format!("an impostor range is not valid: {self:?}"));
+        }
+        Ok(())
+    }
+}
+
 struct Group {
     placements: Vec<ImpostorPlacement>,
     opacity: f32,
+    range: ImpostorRange,
 }
 
 #[derive(Default)]
 struct Table {
     next: u32,
     impostors: BTreeMap<ImpostorId, Arc<Impostor>>,
-    groups: BTreeMap<u64, Group>,
+    /// Keyed by scope ([`Impostors::scoped`]) and the caller's key.
+    groups: BTreeMap<(u32, u64), Group>,
     /// Impostors added or removed since the feature last uploaded.
     dirty: bool,
 }
 
 /// The impostors and their placements. Cloning shares the table; give it to
-/// [`ImpostorFeature::new`].
+/// [`ImpostorFeature::new`]. Group keys belong to a scope ([`Impostors::scoped`]): two callers
+/// of one table that each key groups their own way take a scope each.
 #[derive(Clone, Default)]
-pub struct Impostors(Arc<Mutex<Table>>);
+pub struct Impostors {
+    table: Arc<Mutex<Table>>,
+    scope: u32,
+}
 
 impl Impostors {
+    /// An empty table; this handle's groups are in scope 0.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// A handle on the same table whose group keys are in `scope`: its `set_group`,
+    /// `set_opacity`, `set_range` and `remove_group` never touch another scope's groups, and
+    /// the same key in two scopes is two groups. Impostors are shared by every scope.
+    pub fn scoped(&self, scope: u32) -> Impostors {
+        Impostors {
+            table: self.table.clone(),
+            scope,
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Table> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Registers a cooked impostor to place. It must be valid ([`Impostor::validate`]); the
@@ -208,21 +278,42 @@ impl Impostors {
                 return Err(format!("placement {i} is not valid: {p:?}"));
             }
         }
-        let opacity = table.groups.get(&key).map_or(1.0, |g| g.opacity);
+        let key = (self.scope, key);
+        let (opacity, range) = table
+            .groups
+            .get(&key)
+            .map_or((1.0, ImpostorRange::ALL), |g| (g.opacity, g.range));
         table.groups.insert(
             key,
             Group {
                 placements,
                 opacity,
+                range,
             },
         );
+        Ok(())
+    }
+
+    /// Limits group `key` to `range`: in a main perspective view a placement is drawn only
+    /// where its bounds' centre is in range, an orthographic main view draws none of it (the
+    /// instance cull tests no distance there), and shadow views draw it only with
+    /// `range.shadows`. [`ImpostorRange::ALL`] lifts the limit. An error for a range that is
+    /// not finite or is negative, or for a group that is not set.
+    pub fn set_range(&self, key: u64, range: ImpostorRange) -> Result<(), String> {
+        range.check()?;
+        let mut table = self.lock();
+        let group = table
+            .groups
+            .get_mut(&(self.scope, key))
+            .ok_or_else(|| format!("no impostor group {key} in scope {}", self.scope))?;
+        group.range = range;
         Ok(())
     }
 
     /// Fades group `key`: 1 draws it whole, 0 not at all, and between them a screen-door share
     /// of its pixels. No effect on a group that is not set.
     pub fn set_opacity(&self, key: u64, opacity: f32) {
-        if let Some(group) = self.lock().groups.get_mut(&key) {
+        if let Some(group) = self.lock().groups.get_mut(&(self.scope, key)) {
             group.opacity = if opacity.is_finite() {
                 opacity.clamp(0.0, 1.0)
             } else {
@@ -232,10 +323,30 @@ impl Impostors {
     }
 
     pub fn remove_group(&self, key: u64) {
-        self.lock().groups.remove(&key);
+        self.lock().groups.remove(&(self.scope, key));
     }
 
-    /// Placements over every group.
+    /// Groups in this handle's scope.
+    pub fn group_count(&self) -> usize {
+        let scope = self.scope;
+        self.lock()
+            .groups
+            .keys()
+            .filter(|(s, _)| *s == scope)
+            .count()
+    }
+
+    /// Placements over the groups of every scope that are drawn at all (opacity above 0).
+    pub fn drawn_placement_count(&self) -> usize {
+        self.lock()
+            .groups
+            .values()
+            .filter(|g| g.opacity > 0.0)
+            .map(|g| g.placements.len())
+            .sum()
+    }
+
+    /// Placements over every group of every scope.
     pub fn placement_count(&self) -> usize {
         self.lock()
             .groups
@@ -659,6 +770,9 @@ pub struct ImpostorCounters {
     pub shadow_drawn: u64,
     /// Placements outside a shadow view's frustum, summed over views and frames.
     pub shadow_culled: u64,
+    /// Placements of ranged groups ([`ImpostorRange`]) inside a main view's frustum but out of
+    /// their range, summed over views and frames.
+    pub distance_culled: u64,
 }
 
 /// Draws [`Impostors`]' placements into each main view's G-buffer.
@@ -877,7 +991,7 @@ impl RenderFeature for ImpostorFeature {
         // Room for every placement in two views, or what the last frame asked for.
         let wanted = self
             .wanted
-            .max(self.impostors.placement_count() as u64 * INSTANCE_STRIDE * 2)
+            .max(self.impostors.drawn_placement_count() as u64 * INSTANCE_STRIDE * 2)
             .max(INSTANCE_STRIDE);
         if gpu.instances.is_none_or(|(_, size)| size < wanted) {
             if let Some((old, _)) = gpu.instances.take() {
@@ -917,10 +1031,25 @@ impl RenderFeature for ImpostorFeature {
         let table = self.impostors.lock();
         let mut by_impostor: BTreeMap<ImpostorId, Vec<u8>> = BTreeMap::new();
         let mut culled = 0u64;
+        let mut distance_culled = 0u64;
+        // The camera, as the instance cull sees it: main perspective views test distance.
+        let perspective = matches!(view.projection, Projection::Perspective { .. });
+        let eye = view.position.relative_to(origin);
         for group in table.groups.values() {
             if group.opacity <= 0.0 {
                 continue;
             }
+            let ranged = group.range.limited();
+            if ranged
+                && (if shadow {
+                    !group.range.shadows
+                } else {
+                    !perspective
+                })
+            {
+                continue;
+            }
+            let test_distance = ranged && !shadow;
             for p in &group.placements {
                 let Some(impostor) = table.impostors.get(&p.impostor) else {
                     continue;
@@ -931,6 +1060,10 @@ impl RenderFeature for ImpostorFeature {
                     .any(|q| q[0] * centre.x + q[1] * centre.y + q[2] * centre.z + q[3] < -radius);
                 if outside {
                     culled += 1;
+                    continue;
+                }
+                if test_distance && !group.range.in_range((centre - eye).length()) {
+                    distance_culled += 1;
                     continue;
                 }
                 let bytes = by_impostor.entry(p.impostor).or_default();
@@ -958,6 +1091,7 @@ impl RenderFeature for ImpostorFeature {
             self.counters.shadow_culled += culled;
         } else {
             self.counters.culled += culled;
+            self.counters.distance_culled += distance_culled;
         }
         let total: u64 = by_impostor.values().map(|b| b.len() as u64).sum();
         self.wanted += total;
@@ -1083,6 +1217,79 @@ impl RenderFeature for ImpostorFeature {
             ("impostor.uploads", self.counters.uploads),
             ("impostor.shadow_drawn", self.counters.shadow_drawn),
             ("impostor.shadow_culled", self.counters.shadow_culled),
+            ("impostor.distance_culled", self.counters.distance_culled),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InstanceCullData;
+
+    #[test]
+    fn ranges_test_distance_like_the_instance_cull() {
+        let range = ImpostorRange {
+            min_distance: 400.0,
+            max_distance: 900.0,
+            shadows: false,
+        };
+        // A mesh drawn to 400 m and its impostor from 400 m: exactly one at every distance.
+        let mesh = InstanceCullData::new(0.0, 400.0);
+        for d in [0.0, 1.0, 399.99, 400.0, 400.01, 650.0, 899.9] {
+            assert!(mesh.in_range(d) != range.in_range(d), "at {d} m");
+        }
+        assert!(!range.in_range(900.0) && !mesh.in_range(900.0));
+        assert!(ImpostorRange::ALL.in_range(0.0) && ImpostorRange::ALL.in_range(1e9));
+        assert!(!ImpostorRange::ALL.limited() && range.limited());
+        for bad in [-1.0, f32::NAN, f32::INFINITY] {
+            let r = ImpostorRange {
+                min_distance: bad,
+                ..range
+            };
+            assert!(r.check().is_err(), "{bad}");
+            let r = ImpostorRange {
+                max_distance: bad,
+                ..range
+            };
+            assert!(r.check().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scoped_groups_never_meet() {
+        let all = Impostors::new();
+        let foliage = all.scoped(7);
+        all.set_group(1, Vec::new()).unwrap();
+        foliage.set_group(1, Vec::new()).unwrap();
+        foliage.set_group(2, Vec::new()).unwrap();
+        assert_eq!((all.group_count(), foliage.group_count()), (1, 2));
+        let range = ImpostorRange {
+            min_distance: 10.0,
+            max_distance: 0.0,
+            shadows: false,
+        };
+        foliage.set_range(1, range).unwrap();
+        assert!(foliage.set_range(3, range).is_err(), "no such group");
+        // Each scope's key 1 is its own group: one's range and removal leave the other.
+        assert_eq!(all.lock().groups[&(0, 1)].range, ImpostorRange::ALL);
+        assert_eq!(all.lock().groups[&(7, 1)].range, range);
+        foliage.set_opacity(1, 0.0);
+        assert_eq!(all.lock().groups[&(0, 1)].opacity, 1.0);
+        foliage.remove_group(1);
+        assert_eq!((all.group_count(), foliage.group_count()), (1, 1));
+        // A group set again keeps its range and opacity.
+        foliage.set_range(2, range).unwrap();
+        foliage.set_group(2, Vec::new()).unwrap();
+        assert_eq!(all.lock().groups[&(7, 2)].range, range);
+        assert!(foliage
+            .set_range(
+                2,
+                ImpostorRange {
+                    min_distance: -1.0,
+                    ..range
+                }
+            )
+            .is_err());
     }
 }

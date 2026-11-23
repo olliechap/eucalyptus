@@ -1678,27 +1678,227 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | todo |
+| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | review |
 
-**Scope.** Split from TERR-08. A client foliage feature in `euc_terrain_render` that puts each
-active cell's `FoliageInstances` into the GPU scene as one `InstanceBatch` a type (GEOM-15: one
-instanced draw per mesh and LOD, the type's `cull_distance_m` as the batch's
-`InstanceCullData::max_distance`), spawned when the cell activates and despawned when it goes,
-with a world's type-to-mesh table (geometry, material and impostor per `FoliageType`). Until
-GEOM-24 switches an instance to its impostor on the GPU, distant trees switch **per cell** on the
-CPU: a cell whose nearest point is past `foliage.impostor_distance_m` (made live here) shows its
-trees as an `Impostors` group keyed by cell and type (GEOM-16, shadows from GEOM-22), and its
-batch's instances get `min_distance` past that distance through `InstanceCulling::set_many`, so
-mesh and impostor never both draw; GEOM-24 replaces that with the per-instance switch and
-cross-fade, and GEOM-23 culls the placements on the GPU when they number in the millions. The
-gate: `forest_dense` (TERR-08's world) drawn from its worst view, with tests on numbers that hold
-on any adapter (instances spawned per cell, draws per mesh and LOD, impostor placements, nothing
-drawn twice at the switch) and a hardware bench of the "Persistent foliage culling + draw, dense
-forest" budget row (≤ 1.5 ms, 2M visible instances) with its baseline, recorded on reference
-hardware as a person check.
+**Goal.** The trees, bushes and rocks TERR-08 cooks are drawn. While a leaf cell is active,
+each of its foliage types is one `InstanceBatch` in the GPU scene (GEOM-15: one instanced draw
+per mesh and LOD however many trees there are), spawned when the cell's `MTFL` list arrives in
+`FoliageInstances` and despawned when it leaves. A world binds each foliage type to its
+geometry, material and impostor in one table. Past `foliage.impostor_distance_m` a type that has
+an impostor is drawn as its impostor (GEOM-16), and each instance hands over at the same
+distance on both sides, so no instance is drawn twice and none leaves a gap; a type's
+`cull_distance_m` ends both. The gate is `forest_dense` (TERR-08's 4 km², 2.1M instances)
+drawn from its worst view: tests on numbers that hold on any adapter, and a hardware bench of
+the "Persistent foliage culling + draw, dense forest" budget row.
 
-**Spec.** Task slicing step 9 (the drawing half); Performance budgets (the persistent foliage
-and visible instances rows).
+**Split.** The outline switched whole cells to impostors on the CPU (every instance of a cell
+past the distance hidden with `min_distance`, the cell drawn as an `Impostors` group). That
+leaves a gap: the trees of a cell whose nearest point is inside the distance and whose far side
+is outside are drawn by neither. This WP switches each instance instead, with what is built: the
+mesh side on the GPU through the batch's `InstanceCullData::max_distance` (the instance cull's
+test from the bounds' centre), the impostor side with a matching distance range on the group,
+tested per placement by the impostor feature's CPU cull from the same centre. GEOM-24 moves the
+impostor side to the GPU with a cross-fade, and GEOM-23 culls the placements there; nothing
+else is split out.
+
+**Read first.** Terrain module spec: "Foliage and scatter" (persistent foliage), What to build
+items 9 and 11, Integration points (the geometry row), Performance budgets (the persistent
+foliage and visible instances rows), Task slicing step 9. Geometry module spec: the GEOM-15,
+GEOM-16 and GEOM-22 implementation status paragraphs. `euc_geometry::instancing`
+(`InstanceBatch`, `InstanceCulling`, `InstanceCullData::in_range`) and the cull's distance test
+in `culling.rs`; `euc_geometry::impostor` (`Impostors`, `ImpostorFeature::build`'s CPU cull);
+`euc_world_render` (WPART-27) for a client feature that places impostor groups from streamed
+cells; `TerrainFeature::extract` (TERR-04) for a feature that mirrors a terrain resource;
+`euc_terrain::FoliageInstances` and `FoliageInstance` (TERR-02); `FoliageType` and
+`euc_terrain_cook::forest` (TERR-08); `tests/instancing.rs`, `tests/impostor.rs` and
+`tests/bench.rs` of `euc_geometry` for how instance counts, draws and GPU timings are read.
+
+**Change.**
+- `euc_geometry`, `src/impostor.rs`: `ImpostorRange` and `Impostors::set_range` (a group's
+  draw distance range, tested per placement in main perspective views; off in shadow views
+  unless asked); `Impostors::scoped` (a handle on the same table whose group keys are its own,
+  so foliage's keys never meet world partition's); counters `impostor.distance_culled`.
+- `euc_terrain`, `src/foliage.rs`: `FoliageInstances::generation`, a number that changes
+  whenever a cell's list is put in, so a mirror sees a replaced list.
+- `euc_terrain_render`: `src/foliage.rs` (new: `FoliageDraw`, `FoliageTypeDraw`,
+  `FoliageFeature`, `foliage_ranges`), `lib.rs` exports, a dependency on `euc_geometry`;
+  `tests/foliage.rs` (new) with dev-dependencies on `euc_terrain_cook`, `euc_geometry_build`
+  and `euc_geometry_format`.
+- `engine/layers.ron`: the peer edge `("euc_terrain_render", "euc_geometry")` (protected).
+- `terrain-foliage.settings.ron`: `foliage.impostor_distance_m` becomes live.
+- `verify/baselines/reference/euc_terrain.json`: the `bench_forest_dense` baseline, from the
+  budget row (`budgets-sync`).
+
+**API.**
+
+```rust
+// euc_geometry::impostor
+/// A group's draw distance range: the instance cull's test from the other side.
+pub struct ImpostorRange {
+    /// Drawn in a main perspective view from this distance on, metres from the bounds' centre.
+    pub min_distance: f32,
+    /// Not drawn from this distance on; 0 is no limit.
+    pub max_distance: f32,
+    /// Whether shadow views draw the group (they test no distance).
+    pub shadows: bool,
+}
+impl ImpostorRange {
+    pub const ALL: ImpostorRange;                       // 0, 0, true: what a group has unset
+    pub fn in_range(&self, distance: f32) -> bool;      // the CPU test, as InstanceCullData's
+}
+impl Impostors {
+    pub fn scoped(&self, scope: u32) -> Impostors;      // same table, keys of its own
+    pub fn set_range(&self, key: u64, range: ImpostorRange) -> Result<(), String>;
+    pub fn group_count(&self) -> usize;                 // this scope's groups
+}
+
+// euc_terrain
+impl FoliageInstances { pub fn generation(&self, cell: CellId) -> Option<u64>; }
+
+// euc_terrain_render
+/// How one foliage type is drawn.
+pub struct FoliageTypeDraw {
+    pub geometry: GeometryId,
+    pub material: MaterialId,
+    pub impostor: Option<ImpostorId>,
+    pub cull_distance_m: f32,        // from FoliageType; 0 is none
+    pub cast_shadows: bool,          // from FoliageType::shadows != None
+}
+impl FoliageTypeDraw {
+    pub fn new(ty: &FoliageType, geometry: GeometryId, material: MaterialId,
+               impostor: Option<ImpostorId>) -> FoliageTypeDraw;
+}
+/// A world's foliage types as drawn, by type index. A type with no entry is not drawn.
+pub struct FoliageDraw { pub types: Vec<Option<FoliageTypeDraw>> }
+/// Where a type's mesh and impostor are drawn: the mesh in `[0, mesh_max)`, the impostor in
+/// `[impostor.min_distance, impostor.max_distance)`, end to end.
+pub fn foliage_ranges(draw: &FoliageTypeDraw, impostor_distance_m: f32)
+    -> (InstanceCullData, Option<ImpostorRange>);
+pub const FOLIAGE_IMPOSTOR_SCOPE: u32;
+pub const IMPOSTOR_DISTANCE: &str = "foliage.impostor_distance_m";
+pub struct FoliageCounters { /* cells, batches, instances, impostor groups and placements,
+                                 groups skipped, spawn failures, cull writes */ }
+pub struct FoliageFeature { .. }
+impl FoliageFeature {
+    pub const NAME: &'static str = "terrain.foliage";
+    pub fn new(grid: GridDesc, draw: FoliageDraw, impostors: &Impostors,
+               culling: InstanceCulling) -> FoliageFeature;
+    pub fn counters(&self) -> FoliageCounters;
+}
+impl RenderFeature for FoliageFeature { /* extract, update_scene, prepare; no pass of its own */ }
+```
+
+**Steps.**
+1. **Ranges.** For a type with an impostor and `D = foliage.impostor_distance_m` below its
+   cull distance, the batch's cull data is `max_distance = D` and the impostor group's range is
+   `[D, cull)`; with no impostor, or a cull distance at or inside `D`, the mesh is drawn to the
+   cull distance and there is no impostor group. Both sides measure from the bounds' centre:
+   the GPU scene's geometry sphere and the baked impostor's bounds are both the centre of the
+   LOD-0 mesh's box, so an impostor baked from the type's LOD-0 mesh hands over at one
+   distance. `InstanceCullData::in_range` and `ImpostorRange::in_range` are complementary.
+2. **Impostor ranges and scopes** (`euc_geometry`). Groups are keyed by `(scope, key)`;
+   `Impostors::new` is scope 0, so world partition's HLOD keys are unchanged. In a main
+   perspective view, a ranged group's placement is drawn only where its sphere centre's
+   distance from the camera is in range (counted as `impostor.distance_culled`); orthographic
+   main views draw no ranged placement, as the instance cull tests no distance there and the
+   mesh is drawn; shadow views draw a ranged group only with `shadows` (the mesh caster casts
+   at every distance in shadow views today, GEOM-15).
+3. **Mirror** (`extract`). The feature compares the world's `FoliageInstances` cells and
+   their generations with its own and queues the lists that arrived or changed and the cells
+   that left. A cell's world position is its centre on the ground at height 0
+   (`RoadCellData::origin`), plus the instance's offset.
+4. **Spawn** (`update_scene`). A queued cell's instances are grouped by type (the list is
+   sorted by type, so each type is a run); each drawn type becomes one `InstanceBatch` with the
+   type's geometry, material, `FLAG_CAST_SHADOW` when it casts, and its range's cull data in the
+   shared `InstanceCulling`; each type with an impostor range becomes one group of placements
+   (the instances' transforms) keyed `type << 54 | cell bits` in `FOLIAGE_IMPOSTOR_SCOPE`. A
+   cell that left, or whose list changed, despawns its batches, drops its cull data and removes
+   its groups first. A batch the scene refuses (full, or an unknown geometry) is counted and
+   the type is skipped for that cell; nothing half-spawned stays.
+5. **Groups no view needs** (`prepare`). Each impostor group keeps the box of its placements'
+   centres. A group whose box is wholly inside the range's start for every main perspective
+   view of the frame, or wholly past its end, is set to opacity 0, so the impostor feature's CPU
+   cull skips its placements without testing them; any other group is at opacity 1.
+6. **Setting.** `foliage.impostor_distance_m` (live) recomputes every type's ranges: the cull
+   data of every batch and the range of every group.
+7. **Gate.** `tests/foliage.rs` builds generated meshes for `forest_dense`'s five persistent
+   types (three LODs of boxes and pyramids), bakes small impostors for the two trees and the
+   rock, and streams cooked cells into `FoliageInstances` as the payload kind does.
+
+**Tests.** `src/foliage.rs`: `ranges_hand_over_at_the_impostor_distance`,
+`a_type_without_an_impostor_is_drawn_to_its_cull_distance`, `group_keys_hold_cell_and_type`.
+`euc_geometry/src/impostor.rs`: `ranges_test_distance_like_the_instance_cull`,
+`scoped_groups_never_meet`. `euc_geometry/tests/impostor.rs`:
+`a_ranged_group_draws_only_its_placements_in_range` (the drawn and distance-culled counts
+against the CPU test). `euc_terrain_render/tests/foliage.rs` (any adapter):
+`each_cell_spawns_one_batch_a_type_and_despawns_when_it_leaves`,
+`a_replaced_list_is_drawn_afresh`, `draws_are_one_per_mesh_and_lod`,
+`every_instance_is_drawn_once_as_mesh_or_impostor` (instances the GPU cull keeps plus impostor
+placements drawn equal the CPU count of instances in the frustum and in range, and none is in
+both), `the_impostor_distance_setting_moves_the_switch`,
+`groups_wholly_inside_the_distance_are_skipped`, `forest_dense_block_draws` (4 × 4 cells, the
+worst view: counts printed), and the ignored `forest_dense_whole_world` (16 × 16 cells, at least
+2M instances spawned) and `bench_forest_dense` (GPU milliseconds of the cull, the G-buffer and
+the impostors on hardware; nothing recorded on a software rasteriser).
+
+**Settings.** `foliage.impostor_distance_m` gets `live: true`.
+
+**Done when.** `cargo test -p euc_geometry -p euc_terrain -p euc_terrain_render`;
+`cargo test --release -p euc_terrain_render --test foliage -- --ignored forest_dense_whole_world
+--nocapture` spawns at least 2,000,000 instances; `cargo run -p xtask -- ci`.
+
+**Review.** No instance is drawn twice or left out at the switch (the counting test). Nothing
+costs CPU per instance per frame except the impostor feature's placement cull, which the
+group skip bounds. No new crate or third-party dependency; one protected layer edge. The
+shared crate `euc_terrain` gains no renderer type.
+
+**Built (review).** As above. On lavapipe the 3 × 3 block from its corner, with the impostor
+distance at 100 m, draws 1,400 instances as meshes and 510 as impostors, the GPU's counts equal
+to the CPU twin's, none drawn as both and none in range left out; at 200 m and 4,000 m the switch
+moves as the setting says. `forest_dense(16)` spawns 2,138,724 instances in 256 cells as 1,262
+batches and 750 impostor groups (27,350 tree and rock placements; ferns and bushes have no
+impostor in the test table) in 2.4 s of the first frame in release; lavapipe cannot then draw
+it (see Still open).
+Provisional on: TERR-08, GEOM-16 and GEOM-22 (review). Choices the specs leave open, made here
+for a person to confirm:
+- **Per-instance switch, not per cell.** The outline's per-cell switch leaves a gap in cells that
+  straddle the distance; the batch's `max_distance` (GPU) and an `ImpostorRange` on the group
+  (CPU, per placement, from the same bounds' centre) hand each instance over at one distance with
+  no per-frame CPU work on the mesh side and no rewrite of the cull table. It needs an impostor
+  baked from the type's LOD-0 mesh, so both centres are that mesh's box centre.
+- **Shadows.** Shadow views test no distance (GEOM-15), so a casting type's mesh casts at every
+  distance and its impostor groups cast nothing (`ImpostorRange::shadows` off); `ShadowMode::Near`
+  casts as `All` until shadow views can test a distance.
+- **Geometry additions** are small and generic: `ImpostorRange` and `Impostors::set_range`, and
+  `Impostors::scoped` so foliage's group keys (`type << 54 | cell`, at most 1,024 drawn types)
+  never meet world partition's HLOD keys in the one table an `ImpostorFeature` draws.
+- **The mirror** compares cells and `FoliageInstances::generation` (new, a process-wide
+  counter), so a replaced list (TERR-10's felled trees later) is respawned whole.
+- **The feature adds no pass**: geometry's cull and impostor features draw what it places, so
+  the budget's cost is theirs. `bench_forest_dense` sums the GPU time of `geometry.cull`,
+  `geometry.cull_late`, `renderer.gbuffer`, `renderer.gbuffer_late` and `geometry.impostors` at
+  2560 × 1440 from the middle of the world looking along its diagonal; the budget row now names
+  it and its baseline is in `verify/baselines/reference/euc_terrain.json`.
+
+Still open:
+- Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
+  (protected; both module specs name it).
+- Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
+  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing.
+- The GPU scene cannot hold 2.1M instances on an adapter whose storage bindings stop at 128 MiB
+  (lavapipe): it grows in powers of two to 4M slots, 192 MiB in its 48-byte buffer. Rendering's
+  to decide (bindings split, or capacity not rounded to a power of two); reference GPUs allow
+  more.
+- The impostor placements are culled on the CPU each view (GEOM-23), and a change to the cull
+  table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a cell streaming in costs a
+  full rewrite of a 2M-slot table. GEOM-24 replaces the CPU range with the GPU switch and a
+  cross-fade.
+- `foliage.instances_visible` (the budget's visible-instance metric) is the cull's
+  `CullStats::visible`, read back by tests and tools; no counter of the feature's carries it.
+- Not built: wind, interaction and removal (TERR-09, TERR-10), the asset processors that would
+  bind a type's mesh and impostor from files, and handing far trees on to the cell HLOD.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not
+  updated. cargo-deny and Miri are not installed here.
 
 ## Module rules for implementers
 
