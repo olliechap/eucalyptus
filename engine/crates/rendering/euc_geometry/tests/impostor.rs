@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    placement_frames, ImpostorFeature, ImpostorId, ImpostorPlacement, ImpostorRange, Impostors,
-    IMPOSTOR_FRAMES_WGSL,
+    placement_frames, CullingFeature, ImpostorCullStats, ImpostorFeature, ImpostorId,
+    ImpostorPlacement, ImpostorRange, ImpostorStatsReader, Impostors, IMPOSTOR_FRAMES_WGSL,
 };
 use euc_geometry_build::impostor::{
     BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
@@ -95,12 +95,25 @@ struct Rig {
 }
 
 fn rig() -> Option<Rig> {
+    rig_with(|f| f, false).map(|(rig, _)| rig)
+}
+
+/// A rig whose impostor feature `configure` sets up, after the culling feature with `culling`
+/// (which makes the HZB the GPU cull tests against).
+fn rig_with(
+    configure: impl FnOnce(ImpostorFeature) -> ImpostorFeature,
+    culling: bool,
+) -> Option<(Rig, ImpostorStatsReader)> {
     let device = Device::headless().ok()?;
     let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    if culling {
+        r.add_feature(Box::new(CullingFeature::new())).unwrap();
+    }
     let impostors = Impostors::new();
-    r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
-        .unwrap();
-    Some(Rig { r, impostors })
+    let feature = configure(ImpostorFeature::new(impostors.clone()));
+    let stats = feature.gpu_stats();
+    r.add_feature(Box::new(feature)).unwrap();
+    Some((Rig { r, impostors }, stats))
 }
 
 impl Rig {
@@ -818,4 +831,360 @@ fn an_impostors_shadow_fades_and_the_settings_turn_it_off() {
     // Impostors off: neither.
     set(&mut rig, "geo.imposters", false);
     assert_eq!(count(&rig.shadow_depths(&view)), 0);
+}
+
+// GPU culling of placements (GEOM-23).
+
+/// `n` placements of `kinds` on a grid around the camera, some behind it, each turned and
+/// scaled its own way, from `z0` metres on.
+fn field(kinds: &[ImpostorId], n: usize, z0: f64) -> Vec<ImpostorPlacement> {
+    (0..n)
+        .map(|i| {
+            let x = (i % 20) as f64 * 3.0 - 28.5;
+            let z = z0 - (i / 20) as f64 * 3.0;
+            let y = (i % 7) as f64 * 0.25 - 0.75;
+            let s = 0.8 + (i % 5) as f32 * 0.1;
+            ImpostorPlacement {
+                impostor: kinds[i % kinds.len()],
+                position: at(x, y, z),
+                rotation: Quat::from_axis_angle(Vec3::new(0.1, 1.0, 0.2), i as f32 * 0.7),
+                scale: Vec3::new(s, s * 1.1, s * 0.9),
+            }
+        })
+        .collect()
+}
+
+/// Two impostors of differing shape and layout, baked once for every rig of a test.
+fn two_impostors() -> [Impostor; 2] {
+    [
+        bake(&slab([0.9, 0.5, 0.3]), ImpostorLayout::Sphere),
+        bake(&slab([0.5, 1.0, 0.5]), ImpostorLayout::Hemisphere),
+    ]
+}
+
+/// The CPU path's rig and the GPU path's, each with `baked` registered and the same groups: a
+/// 400-placement field, and a 200-placement field drawn from 20 m to 45 m (scope 5).
+fn both_paths(baked: &[Impostor; 2]) -> Option<[(Rig, ImpostorStatsReader); 2]> {
+    let cpu = rig_with(|f| f.with_gpu_cull_min(u32::MAX), false)?;
+    let gpu = rig_with(|f| f.with_gpu_cull_min(0), false)?;
+    let range = ImpostorRange {
+        min_distance: 20.0,
+        max_distance: 45.0,
+        shadows: false,
+    };
+    for (rig, _) in [&cpu, &gpu] {
+        let kinds: Vec<ImpostorId> = baked
+            .iter()
+            .map(|b| rig.impostors.register(b.clone()).unwrap())
+            .collect();
+        rig.impostors.set_group(1, field(&kinds, 400, 6.0)).unwrap();
+        let ranged = rig.impostors.scoped(5);
+        ranged.set_group(1, field(&kinds, 200, -1.5)).unwrap();
+        ranged.set_range(1, range).unwrap();
+    }
+    Some([cpu, gpu])
+}
+
+impl Rig {
+    fn counters(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        self.r
+            .feature_counters(ImpostorFeature::NAME)
+            .into_iter()
+            .collect()
+    }
+}
+
+#[test]
+fn gpu_and_cpu_paths_draw_the_same_image() {
+    let baked = two_impostors();
+    let Some([(mut cpu, _), (mut gpu, _)]) = both_paths(&baked) else {
+        return;
+    };
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let a = cpu.image(&view);
+    let b = gpu.image(&view);
+    assert_eq!(cpu.counter("impostor.gpu_placements"), 0);
+    assert_eq!(gpu.counter("impostor.gpu_placements"), 600);
+    assert!(
+        gpu.counter("impostor.drawn") == 0,
+        "nothing on the CPU path"
+    );
+    let background = {
+        let (mut empty, _) = rig_with(|f| f, false).unwrap();
+        empty.image(&view)
+    };
+    let shown = covered(&a, &background).iter().filter(|c| **c).count();
+    println!("{shown} pixels of impostors");
+    assert!(shown > 2_000, "{shown}");
+    assert!(a == b, "the GPU path's image differs from the CPU path's");
+    // A shadow view over part of the field: the same depth, texel for texel.
+    let shadow = shadow_view(at(1.5, 0.0, -9.0), Vec3::new(-0.3, -1.0, -0.2), 20.0);
+    let da = cpu.shadow_depths(&shadow);
+    let db = gpu.shadow_depths(&shadow);
+    let cast = da.iter().filter(|d| d.is_some()).count();
+    println!("{cast} shadow texels");
+    assert!(cast > 1_000, "{cast}");
+    assert!(
+        da == db,
+        "the GPU path's shadow differs from the CPU path's"
+    );
+    assert_eq!(gpu.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn the_gpu_cull_keeps_what_the_cpu_cull_keeps() {
+    let baked = two_impostors();
+    let Some([(mut cpu, _), (mut gpu, stats)]) = both_paths(&baked) else {
+        return;
+    };
+    let read = |rig: &Rig, view: &View| -> ImpostorCullStats {
+        stats.read(rig.r.device(), view.id).expect("stats")
+    };
+    // A main perspective view: the CPU path's counts over its two frames, against one GPU
+    // frame's.
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    cpu.image(&view);
+    gpu.image(&view);
+    let c = cpu.counters();
+    let g = read(&gpu, &view);
+    println!("main: {g:?}");
+    assert_eq!(u64::from(g.drawn) * 2, c["impostor.drawn"]);
+    assert_eq!(u64::from(g.frustum_culled) * 2, c["impostor.culled"]);
+    assert_eq!(
+        u64::from(g.distance_culled) * 2,
+        c["impostor.distance_culled"]
+    );
+    assert_eq!(g.tested, 600);
+    assert_eq!(g.occlusion_culled, 0, "no culling feature, no HZB");
+    assert!(
+        g.drawn > 50 && g.frustum_culled > 50 && g.distance_culled > 20,
+        "{g:?}"
+    );
+    // A shadow view: the ranged group casts nothing, the other is culled to the view.
+    let shadow = shadow_view(at(1.5, 0.0, -9.0), Vec3::new(-0.3, -1.0, -0.2), 20.0);
+    cpu.shadow_depths(&shadow);
+    gpu.shadow_depths(&shadow);
+    let c = cpu.counters();
+    let g = read(&gpu, &shadow);
+    println!("shadow: {g:?}");
+    assert_eq!(g.tested, 400);
+    assert_eq!(u64::from(g.drawn) * 2, c["impostor.shadow_drawn"]);
+    assert_eq!(u64::from(g.frustum_culled) * 2, c["impostor.shadow_culled"]);
+    assert_eq!(g.distance_culled, 0);
+    assert!(g.drawn > 0 && g.frustum_culled > 0, "{g:?}");
+    // An orthographic main view draws no ranged group.
+    let mut ortho = view.clone();
+    ortho.projection = Projection::Orthographic {
+        height: 40.0,
+        near: 0.1,
+        far: 200.0,
+    };
+    gpu.image(&ortho);
+    assert_eq!(read(&gpu, &ortho).tested, 400);
+    // A group faded out is not tested at all.
+    gpu.impostors.set_opacity(1, 0.0);
+    gpu.image(&view);
+    let g = read(&gpu, &view);
+    assert_eq!(g.tested, 200);
+    assert_eq!(
+        gpu.counter("impostor.gpu_group_uploads"),
+        2,
+        "fades write nothing"
+    );
+}
+
+#[test]
+fn occluded_placements_are_not_drawn() {
+    let baked = two_impostors();
+    for occlusion in [true, false] {
+        let Some((mut rig, stats)) = rig_with(
+            |f| {
+                let f = f.with_gpu_cull_min(0);
+                if occlusion {
+                    f
+                } else {
+                    f.without_occlusion()
+                }
+            },
+            true,
+        ) else {
+            return;
+        };
+        let kind = rig.impostors.register(baked[0].clone()).unwrap();
+        // A wall 5 m ahead that fills the view, and 60 placements behind it.
+        let wall = rig.mesh(&MeshData::cube(6.0));
+        rig.r
+            .scene_mut()
+            .spawn(InstanceDesc::new(wall, at(0.0, 0.0, -11.0)))
+            .unwrap();
+        let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.6, SIZE, SIZE);
+        let wall_only = rig.image(&view);
+        let placements: Vec<_> = (0..60)
+            .map(|i| {
+                ImpostorPlacement::new(
+                    kind,
+                    at(
+                        (i % 6) as f64 - 2.5,
+                        (i / 6 % 2) as f64 - 0.5,
+                        -20.0 - (i / 12) as f64,
+                    ),
+                )
+            })
+            .collect();
+        rig.impostors.set_group(4, placements).unwrap();
+        // Frame 1 has no HZB of the impostors' frame yet; by frame 3 it has.
+        let hidden = rig.image(&view);
+        rig.image(&view);
+        let s = stats.read(rig.r.device(), view.id).expect("stats");
+        println!("occlusion {occlusion}: {s:?}");
+        assert_eq!(s.tested, 60);
+        assert_eq!(s.frustum_culled, 0);
+        if occlusion {
+            assert_eq!((s.occlusion_culled, s.drawn), (60, 0));
+        } else {
+            assert_eq!((s.occlusion_culled, s.drawn), (0, 60));
+        }
+        // Either way the wall hides them.
+        assert!(hidden == wall_only);
+        assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+    }
+}
+
+#[test]
+fn the_pool_is_written_only_when_groups_change() {
+    let baked = two_impostors();
+    let Some((mut rig, stats)) = rig_with(|f| f.with_gpu_cull_min(100), false) else {
+        return;
+    };
+    let kinds: Vec<ImpostorId> = baked
+        .iter()
+        .map(|b| rig.impostors.register(b.clone()).unwrap())
+        .collect();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    let uploads = |rig: &Rig| rig.counter("impostor.gpu_group_uploads");
+    rig.impostors.set_group(1, field(&kinds, 300, 6.0)).unwrap();
+    // A small group stays on the CPU path.
+    rig.impostors.set_group(2, field(&kinds, 40, -6.0)).unwrap();
+    rig.image(&view);
+    rig.image(&view);
+    assert_eq!(uploads(&rig), 1);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 300);
+    assert!(
+        rig.counter("impostor.drawn") > 0,
+        "the small group drew on the CPU path"
+    );
+    // Fades and ranges change no placement.
+    rig.impostors.set_opacity(1, 0.5);
+    rig.impostors
+        .set_range(
+            1,
+            ImpostorRange {
+                min_distance: 10.0,
+                max_distance: 0.0,
+                shadows: true,
+            },
+        )
+        .unwrap();
+    rig.image(&view);
+    assert_eq!(uploads(&rig), 1);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    assert!(s.distance_culled > 0, "the range applies: {s:?}");
+    // New placements write that group alone; another group writes itself.
+    rig.impostors.set_group(1, field(&kinds, 300, 3.0)).unwrap();
+    rig.impostors.set_group(3, field(&kinds, 250, 6.0)).unwrap();
+    rig.image(&view);
+    assert_eq!(uploads(&rig), 3);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 550);
+    // A removed group leaves the pool; one that grows past the minimum joins it.
+    rig.impostors.remove_group(1);
+    rig.impostors.set_group(2, field(&kinds, 120, 6.0)).unwrap();
+    rig.image(&view);
+    assert_eq!(uploads(&rig), 4);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 370);
+    // Removing an impostor rewrites the groups that place it: group 3 keeps 125 placements,
+    // and group 2, down to 60, leaves the pool for the CPU path.
+    rig.impostors.remove(kinds[1]);
+    rig.image(&view);
+    assert_eq!(uploads(&rig), 5);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 125);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_group_past_the_pools_bound_stays_on_the_cpu_path() {
+    let baked = two_impostors();
+    let Some((mut rig, stats)) = rig_with(|f| f.with_gpu_cull_min(0).with_pool_entries(500), false)
+    else {
+        return;
+    };
+    let kind = rig.impostors.register(baked[0].clone()).unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.impostors
+        .set_group(1, field(&[kind], 300, 6.0))
+        .unwrap();
+    rig.impostors
+        .set_group(2, field(&[kind], 300, 6.0))
+        .unwrap();
+    rig.image(&view);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 300);
+    assert_eq!(rig.counter("impostor.gpu_overflow"), 1);
+    let s = stats.read(rig.r.device(), view.id).unwrap();
+    // The two groups are the same field: each path draws the same share of it.
+    assert_eq!(u64::from(s.drawn) * 2, rig.counter("impostor.drawn"));
+    // Once the first leaves, the second fits.
+    rig.impostors.remove_group(1);
+    rig.image(&view);
+    assert_eq!(rig.counter("impostor.gpu_overflow"), 0);
+    assert_eq!(rig.counter("impostor.gpu_placements"), 300);
+}
+
+#[test]
+fn a_forest_of_placements_culls_on_the_gpu() {
+    // 100 groups of 1,000 placements over a square kilometre, drawn past 50 m as foliage's
+    // impostors are; the GPU's counts against the CPU path's.
+    let impostor = bake(&slab([0.5, 1.0, 0.5]), ImpostorLayout::Hemisphere);
+    let range = ImpostorRange {
+        min_distance: 50.0,
+        max_distance: 600.0,
+        shadows: false,
+    };
+    let mut rigs = Vec::new();
+    for min in [u32::MAX, 0] {
+        let Some((rig, stats)) = rig_with(|f| f.with_gpu_cull_min(min), false) else {
+            return;
+        };
+        let kind = rig.impostors.register(impostor.clone()).unwrap();
+        for g in 0..100u64 {
+            let (gx, gz) = (
+                (g % 10) as f64 * 100.0 - 500.0,
+                (g / 10) as f64 * 100.0 - 500.0,
+            );
+            let placements = (0..1000)
+                .map(|i| {
+                    let (x, z) = ((i % 32) as f64 * 3.1, (i / 32) as f64 * 3.1);
+                    ImpostorPlacement::new(kind, at(gx + x, 0.0, gz + z))
+                })
+                .collect();
+            rig.impostors.set_group(g, placements).unwrap();
+            rig.impostors.set_range(g, range).unwrap();
+        }
+        rigs.push((rig, stats));
+    }
+    let view = View::perspective(ViewId(0), at(3.0, 2.0, 7.0), 1.0, SIZE, SIZE);
+    for (rig, _) in &mut rigs {
+        rig.image(&view);
+    }
+    let c = rigs[0].0.counters();
+    let (gpu, stats) = &rigs[1];
+    let g = stats.read(gpu.r.device(), view.id).unwrap();
+    println!("forest: {g:?}");
+    assert_eq!(g.tested, 100_000);
+    assert_eq!(gpu.counter("impostor.gpu_placements"), 100_000);
+    assert_eq!(u64::from(g.drawn) * 2, c["impostor.drawn"]);
+    assert_eq!(u64::from(g.frustum_culled) * 2, c["impostor.culled"]);
+    assert_eq!(
+        u64::from(g.distance_culled) * 2,
+        c["impostor.distance_culled"]
+    );
+    assert!(g.drawn > 1_000, "{g:?}");
 }

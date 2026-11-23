@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review) |
+| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review); tiers (POP-04, review) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -16,8 +16,10 @@ Cooked district and capacity payloads stream with world
 partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload kinds fill the
 `DistrictMap` and `CapacityMap`. The virtual store and its coarse simulation are POP-03
 (review): records for every member without an entity, stepped at 1 Hz near a source and
-0.1 Hz beyond, routed on the lane graph. Nothing spawns yet. The other WPs are outlines.
-Settings: 18 keys, none live.
+0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (review): virtual agents come
+alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
+dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. The other
+WPs are outlines. Settings: 18 keys, 9 live.
 
 ## Work packages
 
@@ -554,9 +556,221 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-03 | todo |
+| P4 | M | POP-03 | review |
 
-**Scope.** Promote and demote between virtual and live tiers without popping. Gate: integration test.
+**Goal.** A virtual agent that comes within `pop.tier_distances_m.minimal` of a source becomes
+an entity, and a live agent that goes beyond it becomes a record again, keeping its `AgentId`,
+seed, position, activity and trip. Between Active, Reduced and Minimal a live agent changes tier
+on its `PopulationMember` component. Changes follow the module spec's rules: a 20 % distance
+band and a 2 s dwell stop thrashing at a boundary; an agent in some source's view is held one
+tier higher and is never despawned; promotion happens only out of every view and past
+`pop.min_spawn_dist_m.on_foot`; at most `pop.spawns_per_tick` promotions (nearest first) and
+`pop.despawns_per_tick` demotions (farthest first) a tick. A `PopulationPlugin` puts the store,
+the virtual simulation and the tier manager on the fixed tick and reads their settings. What a
+live agent is (a character, a car, a brain) is the game's: hooks add its components. Creating new
+agents to meet the density field's targets is split out as POP-11.
+
+**Read first.** Module spec: What to build items 5 and 6, "Fidelity tiers", "Data flow per
+tick", "Density and spawning" (spawn and despawn rules), the API sketch (Identity and tiers,
+`PopulationMember`), invariants 1 and 2, POP-D1 and POP-D6; Testing (hysteresis and the
+promote/demote integration rows). This build spec's POP-03. `World`, `CommandBuffer` and
+`Component` in `euc_ecs/src/lib.rs`; `EnginePlugin`, `FramePhase` and `PhaseContext` in
+`euc_kernel/src/lib.rs`; `euc_weather/src/plugin.rs` (a tick plugin that reads settings);
+`population.settings.ron`.
+
+**Change.**
+- `euc_population`: `src/tiers.rs` (new: the pure tier rules and planner), `src/member.rs` (new:
+  components, hooks, the live set), `src/plugin.rs` (new: `population_tick`, the plugin),
+  `src/store.rs` (tier ticks, promote and demote; a demoted agent is scheduled afresh, so it
+  is stepped again within its near period), `src/lib.rs`, `tests/tiers.rs` (new), `AGENT.md`.
+- `population.settings.ron`: `live: true` on the keys the plugin reads.
+- Module spec Implementation status, this WP and POP-11, `progress.md` row and section 31.
+- No new crate or layer edge.
+
+**API.**
+
+```rust
+// tiers
+pub struct TierDistances { pub active_m: f64, pub reduced_m: f64, pub minimal_m: f64 }
+pub struct TierRules { pub distances: TierDistances, pub band: f64 /* 0.2 */,
+    pub dwell_ticks: u64 /* 2 s */, pub min_spawn_m: f64, pub spawns_per_tick: u32,
+    pub despawns_per_tick: u32 }
+impl TierRules { pub fn validate(&self) -> Result<(), PopulationError>; }
+pub struct ViewCone { pub forward: Vec3, pub half_angle_rad: f32, pub range_m: f64 }
+impl ViewCone {
+    /// A camera's cone: half its horizontal field of view plus the spec's 10° margin.
+    pub fn from_fov(forward: Vec3, horizontal_fov_rad: f32, range_m: f64) -> Self;
+    pub fn sees(&self, eye: WorldPos, pos: WorldPos) -> bool;
+}
+pub struct TierSource { pub pos: WorldPos, pub view: Option<ViewCone> }
+/// The tier for `distance` from an agent now at `current`, with the band, and one tier higher
+/// in view (so never virtual in view).
+pub fn tier_for(distance: f64, current: PopTier, visible: bool, rules: &TierRules) -> PopTier;
+pub struct LiveView { pub id: AgentId, pub pos: WorldPos, pub tier: PopTier, pub since_tick: u64 }
+pub struct TierChange { pub id: AgentId, pub from: PopTier, pub to: PopTier,
+    pub pos: WorldPos, pub distance_m: f64, pub visible: bool }
+pub struct TierPlan { pub promote: Vec<TierChange>, pub retier: Vec<TierChange>,
+    pub demote: Vec<TierChange>, pub held_in_view: u32, pub deferred: u32,
+    pub seen: Vec<AgentId> }
+pub struct TierPlanner { /* scratch */ }
+impl TierPlanner {
+    pub fn plan(&mut self, tick: u64, sources: &[TierSource], rules: &TierRules,
+        store: &VirtualAgentStore, live: &[LiveView]) -> &TierPlan;
+}
+
+// store
+impl VirtualAgentStore {
+    pub fn set_tier(&mut self, id: AgentId, tier: PopTier, tick: u64) -> bool; // records the tick
+    pub fn tier_since(&self, id: AgentId) -> Option<u64>;  // none: never changed (no dwell)
+    /// Out of the virtual tier: the record keeps the agent's place at `tick` and its trip.
+    pub fn promote(&mut self, id: AgentId, tier: PopTier, tick: u64) -> Option<VirtualAgent>;
+    /// Back to the virtual tier at the live agent's position and activity; a trip under way
+    /// carries on from there to its destination by its arrival tick, direct.
+    pub fn demote(&mut self, id: AgentId, pos: WorldPos, activity: ActivityRef, tick: u64) -> bool;
+}
+
+// member
+pub struct PopulationMember { pub id: AgentId, pub kind: AgentKind, pub tier: PopTier,
+    pub archetype: ArchetypeId, pub notable: bool, pub appearance_seed: u64,
+    pub activity: ActivityRef, pub last_seen_tick: u64 }      // Component
+pub struct MemberPose { pub pos: WorldPos }   // Component: whatever moves the entity writes it
+pub trait MemberHooks: Send + Sync {
+    /// Adds the game's components to a member's new entity (its body, a brain, a vehicle).
+    fn spawned(&self, world: &mut World, entity: Entity, member: &PopulationMember, pos: WorldPos) {}
+    /// After the member's tier changed between live tiers (brain LOD, crowd impostor).
+    fn tier_changed(&self, world: &mut World, entity: Entity, member: &PopulationMember) {}
+    /// Before the member's entity is despawned on demotion.
+    fn despawning(&self, world: &mut World, entity: Entity, member: &PopulationMember) {}
+}
+pub struct NoHooks;                           // adds nothing
+pub struct LiveMembers { /* AgentId → Entity, ordered */ }  // Resource
+impl LiveMembers {
+    pub fn entity(&self, id: AgentId) -> Option<Entity>;
+    pub fn len(&self) -> usize;
+    pub fn iter(&self) -> impl Iterator<Item = (AgentId, Entity)> + '_;
+}
+
+// plugin
+pub struct PopulationSources(pub Vec<TierSource>);           // Resource: a game writes it
+pub struct PopulationConfig { pub tiers: TierRules, pub virtual_sim: VirtualSimConfig }
+impl PopulationConfig {
+    pub fn from_settings(values: &Resolved, tick_hz: u32) -> Result<Self, PopulationError>;
+}
+pub struct PopulationDriver { /* planner, hooks */ }          // Resource
+pub struct PopulationTiers { pub rules: TierRules, /* planner */ } // Resource
+impl PopulationDriver {
+    pub fn new(planner: impl VirtualPlanner + Send + 'static, hooks: impl MemberHooks + 'static) -> Self;
+}
+pub struct PopulationStats { pub virtual_step: VirtualStats, pub promoted: u32, pub retiered: u32,
+    pub demoted: u32, pub held_in_view: u32, pub deferred: u32, pub lost: u32 } // Resource
+pub fn install_population(world: &mut World, grid: GridDesc, config: PopulationConfig,
+    driver: PopulationDriver) -> Result<(), PopulationError>;
+/// One fixed tick: the virtual step, then tier changes through a command buffer.
+pub fn population_tick(world: &mut World, tick: u64, router: &mut impl CoarseRouter,
+    jobs: Option<&JobSystem>);
+pub struct PopulationPlugin { /* world, grid, config, driver */ }
+impl EnginePlugin for PopulationPlugin { /* FramePhase::Tick at POPULATION_TICK_ORDER */ }
+```
+
+**Steps.**
+1. **Tier rules.** `tier_for`: the tier the distance gives (Active below `active_m`, Reduced below
+   `reduced_m`, Minimal below `minimal_m`, else Virtual); a move to a higher tier happens at the
+   threshold, a move to a lower one only once the distance passes the threshold × (1 + band).
+   In view the result is one tier higher, so an agent in view is never made virtual. Distances
+   are on the ground plane to the nearest source.
+2. **Plan.** Live agents: the tier `tier_for` gives, kept until `dwell_ticks` have passed since
+   its last change; a change to Virtual is a demotion, others a retier. Virtual agents: those in
+   the leaf cells within `minimal_m` plus one leaf of a source (from the store's cell lists), at
+   their place at this tick, whose tier would be live, that no source sees, past `min_spawn_m`
+   from every source, and whose dwell has passed. Promotions sorted by (distance, id) and capped,
+   demotions by (distance descending, id) and capped; what the caps hold back is counted as
+   deferred and comes next tick. All in id order otherwise, so the plan is deterministic.
+3. **Store.** A tier tick per record. `promote` freezes the record at the agent's place at the
+   tick (its trip stays, so a demotion soon after can carry on); `demote` writes the live pose
+   and activity back, keeps a dwell's end, turns a trip under way into a direct trip from the
+   pose to the same destination arriving at the same tick (at least one tick on), and releases
+   its route. The store asks the simulation to step a demoted agent within one near period.
+4. **ECS.** `population_tick` takes the store, simulation, planner and driver out of the world,
+   steps the virtual simulation (sources' positions), reads each live member's `MemberPose`,
+   plans, and applies through one `CommandBuffer`: a promotion spawns an entity with
+   `PopulationMember` and `MemberPose` and calls `spawned`; a retier rewrites the component and
+   calls `tier_changed`; a demotion calls `despawning` and despawns. A live member whose entity
+   is gone (killed by gameplay) leaves the store, unless it is notable: then it goes back to
+   virtual at its last pose (consistency rule). `last_seen_tick` is set while any source sees it.
+5. **Plugin.** `PopulationConfig::from_settings` reads `pop.tier_distances_m.{active, reduced,
+   minimal, virtual_near}`, `pop.virtual_hz_near`, `pop.virtual_hz_far`, `pop.spawns_per_tick`,
+   `pop.despawns_per_tick` and `pop.min_spawn_dist_m.on_foot`, refusing values out of range;
+   those keys become live. The plugin installs the resources and calls `population_tick` once a
+   fixed tick in `FramePhase::Tick`, after weather, with no router (trips direct): a game that
+   routes on lanes calls `population_tick` itself with a `LaneRouter`.
+
+**Tests.** In `src/tiers.rs`: `tier_follows_distance_with_a_band`, `in_view_is_one_tier_higher`,
+`rules_refuse_bad_values`, `view_cones_see_inside_their_angle_and_range`. In `src/store.rs`:
+`promote_and_demote_keep_the_record`. In `src/plugin.rs`: `config_reads_the_settings`.
+In `tests/tiers.rs` (on a `World`, no app): `promote_then_demote_keeps_id_position_and_activity`
+(the gate: exact), `a_trip_continues_across_promotion_and_demotion`,
+`hysteresis_holds_inside_the_band_and_for_the_dwell` (zero flips while the distance moves inside
+the band for 10 s), `spawns_happen_out_of_view_and_past_the_minimum_distance`,
+`agents_in_view_are_never_despawned`, `caps_take_the_nearest_promotions_and_farthest_demotions`,
+`a_killed_member_leaves_unless_notable`, `the_plugin_runs_population_on_the_tick`.
+
+**Settings.** Live: the nine keys of step 5. `pop.min_spawn_dist_m.vehicle` (ahead of fast
+vehicles) waits for POP-11's look-ahead, and `pop.density_scale` for POP-11's spawning.
+
+**Done when.** `cargo test -p euc_population`; `cargo run -p xtask -- check-deps`, `check-server`,
+`check-settings`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** No promotion inside any view cone or within `min_spawn_m`; no despawn of an agent in
+view. A member keeps its `AgentId` and seed across every change. Virtual agents get no entity
+(invariant 1). No hash-ordered container; the plan does not depend on query or insertion order.
+
+
+**Built (review).** As above, with every listed test, on branch `claude/p4-pop-tiers`.
+Provisional on: POP-03 (review), carrying its person checks (the `euc_nav` peer edge; route
+caching). Choices made here, for a person to confirm:
+- **Split.** POP-04 moves existing agents between tiers; making new agents to meet the density
+  field's targets (spawn points, deficits per tile, `pop.density_scale`, the vehicle look-ahead)
+  is POP-11, an outline, since it needs traffic's lane slots (POP-02) and is a second reviewable
+  piece of the same size.
+- **Hysteresis** is asymmetric: up a tier at the threshold, down only past threshold × 1.2, and
+  2 s between any two changes of one agent. A record that has never changed tier has no dwell to
+  wait out, so a city made at load comes alive on the first tick.
+- **Views are cones** (`ViewCone`: a direction, half the horizontal field of view plus the
+  spec's 10°, and a range) on `TierSource`, not render frusta: population stays free of
+  rendering and runs on a server, where a source has no view. Occlusion (cell PVS) is left to
+  POP-11. In view an agent is held one tier higher, so it is never despawned; an agent in view is
+  never promoted either (spawns out of view only, POP-D6), which leaves a virtual agent walking
+  into view at 400 m unseen until it leaves the view: the price of zero pop-in.
+- **What a live agent is belongs to the game**: population spawns an entity with
+  `PopulationMember` and `MemberPose` and calls `MemberHooks::spawned` (body, brain, vehicle);
+  `tier_changed` and `despawning` likewise. `MemberPose` is population's own position component,
+  since no engine-wide transform component sits at or below L3; whatever moves the entity keeps it
+  current, and demotion writes it back. `PopulationMember` is not `Reflect` (`AgentId` is a
+  `u64`).
+- **Promotion freezes the record but keeps its trip**; demotion turns a trip under way into a
+  direct trip from the live pose to the same destination arriving at the same tick, so intent
+  and timing survive a round trip through the live tiers. The record's activity follows the
+  member's, so a brain that changes it changes what the virtual agent carries on with.
+- **A live member whose entity is gone** (gameplay killed it) leaves the store, unless notable:
+  then it goes back to virtual at its record (consistency rule).
+- **One command buffer** carries the tick's spawns, tier changes and despawns, applied after
+  population's resources are back in the world; population takes its resources out of the world
+  for the tick rather than adding systems to the ECS schedule (ECS is changing elsewhere).
+- **The plugin** runs at `POPULATION_TICK_ORDER` (-40: after weather, before netcode) with no
+  router; a game that wants lane routes calls `population_tick` itself with a `LaneRouter`, since
+  the streamed lane graph lives in `euc_nav_world`, which population does not link. The dwell is
+  two seconds of the app's tick rate.
+- **Live settings:** the nine keys of step 5.
+
+Still open:
+- Person check: the choices above, chiefly cones instead of frusta, "never promoted in view",
+  `MemberPose` as population's position component, and the plugin running without lane routes.
+- Not built: density-driven spawning and despawning (POP-11), occlusion, the vehicle look-ahead
+  (`pop.min_spawn_dist_m.vehicle`), `SpawnBudget` presets (`pop.budget_preset`), staggering the
+  candidate scan for very dense cities (it visits the agents in the cells within the minimal
+  distance plus a leaf of each source every tick), and replication of `PopulationMember`.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed there; the gate ran with `--allow-missing deny`.
 
 **Spec.** Task slicing step 4.
 
@@ -805,6 +1019,20 @@ Still open:
 
 **Spec.** Data formats and schemas (district map, spawn capacity); Interface requests
 (navigation's capacity export).
+
+### POP-11 Density spawn manager
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-04, POP-02 | todo |
+
+**Scope.** Split from POP-04. Compare the density field's target with the agents per spawn tile
+and fill deficits with new agents at spawn points (lane slots for vehicles, sidewalk nodes for
+pedestrians once POP-06 has them) out of view and past `pop.min_spawn_dist_m` (ahead of fast
+sources by their look-ahead), and retire surpluses out of view; `pop.density_scale` and the
+`pop.density_error` metric. Gate: density error within the P5 row on a scripted drive.
+
+**Spec.** What to build items 4 and 5; "Density and spawning".
 
 ## Module rules for implementers
 
