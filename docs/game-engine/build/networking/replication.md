@@ -527,7 +527,8 @@ pub const WIRE_VERSION: u16 = 1;
 pub struct ReplicationPlugin { pub role: NetRole, pub config: ReplicationConfig, /* host, core */ }
 impl ReplicationPlugin {
     /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
-    /// other roles are `UnsupportedRole` until their WPs. Add it to one `App`.
+    /// `ReplayPlayback` a `ReplayPlayer` (REPL-27); other roles are `UnsupportedRole` until
+    /// their WPs. Add it to one `App`.
     pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError>;
     pub fn with_config(self, config: ReplicationConfig) -> Self;
     pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>>;
@@ -2967,7 +2968,7 @@ clock, keeps recording; one stalled past it stops once and says why.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-11 | todo |
+| P4m | S | REPL-11 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-11 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A9, F2), from three items
 REPL-11 left open.
@@ -2980,6 +2981,8 @@ REPL-11 left open.
 verdict for a known pair and an error for an unknown one; the bench figures are logged.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (agent surface).
+
+**Built (review).** Each client's `Bandwidth` keeps snapshot bits by entity index beside its class and component counts, with the id each counts for (a reused index starts over), in `tools` builds only (PR #630 review S3): 16 bytes a slot up to the highest index sent to the client, about 1 MB a client at 60,000 indices, never shrunk, and nothing in a build without `tools`. `client_stats` lists `bytes_by_entity_top20` (`TOP_ENTITIES`, 20), largest first, empty without `tools`, and `repl_bandwidth` returns `by_entity_top20` (summed over clients from each client's top 20 when `connection` is left out). Under `tools` each client keeps the last verdict a relevancy policy gave each entity, with the policy and tick, read by `ReplicationServer::last_relevancy_verdict` and the new MCP tool `repl_last_verdict` (not found for an unknown connection or a pair no policy judged). N1, `bench_repl_16x60` at 5052a2c (release, 4-core Xeon @ 2.10 GHz cloud host, 7 interleaved runs of each build, `ci-logs/p4m/repl37-bench-5052a2c.log`, which prints the B and C patches): A, the commit as tested (test builds enable `tools`: class, component and entity counts), 0.725 to 0.899 ms, mean 0.787; B, without the per-entity count (what a build without `tools` runs), 0.696 to 0.770, mean 0.717; C, no accounting at all, 0.686 to 0.732, mean 0.705. The always-on class and component accounting costs nothing this bench can see (B against C); the per-entity count costs about 0.07 ms a tick in `tools` builds, within the spread of A's runs, which is one more reason it stays out of shipping builds. Tests: `tests/surface.rs` `bandwidth_is_by_component_and_class` (the top entities: the two in range, largest first, not the far pawn, the same in the tool and `client_stats`), `the_last_verdict_is_kept_per_client_and_entity` (a known pair, a pair no policy judged and an unknown connection) and `every_tool_keeps_its_contract`.
 
 ### REPL-38 Recorder-local net ids
 
@@ -3012,7 +3015,7 @@ the lossy case byte for byte again, without the net-id renaming it allows until 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | S | REPL-09 | review |
 
 **Goal.** `ReplicationPlugin::new(NetRole::ReplayPlayback, ..)` builds a client with no endpoint
 and drives a `ReplayReader`'s `step_into` on the kernel's tick, with seek and pause; gameplay
@@ -3027,6 +3030,8 @@ and nothing is applied.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** Playback sends nothing and needs no transport.
+
+**Built (review).** `ReplicationPlugin::new(NetRole::ReplayPlayback, host)` builds a `ReplayPlayer`: a `ReplicationClient` with no connection and the `ReplayReader` it plays, behind `ReplicationPlugin::player()`. A `Tick` callback at order -100, before gameplay, applies one recorded tick per kernel tick through `step_into`; `open(ReplaySource)` replaces the file, `seek(tick)` lands at the next kernel tick, playing or paused, and `pause`/`resume` hold and restart stepping; `ended()`, `tick()`, `client()` and `last_error()` report. A file that fails to open returns its error, keeps it in `last_error` and applies nothing; an error while playing pauses and is kept the same way. In this role the plugin depends on no transport plugin, never locks the endpoint and sends nothing. `Gateway` and `Shard` stay `UnsupportedRole`. Tests: `tests/replay.rs` `the_playback_plugin_plays_what_step_into_plays_at_every_tick` (1,200 ticks, the plugin alone in an app), `a_seek_while_playing_and_a_pause` (forwards, backwards, paused, and a seek before the file) and `a_file_that_fails_to_open_is_reported_and_nothing_is_applied`; `handshake.rs` and `derive.rs` move `ReplayPlayback` out of the refused roles.
 
 ### REPL-28 Nightly fuzz target for the replay reader
 

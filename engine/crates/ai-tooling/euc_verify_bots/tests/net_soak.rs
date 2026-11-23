@@ -11,6 +11,9 @@
 //! - Another seed gives another report.
 //! - A client whose copy of another player is moved fails on `desync`; a client given a clean
 //!   link instead of the configured one fails on `link`.
+//! - VER-13: a client whose own weapon's `NetWeapon` is corrupted fails on `desync` by
+//!   component while its players are in place; a fire press the server drops with no
+//!   synthesised frame fails on `unfired_shots`, naming the client.
 //! - The limits are the specs' budget rows.
 //! - NETC-25 PR 2's engine-level scenario: single dropped messages cost no verdict. A dropped
 //!   press and a dropped mid-run shot tick each get their verdict from the late claim; a
@@ -301,9 +304,63 @@ fn a_moved_copy_fails_as_a_desync() {
     let mut config = SoakConfig::gate(4, 10, 1);
     config.fault = Some(Fault::MovedCopy { client: 2 });
     let report = run(&config, &budgets());
-    assert_eq!(criteria(&report), ["desync"], "{}", report.summary());
-    assert!(report.failures[0].detail.contains("client 2"));
+    // The position row and the component row (VER-13) both see it, and name the client.
+    assert_eq!(
+        criteria(&report),
+        ["desync", "desync"],
+        "{}",
+        report.summary()
+    );
+    assert!(report
+        .failures
+        .iter()
+        .all(|f| f.detail.contains("client 2")));
     assert_eq!(report.end_state.mismatched.len(), 1);
+    assert_eq!(report.end_state.components_mismatched.len(), 1);
+}
+
+/// VER-13 (N2): a client's copy of its own weapon's `NetWeapon` is corrupted while its pawn
+/// stays where the server has it: the position row passes, and the component row fails naming
+/// the client and the component.
+#[test]
+fn a_corrupted_weapon_fails_as_a_desync_by_component() {
+    let mut config = SoakConfig::gate(4, 10, 1);
+    config.fault = Some(Fault::CorruptedWeapon { client: 2 });
+    let report = run(&config, &budgets());
+    assert_eq!(criteria(&report), ["desync"], "{}", report.summary());
+    let detail = &report.failures[0].detail;
+    assert!(
+        detail.contains("client 2") && detail.contains("NetWeapon"),
+        "{detail}"
+    );
+    assert!(report.end_state.mismatched.is_empty());
+    assert!(report.end_state.max_distance_m <= euc_verify_bots::net_soak::END_STATE_M);
+    let m = &report.end_state.components_mismatched;
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert_eq!(m[0].client, 2);
+}
+
+/// VER-13 (N4): the server drops one client's fire press, with no synthesised frame beside
+/// it: the run fails on `unfired_shots` as unexplained and names the client.
+#[test]
+fn a_dropped_fire_press_fails_on_unfired_shots() {
+    let mut config = SoakConfig::gate(4, 10, 1);
+    config.fault = Some(Fault::DroppedFire { client: 1 });
+    let report = run(&config, &budgets());
+    let unfired: Vec<_> = report
+        .failures
+        .iter()
+        .filter(|f| f.criterion == "unfired_shots")
+        .collect();
+    assert_eq!(unfired.len(), 1, "{}", report.summary());
+    let detail = &unfired[0].detail;
+    assert!(detail.contains("no late input beside them"), "{detail}");
+    assert!(detail.contains("client 1:"), "{detail}");
+    assert!(
+        !detail.contains("client 0:") && !detail.contains("client 2:"),
+        "{detail}"
+    );
+    assert!(report.clients[1].shots_unfired_unexplained > 0);
 }
 
 #[test]

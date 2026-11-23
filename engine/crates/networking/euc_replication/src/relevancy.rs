@@ -247,6 +247,17 @@ pub enum RelevancyVerdict {
     Scale(f32),
 }
 
+/// The last verdict a policy gave one entity for one client, for tools (REPL-37).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LastVerdict {
+    /// The policy that gave it.
+    pub policy: &'static str,
+    pub verdict: RelevancyVerdict,
+    /// The tick of the pass that judged it.
+    pub tick: u64,
+}
+
 /// A policy's verdicts, one per candidate in the order it was given; each starts as `Keep`.
 #[derive(Debug, Default)]
 pub struct RelevancyVerdicts {
@@ -662,9 +673,31 @@ pub(crate) struct ClientRelevancy {
     building: Vec<(NetEntity, u8, u8, u8)>,
     /// Each policy's state for this client, by registration index, made on first use.
     policy_states: Vec<Option<PolicySlot>>,
+    /// The last verdict per entity, sorted by entity, for tools (REPL-37). An entity's entry
+    /// goes at the first pass after relevancy forgets it.
+    #[cfg(feature = "tools")]
+    last_verdicts: Vec<(NetEntity, LastVerdict)>,
 }
 
 impl ClientRelevancy {
+    /// The last verdict a policy gave `net` for this client.
+    #[cfg(feature = "tools")]
+    pub fn last_verdict(&self, net: NetEntity) -> Option<LastVerdict> {
+        let i = self
+            .last_verdicts
+            .binary_search_by_key(&net, |(n, _)| *n)
+            .ok()?;
+        Some(self.last_verdicts[i].1)
+    }
+
+    #[cfg(feature = "tools")]
+    fn keep_verdict(&mut self, net: NetEntity, verdict: LastVerdict) {
+        match self.last_verdicts.binary_search_by_key(&net, |(n, _)| *n) {
+            Ok(i) => self.last_verdicts[i].1 = verdict,
+            Err(i) => self.last_verdicts.insert(i, (net, verdict)),
+        }
+    }
+
     pub fn is_relevant(&self, net: NetEntity) -> bool {
         self.relevant.binary_search(&net).is_ok()
     }
@@ -763,6 +796,9 @@ pub(crate) struct Relevancy {
     policy_in: Vec<RelevancyCandidate>,
     policy_idx: Vec<u32>,
     verdicts: RelevancyVerdicts,
+    /// Scratch: this client's verdicts in this pass, for tools (REPL-37).
+    #[cfg(feature = "tools")]
+    judged: Vec<(NetEntity, LastVerdict)>,
 }
 
 impl std::fmt::Debug for Relevancy {
@@ -948,6 +984,8 @@ impl Relevancy {
             policy_in: Vec::new(),
             policy_idx: Vec::new(),
             verdicts: RelevancyVerdicts::default(),
+            #[cfg(feature = "tools")]
+            judged: Vec::new(),
         }
     }
 
@@ -1440,6 +1478,17 @@ impl Relevancy {
                     state,
                 );
                 for (j, cand) in self.policy_in.iter().enumerate() {
+                    #[cfg(feature = "tools")]
+                    if let Some(verdict) = self.verdicts.get(j) {
+                        self.judged.push((
+                            cand.entity,
+                            LastVerdict {
+                                policy: policy.name(),
+                                verdict,
+                                tick,
+                            },
+                        ));
+                    }
                     let Ok(i) = self.cands.binary_search_by_key(&cand.entity, |c| c.net) else {
                         continue;
                     };
@@ -1460,6 +1509,22 @@ impl Relevancy {
                         }
                     }
                 }
+            }
+            // Tools keep the last verdicts of entities relevancy still knows only; a later
+            // policy's verdict on an entity replaces an earlier one's.
+            #[cfg(feature = "tools")]
+            {
+                for (net, verdict) in self.judged.drain(..) {
+                    st.keep_verdict(net, verdict);
+                }
+                let places = &self.places;
+                st.last_verdicts.retain(|(n, _)| {
+                    places
+                        .get(n.index() as usize)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|p| p.net == *n)
+                });
             }
         }
 

@@ -39,8 +39,8 @@ anywhere public is an outward-facing step a person approves. Settings: 16 keys, 
   by digest, with the session's join key in the allocation (ONLN-05, done).
 - The services' own TLS and their service-account sign-in to the Kubernetes API, run in a local
   kind cluster from the non-tools image (ONLN-18, done).
-- **Missing:** everything from ONLN-07 on, friends (ONLN-14), a per-account budget for every
-  call (ONLN-17), and a production sign-in platform (ONLN-21).
+- **Missing:** everything from ONLN-07 on, friends (ONLN-14), and a production sign-in
+  platform (ONLN-21). The per-account budget for every call is built (ONLN-17, review).
 
 ## Work packages
 
@@ -924,7 +924,8 @@ refused.
 - **What is not charged, and why** (a closed list in `tests/limits.rs`: a `match` over
   `Method::ALL` with no wildcard, so a new method does not compile until it is classed):
   `Login` is open; `GetProfile`, `GetProfileBytes`, `ExportAccount` and every write go to the
-  per-account call budget, ONLN-17; `Queue` and `Accept` are not served yet.
+  per-account call budget, ONLN-17 (built since: every authenticated call is now charged at
+  the authenticator, these six included); `Queue` and `Accept` are not served yet.
 - **Connection limits** (`ServeLimits`, `serve_grpc_with`; `serve_grpc` uses the defaults;
   `online-accounts` reads them from `--settings` with `ServeLimits::from_settings`):
   - at most `online.max_connections` (1,024) connections open; one over is accepted and closed
@@ -1010,7 +1011,7 @@ refused.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ONLN-16 | todo |
+| P4m | M | ONLN-16 | review |
 
 Filed from reviews/onln16-pr428-review.md (Follow-ups).
 
@@ -1025,6 +1026,8 @@ account is served; `ExportAccount` runs dry on its own bucket; the closed list c
 `Method`.
 
 **Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+**Built (review).** Every authenticated call is charged to a per-account bucket named by `Method::budget()` (`Budget::{Open, Read, Write, Export}`, a `match` with no wildcard, beside `Method::from_path`). The `Authenticator` charges it after the token check and before the body is decoded, under the store's lock through `Social::charge_budget`: the `Accounts` reads (`GetProfile`, `GetProfileBytes`) to the ONLN-16 read bucket, every write (profile bytes, deletion, party, presence, block and session calls, and `Queue`/`Accept` when they are served) to a write bucket of `WRITE_BURST` 20, one every `WRITE_REFILL_S` 2 s, and `ExportAccount` to its own bucket of `EXPORT_BURST` 2, one an hour. The six reads in `CHARGED_IN_HANDLER` are charged there too, as reads (PR #630 review S1: charged only in their handlers, a body that failed to decode or a `GetPresence` with a bad id was never charged); the authenticator marks the request it charged, and those handlers charge only a call that did not come through it (a direct call, as ONLN-16's tests make), so no read is charged twice. `GetPresence` charges before it checks its ids; a path that names no method is charged as a write. Empty buckets answer `ResourceExhausted` with "too many reads", "too many writes" or "too many exports"; each class runs dry on its own; full buckets are swept and a deleted account's go with it. The burst sizes are constants, as ONLN-16's are, tied by a test to the SDK's presence refresh. Tests: `tests/limits.rs` `the_closed_list_names_every_methods_bucket` (every `Method` in one class, matching `budget()` and `CHARGED_IN_HANDLER`), `a_caller_over_each_budget_is_refused_while_another_is_served` (each class through the authenticator, another account served, the refill, an unknown path, the handler reads and `Login` uncharged) and `the_sdk_presence_refresh_fits_the_write_bucket`; `social::tests::writes_and_exports_have_their_own_buckets`. Review follow-ups: `a_call_refused_in_its_handler_is_still_charged` (the review's probe, 300 `GetPresence` calls with a 3-byte id: only the first `READ_BURST` reach the handler) and `a_body_that_fails_to_decode_is_still_charged` (a frame that is not a protobuf message, through the served stack), both failing on the code before the fix (`ci-logs/p4m/onln17-s1-probe.log`). The online contract run against the real service reads one account's export at most `EXPORT_BURST` times: its decline test's refresh check runs on a second inviter, and the deletion test shows every invite expired by filling all `MAX_PARTY_INVITES` slots again. `FakeOnline` enforces no read, write or export budget (ONLN-16's or this WP's), so a game's tests against the fake can make calls the service would refuse.
 
 ### ONLN-18 In-cluster TLS and service-account sign-in
 

@@ -2198,6 +2198,7 @@ dependencies = [
  "euc_gameplay_net",
  "euc_gameplay_weapons",
  "euc_input",
+ "euc_kernel",
  "euc_math",
  "euc_memory",
  "euc_netcode",

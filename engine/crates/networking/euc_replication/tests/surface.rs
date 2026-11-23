@@ -10,7 +10,8 @@ use euc_agent_surface::{check_contract, AgentSurface, CallContext, Grants, Regis
 use euc_ecs::Entity;
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_replication::{
-    NetOrigin, NetReplicate, RelevancyMode, ReplSurface, ReplicationServer, ViewPoint,
+    NetOrigin, NetReplicate, RelevancyCandidate, RelevancyMode, RelevancyPolicy, RelevancyVerdict,
+    RelevancyVerdicts, ReplSurface, ReplicationServer, ViewPoint,
 };
 use serde_json::{json, Value};
 
@@ -48,9 +49,41 @@ struct Fixture {
     prop: u32,
 }
 
+/// Scales every pawn by a half and keeps every other candidate (REPL-37's verdict tool).
+struct Thin(euc_replication::NetClass);
+
+impl RelevancyPolicy for Thin {
+    type ClientState = ();
+    fn name(&self) -> &'static str {
+        "thin"
+    }
+    fn filter(
+        &self,
+        _: &euc_replication::ClientView<'_>,
+        _: &euc_ecs::World,
+        candidates: &mut [RelevancyCandidate],
+        out: &mut RelevancyVerdicts,
+        _: &mut (),
+    ) {
+        for (i, c) in candidates.iter().enumerate() {
+            if c.class == self.0 {
+                out.set(i, RelevancyVerdict::Scale(0.5));
+            }
+        }
+    }
+}
+
 fn fixture() -> Fixture {
+    fixture_with(false)
+}
+
+fn fixture_with(policy: bool) -> Fixture {
     let mut s = Session::new(2);
     s.server.core.set_relevancy_mode(RelevancyMode::Spatial);
+    if policy {
+        let pawn = s.server.registry.class("pawn").unwrap();
+        s.server.core.add_policy(Thin(pawn));
+    }
     s.connect_all();
     let conns = [s.server_conn(0).unwrap(), s.server_conn(1).unwrap()];
     for (c, x) in conns.iter().zip([0.0, 1_000.0]) {
@@ -117,7 +150,8 @@ fn every_tool_keeps_its_contract() {
             "repl_clients",
             "repl_client_view",
             "repl_bandwidth",
-            "repl_explain_relevancy"
+            "repl_explain_relevancy",
+            "repl_last_verdict"
         ]
     );
     for tool in tools {
@@ -227,6 +261,33 @@ fn bandwidth_is_by_component_and_class() {
         .map(|c| c["bytes_per_s"].as_u64().unwrap())
         .collect();
     assert!(bytes.windows(2).all(|w| w[0] >= w[1]), "{bytes:?}");
+    // REPL-37: the top entities by bytes: the two in range, largest first, not the far pawn.
+    let top: Vec<(u64, u64)> = one["by_entity_top20"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["net_entity"]["bits"].as_u64().unwrap(),
+                e["bytes_per_s"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let ids: Vec<u64> = top.iter().map(|t| t.0).collect();
+    assert!(
+        ids.contains(&u64::from(f.near)) && ids.contains(&u64::from(f.prop)),
+        "{top:?}"
+    );
+    assert!(!ids.contains(&u64::from(f.far)), "{top:?}");
+    assert!(top.len() <= euc_replication::TOP_ENTITIES);
+    assert!(top.windows(2).all(|w| w[0].1 >= w[1].1), "{top:?}");
+    let stats = f
+        .server
+        .lock()
+        .unwrap()
+        .client_stats(euc_transport::ConnectionId(f.conns[0]))
+        .unwrap();
+    assert_eq!(stats.bytes_by_entity_top20.len(), top.len());
 
     // Summed over both clients: the second client holds nothing but adds no bytes either.
     let all = call(&mut f.registry, "repl_bandwidth", json!({})).unwrap();
@@ -293,4 +354,44 @@ fn explain_relevancy_gives_the_reasons() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("net entity"), "{err}");
+}
+
+/// REPL-37: the last verdict a policy gave a known (client, entity) pair, and an error for a
+/// pair no policy judged and for an unknown connection.
+#[test]
+fn the_last_verdict_is_kept_per_client_and_entity() {
+    let mut f = fixture_with(true);
+    let near = call(
+        &mut f.registry,
+        "repl_last_verdict",
+        json!({ "connection": f.conns[0], "net_entity": f.near }),
+    )
+    .unwrap();
+    assert_eq!(near["policy"], "thin");
+    assert_eq!(near["verdict"], "scale");
+    assert_eq!(near["scale"], 0.5);
+    assert!(near["tick"].as_u64().unwrap() > 0);
+    let prop = call(
+        &mut f.registry,
+        "repl_last_verdict",
+        json!({ "connection": f.conns[0], "net_entity": f.prop }),
+    )
+    .unwrap();
+    assert_eq!(prop["verdict"], "keep");
+    assert!(prop["scale"].is_null());
+    // The far pawn is never a candidate for the first client: no policy judged it.
+    let err = call(
+        &mut f.registry,
+        "repl_last_verdict",
+        json!({ "connection": f.conns[0], "net_entity": f.far }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("verdict"), "{err}");
+    let err = call(
+        &mut f.registry,
+        "repl_last_verdict",
+        json!({ "connection": 9, "net_entity": f.near }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("connection"), "{err}");
 }

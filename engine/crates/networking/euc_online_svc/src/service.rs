@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use euc_online::{wire, AccountId};
+use euc_online::{wire, AccountId, Budget, Method};
 use tonic::codegen::{http, Service};
 use tonic::{Request, Response, Status};
 
@@ -90,6 +90,12 @@ pub(crate) fn store_status(err: StoreError) -> Status {
 /// The [`Caller`] goes in the request's extensions, and the header is always removed, so no
 /// handler and no `Debug` of the request can print it. Shared by every service over the one
 /// store (ONLN-03 on): wrap each generated server with [`Authenticator::require`].
+///
+/// Every admitted call is then charged to the caller's bucket for its [`Method::budget`]
+/// (ONLN-17), before it is decoded: the `Accounts` reads to the read bucket, every write to the
+/// write bucket and `ExportAccount` to its own. The reads in [`CHARGED_IN_HANDLER`] are left to
+/// their handlers, which charge the same read bucket under the read's own lock (ONLN-16), so no
+/// read is charged twice. A path that names no method is charged as a write: it fails closed.
 #[derive(Clone)]
 pub struct Authenticator {
     store: Arc<dyn AccountStore>,
@@ -115,8 +121,25 @@ impl Authenticator {
             .store
             .authenticate(&token, self.clock.now_s())
             .map_err(store_status)?;
+        self.charge(account, request.uri().path())?;
         request.extensions_mut().insert(Caller(account));
+        request.extensions_mut().insert(Charged);
         Ok(())
+    }
+
+    /// Charges a call to `path` to `account`'s bucket for it (ONLN-17).
+    fn charge(&self, account: AccountId, path: &str) -> Result<(), Status> {
+        let method = Method::from_path(path);
+        let budget = method.map_or(Budget::Write, Method::budget);
+        let now_s = self.clock.now_s();
+        let mut out = None;
+        self.store
+            .social(account, &mut |social, _| {
+                out = Some(social.charge_budget(account, budget, now_s));
+            })
+            .map_err(store_status)?;
+        out.ok_or_else(|| Status::internal("internal error"))?
+            .map_err(|err| Status::new(tonic::Code::from(err.code() as i32), err.message()))
     }
 
     /// `inner` behind this authenticator, with `open` the paths that need no token.
@@ -128,6 +151,19 @@ impl Authenticator {
         }
     }
 }
+
+/// The reads whose handlers charge the caller's read bucket themselves (ONLN-16) when the call
+/// did not come through the [`Authenticator`]. Through it, every authenticated call is charged
+/// before its body is decoded (ONLN-17, PR #630 review S1), so a body that fails to decode or a
+/// bad id is charged too, and the handler does not charge it again.
+pub const CHARGED_IN_HANDLER: [Method; 6] = [
+    Method::GetParty,
+    Method::ListInvites,
+    Method::GetPresence,
+    Method::ListBlocked,
+    Method::GetSession,
+    Method::ListRegions,
+];
 
 /// Reads `Bearer <64 lowercase hex>` into the token's bytes.
 fn bearer(value: &[u8]) -> Option<[u8; 32]> {
@@ -193,6 +229,16 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
         Box::pin(inner.call(request))
     }
+}
+
+/// Marks a request the [`Authenticator`] has charged to its caller's budget (ONLN-17).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Charged;
+
+/// Whether the call was charged before it reached its handler: a handler-charged read charges
+/// only when it was not.
+pub(crate) fn charged<T>(request: &Request<T>) -> bool {
+    request.extensions().get::<Charged>().is_some()
 }
 
 pub(crate) fn caller<T>(request: &Request<T>) -> Result<AccountId, Status> {

@@ -1181,6 +1181,8 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ cells · P5 ↑ · P6 v2 interest ma
 - Dense records and the send path (REPL-21, done): each client's records are 16-byte hot records found through an open-addressed index, the server's tables are arrays by index, the snapshot plan is put in wire order without a sort and bodies are copied word-wise (REPL-07 later replaced the counting pass with a sort of each message's plan, since priority order is not index order; its cost is REPL-35's); `bench_repl_16x60` 0.7 ms from 2.6 ms, client records 25.6 MB at the P6 shape; every payload sent is pinned by a digest from `main`.
 - Owned entities in every snapshot (REPL-24, done): each entity a client owns goes to it every tick, as an empty delta when unchanged, up to 8 a tick in round-robin order, so prediction gets a server state every tick; no wire change.
 - The replay privacy check reads fields, nested types and RPC parameters, and names each personal field (REPL-29, review).
+- The replay playback role plays a file in an app, one recorded tick a kernel tick, with seek and pause (REPL-27, review).
+- Replication tools report the top 20 entities by bytes and the last relevancy policy verdict per client and entity (REPL-37, review).
 
 **To do**
 - **P3 (v1):** sending and applying, baselines and deltas, events and RPCs, spatial relevancy, priorities, ownership, replay log, PIE support.
@@ -1234,6 +1236,7 @@ Roadmap: P1–P2 — · P3 **v1** servers, private sessions · P4 ↑ race drop-
 - The services' own TLS (ONLN-18, PR 1 of 2, doing): `euc_tls`'s `tokio` feature (`AsyncTlsServer`, `AsyncTlsClient`, no rustls type in the API, only `euc_online_svc` turns it on), `online-accounts --tls-cert/--tls-key` with gRPC and gRPC-Web over TLS and a loopback-only plain bind, a Secret-volume key reader and a 60 s content-compared reload that keeps the old pair on any failure, and an exact per-source connection cap, a pending-handshake cap and a handshake deadline before tonic sees a connection.
 - a connection replaced in its own poll never reaches the game (ONLN-23, review).
 - the join key load refuses FIFOs and, on Windows, swapped-in links (ONLN-25, review).
+- Every authenticated call is charged to a per-account read, write or export bucket (ONLN-17, review).
 
 **To do**
 - **P3 (v1):** two regions, 16-player sessions, accounts with export and deletion, parties, beacon deployment, dev entitlements.
@@ -1323,6 +1326,7 @@ Roadmap: P1 **v1** · P2 ↑ golden images · P3 ↑ bots, net soak · P4 v2 str
 - Hit-registration scenarios: `euc_verify_bots::hitreg` plays `HitCase`s (hitscan, projectile or melee at a target on a constant path) through the player path in a fixed scene, with 23 cases (one crouched, GAME-26) whose hit, miss, zone and damage are worked out by hand, run twice for determinism (VER-04, done).
 - Streaming gates (VER-06, done): `euc_verify_bots::streaming` drives, flies and teleports a source through a generated streamed world on world partition, and checks pop-ins, holes, spawns per tick, teleport waits, lap-to-lap growth and leaks against world partition's target and hard limits; `drive_300`, `fly_500`, `teleport_random` and `circuit`.
 - `budgets-sync` reads each row's target by unit (`Quantity::parse_all`, one tokenizer for budget cells): the first number in the hard limit's unit, or a count cell's only number; `k`/`M` scale counts; a ` / ` before a word means per; an unread target is a printed note and the hard limit stays enforced (VER-12, done).
+- The net soak's desync row compares every replicated component, and the unfired-shot row has a run-level fault (VER-13, review).
 
 **To do**
 - **Now (P2, the one unmet row):** goldens and screenshot gates for a game; a CI step for the gates (no workflow runs `euc-verify` or a nightly schedule); filling the 249 empty baselines with samples; gates opting into quarantine; goldens per extra GPU class.

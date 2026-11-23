@@ -29,6 +29,7 @@ use euc_gameplay_net::harness::{self, Scene, HZ};
 use euc_gameplay_net::NetPawn;
 use euc_netcode::{HitResolved, InterpolationClock, NetcodeConfig, Predicted};
 use euc_physics::WorldTransform;
+use euc_replication::ReplicatedState;
 use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
 use euc_verify::budgets::{parse_budget_table, BudgetRow};
 use euc_verify_scenes::soak::shot_log::{ClientSendRecorder, ServerShotRecorder};
@@ -84,6 +85,14 @@ pub enum Fault {
     MovedCopy { client: usize },
     /// One client gets a clean link instead of the configured one.
     CleanLinkFor { client: usize },
+    /// The first `NetWeapon` in one client's world (whichever its query returns first, not
+    /// necessarily its own weapon) gets seven more rounds after everyone has stood still,
+    /// outside prediction; its pawn's position stays right (VER-13, N2).
+    CorruptedWeapon { client: usize },
+    /// The server clears one client's fire button from the first press after T0 to its
+    /// release, after taking the input and before gameplay reads it: the frames arrive, so no
+    /// synthesised frame excuses the shots the client predicted (VER-13, N4).
+    DroppedFire { client: usize },
 }
 
 /// What to run.
@@ -392,12 +401,26 @@ pub struct AntiCheatRow {
     pub first: Vec<String>,
 }
 
+/// A client holding a replicated component that differs from the server's view of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ComponentMismatch {
+    pub client: usize,
+    /// The entity's net id bits.
+    pub net_entity: u32,
+    /// The first differing component's name, or `None` when only one side holds the entity.
+    pub component: Option<String>,
+}
+
 /// The players as each side has them once everyone stands still.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct EndState {
     /// Clients whose players do not match the server's, with the worst distance in metres.
     pub mismatched: Vec<(usize, f64)>,
     pub max_distance_m: f64,
+    /// Clients whose replicated state differs from the server's view of them, the first
+    /// difference each (VER-13): every replicated component of every entity the client holds,
+    /// as the codec encodes it, so a value within one quantum of the server's compares equal.
+    pub components_mismatched: Vec<ComponentMismatch>,
     /// Players another pushed at least once (their running push total moved). Reported, not
     /// judged: the mover holds pawns at the skin, so a meeting need not push (R150, R151).
     pub pushed_players: u64,
@@ -811,6 +834,233 @@ fn conditioner(config: &SoakConfig, client: usize) -> NetConditioner {
 }
 
 // ---------- the run ----------
+
+/// How many settle ticks of the server's views [`record_views`] keeps.
+const VIEW_RING: usize = 64;
+
+/// Keeps the server's view of every client at this tick.
+fn record_views(
+    scene: &Scene,
+    views: &mut BTreeMap<euc_transport::ConnectionId, VecDeque<(u64, ReplicatedState)>>,
+) {
+    let tick = harness::server_tick(scene);
+    let core = lock(&scene.replication);
+    let world = lock(&scene.server_world);
+    for i in 0..scene.clients.len() {
+        let Some(conn) = scene.conn(i) else {
+            continue;
+        };
+        let Some(view) = core.view(&world, conn) else {
+            continue;
+        };
+        let ring = views.entry(conn).or_default();
+        if ring.len() == VIEW_RING {
+            ring.pop_front();
+        }
+        ring.push_back((tick, view));
+    }
+}
+
+/// The first entity, and component if any, where the client's world differs from the server's
+/// view of it at the tick the client holds it for (`None` component: only one side holds it).
+fn first_component_difference(
+    client: &euc_replication::ReplicationClient,
+    world: &World,
+    ring: &VecDeque<(u64, ReplicatedState)>,
+    server_tick: u64,
+) -> Option<(
+    euc_replication::NetEntity,
+    Option<euc_replication::ComponentNetId>,
+)> {
+    let (_, latest) = ring.back()?;
+    let held = client.world_state(world);
+    let at = |tick: u64| {
+        ring.iter()
+            .rev()
+            .find(|(t, _)| *t <= tick)
+            .map_or(latest, |(_, v)| v)
+    };
+    let components = |state: &ReplicatedState, net| {
+        state
+            .iter()
+            .find(|(n, _)| *n == net)
+            .map(|(_, c)| c.to_vec())
+    };
+    // Presence: the newest view's entities are the ones held.
+    let nets = |state: &ReplicatedState| state.iter().map(|(n, _)| n).collect::<Vec<_>>();
+    let (want, have) = (nets(latest), nets(&held));
+    if want != have {
+        let i = want.iter().zip(&have).take_while(|(a, b)| a == b).count();
+        let net = match (want.get(i), have.get(i)) {
+            (Some(a), Some(b)) => *a.min(b),
+            (Some(n), None) | (None, Some(n)) => *n,
+            (None, None) => return None,
+        };
+        return Some((net, None));
+    }
+    for (net, mine) in held.iter() {
+        let Some(entity) = client.map().entity(net) else {
+            continue;
+        };
+        let tick = if world.get::<Predicted>(entity).is_some() {
+            server_tick
+        } else {
+            client.map().state_tick(net).unwrap_or(server_tick)
+        };
+        let theirs = components(at(tick), net).unwrap_or_default();
+        if mine != theirs.as_slice() {
+            let id = mine
+                .iter()
+                .zip(&theirs)
+                .find(|(a, b)| a != b)
+                .map(|(a, b)| a.0.min(b.0))
+                .or_else(|| {
+                    mine.get(theirs.len())
+                        .or(theirs.get(mine.len()))
+                        .map(|c| c.0)
+                });
+            return Some((net, id));
+        }
+    }
+    None
+}
+
+/// Puts each predicted entity's predicted components in the client's `world` as they stand
+/// at server tick `tick`, against the server's values then (`server`, at `tick`, by net id):
+/// the prediction history's value at `tick`, or the world's own when the world no longer holds
+/// what prediction produced last (something outside prediction changed it). A value that
+/// [`PredictedComponent::matches`] the server's within its tolerance is written as the server's,
+/// so the codec comparison after it sees no difference; any other stays the client's.
+///
+/// [`PredictedComponent::matches`]: euc_netcode::PredictedComponent::matches
+fn at_server_tick(
+    p: &euc_netcode::PredictionClient,
+    client: &euc_replication::ReplicationClient,
+    world: &mut World,
+    server: &World,
+    server_entities: &BTreeMap<euc_replication::NetEntity, Entity>,
+    tick: u64,
+) {
+    use euc_gameplay_net::{
+        NetAimStance, NetLoadout, NetMovementParams, NetPawnMotion, NetProjectile, NetWeapon,
+    };
+    fn put<T: euc_netcode::PredictedComponent + euc_ecs::Component + Copy + PartialEq>(
+        p: &euc_netcode::PredictionClient,
+        world: &mut World,
+        e: Entity,
+        theirs: Option<&T>,
+        tick: u64,
+    ) {
+        let now = world.get::<T>(e).copied();
+        let newest = p.newest_tick().and_then(|t| p.predicted_at::<T>(e, t));
+        let mine = if now.is_some() && now != newest {
+            now
+        } else {
+            p.predicted_at::<T>(e, tick)
+        };
+        let Some(mine) = mine else {
+            return;
+        };
+        let value = match theirs {
+            Some(theirs) if T::matches(&mine, theirs) => *theirs,
+            _ => mine,
+        };
+        let _ = world.insert(e, value);
+    }
+    let predicted: Vec<(Entity, Option<Entity>)> = world
+        .query_filtered::<Entity, With<Predicted>>()
+        .iter(world)
+        .map(|e| {
+            let theirs = client
+                .map()
+                .net(e)
+                .and_then(|net| server_entities.get(&net).copied());
+            (e, theirs)
+        })
+        .collect();
+    for (e, se) in predicted {
+        put::<NetPawn>(p, world, e, se.and_then(|s| server.get::<NetPawn>(s)), tick);
+        put::<NetPawnMotion>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetPawnMotion>(s)),
+            tick,
+        );
+        put::<NetAimStance>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetAimStance>(s)),
+            tick,
+        );
+        put::<NetMovementParams>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetMovementParams>(s)),
+            tick,
+        );
+        put::<NetWeapon>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetWeapon>(s)),
+            tick,
+        );
+        put::<NetLoadout>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetLoadout>(s)),
+            tick,
+        );
+        put::<NetProjectile>(
+            p,
+            world,
+            e,
+            se.and_then(|s| server.get::<NetProjectile>(s)),
+            tick,
+        );
+    }
+}
+
+/// [`Fault::DroppedFire`]: on the server, after netcode takes the tick's inputs and before
+/// gameplay reads them, clears `conn`'s fire button and its edges from the first tick it is
+/// held to the first it is not.
+fn drop_fire_press(scene: &mut Scene, conn: euc_transport::ConnectionId) {
+    let Some(fire) = harness::intent().layout.schema().button_index("fire") else {
+        return;
+    };
+    let mask = 1u64 << fire;
+    let world = std::sync::Arc::clone(&scene.server_world);
+    // 0: waiting for the press; 1: dropping it; 2: done.
+    let mut stage = 0u8;
+    scene.server.frame_loop_mut().add_phase_callback(
+        euc_kernel::FramePhase::Tick,
+        euc_netcode::NETCODE_TICK_ORDER + 1,
+        "soak.fault.dropped_fire",
+        move |_| {
+            let mut world = lock(&world);
+            let Some(inputs) = world.resource_mut::<euc_netcode::ServerInputs>() else {
+                return;
+            };
+            let Some(frame) = inputs.by_connection.get_mut(&conn) else {
+                return;
+            };
+            let held = frame.buttons & mask != 0;
+            stage = match (stage, held) {
+                (0, true) => 1,
+                (1, false) => 2,
+                (s, _) => s,
+            };
+            if stage == 1 {
+                frame.buttons &= !mask;
+                frame.edges.retain(|e| e.button != fire);
+            }
+        },
+    );
+}
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1439,6 +1689,11 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         report.wall_s = wall.elapsed().as_secs_f64();
         return report;
     }
+    if let Some(Fault::DroppedFire { client }) = config.fault
+        && let Some(conn) = scene.conn(client)
+    {
+        drop_fire_press(&mut scene, conn);
+    }
     // T0.
     let mut tracks: Vec<Track> = (0..n).map(|_| Track::default()).collect();
     let mut encounters = Encounters::default();
@@ -2054,6 +2309,9 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
 
     // Everyone stands still; then every client's players are where the server's are.
     soak::set_idle(true);
+    // The server's view of each client at each settle tick, the newest few (VER-13).
+    let mut views: BTreeMap<euc_transport::ConnectionId, VecDeque<(u64, ReplicatedState)>> =
+        BTreeMap::new();
     for frame in 0..SETTLE_TICKS {
         if frame == SETTLE_TICKS / 2
             && let Some(Fault::MovedCopy { client }) = config.fault
@@ -2077,8 +2335,77 @@ pub fn run(config: &SoakConfig, budgets: &SoakBudgets) -> SoakReport {
         }
         scene.frame();
         drop_records(&scene);
+        record_views(&scene, &mut views);
+    }
+    if let Some(Fault::CorruptedWeapon { client }) = config.fault
+        && let Some(c) = scene.clients.get(client)
+    {
+        let mut w = lock(&c.world);
+        let weapon = w
+            .query_filtered::<Entity, With<euc_gameplay_net::NetWeapon>>()
+            .iter(&w)
+            .next();
+        if let Some(weapon) = weapon
+            && let Some(mut value) = w.get::<euc_gameplay_net::NetWeapon>(weapon).copied()
+        {
+            value.ammo_in_mag = value.ammo_in_mag.wrapping_add(7);
+            let _ = w.insert(weapon, value);
+        }
     }
     let server = pawn_positions(&mut lock(&scene.server_world));
+    // Every replicated component of every held entity, against the server's view (VER-13), at
+    // the tick the client holds it for: a remote proxy's state tick, whose value it settled on;
+    // a predicted entity's server tick, as the client's prediction history has it then (written
+    // into the client's world: the run ends here).
+    let server_tick = harness::server_tick(&scene);
+    let server_entities: BTreeMap<euc_replication::NetEntity, Entity> = {
+        let core = lock(&scene.replication);
+        let mut world = lock(&scene.server_world);
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<euc_replication::NetReplicate>>()
+            .iter(&world)
+            .collect();
+        entities
+            .into_iter()
+            .filter_map(|e| core.net_entity(e).map(|n| (n, e)))
+            .collect()
+    };
+    for (i, c) in scene.clients.iter().enumerate() {
+        let Some(conn) = scene.conn(i) else {
+            continue;
+        };
+        let Some(ring) = views.get(&conn) else {
+            continue;
+        };
+        {
+            let client = lock(&c.replication);
+            let server = lock(&scene.server_world);
+            c.netcode.inspect(|p, w, _| {
+                at_server_tick(p, &client, w, &server, &server_entities, server_tick);
+            });
+        }
+        let first = {
+            let client = lock(&c.replication);
+            let world = lock(&c.world);
+            first_component_difference(&client, &world, ring, server_tick)
+        };
+        if let Some((net, id)) = first {
+            let core = lock(&scene.replication);
+            report
+                .end_state
+                .components_mismatched
+                .push(ComponentMismatch {
+                    client: i,
+                    net_entity: net.to_bits(),
+                    component: id.map(|id| {
+                        core.registry().component(id).map_or_else(
+                            || format!("component {}", id.index()),
+                            |c| c.name.to_string(),
+                        )
+                    }),
+                });
+        }
+    }
     for (i, c) in scene.clients.iter().enumerate() {
         let d = end_distance(&server, &pawn_positions(&mut lock(&c.world)));
         if d.is_finite() {
@@ -2358,11 +2685,19 @@ pub fn judge(report: &mut SoakReport) {
             );
         }
         if u.unexplained > 0 {
+            let by_client: Vec<String> = report
+                .clients
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.shots_unfired_unexplained > 0)
+                .map(|(i, r)| format!("client {i}: {}", r.shots_unfired_unexplained))
+                .collect();
             fail(
                 "unfired_shots",
                 format!(
-                    "{} shots had no verdict with no late input beside them",
-                    u.unexplained
+                    "{} shots had no verdict with no late input beside them ({})",
+                    u.unexplained,
+                    by_client.join(", ")
                 ),
             );
         } else if u.strict_judged
@@ -2420,6 +2755,19 @@ pub fn judge(report: &mut SoakReport) {
             "desync",
             format!(
                 "client {client}'s players are {d:.3} m from the server's after standing still"
+            ),
+        );
+    }
+    for m in &report.end_state.components_mismatched {
+        let what = m
+            .component
+            .as_deref()
+            .map_or_else(|| "presence".to_string(), |c| format!("`{c}`"));
+        fail(
+            "desync",
+            format!(
+                "client {}'s {what} on entity {} differs from the server's after standing still (players within {:.3} m)",
+                m.client, m.net_entity, report.end_state.max_distance_m
             ),
         );
     }

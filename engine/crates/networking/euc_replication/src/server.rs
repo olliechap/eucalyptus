@@ -184,10 +184,29 @@ struct Record {
 struct Bandwidth {
     by_class: Vec<u64>,
     by_component: Vec<u64>,
+    /// Bits by entity index, with the id they count for (REPL-37): a reused index starts over.
+    /// Under `tools` only (PR #630 review S3): 16 bytes a slot up to the highest index sent to
+    /// the client, about 1 MB a client at 60,000 indices, so a shipping server keeps none.
+    #[cfg(feature = "tools")]
+    by_entity: Vec<(NetEntity, u64)>,
 }
 
 impl Bandwidth {
-    fn add(&mut self, class: Option<NetClass>, body: Body, parts: &[(u16, u32)]) {
+    fn add(&mut self, net: NetEntity, class: Option<NetClass>, body: Body, parts: &[(u16, u32)]) {
+        #[cfg(feature = "tools")]
+        {
+            let i = net.index() as usize;
+            if self.by_entity.len() <= i {
+                self.by_entity.resize(i + 1, (NetEntity::from_bits(0), 0));
+            }
+            let slot = &mut self.by_entity[i];
+            if slot.0 != net {
+                *slot = (net, 0);
+            }
+            slot.1 += u64::from(body.bits);
+        }
+        #[cfg(not(feature = "tools"))]
+        let _ = net;
         if let Some(c) = class {
             let i = usize::from(c.index());
             if self.by_class.len() <= i {
@@ -914,7 +933,22 @@ impl ReplicationServer {
                 },
                 per_send,
             ),
+            #[cfg(feature = "tools")]
+            bytes_by_entity_top20: top_entities(&view.bandwidth.by_entity, per_send),
+            #[cfg(not(feature = "tools"))]
+            bytes_by_entity_top20: Vec::new(),
         })
+    }
+
+    /// The last verdict a relevancy policy gave `net` for `connection`, and which policy and
+    /// tick (REPL-37); `None` for an unknown connection or a pair no policy has judged.
+    #[cfg(feature = "tools")]
+    pub fn last_relevancy_verdict(
+        &self,
+        connection: ConnectionId,
+        net: NetEntity,
+    ) -> Option<crate::LastVerdict> {
+        self.clients.get(&connection)?.rel.last_verdict(net)
     }
 
     /// Leaves the RPC inboxes and rejections to [`Self::clear_rpc_inboxes`] instead of each
@@ -4759,7 +4793,7 @@ fn flush_plan(
                     report.deltas += 1;
                 }
                 let class = cx.table.get(&p.net).map(|r| r.class);
-                view.bandwidth.add(class, p.body, &cx.scratch.parts);
+                view.bandwidth.add(p.net, class, p.body, &cx.scratch.parts);
                 view.members.push_back(Member {
                     net: p.net,
                     full: p.full,
@@ -4944,6 +4978,23 @@ pub struct EncodedComponent<'a> {
     pub id: ComponentNetId,
     pub bits: u32,
     pub bytes: &'a [u8],
+}
+
+/// The [`crate::TOP_ENTITIES`] entities with the most bits, as bytes by `per_send`.
+#[cfg(feature = "tools")]
+fn top_entities(
+    bits: &[(NetEntity, u64)],
+    per_send: impl Fn(f64) -> f64,
+) -> Vec<crate::EntityBytes> {
+    let mut out: Vec<(NetEntity, u64)> = bits.iter().copied().filter(|(_, b)| *b > 0).collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out.truncate(crate::TOP_ENTITIES);
+    out.into_iter()
+        .map(|(net, b)| crate::EntityBytes {
+            net,
+            bytes: per_send(b as f64 / 8.0).round() as u32,
+        })
+        .collect()
 }
 
 /// `bits` by index as named byte counts a second, by `per_send` (bits over the sends), largest
