@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::{
-    NetViews, ReplicationClient, ReplicationConfig, ReplicationError, ReplicationHost,
-    ReplicationServer,
+    NetViews, ReplayReader, ReplaySource, ReplicationClient, ReplicationConfig, ReplicationError,
+    ReplicationHost, ReplicationRegistry, ReplicationServer,
 };
 
 /// The plugin's name in the kernel.
@@ -17,6 +17,9 @@ pub const REPLICATION_PLUGIN: &str = "euc.replication";
 const RECEIVE_ORDER: i32 = 10;
 /// Before `transport.flush` (order 0) in `NetSend`.
 const SEND_ORDER: i32 = -10;
+/// Playback applies a tick at the start of `Tick`, before gameplay's callbacks (order 0 and
+/// after), so each tick's gameplay sees that tick's replayed state.
+const PLAYBACK_ORDER: i32 = -100;
 
 /// What this process is in a networked session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +37,140 @@ pub enum NetRole {
 enum Core {
     Server(Arc<Mutex<ReplicationServer>>),
     Client(Arc<Mutex<ReplicationClient>>),
+    Playback(Arc<Mutex<ReplayPlayer>>),
+}
+
+/// The `ReplayPlayback` role's core (REPL-27): a client with no connection and the
+/// [`ReplayReader`] it plays, stepped one recorded tick per kernel tick at the start of `Tick`.
+/// The host opens a file, seeks and pauses through [`ReplicationPlugin::player`]. Playback
+/// sends nothing and touches no endpoint: the plugin needs no transport plugin in this role.
+///
+/// A file that fails to open is reported (the error is returned and kept in
+/// [`Self::last_error`]) and nothing is applied. An error while playing pauses playback and is
+/// kept the same way; the client holds what was applied before it, and a seek resets it.
+pub struct ReplayPlayer {
+    client: ReplicationClient,
+    registry: Arc<ReplicationRegistry>,
+    reader: Option<ReplayReader>,
+    paused: bool,
+    seek: Option<u64>,
+    ended: bool,
+    error: Option<String>,
+}
+
+impl std::fmt::Debug for ReplayPlayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayPlayer")
+            .field("reader", &self.reader)
+            .field("paused", &self.paused)
+            .field("seek", &self.seek)
+            .field("ended", &self.ended)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReplayPlayer {
+    fn new(client: ReplicationClient, registry: Arc<ReplicationRegistry>) -> Self {
+        Self {
+            client,
+            registry,
+            reader: None,
+            paused: false,
+            seek: None,
+            ended: false,
+            error: None,
+        }
+    }
+
+    /// Opens `source` for playback, replacing any file open now. The next tick starts it at
+    /// its first recorded tick, unless a seek or a pause comes first. A file that is refused
+    /// leaves no file open, applies nothing, and is kept as [`Self::last_error`].
+    pub fn open(&mut self, source: ReplaySource) -> Result<(), ReplicationError> {
+        self.reader = None;
+        self.seek = None;
+        self.ended = false;
+        match ReplayReader::open(source, &self.registry) {
+            Ok(reader) => {
+                self.reader = Some(reader);
+                self.error = None;
+                Ok(())
+            }
+            Err(e) => {
+                tracing::warn!("the replay was not opened: {e}");
+                self.error = Some(e.to_string());
+                Err(e)
+            }
+        }
+    }
+
+    /// Puts the client at `tick` at the next kernel tick, playing or paused: the client then
+    /// holds the last recorded tick at or before it. A seek past the end lands on the last
+    /// tick; one before the first recorded tick is an error, kept as [`Self::last_error`].
+    pub fn seek(&mut self, tick: u64) {
+        self.seek = Some(tick);
+    }
+
+    /// Stops stepping; the client keeps what it holds. A seek still applies.
+    pub fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    /// Steps again from the tick the client holds.
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Whether playback reached the file's last tick.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The recorded tick the client holds; `None` before the first is applied.
+    pub fn tick(&self) -> Option<u64> {
+        self.reader.as_ref().and_then(ReplayReader::tick)
+    }
+
+    /// The file being played.
+    pub fn reader(&self) -> Option<&ReplayReader> {
+        self.reader.as_ref()
+    }
+
+    /// The client the file plays into, for its state and ownership queries.
+    pub fn client(&self) -> &ReplicationClient {
+        &self.client
+    }
+
+    /// The last refusal: a file that did not open, a seek before the file, or a damaged tick.
+    pub fn last_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// One kernel tick: a pending seek, or else the next recorded tick unless paused.
+    fn on_tick(&mut self, world: &mut euc_ecs::World) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        let result = if let Some(tick) = self.seek.take() {
+            self.ended = false;
+            reader.seek(&mut self.client, world, tick).map(drop)
+        } else if self.paused || self.ended {
+            Ok(())
+        } else {
+            reader.step_into(&mut self.client, world, 1).map(|n| {
+                self.ended = n == 0;
+            })
+        };
+        if let Err(e) = result {
+            tracing::warn!("replay playback paused: {e}");
+            self.error = Some(e.to_string());
+            self.paused = true;
+        }
+    }
 }
 
 /// Replication's kernel plugin. Add [`euc_transport::TransportPlugin`] first, and add this to
@@ -71,8 +208,9 @@ impl std::fmt::Debug for ReplicationPlugin {
 }
 
 impl ReplicationPlugin {
-    /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
-    /// other roles are `UnsupportedRole` until their WPs.
+    /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core,
+    /// `ReplayPlayback` a client with no connection that plays a file (REPL-27, see
+    /// [`ReplayPlayer`]); other roles are `UnsupportedRole` until their WPs.
     pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError> {
         let core = match role {
             NetRole::DedicatedServer | NetRole::ListenServer => Core::Server(Arc::new(Mutex::new(
@@ -81,6 +219,10 @@ impl ReplicationPlugin {
             NetRole::Client => Core::Client(Arc::new(Mutex::new(ReplicationClient::new(
                 Arc::clone(&host.registry),
                 host.channels,
+            )))),
+            NetRole::ReplayPlayback => Core::Playback(Arc::new(Mutex::new(ReplayPlayer::new(
+                ReplicationClient::new(Arc::clone(&host.registry), host.channels),
+                Arc::clone(&host.registry),
             )))),
             other => return Err(ReplicationError::UnsupportedRole(other)),
         };
@@ -113,14 +255,23 @@ impl ReplicationPlugin {
     pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>> {
         match &self.core {
             Core::Server(s) => Some(Arc::clone(s)),
-            Core::Client(_) => None,
+            Core::Client(_) | Core::Playback(_) => None,
         }
     }
 
+    /// The live client core; `None` for playback, whose client is in [`Self::player`].
     pub fn client(&self) -> Option<Arc<Mutex<ReplicationClient>>> {
         match &self.core {
             Core::Client(c) => Some(Arc::clone(c)),
-            Core::Server(_) => None,
+            Core::Server(_) | Core::Playback(_) => None,
+        }
+    }
+
+    /// The playback core of the `ReplayPlayback` role.
+    pub fn player(&self) -> Option<Arc<Mutex<ReplayPlayer>>> {
+        match &self.core {
+            Core::Playback(p) => Some(Arc::clone(p)),
+            Core::Server(_) | Core::Client(_) => None,
         }
     }
 }
@@ -135,11 +286,32 @@ impl EnginePlugin for ReplicationPlugin {
     }
 
     fn dependencies(&self) -> &'static [&'static str] {
-        &[euc_transport::TRANSPORT_PLUGIN]
+        match self.core {
+            // Playback sends nothing and reads no endpoint.
+            Core::Playback(_) => &[],
+            Core::Server(_) | Core::Client(_) => &[euc_transport::TRANSPORT_PLUGIN],
+        }
     }
 
     fn build(&self, app: &mut App) {
         let host = self.host.clone();
+        if let Core::Playback(player) = self.core.clone() {
+            app.frame_loop_mut().add_phase_callback(
+                FramePhase::Tick,
+                PLAYBACK_ORDER,
+                "replication.playback.tick",
+                move |_| {
+                    let Ok(mut player) = player.lock() else {
+                        return poisoned("player");
+                    };
+                    let Ok(mut world) = host.world.lock() else {
+                        return poisoned("world");
+                    };
+                    player.on_tick(&mut world);
+                },
+            );
+            return;
+        }
         // Set by every `Tick`; the next `NetReceive` empties the RPC inboxes and clears it.
         let ticked = Arc::new(AtomicBool::new(false));
         let mark = Arc::clone(&ticked);
@@ -280,6 +452,8 @@ impl EnginePlugin for ReplicationPlugin {
                     },
                 );
             }
+            // Built above.
+            Core::Playback(_) => {}
         }
     }
 }

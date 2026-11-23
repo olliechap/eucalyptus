@@ -170,7 +170,7 @@ pub use ids::{
     Authority, ByteCount, ClientReplicationStats, ComponentNetId, NetClass, NetClassDesc,
     NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
 };
-pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
+pub use plugin::{NetRole, ReplayPlayer, ReplicationPlugin, REPLICATION_PLUGIN};
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub use registry::value_deltas;
