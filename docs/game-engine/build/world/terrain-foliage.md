@@ -1349,7 +1349,7 @@ foliage from time and weather.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MAT-10 | todo |
+| P4 | S | MAT-10 | review |
 
 **Goal.** Off the P3b → P4 gate; it serves the P4 → P5 gate's crack-free golden views. Filed by the
 MAT-10 ruling (`reviews/done-sweep/batch8-ruling-b.md` B6). A lit test scene, and golden views of the CDLOD terrain across levels,
@@ -1363,6 +1363,39 @@ Still open:
 - Person check: TERR-05: golden views of painted terrain under lighting (goldens is a protected area); TERR-15's Goal already names painted layers.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (golden views).
+
+**Built (review).** `euc_terrain_render/tests/lit.rs`: a lit test scene (materials, lighting
+with a 100,000 lux sun and a sky light, the terrain feature, a grab of `scene.hdr` after
+lighting) and three views, each checked on numbers and held by a golden PNG on a software
+driver (FLIP mean ≤ 0.01, the environment's sky goldens' threshold; bless with
+`EUC_TERRAIN_BLESS=1`):
+- `lit_terrain_across_levels_of_detail` (`terrain_lod_lit.png`): 16 tiles of rolling hills
+  seen from 45 m over the short ranges the CDLOD tests use, so the view crosses four levels;
+  every pixel of the lower half is lit ground (a crack would show the black behind), and the
+  quarter of on-screen ground points that face the sun most is more than 1.2 times as bright
+  on average as the quarter that faces it least.
+- `lit_painted_layers` (`terrain_painted_lit.png`): TERR-05's painted ground (red into blue
+  along X, green from the second weight plane) under the sun; each colour dominates where
+  painted, and red's red over green's green is their albedos' ratio within 15%.
+- `lit_textured_layers` (`terrain_textured_lit.png`): a stone layer with colour, normal and
+  surface maps over a band of sand, under a low sun from the east; the quarter whose normals
+  lean east is more than 1.3 times as bright as the one leaning west.
+Provisional on: nothing (MAT-10 is done). Choices made here:
+- **Goldens beside the crate's tests** (`tests/goldens/`), as the environment's sky goldens
+  are, and compared only on a software driver: a golden holds for one GPU class.
+- **Tonemapped by the frame's mean**, so a change to the sun's or the sky's level does not
+  churn the goldens while a change to how the ground is lit does.
+- **The lighting is set directly** (`LightingHandle::set_light` and `set_sky`), not from the
+  atmosphere, so the goldens move only with terrain, materials and lighting.
+- `euc_lighting` and `euc_verify` are dev-dependencies only (no layer edge).
+
+The goldens are in a commit of their own.
+
+Still open:
+- Person check (qa-lead, delegable): approve the three new goldens in
+  `euc_terrain_render/tests/goldens/` (goldens is a protected area); this also carries
+  TERR-04's and TERR-05's golden-view checks and MAT-10's.
+- Person check: a run on real GPU hardware (recorded on lavapipe).
 
 ### TERR-16 TerrainFeature re-mirrors a replaced Terrain
 

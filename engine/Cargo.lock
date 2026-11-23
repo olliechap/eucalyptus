@@ -1999,12 +1999,14 @@ name = "euc_terrain_render"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_lighting",
  "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
  "euc_terrain",
+ "euc_verify",
  "euc_world",
 ]
 

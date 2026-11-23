@@ -42,7 +42,10 @@ Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render fea
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
 and draws CDLOD patches, selected on the CPU and blended between levels in the vertex shader,
 into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m`,
-`terrain.morph_ratio` and `terrain.tile_pool_slots` are read.
+`terrain.morph_ratio` and `terrain.tile_pool_slots` are read. Lit golden views (TERR-15, review): `tests/lit.rs` draws the CDLOD hills
+across levels, painted layers and textured layers (colour, normal and surface maps) under
+lighting's sun and sky light, checks each on numbers, and holds each with a golden PNG on a
+software driver.
 
 Streaming (TERR-02, done): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
 (`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's
