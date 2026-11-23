@@ -193,6 +193,11 @@ struct ClientHandshake {
     addr_started: NetInstant,
     last_sent: Option<NetInstant>,
     cookie: Option<Vec<u8>>,
+    /// When the first `ChallengeResponse` for this challenge went out, and how many have
+    /// (TRAN-24). `Connected` does not say which response it answers, so after more than one
+    /// the sample from the first is an upper bound (`Connection::seed_rtt`).
+    response_sent_at: Option<NetInstant>,
+    responses_sent: u8,
 }
 
 /// One per process role: sockets or loopback, the connection table and the handshake.
@@ -593,6 +598,8 @@ impl Endpoint {
             addr_started: now,
             last_sent: None,
             cookie: None,
+            response_sent_at: None,
+            responses_sent: 0,
         });
         Ok(id)
     }
@@ -713,6 +720,8 @@ impl Endpoint {
                         hs.addr_started = now;
                         hs.last_sent = None;
                         hs.cookie = None;
+                        hs.response_sent_at = None;
+                        hs.responses_sent = 0;
                     }
                     None => expired.push((conn.id, DisconnectReason::Timeout)),
                 }
@@ -768,7 +777,7 @@ impl Endpoint {
             }
             (EndpointRole::Client, PacketType::Challenge) => self.on_challenge(from, &header, data),
             (EndpointRole::Client, PacketType::Connected) => {
-                self.on_connected(now, from, &header, data)
+                self.on_connected(now, at, from, &header, data)
             }
             (EndpointRole::Client, PacketType::Denied) => self.on_denied(from, &header, data),
             (_, PacketType::Payload | PacketType::KeepAlive | PacketType::Disconnect) => {
@@ -1145,6 +1154,11 @@ impl Endpoint {
         body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
         let remote = conn.remote;
         if conn.seal(now, PacketType::Connected, 0, &body, &mut out) {
+            // TRAN-24: the first send's time, and the count, for the handshake's sample.
+            conn.connected_sent = Some(match conn.connected_sent {
+                Some((first, n)) => (first, n.saturating_add(1)),
+                None => (now, 1),
+            });
             self.send_raw(now, remote, &out);
         }
         self.out_buf = out;
@@ -1182,10 +1196,17 @@ impl Endpoint {
         ) {
             return false;
         }
+        let first = conn.state == ConnectionState::Connecting;
         conn.state = ConnectionState::Challenged;
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = Some(data[HEADER_BYTES..tag_at].to_vec());
             hs.last_sent = None;
+            // A repeated challenge keeps the first send, so the sample stays an upper bound
+            // (TRAN-24).
+            if first {
+                hs.response_sent_at = None;
+                hs.responses_sent = 0;
+            }
         }
         true
     }
@@ -1194,11 +1215,17 @@ impl Endpoint {
     fn on_connected(
         &mut self,
         now: NetInstant,
+        at: NetInstant,
         from: SocketAddr,
         header: &Header,
         data: &mut [u8],
     ) -> bool {
         let layout_hash = self.layout.layout_hash();
+        // Read before the connection is borrowed; used only once `Connected` has opened.
+        let response_sent = self
+            .client
+            .as_ref()
+            .and_then(|hs| Some((hs.response_sent_at?, hs.responses_sent == 1)));
         let Some(conn) = self.client_conn(from) else {
             return false;
         };
@@ -1234,6 +1261,10 @@ impl Endpoint {
         conn.server_info = info;
         conn.state = ConnectionState::Connected;
         conn.last_recv = now;
+        // TRAN-24: the response's round trip, by the datagram's arrival.
+        if let Some((sent, once)) = response_sent {
+            conn.seed_rtt(now, sent, at, once);
+        }
         self.pending_connected.push(id);
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = None;
@@ -1325,6 +1356,15 @@ impl Endpoint {
             conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
             return false;
         };
+        // TRAN-24: the first packet the client authenticates after `Connected` closes the
+        // handshake's round trip, by its arrival. Later packets never sample it, even after a
+        // resent `Connected`.
+        if let Some((sent, sends)) = conn.connected_sent
+            && sends != u8::MAX
+        {
+            conn.seed_rtt(now, sent, at, sends == 1);
+            conn.connected_sent = Some((sent, u8::MAX));
+        }
         let size = data.len();
         let body = &data[HEADER_BYTES..tag_at];
         match header.kind {
@@ -1469,6 +1509,7 @@ impl Endpoint {
             return;
         }
         let mut out = Vec::with_capacity(REQUEST_BYTES);
+        let responding = conn.state == ConnectionState::Challenged;
         match conn.state {
             ConnectionState::Connecting => {
                 out.resize(HEADER_BYTES, 0);
@@ -1522,6 +1563,10 @@ impl Endpoint {
             _ => return,
         }
         hs.last_sent = Some(now);
+        if responding {
+            hs.response_sent_at.get_or_insert(now);
+            hs.responses_sent = hs.responses_sent.saturating_add(1);
+        }
         let to = conn.remote;
         self.send_raw(now, to, &out);
     }

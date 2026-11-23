@@ -1202,6 +1202,8 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 /// (`EUC_REPL10_BURST_JOIN=1`) they are `main`'s before both (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
+    // TRAN-24 came after: its seed is off too, so the run is the transport TRAN-21 changed.
+    euc_transport::faults::set_handshake_seed_off(true);
     euc_transport::faults::set_late_ack_off(true);
     let pinned = [
         pinned_run(euc_replication::SendMode::Delta, 21),
@@ -1223,10 +1225,43 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
         ]
     };
     euc_transport::faults::set_late_ack_off(false);
+    euc_transport::faults::set_handshake_seed_off(false);
     println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_21);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_21);
     assert_eq!(by_value, [BEFORE_TRAN_21[0], BEFORE_TRAN_21[2]]);
+}
+
+/// TRAN-24's pin proof: with the handshake seed off (the transport's `test-faults` switch),
+/// every digest is the one this build had before it: the pinned runs, the runs with REPL-33's
+/// rule off, and the by-value runs.
+#[test]
+fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
+    euc_transport::faults::set_handshake_seed_off(true);
+    let pinned = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    euc_replication::faults::set_delivery_rule_off(true);
+    let rule_off = [
+        pinned_run(euc_replication::SendMode::Delta, 21),
+        pinned_run(euc_replication::SendMode::FullState, 21),
+        pinned_run(euc_replication::SendMode::Delta, 7),
+    ];
+    euc_replication::faults::set_delivery_rule_off(false);
+    let by_value = {
+        let _by_value = ByValue::on();
+        [
+            pinned_run(euc_replication::SendMode::Delta, 21),
+            pinned_run(euc_replication::SendMode::Delta, 7),
+        ]
+    };
+    euc_transport::faults::set_handshake_seed_off(false);
+    println!("before TRAN-24: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, BEFORE_TRAN_24);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_24);
+    assert_eq!(by_value, [BEFORE_TRAN_24[0], BEFORE_TRAN_24[2]]);
 }
 
 /// Generated on `main` at cbcacbc3 (before REPL-21, which kept them). REPL-24 changed the two
@@ -1261,13 +1296,31 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
 /// timeout and congestion control's available bandwidth. The runs report `spurious_losses` > 0
 /// (see `Sent`); `with_late_acks_ignored_the_payloads_are_as_before_tran_21` reproduces the
 /// digests before it with late acks ignored.
+///
+/// TRAN-24 changed all three on purpose, through transport's timing only: the handshake seeds
+/// each end's round trip, so no packet is declared lost or resent before the first sample, and
+/// the resend timeout and congestion control's available bandwidth differ from the first tick.
+/// No replication code changed. `with_the_handshake_seed_off_the_payloads_are_as_before_tran_24`
+/// reproduces the digests before it with the seed off; REPL-33's mutations R5 and R6 were re-run
+/// against the new pins (`ci-logs/p4m/tran24-pins.log`).
 const PINNED: [u64; 3] = [
+    0x5488_081c_12e7_499a,
+    0x4787_b3ec_974c_2f64,
+    0x8a5d_7443_66d5_7320,
+];
+/// The digests with REPL-33's rule off.
+const RULE_OFF: [u64; 3] = [
+    0xedfb_9ca8_eba4_0d8f,
+    0x4787_b3ec_974c_2f64,
+    0x052b_1ecf_60e1_b113,
+];
+/// `PINNED` and `RULE_OFF` before TRAN-24.
+const BEFORE_TRAN_24: [u64; 3] = [
     0xbba7_d785_f270_3014,
     0x62df_53be_b4c9_61d6,
     0x3be4_0fd1_9c4f_a46d,
 ];
-/// The digests with REPL-33's rule off.
-const RULE_OFF: [u64; 3] = [
+const RULE_OFF_BEFORE_TRAN_24: [u64; 3] = [
     0xba07_fb47_7ce0_4f3e,
     0x62df_53be_b4c9_61d6,
     0xcb40_738e_668f_b8d0,

@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 thread_local! {
     static LATE_ACK_OFF: Cell<bool> = const { Cell::new(false) };
+    static HANDSHAKE_SEED_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -17,4 +18,15 @@ pub fn set_late_ack_off(off: bool) {
 
 pub(crate) fn late_ack_off() -> bool {
     LATE_ACK_OFF.with(Cell::get)
+}
+
+/// Restores transport's behaviour before TRAN-24 on this thread (`true`), or turns it back off:
+/// the handshake seeds no round-trip sample, so a connection's first sample is its first acked
+/// data packet. Only for the pin proofs that show what TRAN-24 moved.
+pub fn set_handshake_seed_off(off: bool) {
+    HANDSHAKE_SEED_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn handshake_seed_off() -> bool {
+    HANDSHAKE_SEED_OFF.with(Cell::get)
 }

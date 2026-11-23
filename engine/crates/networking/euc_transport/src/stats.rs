@@ -90,6 +90,11 @@ impl RttEstimator {
         self.samples += 1;
     }
 
+    /// Whether a sample has been taken.
+    pub fn has_sample(&self) -> bool {
+        self.samples > 0
+    }
+
     /// Samples taken so far.
     #[cfg(test)]
     pub fn samples(&self) -> u64 {

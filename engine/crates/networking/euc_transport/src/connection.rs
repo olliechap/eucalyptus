@@ -48,6 +48,15 @@ fn late_ack_off() -> bool {
     }
     false
 }
+/// Whether TRAN-24's handshake seed is off on this thread (`faults::set_handshake_seed_off`);
+/// always `false` without the `test-faults` feature.
+fn handshake_seed_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::handshake_seed_off() {
+        return true;
+    }
+    false
+}
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -302,6 +311,10 @@ pub struct Connection {
     loss: Window<20>,
     /// Since when the least round trip has been above [`MAX_SUPPORTED_RTT_US`] (TRAN-21, C7).
     rtt_over_since: Option<NetInstant>,
+    /// Server: when `Connected` was first sent and how many times (TRAN-24). The first packet
+    /// the client authenticates after it gives the handshake's round-trip sample, if it went
+    /// out once.
+    pub(crate) connected_sent: Option<(NetInstant, u8)>,
     pub(crate) stats: TransportStats,
     pub(crate) last_recv: NetInstant,
     last_send: Option<NetInstant>,
@@ -442,6 +455,7 @@ impl Connection {
             recv_rate: Window::new(100_000),
             loss: Window::new(250_000),
             rtt_over_since: None,
+            connected_sent: None,
             stats,
             last_recv: init.now,
             last_send: None,
@@ -558,6 +572,48 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn test_rtt_samples(&self) -> u64 {
         self.rtt.samples()
+    }
+
+    /// TRAN-24: the handshake's round trip, from the first send at `sent` to the answer at `at`,
+    /// seeds the estimator, as RFC 6298 and RFC 9002 take their first sample from the
+    /// handshake. Only before any sample, at or after `sent`, and within the connection's
+    /// timeout (C3); floored at 50 µs as `on_ack`'s samples are. It never sets
+    /// `rtt_over_since`: the over-RTT verdict stays with data samples (TRAN-21, C7).
+    ///
+    /// `once`: the message went out once, so the sample is exact and also seeds congestion
+    /// control's min window. After a resend the answer may be to any send, so timing from the
+    /// first can only overestimate the round trip: the estimator takes it, as a safe upper bound,
+    /// and the min window does not.
+    pub(crate) fn seed_rtt(
+        &mut self,
+        now: NetInstant,
+        sent: NetInstant,
+        at: NetInstant,
+        once: bool,
+    ) {
+        if handshake_seed_off() || self.rtt.has_sample() || at < sent {
+            return;
+        }
+        let rtt = at.since(sent);
+        if rtt > self.timeout_us {
+            return;
+        }
+        let rtt = rtt.max(50);
+        self.rtt.sample(rtt);
+        if once {
+            self.cc.on_rtt(now, rtt);
+        }
+    }
+
+    /// Server: `Connected` is out and no packet from the client has closed its round trip, and
+    /// there is no sample yet (TRAN-24). No ack can arrive before that packet, so until it does
+    /// nothing is declared lost or resent; the connection's timeout still bounds the wait.
+    fn handshake_open(&self) -> bool {
+        !handshake_seed_off()
+            && !self.rtt.has_sample()
+            && self
+                .connected_sent
+                .is_some_and(|(_, sends)| sends != u8::MAX)
     }
 
     #[cfg(test)]
@@ -1412,6 +1468,9 @@ impl Connection {
     /// Marks packets as lost once they are well past their retransmission timeout. Packets are
     /// sent in time order, so the scan stops at the first one still young enough.
     fn scan_losses(&mut self, now: NetInstant) {
+        if self.handshake_open() {
+            return;
+        }
         let min_rto = u64::from(self.config.min_rto_ms) * 1000;
         let limit = self.rtt.rto_us(min_rto) + 2 * min_rto;
         self.scan_from = self
@@ -1478,7 +1537,12 @@ impl Connection {
         let cap = (rate * 0.1).max(f64::from(self.pmtu.current()) * MAX_PACKETS_PER_FLUSH as f64);
         self.bucket = (self.bucket + rate * dt).min(cap);
         let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        let rto = self.rtt.rto_us(min_rto);
+        // While the handshake's round trip is open nothing is resent: no ack can come first.
+        let rto = if self.handshake_open() {
+            self.timeout_us
+        } else {
+            self.rtt.rto_us(min_rto)
+        };
         let keepalive = u64::from(self.config.keepalive_ms) * 1000;
 
         // Channel order: priority, highest first; equal priorities take turns.

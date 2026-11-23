@@ -85,7 +85,15 @@ fn a_long_route_from_the_start_is_acked() {
     // 150 ms each way: a 300 ms round trip, past the 266 ms loss limit a connection has before
     // its first sample.
     let mut w = connect(150.0, 0.0, 1);
-    ticks(&mut w, 2_000);
+    // TRAN-24: the handshake seeded the round trip, so nothing is resent in the first one.
+    ticks(&mut w, 400);
+    let first = server_stats(&mut w);
+    assert_eq!(
+        resends(&first),
+        0,
+        "resent in the first round trip: {first:?}"
+    );
+    ticks(&mut w, 1_600);
     let s = server_stats(&mut w);
     assert!(s.packets_acked > 0, "{s:?}");
     assert!(within(s.srtt_ms, 300.0, 0.1), "srtt {} ms", s.srtt_ms);
@@ -115,10 +123,8 @@ fn a_long_route_from_the_start_is_acked() {
         warm,
         resends(&s)
     );
-    assert!(
-        s.spurious_losses > 0,
-        "the first packets' verdicts were taken back"
-    );
+    // TRAN-24: no packet is declared lost before its ack, from the first.
+    assert_eq!(s.spurious_losses, 0, "{s:?}");
     assert!(s.loss_ratio < 0.01, "loss {}", s.loss_ratio);
     assert!(
         (resends(&s) - warm) * 10 <= sent,
@@ -128,14 +134,69 @@ fn a_long_route_from_the_start_is_acked() {
     assert!(w.all_connected());
 }
 
+/// TRAN-24: a handshake answered once seeds both ends' round trip and min window exactly,
+/// before any data is acked.
+#[test]
+fn the_handshake_seeds_the_round_trip_on_both_ends() {
+    // 40 ms each way, no jitter: an 80 ms round trip, under the 100 ms response resend.
+    let mut w = connect_on(link_with(40.0, 0.0, 0.0, 5), 40.0);
+    // One flush refreshes the stats; nothing is sent by the app.
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(within(c.srtt_ms, 80.0, 0.1), "client srtt {} ms", c.srtt_ms);
+    assert!(
+        within(c.min_rtt_ms, 80.0, 0.1),
+        "client min {} ms",
+        c.min_rtt_ms
+    );
+    // The server's sample closes with the client's first packet.
+    w.run(100, 4);
+    let s = server_stats(&mut w);
+    assert!(
+        s.srtt_ms >= 80.0 && s.srtt_ms <= 80.0 * 1.25,
+        "server srtt {} ms",
+        s.srtt_ms
+    );
+    assert!(s.min_rtt_ms >= 80.0 && s.min_rtt_ms <= 100.0, "{s:?}");
+}
+
+/// TRAN-24: on a round trip over the 100 ms response resend the client sends more than one
+/// response, so `Connected` may answer any of them: timed from the first, the sample is an upper
+/// bound. The estimator takes it and the min window does not (Karn).
+#[test]
+fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
+    // 80 ms each way: the client's response is resent before `Connected` arrives.
+    let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(c.srtt_ms >= 160.0, "an upper bound: {} ms", c.srtt_ms);
+    assert_eq!(c.min_rtt_ms, 0.0, "the min window is not seeded: {c:?}");
+}
+
+/// TRAN-24: with the seed off a connection has no sample until data is acked, as before.
+#[test]
+fn with_the_seed_off_the_handshake_gives_no_sample() {
+    faults::set_handshake_seed_off(true);
+    let mut w = connect_on(link_with(40.0, 0.0, 0.0, 5), 40.0);
+    w.run(4, 4);
+    faults::set_handshake_seed_off(false);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.srtt_ms, 0.0, "{c:?}");
+}
+
 #[test]
 fn before_tran_21_a_long_route_is_never_acked() {
-    // The switch restores the old verdict: a packet declared lost is ended, so nothing on this
+    // The switches restore the old verdict: a packet declared lost is ended, and with no
+    // handshake seed (TRAN-24) every packet is declared lost before its ack, so nothing on this
     // link is ever acked. It is what the pin proofs turn on.
     faults::set_late_ack_off(true);
+    faults::set_handshake_seed_off(true);
     let mut w = connect(150.0, 0.0, 1);
     ticks(&mut w, 2_000);
     faults::set_late_ack_off(false);
+    faults::set_handshake_seed_off(false);
     let s = server_stats(&mut w);
     assert_eq!(s.packets_acked, 0, "{s:?}");
     assert_eq!(s.spurious_losses, 0);
