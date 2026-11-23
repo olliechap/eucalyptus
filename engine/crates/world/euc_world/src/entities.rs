@@ -15,6 +15,8 @@
 //! structure once and never panics; the values themselves are decoded when an entity is
 //! spawned. The file has one valid encoding of its content, like the manifest.
 
+use std::borrow::Cow;
+
 use crate::WorldError;
 
 /// The payload kind name of entity payloads; the manifest stores its hash.
@@ -42,7 +44,16 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 #[derive(Clone, Debug)]
 pub struct EntityPayload<'a> {
     bytes: &'a [u8],
-    types: Vec<&'a str>,
+    layout: Cow<'a, EntityLayout>,
+}
+
+/// What [`EntityPayload::parse`] found in a payload, kept without its bytes: where each type
+/// path and each entity record is. The activation pipeline keeps one per payload while it
+/// spawns the payload over several ticks, so the bytes are checked once (WPART-24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EntityLayout {
+    /// Byte offset and length of each type path, already checked to be UTF-8.
+    types: Vec<(u32, u16)>,
     /// Byte offset of each entity record.
     entities: Vec<u32>,
 }
@@ -84,23 +95,26 @@ impl<'a> EntityPayload<'a> {
             return bad("the counts do not fit the bytes");
         }
         let mut at = ENTITY_PAYLOAD_HEADER_LEN;
-        let mut types: Vec<&'a str> = Vec::with_capacity(type_count);
+        let mut types: Vec<(u32, u16)> = Vec::with_capacity(type_count);
+        let mut last_path: Option<&str> = None;
         for _ in 0..type_count {
             let Some(len) = u16_at(bytes, at) else {
                 return bad("the type table is cut short");
             };
             at += 2;
-            let Some(raw) = bytes.get(at..at + usize::from(len)) else {
+            let (Some(raw), Ok(offset)) = (bytes.get(at..at + usize::from(len)), u32::try_from(at))
+            else {
                 return bad("the type table is cut short");
             };
             at += usize::from(len);
             let Ok(path) = std::str::from_utf8(raw) else {
                 return bad("a type path is not UTF-8");
             };
-            if path.is_empty() || types.last().is_some_and(|last| path <= *last) {
+            if path.is_empty() || last_path.is_some_and(|last| path <= last) {
                 return bad("the type table is out of order");
             }
-            types.push(path);
+            last_path = Some(path);
+            types.push((offset, len));
         }
         let mut entities = Vec::with_capacity(entity_count);
         let mut last_guid = 0u64;
@@ -141,35 +155,60 @@ impl<'a> EntityPayload<'a> {
         }
         Ok(Self {
             bytes,
-            types,
-            entities,
+            layout: Cow::Owned(EntityLayout { types, entities }),
         })
+    }
+
+    /// The payload over `bytes` again from the layout [`Self::parse`] found in those same
+    /// bytes, without checking them a second time. A layout of other bytes cannot make an
+    /// accessor panic, only return nothing or nonsense, since every read is bounded.
+    pub(crate) fn with_layout(bytes: &'a [u8], layout: &'a EntityLayout) -> Self {
+        Self {
+            bytes,
+            layout: Cow::Borrowed(layout),
+        }
+    }
+
+    /// The length of the bytes the payload is over.
+    pub(crate) fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The layout, to keep while the bytes are borrowed elsewhere.
+    pub(crate) fn into_layout(self) -> EntityLayout {
+        self.layout.into_owned()
     }
 
     /// Number of entities.
     pub fn len(&self) -> usize {
-        self.entities.len()
+        self.layout.entities.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entities.is_empty()
+        self.layout.entities.is_empty()
     }
 
     /// The component paths the payload uses, ascending.
-    pub fn types(&self) -> &[&'a str] {
-        &self.types
+    pub fn types(&self) -> impl ExactSizeIterator<Item = &'a str> + '_ {
+        let bytes = self.bytes;
+        self.layout
+            .types
+            .iter()
+            .map(move |&(at, len)| type_path(bytes, at, len).unwrap_or_default())
     }
 
     /// The guid of entity `index`. Entities ascend by guid.
     pub fn guid(&self, index: usize) -> Option<u64> {
-        u64_at(self.bytes, *self.entities.get(index)? as usize)
+        u64_at(self.bytes, *self.layout.entities.get(index)? as usize)
     }
 
     /// The components of entity `index`, ascending by type path. Empty for an index past the
     /// end.
     pub fn components(&self, index: usize) -> impl Iterator<Item = PayloadComponent<'a>> + '_ {
-        let start = self.entities.get(index).map_or(0, |at| *at as usize);
-        let count = if index < self.entities.len() {
+        let bytes = self.bytes;
+        let types = &self.layout.types;
+        let start = self.layout.entities.get(index).map_or(0, |at| *at as usize);
+        let count = if index < self.layout.entities.len() {
             u16_at(self.bytes, start + 8).unwrap_or(0)
         } else {
             0
@@ -177,16 +216,24 @@ impl<'a> EntityPayload<'a> {
         let mut at = start + 10;
         (0..count).filter_map(move |_| {
             // `parse` bounded all of this; a miss ends the walk instead of panicking.
-            let ty = u16_at(self.bytes, at)?;
-            let len = u32_at(self.bytes, at + 2)? as usize;
-            let value = self.bytes.get(at + 6..at + 6 + len)?;
+            let ty = u16_at(bytes, at)?;
+            let len = u32_at(bytes, at + 2)? as usize;
+            let value = bytes.get(at + 6..at + 6 + len)?;
             at += 6 + len;
+            let &(path_at, path_len) = types.get(usize::from(ty))?;
             Some(PayloadComponent {
-                type_path: self.types.get(usize::from(ty))?,
+                type_path: type_path(bytes, path_at, path_len)?,
                 value,
             })
         })
     }
+}
+
+/// The type path at `at`, `len` bytes long. `parse` checked it is UTF-8; checking again costs
+/// the path's length and keeps the crate free of `unsafe`.
+fn type_path(bytes: &[u8], at: u32, len: u16) -> Option<&str> {
+    let at = at as usize;
+    std::str::from_utf8(bytes.get(at..at + usize::from(len))?).ok()
 }
 
 /// Parses an entity payload for `cell`, as a [`WorldError::PayloadDecode`] on failure.

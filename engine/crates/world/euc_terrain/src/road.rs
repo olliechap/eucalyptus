@@ -707,6 +707,59 @@ mod tests {
         assert!(damaged(last + 1, 1).is_err());
     }
 
+    /// Where each `f32` of `data`'s payload is, in the order `encode` writes them.
+    fn float_offsets(data: &RoadCellData) -> Vec<usize> {
+        let mut offsets = Vec::new();
+        let mut at = HEADER_LEN;
+        for lane in &data.lanes {
+            // spline id and four bytes, then width, speed limit, s start and s end.
+            offsets.extend((0..4).map(|i| at + 8 + 4 * i));
+            at += LANE_FIXED_LEN;
+            offsets.extend((0..lane.points.len() * 3).map(|i| at + 4 * i));
+            at += lane.points.len() * 12;
+        }
+        for junction in &data.junctions {
+            // id, then the position and the radius.
+            offsets.extend((0..4).map(|i| at + 4 + 4 * i));
+            at += JUNCTION_FIXED_LEN;
+            for _ in &junction.arms {
+                offsets.push(at + 4);
+                at += ARM_LEN;
+            }
+        }
+        assert_eq!(at, data.encode().len());
+        offsets
+    }
+
+    #[test]
+    fn decode_refuses_every_non_finite_float() {
+        let data = data();
+        let good = data.encode();
+        let offsets = float_offsets(&data);
+        // Four per lane, three per point (three and two), four per junction, one per arm.
+        assert_eq!(offsets.len(), 2 * 4 + (3 + 2) * 3 + 4 + 2);
+        for at in offsets {
+            // The offsets are the floats': each reads back as the value it was written.
+            let original = f32::from_le_bytes(good[at..at + 4].try_into().unwrap());
+            assert!(original.is_finite(), "byte {at}");
+            for value in [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut bytes = good.clone();
+                bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                assert!(
+                    matches!(
+                        RoadCellData::decode(&bytes),
+                        Err(TerrainError::PayloadDecode(_))
+                    ),
+                    "{value} at byte {at}"
+                );
+            }
+            // A finite change at the same place is not refused for being a number.
+            let mut bytes = good.clone();
+            bytes[at..at + 4].copy_from_slice(&(original + 1.0).to_le_bytes());
+            assert!(RoadCellData::decode(&bytes).is_ok(), "byte {at}");
+        }
+    }
+
     #[test]
     fn the_origin_is_the_cell_centre_on_the_ground() {
         let grid = GridDesc::new(128.0, 3, 4, 64.0).unwrap();
