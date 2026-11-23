@@ -19,6 +19,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod attach;
+pub mod collision;
 mod debug;
 pub mod decal;
 pub mod draw;
@@ -36,6 +37,7 @@ mod world;
 #[cfg(feature = "tools")]
 pub use agent_surface::{VfxSurface, MAX_VFX_FRAMES, VFX_DIR, VFX_VIEW_SIZE};
 pub use attach::{AttachReport, Emitter, SpawnVfx, VfxAttach, VfxPlugin};
+pub use collision::{PhysicsCollision, SceneField, VfxCollisionQuery, VfxRay, VfxRayHit};
 pub use debug::{budget_rows, BudgetRow, VfxDebugView, DEBUG_VIEW};
 pub use decal::{
     DecalPool, DecalPoolStats, DecalSet, DecalVariant, DECAL_FADE_S, DEFAULT_DECAL_POOL,

@@ -765,6 +765,11 @@ impl VfxWorld {
         self.camera = position;
     }
 
+    /// Where significance is measured from, as last set.
+    pub fn camera(&self) -> WorldPos {
+        self.camera
+    }
+
     /// Spawns an effect. Over budget it may start at LOD 1, cull cheaper effects, or be culled
     /// itself; [`VfxWorld::instance`] reports which. An [`VfxAttach::Entity`] effect starts at
     /// its offset from the origin until [`VfxWorld::sync_ecs`] moves it; the ECS drain resolves

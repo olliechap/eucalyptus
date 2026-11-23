@@ -354,6 +354,19 @@ fn node_of(m: &EmitterModule) -> Node {
             Stage::Update,
             vec![("bounce", Float(*bounce)), ("friction", Float(*friction))],
         ),
+        EmitterModule::CollideScene {
+            bounce,
+            friction,
+            kill,
+        } => node(
+            name,
+            Stage::Update,
+            vec![
+                ("bounce", Float(*bounce)),
+                ("friction", Float(*friction)),
+                ("kill", ParamValue::Bool(*kill)),
+            ],
+        ),
         EmitterModule::Wind { response_per_s } => node(
             name,
             Stage::Update,
@@ -811,6 +824,11 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
         "CollideDepth" => EmitterModule::CollideDepth {
             bounce: f("bounce"),
             friction: f("friction"),
+        },
+        "CollideScene" => EmitterModule::CollideScene {
+            bounce: f("bounce"),
+            friction: f("friction"),
+            kill: r.bool("kill"),
         },
         "Wind" => EmitterModule::Wind {
             response_per_s: f("response_per_s"),

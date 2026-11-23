@@ -1,5 +1,6 @@
 // A neutral example of snow (VFX-12): flakes in a box that follows the camera, settling at
-// about a metre a second and carried by the wind. It is not game content.
+// about a metre a second and carried by the wind. Flakes rest on the surfaces physics knows
+// (CollideScene, VFX-20). It is not game content.
 (
     version: 2,
     name: "weather.snow.example",
@@ -17,6 +18,7 @@
             (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.012)), "max_m": Value(Float(0.03))}),
             (module: "Gravity", stage: Update, inputs: {"acceleration": Value(Vec3((0.0, -9.81, 0.0)))}),
             (module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(9.0))}),
+            (module: "CollideScene", stage: Update, inputs: {"friction": Value(Float(1.0))}),
             (module: "WrapVolume", stage: Update, inputs: {"half_extents_m": Value(Vec3((10.0, 6.0, 10.0)))}),
             (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.95, 0.95, 1.0, 0.0)), (0.1, (0.95, 0.95, 1.0, 0.8)), (0.9, (0.95, 0.95, 1.0, 0.8)), (1.0, (0.95, 0.95, 1.0, 0.0))]))}),
             (module: "Sprite", stage: Render, inputs: {"blend": Value(Choice("Alpha")), "soft_m": Value(Float(0.1))}),

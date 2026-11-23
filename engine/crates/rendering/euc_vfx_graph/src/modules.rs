@@ -157,6 +157,15 @@ impl ModuleRegistry {
                 Update,
                 vec![float("bounce", 0.0), float("friction", 0.0)],
             ),
+            module(
+                "CollideScene",
+                Update,
+                vec![
+                    float("bounce", 0.0),
+                    float("friction", 0.0),
+                    input("kill", ParamValue::Bool(false)),
+                ],
+            ),
             module("Wind", Update, vec![float("response_per_s", 1.0)]),
             module(
                 "WrapVolume",
