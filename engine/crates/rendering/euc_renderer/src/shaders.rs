@@ -1,6 +1,37 @@
 //! WGSL sources. [`VIEW_WGSL`] and [`SCENE_WGSL`] are preludes any feature can prepend to its own
 //! shaders to read the view uniforms (group 0) and the GPU scene (group 1).
 
+/// A draw entry's flag for an instance in its impostor cross-fade band (GEOM-25): the entry is
+/// `slot | fade << 24 | lod << 28 | DRAW_FADE`, where it is otherwise `slot | lod << 28`.
+/// [`SCENE_WGSL`]'s `draw_slot`, `draw_lod` and `draw_fade` read both.
+pub const DRAW_FADE: u32 = 0x8000_0000;
+/// The largest slot a fading draw entry holds; an instance past it switches without fading.
+pub const DRAW_FADE_MAX_SLOT: u32 = (1 << 24) - 1;
+
+/// A draw entry: `slot` at `lod` (0..=7), with `fade` (the impostor's share in sixteenths,
+/// 1..=15) for an instance in its cross-fade band, or 0. `None` when the values do not fit.
+pub fn draw_entry(slot: u32, lod: u32, fade: u32) -> Option<u32> {
+    match fade {
+        0 if slot <= 0x0fff_ffff && lod <= 7 => Some(slot | lod << 28),
+        1..=15 if slot <= DRAW_FADE_MAX_SLOT && lod <= 7 => {
+            Some(slot | fade << 24 | lod << 28 | DRAW_FADE)
+        }
+        _ => None,
+    }
+}
+
+/// The CPU twins of [`SCENE_WGSL`]'s `draw_slot`, `draw_lod` and `draw_fade`.
+pub fn decode_draw_entry(entry: u32) -> (u32, u32, u32) {
+    let fading = entry & DRAW_FADE != 0;
+    let slot = if fading {
+        entry & DRAW_FADE_MAX_SLOT
+    } else {
+        entry & 0x0fff_ffff
+    };
+    let fade = if fading { (entry >> 24) & 15 } else { 0 };
+    (slot, (entry >> 28) & 7, fade)
+}
+
 /// Group 0: the view uniform block ([`crate::ViewUniforms`]).
 pub const VIEW_WGSL: &str = r#"
 struct ViewUniforms {
@@ -47,6 +78,34 @@ struct Material {
 
 const NO_SKIN: u32 = 0xffffffffu;
 const SLOT_MASK: u32 = 0x0fffffffu;
+// A draw entry (`slot | lod << 28`) with this bit set is an instance in its impostor fade band
+// (GEOM-25): `slot | fade << 24 | lod << 28 | DRAW_FADE`, a 24-bit slot and the impostor's share
+// in sixteenths (1..15). Its mesh keeps the pixels the impostor drops.
+const DRAW_FADE: u32 = 0x80000000u;
+
+fn draw_slot(entry: u32) -> u32 {
+    return select(entry & SLOT_MASK, entry & 0x00ffffffu, (entry & DRAW_FADE) != 0u);
+}
+
+fn draw_lod(entry: u32) -> u32 {
+    return (entry >> 28u) & 7u;
+}
+
+// The impostor's share of a fading instance's pixels in sixteenths, or 0.
+fn draw_fade(entry: u32) -> u32 {
+    return select(0u, (entry >> 24u) & 15u, (entry & DRAW_FADE) != 0u);
+}
+
+// A screen-door threshold in 0..1 for the pixel, shared by every screen-door fade so the two
+// sides of a cross-fade split each pixel between them.
+fn screen_door(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// True when a mesh pixel of an instance fading out at `fade` (`draw_fade`) is the impostor's.
+fn mesh_faded_out(pixel: vec2<f32>, fade: u32) -> bool {
+    return fade != 0u && screen_door(pixel) < f32(fade) / 16.0;
+}
 // `MATERIAL_FLAG_FEATURE_DRAWN`, in `Material.params.z` as raw bits.
 const MATERIAL_FEATURE_DRAWN: u32 = 1u;
 // `MATERIAL_FLAG_RESOLVED` and `MATERIAL_FLAG_TWO_SIDED`, in the same bits.
@@ -488,13 +547,14 @@ fn finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>
     out.prev_clip = u_view.prev_view_proj * vec4<f32>(prev_world, 1.0);
     out.normal = normal;
     out.uv = uv;
-    out.ids = vec2<u32>(entry & SLOT_MASK, entry >> 28u);
+    // The LOD, and the impostor's share of a fading instance above it (GEOM-25).
+    out.ids = vec2<u32>(draw_slot(entry), draw_lod(entry) | (draw_fade(entry) << 8u));
     return out;
 }
 
 fn static_vertex(instance: u32, position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     return finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv);
 }
 
@@ -589,7 +649,7 @@ fn skinned_vertex(
     weights: vec4<f32>,
 ) -> VsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     let base = instance_info[slot].w;
     var local = position;
     var prev_local = position;
@@ -607,12 +667,16 @@ fn skinned_vertex(
     r#"
 @fragment
 fn fs_gbuffer(in: VsOut, @builtin(front_facing) front: bool) -> GBufferOut {
+    // A fading instance's mesh leaves the impostor's pixels (GEOM-25).
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
     return gbuffer_out(in, front);
 }
 
 // `fs_gbuffer`'s output, for fragment shaders that wrap it.
 fn gbuffer_out(in: VsOut, front: bool) -> GBufferOut {
-    return gbuffer_pixel(in.ids.x, in.ids.y, in.normal, front, in.uv, in.cur_clip, in.prev_clip);
+    return gbuffer_pixel(in.ids.x, in.ids.y & 0xffu, in.normal, front, in.uv, in.cur_clip, in.prev_clip);
 }
 
 @fragment
@@ -1422,3 +1486,42 @@ fn fs_translucent_default(in: VsOut, @builtin(front_facing) front: bool) -> @loc
     return translucent_shade(s, TRANSLUCENT_DEFAULT_OPTIONS);
 }
 "#;
+
+#[cfg(test)]
+mod draw_entry_tests {
+    use super::*;
+
+    #[test]
+    fn draw_entries_round_trip() {
+        for (slot, lod, fade) in [
+            (0, 0, 0),
+            (0x0fff_ffff, 3, 0),
+            (17, 7, 0),
+            (0, 0, 1),
+            (DRAW_FADE_MAX_SLOT, 2, 15),
+            (123_456, 1, 8),
+        ] {
+            let entry = draw_entry(slot, lod, fade).unwrap();
+            assert_eq!(decode_draw_entry(entry), (slot, lod, fade));
+            assert_eq!(entry & DRAW_FADE != 0, fade != 0);
+        }
+        // An entry without the flag reads as it always has: `slot | lod << 28`.
+        assert_eq!(draw_entry(5, 2, 0), Some(5 | 2 << 28));
+        assert_eq!(draw_entry(DRAW_FADE_MAX_SLOT + 1, 0, 3), None);
+        assert_eq!(draw_entry(0, 8, 0), None);
+        assert_eq!(draw_entry(0, 0, 16), None);
+    }
+
+    #[test]
+    fn the_scene_prelude_has_the_helpers() {
+        for name in [
+            "fn draw_slot(",
+            "fn draw_lod(",
+            "fn draw_fade(",
+            "fn screen_door(",
+            "fn mesh_faded_out(",
+        ] {
+            assert!(SCENE_WGSL.contains(name), "{name}");
+        }
+    }
+}

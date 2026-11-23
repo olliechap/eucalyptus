@@ -192,6 +192,9 @@ fn rig(forest: &ForestDense, max_instances: u32) -> Option<Rig> {
         .with_instance_culling(culling.clone())
         .with_impostors(impostors.clone());
     cull.occlusion = false;
+    // The twin counts GEOM-24's hard switch, each instance once; the cross-fade band, where an
+    // instance is both, is geometry's test (GEOM-25).
+    cull.imposter_fade_m = 0.0;
     let stats = cull.stats();
     r.add_feature(Box::new(cull)).unwrap();
     r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
