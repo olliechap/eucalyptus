@@ -576,6 +576,8 @@ impl ProcNode for Highway {
             }
             let mut line = resample(&simplify(&line, s.step_m * 0.5, &blocker), s.spacing_m);
             relax(&mut line, s.min_radius_m, &blocker);
+            // Terrain refuses two control points in a row in one place.
+            line.dedup();
             if line.len() > MAX_HIGHWAY_POINTS {
                 return Err(ProcError::NodeFailed {
                     node: self.desc().name,

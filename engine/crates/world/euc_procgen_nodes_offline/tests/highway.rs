@@ -239,6 +239,7 @@ fn highways_join_every_anchor_within_the_grade_and_the_radius() {
             let rise = (pair[1].pos[1] - pair[0].pos[1]).abs();
             assert!(rise <= 0.05 * run + 1e-9, "grade {}", rise / run);
             assert!(run <= 16.0 * 1.5, "control points {run} m apart");
+            assert!(run > 0.0, "two control points in one place");
         }
         for k in 1..spline.points.len() - 1 {
             let r = turn_radius(
