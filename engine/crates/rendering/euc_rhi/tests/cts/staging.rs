@@ -409,3 +409,105 @@ fn publishing_stats_sets_the_gauges() {
         .collect();
     assert_eq!(first, again, "the gauges follow the stats");
 }
+
+#[test]
+fn a_panicking_fill_uploads_no_stale_bytes() {
+    for backing in [StagingBacking::Mapped, StagingBacking::WriteThrough] {
+        let Some(device) = device_on(backing) else {
+            return;
+        };
+        // A known pattern goes through the ring, then the ring's chunk is retired for reuse.
+        let first = buffer(&device, 256, RW);
+        device
+            .write_buffer_with(first, 0, 256, |bytes| bytes.fill(0xab))
+            .unwrap();
+        submit(&device, |_| {});
+        for frame in 1..=4 {
+            device.end_frame(frame);
+            device.wait_idle().unwrap();
+        }
+        // A second fill to a fresh buffer panics: no copy of the chunk's old bytes is made.
+        let second = buffer(&device, 256, RW);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            device.write_buffer_with(second, 0, 256, |_| panic!("the fill fails"))
+        }));
+        assert!(panicked.is_err(), "{backing:?}");
+        let slice = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            device.staging().alloc(64, 8, |_| panic!("the fill fails"))
+        }));
+        assert!(slice.is_err(), "{backing:?}");
+        submit(&device, |_| {});
+        let back = device.read_buffer(second, 0, 256).unwrap();
+        assert!(!back.contains(&0xab), "{backing:?}: {back:?}");
+        // The ring still works.
+        device.write_buffer(second, 0, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(&device.read_buffer(second, 0, 4).unwrap(), &[1, 2, 3, 4]);
+    }
+}
+
+#[test]
+fn absurd_sizes_are_errors_not_panics() {
+    let Some(device) = device() else { return };
+    let target = buffer(&device, 64, RW);
+    let invalid = |r: Result<(), RhiError>, what: &str| {
+        assert!(matches!(r, Err(RhiError::Validation(_))), "{what}: {r:?}");
+    };
+    invalid(
+        device.write_buffer(target, u64::MAX - 3, &[1, 2, 3, 4]),
+        "write_buffer offset",
+    );
+    invalid(
+        device.write_buffer_with(target, u64::MAX - 3, 4, |b| b.fill(1)),
+        "write_buffer_with offset",
+    );
+    invalid(
+        device.write_buffer_with(target, 4, u64::MAX, |b| b.fill(1)),
+        "write_buffer_with size",
+    );
+    invalid(
+        device.write_buffer_with(target, 0, u64::MAX - 2, |b| b.fill(1)),
+        "write_buffer_with size rounding",
+    );
+    invalid(
+        device
+            .staging()
+            .alloc(u64::MAX, 8, |b| b.fill(1))
+            .map(|_| ()),
+        "alloc size",
+    );
+    invalid(
+        device
+            .staging()
+            .alloc(u64::MAX - 2, 8, |b| b.fill(1))
+            .map(|_| ()),
+        "alloc size rounding",
+    );
+    invalid(
+        device
+            .staging()
+            .write_texture(
+                Format::Rgba8Unorm,
+                [u32::MAX, u32::MAX, u32::MAX],
+                &[0; 16],
+                None,
+            )
+            .map(|_| ()),
+        "write_texture extent",
+    );
+    invalid(
+        device
+            .staging()
+            .write_texture(Format::Rgba8Unorm, [1, 1, 1], &[0; 16], Some(u32::MAX))
+            .map(|_| ()),
+        "write_texture pitch",
+    );
+    // A staging copy at an offset near the top is skipped and logged, not wrapped.
+    let slice = device.staging().write(&[1, 2, 3, 4], 8).unwrap();
+    let errors = errors_during(&device, || {
+        submit(&device, |encoder| {
+            encoder.copy_from_staging(&slice, target, u64::MAX - 3)
+        });
+    });
+    assert_eq!(errors, 1);
+    let _ = device.take_validation_errors();
+}

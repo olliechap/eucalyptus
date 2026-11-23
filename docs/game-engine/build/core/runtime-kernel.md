@@ -1026,7 +1026,7 @@ setting here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ANIM-02 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B6). `Zone` holds an
 `Arc<dyn ProfilerHooks>`, so it is `Send`; a zone dropped on another thread pops that thread's span
@@ -1036,6 +1036,8 @@ stack (`TracyProfiler::close`), which ends the wrong zone or none. Make `Zone` `
 **Tests.** A compile-fail doc test that sends a `Zone` to another thread.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (profiling).
+
+**Built (review).** `Zone` holds a `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` and a profiler zone cannot end on another thread than the one it began on. Test: a `compile_fail` doctest that moves a zone into `std::thread::spawn`.
 
 ### KERN-26 Every app state change in a frame is observable
 

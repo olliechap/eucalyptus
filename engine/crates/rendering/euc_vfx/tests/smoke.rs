@@ -20,7 +20,8 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::{InstanceDesc, InstanceId, MaterialId, MaterialParams, MeshData, View, ViewId};
 use euc_vfx::{
     Emitter, Occluder, ParticleSample, SpawnVfx, StopMode, VfxError, VfxGraph, VfxImportance,
-    VfxInstanceId, VfxSeed, VfxSettings, VfxState, VfxSystemId, VfxWorld, ViewFrustum, SMOKE_SKY_M,
+    VfxInstanceId, VfxSeed, VfxSettings, VfxState, VfxSystemId, VfxWorld, ViewFrustum,
+    MAX_OCCLUDERS, SMOKE_SKY_M,
 };
 
 use common::capture::Frame;
@@ -902,4 +903,266 @@ fn only_cosmetic_effects_follow_the_drawn_pose() {
     };
     assert_eq!(at_of(cosmetic), at(2.0, 0.0, 0.5));
     assert_eq!(at_of(smoke), at(2.0, 0.0, 0.0));
+}
+
+/// Occluders that break `Occluder::is_valid` one way each (VFX-22).
+fn invalid_occluders() -> Vec<(&'static str, Occluder)> {
+    let good = sphere(WorldPos::ORIGIN, 1.0, 0.9);
+    let with = |f: &dyn Fn(&mut Occluder)| {
+        let mut o = good;
+        f(&mut o);
+        o
+    };
+    vec![
+        (
+            "NaN centre",
+            with(&|o| o.volume.centre = at(f64::NAN, 0.0, 0.0)),
+        ),
+        (
+            "infinite radius",
+            with(&|o| {
+                o.volume.shape = SightShape::Sphere {
+                    radius: f32::INFINITY,
+                }
+            }),
+        ),
+        (
+            "negative radius",
+            with(&|o| o.volume.shape = SightShape::Sphere { radius: -1.0 }),
+        ),
+        ("NaN core depth", with(&|o| o.volume.core_depth = f32::NAN)),
+        (
+            "non-unit rotation",
+            cuboid(
+                WorldPos::ORIGIN,
+                Vec3::ONE,
+                Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 2.0,
+                },
+                0.9,
+            ),
+        ),
+        (
+            "NaN half extent",
+            cuboid(
+                WorldPos::ORIGIN,
+                Vec3::new(1.0, f32::NAN, 1.0),
+                Quat::IDENTITY,
+                0.9,
+            ),
+        ),
+        ("NaN colour", with(&|o| o.colour = [f32::NAN, 0.5, 0.5])),
+    ]
+}
+
+#[test]
+fn invalid_occluders_are_refused() {
+    let (mut vfx, system) = world_with(SMOKE);
+    for (what, bad) in invalid_occluders() {
+        assert!(!bad.is_valid(), "{what}");
+        let spawn = SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(1)).occluding(bad);
+        assert!(
+            matches!(vfx.spawn(spawn), Err(VfxError::InvalidOccluder)),
+            "{what}"
+        );
+    }
+    assert!(vfx.occluders().is_empty());
+    // On a running effect the bad volume is refused and the good one kept.
+    let good = sphere(WorldPos::ORIGIN, 1.0, 0.9);
+    let id = vfx
+        .spawn(SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(2)).occluding(good))
+        .unwrap();
+    for (what, bad) in invalid_occluders() {
+        assert!(
+            matches!(vfx.set_occluder(id, bad), Err(VfxError::InvalidOccluder)),
+            "{what}"
+        );
+    }
+    assert_eq!(vfx.occluders(), vec![(id, good)]);
+
+    // An `Emitter` with a bad volume is refused, and one changed to a bad volume ends.
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let mut emitter = Emitter::new(system, VfxSeed(4));
+    emitter.importance = VfxImportance::Occluding;
+    emitter.occluder = Some(invalid_occluders()[0].1);
+    world.insert(entity, emitter).unwrap();
+    let before = vfx.stats().occluder_errors;
+    assert_eq!(vfx.sync_ecs(&world).spawned, 0);
+    assert_eq!(vfx.stats().occluder_errors, before + 1);
+    world.get_mut::<Emitter>(entity).unwrap().occluder = Some(good);
+    world.run_label(ScheduleLabel::Frame);
+    assert_eq!(vfx.sync_ecs(&world).spawned, 1);
+    let running = vfx.emitter_instance(entity).unwrap();
+    world.get_mut::<Emitter>(entity).unwrap().occluder = Some(invalid_occluders()[3].1);
+    world.run_label(ScheduleLabel::Frame);
+    vfx.sync_ecs(&world);
+    assert_eq!(vfx.instance(running).unwrap().state, VfxState::Finished);
+    assert_eq!(vfx.stats().occluder_errors, before + 2);
+    assert_eq!(vfx.occluders(), vec![(id, good)]);
+}
+
+#[test]
+fn occluders_past_the_composite_bound_are_refused() {
+    let (mut vfx, system) = world_with(SMOKE);
+    for k in 0..MAX_OCCLUDERS {
+        vfx.spawn(occluding(system, k as u64)).unwrap();
+    }
+    assert!(matches!(
+        vfx.spawn(occluding(system, 999)),
+        Err(VfxError::TooManyOccluders { max: MAX_OCCLUDERS })
+    ));
+    assert_eq!(vfx.occluders().len(), MAX_OCCLUDERS);
+    // One ended makes room for one more.
+    let (first, _) = vfx.occluders()[0];
+    vfx.stop(first, StopMode::Immediate);
+    vfx.spawn(occluding(system, 1000)).unwrap();
+}
+
+#[test]
+fn a_refused_emitter_is_counted_once_and_spawns_when_a_slot_frees() {
+    let (mut vfx, system) = world_with(SMOKE);
+    for k in 0..MAX_OCCLUDERS {
+        vfx.spawn(occluding(system, k as u64)).unwrap();
+    }
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let mut emitter = Emitter::new(system, VfxSeed(4));
+    emitter.importance = VfxImportance::Occluding;
+    emitter.occluder = Some(sphere(WorldPos::ORIGIN, 1.0, 0.9));
+    world.insert(entity, emitter).unwrap();
+    for _ in 0..10 {
+        assert_eq!(vfx.sync_ecs(&world).spawned, 0);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(
+        vfx.stats().occluder_errors,
+        1,
+        "ten frames of one refusal count one"
+    );
+
+    // A changed emitter is a new refusal, told again once.
+    world.get_mut::<Emitter>(entity).unwrap().occluder = Some(sphere(WorldPos::ORIGIN, 2.0, 0.9));
+    for _ in 0..3 {
+        vfx.sync_ecs(&world);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(vfx.stats().occluder_errors, 2);
+
+    // A freed slot lets the retry spawn.
+    let (first, _) = vfx.occluders()[0];
+    vfx.stop(first, StopMode::Immediate);
+    assert_eq!(vfx.sync_ecs(&world).spawned, 1);
+    assert!(vfx.emitter_instance(entity).is_some());
+    assert_eq!(vfx.stats().occluder_errors, 2);
+
+    // An invalid occluder on a new emitter is told once as well.
+    let other = world.spawn();
+    world
+        .insert(other, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let mut bad = Emitter::new(system, VfxSeed(5));
+    bad.importance = VfxImportance::Occluding;
+    bad.occluder = Some(sphere(WorldPos::ORIGIN, f32::NAN, 0.9));
+    world.insert(other, bad).unwrap();
+    for _ in 0..5 {
+        vfx.sync_ecs(&world);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(vfx.stats().occluder_errors, 3);
+}
+
+#[test]
+fn occluding_paint_over_its_cap_drops_and_the_volume_stays() {
+    let mut settings = VfxSettings::default();
+    // Room for one SMOKE's 2,048 particles, not two.
+    assert!(settings.apply("vfx.occluding_particles", &SettingValue::Int(3000)));
+    let mut vfx = VfxWorld::new(settings);
+    let system = vfx.load_graph(&VfxGraph::from_ron(SMOKE).unwrap()).unwrap();
+    let a = vfx.spawn(occluding(system, 1)).unwrap();
+    let b = vfx.spawn(occluding(system, 2)).unwrap();
+    assert_eq!(vfx.occluders().len(), 2);
+    assert_eq!(vfx.stats().unpainted_occluders, 1);
+    assert_eq!(vfx.budgets().occluding_particles, 2048);
+    // The painted one ended, the unpainted one gets nothing back until a rebuild: the cap
+    // holds, and both volumes drew throughout.
+    vfx.stop(a, StopMode::Immediate);
+    assert_eq!(vfx.occluders().len(), 1);
+    assert_eq!(vfx.occluders()[0].0, b);
+}
+
+#[test]
+fn a_nan_occluder_draws_nothing() {
+    let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
+        return;
+    };
+    for (what, bad) in invalid_occluders() {
+        let spawn = SpawnVfx::new(s.system, WorldPos::ORIGIN, VfxSeed(7)).occluding(bad);
+        assert!(s.rig.vfx.spawn(spawn).is_err(), "{what}");
+    }
+    s.run_to(0, 40);
+    let (alphas, frame) = s.opacity(40, 1.0);
+    assert!(alphas.iter().all(|a| a.abs() <= TOL));
+    // The frame with the floor at 1 is the frame with no smoke.
+    s.set_floor(0.0);
+    s.rig.frame(40);
+    assert_eq!(frame.hdr(), s.rig.read().hdr());
+    assert!(frame.hdr().iter().flatten().all(|c| c.is_finite()));
+}
+
+#[test]
+fn unpainted_smoke_over_the_cap_keeps_its_opacity() {
+    let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
+        return;
+    };
+    let applied = s
+        .rig
+        .r
+        .apply_settings(&|key| (key == "vfx.occluding_particles").then_some(SettingValue::Int(0)));
+    assert!(applied.iter().any(|k| k == "vfx.occluding_particles"));
+    let occluder = sphere(WorldPos::ORIGIN, 1.5, 0.95);
+    let id = s.spawn(occluder, WorldPos::ORIGIN);
+    s.run_to(0, 60);
+    assert!(s.particles(id).is_empty(), "no paint over the cap");
+    assert_eq!(s.rig.vfx.stats().unpainted_occluders, 1);
+    let (alphas, frame) = s.opacity(60, 1.0);
+    let view = s.rig.view.clone();
+    let mut covered = 0;
+    for &i in &grid() {
+        let expected = twin(&view, &frame, i, &[occluder.volume], 1.0);
+        assert!(
+            (alphas[i] - expected).abs() <= TOL,
+            "pixel {i}: {} against {expected}",
+            alphas[i]
+        );
+        covered += (expected > 0.1) as u32;
+    }
+    assert!(covered > 10, "{covered} lines through the smoke");
+}
+
+#[test]
+fn a_dropped_view_frees_its_smoke_buffer() {
+    let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
+        return;
+    };
+    s.spawn(sphere(WorldPos::ORIGIN, 1.5, 0.95), WorldPos::ORIGIN);
+    s.run_to(0, 8);
+    assert_eq!(s.rig.vfx.smoke_buffer_views(), vec![ViewId(0)]);
+    // The same camera as another view: the first is gone after a few frames.
+    let mut other = outside_view();
+    other.id = ViewId(1);
+    s.rig.view = other;
+    for k in 9..14 {
+        s.rig.frame(k);
+    }
+    assert_eq!(s.rig.vfx.smoke_buffer_views(), vec![ViewId(1)]);
 }

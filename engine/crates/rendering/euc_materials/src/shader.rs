@@ -27,14 +27,15 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW, VS_DECAL,
-    VS_SKINNED, VS_STATIC, VS_TILE,
+    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE, FS_SHADOW,
+    VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE,
 };
 use crate::decal::decal_layout_desc;
 use crate::graph::MaterialDomain;
 use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
 use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
+use crate::post::{post_frame_layout_desc, post_inputs_layout_desc, POST_FORMAT};
 use crate::pso::{PipelineSpec, PsoRecord};
 use crate::terrain::{terrain_module, TerrainStage};
 
@@ -886,6 +887,124 @@ fn mat_terrain_gbuffer(surface: MatTerrainSurface, n: vec3<f32>, cur_clip: vec4<
 }
 "#;
 
+/// The post-process domain's template (MAT-17): one triangle over the target
+/// (`vs_material_post`) and `fs_material_post`, which fills the surface from the view's colour
+/// and depth, calls the material and blends its `emissive` over the scene by `opacity` and the
+/// draw's weight. Group 1 is the inputs ([`crate::post::post_inputs_layout_desc`]), group 2 the
+/// draw's block ([`crate::post::post_frame_layout_desc`]). [`crate::post::twin`] is this text on
+/// the CPU; keep the two the same.
+pub const POST_TEMPLATE_WGSL: &str = r#"
+// The view's HDR colour (linear, before exposure and the grade), the opaque scene's depth
+// (reverse-Z, 0 for the sky, at the render size) and a linear, clamped sampler.
+@group(1) @binding(0) var post_color: texture_2d<f32>;
+@group(1) @binding(1) var post_depth: texture_depth_2d;
+@group(1) @binding(2) var post_sampler: sampler;
+
+// This draw: x is the weight the view's stack gives the material, 0 to 1; yzw are reserved.
+struct MatPostFrame {
+    params: vec4<f32>,
+};
+@group(2) @binding(0) var<uniform> u_post: MatPostFrame;
+
+// How far along the view the sky is, in metres.
+const POST_SKY_DEPTH_M: f32 = 1000000.0;
+
+struct MatPostVsOut {
+    @builtin(position) clip: vec4<f32>,
+    // The pixel's place on the target: 0 to 1, top left at 0.
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_material_post(@builtin(vertex_index) i: u32) -> MatPostVsOut {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: MatPostVsOut;
+    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+// The target's size in pixels.
+fn mat_post_size() -> vec2<f32> {
+    return vec2<f32>(textureDimensions(post_color));
+}
+
+// The device depth at uv, from the nearest texel: the depth may be at a smaller render size.
+fn mat_post_raw_depth(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(post_depth));
+    let px = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
+    return textureLoad(post_depth, px, 0);
+}
+
+fn mat_post_unproject(uv: vec2<f32>, raw: f32) -> vec3<f32> {
+    let h = u_view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, raw, 1.0);
+    return h.xyz / h.w;
+}
+
+fn mat_post_depth_of(world: vec3<f32>) -> f32 {
+    return -(u_view.view_m * vec4<f32>(world, 1.0)).z;
+}
+
+// The point the depth puts at uv, in the view's world space. On the sky it is the point
+// POST_SKY_DEPTH_M along the view through uv.
+fn mat_post_point(uv: vec2<f32>, raw: f32) -> vec3<f32> {
+    if (raw > 0.0) {
+        return mat_post_unproject(uv, raw);
+    }
+    let near = mat_post_unproject(uv, 1.0);
+    let dir = -mat_view_dir(near);
+    let along = max(-(u_view.view_m * vec4<f32>(dir, 0.0)).z, 1e-6);
+    return near + dir * ((POST_SKY_DEPTH_M - mat_post_depth_of(near)) / along);
+}
+
+// Metres along the view to the point at uv whose device depth is raw.
+fn mat_post_view_depth(uv: vec2<f32>, raw: f32) -> f32 {
+    if (raw <= 0.0) {
+        return POST_SKY_DEPTH_M;
+    }
+    return mat_post_depth_of(mat_post_unproject(uv, raw));
+}
+
+// The material's colour over the scene: by its opacity and the draw's weight, never negative;
+// the scene's alpha stays.
+fn mat_post_blend(scene: vec4<f32>, emissive: vec3<f32>, opacity: f32, weight: f32) -> vec4<f32> {
+    let t = clamp(opacity, 0.0, 1.0) * clamp(weight, 0.0, 1.0);
+    return vec4<f32>(mix(scene.rgb, max(emissive, vec3<f32>(0.0)), t), scene.a);
+}
+
+@fragment
+fn fs_material_post(in: MatPostVsOut) -> @location(0) vec4<f32> {
+    let raw = mat_post_raw_depth(in.uv);
+    let world = mat_post_point(in.uv, raw);
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv;
+    s.world_position = world;
+    s.view_dir = mat_view_dir(world);
+    s.normal = s.view_dir;
+    s.time = u_view.params.z;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(world);
+    s.world_dy = dpdy(world);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    let scene = textureSampleLevel(post_color, post_sampler, in.uv, 0.0);
+    var emissive = m.emissive;
+    var opacity = m.opacity;
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        emissive = mat_bin_color(u_mat.header.z);
+        opacity = 1.0;
+    }
+    return mat_post_blend(scene, emissive, opacity, u_post.params.x);
+}
+"#;
+
 /// The renderer's G-buffer formats, in colour-target order.
 pub const GBUFFER_FORMATS: [Format; 5] = [
     Format::Rgba8UnormSrgb,
@@ -1262,6 +1381,38 @@ pub fn particle_pipeline(
                 scene.view.clone(),
                 stage.layout.clone(),
                 inputs.layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// The pipeline of one PostProcess module, labelled `materials.<label>.post`: one triangle
+/// over one [`POST_FORMAT`] target, written whole, with no vertex buffers, no culling and no
+/// depth. Groups: the view, the inputs, the draw's block, the material instance.
+pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts) -> PsoRecord {
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.post"),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_POST),
+            fragment: Some(stage(FS_POST)),
+            vertex_buffers: Vec::new(),
+            raster: RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: vec![ColorTarget::new(POST_FORMAT)],
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                post_inputs_layout_desc(),
+                post_frame_layout_desc(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

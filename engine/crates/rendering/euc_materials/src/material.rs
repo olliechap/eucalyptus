@@ -32,6 +32,9 @@ pub const STANDARD_PARTICLE_FLIPBOOK: &str = "standard.particle_flipbook";
 /// The standard terrain material: each layer's table colour and roughness over its maps.
 pub const STANDARD_TERRAIN: &str = "standard.terrain";
 
+/// The standard post-process material: the scene, passed through.
+pub const STANDARD_POST: &str = "standard.post";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -702,6 +705,15 @@ pub fn standard_particle_material() -> Material {
     let emissive = param(&mut graph, EMISSIVE_FACTOR);
     graph.connect_output(emissive, "out", "emissive");
     Material::new(STANDARD_PARTICLE, graph)
+}
+
+/// `standard.post` (MAT-17): PostProcess domain. The scene's colour at the pixel, at full
+/// opacity: it draws the image it reads. The starting graph for a post material.
+pub fn standard_post_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::PostProcess);
+    let scene = graph.add(NodeOp::SceneColor);
+    graph.connect_output(scene, "rgb", "emissive");
+    Material::new(STANDARD_POST, graph)
 }
 
 /// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is

@@ -116,8 +116,11 @@ pub fn publish_readback(metrics: &euc_diagnostics::Metrics, stats: &ReadbackStat
     }
 }
 
+/// `value` rounded up to a multiple of `to`, saturating at `u64::MAX` (RHI-27). Every caller
+/// passes a read of one buffer, so at most `max_buffer_size`, far below where it saturates; a
+/// saturated size could only fail the chunk's creation, never wrap to a small one.
 fn round_up(value: u64, to: u64) -> u64 {
-    value.div_ceil(to) * to
+    value.checked_next_multiple_of(to).unwrap_or(u64::MAX)
 }
 
 // ---------- Wakers ----------

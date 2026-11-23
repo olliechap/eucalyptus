@@ -39,6 +39,29 @@ pub mod settings;
 /// }
 /// ```
 ///
+/// Two fields with one reflected name are refused, naming both (REFL-12): a round trip would
+/// otherwise read the first for both.
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// struct Pair {
+///     #[reflect(rename = "b")]
+///     a: f32,
+///     b: f32,
+/// }
+/// ```
+///
+/// and so are two variants:
+///
+/// ```compile_fail
+/// #[derive(euc_reflect::Reflect)]
+/// enum Mode {
+///     #[reflect(rename = "Walk")]
+///     Run,
+///     Walk,
+/// }
+/// ```
+///
 /// So is a range whose minimum is above its maximum:
 ///
 /// ```compile_fail

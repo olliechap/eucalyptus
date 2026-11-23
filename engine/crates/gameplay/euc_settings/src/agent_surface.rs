@@ -36,6 +36,9 @@ const LIST_LIMIT: usize = 200;
 pub struct SettingsSurface {
     root: PathBuf,
     player: Option<PlayerSettings>,
+    /// The store is a running game's, whose session locks the game sets: `settings_locks` is
+    /// refused, so an agent cannot lift a lock and then write (SET-12).
+    game_store: bool,
 }
 
 impl SettingsSurface {
@@ -43,6 +46,18 @@ impl SettingsSurface {
         Self {
             root: root.to_path_buf(),
             player: None,
+            game_store: false,
+        }
+    }
+
+    /// The surface over a running game's player settings rather than a headless store. Its
+    /// session locks stay the game's: `settings_locks` is refused, and `settings_apply` obeys
+    /// them as the Settings screen does.
+    pub fn with_game_store(root: &Path, player: PlayerSettings) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            player: Some(player),
+            game_store: true,
         }
     }
 
@@ -132,6 +147,13 @@ impl SettingsSurface {
     }
 
     fn locks(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        if self.game_store {
+            return Err(ToolError::Failed(
+                "settings_locks: this store is a running game's, and its session locks are the \
+                 game's to set"
+                    .into(),
+            ));
+        }
         let Some(Value::Array(list)) = args.0.get("locks") else {
             return Err(ToolError::invalid(
                 "/locks",
@@ -630,7 +652,7 @@ impl AgentSurface for SettingsSurface {
             ToolDesc::new(
                 "settings_locks",
                 "Set session locks",
-                "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
+                "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all. Refused over a running game's store, whose locks are the game's.",
                 Permission::WorldWrite,
             )
             .example("Pin the frame cap", serde_json::json!({"locks": [{"key": "kernel.pacing", "value": "low_latency", "reason": "settings.locked_by_mode"}]}))
@@ -863,6 +885,36 @@ mod tests {
         assert!(
             matches!(wrong, ToolError::InvalidInput { ref pointer, .. } if pointer == "/value")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_game_stores_locks_cannot_be_lifted_by_an_agent() {
+        let root = project("game_locks");
+        let mut player = PlayerSettings::open(PlayerSettingsDesc::default(), None).0;
+        let mut locks = SessionLocks::new();
+        locks.add(
+            "snd.master_db",
+            LockRule::Value(SettingValue::Float(0.0)),
+            LocKey::from_id("mode.ranked"),
+        );
+        player.set_locks(locks);
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(SettingsSurface::with_game_store(&root, player))
+            .unwrap();
+        let ctx = CallContext::new("claude-code");
+        let mut call =
+            |tool: &str, args: Value| registry.call(tool, &args, &ctx).map(|out| out.value);
+        let lifted = call("settings_locks", json!({ "locks": [] })).unwrap_err();
+        assert!(lifted.to_string().contains("game's to set"), "{lifted}");
+        let refused = call(
+            "settings_apply",
+            json!({ "patch": { "snd.master_db": -12.0 } }),
+        )
+        .unwrap();
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["refused"][0]["locked"], true);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

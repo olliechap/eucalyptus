@@ -24,6 +24,9 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The allocation count in tests/density_alloc.rs.
 euc_memory = { workspace = true }
+# tests/streaming.rs streams cooked cells through world partition's fake IO (POP-10).
+euc_asset_db = { workspace = true }
+euc_world_cook = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]

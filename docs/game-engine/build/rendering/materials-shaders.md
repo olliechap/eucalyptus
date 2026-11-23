@@ -483,14 +483,175 @@ row of Integration points.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** Post-process materials: a full-screen fragment over the scene colour and depth that
-[post-upscaling](../../modules/rendering/post-upscaling.md)'s stack draws at a named point, with
-a standard pass-through material and its own permutation budget. Split from MAT-10.
+**Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
+the view becomes, from the scene's colour and depth there and around it; post draws the effects
+a view's stack names, in order, over its HDR image before the exposure and the grade, each at
+the weight its post volumes give it. Split from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the post-upscaling row of Integration
-points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for post-upscaling, and the Done paragraphs for
+the decal and particle domains (the decal domain is the pattern: one pipeline a module, no
+caller WGSL). Post's module spec: the pass order, `PostVolume`, and POST-09's Built paragraph
+(how a view's stack is blended). `euc_materials/src/shader.rs` (`DECAL_TEMPLATE_WGSL`,
+`decal_pipeline`), `compile.rs` (module assembly, `domain_reads`), the decal parts of
+`runtime.rs`; `euc_post/src/feature.rs` (`build`, from the bloom composite to the tonemap),
+`stack.rs`, `volume.rs`.
+
+**Change.**
+- `euc_materials`: `src/post.rs` (new: `PostDraw`, the group 1 and group 2 layouts, the
+  frame block, the CPU twin); `graph.rs` (`PostProcess` built and caller-drawn, the nodes
+  `material.scene_color`, `material.scene_depth` and `material.screen`); `compile.rs` (the
+  nodes, the module, the outputs read); `shader.rs` (`POST_TEMPLATE_WGSL`, `post_pipeline`);
+  `material.rs` (`standard_post_material`); `runtime.rs` (one pipeline a module,
+  `post_draw`, the manifest and `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`,
+  `feature.rs` (budget, report, gate and counters).
+- `euc_post`: depends on `euc_materials`; `stack.rs` (`PostStack::materials`, `PostMaterial`);
+  `volume.rs` (`PostOverrides::materials` and their blend); `feature.rs`
+  (`PostFeature::with_materials`, one pass a material).
+- `engine/layers.ron`: the peer edge `("euc_post", "euc_materials")`.
+- `materials-shaders.settings.ron`: `mat.post_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+// NodeOp gains SceneColor (input uv, outputs rgba, rgb, r, g, b, a), SceneDepth (input uv,
+// outputs linear, raw) and Screen (outputs size, texel): PostProcess only.
+// MaterialDomain gains is_caller_drawn(): Particle, Terrain and PostProcess.
+pub const STANDARD_POST: &str = "standard.post";
+pub fn standard_post_material() -> Material;
+pub const POST_TEMPLATE_WGSL: &str;
+pub const VS_POST: &str = "vs_material_post";
+pub const FS_POST: &str = "fs_material_post";
+pub const POST_FORMAT: Format = Format::Rgba16Float;
+
+pub mod post {
+    pub fn post_inputs_layout_desc() -> BindGroupLayoutDesc;   // group 1: colour, depth, sampler
+    pub fn post_frame_layout_desc() -> BindGroupLayoutDesc;    // group 2: the frame block
+    pub const POST_FRAME_BYTES: u64 = 16;
+    pub fn post_frame_bytes(weight: f32) -> [u8; 16];
+    pub struct PostDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup }
+    pub mod twin { blend, SKY_DEPTH_M }
+}
+pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts) -> PsoRecord;
+
+impl MaterialRuntime {
+    /// The pipeline and group 3 of a PostProcess instance this frame, or None while it
+    /// compiles, when it failed, or when the id names no PostProcess instance.
+    pub fn post_draw(&mut self, material: MaterialId) -> Option<PostDraw>;
+}
+// MaterialCounters gains post_drawn, post_pending; MaterialSettings and PermutationReport
+// gain the post budget.
+
+// euc_post
+pub struct PostMaterial { pub material: MaterialId, pub weight: f32 }
+// PostStack gains materials: Vec<PostMaterial> (drawn in order); PostOverrides gains
+// materials: Option<Vec<PostMaterial>>.
+pub const MAX_POST_MATERIALS: usize = 8;
+impl PostFeature { pub fn with_materials(runtime: SharedRuntime) -> PostFeature; }
+```
+
+**Steps.**
+1. **What a PostProcess graph is.** It says what one pixel of the view becomes.
+   `material.tex_coord` is the pixel's place on the screen (0 to 1, top left at 0);
+   `material.scene_color` reads the view's HDR there or at another uv, with no filtering
+   between levels; `material.scene_depth` reads the opaque scene's depth (`linear`, metres
+   along the view, or `raw`, the device value); `material.screen` gives the size in pixels and
+   one pixel in uv. `material.world_position` is the point the depth puts there and
+   `material.view_direction` the way back to the camera. The outputs read are `emissive` (the
+   new colour, linear, scene-referred) and `opacity` (how much of it replaces the scene).
+2. **The template and its twin.** `vs_material_post` draws one triangle over the target;
+   `fs_material_post` fills the surface, calls the material and writes `mat_post_blend(scene,
+   emissive, opacity, weight)`: `mix(scene, max(emissive, 0), saturate(opacity) ×
+   saturate(weight))`, the scene's alpha kept. Where the depth is the sky, the point is
+   `SKY_DEPTH_M` along the view ray. `post::twin` is the same sums.
+3. **Pipelines.** One pipeline a PostProcess module, `materials.<m>.post`: no vertex buffers,
+   no depth, one `Rgba16Float` target with no blend. Groups: the view, the inputs (group 1),
+   the frame block (group 2), the material (group 3). The module binds once its pipeline is
+   ready, as a decal's does.
+4. **No pass-through draw while compiling.** `standard.post` is the domain's standard
+   material and is cooked like any other, but a post material still compiling is skipped and
+   counted (`post_pending`): the image without the effect is what a pass-through draws, for a
+   full-screen pass. The prewarm gate counts a pending post material as a fallback frame.
+5. **Post.** `PostStack::materials` names the materials a view draws, each at a weight. Post
+   volumes blend them as they blend the rest (POST-09): a volume's materials fade in from
+   nothing by its weight, and a material already on the stack moves to the volume's weight.
+   The base stack's, then the volumes' by rising priority, keep their order; at most
+   `MAX_POST_MATERIALS` are drawn. `PostFeature::with_materials` draws each with weight above
+   zero as its own pass, `post.material.<i>`, after the lens effects and before the LUT and
+   the tonemap, at the output size; the capture stage `PreGrade` sees them. Without
+   `with_materials` nothing changes.
+6. **Budget and counters.** `mat.post_permutation_budget` (Int 4 to 64, default 32), the
+   report, the gate and the feature's counters (`post.drawn`, `post.pending`).
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_post_material_passes_the_scene_through`,
+`post_nodes_are_refused_outside_the_post_domain`, `post_reads_emissive_and_opacity_and_warns_on_the_rest`,
+`post_modules_have_no_scene_group_and_no_resolve`. In `post.rs`:
+`the_twin_constants_match_the_template`, `a_blend_is_the_scene_until_opacity_and_weight_bring_the_material_in`,
+`the_frame_block_holds_the_weight`. In `runtime.rs`: `post_permutations_count_against_their_budget`
+(the cook's records, budget and the pipeline's targets and groups). In `pso.rs`:
+`the_prewarm_gate_counts_a_pending_post_material`. `euc_post`, in `volume.rs`:
+`a_volume_fades_its_post_materials_in_by_weight`; in `tests/materials.rs` (on an adapter, where
+post draws them): `a_post_material_matches_the_twin_over_a_known_image`,
+`post_materials_draw_before_the_grade_in_order`, `scene_depth_reads_metres_and_the_sky`,
+`a_post_material_that_fails_draws_nothing_and_is_counted` and
+`without_materials_post_draws_as_before`.
+
+**Settings.** `mat.post_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials -p euc_post` and `cargo run -p xtask -- ci` pass,
+with the GPU tests run on an adapter.
+
+**Review.** The WGSL template and `post::twin` are the same sums. The cook's manifest equals
+the runtime's with a post material. Post without `with_materials`, or with an empty list, builds
+the same passes as before. No other module's text or hash changes (no `MaterialOutput` field is
+added).
+
+**Built (review).** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
+draws the materials) rather than a test file in `euc_materials`. Provisional on: nothing; every
+dependency is `done`. Choices the module specs leave open or that differ from their text, made
+here and for a person to confirm:
+- **Post owns the pass; the materials crate owns the shader.** `euc_post` depends on
+  `euc_materials` (a new peer edge, as the terrain feature and VFX depend on it) and asks the
+  runtime for each material's pipeline and group 3 with `post_draw`. The domain needs no caller
+  WGSL and no stage registry: every post module has one pipeline, so the cook needs nothing from
+  post to list it.
+- **One point in the chain: before the exposure and the grade**, after TAA, depth of field,
+  motion blur, bloom and the lens effects, in linear scene-referred HDR at the output size. That
+  is where most screen effects want to read colour (outlines, fog tints, scan effects,
+  desaturation); a point after the tonemap (display-referred) and one before bloom are not built.
+- **The outputs read are `emissive` and `opacity`**, so `MaterialOutput` gains no field and no
+  other module's text or hash changes. The draw blends `mix(scene, emissive, opacity × weight)`.
+- **Skipped, not passed through, while compiling.** A pending or failed post material draws
+  nothing (`post_pending`), which is the image `standard.post` would draw, without a full-screen
+  pass. `standard.post` exists as the domain's standard material and the starting graph; it is
+  cooked like any material but is not a runtime fallback (MAT-D3 asks for a fallback that draws
+  something; here drawing nothing is that). The prewarm gate counts a pending post material as
+  a fallback frame.
+- **Post volumes carry materials.** `PostOverrides::materials` fades a volume's materials in
+  from nothing by its weight, after the stack's own, and moves one already on the stack to its
+  weight, as POST-09 blends every other effect that is off. A camera's overrides apply at full
+  weight. At most `MAX_POST_MATERIALS` (8) with weight are drawn a view.
+- **The sky's depth is 1,000 km** (`post::twin::SKY_DEPTH_M`), so `scene_depth.linear` is a
+  finite number a fog or outline material can divide by; `raw` is 0 there.
+- **The depth is the opaque scene's**, read from the nearest texel (it may be at the render
+  size), unjittered by the material: its point and the colour's can differ by the TAA jitter.
+- **Post materials are not checked against the surface cost limits** (`mat.cost_samples_max`,
+  `mat.cost_alu_max`), as terrain materials are not: a full-screen pass wants its own numbers.
+
+Still open:
+- Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
+  (protected).
+- Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
+  on lavapipe only. The tests compare numbers with the twin; no golden image was added.
+- Person check: whether the competitive profile should refuse post materials, or a list of
+  them, as it refuses other effects; nothing refuses them now.
+- Post materials after the tonemap and before bloom; the view's exposure in a post material;
+  the `mat_permutation_report` schema's post count; `post_*` tools to set a view's materials.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-18 UI domain
 
@@ -617,7 +778,7 @@ They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 paralle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MAT-07 | todo |
+| P4m | S | MAT-07 | review |
 
 **Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
 written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
@@ -638,6 +799,8 @@ path; `decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` calls on 10 
 leave at most 10 entries).
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
+
+**Built (review).** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
 
 ### MAT-20 Terrain layer maps from assets and a material per layer
 

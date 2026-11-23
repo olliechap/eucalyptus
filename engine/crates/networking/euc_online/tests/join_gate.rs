@@ -260,6 +260,26 @@ fn the_gate_keeps_the_newest_connection_per_account() {
     assert!(after.iter().all(|(c, _)| *c == new));
 }
 
+/// ONLN-23: two good tokens for one account in one poll. The game sees one connect, the
+/// newest, and no disconnect for the connection it never saw.
+#[test]
+fn a_connection_replaced_in_its_own_poll_never_reaches_the_game() {
+    let mut w = World::new();
+    let first = w.connect(good(7, 1));
+    let second = w.connect(good(7, 2));
+    w.run(60, b"both");
+    assert_eq!(w.replaced, 1);
+    assert_eq!(w.seen_connected.len(), 1, "{:?}", w.seen_connected);
+    let kept = w.seen_connected[0];
+    assert_eq!(w.gate.account(kept), Some(AccountId(7)));
+    assert!(
+        w.seen_disconnected.is_empty(),
+        "the game saw a disconnect for a connection it never saw: {:?}",
+        w.seen_disconnected
+    );
+    assert!(w.player_connected(first) != w.player_connected(second));
+}
+
 #[test]
 fn the_gate_refuses_at_the_expiry_second() {
     // The connect token is good for 30 s; the join token inside it says NOW: refused at NOW.

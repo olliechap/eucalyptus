@@ -12,6 +12,28 @@ use euc_rhi::*;
 /// How long a test waits for the GPU or a background compile before it calls it a failure.
 pub const WAIT: Duration = Duration::from_secs(60);
 
+/// Rounds of poll and wait for idle a readback gets to land, as `tests/gpu.rs` bounds its own
+/// (RHI-29): a read lands once the GPU is idle, so a few rounds are plenty and a read that
+/// never lands fails instead of hanging.
+pub const READBACK_ROUNDS: usize = 8;
+
+/// Polls `try_take` until it gives a value, waiting for idle between tries, at most
+/// [`READBACK_ROUNDS`] times; panics naming `what` and the bound if it never does.
+pub fn until_landed<T>(device: &Device, what: &str, mut try_take: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..READBACK_ROUNDS {
+        device.poll();
+        if let Some(value) = try_take() {
+            return value;
+        }
+        device.wait_idle().unwrap();
+    }
+    device.poll();
+    if let Some(value) = try_take() {
+        return value;
+    }
+    panic!("{what} did not land after {READBACK_ROUNDS} waits for idle")
+}
+
 /// A headless device, or `None` when the machine has no adapter (the test then passes).
 pub fn device() -> Option<Device> {
     device_with(&DeviceDesc::default())
