@@ -40,7 +40,7 @@ pub(crate) const VIEW_UNIFORM_BYTES: u64 = 48;
 pub(crate) const REBAKE_RELATIVE: f32 = 0.005;
 
 /// The uniform block and the model's functions that need no table.
-const ATMO_CORE_WGSL: &str = r#"
+pub(crate) const ATMO_CORE_WGSL: &str = r#"
 struct Atmosphere {
     // Rayleigh scattering per km (rgb), its scale height in km.
     rayleigh: vec4<f32>,
@@ -234,7 +234,7 @@ fn atmo_sky_view_uv(
 "#;
 
 /// Reading the transmittance table (`t_lut`, `lut_samp`).
-const ATMO_TRANSMITTANCE_WGSL: &str = r#"
+pub(crate) const ATMO_TRANSMITTANCE_WGSL: &str = r#"
 fn atmo_transmittance(r: f32, mu: f32) -> vec3<f32> {
     return textureSampleLevel(t_lut, lut_samp, atmo_transmittance_uv(r, mu), 0.0).rgb;
 }
@@ -867,7 +867,7 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
 "#;
 
 /// The sizes and step counts the shaders share with [`crate::atmosphere`], as WGSL constants.
-fn constants() -> String {
+pub(crate) fn constants() -> String {
     use crate::atmosphere as a;
     format!(
         "const TRANSMITTANCE_W: f32 = {}.0;\nconst TRANSMITTANCE_H: f32 = {}.0;\n\
@@ -1325,6 +1325,8 @@ pub(crate) struct FrameValues {
     pub sky_view_steps: u32,
     pub aerial_far_km: f32,
     pub aerial: bool,
+    /// Clouds are drawn over the stars, so the cover no longer dims them (ENV-06).
+    pub clouds: bool,
 }
 
 fn uniform_bytes(
@@ -1336,7 +1338,14 @@ fn uniform_bytes(
     let lights = sky.lights(inputs);
     let (sun, moon) = (lights[0], lights[1]);
     let basis = star_basis(inputs.celestial_pole, inputs.sidereal_angle_rad);
-    let stars = sky.star_brightness.max(0.0) * (1.0 - inputs.cloud_cover.clamp(0.0, 1.0));
+    // Without drawn clouds the cover hides its share of the stars; drawn clouds dim them by
+    // what they let through instead.
+    let hidden = if frame.clouds {
+        0.0
+    } else {
+        inputs.cloud_cover.clamp(0.0, 1.0)
+    };
+    let stars = sky.star_brightness.max(0.0) * (1.0 - hidden);
     let moon_color = sky.moon_color.map(|c| c.max(0.0));
     let mut values: Vec<f32> = params.gpu_values().to_vec();
     values.extend_from_slice(&[

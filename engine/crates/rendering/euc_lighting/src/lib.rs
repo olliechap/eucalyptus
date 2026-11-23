@@ -43,7 +43,8 @@ pub use components::{
 };
 pub use emitters::{EmitterId, EmitterMesh, EmitterPart};
 pub use feature::{
-    LightingDebug, LightingExtract, LightingFeature, LightingHandle, LightingStats, SunState,
+    LightingDebug, LightingExtract, LightingFeature, LightingHandle, LightingStats, SunOcclusion,
+    SunState,
 };
 pub use lights::{GpuLight, LightKey, LightList};
 pub use probes::{bake_probes, ProbeBakeDesc, ProbeVolume, ShL2};

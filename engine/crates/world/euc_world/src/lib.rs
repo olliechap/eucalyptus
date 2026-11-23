@@ -16,6 +16,9 @@
 //! query interface over it: the cell at a point, the cells a box or a ray touches, and the
 //! entities in a sphere, a box or a [`WorldFrustum`] or nearest a point, always in entity order.
 //!
+//! Static meshes (REND-31): [`StaticMeshes`] is the cooked payload ([`STATIC_MESHES_KIND`]) of a
+//! cell's meshes that never move; `euc_world_render` draws them as compact static instances.
+//!
 //! HLOD (WPART-08): [`HlodDesc`] is the cooked descriptor of the proxy that stands in for a
 //! cell's descendants, and [`HLOD_MESH_KIND`] and [`HLOD_DESC_KIND`] are the proxy's two
 //! payloads in the manifest. The cook writes them. [`HlodRuntime`] (WPART-09) keeps the proxies
@@ -57,6 +60,7 @@ mod plugin;
 mod scripted;
 mod settings;
 mod spatial;
+mod static_mesh;
 mod stats;
 mod stream;
 mod types;
@@ -117,6 +121,10 @@ pub use settings::{
 pub use spatial::{
     distance_squared_to_bounds, CellRayHit, QueryMask, SpatialEntry, SpatialIndex,
     SpatialIndexStats, SpatialQuery, WorldFrustum, WorldPlane,
+};
+pub use static_mesh::{
+    StaticMesh, StaticMeshes, STATIC_MESHES_KIND, STATIC_MESHES_MAGIC, STATIC_MESHES_NAME,
+    STATIC_MESHES_VERSION,
 };
 pub use stats::{state_index, StreamingStats, CELL_STATES, WORLD_METRICS};
 pub use stream::{

@@ -23,10 +23,14 @@
   (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
 - Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
   a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
-- **Missing:** the sky cubemap, light pollution, volumetric clouds, fog materials, temporal fog and
-  fog on translucents (ENV-15), water and `WaterQuery`,
+- Clouds and cloud shadows (ENV-06): a cumulus or stratus layer and a cirrus layer over the
+  atmosphere, covered by the weather and drifting on the wind; `env.cloud_shadow` (in prepare),
+  `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
+  `SunOcclusion` and the fog's sun directly; `clouds.rs` is the twin.
+- **Missing:** the sky cubemap, light pollution, temporal clouds and the flat cloud layer
+  (ENV-16), fog materials, temporal fog and fog on translucents (ENV-15), water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 17 keys, 6 live.
+  Settings: 18 keys, 10 live.
 
 ## Work packages
 
@@ -611,7 +615,7 @@ registered as a MAT-16 `VolumeStage` (its group 2 holds the forward-lighting bin
 dispatched once for the global medium and once per material volume, with `standard.volume`
 while one compiles; this needs the `euc_env_render → euc_materials` peer edge. Temporal
 reprojection with jittered froxel samples (90% history, rejection); VFX's
-`media_density_target`; cloud shadows on the sun once ENV-06 has them; `env_fog_apply()` so
+`media_density_target`; `env_fog_apply()` so
 translucent surfaces, water and particles take the integrated volume.
 
 **Spec.** What to build 5; "Volumetric fog"; Integration points (materials, vfx).
@@ -620,12 +624,336 @@ translucent surfaces, water and particles take the integrated volume.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03, WTHR-04 | todo |
+| P4 | L | ENV-03, WTHR-04 | review |
 
-**Scope.** One or two cloud layers with coverage from weather, then cloud shadows. Replace ENV-03's `1 − cloud_cover` star dimming. Gate: goldens,
-temporal stability.
+**Goal.** With the atmosphere on, a game can draw one volumetric cloud layer (cumulus or
+stratus) and one cirrus layer whose cover follows the weather: each region's `cloud_cover`
+and rain from `euc_weather`'s grid (fronts included), drifting on the world's `WindField` at
+the layer's altitude, lit by the atmosphere's sun or moon through its transmittance table and
+by the sky light, behind the air's aerial perspective. The clouds cast shadows: a top-down
+transmittance map along the light that lighting's resolve and the volumetric fog both read,
+so cloud shadows sweep over the ground and through god rays. The stars are dimmed by the
+clouds drawn, not by `1 − cloud_cover`. Every GPU pass has a CPU twin.
+
+This WP was "Clouds v1 and cloud shadows" at size L. It is split: the layers, coverage, drift,
+the raymarch, the composite, the shadow map and its two readers are here; temporal
+reprojection (the spec's 1/16 checkerboard with history and rejection, and its temporal
+test), a cooked `CloudNoiseSet`, fly-through, the flat competitive layer, clouds in the sky
+capture and cloud shadows on translucent surfaces are ENV-16.
+
+**Read first.** Module spec: "Volumetric clouds", What to build 4 and 5, the invariants (4, 5
+and 6), ENV-D2, "Definition of done (v1)". Schneider, "The Real-Time Volumetric Cloudscapes of
+Horizon Zero Dawn" (SIGGRAPH 2015) and "Nubis" (2017); Hillaire, "Physically Based Sky,
+Atmosphere and Cloud Rendering in Frostbite" (2016), the energy-conserving step; Wrenninge,
+"Oz: The Great and Volumetric" (2013), the multiple-scattering octaves. The ENV-03, ENV-04,
+ENV-05 and ENV-13 Built paragraphs above. `euc_env_render`: `feature.rs` (`build_atmosphere`,
+`extract`), `atmosphere_gpu.rs` (the transmittance and sky-view lookups, `atmo_aerial`),
+`fog.rs` and `fog_gpu.rs` (the noise hash, the light pass), `wind_gpu.rs` (a pass submitted in
+prepare). `euc_weather`: `WeatherGrid::sample`, `WeatherState`, `WindField::sample`,
+`WorldClock`. `euc_lighting`: the resolve (`RESOLVE_WGSL`, `sun_shadow`), its uniform and
+group 3 (`resolve_pipeline`, `MODEL_RESOURCE_BINDING`).
+
+**Change.** `euc_env_render`: `src/clouds.rs` (new: layers, the coverage map, the noise, the
+density, the march and the shadow march on the CPU), `src/clouds_gpu.rs` (new: the noise bake,
+the shadow pass, the view pass and the composite), `src/feature.rs` (the handle, the weather
+and wind copies in extract, the passes, the hand-off to lighting), `src/fog_gpu.rs` (the sun's
+in-scatter through the cloud shadow), `src/atmosphere_gpu.rs` (stars without the cover
+placeholder while clouds draw), `src/settings.rs`, `src/lib.rs`; `tests/clouds.rs` (new).
+`euc_lighting`: `SunOcclusion` and `LightingHandle::set_sun_occlusion`, one texture in the
+resolve's group 3, two `vec4`s in its uniform, `sun_occlusion()` on the shadowed directional
+light; `src/shaders.rs`, `src/feature.rs`, `src/lib.rs`. `environment.settings.ron`:
+`r.env.cloud_steps`, `r.env.cloud_light_steps` and `r.env.cloud_res_div` become live;
+`r.env.cloud_shadow_res` is new. No new crate edge (`euc_env_render` already depends on
+`euc_lighting` and `euc_weather`); `euc_weather` gains nothing and stays free of render types.
+
+**API.**
+
+```rust
+// clouds.rs
+pub enum CloudKind { Cumulus, Stratus, Cirrus }
+pub enum CloudCover { Weather { scale: f32 }, Fixed(f32) }
+pub struct CloudLayer {
+    pub kind: CloudKind,
+    /// Altitude of the base above the atmosphere's sea level, and the layer's depth (m).
+    pub base_m: f32, pub thickness_m: f32,
+    /// Extinction per metre at full density.
+    pub extinction_per_m: f32,
+    pub cover: CloudCover,
+    /// Size of one cloud cell (m): the coverage noise's period over its cells.
+    pub cell_m: f32,
+}
+impl CloudLayer { pub fn cumulus() -> Self; pub fn stratus() -> Self; pub fn cirrus() -> Self; }
+pub const MAX_CLOUD_LAYERS: usize = 2;
+pub struct Clouds {
+    pub layers: Vec<CloudLayer>,
+    /// `None`: drift on the world's `WindField` at each layer's altitude.
+    pub wind_m_s: Option<Vec3>,
+}
+/// The weather's cloud cover and rain about the eye, on a camera-centred grid.
+pub struct CloudCoverage { /* size, texel_m, corner, (cover, rain) texels */ }
+impl CloudCoverage {
+    pub const SIZE: u32 = 64;
+    pub const TEXEL_M: f32 = 1_000.0;
+    pub fn uniform(cover: f32, rain_mm_per_h: f32) -> Self;
+    pub fn from_weather(state: &WeatherState) -> Self;
+    pub fn from_grid(grid: &WeatherGrid, centre: WorldPos) -> Self;
+    pub fn sample(&self, x_m: f64, z_m: f64) -> (f32, f32);
+}
+/// The light the clouds take: the atmosphere's dominant body outside the air, and the sky.
+pub struct CloudLighting { pub to_light: Vec3, pub illuminance: [f32; 3],
+    pub ambient_up: [f32; 3], pub ambient_down: [f32; 3] }
+impl CloudLighting {
+    pub fn new(sky: &AtmosphereSky, inputs: &SkyInputs, sky_light: Option<([f32; 3], [f32; 3])>) -> Self;
+}
+/// The CPU twin of every cloud pass.
+pub struct CloudTwin { /* layers, coverage, drift, the noise's texels as the GPU holds them */ }
+impl CloudTwin {
+    pub fn new(clouds: &Clouds, coverage: CloudCoverage, drift_m: [f64; 2], planet_radius_m: f32) -> Self;
+    pub fn column_cover(&self, layer: usize, x_m: f64, z_m: f64) -> f32;
+    pub fn density(&mut self, layer: usize, x_m: f64, z_m: f64, altitude_m: f32) -> f32;
+    pub fn march(&mut self, luts: &AtmosphereLuts, light: &CloudLighting, eye: WorldPos,
+        eye_altitude_m: f32, dir: Vec3, max_m: f32, steps: u32, light_steps: u32, jitter: f32) -> CloudSample;
+    pub fn shadow(&mut self, x_m: f64, z_m: f64, to_light: Vec3, steps: u32) -> f32;
+}
+pub struct CloudSample { pub scattered: [f32; 3], pub transmittance: f32, pub distance_m: f32 }
+pub fn cloud_jitter(x: u32, y: u32) -> f32;
+/// Where the shadow map lies: a square on the plane at the lowest base, centred where the
+/// light's ray through the eye crosses it, snapped to its texels.
+pub struct CloudShadowFrame { pub centre: WorldPos, pub extent_m: f32, pub size: u32, pub to_light: Vec3 }
+
+// feature.rs
+impl EnvironmentHandle {
+    /// Clouds over the atmosphere; `None` (the default) draws none.
+    pub fn set_clouds(&self, clouds: Option<Clouds>);
+    pub fn clouds(&self) -> Option<Clouds>;
+    /// A game's own cover; `None` (the default) follows the world's `WeatherGrid`, or the
+    /// sky inputs' `cloud_cover` everywhere without one.
+    pub fn set_cloud_coverage(&self, coverage: Option<CloudCoverage>);
+    /// How far the wind has carried the clouds (x, z in metres).
+    pub fn cloud_drift(&self) -> [f64; 2];
+    pub fn cloud_outputs(&self, view: ViewId) -> Option<CloudOutputs>;
+    pub fn cloud_shadow(&self) -> Option<(CloudShadowFrame, Texture)>;
+}
+pub struct CloudOutputs { pub size: [u32; 2], pub clouds: Texture, pub distance: Texture }
+pub const CLOUD_SHADOW_PASS: &str = "env.cloud_shadow";
+pub const CLOUDS_PASS: &str = "env.clouds";
+pub const CLOUDS_APPLY_PASS: &str = "env.clouds_apply";
+
+// euc_lighting
+pub struct SunOcclusion {
+    /// A square `R32Float` map of the share of the light that gets through, `size` texels a
+    /// side over `extent_m`, lying on the plane `y = centre.y`.
+    pub texture: Texture, pub size: u32, pub centre: WorldPos, pub extent_m: f32,
+    /// The direction the map was made along (to the light), and how far above the plane the
+    /// map fades out (a receiver above it is above the occluders).
+    pub to_light: Vec3, pub fade_m: f32,
+}
+impl LightingHandle {
+    pub fn set_sun_occlusion(&self, occlusion: Option<SunOcclusion>);
+    pub fn sun_occlusion(&self) -> Option<SunOcclusion>;
+}
+```
+
+**Steps.**
+1. The CPU model, in `clouds.rs`. Noise as `fog.rs` does it, an integer hash shared with the
+   GPU: a periodic Perlin-Worley shape noise (128³, Perlin and Worley octaves combined per
+   Schneider) and a Worley detail noise (32³), quantised to 8 bits as the GPU stores them,
+   sampled trilinearly; and a 128² coverage noise, equalised so its values are uniform, so a
+   column is cloudy where the noise exceeds `1 − cover` and the cloudy share of the ground is
+   the cover. The density of a column: the coverage edge, a height profile per kind (cumulus
+   rise with the column's strength, stratus a flat slab, cirrus a thin band), the shape noise
+   and the detail erosion at the edges, rain thickening it. Altitude along a ray is the
+   parabolic approximation of the planet (`h0 + t·μ + t²(1 − μ²)/2R`), so the layers bend
+   below the horizon. The march: up to `cloud_steps` over each layer's span, front to back,
+   each step lit by `cloud_light_steps` toward the light (the atmosphere's transmittance at
+   that altitude, three Wrenninge octaves of a two-lobe Henyey-Greenstein phase) and by the
+   sky's two hemispheres, integrated with Hillaire's energy-conserving step; the shadow march
+   along the light from the map's plane.
+2. `CloudCoverage`: `from_grid` samples `WeatherGrid::sample` on a 64 × 64 grid of 1 km texels
+   centred on the eye and snapped to whole texels; `uniform` and `from_weather` fill one value.
+   The feature builds it in extract from the world's `WeatherGrid` about the last main view,
+   and falls back to `SkyInputs::cloud_cover`.
+3. Drift: in extract, the world's `WindField` at the eye and each layer's altitude, times the
+   step in `WorldClock` game time, adds to the drift (a step back, or one over an hour, is a
+   clock set and adds nothing). The offset is kept in `f64` and passed to the shaders modulo
+   the noise periods, so it never loses precision.
+4. The GPU, in `clouds_gpu.rs`: the shape and detail noise baked once by compute into
+   `Rgba8Unorm` 3D textures, the coverage noise and the coverage map uploaded (`Rgba32Float`,
+   read with `textureLoad` and blended in the shader as on the CPU). `env.cloud_shadow` (in
+   prepare, its own submission, as ENV-13's wind) marches the shadow map, `R32Float`,
+   `r.env.cloud_shadow_res` a side over 32 km. `env.clouds` (compute, per perspective view)
+   marches at `1/r.env.cloud_res_div` of the view, each ray stopped at the farthest geometry
+   under its texel, with a fixed interleaved-gradient jitter, writing scattered light and
+   transmittance (`Rgba16Float`) and the transmittance-weighted distance (`R32Float`).
+   `env.clouds_apply` (raster, after the stars, before the volumetric fog) upsamples with
+   depth-aware weights (a low-resolution texel whose clouds lie beyond a pixel's surface does
+   not cover it), puts the air between the eye and the cloud over it (transmittance from the
+   transmittance table, the air's light from the sky-view table), and blends premultiplied.
+5. The hand-off. The feature gives lighting a `SunOcclusion` of the shadow map each frame
+   while clouds draw (and `None` when they stop); lighting's resolve multiplies its shadowed
+   directional light by the map at the point where the light's ray through the surface
+   crosses the map's plane, fading out above it. `env.fog_light` does the same for the
+   froxels' sun. The stars lose the cover placeholder while clouds draw (the clouds, drawn
+   over them, dim them).
+6. Settings and the outputs.
+
+**Tests.** `clouds.rs` unit tests: the noise is periodic and in range, its 8-bit texels and
+the GPU's formula agree; the coverage noise is uniform (a column is cloudy on the share of the
+ground the cover gives, within 2% at five covers); clear weather has no cloud and overcast
+covers everything; `from_grid` follows a grid with a clear and an overcast region and a front;
+a layer's span on the curved planet (above, inside, below, looking down and at the horizon);
+the march through no cloud is transmittance 1; a uniform slab is the closed form
+(`exp(−σd)`, in-scatter `L·(1 − e^{−σd})` with no self-shadow and one octave); the shadow of a
+thick overcast is near zero and of a clear sky one. `tests/clouds.rs` (lavapipe):
+`no_clouds_leave_the_image_untouched` (bit for bit with clouds never set and with `None`);
+`the_cloud_march_matches_the_cpu_twin` (texels of `env.clouds` against `CloudTwin::march`
+with the same jitter and lighting); `the_shadow_map_matches_the_cpu_twin`;
+`cloud_cover_follows_the_weather` (the shadow map's cloudy share against the cover, a grid
+with a clear and an overcast half); `cloud_shadows_reach_lit_surfaces` (a ground plane lit by
+the sun alone: the lit pixels' ratio to clouds-off is the shadow map at that point, and no
+clouds leave it unchanged); `cloud_shadows_reach_the_fog` (the lit froxels' sun in-scatter
+falls by the same share); `clouds_drift_with_the_world_wind`; `clouds_are_stable_frame_to_frame`
+(the same frame twice is the same image; a tenth of a second of drift moves it by little);
+pass timings printed.
+
+**Settings.** `r.env.cloud_steps` (live), `r.env.cloud_light_steps` (live),
+`r.env.cloud_res_div` (live), `r.env.cloud_shadow_res` (new: Int 256 to 4096, default 2048,
+tiers 512/1024/2048/2048, live). `r.env.cloud_mode` stays unread until ENV-16 builds the flat
+layer.
+
+**Done when.** `cargo test -p euc_env_render -p euc_lighting`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Off by default: a scene without `set_clouds` renders as before, bit for bit
+(lighting included: without a `SunOcclusion` its resolve is unchanged in value). `euc_weather`
+gains nothing. The clouds cast no shadow of their own into lighting's cascades (invariant 6):
+the map is one texture lighting reads, made by the environment. Every pass has its CPU twin
+(module rule 3). Every world-space value reaches the GPU relative to the scene origin
+(invariant 5).
 
 **Spec.** Task slicing step 5.
+
+**Built (review).** As above: `src/clouds.rs` (`CloudLayer`, `CloudKind`, `CloudCover`,
+`Clouds`, `CloudCoverage`, `CloudLighting`, `CloudTwin`, `CloudShadowFrame`, `layer_span`,
+`cloud_light_energy`, `cloud_jitter`), `src/clouds_gpu.rs` (the noise bake, `env.cloud_shadow`,
+`env.clouds`, `env.clouds_apply`), the handle in `feature.rs` (`set_clouds`,
+`set_cloud_coverage`, `cloud_drift`, `set_cloud_drift`, `cloud_outputs`, `cloud_shadow`,
+`cloud_frames`; the `env.cloud_frames` counter), the fog's sun through the cloud shadow
+(`fog_gpu.rs`), the stars without the cover placeholder while clouds draw
+(`atmosphere_gpu.rs`), four live settings; in `euc_lighting`, `SunOcclusion`,
+`LightingHandle::set_sun_occlusion` and `sun_occlusion`. Provisional on: nothing (ENV-03 and
+WTHR-04 are done). Choices made here, for a person to confirm:
+- **How the shadow reaches lit surfaces: one texture lighting reads, a generic
+  `SunOcclusion`.** Lighting owns the sun's shadows, and the environment already depends on
+  lighting (not the reverse), so the smallest change that keeps that is for lighting to take a
+  map it does not make: a square `R32Float` texture of the light's share on a horizontal plane,
+  made along a stated direction, set on its handle. The resolve multiplies its first
+  directional light by the map where the light's ray through the surface crosses the plane
+  (bilinear, held at the edge, faded out above the plane, where a surface is among or over the
+  occluders). That is one binding in the resolve's group 3 (the model resources move up one,
+  `MODEL_RESOURCE_BINDING` 6 → 7), two `vec4`s in its uniform and one flag; without a map the
+  multiply is skipped, so lighting's output is unchanged bit for bit. Lighting knows nothing of
+  clouds: a game could hand it a canopy or a smoke plume the same way. No cloud shadow is
+  rendered into the cascades (invariant 6). Rejected: environment drawing into lighting's
+  cascades or its resolve (another module's internals), and a second shadow pass of lighting's
+  own for clouds (lighting would need the cloud model).
+- **The fog reads the same map itself.** `env.fog_light` belongs to the environment, so it
+  binds the map and applies lighting's formula to the froxels' sun: god rays and cloud
+  shadows agree with the ground. Translucent surfaces and particles, lit through the
+  renderer's forward contract, do not get cloud shadows yet (ENV-16, with the renderer owner).
+- **The map is marched in prepare, on its own submission**, as ENV-13's wind: no graph
+  ordering is needed between the environment and lighting, whichever feature is added first.
+  It spans 32 km about where the light's ray through the eye crosses the lowest base, snapped
+  to whole texels so it does not crawl; the light is held at least 3° up.
+- **Clouds need the atmosphere.** They are lit by the atmosphere's sun or moon outside the air,
+  dimmed at each sample by its transmittance table, and sit behind the air's light from its
+  tables; with the analytic sky `set_clouds` draws nothing.
+- **Coverage: an equalised coverage noise against the weather's cover.** A 256² Perlin-Worley
+  field is ranked so its values are uniform; a column is cloudy where it exceeds `1 − cover`,
+  so the cloudy share of the ground is the cover (within 2% at five covers on the CPU, 6% in
+  the shadow map). The weather's cover and rain come from `WeatherGrid::sample` on a 64 × 64
+  map of 1 km texels about the main view (fronts included), rebuilt when the eye crosses a
+  texel or the grid's time moves a second; without a grid, `SkyInputs::cloud_cover` everywhere;
+  a game may hand its own map. Rain thickens the clouds up to three times. `euc_weather`
+  gained nothing.
+- **The model is Nubis simplified, all procedural.** A periodic Perlin-Worley shape noise
+  (128³) and a Worley detail noise (32³), baked once on the GPU into `Rgba8Unorm` 3D textures
+  from an integer hash the CPU twin shares (no cooked `CloudNoiseSet` yet: ENV-16). Height
+  profiles: cumulus rises with its column's strength and heaps with the shape noise, stratus
+  is a flat sheet, cirrus a thin band. Light: `r.env.cloud_light_steps` toward the light over
+  3 km, three Wrenninge octaves of a two-lobe Henyey-Greenstein phase (0.8 forward, −0.3 back
+  at 30%), the sky's two hemispheres for ambient, Hillaire's energy-conserving step, albedo
+  0.99. The ambient is the sky capture's hemispheres when it runs, else lighting's sky light,
+  else the analytic sky's rule (0.08 nits per lux of the ground light).
+- **The planet bends the layers** by the parabolic approximation of its curvature, so the
+  cloud deck meets the horizon; rays stop at the ground and at 250 km.
+- **No temporal pass.** The march runs every frame at `1/r.env.cloud_res_div` (4 by default),
+  with a fixed interleaved-gradient jitter that does not change between frames, so the image
+  is stable but as coarse as the march; the depth-aware upsample keeps clouds off nearer
+  surfaces. The spec's 1/16 checkerboard with history is ENV-16; more steps are not the fix
+  (the module's known trap).
+- **The air in front of the clouds** is the transmittance from the eye to the cloud from the
+  transmittance table, and the sky-view table's light in the share of the path that distance
+  takes; not the aerial-perspective volume, which reaches 64 km while clouds reach 250.
+- **Stars:** while clouds draw, the stars are no longer dimmed by `1 − cloud_cover`: the
+  clouds are composited over them and dim them by what they let through.
+- **Drift:** in extract, the wind at the eye at the lowest layer's middle (the world's
+  `WindField`, or `Clouds::wind_m_s`) times the `WorldClock` step; a step back or over an hour
+  is a clock set and adds nothing. One drift for all layers.
+
+Tests: in `clouds.rs`, `the_noise_repeats_and_stays_in_range`,
+`the_cloudy_share_of_the_ground_is_the_cover`,
+`clear_weather_has_no_cloud_and_overcast_covers_everything`, `coverage_follows_a_weather_grid`,
+`a_layer_span_bends_over_the_planet`, `no_cloud_lets_everything_through`,
+`a_thick_overcast_casts_a_deep_shadow_and_dims_the_sky`,
+`the_light_energy_is_the_phase_with_no_cloud_in_the_way`,
+`the_shadow_frame_follows_the_eye_along_the_light`; in `settings.rs`,
+`cloud_settings_are_read_and_clamped`. `tests/clouds.rs` (lavapipe):
+`no_clouds_leave_the_image_untouched` (bit for bit with clouds never set, `None`, no layers and
+a clear sky), `the_cloud_march_matches_the_cpu_twin` (two layers, drift and jitter: worst
+transmittance 0.001, worst light 1% of the texel's brightest channel; bounds 0.03 and 6%),
+`the_shadow_map_matches_the_cpu_twin` (within 0.02), `cloud_cover_follows_the_weather` (a
+game's map of 20% and 80%, and the world's `WeatherGrid` clear and overcast halves),
+`cloud_shadows_reach_lit_surfaces` (lighting's resolve: lit over unlit ground is the map at
+each point within 0.05; lighting's occlusion goes when clouds stop),
+`cloud_shadows_reach_the_fog` (every froxel's sun within 0.02 of the map),
+`clouds_drift_with_the_world_wind`, `clouds_are_stable_frame_to_frame`. Lighting's own tests
+pass unchanged. On lavapipe at 64 × 64 (16 × 16 marched) `env.clouds` took about 1.5 ms and
+`env.clouds_apply` 2.2 ms; not a budget.
+
+Still open:
+- ENV-16: temporal reprojection and the temporal test, cloud goldens, the cooked noise set,
+  fly-through, the flat competitive layer (`r.env.cloud_mode`), clouds in the sky capture (an
+  overcast sky still lights the scene with the clear sky's light), cloud shadows on
+  translucents and particles, the cloud density debug view.
+- A receiver among or above the clouds (a mountain or an aircraft) gets the whole column's
+  shadow faded out over the shell's depth, not the clouds above it alone.
+- Person check: the lighting hook (`SunOcclusion`: one binding in the resolve's group 3, which
+  moves `MODEL_RESOURCE_BINDING` from 6 to 7, and two `vec4`s in its uniform) with the
+  lighting owner.
+- Person check: a run on real GPU hardware and the spec's budget (0.8 ms at quarter
+  resolution with temporal reprojection, which is ENV-16); the tests ran on lavapipe only. No
+  golden was added.
+- Person check: the look of clouds across a day and the cover and rain mapping in a game.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-16 Temporal clouds, cooked cloud noise and the flat layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ENV-06 | todo |
+
+**Scope.** Split from ENV-06. Temporal reprojection of the cloud march: a 1/16 checkerboard
+per frame at quarter resolution, reprojected with the cloud motion (wind) and the camera, with
+history rejection, and the spec's temporal test (300 km/h camera and 500 km/h flight, at most
+2% of pixels rejected) and cloud goldens. The cloud noise as a cooked `CloudNoiseSet` asset
+(`euc_env_render_cook`) in place of the runtime bake; fly-through (the near-field full-rate
+march inside the shell); `r.env.cloud_mode = flat` (the competitive 2D layer and cached
+volumes); clouds in the sky capture, so an overcast sky lights the scene grey; cloud shadows
+on translucent surfaces and particles through the forward-lighting contract (with the renderer
+owner); the cloud density debug views.
+
+**Spec.** What to build 4 and 14; "Volumetric clouds"; "Risks and open questions" (cloud cost).
 
 ### ENV-07 Ocean
 
