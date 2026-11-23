@@ -18,7 +18,7 @@ mod leak;
 mod pool;
 mod r#virtual;
 
-pub use arena::{AlignedBlock, Arena, FrameArena};
+pub use arena::{AlignedBlock, Arena, FrameArena, CANARY_BYTES};
 pub use budget::{
     BudgetReport, MemoryBudget, MemoryPressure, MemorySystem, PressureConfig, PressureLevel,
     PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,

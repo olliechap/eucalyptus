@@ -713,7 +713,7 @@ call, each failing clippy.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-21 | todo |
+| P4m | XS | BUILD-21 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-08 and BUILD-21 fix review (`reviews/sweep-fixes-pr527-review.md` W4).
 `xtask/src/manifest.rs` never returns an error, so a dependency shape it misreads is caught only
@@ -730,6 +730,8 @@ when xtask itself is reached.
 **Tests.** A changed member `Cargo.toml` under `--affected` selects `xtask`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md).
+
+**Built (review).** `affected_crates` adds `xtask` whenever a changed path is a `Cargo.toml` (a change to the workspace manifest already selects everything), so under `--affected` a changed member manifest always runs `the_workspace_manifests_read_as_cargo_reads_them`. That cross-check now calls `cargo metadata --no-deps --offline` (`server::local_metadata`), so it needs no network. The shapes the reader still misses are unchanged and stay caught by the cross-check if a member uses one. Test: `ci::tests::a_changed_manifest_selects_xtask`.
 
 ### BUILD-24 Test-only features never reach a shipped game build
 
@@ -754,7 +756,7 @@ passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-05 | todo |
+| P4m | XS | BUILD-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the BUILD-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B2.2). `check_layers_with`
 accepts an edge to a higher layer when it is listed in `peers` (the arm `(false, Some(edge))` at
@@ -765,6 +767,8 @@ different layers, in one place (`LayerMap::load` or a `LayerMap::check`) that bo
 **Tests.** A map with a peer across two layers is refused by both readers.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (layers).
+
+**Built (review).** `LayerMap::check` refuses a peer edge whose two crates are on different layers, and `LayerMap::from_ron` (so `load`) applies it. xtask's `check_layers_with` reports the same error first and accepts a peer edge only between crates on one layer, so the arm that let a peer reach a higher layer is gone and both readers apply one rule. Test: `layers::tests::a_peer_across_two_layers_is_refused_by_both_readers`.
 
 ### BUILD-26 No game content in the engine, checked by structure
 

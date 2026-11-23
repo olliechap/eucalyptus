@@ -51,8 +51,30 @@ the density field following them, layers in either order, bad payloads failing t
 (the asset pipeline has no processor trait yet), spawn point lists and visibility bits in
 `.mpopcap`, and a plugin that registers the kinds.
 
-**Still to do.** Everything that spawns or simulates: traffic (POP-02), the virtual store
-(POP-03), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
+**Built, in review (virtual store and coarse simulation, POP-03).** `VirtualAgentStore` holds
+every population member without an entity as a `VirtualAgent` record: a caller-chosen
+`AgentId`, kind, archetype, a seed from the world seed and the id, a `PopTier`, `VirtualFlags`
+(notable, on duty, in incident, parked), its position, an opaque `ActivityRef`, an errand
+cursor and its `VirtualMotion` (a dwell until a tick, or a trip with its depart and arrive ticks
+and an optional shared route), as columns by slot with an id index and a list per leaf cell in
+id order. `position_at` gives an agent's exact place at any tick. `VirtualSim` steps the
+records on the fixed tick from a timing wheel: an agent within `near_radius_m` of a source is
+due again one near period later (1 Hz), any other one far period later (0.1 Hz), so the work
+per tick is even. A dwell that ended asks the game's `VirtualPlanner` for an `Errand` (an `Rng`
+stream from the agent's seed and cursor, so order does not matter); a trip whose arrival passed
+puts the agent at its destination, timed from the arrival, not the step. Near trips take a
+route from a `CoarseRouter` (`LaneRouter`: nearest lanes and `LaneGraph::route`, thinned),
+cached per (kind, origin tile, destination tile) and shared by reference count, at most
+`routes_per_tick` built a tick; far trips and the rest go direct at a modelled speed. Per-agent
+work runs as job chunks, writes run in id order, so the result is the same at any worker count.
+Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact 1 Hz and
+0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
+tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
+shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
+nothing). Not built: congestion aggregates per lane (traffic, POP-02), schedules and places
+(POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
+
+**Still to do.** Everything that spawns or simulates: traffic (POP-02), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
 schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.

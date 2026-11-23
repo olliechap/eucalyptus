@@ -337,7 +337,8 @@ euc_f = []
         use std::path::Path;
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let metadata = crate::server::metadata(&root).unwrap();
+        // The members' own manifests, with no network (BUILD-23).
+        let metadata = crate::server::local_metadata(&root).unwrap();
         let workspace = read(&root.join("Cargo.toml")).unwrap();
         let mut checked = 0;
         for member in workspace_members(&workspace) {

@@ -12,7 +12,7 @@ use euc_agent_surface::{
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
     engine_registry, http_bind, http_session_idle_s, load_audit_settings, process_registry,
-    replay_calls, replay_grants, serve_registry, DevIssuer, HttpAuth, HttpServer, McpServer,
+    replay_calls, replay_grants, serve_registry_with, DevIssuer, HttpAuth, HttpServer, McpServer,
     ProcessConfig, StudioWatch, TokenSettings, HTTP_PATH,
 };
 
@@ -187,6 +187,10 @@ struct Maker {
     /// are one count however many HTTP sessions use it (MCP-27).
     ledger: TokenLedger,
     mode: TokenMode,
+    /// Process sessions' config, made once, so every registry shares its child budget and the
+    /// server runs at most `MAX_CHILDREN` session children however many HTTP sessions it has
+    /// (MCP-30).
+    processes: Option<euc_engine_mcp::ProcessConfig>,
 }
 
 enum TokenMode {
@@ -257,6 +261,7 @@ impl Maker {
             sealer: Arc::new(sealer),
             ledger: TokenLedger::new(),
             mode,
+            processes: euc_engine_mcp::ProcessConfig::for_server(root),
         })
     }
 
@@ -276,7 +281,8 @@ impl Maker {
     /// A served registry, with a token verifier and token when the arguments ask for one.
     fn make(&self) -> Result<Registry, String> {
         let mut registry =
-            serve_registry(&self.root, self.grants.clone()).map_err(|err| err.to_string())?;
+            serve_registry_with(&self.root, self.grants.clone(), self.processes.clone())
+                .map_err(|err| err.to_string())?;
         if let Some(audit) = registry.audit().cloned() {
             registry = registry.with_audit(audit.with_signer(self.sealer.clone()));
         }

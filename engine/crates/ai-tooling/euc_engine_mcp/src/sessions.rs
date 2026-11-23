@@ -35,7 +35,10 @@ use euc_kernel::SessionKernel;
 
 /// Session ticks per second. One `session_step` tick is 1/60 s of simulated time.
 pub const TICK_HZ: u32 = 60;
-/// Sessions open at once on one server, in this process and in children together.
+/// Sessions open at once on one registry, in this process and in children together. The cap is
+/// per registry: `serve --http` makes one for each MCP session (at most 32), so over HTTP it is
+/// per MCP session. The server-wide bound on session children is
+/// [`MAX_CHILDREN`](crate::process::MAX_CHILDREN), shared by every registry (MCP-30).
 pub(crate) const MAX_SESSIONS: usize = 8;
 /// Most live entities a session's world holds; `ecs_spawn` refuses past it.
 const MAX_ENTITIES: usize = 10_000;

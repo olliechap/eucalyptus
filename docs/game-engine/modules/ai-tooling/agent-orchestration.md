@@ -52,6 +52,8 @@
 
 **Done (provisional dependencies, AGENT-15, done).** `cargo run -p xtask -- plan --ready --allow-review` lists the `todo` work packages whose every dependency is `done`, or `review` on `origin/main`, with every status read from the ref through `git show` (so a status only on an unmerged branch never counts; `--ref` picks another ref), and names those provisional dependencies with the person-only checks (`Still open:` bullets starting `Person check:`) still open on them or their ancestors. `plan --file <ID> --allow-review` files the board task under the same rule and lists the provisional dependencies in its brief. `plan --accept-order` lists the `review` packages in dependency order, most dependents first, for a person to mark `done`, and holds back those whose dependency was reopened. `check-plan` reports a `done` package whose dependency is not `done`.
 
+**Done (gate evasion paths, AGENT-18, review).** Approval gates see code reached through `#[path]` and `include!`, cover the gate map and the people file, survive deep or huge source without aborting, fail closed on a half-removed workspace, and require the reviewed diff, not only its gates, at done.
+
 **Still to do.** The merge queue, post-merge rollback, and the orchestrator writing provenance trailers itself (they are read and checked, not written). A rule that every commit carries trailers waits for a person. Links to a task from collaboration (studio) changelist review, in the studio's repository. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
 
 ## Purpose and scope

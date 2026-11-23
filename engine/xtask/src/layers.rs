@@ -25,7 +25,12 @@ fn check_layers_with(
     map: &LayerMap,
 ) -> Result<(), String> {
     let layers: BTreeMap<&str, u8> = map.layers.iter().map(|(n, l)| (n.as_str(), *l)).collect();
-    let mut errors = Vec::new();
+    // The map's own rule first, as `LayerMap::load` applies it (BUILD-25).
+    let mut errors: Vec<String> = map
+        .check()
+        .err()
+        .map(|err| err.lines().map(str::to_string).collect())
+        .unwrap_or_default();
     let mut used_peers = Vec::new();
     for name in manifests.keys() {
         if !layers.contains_key(name.as_str()) {
@@ -56,7 +61,13 @@ fn check_layers_with(
                 (true, Some(_)) => errors.push(format!(
                     "{name} -> {dep} is listed as a peer but points down a layer"
                 )),
-                (false, Some(edge)) => used_peers.push(edge),
+                // `LayerMap::check` has refused a peer across layers, so this one joins two
+                // crates on one layer.
+                (false, Some(edge)) if to == from => used_peers.push(edge),
+                (false, Some(_)) => errors.push(format!(
+                    "{name} (L{from}) depends on {dep} (L{to}) up a layer; a peer edge cannot \
+                     allow that"
+                )),
                 (false, None) => errors.push(format!(
                     "{name} (L{from}) depends on {dep} (L{to}) without a downward or peer edge"
                 )),
@@ -150,6 +161,29 @@ mod tests {
     fn workspace_crates_only_depend_downward() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         check_layers(&root).unwrap();
+    }
+
+    /// BUILD-25: a peer across two layers is refused by both readers of the map.
+    #[test]
+    fn a_peer_across_two_layers_is_refused_by_both_readers() {
+        let text =
+            "(layers: {\"euc_math\": 0, \"euc_ecs\": 1}, peers: [(\"euc_math\", \"euc_ecs\")])";
+        let err = LayerMap::from_ron(text).unwrap_err();
+        assert!(err.contains("joins two layers"), "{err}");
+        let map = LayerMap::new(
+            &[("euc_math", 0), ("euc_ecs", 1)],
+            &[("euc_math", "euc_ecs")],
+        );
+        assert!(!map.allows("euc_math", "euc_ecs"));
+        let crates: BTreeMap<String, BTreeSet<String>> = [
+            ("euc_math".to_string(), ["euc_ecs".to_string()].into()),
+            ("euc_ecs".to_string(), BTreeSet::new()),
+        ]
+        .into_iter()
+        .collect();
+        let err = check_layers_with(&crates, &map).unwrap_err();
+        assert!(err.contains("joins two layers"), "{err}");
+        assert!(err.contains("up a layer"), "{err}");
     }
 
     #[test]

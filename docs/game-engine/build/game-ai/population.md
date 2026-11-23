@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review) |
+| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -12,9 +12,12 @@
 
 `euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the
 district map over world partition's leaf cells, spawn-tile capacity and the density field.
-Nothing spawns or simulates yet. Cooked district and capacity payloads stream with world
+Cooked district and capacity payloads stream with world
 partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload kinds fill the
-`DistrictMap` and `CapacityMap`. The other WPs are outlines. Settings: 18 keys, none live.
+`DistrictMap` and `CapacityMap`. The virtual store and its coarse simulation are POP-03
+(review): records for every member without an entity, stepped at 1 Hz near a source and
+0.1 Hz beyond, routed on the lane graph. Nothing spawns yet. The other WPs are outlines.
+Settings: 18 keys, none live.
 
 ## Work packages
 
@@ -291,9 +294,259 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-01 | todo |
+| P4 | M | POP-01, NAV-06 | review |
 
-**Scope.** Off-screen agents simulated at 1 Hz and 0.1 Hz. Gate: determinism test.
+**Goal.** Off-screen population exists as data. A `VirtualAgentStore` holds every member of the
+city that has no entity: its stable `AgentId`, kind, archetype, seed, tier, flags, position,
+current activity and motion, indexed by id and by leaf cell. A `VirtualSim` advances the
+records on the fixed tick: agents within `pop.tier_distances_m.virtual_near` of a source are
+stepped at `pop.virtual_hz_near` (1 Hz) and move along coarse routes; the rest are stepped at
+`pop.virtual_hz_far` (0.1 Hz) and only check whether their activity or trip has ended, jumping
+to the destination when the modelled ETA has passed. Each agent is stepped on its own slot of a
+timing wheel, so the work per tick is spread evenly. What an agent does next comes from a
+`VirtualPlanner` (a game's or schedules' — POP-08); routes come from a `CoarseRouter`, with
+a `LaneRouter` over navigation's `LaneGraph` for vehicles and pedestrians where lanes are
+loaded, cached per (kind, origin tile, destination tile) and shared. The result is the same for
+the same seed and inputs at any worker count. Nothing spawns (POP-04) and no traffic model runs
+(POP-02); both sit on this store.
+
+**Read first.** Module spec: What to build items 6 to 8, "Fidelity tiers", "Data flow per tick"
+(the `Virtual` set), "Virtual simulation", the API sketch (Identity and tiers, Virtual agents),
+Memory, invariants 1 and 6, POP-D1, POP-D3 and POP-D5. This build spec's POP-01. `Rng`,
+`HashRng` and `mix64` in `euc_math/src/lib.rs`; `JobSystem::parallel_chunks_mut` in
+`euc_kernel/src/scope.rs`; `LaneGraph::route`, `nearest_lane` and `LaneCost` in
+`euc_nav/src/lane.rs`, `LaneRoute` in `euc_nav/src/lane_follow.rs`; navigation spec's
+Integration points (population) and NAV-D7.
+
+**Change.**
+- `euc_population`: `src/agent.rs` (ids, tiers, flags, the logical `VirtualAgent`), `src/route.rs`
+  (`CoarsePoint`, `CoarseRouter`, `RouteCache`), `src/lane_router.rs` (`LaneRouter`),
+  `src/store.rs` (`VirtualAgentStore`), `src/virtual_sim.rs` (`VirtualSim`, `VirtualPlanner`),
+  `src/lib.rs`, `tests/virtual_sim.rs`, `tests/virtual_alloc.rs` (no harness), `AGENT.md`.
+- Dependencies `euc_kernel` (L0, the job system) and `euc_nav` (a peer at L3);
+  dev-dependency `euc_nav_build` (the lane router test cooks a road).
+- `layers.ron`: the peer edge `("euc_population", "euc_nav")`, which both specs name (population:
+  Depends on, Integration points; navigation: Used by, Integration points, NAV-D7). Traffic
+  (POP-02) needs the same edge for signals.
+- Module spec Implementation status, this WP, `progress.md` row and section 31.
+
+**API.**
+
+```rust
+// agent
+pub struct AgentId(pub u64);                 // stable across tiers, saves and network
+pub enum PopTier { Active, Reduced, Minimal, Virtual }
+pub struct ActivityRef(pub u32);             // opaque: a game's or POP-08's activity
+impl ActivityRef { pub const NONE: ActivityRef; }
+pub struct VirtualFlags(pub u8);             // NOTABLE, ON_DUTY, IN_INCIDENT, PARKED
+pub struct RouteId(pub u32);                 // a shared route in the store's RouteCache
+pub enum VirtualMotion {
+    Dwell { until_tick: u64 },               // at its activity
+    Travel { from: WorldPos, to: WorldPos, depart_tick: u64, arrive_tick: u64,
+             dwell_ticks: u64, route: Option<RouteId> },
+}
+pub struct VirtualAgent { pub id: AgentId, pub kind: AgentKind, pub archetype: ArchetypeId,
+    pub seed: u64, pub tier: PopTier, pub flags: VirtualFlags, pub pos: WorldPos,
+    pub activity: ActivityRef, pub cursor: u32, pub motion: VirtualMotion }
+impl VirtualAgent {
+    /// A dwelling agent at `pos` with the seed `agent_seed(world_seed, id)`.
+    pub fn new(id: AgentId, kind: AgentKind, archetype: ArchetypeId, world_seed: u64,
+        pos: WorldPos, activity: ActivityRef, until_tick: u64) -> Self;
+}
+pub fn agent_seed(world_seed: u64, id: AgentId) -> u64;
+
+// route
+pub struct CoarsePoint { pub pos: WorldPos, pub t_s: f32 }   // time from the route's start
+pub trait CoarseRouter {
+    /// A route for `kind` from `from` to `to` into `out` (cleared first), at least two points
+    /// with times rising from 0; false when there is none.
+    fn route(&mut self, kind: AgentKind, from: WorldPos, to: WorldPos,
+        out: &mut Vec<CoarsePoint>) -> bool;
+}
+pub struct NoRouter;                          // every trip is direct
+pub struct RouteCache { /* routes by (kind, from tile, to tile), reference counted */ }
+impl RouteCache {
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn points(&self, id: RouteId) -> Option<&[CoarsePoint]>;
+    pub fn refs(&self, id: RouteId) -> u32;
+    pub fn duration_s(&self, id: RouteId) -> f32;
+}
+
+// lane_router
+pub struct LaneRouter<'a> { /* graph, vehicle and pedestrian costs, point spacing */ }
+impl<'a> LaneRouter<'a> {
+    pub fn new(graph: &'a LaneGraph) -> Self;   // cars on car and bus lanes, people on sidewalks
+    pub fn with_costs(graph: &'a LaneGraph, vehicle: LaneCost, pedestrian: LaneCost) -> Self;
+}
+impl CoarseRouter for LaneRouter<'_> { /* nearest lanes, LaneGraph::route, thinned points */ }
+
+// store
+pub struct VirtualAgentStore { /* SoA columns by slot, id and cell indexes, RouteCache */ }
+impl VirtualAgentStore {
+    pub fn new(grid: GridDesc) -> Self;
+    pub fn insert(&mut self, agent: VirtualAgent) -> Result<(), PopulationError>;
+    pub fn remove(&mut self, id: AgentId) -> Option<VirtualAgent>;
+    pub fn get(&self, id: AgentId) -> Option<VirtualAgent>;
+    pub fn contains(&self, id: AgentId) -> bool;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn ids(&self) -> impl Iterator<Item = AgentId> + '_;              // ascending
+    pub fn in_cell(&self, cell: CellId) -> impl Iterator<Item = AgentId> + '_; // ascending
+    pub fn mark_notable(&mut self, id: AgentId) -> bool;
+    pub fn set_tier(&mut self, id: AgentId, tier: PopTier) -> bool;
+    /// Where the agent is at `tick`: along its route or trip, or where it dwells.
+    pub fn position_at(&self, id: AgentId, tick: u64) -> Option<WorldPos>;
+    /// The band of the agent's last virtual step.
+    pub fn band(&self, id: AgentId) -> Option<VirtualBand>;
+    pub fn routes(&self) -> &RouteCache;
+    /// A hash of every record in id order (routes by their points), for determinism checks.
+    pub fn state_hash(&self) -> u64;
+}
+
+// virtual_sim
+pub struct Errand { pub activity: ActivityRef, pub destination: WorldPos, pub dwell_s: f32 }
+pub trait VirtualPlanner: Sync {
+    /// What an agent whose activity has ended does next. `rng` is the agent's own stream for
+    /// its cursor, so the choice does not depend on which agents are stepped with it.
+    fn next_errand(&self, agent: &VirtualAgent, rng: &mut Rng) -> Errand;
+}
+pub struct VirtualSimConfig { pub tick_hz: u32, pub near_hz: f32, pub far_hz: f32,
+    pub near_radius_m: f64, pub routes_per_tick: u32, pub walk_speed_mps: f32,
+    pub drive_speed_mps: f32, pub detour_factor: f32 }
+pub enum VirtualBand { Near, Far }
+pub struct VirtualStats { pub stepped_near: u32, pub stepped_far: u32, pub live: u32,
+    pub errands: u32, pub arrivals: u32, pub routed: u32, pub routes_built: u32, pub direct: u32 }
+pub struct VirtualSim { /* config, timing wheel, scratch */ }
+impl VirtualSim {
+    pub fn new(config: VirtualSimConfig) -> Result<Self, PopulationError>;
+    pub fn config(&self) -> &VirtualSimConfig;
+    /// Steps the agents due at `tick` (every tick since the last step, at most one wheel turn).
+    pub fn step(&mut self, tick: u64, sources: &[WorldPos], store: &mut VirtualAgentStore,
+        planner: &impl VirtualPlanner, router: &mut impl CoarseRouter, jobs: Option<&JobSystem>);
+    pub fn periods(&self) -> (u64, u64);                // near and far, in ticks
+    pub fn stats(&self) -> VirtualStats;                 // of the last step
+}
+```
+
+`PopulationError` gains `DuplicateAgent(AgentId)`. `VirtualAgentStore` and `VirtualSim` are ECS
+resources for the plugin POP-04 adds.
+
+**Steps.**
+1. **Ids and records.** `AgentId` is a `u64` the caller chooses (POP-04 hands them out; POP-08
+   regenerates non-notable agents with the same ids from seeds, POP-D5). `agent_seed` mixes the
+   world seed and the id, so an agent's appearance and schedule do not depend on when it was
+   made. Times are fixed-tick numbers, so a trip's progress is exact.
+2. **Store.** Columns by slot with a free list; `BTreeMap<AgentId, slot>` for lookups and id
+   order; per leaf cell (slab 0) a list of slots in id order, updated when an agent's stored
+   position crosses a cell edge (empty lists are kept, so a warm city does not allocate).
+   Removing an agent releases its route. A slot carries a generation, so the sim's wheel drops
+   entries for agents that went. Insert refuses an id already present and a non-finite position.
+3. **Routes.** A trip in the near band asks the router once per (kind, origin spawn tile,
+   destination spawn tile); agents with the same key share the cached points, counted by
+   reference, and a route nobody uses is freed (its vector kept for the next). The agent snaps
+   to the route's ends (at most a tile away, out of every player's sight, since virtual agents
+   are beyond the minimal tier). At most `routes_per_tick` routes are built a tick; trips past
+   that, trips in the far band and trips the router refuses go direct: a straight line at
+   `walk_speed_mps` or `drive_speed_mps` stretched by `detour_factor`.
+4. **`LaneRouter`.** Nearest lane of the kind's mask to each end (vehicles: car and bus;
+   pedestrians: sidewalk), `LaneGraph::route`, and the path's points thinned to one every 20 m
+   at least, timed at each point's speed limit. It works where lanes are loaded; elsewhere
+   trips go direct. Population still does not pathfind (invariant 6).
+5. **Timing wheel.** Periods in ticks: `round(tick_hz / near_hz)` and `round(tick_hz / far_hz)`
+   (at least the near period); the wheel has one bucket per tick of the far period. A new agent
+   is first due within one near period, at a phase from its id, so a city made in one tick
+   spreads over the wheel. After each step an agent is due one period later by its band, which
+   is set by its ground distance to the nearest source at that step. A step catches up over
+   every tick since the last, at most one turn of the wheel.
+6. **Step.** The due agents, sorted by id, are stepped in two passes. Parallel (job chunks, or
+   inline without a job system): each agent's next state from its record, the tick, its band
+   and the planner, with an `Rng` stream from its seed and cursor; a dwell that ended asks the
+   planner for an errand, a trip whose arrival passed puts the agent at its destination and
+   starts its dwell, at most eight such changes a step. Serial, in id order: route requests
+   (budget, cache), writes into the store, cell moves and rescheduling. Agents in a live tier
+   are only rescheduled: their entity owns them (POP-04).
+7. **No allocation once warm** with direct trips: scratch vectors, wheel buckets and cell lists
+   keep their capacity.
+
+**Tests.** In `src/store.rs`: `insert_get_remove_round_trip`, `insert_refuses_duplicates_and_bad_positions`,
+`cells_list_their_agents_in_id_order`, `position_follows_the_trip_and_its_route`,
+`removing_an_agent_frees_its_route`. In `src/route.rs`: `routes_are_shared_by_key_and_freed_when_unused`.
+In `src/lane_router.rs`: `lane_router_follows_the_road` (a cooked two-way road with sidewalks:
+car route along the road, pedestrian route on the sidewalk, no route off the network, times
+rising at the speed limit). In `src/virtual_sim.rs`: `config_refuses_bad_rates`,
+`periods_follow_the_rates`. In `tests/virtual_sim.rs`: `near_agents_step_at_1_hz_and_far_agents_at_0_1_hz`
+(exact step counts per agent over 60 s), `bands_follow_the_sources`,
+`far_agents_jump_to_their_destination_when_the_eta_passes`,
+`near_agents_move_along_their_routes`, `route_budget_sends_the_rest_direct`,
+`live_tiers_are_left_alone`, `removed_and_reinserted_agents_are_stepped_once`,
+`virtual_sim_is_deterministic_across_worker_counts` (the gate: 2,000 agents, 10,000 ticks, a
+moving source, a grid router; inline, two and five workers and the shuffle mode give the same
+`state_hash` at every 1,000th tick; another seed gives another). `tests/virtual_alloc.rs`: a warm
+step allocates nothing.
+
+**Settings.** None become live: `pop.virtual_hz_near`, `pop.virtual_hz_far` and
+`pop.tier_distances_m.virtual_near` reach `VirtualSimConfig` once the plugin reads them (POP-04).
+
+**Done when.** `cargo test -p euc_population`; `cargo run -p xtask -- check-deps`, `check-server`,
+`check-settings`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** No `HashMap` or `HashSet`; no wall clock; randomness only from per-agent seeded
+streams. The determinism test fails if the result depends on the worker count or job order.
+Virtual agents get no entity and no `Brain` (invariant 1). The step never pathfinds itself.
+
+
+**Built (review).** As above, with every listed test, on branch `claude/p4-pop-tiers`.
+Provisional on: POP-01 (review) and NAV-06 (review; `LaneRouter` reads `LaneGraph::route` and
+`nearest_lane`), carrying their person checks. Choices made here, for a person to confirm:
+- **The caller chooses `AgentId`s** (a `u64`); the store refuses duplicates. POP-04 hands ids
+  out and POP-08 regenerates non-notable agents under the same ids, so the store does not mint
+  them. `AgentId` is not `Reflect` (reflection has no `u64`); the logical `VirtualAgent` and
+  `VirtualMotion` are plain data for now.
+- **Times are fixed-tick numbers** and a trip's place follows from its depart and arrive ticks,
+  so a far agent checked every 10 s is exactly where a 1 Hz agent would be, and arrivals and
+  errands are timed from when the dwell or trip ended, not from when the step noticed.
+  `MAX_CHANGES_PER_STEP` (8) bounds how many ends one step catches up on.
+- **A timing wheel**, one bucket per tick of the far period, with entries stamped by slot
+  generation: per-tick work is the due agents only, a removed agent's entry is dropped, and new
+  agents are spread over their first near period by a hash of the id. The band (near within
+  `near_radius_m` of any source, ground distance) is decided at each step, so an agent that a
+  source approaches turns near within one far period (10 s): at 1.5 km that leaves 1.1 km before
+  the minimal tier, enough for 110 m/s.
+- **Planner and router are traits** the caller supplies: `VirtualPlanner` (errands, `Sync`, called
+  in parallel with the agent's own `Rng` stream from seed and cursor) stands in for schedules and
+  places (POP-08); `CoarseRouter` keeps pathfinding in navigation (invariant 6). `LaneRouter`
+  routes vehicles on car and bus lanes and pedestrians on sidewalks where lanes are loaded, timed
+  at the limits (pedestrians at 1.4 m/s at most) and thinned to points 20 m apart.
+- **Routes are cached per (kind, origin spawn tile, destination spawn tile)** and shared by
+  reference count, not stored per agent: a route's points cost one copy however many agents take
+  it. The agent snaps to the route's ends (at most a tile away, never in sight: virtual agents are
+  past the minimal tier). The module spec's per-(district, district) cache is coarser than a
+  route can be; the tile key keeps routes true. At most `routes_per_tick` (4) are built a tick;
+  far trips, trips past the budget and trips with no route go direct: straight distance × 1.3 at
+  10 m/s driving or 1.4 m/s walking (`VirtualSimConfig` fields; not settings, since they model
+  a city, not a player choice).
+- **Two passes for determinism at any worker count:** per-agent outcomes in job chunks of 64
+  (pure: record, tick, band, planner), then routes, writes, cell moves and rescheduling in id
+  order. `euc_kernel`'s `JobSystem` is optional; without it the same code runs inline.
+- **The store keeps live agents' records** (`set_tier`); the sim only reschedules them at the
+  far rate, so a demoted agent resumes from its record. POP-04 writes the record back on demotion.
+- **New dependencies:** `euc_kernel` (L0) and `euc_nav` (an L3 peer: the edge
+  `("euc_population", "euc_nav")` in `layers.ron`, which traffic also needs);
+  `euc_nav_build` as a dev-dependency only.
+
+Still open:
+- Person check: the architect's approval for the `engine/layers.ron` peer edge
+  `("euc_population", "euc_nav")`, a protected area.
+- Person check: the choices above, chiefly routes cached by tile pair with agents snapping to
+  their ends, far agents moving on a straight line between checks, and the direct-trip speeds.
+- Not built: per-lane congestion aggregates from virtual traffic (POP-02), schedules, places and
+  home/work (POP-08), notable-agent memory (POP-08), the 64-byte SoA record (POP-09; a record is
+  about 180 bytes with its indexes now), re-routing a near trip that started direct, and a plugin that runs the
+  sim and reads `pop.virtual_hz_near`, `pop.virtual_hz_far` and
+  `pop.tier_distances_m.virtual_near` (POP-04).
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed there; the gate ran with `--allow-missing deny`.
 
 **Spec.** Task slicing step 3.
 

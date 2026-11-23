@@ -269,8 +269,9 @@ fn miri_installed() -> bool {
 }
 
 /// Whether the change since `base` touches `euc_memory`, `euc_kernel` (whose scoped jobs erase a
-/// lifetime, KERN-03) or the Miri pin, so the Miri step may not be skipped (MEM-10 review, R4). Uncommitted changes count. When git cannot tell, it must
-/// run.
+/// lifetime, KERN-03), `euc_ecs`'s chunk storage (ECS-29) or the Miri pin, so the Miri step may
+/// not be skipped (MEM-10 review, R4). Uncommitted changes count. When git cannot tell, it must
+/// run. The decision is [`miri_required_by`], over what git said.
 fn miri_required(base: &str) -> bool {
     let git = |args: &[&str]| {
         std::process::Command::new("git")
@@ -285,16 +286,33 @@ fn miri_required(base: &str) -> bool {
         return true;
     };
     let fork = fork.trim();
-    let Some(files) = git(&["diff", "--name-only", fork]) else {
+    let files = git(&["diff", "--name-only", fork]);
+    let pin = git(&["diff", fork, "--", "xtask/src/main.rs"]);
+    miri_required_by(files.as_deref(), pin.as_deref())
+}
+
+/// Paths whose change makes the Miri step required: the allocator, the kernel's scoped jobs,
+/// and `euc_ecs`'s chunk storage, the only `unsafe` under the ECS (ECS-29).
+const MIRI_PATHS: &[&str] = &[
+    "engine/crates/core/euc_memory/",
+    "engine/crates/core/euc_kernel/src/",
+    "engine/crates/core/euc_ecs/src/chunk.rs",
+    "engine/crates/core/euc_ecs/src/storage.rs",
+];
+
+/// [`miri_required`]'s decision over the changed files (`git diff --name-only`) and xtask's
+/// `main.rs` diff, each `None` when git could not give it: then it must run (MEM-17).
+fn miri_required_by(files: Option<&str>, pin_diff: Option<&str>) -> bool {
+    let Some(files) = files else {
         return true;
     };
-    if files.lines().any(|f| {
-        f.starts_with("engine/crates/core/euc_memory/")
-            || f.starts_with("engine/crates/core/euc_kernel/src/")
-    }) {
+    if files
+        .lines()
+        .any(|f| MIRI_PATHS.iter().any(|path| f.starts_with(path)))
+    {
         return true;
     }
-    git(&["diff", fork, "--", "xtask/src/main.rs"]).is_none_or(|diff| {
+    pin_diff.is_none_or(|diff| {
         diff.lines().any(|l| {
             (l.starts_with('+') || l.starts_with('-')) && l.contains("MIRI_TOOLCHAIN: &str")
         })
@@ -307,11 +325,12 @@ fn miri_install_hint() -> String {
 }
 
 /// Runs `euc_memory`'s library tests under Miri on [`MIRI_TOOLCHAIN`], the only check that sees
-/// the global allocator's header arithmetic go wrong, and then `euc_kernel`'s scoped-job tests
+/// the global allocator's header arithmetic go wrong, then `euc_kernel`'s scoped-job tests
 /// (every test in `scope.rs`, and `scopes_work_in_every_mode`), whose jobs borrow the caller's
-/// stack through an erased lifetime (KERN-03). With that Miri missing it fails when the change since `--base`
-/// (default `origin/main`) touches `euc_memory`, `euc_kernel` or the pin, and otherwise says it
-/// did not run; `ci` records that as a skipped step.
+/// stack through an erased lifetime (KERN-03), then `euc_ecs`'s chunk tests (ECS-29). With that
+/// Miri missing it fails when the change since `--base` (default `origin/main`) touches one of
+/// [`MIRI_PATHS`] or the pin, and otherwise says it did not run; `ci` records that as a skipped
+/// step.
 fn miri(args: Vec<String>) {
     let mut base = "origin/main".to_string();
     let mut args = args.into_iter();
@@ -358,6 +377,14 @@ fn miri(args: Vec<String>) {
     .is_ok_and(|status| status.success());
     if !ok {
         eprintln!("ci: euc_kernel's scoped jobs failed under Miri");
+        std::process::exit(1);
+    }
+    // `chunk.rs` is the only `unsafe` under the ECS (ECS-29).
+    let ok = miri_cargo(&["miri", "test", "-p", "euc_ecs", "--lib", "--", "chunk::"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_ecs's chunk storage failed under Miri");
         std::process::exit(1);
     }
 }
@@ -910,4 +937,43 @@ fn starter_check(args: Vec<String>) {
 
 fn workspace_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[cfg(test)]
+mod miri_tests {
+    use super::miri_required_by;
+
+    /// MEM-17: the Miri step's skip-or-fail rule.
+    #[test]
+    fn the_miri_step_is_required_for_its_paths_the_pin_and_an_unknown_diff() {
+        let none = Some("");
+        for file in [
+            "engine/crates/core/euc_memory/src/global.rs",
+            "engine/crates/core/euc_kernel/src/scope.rs",
+            "engine/crates/core/euc_ecs/src/chunk.rs",
+            "engine/crates/core/euc_ecs/src/storage.rs",
+        ] {
+            assert!(miri_required_by(Some(file), none), "{file}");
+        }
+        let pin = "-const MIRI_TOOLCHAIN: &str = \"nightly-a\";\n+const MIRI_TOOLCHAIN: &str = \"nightly-b\";\n";
+        assert!(miri_required_by(
+            Some("engine/xtask/src/main.rs"),
+            Some(pin)
+        ));
+        // Unrelated changes, and a kernel test outside `src/`, may skip it.
+        for file in [
+            "docs/game-engine/modules/core/memory.md",
+            "engine/crates/core/euc_ecs/src/world.rs",
+            "engine/crates/core/euc_kernel/tests/frame.rs",
+        ] {
+            assert!(!miri_required_by(Some(file), none), "{file}");
+        }
+        assert!(!miri_required_by(
+            Some("engine/xtask/src/main.rs"),
+            Some("+// a comment\n")
+        ));
+        // When git fails, it must run.
+        assert!(miri_required_by(None, none));
+        assert!(miri_required_by(Some("README.md"), None));
+    }
 }

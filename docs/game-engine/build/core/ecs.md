@@ -1805,7 +1805,7 @@ overrides may add components, and WPART-13 may record removals.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
 `unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
@@ -1815,6 +1815,8 @@ test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src
 **Tests.** The Miri step runs the chunk tests when `chunk.rs` changes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
+
+**Built (review).** `cargo run -p xtask -- miri` also runs `cargo miri test -p euc_ecs --lib -- chunk::`, and a change to `euc_ecs/src/chunk.rs` or `storage.rs` makes the step required (MEM-17's `MIRI_PATHS`), so with Miri missing it fails. Test: the same `miri_tests` case covers both paths; the chunk tests pass under the pinned Miri in this container.
 
 ### ECS-30 ECS hard-limit misses: fix or restate
 
