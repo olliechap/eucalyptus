@@ -9,6 +9,7 @@ thread_local! {
     static ACK_DELAY_ALLOWANCE_OFF: Cell<bool> = const { Cell::new(false) };
     static ROUTE_RULE_OFF: Cell<bool> = const { Cell::new(false) };
     static SEED_DOUBT_OFF: Cell<bool> = const { Cell::new(false) };
+    static SEED_CAP_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -67,4 +68,16 @@ pub fn set_seed_doubt_off(off: bool) {
 
 pub(crate) fn seed_doubt_off() -> bool {
     SEED_DOUBT_OFF.with(Cell::get)
+}
+
+/// Restores the seed in doubt as J9 had it on this thread (`true`), or turns it back off: the
+/// unit RTO is not capped at `max(3 L, 200 ms)` before the first data sample, and that sample
+/// is smoothed with the seed instead of replacing it (J10, J13). Only for the pin proofs that
+/// show what J10 moved.
+pub fn set_seed_cap_off(off: bool) {
+    SEED_CAP_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn seed_cap_off() -> bool {
+    SEED_CAP_OFF.with(Cell::get)
 }

@@ -321,8 +321,8 @@ pub struct Congestion {
     last_route_change: Option<NetInstant>,
     /// No further cut before this: the samples of one round trip read one queue (TRAN-25).
     cut_hold_until: Option<NetInstant>,
-    /// How far apart cuts are spaced: the connection's `srtt`, at most the supported round
-    /// trip (J8). Zero until the connection sets it.
+    /// How far apart cuts are spaced: the connection's `srtt` or newest sample, at most the
+    /// supported round trip (J8, J11). Zero until the connection sets it.
     cut_spacing_us: u64,
     cuts_held: u64,
     route_changes: u64,
@@ -472,8 +472,8 @@ impl Congestion {
         self.route_changes += 1;
     }
 
-    /// Spaces cuts `us` apart: the connection's `srtt`, capped at the supported round trip
-    /// (TRAN-25, J8).
+    /// Spaces cuts `us` apart: the connection's `srtt` or its newest sample, whichever is
+    /// longer, capped at the supported round trip (TRAN-25, J8, J11).
     pub fn set_cut_spacing(&mut self, us: u64) {
         self.cut_spacing_us = us;
     }

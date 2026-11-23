@@ -3541,6 +3541,45 @@ mod tests {
         (over, srtt)
     }
 
+    /// J9: after a resend the seed is the interval [L, U]: `srtt = U`, `rttvar = (U - L) / 2`
+    /// at least `min_rto / 4`; with L = U the doubt is the floor alone. J10: until the first
+    /// data sample the unit RTO is at most `max(3 L, 200 ms)`; an exact seed is never capped.
+    #[test]
+    fn a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let conn = server.connection_mut(sid).unwrap();
+        let ms = |v: u64| t0.add_millis(v);
+        let floor = conn.test_min_rto_us() / 4;
+        // Sent at 0, 100, 200 and 300 ms; answered at 600: U = 600, L = 300.
+        let (srtt, rttvar, rto) = conn.test_seed_fresh(ms(0), ms(300), ms(600), false);
+        assert_eq!(srtt, 600_000.0);
+        assert_eq!(rttvar, 150_000.0);
+        assert_eq!(rto, 900_000, "min(600 + 4 x 150, max(3 x 300, 200)) ms");
+        // L = U: no doubt beyond the floor.
+        let (srtt, rttvar, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(120), false);
+        assert_eq!((srtt, rttvar as u64), (120_000.0, floor));
+        // The RTO also allows for the peer's ack delay seen so far (TRAN-26).
+        assert!((120_000 + 4 * floor..=360_000).contains(&rto), "{rto}");
+        // Heavy loss: U = 600, L = 60. The seed alone would wait out the 1 s cap.
+        let (srtt, _, rto) = conn.test_seed_fresh(ms(0), ms(540), ms(600), false);
+        assert_eq!(srtt, 600_000.0);
+        assert_eq!(rto, 200_000, "max(3 x 60, 200) ms");
+        // The first data sample replaces the seed and ends the cap (J13): the estimator starts
+        // from it, and a later seed in doubt cannot cap it again.
+        conn.test_data_sample(60_000);
+        assert_eq!(conn.test_srtt_us(), 60_000.0);
+        conn.test_data_sample(60_000);
+        assert_eq!(
+            conn.test_srtt_us(),
+            60_000.0,
+            "smoothed, not replaced, once"
+        );
+        // An exact seed is never capped.
+        let (srtt, _, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(600), true);
+        assert_eq!(srtt, 600_000.0);
+        assert_eq!(rto, 1_000_000, "3 x 600 ms under the 1 s cap");
+    }
+
     #[test]
     fn the_supported_round_trip_is_judged_on_the_least_round_trip() {
         // F2: every fifth sample is 790 ms and the rest 900, so `srtt` stays above 800 ms while

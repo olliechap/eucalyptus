@@ -1280,6 +1280,20 @@ fn with_the_route_rule_off_the_payloads_are_as_before_tran_25() {
     assert_eq!(by_value, [PINNED[0], PINNED[2]]);
 }
 
+/// J10's pin proof: with the cap on a seed in doubt off (and TRAN-25's route rule), every
+/// digest is J9's.
+#[test]
+fn with_the_seed_cap_off_the_payloads_are_as_before_j10() {
+    let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_seed_cap_off,
+        euc_transport::faults::set_route_rule_off,
+    ]);
+    println!("before J10: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, BEFORE_J10);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_J10);
+    assert_eq!(by_value, [BEFORE_J10[0], BEFORE_J10[2]]);
+}
+
 /// J9's pin proof: with the seed's doubt off (and TRAN-25's route rule), every digest is the
 /// one before it.
 #[test]
@@ -1376,13 +1390,30 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// before the first data sample is shorter and units resend sooner.
 /// `with_the_seed_doubt_off_the_payloads_are_as_before_j9` reproduces the digests before it; R5
 /// and R6 were re-run against the new pins (`ci-logs/p4m/tran25-pins.log`).
+///
+/// J10 and J13 changed all three on purpose, through transport's timing only: while the seed is
+/// in doubt the unit RTO is at most `max(3 L, 200 ms)`, and the first data sample replaces the
+/// seed, so units lost early resend sooner. TRAN-25's spacing on the newest sample (J11) moved
+/// none. `with_the_seed_cap_off_the_payloads_are_as_before_j10` reproduces J9's digests; R5 and
+/// R6 were re-run against the new pins (`ci-logs/p4m/tran25-pins.log`).
 const PINNED: [u64; 3] = [
+    0xe4f1_51b4_8f32_6acb,
+    0xd9e0_1dd8_39c5_78f2,
+    0xc630_9a66_a36c_8fab,
+];
+/// The digests with REPL-33's rule off.
+const RULE_OFF: [u64; 3] = [
+    0x4a42_fa2c_c997_288b,
+    0xd9e0_1dd8_39c5_78f2,
+    0xcf4d_2195_cc03_8c9c,
+];
+/// `PINNED` and `RULE_OFF` before J10 (J9's pins).
+const BEFORE_J10: [u64; 3] = [
     0x8441_c880_e123_f94f,
     0x6852_21d5_49c9_2df3,
     0xece2_de37_8400_51a9,
 ];
-/// The digests with REPL-33's rule off.
-const RULE_OFF: [u64; 3] = [
+const RULE_OFF_BEFORE_J10: [u64; 3] = [
     0x788f_e052_3906_0531,
     0x6852_21d5_49c9_2df3,
     0xa0a9_c12e_e9ef_ac37,

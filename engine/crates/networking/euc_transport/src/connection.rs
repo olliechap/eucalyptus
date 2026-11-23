@@ -62,6 +62,15 @@ fn handshake_seed_off() -> bool {
     }
     false
 }
+/// Whether J10's cap on a seed in doubt is off on this thread (`faults::set_seed_cap_off`);
+/// always `false` without the `test-faults` feature.
+fn seed_cap_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::seed_cap_off() {
+        return true;
+    }
+    false
+}
 /// Whether J9's seed doubt is off on this thread (`faults::set_seed_doubt_off`); always
 /// `false` without the `test-faults` feature.
 fn seed_doubt_off() -> bool {
@@ -326,6 +335,9 @@ pub struct Connection {
     msg_base: u64,
     msg_states: VecDeque<MsgState>,
     rtt: RttEstimator,
+    /// `L`, the lower end of a handshake seed in doubt (J9), until the first data sample: it
+    /// caps the unit RTO meanwhile (J10).
+    seed_lower_us: Option<u64>,
     cc: Congestion,
     budget: u32,
     bucket: f64,
@@ -476,6 +488,7 @@ impl Connection {
             // 16,384th message (TRAN-12).
             msg_states: VecDeque::with_capacity(MESSAGE_STATES),
             rtt: RttEstimator::default(),
+            seed_lower_us: None,
             budget,
             bucket: 0.0,
             last_bucket: None,
@@ -657,6 +670,7 @@ impl Connection {
             let floor = u64::from(self.config.min_rto_ms) * 1000 / 4;
             self.rtt
                 .seed_bound(rtt, (rtt.saturating_sub(lower) / 2).max(floor));
+            self.seed_lower_us = Some(lower);
         }
     }
 
@@ -672,6 +686,40 @@ impl Connection {
             })
     }
 
+    /// Forgets every round-trip sample, then seeds from a handshake as [`Self::seed_rtt`]
+    /// does: `srtt`, `rttvar` and the unit RTO after it.
+    #[cfg(test)]
+    pub(crate) fn test_seed_fresh(
+        &mut self,
+        sent: NetInstant,
+        last: NetInstant,
+        at: NetInstant,
+        once: bool,
+    ) -> (f64, f64, u64) {
+        self.rtt = RttEstimator::default();
+        self.seed_lower_us = None;
+        self.seed_rtt(at, sent, last, at, once);
+        (
+            self.rtt.srtt_us(),
+            self.rtt.rttvar_us(),
+            self.unit_rto_us(at),
+        )
+    }
+
+    /// Takes one data sample of `rtt_us`, as an ack would.
+    #[cfg(test)]
+    pub(crate) fn test_data_sample(&mut self, rtt_us: u64) {
+        if self.seed_lower_us.take().is_some() {
+            self.rtt = RttEstimator::default();
+        }
+        self.rtt.sample(rtt_us);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_min_rto_us(&self) -> u64 {
+        u64::from(self.config.min_rto_ms) * 1000
+    }
+
     #[cfg(test)]
     pub(crate) fn test_srtt_us(&self) -> f64 {
         self.rtt.srtt_us()
@@ -685,11 +733,18 @@ impl Connection {
     }
 
     /// A reliable unit's resend timeout: `srtt + 4 × rttvar` and the peer's largest recent ack
-    /// delay (TRAN-26), under the estimator's 1 s cap.
+    /// delay (TRAN-26), under the estimator's 1 s cap. While the round trip is only a
+    /// handshake seed in doubt, it is at most `max(3 L, 200 ms)`, the RTO before TRAN-24 at
+    /// least, so a lost first message under loss is not held to the seed's (J10). The loss limit
+    /// is built on it, so it stays at or above it (J4.2).
     fn unit_rto_us(&self, now: NetInstant) -> u64 {
         let min_rto = u64::from(self.config.min_rto_ms) * 1000;
         let rto = self.rtt.rto_us(min_rto);
-        (rto + self.peer_ack_delay.max(now).unwrap_or(0)).min(rto.max(1_000_000))
+        let rto = (rto + self.peer_ack_delay.max(now).unwrap_or(0)).min(rto.max(1_000_000));
+        match self.seed_lower_us {
+            Some(lower) if !seed_cap_off() => rto.min((3 * lower).max(200_000)),
+            _ => rto,
+        }
     }
 
     /// How old an unacked packet is before it is declared lost: the unit timeout and twice the
@@ -1520,10 +1575,20 @@ impl Connection {
         // older than the connection's timeout (C3).
         if newest && at >= sent_at && at.since(sent_at) <= self.timeout_us {
             let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
+            // A seed in doubt is a bound, not a measurement: the first data sample replaces it,
+            // as a first sample starts the estimator (J10). An exact seed is smoothed as usual.
+            if self.seed_lower_us.take().is_some() && !seed_cap_off() {
+                self.rtt = RttEstimator::default();
+            }
             self.rtt.sample(rtt);
             let losses = self.real_losses();
-            self.cc
-                .set_cut_spacing((self.rtt.srtt_us() as u64).min(MAX_SUPPORTED_RTT_US));
+            // J8, J11: a round trip apart, by `srtt` or the newest sample when a step has left
+            // `srtt` behind, at most the supported round trip.
+            self.cc.set_cut_spacing(
+                (self.rtt.srtt_us() as u64)
+                    .max(rtt)
+                    .min(MAX_SUPPORTED_RTT_US),
+            );
             self.cc.on_rtt(now, rtt, losses);
             // Judged on the path's least round trip over congestion control's window, not on
             // `srtt`: queuing, jitter and the peer's tick lift `srtt` a few milliseconds over

@@ -460,14 +460,8 @@ impl Session {
     }
 
     /// Steps until every client's `Hello` has passed both ways.
-    ///
-    /// At most 250 ticks. At 30% loss each way (`heavy_loss`) a lost handshake response makes
-    /// the handshake's seed a bound (TRAN-24, J9): `U` from the first response is up to 600 ms
-    /// against a 60 ms route, so the RTO before the first data sample is about the 1 s cap and
-    /// a lost first `Hello` is resent late. The slowest of the 288 runs connects in 224 ticks
-    /// (116 with no seed after a resend). The bound is the reviewer's to set.
     pub fn connect_all(&mut self) {
-        for _ in 0..250 {
+        for _ in 0..200 {
             if self.clients.iter().all(|c| c.core.server_tick().is_some())
                 && self.server.core.clients().count() == self.clients.len()
             {
