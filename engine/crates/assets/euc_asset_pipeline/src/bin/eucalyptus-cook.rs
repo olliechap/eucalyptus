@@ -402,10 +402,10 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    if !BUILT_IN.contains(&command.as_str()) {
-        if let Some(code) = external(&command, &all[1..]) {
-            return code;
-        }
+    if !BUILT_IN.contains(&command.as_str())
+        && let Some(code) = external(&command, &all[1..])
+    {
+        return code;
     }
     let args = match parse(&all[1..]) {
         Ok(args) => args,
