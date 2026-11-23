@@ -1,0 +1,41 @@
+[package]
+name = "euc_world_render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = true
+
+[dependencies]
+euc_asset_db = { workspace = true }
+# The proxy mesh is a cooked mesh (`MSH2`).
+euc_asset_pipeline = { workspace = true }
+# The descriptor's impostors draw through geometry's `Impostors` (GEOM-16).
+euc_geometry = { workspace = true }
+euc_math = { workspace = true }
+euc_reflect = { workspace = true }
+euc_renderer = { workspace = true }
+euc_rhi = { workspace = true }
+euc_world = { workspace = true }
+
+[dev-dependencies]
+# Proxies cooked from generated boxes, and the manifest they stream from.
+euc_world_cook = { workspace = true }
+# A baked impostor for the descriptor's placements.
+euc_geometry_build = { workspace = true }
+euc_geometry_format = { workspace = true }
+# PNG goldens and FLIP.
+euc_verify = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# euc_world_render is a client crate: it never runs on the fixed tick of a server, so the
+# determinism lints in clippy.toml do not apply to it.
+disallowed_methods = "allow"
+disallowed_types = "allow"

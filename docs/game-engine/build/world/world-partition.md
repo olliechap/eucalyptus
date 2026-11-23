@@ -3013,7 +3013,7 @@ re-cooks), or write each value with `encode_versioned` and migrate on load.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09, GEOM-16 | in_progress |
+| P4 | M | WPART-09, GEOM-16 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-09 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B7). A client render
 feature that draws `HlodRuntime::shown()`: the proxy mesh through geometry and the descriptor's
@@ -3041,7 +3041,7 @@ interpolation factor). `euc_terrain_render` (a world module's render crate).
   `src/proxies.rs` (the CPU side: `HlodProxies`, `HlodAssets`), `src/feature.rs`
   (`HlodFeature` and its WGSL), `tests/hlod.rs`, `tests/goldens/*.png`.
 - `engine/Cargo.toml` (member, workspace dependency), `layers.ron` (layer 3, the three peer
-  edges), a budgets baseline for the new crate.
+  edges); a budgets baseline if a budget row names the crate (none does yet).
 - `world-partition.settings.ron`: `world.hlod_draw` (new, live).
 - Module spec Crate(s) and Implementation status; geometry spec Used by; `progress.md`.
 
@@ -3116,6 +3116,56 @@ generated boxes; GPU tests return early without an adapter).
 
 **Review.** That `euc_world` gained no render type and geometry no world type; that a proxy and
 its impostors fade with one opacity; that the G-buffer a proxy writes is the standard model's.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+**Built (review).** As above, in the new client crate `euc_world_render` (`src/proxies.rs`,
+`src/feature.rs`, `tests/hlod.rs`, eight PNGs in `tests/goldens/`). Measured on lavapipe: a level 1
+proxy against the eight houses it stands for, drawn as GPU scene instances with the same two
+materials, covers the same pixels (IoU 1.000 over 597) and differs by 0.23 of 255 on average where
+both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
+- Provisional on: WPART-09 (done), GEOM-16 (review: the `Impostors` API this feature places
+  through).
+- **Where it lives.** A crate of its own, as `euc_terrain_render` is terrain's: `euc_world` is
+  shared (a dedicated server links it) and stays free of render types, and geometry must not learn
+  about cells. The crate has three peer edges (`euc_world`, `euc_geometry`, `euc_renderer`) and
+  nothing depends on it; `check-server` passes. `euc_world` is unchanged: `shown`, `desc`,
+  `mesh_bytes` and the grid were already public.
+- **The proxy mesh is drawn by the feature's own G-buffer pass**, not as GPU scene instances. The
+  scene has no per-instance screen-door fade, and adding one changes the G-buffer shaders every
+  mesh draws with; a pass of its own fades with the impostors' exact threshold, so a proxy and its
+  impostors dissolve as one. The cost is no GPU culling and no shadows for proxy meshes: CPU
+  culling per view is cheap at the counts HLOD shows (one proxy per region, tens to hundreds),
+  and a proxy is far from every camera that draws it.
+- **Materials are constants.** The cook writes no material atlas yet (v2), so `HlodAssets::material`
+  gives each submesh the base colour, roughness, metallic, occlusion and emission of its material;
+  a game answers from its material assets. The default is the renderer's default material.
+- **The opacity between ticks.** `sync` keeps each proxy's opacity at the last two ticks and
+  `set_alpha` (the kernel's `Time::alpha`) draws the linear mix. A proxy that leaves `shown()`
+  keeps one more tick at 0, so the last step of its fade-out is interpolated too, and is then
+  dropped with its impostor group. A proxy that comes in starts from 0.
+- **Impostors** are placed with `ImpostorPlacement::from_parts` from the cell's HLOD origin, one
+  group per proxy keyed by the cell's bits. An impostor whose asset is not loaded is left out and
+  asked for again each tick until all are in; the group is set again only when more arrive.
+- **A mesh that does not decode** is counted (`mesh_failures`) and the proxy draws as its
+  impostors alone; the runtime's hold is not affected, which is the runtime's rule (it holds
+  content for a resident proxy, whatever the renderer makes of it).
+- **The goldens** are a generated 2 km city (16 × 16 leaf cells, four houses and a tree with an
+  impostor in each) streamed to rest around a source at its centre, with level 1 proxies kept to
+  600 m and level 2 everywhere: the live cells drawn as scene instances and the rest as proxies,
+  from eight cameras, 128 × 96, FLIP mean ≤ 0.01 on a software driver only. The module spec's row
+  names `city_block_dense` at 20 cameras; no such scene exists in the engine (it would be a game's
+  content), so the goldens are generated and fewer. Blessed with `EUC_WORLD_BLESS=1`.
+- New setting `world.hlod_draw` (live), in the HLOD section beside the HLOD keys.
+
+Still open:
+- Shadows from proxy meshes and from impostors (impostor shadows are GEOM-22).
+- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
+- Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
+- The 20-camera goldens on the P4 game's own dense city, which belong to the game.
+- Person check: WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
+- Person check: approve the eight golden PNGs in `crates/rendering/euc_world_render/tests/goldens/`, and run `tests/hlod.rs` on real GPU hardware (the goldens hold for lavapipe only).
+- Person check: the new crate's row and three peer edges in `engine/layers.ron` (protected). No budget row names the crate yet, so `budgets-sync --write` adds no baseline for it.
 
 ### WPART-28 Cook a world's HLOD from `eucalyptus-cook` through the Cooker's runner
 
