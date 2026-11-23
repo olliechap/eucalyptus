@@ -904,6 +904,113 @@ fn a_personal_name_refuses_to_start_until_it_is_listed() {
     ));
 }
 
+/// REPL-29: a field whose name reads as personal, in a nested type too.
+#[derive(euc_reflect::Reflect, euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Holder {
+    pub user_id: u32,
+    pub level: u8,
+}
+
+/// REPL-29: a public component whose type name is innocent and whose fields are not.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = event, condition = All)]
+pub struct PawnCard {
+    pub display_name: u32,
+    pub holder: Holder,
+    pub score: u16,
+}
+impl euc_ecs::Component for PawnCard {}
+
+/// REPL-29: a multicast RPC whose type name is innocent and one of whose fields is not.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Shout {
+    pub volume: u8,
+    pub email_hash: u32,
+}
+
+/// REPL-29: the privacy check reads field names, nested types and multicast RPC fields, names
+/// every offending field, and `exclude` and `public` each clear a type.
+#[test]
+fn a_personal_field_name_refuses_to_start_and_is_named() {
+    let mut b = rpc_builder();
+    b.register::<PawnCard>().unwrap();
+    b.register_rpc::<Shout>().unwrap();
+    let card = <PawnCard as euc_replication::Replicated>::NAME.to_string();
+    let shout = <Shout as euc_replication::Rpc>::NAME.to_string();
+    assert!(!reads_as_personal(&card) && !reads_as_personal(&shout));
+    let start = |exclude: &[&String], public: &[&String]| {
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.exclude = exclude.iter().map(|s| s.to_string()).collect();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    match start(&[], &[]) {
+        Err(ReplicationError::ReplayPrivacy(names)) => assert_eq!(
+            names,
+            [
+                format!("{card}.display_name"),
+                format!("{card}.holder.user_id"),
+                format!("{shout}.email_hash"),
+            ]
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        start(&[&card], &[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == [format!("{shout}.email_hash")]
+    ));
+    assert!(matches!(
+        start(&[], &[&shout]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n.len() == 2 && n[0].starts_with(&card)
+    ));
+    assert!(start(&[&card], &[&shout]).is_ok());
+    assert!(start(&[&card, &shout], &[]).is_ok());
+    assert!(start(&[], &[&card, &shout]).is_ok());
+    // `#[rpc]` describes the fields: names and types as written, in order.
+    assert_eq!(
+        <Shout as euc_replication::Rpc>::FIELDS,
+        Some(&["volume", "u8", "email_hash", "u32"][..])
+    );
+}
+
+/// REPL-29: a hand-written multicast RPC does not describe its fields, so it is refused from a
+/// recording until it is listed.
+#[test]
+fn a_multicast_rpc_without_described_fields_is_refused() {
+    #[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+    pub struct Bare {
+        pub n: u8,
+    }
+    impl euc_replication::Rpc for Bare {
+        const NAME: &'static str = "replay_tests::Bare";
+        const DIRECTION: euc_replication::RpcDirection = euc_replication::RpcDirection::Multicast;
+        const RELIABLE: bool = true;
+        const MAX_PER_SECOND: u16 = 0;
+    }
+    let mut b = rpc_builder();
+    b.register_rpc::<Bare>().unwrap();
+    let start = |public: &[&str]| {
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    assert!(matches!(
+        start(&[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == ["replay_tests::Bare (fields not described)"]
+    ));
+    assert!(start(&["replay_tests::Bare"]).is_ok());
+}
+
 /// Recording needs the delta mode, one recording at a time, and a sane keyframe interval and
 /// build id.
 #[test]

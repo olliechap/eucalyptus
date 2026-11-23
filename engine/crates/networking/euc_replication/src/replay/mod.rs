@@ -28,6 +28,7 @@ use std::sync::Arc;
 use euc_asset_db::AssetId;
 use euc_compress::BlockDecoder;
 use euc_ecs::World;
+use euc_reflect::{FieldInfo, TypeInfo, TypeKind};
 
 use crate::state::ApplyReport;
 use crate::wire::Hello;
@@ -161,7 +162,10 @@ impl ReplayDesc {
 
 /// Per component and per RPC id, whether `desc` leaves it out of the log. `ReplayExclude` for
 /// `exclude` entries that name nothing; `ReplayPrivacy` for public components and multicast
-/// RPCs whose names read as personal data and are in neither list.
+/// RPCs in neither list that read as personal data: by the type's name, or by a field's name or
+/// type, nested types included (REPL-29), or a multicast RPC whose fields are not described.
+/// The refusal names the type alone when its name reads as personal, and `Type.field` (dotted
+/// through nested types) for each field that does.
 pub(crate) fn filter(
     registry: &ReplicationRegistry,
     desc: &ReplayDesc,
@@ -180,36 +184,105 @@ pub(crate) fn filter(
         return Err(ReplicationError::ReplayExclude(unknown));
     }
     let mut personal: Vec<String> = Vec::new();
-    let mut check = |name: &str, public: bool| {
-        let excluded = listed(&desc.exclude, name);
-        if public && !excluded && !listed(&desc.public, name) && reads_as_personal(name) {
-            personal.push(name.to_string());
+    let mut skip = Vec::new();
+    for c in registry.components() {
+        let public = matches!(
+            c.desc.condition,
+            ReplicationCondition::All | ReplicationCondition::SkipOwner
+        );
+        let excluded = listed(&desc.exclude, c.name);
+        if public && !excluded && !listed(&desc.public, c.name) {
+            if reads_as_personal(c.name) {
+                personal.push(c.name.to_string());
+            }
+            personal_fields(c.type_info, c.name, &mut Vec::new(), &mut personal);
         }
-        excluded
-    };
-    let skip = registry
-        .components()
-        .map(|c| {
-            let public = matches!(
-                c.desc.condition,
-                ReplicationCondition::All | ReplicationCondition::SkipOwner
-            );
-            check(c.name, public)
-        })
-        .collect();
+        skip.push(excluded);
+    }
     let mut skip_rpc = Vec::new();
     for r in registry.rpcs() {
         let i = usize::from(r.id);
         if skip_rpc.len() <= i {
             skip_rpc.resize(i + 1, true);
         }
-        skip_rpc[i] = check(r.name, r.direction == RpcDirection::Multicast);
+        let excluded = listed(&desc.exclude, r.name);
+        if r.direction == RpcDirection::Multicast && !excluded && !listed(&desc.public, r.name) {
+            if reads_as_personal(r.name) {
+                personal.push(r.name.to_string());
+            }
+            match r.fields {
+                Some(words) => {
+                    for word in words {
+                        if reads_as_personal(word) {
+                            personal.push(format!("{}.{word}", r.name));
+                        }
+                    }
+                }
+                None => personal.push(format!("{} (fields not described)", r.name)),
+            }
+        }
+        skip_rpc[i] = excluded;
     }
     if !personal.is_empty() {
         personal.sort();
+        personal.dedup();
         return Err(ReplicationError::ReplayPrivacy(personal));
     }
     Ok((skip, skip_rpc))
+}
+
+/// Deepest nesting the privacy check reads; a type nested deeper is named at that depth.
+const PRIVACY_DEPTH: usize = 16;
+
+/// Pushes `at.field` for each field of `info` (every variant's, for an enum) whose name, or
+/// whose type's name, reads as personal, and recurses into each field's reflected type. A
+/// variant's name is read as well. `seen` holds the types on the current path, so a recursive
+/// type is read once.
+fn personal_fields(
+    info: &'static TypeInfo,
+    at: &str,
+    seen: &mut Vec<&'static str>,
+    out: &mut Vec<String>,
+) {
+    if seen.contains(&info.path) || seen.len() >= PRIVACY_DEPTH {
+        return;
+    }
+    seen.push(info.path);
+    let shapes: Vec<(Option<&str>, &'static [FieldInfo])> = if info.kind == TypeKind::Enum {
+        info.variants
+            .iter()
+            .map(|v| (Some(v.name), v.fields))
+            .collect()
+    } else {
+        vec![(None, info.fields)]
+    };
+    for (variant, fields) in shapes {
+        let here = match variant {
+            Some(v) => {
+                let here = format!("{at}::{v}");
+                if reads_as_personal(v) {
+                    out.push(here.clone());
+                }
+                here
+            }
+            None => at.to_string(),
+        };
+        for field in fields {
+            let path = format!("{here}.{}", field.name);
+            let nested = field.type_info.map(|f| f());
+            // The type as written (`Option<UserId>`) and, where reflected, its own name.
+            if reads_as_personal(field.name)
+                || reads_as_personal(field.type_name)
+                || nested.is_some_and(|t| reads_as_personal(t.name))
+            {
+                out.push(path.clone());
+            }
+            if let Some(nested) = nested {
+                personal_fields(nested, &path, seen, out);
+            }
+        }
+    }
+    seen.pop();
 }
 
 /// A replay file to open.

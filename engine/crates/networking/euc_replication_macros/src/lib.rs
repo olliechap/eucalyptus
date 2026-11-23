@@ -477,15 +477,57 @@ fn expand_rpc(args: TokenStream, item: TokenStream) -> Result<TokenStream> {
     };
     let spec =
         parse_rpc(args_of(&parsed)).map_err(|e| attr_error(&e, &parsed, fallback, &place))?;
-    let imp = rpc_impl(ident, &name, &spec);
+    let imp = rpc_impl(ident, &name, &spec, &item_words(&item));
     Ok(quote! {
         #item
         #imp
     })
 }
 
-/// The `Rpc` impl for `ident`, named `name`.
-fn rpc_impl(ident: &syn::Ident, name: &str, spec: &euc_replication_attrs::RpcSpec) -> TokenStream {
+/// The words of a struct's or enum's fields for `Rpc::FIELDS` (REPL-29): each variant's name,
+/// and each field's name (a tuple field has none) and type as written, in source order.
+fn item_words(item: &syn::Item) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut fields = |fields: &syn::Fields| {
+        for field in fields {
+            if let Some(ident) = &field.ident {
+                words.push(ident.unraw().to_string());
+            }
+            words.push(type_words(&field.ty));
+        }
+    };
+    match item {
+        syn::Item::Struct(s) => fields(&s.fields),
+        syn::Item::Enum(e) => {
+            for v in &e.variants {
+                fields(&v.fields);
+            }
+        }
+        _ => {}
+    }
+    if let syn::Item::Enum(e) = item {
+        let names: Vec<String> = e
+            .variants
+            .iter()
+            .map(|v| v.ident.unraw().to_string())
+            .collect();
+        words.splice(0..0, names);
+    }
+    words
+}
+
+/// A type as written, without the spaces `quote` puts between tokens.
+fn type_words(ty: &syn::Type) -> String {
+    quote!(#ty).to_string().replace(' ', "")
+}
+
+/// The `Rpc` impl for `ident`, named `name`, whose fields read as `words`.
+fn rpc_impl(
+    ident: &syn::Ident,
+    name: &str,
+    spec: &euc_replication_attrs::RpcSpec,
+    words: &[String],
+) -> TokenStream {
     let direction = match spec.direction {
         Direction::ToServer => quote!(ToServer),
         Direction::ToClient => quote!(ToClient),
@@ -500,6 +542,8 @@ fn rpc_impl(ident: &syn::Ident, name: &str, spec: &euc_replication_attrs::RpcSpe
                 ::euc_replication::RpcDirection::#direction;
             const RELIABLE: bool = #reliable;
             const MAX_PER_SECOND: u16 = #max;
+            const FIELDS: ::core::option::Option<&'static [&'static str]> =
+                ::core::option::Option::Some(&[#(#words),*]);
         }
     }
 }
@@ -560,6 +604,7 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
         ));
     }
     let mut fields = Vec::new();
+    let mut words = Vec::new();
     for input in &f.sig.inputs {
         let p = match input {
             syn::FnArg::Receiver(r) => {
@@ -599,6 +644,8 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
             .filter(|a| a.path().is_ident("net"))
             .collect();
         let ty = &p.ty;
+        words.push(ident.unraw().to_string());
+        words.push(type_words(ty));
         fields.push((ident.clone(), quote!(#(#net)* pub #ident: #ty)));
     }
     let name_ident = syn::Ident::new(&struct_name, f.sig.ident.span());
@@ -623,7 +670,7 @@ fn expand_rpc_fn(args: TokenStream, mut f: syn::ItemFn) -> Result<TokenStream> {
     let decls = fields.iter().map(|(_, decl)| decl);
     let names = fields.iter().map(|(ident, _)| ident);
     let doc = format!("The message of RPC function `{fn_name}`, from `#[rpc]`.");
-    let rpc = rpc_impl(&name_ident, &struct_name, &spec);
+    let rpc = rpc_impl(&name_ident, &struct_name, &spec, &words);
     Ok(quote! {
         #f
 

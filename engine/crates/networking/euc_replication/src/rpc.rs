@@ -40,6 +40,12 @@ pub trait Rpc: NetCodec + Send + Sync + 'static {
     /// under jitter and loss. A client that ignores its limit gets at most one extra second's
     /// worth through, once.
     const MAX_PER_SECOND: u16;
+    /// The words the replay privacy check reads besides [`Rpc::NAME`] (REPL-29): each field's
+    /// name and its type as written, and each variant's name, in source order. `#[rpc]` fills
+    /// it. `None`, the default for a hand-written impl, says the fields are not described, and
+    /// a multicast RPC with none is refused from a recording until it is in the description's
+    /// `exclude` or `public` list.
+    const FIELDS: Option<&'static [&'static str]> = None;
 }
 
 /// Why an RPC was refused. Replication's own checks give the first five; a validator gives any

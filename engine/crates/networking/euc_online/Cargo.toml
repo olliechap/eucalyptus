@@ -37,6 +37,10 @@ euc_tls = { workspace = true, default-features = false, features = ["client"] }
 # licence sign-off and R3.6).
 serde_json = { workspace = true }
 
+# The key file's open flags, from the platform's own headers (ONLN-25 review).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 # The rcgen test server, and the owner pattern on kernel jobs (ONLN-11).
 euc_tls = { workspace = true, features = ["client", "server"] }

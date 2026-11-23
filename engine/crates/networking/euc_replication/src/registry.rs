@@ -139,6 +139,8 @@ pub struct RegisteredRpc {
     pub max_bits: u32,
     /// The derived codec plan; `None` for a hand-written codec.
     pub plan: Option<&'static NetPlan>,
+    /// [`Rpc::FIELDS`]: the words the replay privacy check reads.
+    pub fields: Option<&'static [&'static str]>,
     pub(crate) type_id: TypeId,
     pub(crate) deliver: Arc<dyn Deliver>,
 }
@@ -411,6 +413,7 @@ impl ReplicationRegistryBuilder {
             max_per_second: R::MAX_PER_SECOND,
             max_bits: R::MAX_BITS,
             plan: R::NET_PLAN,
+            fields: R::FIELDS,
             type_id,
             deliver,
         });
