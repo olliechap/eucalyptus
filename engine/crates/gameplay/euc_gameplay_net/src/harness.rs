@@ -580,6 +580,9 @@ pub struct Client {
     pub _endpoint: Arc<Mutex<Endpoint>>,
     pub world: Arc<Mutex<World>>,
     pub netcode: NetcodeClient,
+    /// The client's replication core, for comparing what it holds with the server's view
+    /// (VER-13).
+    pub replication: Arc<Mutex<euc_replication::ReplicationClient>>,
     pub start: ScriptStart,
     pub record: Record,
     pub weapons: WeaponRecord,
@@ -1071,6 +1074,7 @@ impl ClientPart {
             _endpoint: endpoint,
             world,
             netcode: netcode.handle(),
+            replication: replication.client().unwrap(),
             start,
             record: records.pawns,
             weapons: records.weapons,

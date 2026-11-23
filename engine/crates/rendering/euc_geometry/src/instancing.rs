@@ -26,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::impostor::{Handover, ImpostorId, Impostors};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
@@ -86,7 +87,7 @@ fn locate(i: u32) -> vec2<u32> {
 }
 
 fn key_of(word: u32) -> u32 {
-    let g = instance_info[word & SLOT_MASK].x;
+    let g = instance_info[draw_slot(word)].x;
     return min(g, bp.keys / 4u - 1u) * 4u + ((word >> 28u) & 3u);
 }
 
@@ -315,8 +316,8 @@ pub fn batch_draws(kept: &[(GeometryId, u32)]) -> Vec<(GeometryId, u32, u32)> {
         .collect()
 }
 
-/// An instance's own culling: a LOD bias and a draw distance range. The default changes
-/// nothing.
+/// An instance's own culling: a LOD bias, a draw distance range and the distance it is drawn
+/// as its impostor from. The default changes nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct InstanceCullData {
     /// Scales the projected-error threshold by `2^lod_bias` for this instance: 1 picks coarser
@@ -326,6 +327,12 @@ pub struct InstanceCullData {
     pub min_distance: f32,
     /// Not drawn from this distance from the bounds' centre on, in metres; 0 is no limit.
     pub max_distance: f32,
+    /// From this distance from the bounds' centre on, the instance is drawn as its geometry's
+    /// impostor ([`crate::Impostors::set_geometry_impostor`]) instead of its mesh, where the
+    /// culling feature has the impostor table ([`crate::CullingFeature::with_impostors`]); 0
+    /// never (GEOM-24). Main perspective views measure from their camera, shadow views from
+    /// the frame's first main perspective view.
+    pub imposter_distance: f32,
 }
 
 impl InstanceCullData {
@@ -334,6 +341,7 @@ impl InstanceCullData {
         lod_bias: 0.0,
         min_distance: 0.0,
         max_distance: 0.0,
+        imposter_distance: 0.0,
     };
 
     /// Drawn at most `max_distance` metres away, with `lod_bias`.
@@ -342,14 +350,52 @@ impl InstanceCullData {
             lod_bias,
             min_distance: 0.0,
             max_distance,
+            imposter_distance: 0.0,
         }
     }
 
-    /// Whether a main view `distance` metres from the bounds' centre draws the instance. The
-    /// CPU twin of the cull's distance test. Shadow views and orthographic views do not test
-    /// distance.
+    /// The same, drawn as its geometry's impostor from `distance` metres on (0 never).
+    pub fn with_impostor(self, distance: f32) -> Self {
+        Self {
+            imposter_distance: distance,
+            ..self
+        }
+    }
+
+    /// Whether a main view `distance` metres from the bounds' centre draws the instance at
+    /// all, as its mesh or its impostor. The CPU twin of the cull's distance test. Shadow views
+    /// and orthographic views do not test distance.
     pub fn in_range(&self, distance: f32) -> bool {
         distance >= self.min_distance && (self.max_distance <= 0.0 || distance < self.max_distance)
+    }
+
+    /// Whether a main perspective view `distance` metres away draws the instance as its
+    /// impostor (where its geometry has one): in range and at or past the impostor distance.
+    pub fn draws_impostor(&self, distance: f32) -> bool {
+        self.in_range(distance)
+            && self.imposter_distance > 0.0
+            && distance >= self.imposter_distance
+    }
+
+    /// The impostor's share of the instance's pixels, in sixteenths, in a main perspective view
+    /// `distance` metres away with a cross-fade band of `band_m` (GEOM-25): 1..=15 from the
+    /// impostor distance to `band_m` past it, rising with distance, where the mesh is drawn as
+    /// well as the impostor; 0 everywhere else. The CPU twin of the cull's `band_fade`.
+    pub fn fade(&self, distance: f32, band_m: f32) -> u32 {
+        if band_m.is_nan() || band_m <= 0.0 || !self.draws_impostor(distance) {
+            return 0;
+        }
+        let past = distance - self.imposter_distance;
+        if past >= band_m {
+            return 0;
+        }
+        (1 + (past / band_m * 15.0) as u32).min(15)
+    }
+
+    /// Whether a main perspective view `distance` metres away draws the instance as its mesh:
+    /// in range and not as its impostor. Exactly one of the two, or neither, at every distance.
+    pub fn draws_mesh(&self, distance: f32) -> bool {
+        self.in_range(distance) && !self.draws_impostor(distance)
     }
 
     /// The error threshold the instance's LOD is picked against ([`crate::select_lod`]).
@@ -358,10 +404,19 @@ impl InstanceCullData {
     }
 
     fn check(&self) -> Result<(), String> {
-        let finite = [self.lod_bias, self.min_distance, self.max_distance]
-            .iter()
-            .all(|v| v.is_finite());
-        if !finite || self.min_distance < 0.0 || self.max_distance < 0.0 {
+        let finite = [
+            self.lod_bias,
+            self.min_distance,
+            self.max_distance,
+            self.imposter_distance,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite
+            || self.min_distance < 0.0
+            || self.max_distance < 0.0
+            || self.imposter_distance < 0.0
+        {
             return Err(format!("instance cull data is not valid: {self:?}"));
         }
         if self.lod_bias.abs() > 16.0 {
@@ -379,7 +434,7 @@ impl InstanceCullData {
             self.lod_bias,
             self.min_distance,
             self.max_distance,
-            0.0,
+            self.imposter_distance,
         ]) {
             chunk.copy_from_slice(&v.to_le_bytes());
         }
@@ -455,32 +510,88 @@ impl InstanceCulling {
         self.lock().revision
     }
 
-    /// The per-slot bytes for `scene`: 16 per slot up to its capacity, zero where an instance
-    /// has none. Entries of instances no longer in the scene are dropped.
-    fn slot_bytes(&self, scene: &GpuScene) -> Vec<u8> {
-        let mut bytes = vec![0u8; scene.capacity().max(1) as usize * 16];
+    /// The bytes for `scene`: 16 per slot up to its capacity, zero where an instance has none;
+    /// then one `u32` per geometry slot: 0, or one more than the index of the impostor its
+    /// instances are handed to (GEOM-24) in the returned layout. An instance whose geometry has
+    /// no impostor in `map` gets an impostor distance of 0. Entries of instances no longer in
+    /// the scene are dropped.
+    fn slot_bytes(
+        &self,
+        scene: &GpuScene,
+        map: &BTreeMap<GeometryId, ImpostorId>,
+    ) -> (Vec<u8>, Handover) {
+        let capacity = scene.capacity().max(1) as usize;
+        let geometries = scene.meshes().geometry_count() as usize;
+        let mut bytes = vec![0u8; capacity * 16 + geometries.div_ceil(4).max(1) * 16];
         let mut table = self.lock();
+        // Which geometry each slot draws, only when some instance can switch.
+        let switching = !map.is_empty()
+            && table
+                .by_instance
+                .values()
+                .any(|d| d.imposter_distance > 0.0);
+        let mut geometry_of = Vec::new();
+        if switching {
+            geometry_of = vec![None; scene.capacity() as usize];
+            for (slot, geometry, _) in scene.draw_items() {
+                if let Some(g) = geometry_of.get_mut(slot as usize) {
+                    *g = Some(geometry);
+                }
+            }
+        }
+        let mut counts: BTreeMap<ImpostorId, u32> = BTreeMap::new();
         table.by_instance.retain(|id, data| {
             let Some(slot) = scene.slot(*id) else {
                 return false;
             };
+            let mut data = *data;
+            let impostor = geometry_of
+                .get(slot as usize)
+                .copied()
+                .flatten()
+                .and_then(|g| map.get(&g));
+            match impostor {
+                Some(i) if data.imposter_distance > 0.0 => *counts.entry(*i).or_default() += 1,
+                _ => data.imposter_distance = 0.0,
+            }
             let at = slot as usize * 16;
             bytes[at..at + 16].copy_from_slice(&data.to_bytes());
             true
         });
-        bytes
+        let header = counts.len() as u32 * 4;
+        let mut first = header;
+        let mut handover = Handover::default();
+        let mut index = BTreeMap::new();
+        for (k, (id, n)) in counts.into_iter().enumerate() {
+            handover.kinds.push((id, first, n));
+            index.insert(id, k as u32);
+            first += n;
+        }
+        handover.words = first;
+        for (geometry, impostor) in map {
+            let g = geometry.0 as usize;
+            if let (true, Some(k)) = (g < geometries, index.get(impostor)) {
+                let at = capacity * 16 + g * 4;
+                bytes[at..at + 4].copy_from_slice(&(k + 1).to_le_bytes());
+            }
+        }
+        (bytes, handover)
     }
 }
 
-/// The GPU side of an [`InstanceCulling`] table: one 16-byte entry per scene slot.
+/// The GPU side of an [`InstanceCulling`] table: one 16-byte entry per scene slot, then the
+/// impostor of each geometry (GEOM-24).
 pub(crate) struct CullDataBuffer {
     pub(crate) table: InstanceCulling,
     pub(crate) buffer: Option<Buffer>,
     size: u64,
-    /// `(scene draw revision, scene capacity, table revision)` when written.
-    written: Option<(u64, u32, u64)>,
+    /// `(scene draw revision, scene capacity, table revision, geometry revision, impostor
+    /// map revision)` when written.
+    written: Option<(u64, u32, u64, u64, u64)>,
     /// Times the slots were written, for the `instance_cull.writes` counter.
     pub(crate) writes: u64,
+    /// The hand-over layout written with the slots.
+    pub(crate) handover: Handover,
 }
 
 impl CullDataBuffer {
@@ -491,20 +602,30 @@ impl CullDataBuffer {
             size: 0,
             written: None,
             writes: 0,
+            handover: Handover::default(),
         }
     }
 
-    /// Writes the per-slot entries when the scene's slots or the table changed.
-    pub(crate) fn sync(&mut self, device: &Device, scene: &GpuScene) -> Option<Buffer> {
+    /// Writes the entries when the scene's slots or geometries, the table or `impostors`'
+    /// geometry map changed, and gives `impostors` the hand-over layout.
+    pub(crate) fn sync(
+        &mut self,
+        device: &Device,
+        scene: &GpuScene,
+        impostors: Option<&Impostors>,
+    ) -> Option<Buffer> {
         let key = (
             scene.draw_revision(),
             scene.capacity(),
             self.table.revision(),
+            scene.meshes().geometry_revision(),
+            impostors.map_or(0, Impostors::geometry_revision),
         );
         if self.written == Some(key) {
             return self.buffer;
         }
-        let bytes = self.table.slot_bytes(scene);
+        let map = impostors.map(|i| i.geometry_map().1).unwrap_or_default();
+        let (bytes, handover) = self.table.slot_bytes(scene, &map);
         let size = bytes.len() as u64;
         if self.buffer.is_none() || self.size < size {
             if let Some(old) = self.buffer.take() {
@@ -521,11 +642,11 @@ impl CullDataBuffer {
         }
         let buffer = self.buffer?;
         device.write_buffer(buffer, 0, &bytes).ok()?;
-        self.written = Some((
-            scene.draw_revision(),
-            scene.capacity(),
-            self.table.revision(),
-        ));
+        if let Some(impostors) = impostors {
+            impostors.set_handover(handover.clone());
+        }
+        self.handover = handover;
+        self.written = Some(key);
         self.writes += 1;
         Some(buffer)
     }
@@ -663,6 +784,7 @@ mod tests {
             lod_bias: 1.0,
             min_distance: 5.0,
             max_distance: 50.0,
+            imposter_distance: 0.0,
         };
         assert!(!d.in_range(4.9));
         assert!(d.in_range(5.0) && d.in_range(49.9));
@@ -675,9 +797,50 @@ mod tests {
     }
 
     #[test]
+    fn the_fade_rises_across_the_band_and_is_zero_outside_it() {
+        let data = InstanceCullData::new(0.0, 500.0).with_impostor(100.0);
+        assert_eq!(data.fade(99.9, 8.0), 0);
+        assert_eq!(data.fade(100.0, 8.0), 1);
+        assert_eq!(data.fade(107.99, 8.0), 15);
+        assert_eq!(data.fade(108.0, 8.0), 0);
+        assert_eq!(data.fade(104.0, 0.0), 0);
+        assert_eq!(data.fade(600.0, 8.0), 0);
+        let mut last = 0;
+        for i in 0..80 {
+            let f = data.fade(100.0 + i as f32 * 0.1, 8.0);
+            assert!((1..=15).contains(&f) && f >= last);
+            last = f;
+        }
+        assert_eq!(InstanceCullData::new(0.0, 500.0).fade(104.0, 8.0), 0);
+    }
+
+    #[test]
+    fn an_instance_is_drawn_as_its_mesh_or_its_impostor_never_both() {
+        let d = InstanceCullData::new(0.0, 500.0).with_impostor(100.0);
+        for distance in [0.0, 99.9, 100.0, 100.1, 499.9] {
+            assert!(
+                d.draws_mesh(distance) != d.draws_impostor(distance),
+                "{distance}"
+            );
+        }
+        assert!(d.draws_mesh(99.9) && d.draws_impostor(100.0));
+        assert!(
+            !d.draws_mesh(500.0) && !d.draws_impostor(500.0),
+            "out of range"
+        );
+        let mesh_only = InstanceCullData::new(0.0, 500.0);
+        assert!(mesh_only.draws_mesh(400.0) && !mesh_only.draws_impostor(400.0));
+        assert!(d.with_impostor(-1.0).check().is_err());
+        assert!(d.with_impostor(f32::NAN).check().is_err());
+    }
+
+    #[test]
     fn cull_data_packs_to_sixteen_bytes() {
-        let bytes = InstanceCullData::new(0.5, 80.0).to_bytes();
+        let bytes = InstanceCullData::new(0.5, 80.0)
+            .with_impostor(40.0)
+            .to_bytes();
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0.5);
         assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 80.0);
+        assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 40.0);
     }
 }

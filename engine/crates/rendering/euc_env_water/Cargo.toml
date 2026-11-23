@@ -1,0 +1,36 @@
+[package]
+name = "euc_env_water"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The environment module's water model: what gameplay, buoyancy, vehicles, AI and audio read
+# from the water surface. No renderer type, so a dedicated server links it (environment spec,
+# Crate(s); ENV-D5).
+[package.metadata.euc]
+side = "shared"
+ships = true
+
+[dependencies]
+euc_math = { workspace = true }
+euc_ecs = { workspace = true }
+# The ocean's wind: the prevailing wind and the weather's kind (environment spec, Depends on).
+euc_weather = { workspace = true }
+# The ground under the water, and rivers from terrain splines (TERR-07).
+euc_terrain = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The benches record through it.
+euc_verify_harness = { workspace = true }
+euc_world = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Shared crates may run on a server: no wall clock, unseeded RNG or default-hasher containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

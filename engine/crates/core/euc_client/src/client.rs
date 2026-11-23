@@ -976,7 +976,8 @@ impl Client {
                         }
                         parts.swapchain.present(image);
                         self.latency.mark(LatencyPoint::Present, now_ns());
-                        // The driver survived its cache blob (RHI-19); later calls do nothing.
+                        // The driver survived its cache blob (RHI-19): the marker clears once this
+                        // frame's fence completes, and not on a frame that lost the device (RHI-31).
                         self.renderer.device().pipeline_cache().mark_first_frame();
                     }
                     Ok(None) => {}

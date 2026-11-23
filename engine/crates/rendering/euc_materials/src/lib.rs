@@ -38,6 +38,18 @@
 //! terrain render feature registers a [`TerrainStage`] that blends a point's layers and
 //! writes the G-buffer, and draws with [`MaterialRuntime::terrain_draw`].
 //!
+//! Post-process materials (MAT-17) say what one pixel of a view becomes from its colour and
+//! depth ([`post`]). Post draws a view's post materials before its grade, each as one
+//! full-screen pass, with [`MaterialRuntime::post_draw`].
+//!
+//! UI materials (MAT-18) shade one pixel of a UI quad from its uv and tint ([`ui`]). The UI
+//! renderer draws a material quad in its place in the draw list with
+//! [`MaterialRuntime::ui_draw`].
+//!
+//! Volume materials (MAT-16) say what a medium (fog, smoke, cloud) is at one point in space
+//! ([`volume`]). A caller registers a compute [`VolumeStage`] that evaluates them where it
+//! needs and dispatches with [`MaterialRuntime::volume_dispatch`].
+//!
 //! The GPU pipeline object lives in `euc_rhi`. This crate does not pick an OpenUSD licence.
 
 #![forbid(unsafe_code)]
@@ -52,20 +64,23 @@ pub mod library;
 pub mod material;
 pub mod params;
 pub mod particle;
+pub mod post;
 pub mod pso;
 pub mod runtime;
 pub mod settings;
 pub mod shader;
 pub mod shading;
 pub mod terrain;
+pub mod ui;
+pub mod volume;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{MaterialSurface, MATERIALS_DIR};
 pub use compile::{
     compile, switch_permutations, validate, validate_with_models, wgsl_location, CompileOptions,
     CompiledGraph, CostLimits, LineOrigin, Severity, ShaderCost, ShaderDiagnostic, ShaderIncludes,
-    ShaderVariant, SourceMap, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW,
-    VS_DECAL, VS_SKINNED, VS_STATIC, VS_TILE,
+    ShaderVariant, SourceMap, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE,
+    FS_SHADOW, FS_UI, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 pub use decal::{
     decal_layout_desc, decal_merge_layout_desc, DecalDesc, DecalError, DecalId, Decals,
@@ -83,11 +98,13 @@ pub use library::{
 };
 pub use material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_particle_material, standard_terrain_material, DecalChannels, DecalOptions,
-    DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions,
-    PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions,
-    MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
-    STANDARD_PARTICLE_FLIPBOOK, STANDARD_TERRAIN, STANDARD_TRANSLUCENT,
+    standard_particle_material, standard_post_material, standard_terrain_material,
+    standard_ui_material, standard_volume_material, DecalChannels, DecalOptions, DecalReceiver,
+    Material, MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions, PbrAlphaMode,
+    PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions, MAX_INSTANCE_DEPTH,
+    STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
+    STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST, STANDARD_TERRAIN, STANDARD_TRANSLUCENT, STANDARD_UI,
+    STANDARD_VOLUME,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
@@ -97,6 +114,10 @@ pub use particle::{
     particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
     particle_lit_inputs_layout_desc, particle_module, ParticleDraw, ParticleInputs,
     ParticleStageId, ParticleVertexStage,
+};
+pub use post::{
+    post_frame_bytes, post_frame_layout_desc, post_inputs_layout_desc, PostDraw, POST_FORMAT,
+    POST_FRAME_BYTES,
 };
 pub use pso::{
     decode_blob, encode_blob, write_payload, BlobLibrary, PipelineSpec, PrewarmGate, PsoManifest,
@@ -108,13 +129,20 @@ pub use runtime::{
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
-    decal_pipeline, particle_pipeline, resolve_pipeline, terrain_pipeline, MaterialPass,
-    SceneLayouts, VertexPath, DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL,
-    FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
-    MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, TERRAIN_TEMPLATE_WGSL,
+    decal_pipeline, format_label, particle_pipeline, post_pipeline, resolve_pipeline,
+    terrain_pipeline, ui_pipeline, volume_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL, FORWARD_WGSL,
+    MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    PARTICLE_DEPTH, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL,
+    TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 pub use shading::{ShadingModelError, ShadingModelRegistry};
 pub use terrain::{terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
+pub use ui::{
+    ui_depth_layout_desc, ui_globals_layout_desc, ui_instance_layout, ui_textures_layout_desc,
+    UiMaterialDraw, UI_INSTANCE_BYTES, UI_KIND_MATERIAL,
+};
+pub use volume::{volume_module, VolumeDispatch, VolumeStage, VolumeStageId};
 
 use euc_renderer::RenderError;
 use euc_rhi::RhiError;

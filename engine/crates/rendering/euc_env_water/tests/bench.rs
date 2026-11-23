@@ -1,0 +1,153 @@
+//! The water query benches the perf gate reads (ENV-02): `bench_water_sample` and
+//! `bench_water_batch`, against the environment spec's budget table (80 ns, hard limit 150 ns
+//! for one sample; 2 µs, hard limit 4 µs for 64 points), whose baselines are filed under the
+//! module's first crate, `euc_env_render`. Run them by hand optimised:
+//! `cargo test --release -p euc_env_water --test bench -- --ignored --nocapture`.
+//!
+//! The fixture is a storm sea with a river and a lake beside it, sampled over the sea, where a
+//! sample costs most. Each fixture is also checked in plain `cargo test`.
+
+use euc_env_water::{
+    OceanSettings, OceanWaves, OceanWind, RiverPoint, StillWater, WaterBody, WaterBodyId,
+    WaterQuery, WaterShape, WaterWorld, WaveSpectrum,
+};
+use euc_math::{DVec3, Rng, StreamId, Vec2, WorldPos};
+use euc_verify_harness::bench;
+
+/// Samples timed together for the single-sample bench.
+const SAMPLES: usize = 10_000;
+/// The batch the budget names: a hull's points.
+const BATCH: usize = 64;
+
+fn world() -> WaterWorld {
+    let mut world = WaterWorld::new(60).unwrap();
+    let sea = OceanSettings {
+        waves: OceanWaves::Spectrum {
+            spectrum: WaveSpectrum::PiersonMoskowitz,
+            wind: OceanWind {
+                direction: Vec2::new(1.0, 0.3),
+                speed_mps: 15.0,
+            },
+            count: 12,
+            spread: 0.5,
+            choppiness: 0.7,
+            amplitude_scale: 1.0,
+        },
+        ..OceanSettings::wind_sea(0.0, 11, OceanWind::CALM)
+    };
+    world.set_ocean(sea, 0, 0).unwrap();
+    world
+        .insert(WaterBodyId(1), WaterBody::new(WaterShape::Ocean))
+        .unwrap();
+    let points = (0..20)
+        .map(|i| RiverPoint {
+            pos: WorldPos(DVec3::new(
+                2_000.0 + f64::from(i) * 50.0,
+                5.0,
+                30.0 * f64::from(i % 3),
+            )),
+            width_m: 30.0,
+            depth_m: 3.0,
+            speed_mps: 1.0,
+        })
+        .collect();
+    world
+        .insert(WaterBodyId(2), WaterBody::new(WaterShape::River { points }))
+        .unwrap();
+    let lake = StillWater {
+        outline: vec![
+            [3_000.0, 0.0],
+            [3_500.0, 0.0],
+            [3_500.0, 500.0],
+            [3_000.0, 500.0],
+        ],
+        level_m: 20.0,
+        depth_m: 8.0,
+    };
+    world
+        .insert(WaterBodyId(3), WaterBody::new(WaterShape::Lake(lake)))
+        .unwrap();
+    world
+}
+
+/// Points over the open sea, spread over 1 km.
+fn points(count: usize) -> Vec<WorldPos> {
+    let mut rng = Rng::stream(1, StreamId::from_name("euc_env_water.bench.points"));
+    (0..count)
+        .map(|_| {
+            WorldPos(DVec3::new(
+                rng.f64() * 1_000.0 - 1_000.0,
+                0.0,
+                rng.f64() * 1_000.0,
+            ))
+        })
+        .collect()
+}
+
+/// A hull's points: 64 within a 12 m boat.
+fn hull() -> Vec<WorldPos> {
+    (0..BATCH)
+        .map(|i| {
+            let (u, v) = ((i % 16) as f64, (i / 16) as f64);
+            WorldPos(DVec3::new(-500.0 + u * 0.8, 0.0, 200.0 + v * 1.0))
+        })
+        .collect()
+}
+
+#[test]
+fn the_bench_fixtures_do_their_work() {
+    let world = world();
+    assert_eq!(world.ocean().waves().unwrap().len(), 12);
+    for p in points(100) {
+        let s = world.sample(p, 1_000).expect("over the sea");
+        assert_eq!(s.body, Some(WaterBodyId(1)));
+        assert!(s.normal.y < 1.0, "the sea is not flat");
+    }
+    let hull = hull();
+    let mut out = vec![None; BATCH];
+    world.sample_batch(&hull, 1_000, &mut out);
+    assert!(out.iter().all(Option::is_some));
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_water_sample() {
+    let world = world();
+    let points = points(SAMPLES);
+    let mut tick = 0;
+    let per_run_ms = bench::measure("euc_env_water::sample_x10000", || {
+        tick += 1;
+        let mut sum = 0.0;
+        for p in &points {
+            sum += world.sample(*p, tick).map_or(0.0, |s| s.surface_height_m);
+        }
+        sum
+    });
+    let per_sample_ns: Vec<f64> = per_run_ms
+        .iter()
+        .map(|ms| ms * 1.0e6 / SAMPLES as f64)
+        .collect();
+    bench::record("euc_env_render::bench_water_sample", "ns", &per_sample_ns);
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_water_batch() {
+    let world = world();
+    let hull = hull();
+    let mut out = vec![None; BATCH];
+    const RUNS: usize = 1_000;
+    let mut tick = 0;
+    let per_runs_ms = bench::measure("euc_env_water::batch_x1000", || {
+        for _ in 0..RUNS {
+            tick += 1;
+            world.sample_batch(&hull, tick, &mut out);
+        }
+        out[0]
+    });
+    let per_batch_us: Vec<f64> = per_runs_ms
+        .iter()
+        .map(|ms| ms * 1.0e3 / RUNS as f64)
+        .collect();
+    bench::record("euc_env_render::bench_water_batch", "µs", &per_batch_us);
+}

@@ -194,7 +194,7 @@ impl Default for DecompositionSettings {
 pub struct CookBudgets {
     /// Compound parts after the merge; at most 256 (the format's limit).
     pub max_hulls: u16,
-    /// Vertices per hull after the vertex limit; at most 255 (the format's limit).
+    /// Vertices per hull after the vertex limit; 8 to 255 (255 is the format's limit).
     pub max_hull_vertices: u16,
     /// Triangle-mesh triangles after degenerate removal.
     pub max_triangles: u32,
@@ -304,11 +304,12 @@ pub(crate) fn check_budgets(b: &CookBudgets) -> Result<(), CookError> {
     if b.max_hulls == 0 || b.max_hulls as usize > euc_physics_format::MAX_COMPOUND_PARTS {
         return input(format!("max_hulls {} is not 1 to 256", b.max_hulls));
     }
-    if b.max_hull_vertices < 4
+    // Below 8, `limit_vertices`'s six axis extremes alone could pass the limit (PHYS-38).
+    if b.max_hull_vertices < 8
         || b.max_hull_vertices as usize > euc_physics_format::MAX_HULL_VERTICES
     {
         return input(format!(
-            "max_hull_vertices {} is not 4 to 255",
+            "max_hull_vertices {} is not 8 to 255",
             b.max_hull_vertices
         ));
     }

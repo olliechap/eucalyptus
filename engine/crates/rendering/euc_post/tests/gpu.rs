@@ -2565,3 +2565,405 @@ fn a_volume_cannot_turn_on_what_the_profile_forbids() {
         assert!(on.iter().any(|n| n.ends_with(pass)), "{pass}: {on:?}");
     }
 }
+
+/// Renders one frame and waits for its whole-frame GPU time, so the next frame's dynamic
+/// resolution sees it: on lavapipe the controller then gets a timing every frame, one frame
+/// late.
+fn drs_frame(rig: &mut Rig) -> u32 {
+    rig.render(1, 1.0 / 60.0);
+    rig.r.wait_gpu_frame_time();
+    rig.post
+        .read_capture(rig.r.device(), ViewId(0), Stage::PreUpscale)
+        .expect("capture")
+        .width
+}
+
+fn drs_stack(target_gpu_ms: f32) -> PostStack {
+    let mut stack = PostStack::default();
+    for (key, value) in [
+        ("r.post.drs", SettingValue::Bool(true)),
+        (
+            "r.post.drs_target_ms",
+            SettingValue::Float(f64::from(target_gpu_ms)),
+        ),
+        ("r.post.drs_min_scale", SettingValue::Float(0.5)),
+        ("r.post.drs_max_scale", SettingValue::Float(1.0)),
+    ] {
+        assert!(stack.apply_setting(key, &value), "{key}");
+    }
+    stack.drs.target_gpu_ms = target_gpu_ms;
+    stack
+}
+
+#[test]
+fn dynamic_resolution_follows_the_gpu_frame_time() {
+    // A target no frame can meet drives the scale to its lowest; one every frame meets brings
+    // it back to native.
+    let Some((mut rig, _)) = taa_rig(drs_stack(0.1)) else {
+        return;
+    };
+    if !rig.r.device().caps().timestamps_in_encoders {
+        // No timings: the scale stays where it started.
+        assert_eq!(drs_frame(&mut rig), SIZE);
+        assert!(!rig.r.timing_frames());
+        return;
+    }
+    assert!(
+        rig.r.timing_frames(),
+        "post asks for the frame time while DRS is on"
+    );
+    let widths: Vec<u32> = (0..12).map(|_| drs_frame(&mut rig)).collect();
+    eprintln!("render widths under an impossible target: {widths:?}");
+    assert_eq!(widths[0], SIZE, "the first frame has no timing yet");
+    assert_eq!(*widths.last().unwrap(), SIZE / 2, "the lowest scale");
+    assert!(widths.windows(2).all(|w| w[1] <= w[0]), "{widths:?}");
+    // It reacts on the first frame its timing reaches: frame 0's time lands for frame 1.
+    assert!(widths[1] < SIZE, "{widths:?}");
+    let report = rig.post.drs_report();
+    assert!(
+        report
+            .samples
+            .iter()
+            .filter(|s| s.measured.is_some())
+            .count()
+            >= 10
+    );
+    assert!(
+        report.longest_over_budget_run >= 10,
+        "every frame is over a 0.11 ms budget"
+    );
+    // Room to spare: back up to native in steps, never past it.
+    rig.post.update(|s| s.drs.target_gpu_ms = 1000.0);
+    let widths: Vec<u32> = (0..40).map(|_| drs_frame(&mut rig)).collect();
+    eprintln!("render widths with room to spare: {widths:?}");
+    assert!(widths.windows(2).all(|w| w[1] >= w[0]), "{widths:?}");
+    assert_eq!(*widths.last().unwrap(), SIZE);
+    assert_eq!(rig.post.drs_report().scale, 1.0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn dynamic_resolution_at_full_scale_draws_what_native_draws() {
+    // With room to spare and the highest scale at 1, the view is never scaled, so the output
+    // is native TAA's texel for texel.
+    let mut drs = drs_stack(1000.0);
+    drs.taa.enabled = true;
+    let mut native = drs.clone();
+    native.drs.enabled = false;
+    let mut finals = Vec::new();
+    for stack in [drs, native] {
+        let Some((mut rig, _)) = taa_rig(stack) else {
+            return;
+        };
+        for _ in 0..6 {
+            drs_frame(&mut rig);
+        }
+        finals.push(rig.read(Stage::Final));
+    }
+    assert_eq!(finals[0], finals[1]);
+}
+
+#[test]
+fn the_competitive_profile_keeps_dynamic_resolution_at_67_percent() {
+    let mut stack = drs_stack(0.1);
+    stack.set_profile(PostProfile::Competitive);
+    assert_eq!(stack.drs.bounds().0, 0.67);
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    let widths: Vec<u32> = (0..12).map(|_| drs_frame(&mut rig)).collect();
+    let lowest = euc_renderer::scaled_size([SIZE, SIZE], 0.67)[0];
+    assert!(widths.iter().all(|w| *w >= lowest), "{widths:?}");
+    if rig.r.device().caps().timestamps_in_encoders {
+        assert_eq!(*widths.last().unwrap(), lowest, "{widths:?}");
+    }
+}
+
+// ---- Upscaler plugins and FSR (POST-06) ----
+
+const HALF: u32 = SIZE / 2;
+
+/// Copies a CPU image of the render size (half the output) into `scene.hdr`.
+struct HalfSource {
+    image: Image,
+    texture: Option<Texture>,
+}
+
+impl RenderFeature for HalfSource {
+    fn name(&self) -> &'static str {
+        "test.half_source"
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.texture = Some(ctx.device.create_texture(&TextureDesc::d2(
+            "test.half_source",
+            HALF,
+            HALF,
+            Format::Rgba16Float,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
+        ))?);
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let pending = self.image.lock().ok().and_then(|mut i| i.take());
+        if let (Some(texels), Some(texture)) = (pending, self.texture) {
+            let bytes: Vec<u8> = texels
+                .iter()
+                .flat_map(|t| t.iter().flat_map(|v| euc_rhi::f32_to_f16(*v).to_le_bytes()))
+                .collect();
+            ctx.device
+                .write_texture(texture, &TextureRegion::full(HALF, HALF), &bytes, None)?;
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
+        let Some(source) = self.texture else { return };
+        if (view.width, view.height) != (HALF, HALF) {
+            return;
+        }
+        graph.add_pass(
+            "test.half_source",
+            InsertionPoint::PostOpaque,
+            PassKind::Copy,
+            move |pass| {
+                let target = pass
+                    .texture(SCENE_HDR)
+                    .map(|t| pass.write_texture(t, TextureWrite::Copy));
+                Box::new(move |ctx| {
+                    if let Some(dst) = target.and_then(|t| ctx.texture(t)) {
+                        let region = TextureRegion::full(HALF, HALF);
+                        ctx.encoder.copy_texture(source, &region, dst, &region);
+                    }
+                })
+            },
+        );
+    }
+}
+
+/// A rig at half render scale whose `scene.hdr` is `image` (HALF² texels, row by row).
+fn half_rig(mut stack: PostStack, image: &[[f32; 3]]) -> Option<Rig> {
+    stack.upscale.scale = 0.5;
+    let texels: Vec<[f32; 4]> = image.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
+    let shared: Image = Arc::new(Mutex::new(Some(texels)));
+    let source = HalfSource {
+        image: shared,
+        texture: None,
+    };
+    Rig::with_features(false, stack, vec![Box::new(source)], Vec::new())
+}
+
+/// An HDR image with edges in every direction and fine detail: a disc, stripes and a ramp.
+fn edges(size: u32) -> Vec<[f32; 3]> {
+    let n = size as f32;
+    (0..size * size)
+        .map(|i| {
+            let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
+            let (u, v) = (x / n, y / n);
+            let disc = ((u - 0.35).powi(2) + (v - 0.4).powi(2)).sqrt() < 0.22;
+            let stripes = (u * 2.0 + v * 7.0).fract() < 0.5 && u > 0.6;
+            let base = 0.1 + 0.3 * u;
+            let lit = if disc {
+                1.6
+            } else if stripes {
+                1.1
+            } else {
+                base
+            };
+            [lit, lit * 0.8, lit * 0.5]
+        })
+        .collect()
+}
+
+/// `image` (size² texels) box-filtered to half size: what an anti-aliased render at half
+/// resolution sees.
+fn box_half(image: &[[f32; 3]], size: u32) -> Vec<[f32; 3]> {
+    let h = size / 2;
+    (0..h * h)
+        .map(|i| {
+            let (x, y) = (i % h * 2, i / h * 2);
+            let mut c = [0.0f32; 3];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let p = image[((y + dy) * size + x + dx) as usize];
+                for k in 0..3 {
+                    c[k] += p[k] / 4.0;
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+fn fsr_stack(sharpen: f32) -> PostStack {
+    let mut stack = manual(0.0);
+    stack.access.sharpen = sharpen;
+    stack.access.flash_limiter = false;
+    assert!(stack.apply_setting("r.post.upscaler", &SettingValue::Text("fsr".into())));
+    stack
+}
+
+#[test]
+fn fsr_matches_its_cpu_reference() {
+    let image: Vec<[f32; 3]> = box_half(&edges(SIZE), SIZE)
+        .iter()
+        .map(|c| c.map(|v| v * 4.0))
+        .collect();
+    for sharpen in [0.0, 0.6] {
+        let Some(mut rig) = half_rig(fsr_stack(sharpen), &image) else {
+            return;
+        };
+        rig.render(2, 1.0 / 60.0);
+        assert_eq!(rig.post.active_upscaler(), "fsr");
+        let report = rig.r.last_report().clone();
+        assert!(report.passes.iter().any(|p| p.ends_with("post.fsr.easu")));
+        assert_eq!(
+            report.passes.iter().any(|p| p.ends_with("post.fsr.rcas")),
+            sharpen > 0.0,
+            "{:?}",
+            report.passes
+        );
+        let exposure = rig
+            .post
+            .exposure(rig.r.device(), ViewId(0))
+            .expect("exposure")
+            .exposure;
+        let cpu = euc_post::fsr_upscale(&image, [HALF, HALF], [SIZE, SIZE], exposure, sharpen);
+        let gpu = rig.read(Stage::PostUpscale);
+        assert_eq!(gpu.len(), cpu.len());
+        let mut worst = 0.0f32;
+        for (g, c) in gpu.iter().zip(&cpu) {
+            for k in 0..3 {
+                // A half-float step of the stored value, plus 1% for the hardware's arithmetic.
+                let err = (g[k] - c[k]).abs() / (c[k].abs() * 0.01 + 2e-3 * c[k].abs().max(1.0));
+                worst = worst.max(err);
+            }
+        }
+        eprintln!("fsr sharpen {sharpen}: worst error {worst:.3} of its bound");
+        assert!(worst <= 1.0, "worst {worst}");
+    }
+}
+
+#[test]
+fn fsr_beats_bilinear_against_the_full_resolution_image() {
+    let full = edges(SIZE);
+    let half = box_half(&full, SIZE);
+    let mut bilinear = manual(0.0);
+    bilinear.access.sharpen = 0.0;
+    bilinear.access.flash_limiter = false;
+    let mut scores = Vec::new();
+    for stack in [fsr_stack(0.0), bilinear] {
+        let Some(mut rig) = half_rig(stack, &half) else {
+            return;
+        };
+        rig.render(2, 1.0 / 60.0);
+        let exposure = rig
+            .post
+            .exposure(rig.r.device(), ViewId(0))
+            .expect("exposure")
+            .exposure;
+        let shown = |img: &[[f32; 3]]| -> Vec<[f32; 3]> {
+            img.iter().map(|c| c.map(|v| v * exposure)).collect()
+        };
+        let up: Vec<[f32; 3]> = rig
+            .read(Stage::PostUpscale)
+            .iter()
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let flip = euc_verify::image::flip(
+            &to_image(&shown(&full), SIZE),
+            &to_image(&shown(&up), SIZE),
+            euc_verify::image::DEFAULT_PPD,
+            &[],
+        )
+        .expect("flip")
+        .mean;
+        scores.push(flip);
+    }
+    eprintln!(
+        "FLIP against full resolution: fsr {:.4}, bilinear {:.4}",
+        scores[0], scores[1]
+    );
+    assert!(scores[0] < scores[1], "{scores:?}");
+}
+
+#[test]
+fn fsr_at_full_scale_is_native_taa() {
+    let mut finals = Vec::new();
+    for upscaler in ["fsr", "auto"] {
+        let mut stack = PostStack::default();
+        stack.taa.enabled = true;
+        assert!(stack.apply_setting("r.post.upscaler", &SettingValue::Text(upscaler.into())));
+        let Some((mut rig, _)) = taa_rig(stack) else {
+            return;
+        };
+        rig.render(6, 1.0 / 60.0);
+        assert!(!rig
+            .r
+            .last_report()
+            .passes
+            .iter()
+            .any(|p| p.contains("post.fsr")));
+        finals.push(rig.read(Stage::Final));
+    }
+    assert_eq!(finals[0], finals[1]);
+}
+
+#[test]
+fn fsr_runs_taa_at_the_render_size_and_keeps_the_scale_in_range() {
+    let mut stack = fsr_stack(0.2);
+    stack.taa.enabled = true;
+    stack.upscale.scale = 0.33;
+    let Some((mut rig, _)) = taa_rig(stack) else {
+        return;
+    };
+    rig.render(3, 1.0 / 60.0);
+    // FSR's floor: 50%, not 33%.
+    let pre = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(0), Stage::PreUpscale)
+        .expect("capture");
+    assert_eq!((pre.width, pre.height), (HALF, HALF));
+    let passes = rig.r.last_report().passes.clone();
+    let at = |name: &str| passes.iter().position(|p| p.ends_with(name));
+    let (taa, easu, rcas) = (at("post.taa"), at("post.fsr.easu"), at("post.fsr.rcas"));
+    assert!(taa.is_some() && taa < easu && easu < rcas, "{passes:?}");
+    let up = rig
+        .post
+        .read_capture(rig.r.device(), ViewId(0), Stage::PostUpscale)
+        .expect("capture");
+    assert_eq!((up.width, up.height), (SIZE, SIZE));
+    // The list: TAAU built in, FSR available.
+    let names: Vec<_> = rig
+        .post
+        .upscalers()
+        .iter()
+        .map(|u| (u.name, u.available))
+        .collect();
+    assert_eq!(names, vec![("taau", true), ("fsr", true)]);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn unknown_upscalers_fall_back_to_taau() {
+    for name in ["dlss", "xess"] {
+        let mut stack = PostStack::default();
+        stack.taa.enabled = true;
+        stack.upscale.scale = 0.5;
+        assert!(stack.apply_setting("r.post.upscaler", &SettingValue::Text(name.into())));
+        let Some((mut rig, _)) = taa_rig(stack) else {
+            return;
+        };
+        rig.render(2, 1.0 / 60.0);
+        assert_eq!(rig.post.active_upscaler(), "taau");
+        let passes = &rig.r.last_report().passes;
+        assert!(passes.iter().any(|p| p.ends_with("post.taa")));
+        assert!(!passes.iter().any(|p| p.contains("post.fsr")));
+        // TAAU resolves at the output size.
+        let up = rig
+            .post
+            .read_capture(rig.r.device(), ViewId(0), Stage::PostUpscale)
+            .expect("capture");
+        assert_eq!(up.width, SIZE);
+    }
+}

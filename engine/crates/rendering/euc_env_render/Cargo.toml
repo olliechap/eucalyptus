@@ -11,8 +11,12 @@ side = "client"
 ships = true
 
 [dependencies]
+# The world the feature copies the wind and the clock from (ENV-12).
+euc_ecs = { workspace = true }
 euc_lighting = { workspace = true }
 euc_math = { workspace = true }
+# Fog volumes take their medium from Volume-domain materials (ENV-15).
+euc_materials = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }

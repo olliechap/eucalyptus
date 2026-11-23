@@ -32,6 +32,7 @@ members = [
     "crates/rendering/euc_char_render",
     "crates/rendering/euc_lighting",
     "crates/rendering/euc_env_render",
+    "crates/rendering/euc_env_water",
     "crates/rendering/euc_voxel",
     "crates/world/euc_weather",
     "crates/world/euc_tilemap",
@@ -42,6 +43,7 @@ members = [
     "crates/world/euc_terrain",
     "crates/world/euc_terrain_cook",
     "crates/rendering/euc_terrain_render",
+    "crates/rendering/euc_world_render",
     "crates/simulation/euc_physics",
     "crates/simulation/euc_physics_format",
     "crates/simulation/euc_physics_cook",
@@ -138,6 +140,7 @@ euc_geometry_build = { path = "crates/rendering/euc_geometry_build" }
 euc_char_render = { path = "crates/rendering/euc_char_render" }
 euc_lighting = { path = "crates/rendering/euc_lighting" }
 euc_env_render = { path = "crates/rendering/euc_env_render" }
+euc_env_water = { path = "crates/rendering/euc_env_water" }
 euc_voxel = { path = "crates/rendering/euc_voxel" }
 euc_weather = { path = "crates/world/euc_weather" }
 euc_tilemap = { path = "crates/world/euc_tilemap" }
@@ -148,6 +151,7 @@ euc_world_cook = { path = "crates/world/euc_world_cook" }
 euc_terrain = { path = "crates/world/euc_terrain" }
 euc_terrain_cook = { path = "crates/world/euc_terrain_cook" }
 euc_terrain_render = { path = "crates/rendering/euc_terrain_render" }
+euc_world_render = { path = "crates/rendering/euc_world_render" }
 euc_physics = { path = "crates/simulation/euc_physics" }
 euc_physics_format = { path = "crates/simulation/euc_physics_format" }
 euc_physics_cook = { path = "crates/simulation/euc_physics_cook" }

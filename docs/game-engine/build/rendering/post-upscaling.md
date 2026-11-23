@@ -22,9 +22,14 @@
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
-  (POST-09, review). 21 of 30 settings live.
-- **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
-  generation, DRS, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
+  (POST-09, review). Post-process materials from `euc_materials`
+  before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
+  Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
+  picks the render scale within `r.post.drs_*` bounds (POST-05, review).
+  The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
+  from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
+- **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
+  generation, DRS without reallocation (POST-18), a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
   a second) and the colour-vision matrices, from the
@@ -159,22 +164,417 @@ selectable in player settings.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POST-03, DIAG-05 | todo |
+| P4 | M | POST-03, DIAG-05 | review |
 
-**Scope.** A pure DRS controller tested with simulated load, then wired to GPU timings. Gate: DRS
-tests.
+**Goal.** The render scale follows the GPU's load: a frame that runs long lowers the scale of
+the frames after it, and room to spare raises it again, within bounds the game and the profile
+set, so the GPU frame stays near its target (15 ms at 60 fps, 7.5 ms competitive). A pure
+controller decides the scale from frame numbers and GPU times, so its tests feed it scripted
+load and every machine gets the same answer; the post feature feeds it the renderer's
+whole-frame GPU time.
 
-**Spec.** Task slicing step 6.
+**Read first.**
+- Module spec: [Dynamic resolution](../../modules/rendering/post-upscaling.md#dynamic-resolution),
+  What to build item 6, `DynamicResolution` and `FrameCostHint` in the API sketch, the DRS rows
+  of Performance budgets and Testing, invariant 4 ("DRS never reallocates render targets") and
+  the known trap ("controllers that oscillate because they ignore the 2-frame timestamp
+  delay"), task slicing step 6, POST-D4.
+- POST-03's Built notes (the render-scale hook; TAA histories are at the output size).
+- `euc_post/src/feature.rs` (`prepare`, `render_scale`, `Shared`), `stack.rs` (`SETTINGS`,
+  `apply_unchecked`, `enforce`), `profile.rs` (`COMPETITIVE_RULES`' `r.post.drs_min_scale` and
+  `r.post.drs_target_ms` ranges).
+- `euc_renderer`: `Renderer::render` (render scale, `PassTimer`, the submit),
+  `RenderFeature::render_scale`, `PrepareContext`, `graph.rs`'s `ResourcePool`.
+- DIAG-05 (GPU spans on the shared timeline): the RHI's timestamps and
+  `Device::read_timestamps_async`.
+
+**Change.**
+- New `euc_post/src/drs.rs`: the settings, the controller and its tests.
+- `stack.rs`: `PostStack::drs`, five setting keys, the competitive ranges in `enforce`.
+- `feature.rs`: the controller in `Shared`, updated in `prepare`; `render_scale` answers with
+  its scale while DRS is on; `PostHandle::hint_frame_cost` and `drs_report`; a camera cut
+  (`reset_history`) reaches the controller.
+- `euc_renderer` (the minimal hook): `GpuFrameTime`, `RenderFeature::wants_gpu_frame_time`,
+  `PrepareContext::gpu_frame`, `Renderer::set_frame_timing`, `timing_frames`,
+  `gpu_frame_time` and `wait_gpu_frame_time`; two timestamps a frame in command lists of their
+  own around the frame's.
+- `tests/gpu.rs` in both crates, `post-upscaling.settings.ron`, docs.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **A latency-matched controller in log space, not the sketch's textbook PID.** The spec's
+  formula integrates the error of frame N−2 into the scale of frame N+1; with the timing three
+  frames late that counts each slow frame three times, which is the oscillation the spec warns
+  of. Here a GPU time `t` of a frame drawn at scale `s` gives the scale that frame would have
+  needed, `s·√(T/t)` (cost follows the pixel count, `s²`). Falls take that at once; rises move a
+  quarter of the way a measured frame (`rise_rate`). Because each estimate is judged against the
+  scale its own frame was drawn at, the frames still in flight after a drop do not drop it
+  again. With a fixed cost on top of the per-pixel cost the update still converges on the scale
+  that meets the target, from either side and without overshoot (its gain is
+  `1 − k·s²/T`, in 0..1). In PID terms it is an integral controller on `ln(T/t)` with a gain the
+  pixel-cost model sets; POST-D4's "PID on GPU timestamps with predictive hints" is otherwise
+  kept, and `PidGains` is not built.
+- **Steps, rounding and hysteresis.** The scale handed out is a multiple of 1/32 (17 sizes from
+  0.5 to 1) or a bound, rounded down so a step never asks for more than the estimate, and it
+  moves only when the estimate is `r.post.drs_hysteresis` (0.02 of scale, absolute) or more away.
+  Timing noise of ±4% then moves nothing.
+- **The GPU time is the whole frame**: from a timestamp in a command list submitted before the
+  frame's lists to one in a list submitted after them, read back without blocking like the pass
+  timings. Pass timing is not used: it forces one command list a frame, and the sum of passes
+  misses the gaps between them. A feature asks for the stamps through
+  `RenderFeature::wants_gpu_frame_time`; post asks while DRS is on. Adapters without timestamps
+  inside encoders get no time, and DRS then holds its starting scale.
+- **One scale for every main and editor view.** There is one GPU frame time a frame, so the
+  spec's "scale per view" is one scale shared by the views that render scaled; capture and
+  shadow views stay native as before.
+- **`r.post.scale` is where DRS starts**; while DRS is on its bounds rule, and when it is
+  turned off the fixed scale applies again. `PostStack`'s own DRS is off, like its scale of 1, so
+  previews, captures and tests that apply no settings are unchanged; games get the catalogue's
+  default (on) when they apply settings.
+- **Hints.** `HeavyAhead { expected_extra_ms }` is for the frame being chosen: the scale drops
+  by what the extra cost needs at the current cost, at most 10% (`max_hint_drop`), and timings
+  of frames before it cannot raise it again until the hinted frame's own timing lands.
+  `CameraCut` (also sent by `PostHandle::reset_history`) discards timings of frames drawn before
+  the cut.
+- **Render targets are reallocated on a size change.** Invariant 4 is not met: the renderer's
+  graph textures and per-view history pairs are sized by the render size, so each scale step
+  takes new textures from the pool (kept 8 frames, so a step back is free for 8 frames), and
+  render-size histories of other features (lighting's denoiser, culling's HZB) restart. Post's
+  TAA histories are at the output size and survive. The steps and the hysteresis keep changes
+  rare; drawing every view into targets of its largest size with a viewport touches the
+  renderer and every scene feature, and is POST-18.
+
+**API.**
+```rust
+// euc_post::drs, re-exported at the crate root
+pub const DRS: &str;            // "r.post.drs", and DRS_TARGET_MS, DRS_MIN_SCALE,
+                                // DRS_MAX_SCALE, DRS_HYSTERESIS
+pub const DRS_STEP: f32 = 1.0 / 32.0;
+pub const DRS_TARGET_SHARE: f32 = 0.9;
+pub struct DrsSettings { pub enabled: bool, pub target_gpu_ms: f32, pub min_scale: f32,
+    pub max_scale: f32, pub hysteresis: f32, pub rise_rate: f32, pub max_hint_drop: f32 }
+impl DrsSettings { pub fn bounds(&self) -> (f32, f32); pub fn target(&self) -> f32;
+    pub fn budget_ms(&self) -> f32; }
+pub enum FrameCostHint { None, HeavyAhead { expected_extra_ms: f32 }, CameraCut }
+pub struct GpuFrameSample { pub frame: u64, pub gpu_ms: f32 }
+pub struct DrsSample { pub frame: u64, pub scale: f32, pub measured: Option<GpuFrameSample> }
+pub struct DrsReport { pub enabled: bool, pub scale: f32, pub estimate: f32,
+    pub target_gpu_ms: f32, pub budget_ms: f32, pub samples: Vec<DrsSample>,
+    pub over_budget_frames: u32, pub longest_over_budget_run: u32, pub scale_changes: u64 }
+pub struct DynamicResolution { /* … */ }
+impl DynamicResolution {
+    pub fn new(settings: DrsSettings, start: f32) -> Self;
+    pub fn configure(&mut self, settings: DrsSettings, start: f32);
+    pub fn update(&mut self, frame: u64, sample: Option<GpuFrameSample>, hint: FrameCostHint)
+        -> f32;
+    pub fn scale(&self) -> f32;
+    pub fn estimate(&self) -> f32;
+    pub fn scale_of(&self, frame: u64) -> Option<f32>;
+    pub fn report(&self) -> DrsReport;
+}
+pub fn step_down(scale: f32) -> f32;
+
+// euc_post
+pub struct PostStack { /* … */ pub drs: DrsSettings }
+impl PostHandle {
+    pub fn hint_frame_cost(&self, hint: FrameCostHint);
+    pub fn drs_report(&self) -> DrsReport;
+}
+
+// euc_renderer
+pub struct GpuFrameTime { pub frame: u64, pub gpu_ms: f64 }
+pub trait RenderFeature { /* … */ fn wants_gpu_frame_time(&self) -> bool { false } }
+pub struct PrepareContext<'a> { /* … */ pub gpu_frame: Option<GpuFrameTime> }
+impl Renderer {
+    pub fn set_frame_timing(&mut self, on: bool);
+    pub fn timing_frames(&self) -> bool;
+    pub fn gpu_frame_time(&self) -> Option<GpuFrameTime>;
+    pub fn wait_gpu_frame_time(&mut self) -> Option<GpuFrameTime>;
+}
+```
+
+**Steps.**
+1. `drs.rs`: the controller as above, with a simulated GPU in its tests (a fixed cost plus a
+   cost per full-resolution frame times `scale²`, timings landing a set number of frames late,
+   optional seeded noise).
+2. `PostStack::drs` and the keys; `enforce` pulls the DRS bounds and target inside the profile's
+   ranges (competitive: lowest scale 0.67 or more, target 7.5 ms or less).
+3. The renderer's frame stamps and `PrepareContext::gpu_frame`.
+4. `PostFeature`: configure and update the controller in `prepare` (before the renderer asks
+   for render scale), answer `render_scale` with it, ask for the frame time while on.
+5. Settings, docs.
+
+**Tests.**
+- `drs.rs`, on a simulated GPU whose timings land three frames late (the spec's "scale(N+1)
+  from frame N−2"):
+  - `a_steady_load_settles_under_the_target_and_stays` (from above and from below);
+  - `timing_noise_moves_the_scale_by_less_than_two_percent` (the spec's `test_drs_steady`:
+    ±3% noise on three load shapes, amplitude over 240 frames);
+  - `a_spike_is_over_budget_only_until_its_timing_lands` (the spec's `test_drs_spike`: 40% more
+    work is over the frame budget for exactly the three frames drawn before its timing lands,
+    within the hard limit of 4; the two frames still in flight do not drop the scale again; the
+    same spike hinted with `HeavyAhead` is never over budget);
+  - `a_ramp_is_followed_one_way_without_overshoot`;
+  - `the_timing_delay_does_not_make_it_oscillate` (delays of 1, 3 and 6 frames: monotone
+    climbs and at most two steps down after a jump in load);
+  - `the_scale_stays_in_its_bounds_and_on_steps`, `small_changes_are_held_by_the_hysteresis`,
+    `the_same_inputs_give_the_same_scales` (bit for bit, with noise, hints and cuts),
+    `a_heavy_frame_hint_drops_the_scale_by_at_most_its_limit`,
+    `a_camera_cut_ignores_timings_from_before_it`, `unusable_timings_are_ignored`,
+    `reconfiguring_keeps_the_scale_inside_the_new_bounds`, `steps_round_down`.
+- `stack.rs`: `drs_settings_apply_by_key_and_the_competitive_rules_bound_them`.
+- `euc_renderer/tests/deferred.rs`: `frame_timing_measures_the_whole_frame_a_feature_asks_for`
+  (off unless asked for; the frame's own command list count unchanged; the whole frame spans
+  the sum of its timed passes; a feature sees only earlier frames' times).
+- `euc_post/tests/gpu.rs`, on whatever adapter is present:
+  - `dynamic_resolution_follows_the_gpu_frame_time` (an impossible target drives the render size
+    to the lowest scale from the first frame with a timing; a generous one climbs back to
+    native without passing it);
+  - `dynamic_resolution_at_full_scale_draws_what_native_draws` (texel for texel);
+  - `the_competitive_profile_keeps_dynamic_resolution_at_67_percent`.
+
+**Settings.** `r.post.drs`, `r.post.drs_target_ms`, `r.post.drs_min_scale`,
+`r.post.drs_max_scale` and `r.post.drs_hysteresis` get `live: true`.
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo test -p euc_renderer`
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- The controller reads no clock, device or global: its scale is a function of the calls made.
+- A timing is judged against the scale its own frame was drawn at.
+- With DRS off (the stack's default) nothing changes: no frame stamps, the fixed scale.
+- The competitive rules and their hash are unchanged (`COMPETITIVE_RULES` is not edited); the
+  existing ranges now bound the controller.
+- The renderer change is the hook only: it never reads a `r.post.*` key.
+
+**Follow-ups (named, not in this WP).**
+- POST-18: render targets at their largest size with a viewport, so a scale change allocates
+  nothing (invariant 4).
+- `post_drs_stats` on the agent surface and the DRS graph overlay (`DrsReport` holds the data).
+- Per-view budgets when several views render scaled.
+- An upscaler's `caps` bounding the scale (POST-06).
+
+**Built (review).** As above. On lavapipe at a 64-pixel view the timing of each frame lands for
+the next (the test waits for it): an impossible target takes the render width from 64 to 32 on
+the first frame with a timing and holds it there; a generous one climbs 40, 46, 50, 52, 56, 58,
+60, 62 and reaches 64 by the 22nd frame. In the simulation a 40% spike is over budget for three
+frames with timings three frames late, and the scale holds still under ±3% noise.
+
+Provisional on: DIAG-05 (review; its GPU timestamps under the frame stamps).
+
+Still open:
+- Person check: the spec's spike target ("≤ 2 consecutive" frames over budget) cannot be met
+  without a hint when timings land two frames after the frame they measure; the tests hold the
+  measured three, inside the hard limit of 4. Confirm the target or the measurement delay.
+- Person check: run a real scene on a real GPU with DRS on, at 60 and 120 fps targets, and look
+  for popping as the scale steps and for the restarts of render-size histories (lighting's
+  denoiser, culling's HZB) noted under invariant 4; nothing here was measured above 64 pixels.
+- Person check: the departure from the sketch's PID (`PidGains`) and the defaults (1/32 steps,
+  0.02 hysteresis, a quarter of the way up a frame, 10% largest hint drop).
+- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
 
 ### POST-06 Upscaler trait and FSR
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-03 | todo |
+| P4 | L | POST-03 | review |
 
-**Scope.** `Upscaler` trait, an FSR plugin, then optional vendor plugins each behind a licence check.
+**Goal.** Every way of rebuilding the output from a lower render size sits behind one
+`Upscaler` trait with the same inputs, post's TAAU built in and always there, and an FSR
+plugin ported into the engine as the first plugin, selected by `r.post.upscaler`. Vendor SDK
+plugins (DLSS, XeSS) and the temporal FSR line are split out (POST-19, POST-20): each needs a
+decision this WP cannot make.
 
-**Spec.** Task slicing step 7.
+**Read first.**
+- Module spec: What to build items 3 and 15 (upscaler plugins, sharpening per upscaler),
+  [Pass order](../../modules/rendering/post-upscaling.md#pass-order) ("upscale early"), the
+  `Upscaler`, `UpscaleInputs`, `UpscaleCaps` and `UpscalerRegistry` sketch, invariant 5,
+  Open-source starting points (the FidelityFX row), task slicing step 7, the agent surface's
+  `post.list_upscalers` and `post.set_upscaler`, the known trap "shipping vendor SDKs in the
+  default build without licence approval", POST-D2.
+- POST-03's and POST-05's Built paragraphs (render scale, DRS).
+- `euc_post/src/feature.rs` (`build`'s TAA and bilinear upscale, `jitter`, `render_scale`,
+  `params_bytes`), `shaders.rs` (`TAA_WGSL`'s `resolve`), `stack.rs` (`UpscaleSettings`),
+  `profile.rs` (the competitive rules forbid `r.post.upscaler = "ml"`).
+- AGENTS.md "Licences" and `engine/deny.toml`; CONTRIBUTING on `engine/licence_texts/`.
+- `ffx_fsr1.h` v1.20210629 and `license.txt` in GPUOpen-Effects/FidelityFX-FSR (MIT).
+
+**Change.**
+- New `euc_post/src/upscaler.rs`: the trait, caps, inputs, `UpscalerInfo`, `select`.
+- New `euc_post/src/fsr.rs`: EASU, RCAS and the reversible tonemapper as CPU references, the
+  same in WGSL (`FSR_WGSL`), and `FsrUpscaler`.
+- `stack.rs`: `UpscaleSettings::upscaler` and `r.post.upscaler`.
+- `feature.rs`: the plugins (FSR registered by default, `PostFeature::with_upscaler` for more),
+  their caps per device, selection per frame, TAA at the render size before a spatial plugin,
+  a temporal plugin in place of TAA, the scale and DRS bounds kept inside the active caps,
+  post's sharpening stepping back for an upscaler that sharpens, `PostHandle::upscalers` and
+  `active_upscaler`.
+- `shaders.rs`: TAA can resolve at the render size (`params.taa.w`).
+- `engine/licence_texts/fidelityfx-fsr.txt`: AMD's MIT notice, which the ported code keeps.
+- Settings, docs.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **FSR 1, ported, not a crate.** FSR 1 (EASU and RCAS, `ffx_fsr1.h` v1.20210629) is MIT,
+  which `deny.toml` allows; no crate wraps it, and its two passes are about 300 lines of
+  shader, so they are ported to WGSL and Rust with AMD's notice kept in the file and in
+  `licence_texts/`. FSR 2 and 3 (temporal, MIT in the FidelityFX SDK) are about ten passes and
+  their own history; a faithful port is its own WP (POST-19). FSR 4 is not open source. So the
+  "FSR plugin" built here is FSR 1, under the name `fsr`.
+- **The trait fits this engine's graph.** Inputs are named graph textures and post's exposure
+  buffer, not the sketch's `RgTexture` handles; `add_passes` writes a texture post created.
+  `caps` takes the RHI `Device`; `UpscaleCaps` gains `temporal` and `sharpens` and leaves out
+  `vendor` (no plugin needs it yet). `frame_dt_s` is left out until a temporal plugin reads it.
+- **TAAU stays post's own code, listed as the built-in `taau`.** Its pass shares post's
+  exposure, reactive mask, thin-feature lock, history debug view and parameters; moving it
+  behind the trait would route post's internals through the public inputs for no consumer. It
+  is always available, `auto` picks it, and any name that is not registered or cannot run on
+  the device falls back to it.
+- **Spatial plugins get anti-aliased input**: post runs its TAA at the render size first (the
+  FSR 1 integration guide's order), with jitter at the native phase count; a temporal plugin
+  would replace post's TAA and get the jittered colour, depth, motion and reactive mask.
+- **HDR through the reversible tonemapper.** EASU and RCAS are made for 0..1 perceptual input;
+  the plugin exposes the image with post's exposure, maps it with FSR's own SRTM, upscales and
+  sharpens there, and maps back, as the header advises for linear HDR.
+- **Sharpening per upscaler.** An upscaler that sharpens (`caps.sharpens`) gets
+  `r.post.sharpen` as its strength (RCAS's `2^-stops`, 0 skipping its pass) and post's CAS
+  steps back for that view, so the image is sharpened once.
+- **The scale stays inside the active upscaler's range**: FSR's 50% floor clamps
+  `r.post.scale` and dynamic resolution's lowest scale while FSR is selected.
+- **Vendor SDKs are not added.** DLSS and XeSS need SDKs under vendor licences, a person's
+  decision (module spec "Human review required", AGENTS.md). POST-20 says what each needs so a
+  person can decide; until then `dlss` and `xess` fall back to TAAU.
+
+**API.**
+```rust
+// euc_post::upscaler, re-exported at the crate root
+pub const TAAU: &str = "taau";
+pub const AUTO: &str = "auto";
+pub struct UpscaleCaps { pub min_scale: f32, pub max_scale: f32, pub temporal: bool,
+    pub sharpens: bool, pub needs_exposure: bool, pub added_latency_ms: f32 }
+pub const TAAU_CAPS: UpscaleCaps;
+pub struct UpscaleInputs { pub view: ViewId, pub color: String, pub depth: Option<String>,
+    pub motion: Option<String>, pub reactive: Option<String>, pub exposure: Buffer,
+    pub exposure_name: &'static str, pub jitter_px: [f32; 2], pub camera_cut: bool,
+    pub render_size: [u32; 2], pub output_size: [u32; 2], pub sharpness: f32 }
+pub trait Upscaler: Send {
+    fn name(&self) -> &'static str;
+    fn caps(&self, device: &Device) -> Option<UpscaleCaps>;
+    fn jitter_phases(&self, base: u32, ratio: f32) -> u32 { base }
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> { Ok(()) }
+    fn add_passes(&mut self, device: &Device, graph: &mut RenderGraph,
+        inputs: &UpscaleInputs, output: &str);
+    fn reset_history(&mut self, view: Option<ViewId>) {}
+}
+pub struct UpscalerInfo { pub name: &'static str, pub available: bool,
+    pub caps: Option<UpscaleCaps> }
+pub fn select(wanted: &str, available: &[(&'static str, Option<UpscaleCaps>)]) -> Option<usize>;
+
+// euc_post::fsr, re-exported at the crate root
+pub struct FsrUpscaler;                     // name "fsr"; FsrUpscaler::new()
+pub const FSR_CAPS: UpscaleCaps;
+pub fn easu(load: &dyn Fn(i32, i32) -> [f32; 3], input: [u32; 2], output: [u32; 2],
+    ip: [u32; 2]) -> [f32; 3];
+pub fn rcas(load: &dyn Fn(i32, i32) -> [f32; 3], ip: [i32; 2], sharpness: f32) -> [f32; 3];
+pub fn srtm(c: [f32; 3]) -> [f32; 3];
+pub fn srtm_inv(c: [f32; 3]) -> [f32; 3];
+pub fn fsr_upscale(image: &[[f32; 3]], input: [u32; 2], output: [u32; 2], exposure: f32,
+    sharpness: f32) -> Vec<[f32; 3]>;
+pub const FSR_WGSL: &str;
+
+// euc_post
+pub struct UpscaleSettings { pub scale: f32, pub upscaler: String }   // r.post.upscaler
+impl PostFeature { pub fn with_upscaler(self, upscaler: Box<dyn Upscaler>) -> Self; }
+impl PostHandle {
+    pub fn upscalers(&self) -> Vec<UpscalerInfo>;
+    pub fn active_upscaler(&self) -> &'static str;   // the last view's
+}
+```
+
+**Steps.**
+1. `upscaler.rs` and `fsr.rs`'s CPU references, with unit tests.
+2. `FSR_WGSL` (formula for formula, the header's bit-trick reciprocals included) and
+   `FsrUpscaler`.
+3. `r.post.upscaler` on the stack; the plugin list on the feature; caps per device at register.
+4. `build`: select; for a spatial plugin under render scale, TAA at the render size then the
+   plugin into `post.upscaled`; for a temporal plugin, the plugin in place of TAA; else as
+   before. `jitter`, `render_scale` and the DRS bounds follow the selection.
+5. Licence text, settings, docs.
+
+**Tests.**
+- `upscaler.rs`: `selection_falls_back_to_taau`.
+- `fsr.rs`: `the_reciprocals_are_the_headers`, `srtm_round_trips_and_keeps_the_ratio`,
+  `easu_keeps_flat_colour_and_stays_inside_its_four_nearest` (a hard edge stays monotone,
+  within its neighbours and sharper than bilinear), `rcas_at_zero_changes_nothing_and_never_overshoots`
+  (all-black and all-white neighbourhoods stay finite), `fsr_upscale_keeps_flat_hdr_colour`.
+- `stack.rs`: `upscaler_setting_applies_and_the_competitive_profile_refuses_ml`.
+- `tests/gpu.rs`:
+  - `fsr_matches_its_cpu_reference` (a 32-pixel HDR image upscaled to 64, TAA off, with and
+    without sharpening, against `fsr_upscale`, within 1% plus a half-float step);
+  - `fsr_beats_bilinear_against_the_full_resolution_image` (an edge-rich image rendered at 64,
+    box-filtered to 32, upscaled back: mean FLIP of FSR below bilinear's);
+  - `fsr_at_full_scale_is_native_taa` (texel for texel: no FSR pass at scale 1);
+  - `fsr_runs_taa_at_the_render_size_and_keeps_the_scale_in_range` (the passes and their sizes;
+    `r.post.scale = 0.33` renders at 50%);
+  - `unknown_upscalers_fall_back_to_taau` (`dlss`, `xess`: the TAAU passes, `active_upscaler`
+    is `taau`).
+- Every earlier test passes unchanged: with the default `auto` nothing changes. `euc_settings`'
+  `menu_lists_live_player_rows_and_draws_with_ui_widgets` used `r.post.upscaler` as its
+  example of a row the engine does not read; it now expects the upscaler row in the menu and
+  uses `settings.brightness` for the hidden and the greyed row.
+
+**Settings.** `r.post.upscaler` gets `live: true` (`auto`, `taau`, `fsr`; `dlss`, `xess` and
+`ml` fall back to TAAU until their plugins exist).
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With `auto` (the default) every earlier output is unchanged.
+- `FSR_WGSL` and the CPU functions are the header's formulas, constant for constant; the
+  engine's additions (clamped loads, the SRTM around both passes, the guards on RCAS's
+  limiters) are marked as such.
+- AMD's notice is in `fsr.rs` and `licence_texts/fidelityfx-fsr.txt`; no new crate, so
+  `Cargo.lock` and `deny.toml` are unchanged.
+- No vendor SDK, binary or header is added.
+- The competitive rules and their hash are unchanged.
+
+**Follow-ups (named, not in this WP).**
+- POST-19: the temporal FSR line as a temporal plugin. POST-20: vendor plugins, after a
+  person's licence decision.
+- `post_list_upscalers` and `post_set_upscaler` on the agent surface (`PostHandle::upscalers`
+  and the setting hold the data).
+- Under dynamic resolution a spatial plugin's TAA history is at the render size, so each scale
+  step restarts it; POST-18 keeps render-size targets at their largest size.
+- The player-facing help still lists `dlss`, `xess` and `ml` choices; they fall back to TAAU.
+
+**Built (review).** As above. On lavapipe a 32-pixel HDR image upscaled to 64 matches
+`fsr_upscale` within 38% of the bound (1% plus a half-float step) without sharpening and
+within 87% of it with RCAS at 0.6. Against the full-resolution image of an edge-rich scene
+(box-filtered to half size, upscaled back), mean FLIP is 0.140 with FSR and 0.209 bilinear. At
+scale 1 FSR adds no pass and the output is native TAA's texel for texel; at `r.post.scale` 0.33
+the scene renders at 50%; `dlss` and `xess` fall back to TAAU. The header's approximate
+reciprocal in RCAS's resolve dims by up to 0.4% even at zero sharpness, so the pass is skipped
+at 0.
+
+Differences from the text and limits:
+- Everything under "Decisions made here"; in particular the plugin is FSR 1 (spatial), not the
+  temporal FSR 2/3 the spec's starting-points row names, and TAAU is not itself a trait object.
+- Measured at 64 pixels on lavapipe only; no timing against a budget (the spec has no FSR row).
+
+Still open:
+- Person check: run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%,
+  and approve or change the CPU-reference bound (1% plus a half-float step: the sharpened case
+  used 87% of it on lavapipe) and the FLIP comparison; no stored picture was approved.
+- Person check: the licence read: FSR 1 is MIT (AMD, 2021), ported with its notice in
+  `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`; no crate or binary was added. Confirm
+  the notice ships with packaged games (`euc-package --licence-texts`).
+- Person check: the choice of FSR 1 for "the FSR plugin" and the split of FSR 2/3 (POST-19)
+  and of DLSS and XeSS (POST-20, a licence decision for a person).
+- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
 
 ### POST-07 Depth of field, motion blur and lens effects
 
@@ -888,6 +1288,74 @@ skips the lock at native resolution, declared in `post-upscaling.settings.ron`.
 optional setting on, a native TAA view creates no `post.taa_lock`.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
+
+### POST-18 Dynamic resolution without reallocation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | POST-05 | todo |
+
+**Scope.** Invariant 4: DRS never reallocates render targets at runtime. Split from POST-05,
+which changes the render size per frame through the renderer's render-scale hook, so graph
+textures and render-size history pairs are taken at each new size. Allocate a view's
+render-size targets at its largest scale and draw into a viewport of the current size: the
+renderer's view uniforms carry the viewport, the graph's texture descriptors stay at the
+largest size, and every feature that samples a render-size texture by UV (lighting, its
+denoiser, culling's HZB, VFX, post's TAA inputs) scales by the viewport. Render-size histories
+then survive a scale change, reprojected by the ratio. Touches the renderer and every scene
+feature, so it is its own WP. Gate: a DRS run through every scale step creates no texture after
+the first (`ResourcePool::created` flat) and keeps every history valid.
+
+**Spec.** Dynamic resolution ("render targets are allocated at max size; scale changes only
+viewport"); renderer spec `Viewport`; invariant 4.
+
+### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | POST-06 | todo |
+
+**Scope.** Split from POST-06. Port the temporal FSR upscaler of the FidelityFX SDK (FSR 2.x or
+the FSR 3 upscaler; MIT; confirm the licence of the exact release and record its commit) into
+WGSL as a temporal `Upscaler` plugin: its reconstruct-and-dilate, depth clip, lock, reactive
+and transparency masks, luma pyramid (SPD) and accumulate passes, behind `FsrUpscaler`'s
+sibling `fsr2` with `caps.temporal`, so post skips its own TAA for it. CPU references where a
+pass is a formula (the lock and the accumulation weights), and quality tests against TAAU on
+the thin-wire and pan scenes at 67% and 50% (FLIP against the supersampled pose, as POST-03).
+Decide first whether it earns its place beside TAAU: if TAAU holds the spec's bounds, a port
+of this size may not be worth it, and POST-10's ML upscaler is the next step instead. FSR 4 is
+not open source and is out of scope. Needs `UpscaleInputs::frame_dt_s` and a transparency
+mask from translucency.
+
+**Spec.** What to build item 3; Open-source starting points (FidelityFX); POST-D2.
+
+### POST-20 Vendor upscaler plugins (DLSS, XeSS): licence decision
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POST-06 | todo |
+
+**Scope.** Split from POST-06. A person decides, per SDK, whether the engine may ship a plugin;
+no agent adds a vendor SDK (module spec "Human review required"; known trap "shipping vendor
+SDKs in the default build without licence approval"). What each needs, as found when POST-06
+was built (confirm against the current SDK before deciding):
+- **DLSS** (NVIDIA): a binary SDK under NVIDIA's own licence (not OSI), redistributable DLLs,
+  NVIDIA-only hardware, Vulkan and D3D12 entry points through NGX. A plugin needs the RHI to
+  hand out native Vulkan or D3D12 handles (`wgpu` hal access, `unsafe` in `euc_rhi` only), a
+  `cfg` feature off by default, its own crate so a default build links nothing, and the SDK's
+  attribution and notice terms in the packager.
+- **XeSS** (Intel): an SDK whose licence has changed between releases (a proprietary licence
+  for the binary runtime, with parts later published under MIT); it runs on other vendors' GPUs
+  through DP4a. Same RHI and crate needs as DLSS.
+Decide per SDK: allowed or not; if allowed, which release and licence text, the crate name
+(`euc_post_dlss`, `euc_post_xess`), the feature flag, `deny.toml` entries or exceptions, and the
+notice in `licence_texts/`. Then the build: the plugin behind `Upscaler` with identical inputs,
+`caps` returning `None` where the hardware or driver cannot run it (so `select` falls back to
+TAAU), and the same quality tests as POST-19 on that hardware (a person's run: the containers
+have no GPU).
+
+**Spec.** What to build item 3; Open-source starting points (DLSS, XeSS rows); Human review
+required.
 
 ## Module rules for implementers
 

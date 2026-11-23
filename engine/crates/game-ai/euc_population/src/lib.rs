@@ -6,16 +6,55 @@
 //! [`CapacityMap`]s per 32 m [`SpawnTile`], and the [`DensityField`]: a target count of
 //! pedestrians and vehicles for every spawn tile around a set of sources. Nothing spawns yet.
 //!
+//! POP-10 streams the per-cell data with the world: a leaf cell's cooked districts
+//! ([`DistrictCellData`], `.mdist`) and spawn capacity ([`CapacityCellData`], `.mpopcap`) are
+//! the `"district"` and `"spawn_capacity"` payload kinds ([`DistrictCellKind`],
+//! [`CapacityCellKind`]), which fill the world's [`DistrictMap`] and [`CapacityMap`] as cells
+//! activate and empty them as cells go.
+//!
+//! POP-03 keeps the population that has no entity: the [`VirtualAgentStore`] holds every
+//! member as a [`VirtualAgent`] record (stable [`AgentId`], seed, tier, activity and motion),
+//! by id and by leaf cell, and the [`VirtualSim`] steps the records on the fixed tick, at 1 Hz
+//! near a source and 0.1 Hz beyond, asking a [`VirtualPlanner`] for errands and a
+//! [`CoarseRouter`] (navigation's lanes through [`LaneRouter`]) for routes.
+//!
+//! POP-04 moves members between tiers: the [`TierPlanner`] decides, with a 20 % band and a
+//! 2 s dwell, which virtual agents come alive (out of every view) and which live ones go back,
+//! and [`population_tick`] (run by the [`PopulationPlugin`]) applies it, spawning entities with
+//! a [`PopulationMember`] through the game's [`MemberHooks`].
+//!
+//! POP-05 is the `pop_*` agent surface ([`PopSurface`], feature `tools`): a generated city in
+//! a headless session, density per spawn tile and as heatmaps, the store and its tiers.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
+mod agent;
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod capacity;
 mod density;
 mod district;
 mod ids;
+mod kinds;
+mod lane_router;
 mod map;
+mod member;
+mod payload;
+mod plugin;
 mod profile;
+mod route;
+mod store;
+mod tiers;
+mod virtual_sim;
 
+pub use agent::{
+    agent_seed, ActivityRef, AgentId, PopTier, RouteId, VirtualAgent, VirtualFlags, VirtualMotion,
+};
+#[cfg(feature = "tools")]
+pub use agent_surface::{
+    PopSurface, MAX_CITY_CELLS, MAX_HEATMAP_TILES, MAX_SETUP_AGENTS, POP_INVARIANTS,
+};
 pub use capacity::{CapacityMap, CellCapacity, SpawnTile, TileCapacity, SPAWN_TILES_PER_CELL_SIDE};
 pub use density::{
     tile_target, DensityField, DensityInputs, DensitySource, DensityStats, TileTarget,
@@ -25,10 +64,31 @@ pub use district::{
     DistrictRules, DistrictTable, DriverParams, PopulationTables, DISTRICT_TABLE_VERSION,
 };
 pub use ids::{AgentKind, ArchetypeId, ArchetypeRole, DensityKind, DistrictId};
+pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND};
+pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
+pub use member::{LiveMembers, MemberHooks, MemberPose, NoHooks, PopulationMember};
+pub use payload::{
+    CapacityCellData, DistrictCellData, CAPACITY_CELL_MAGIC, CAPACITY_CELL_VERSION,
+    DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,
+};
+pub use plugin::{
+    install_population, population_tick, PopulationConfig, PopulationDriver, PopulationPlugin,
+    PopulationSources, PopulationStats, PopulationTiers, POPULATION_PLUGIN, POPULATION_TICK_ORDER,
+};
 pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
     POPULATION_PROFILE_VERSION,
+};
+pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
+pub use store::VirtualAgentStore;
+pub use tiers::{
+    tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,
+    ViewCone, VIEW_MARGIN_RAD,
+};
+pub use virtual_sim::{
+    Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
+    MAX_CHANGES_PER_STEP, MAX_DWELL_S,
 };
 
 use euc_world::CellId;
@@ -57,4 +117,7 @@ pub enum PopulationError {
     /// Per-cell data given for a cell that is not a leaf cell of the map's grid.
     #[error("{0:?} is not a leaf cell of the grid")]
     NotALeafCell(CellId),
+    /// Two virtual agents with one id.
+    #[error("agent {0:?} is already in the store")]
+    DuplicateAgent(AgentId),
 }

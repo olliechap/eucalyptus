@@ -6,7 +6,9 @@
 
 use euc_math::det::soft;
 use euc_math::{DAabb, DVec3, Spline, Vec3, WorldPos};
-use euc_terrain::{SplineKind, SplineRoad, TerrainError, TerrainLayerId};
+use euc_terrain::{
+    GroundCoverSpline, GroundCoverSplines, SplineKind, SplineRoad, TerrainError, TerrainLayerId,
+};
 use euc_world::CellId;
 
 use crate::{SourceLayer, SourceSet, SourceTile, TerrainCookError};
@@ -236,6 +238,30 @@ fn fade(distance: f64, falloff: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+/// The splines ground cover measures distance from (TERR-19): each road's centre line and
+/// half width at every fourth station (about 2 m apart, within a centimetre of the curve on a
+/// 50 m radius) and its last, as `euc_terrain_render`'s ground cover takes them.
+pub fn ground_cover_splines(roads: &[RoadCurve]) -> GroundCoverSplines {
+    let splines = roads
+        .iter()
+        .map(|road| {
+            let stations = road.stations();
+            let mut picks: Vec<&Station> = stations.iter().step_by(4).collect();
+            if let Some(last) = stations.last()
+                && stations.len() % 4 != 1
+            {
+                picks.push(last);
+            }
+            GroundCoverSpline {
+                kind: road.road().kind,
+                points: picks.iter().map(|s| [s.pos.0.x, s.pos.0.z]).collect(),
+                half_widths_m: picks.iter().map(|s| s.half_width_m as f32).collect(),
+            }
+        })
+        .collect();
+    GroundCoverSplines::new(splines).expect("a road curve's stations are finite")
 }
 
 impl SourceSet {

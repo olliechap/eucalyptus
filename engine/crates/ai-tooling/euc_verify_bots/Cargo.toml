@@ -38,6 +38,8 @@ euc_platform = { workspace = true }
 euc_anticheat = { workspace = true, features = ["tools"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_netcode = { workspace = true }
+# The dropped-fire fault adds a server tick callback (VER-13).
+euc_kernel = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 euc_reflect = { workspace = true }

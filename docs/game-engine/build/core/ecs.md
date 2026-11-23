@@ -1805,7 +1805,7 @@ overrides may add components, and WPART-13 may record removals.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
 `unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
@@ -1815,6 +1815,8 @@ test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src
 **Tests.** The Miri step runs the chunk tests when `chunk.rs` changes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
+
+**Built (review).** `cargo run -p xtask -- miri` also runs `cargo miri test -p euc_ecs --lib -- chunk::`, and a change to `euc_ecs/src/chunk.rs` or `storage.rs` makes the step required (MEM-17's `MIRI_PATHS`), so with Miri missing it fails. Test: the same `miri_tests` case covers both paths; the chunk tests pass under the pinned Miri in this container.
 
 ### ECS-30 ECS hard-limit misses: fix or restate
 
@@ -1839,7 +1841,7 @@ approved.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-22 | todo |
+| P4m | S | ECS-22 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-22 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A7, F1), from ECS-22's
 Still open item. A snapshot row that fails to decode after the name check stops a restore
@@ -1850,6 +1852,8 @@ when all of them decode.
 **Tests.** A snapshot whose last row is damaged fails, and the world is unchanged.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (snapshots).
+
+**Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Rows for entities the snapshot marks dead are decoded too, so a damaged row there now fails the restore, which the old code skipped: stricter, on purpose. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
 
 ## Module rules for implementers
 

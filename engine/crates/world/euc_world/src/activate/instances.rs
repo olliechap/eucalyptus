@@ -12,12 +12,14 @@ use std::collections::BTreeMap;
 
 use euc_ecs::{EntityGuid, World};
 
-use super::parsed::{Parsed, ParsedEntities};
+use euc_memory::CellArena;
+
+use super::parsed::{Parsed, ParsedEntities, Staged};
 use super::persist::PersistShared;
 use super::{ActivationCounters, LiveCell};
 use crate::instance::{
-    expand_instances, InstanceExpansion, InstanceList, InstancePlacer, LevelInstance,
-    INSTANCES_KIND, LEVEL_KIND,
+    expand_instances, ExpandedInstance, InstanceExpansion, InstanceList, InstancePlacer,
+    LevelInstance, INSTANCES_KIND, LEVEL_KIND,
 };
 use crate::{
     payload_kind_hash, ActivationBudget, CellId, DataLayerId, LoadedPayload, StepProgress,
@@ -29,7 +31,11 @@ use crate::{
 pub(super) struct InstanceRun {
     /// The layer the list belongs to; `None` for base content.
     pub(super) layer: Option<DataLayerId>,
+    /// The expansion's overrides; its instances are in `instances`.
     expansion: InstanceExpansion,
+    /// Every expanded instance, in spawn order: in the cell's arena for a cell's own lists
+    /// (WPART-22), on the heap for a layer switched on later.
+    instances: Staged<ExpandedInstance>,
     /// For each expanded instance, where its level's bytes are among the payloads.
     level_payload: Vec<usize>,
     /// The entities of each level the instances place, by position among the payloads, as
@@ -59,6 +65,7 @@ pub(super) fn plan_run(
     payloads: &[LoadedPayload],
     index: usize,
     parsed: &Parsed,
+    arena: Option<&CellArena>,
 ) -> Result<InstanceRun, WorldError> {
     let level_hash = payload_kind_hash(LEVEL_KIND);
     let payload = &payloads[index];
@@ -69,7 +76,7 @@ pub(super) fn plan_run(
             .position(|p| p.record.kind == level_hash && p.record.asset == asset)
     };
     let lookup = |asset| find(asset).map(|at| payloads[at].bytes.as_slice());
-    let expansion = expand_instances(&list, &lookup)?;
+    let mut expansion = expand_instances(&list, &lookup)?;
     let level_payload: Vec<usize> = expansion
         .instances
         .iter()
@@ -79,9 +86,11 @@ pub(super) fn plan_run(
         .iter()
         .filter_map(|at| Some((*at, parsed.get(at)?.clone())))
         .collect();
+    let instances = Staged::keep(cell, std::mem::take(&mut expansion.instances), arena)?;
     Ok(InstanceRun {
         layer: payload.record.layer,
         expansion,
+        instances,
         level_payload,
         levels,
         next: (0, 0),
@@ -95,6 +104,7 @@ pub(super) fn plan_run(
 pub(super) fn step_runs(
     runs: &mut [InstanceRun],
     layer: Option<Option<DataLayerId>>,
+    arena: Option<&CellArena>,
     placers: &BTreeMap<String, Box<dyn InstancePlacer>>,
     counters: &mut ActivationCounters,
     persist: &mut PersistShared,
@@ -108,13 +118,14 @@ pub(super) fn step_runs(
         if run.done || layer.is_some_and(|only| only != run.layer) {
             continue;
         }
-        while run.next.0 < run.expansion.instances.len() {
-            let instance = run.expansion.instances[run.next.0];
+        let instances = run.instances.get(arena);
+        while run.next.0 < instances.len() {
+            let instance = instances[run.next.0];
             let entities = run
                 .level_payload
                 .get(run.next.0)
                 .and_then(|at| Some((payloads.get(*at)?, run.levels.get(at)?)))
-                .map(|(payload, level)| level.payload(&payload.bytes))
+                .map(|(payload, level)| level.payload(&payload.bytes, arena))
                 .ok_or_else(|| {
                     decode(
                         cell,

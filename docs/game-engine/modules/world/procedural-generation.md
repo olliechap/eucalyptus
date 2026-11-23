@@ -90,7 +90,13 @@ mask and another point set, with a hashed rotation, scale and variant; `scatter.
 points a mask allows, `scatter.exclude@1` drops points near another set's, `scatter.merge@1` joins
 two sets and `scatter.place@1` turns points into named placements on the ground. The scatter is
 laid out on the node's own lattice in world metres, so it is the same for any tile size and lattice
-resolution.
+resolution. Scatter distances are written as products, not `powi` (PROC-19, review). Alignment
+and clusters (PROC-18, review): `scatter.place@1`'s `align_to_normal` leans a placement's new
+`up` axis from upright toward the ground's normal (the slope of the four samples its height is
+read from); `scatter.poisson@1`'s `cluster_min`, `cluster_max`, `cluster_radius_m` and
+`cluster_keep_parent` give each kept point children spread over a disc around it, kept off the
+exclude mask and the avoid set, with ids from the parent's lattice cell and the child's index, the
+same for any tiling. The proc DDC's entry format carries the up axis (`PROC_DDC_VERSION` 2).
 
 Highways (PROC-09, review). `SplineSet` holds generated splines (`GenSpline`: control
 points with width and bank, a class matching terrain's spline kinds, a tag, lanes and speed),

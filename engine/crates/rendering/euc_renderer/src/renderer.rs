@@ -14,7 +14,8 @@ use euc_rhi::{
 
 use crate::deferred::{DebugView, DeferredFeature, DirectDrawFeature, SpriteFeature, OUTPUT};
 use crate::feature::{
-    order_features, BuildContext, PrepareContext, QualityTier, RenderFeature, ResourceUse, UseKind,
+    order_features, BuildContext, GpuFrameTime, PrepareContext, QualityTier, RenderFeature,
+    ResourceUse, UseKind,
 };
 use crate::graph::{
     AliasReport, CompileOptions, GraphTextureDesc, PassTimer, PendingPassTimings, RenderGraph,
@@ -24,7 +25,7 @@ use crate::math::Mat4;
 use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
-use crate::translucency::TranslucencyFeature;
+use crate::translucency::{TranslucencyFeature, TranslucentQueue};
 use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 use crate::visbuffer::VisBufferFeature;
 use crate::{FrameContext, RenderError};
@@ -115,6 +116,9 @@ pub struct FrameReport {
     pub serial: u64,
     /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
     pub command_lists: usize,
+    /// Translucency queue items no pass drew (REND-14): submitted by a feature that builds after
+    /// the queue is drawn, or in a view that draws no queue, such as a shadow view.
+    pub translucent_late: u64,
     /// The RHI staging ring after the frame ended: what it uploaded and holds (RHI-06).
     pub staging: euc_rhi::StagingStats,
 }
@@ -142,6 +146,8 @@ pub struct Renderer {
     external_origin: Option<WorldPos>,
     render_world: RenderWorld,
     features: Vec<FeatureSlot>,
+    /// The view being built's translucency queue, emptied before each view (REND-14).
+    translucent: TranslucentQueue,
     pool: ResourcePool,
     view_layout: BindGroupLayout,
     view_buffers: HashMap<ViewId, Buffer>,
@@ -161,6 +167,14 @@ pub struct Renderer {
     timings_pool: Option<(euc_rhi::TimestampPool, u32)>,
     /// The last frame whose timings came back, and its passes' GPU milliseconds.
     pass_timings: Option<(u64, Vec<(String, f64)>)>,
+    /// Stamp every frame's start and end ([`Renderer::set_frame_timing`]).
+    frame_timing: bool,
+    /// Two slots, the frame's first and last stamp, kept across frames.
+    frame_timer_pool: Option<euc_rhi::TimestampPool>,
+    /// Frames whose start and end stamps are still on the GPU, oldest first.
+    frame_timings_pending: VecDeque<(u64, euc_rhi::TimestampReadback)>,
+    /// The newest frame whose whole-frame GPU time came back.
+    gpu_frame: Option<GpuFrameTime>,
 }
 
 /// Frames of pass timings in flight at most; an older frame's are dropped unread.
@@ -170,6 +184,9 @@ impl Drop for Renderer {
     /// Frees the pass timer's pool; timings still on their way back drop with their own copy.
     fn drop(&mut self) {
         if let Some((pool, _)) = self.timings_pool.take() {
+            self.device.destroy_timestamp_pool(pool);
+        }
+        if let Some(pool) = self.frame_timer_pool.take() {
             self.device.destroy_timestamp_pool(pool);
         }
     }
@@ -193,6 +210,7 @@ impl Renderer {
             external_origin: None,
             render_world: RenderWorld::new(),
             features: Vec::new(),
+            translucent: TranslucentQueue::new(),
             pool: ResourcePool::new(),
             view_layout,
             view_buffers: HashMap::new(),
@@ -206,6 +224,10 @@ impl Renderer {
             timings_pending: VecDeque::new(),
             timings_pool: None,
             pass_timings: None,
+            frame_timing: false,
+            frame_timer_pool: None,
+            frame_timings_pending: VecDeque::new(),
+            gpu_frame: None,
             last_report: FrameReport::default(),
             jobs: None,
         };
@@ -321,6 +343,7 @@ impl Renderer {
             paper_white_nits,
             views: &[],
             frame: self.frame,
+            gpu_frame: None,
         };
         feature.register(&mut ctx)?;
         self.features
@@ -420,6 +443,84 @@ impl Renderer {
             self.take_pass_timings();
         }
         self.pass_timings()
+    }
+
+    /// Stamps the start and end of every frame's submission from the next frame on, on
+    /// adapters with timestamps inside encoders, for [`Renderer::gpu_frame_time`]. Two
+    /// timestamps a frame in command lists of their own, so unlike pass timing it does not stop
+    /// parallel recording. A feature turns it on for itself through
+    /// [`RenderFeature::wants_gpu_frame_time`].
+    pub fn set_frame_timing(&mut self, on: bool) {
+        self.frame_timing = on;
+    }
+
+    /// Whether the next frame is stamped: [`Renderer::set_frame_timing`] or an enabled
+    /// feature that wants the frame time, on an adapter that can.
+    pub fn timing_frames(&self) -> bool {
+        (self.frame_timing
+            || self
+                .features
+                .iter()
+                .any(|slot| slot.enabled && slot.feature.wants_gpu_frame_time()))
+            && self.device.caps().timestamps_in_encoders
+    }
+
+    /// The newest frame whose whole-frame GPU time came back: from the first command of its
+    /// submission to the last, so idle gaps inside the frame count and work outside the
+    /// renderer's submission does not. Never the current frame; `None` until one lands.
+    pub fn gpu_frame_time(&self) -> Option<GpuFrameTime> {
+        self.gpu_frame
+    }
+
+    /// Waits for every stamped frame still on the GPU and returns the newest frame time. For
+    /// tools and tests; a frame loop reads [`Renderer::gpu_frame_time`] instead.
+    pub fn wait_gpu_frame_time(&mut self) -> Option<GpuFrameTime> {
+        if !self.frame_timings_pending.is_empty() {
+            let _ = self.device.wait_idle();
+            self.take_frame_timings();
+        }
+        self.gpu_frame
+    }
+
+    /// Takes every landed frame's start and end stamps, oldest first, without blocking.
+    fn take_frame_timings(&mut self) {
+        if self.frame_timings_pending.is_empty() {
+            return;
+        }
+        self.device.poll();
+        while let Some((frame, pending)) = self.frame_timings_pending.front_mut() {
+            let Some(read) = pending.try_take() else {
+                break;
+            };
+            if let Ok(times) = read
+                && let [start, end, ..] = times[..]
+                && end >= start
+            {
+                self.gpu_frame = Some(GpuFrameTime {
+                    frame: *frame,
+                    gpu_ms: (end - start) / 1.0e6,
+                });
+            }
+            self.frame_timings_pending.pop_front();
+        }
+    }
+
+    /// One command list that writes `slot` of the frame timer's pool, and resolves both slots
+    /// after the end stamp.
+    fn frame_stamp(&self, pool: euc_rhi::TimestampPool, slot: u32) -> euc_rhi::CommandList {
+        let mut encoder = self.device.encoder_labeled(
+            QueueKind::Graphics,
+            &format!(
+                "renderer.frame{}.{}",
+                self.frame,
+                ["start", "end"][slot as usize]
+            ),
+        );
+        encoder.write_timestamp(euc_rhi::GpuTimestamp { pool, index: slot });
+        if slot == 1 {
+            encoder.resolve_timestamps(pool, 0, 2);
+        }
+        encoder.finish()
     }
 
     /// The renderer's timestamp pool with room for `passes` passes, and its slot count. It is
@@ -527,6 +628,8 @@ impl Renderer {
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<FrameReport, RenderError> {
         let device = self.device.clone();
         self.take_pass_timings();
+        self.take_frame_timings();
+        let gpu_frame = self.gpu_frame;
         for slot in &mut self.features {
             if slot.enabled {
                 slot.feature
@@ -559,6 +662,7 @@ impl Renderer {
                     paper_white_nits,
                     views: input.views,
                     frame: self.frame,
+                    gpu_frame,
                 };
                 slot.feature.prepare(&mut ctx)?;
             }
@@ -644,6 +748,7 @@ impl Renderer {
         created.sort_unstable();
         created.dedup();
         let mut graph = RenderGraph::new();
+        let mut translucent_late = 0;
         for view in &views {
             graph.begin_view(view.id);
             if view.kind != ViewKind::Shadow {
@@ -684,12 +789,15 @@ impl Renderer {
                 frame: self.frame,
                 features: &names,
                 created: &created,
+                translucent: &self.translucent,
             };
+            self.translucent.clear();
             for slot in &mut self.features {
                 if slot.enabled {
                     slot.feature.build(view, &mut graph, &ctx);
                 }
             }
+            translucent_late += self.translucent.clear() as u64;
             graph.end_view();
         }
         let options = CompileOptions {
@@ -713,6 +821,7 @@ impl Renderer {
             serial: 0,
             command_lists: 0,
             staging: euc_rhi::StagingStats::default(),
+            translucent_late,
         };
         let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;
@@ -753,7 +862,34 @@ impl Renderer {
             }
         };
         report.command_lists = lists.len();
+        // The frame's start and end stamps, in lists of their own around the frame's.
+        let frame_pool = if self.timing_frames() {
+            if self.frame_timer_pool.is_none() {
+                self.frame_timer_pool = device.create_timestamp_pool(2).ok();
+            }
+            self.frame_timer_pool
+        } else {
+            None
+        };
+        let lists = match frame_pool {
+            Some(pool) => {
+                let mut stamped = Vec::with_capacity(lists.len() + 2);
+                stamped.push(self.frame_stamp(pool, 0));
+                stamped.extend(lists);
+                stamped.push(self.frame_stamp(pool, 1));
+                stamped
+            }
+            None => lists,
+        };
         report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
+        if let Some(pool) = frame_pool
+            && let Ok(read) = device.read_timestamps_async(pool, 0, 2)
+        {
+            if self.frame_timings_pending.len() >= TIMINGS_IN_FLIGHT {
+                self.frame_timings_pending.pop_front();
+            }
+            self.frame_timings_pending.push_back((self.frame, read));
+        }
         if let Some(pending) = timer.and_then(|timer| timer.start_read(&device)) {
             if self.timings_pending.len() >= TIMINGS_IN_FLIGHT {
                 self.timings_pending.pop_front();

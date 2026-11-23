@@ -420,7 +420,16 @@ impl Activation {
         if !state.staged {
             state.staged = true;
             // Checked before anything is spawned, and kept for spawning.
-            let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
+            let parsed = parse_payloads(
+                cell,
+                payloads,
+                &mut self.counters.payloads_parsed,
+                world,
+                &mut self.layouts,
+                // On the heap: a layer switched off again on a live cell would leave its
+                // layouts in the cell's arena until the cell goes (WPART-22).
+                None,
+            )?;
             let instances_hash = payload_kind_hash(INSTANCES_KIND);
             for (at, payload) in payloads.iter().enumerate() {
                 if parsed.contains_key(&at) {
@@ -428,7 +437,7 @@ impl Activation {
                 }
                 if payload.record.kind == instances_hash {
                     // The layer's own instance list, against the levels listed with it.
-                    let mut run = plan_run(cell, payloads, at, &parsed)?;
+                    let mut run = plan_run(cell, payloads, at, &parsed, None)?;
                     run.layer = Some(layer);
                     live.instance_runs.push(run);
                     continue;
@@ -470,7 +479,7 @@ impl Activation {
                 let payload = &payloads[next.0];
                 let entities = match parsed.get(&next.0) {
                     Some(entities) if payload.record.kind == entities_hash => {
-                        entities.payload(&payload.bytes)
+                        entities.payload(&payload.bytes, None)
                     }
                     _ => {
                         next = (next.0 + 1, 0);
@@ -520,6 +529,8 @@ impl Activation {
         let stepped = step_runs(
             &mut runs,
             Some(Some(layer)),
+            // A layer's runs keep their instances on the heap.
+            None,
             &self.placers,
             &mut self.counters,
             &mut self.persist,

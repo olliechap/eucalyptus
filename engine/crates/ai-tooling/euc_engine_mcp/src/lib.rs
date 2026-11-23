@@ -88,11 +88,13 @@ pub use euc_nav_build::NavSurface;
 pub use euc_netcode::NetcodeSurface;
 pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
+pub use euc_population::PopSurface;
 pub use euc_post::PostSurface;
 pub use euc_renderer::RenderSurface;
 pub use euc_replication::ReplSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
+pub use euc_terrain_cook::TerrainSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
@@ -109,8 +111,8 @@ pub use net_session::{
 };
 pub use net_udp::EXIT_WALL;
 pub use process::{
-    replay_calls, replay_grants, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY,
-    MAX_POOL_KEYS, MAX_UDP_SESSIONS,
+    replay_calls, replay_grants, resident_mb, serve_session_child, ChildBudget, ProcessConfig,
+    EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
@@ -244,7 +246,9 @@ fn with_surfaces_at(
     registry.register(MemorySurface)?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(EnvSurface::new(sessions.clone()))?;
+    registry.register(PopSurface::new(sessions.clone()))?;
     registry.register(WorldSurface::new(sessions.clone()))?;
+    registry.register(TerrainSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
@@ -292,7 +296,18 @@ pub fn export_catalogue(root: &Path) -> Result<serde_json::Value, RegistryError>
 /// that reach a person's running studio. The studio's own playground uses [`engine_registry`], so the studio
 /// never calls itself through its mailbox.
 pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
-    let mut registry = match ProcessConfig::for_server(root) {
+    serve_registry_with(root, grants, ProcessConfig::for_server(root))
+}
+
+/// [`serve_registry`] with process sessions from `processes`, when there are any. Every
+/// registry made from one config (or its clones) shares its [`ChildBudget`], so `serve --http`
+/// passes the same one to each MCP session's registry (MCP-30).
+pub fn serve_registry_with(
+    root: &Path,
+    grants: Grants,
+    processes: Option<ProcessConfig>,
+) -> Result<Registry, RegistryError> {
+    let mut registry = match processes {
         Some(processes) => process_registry(root, grants.clone(), processes)?,
         None => engine_registry(root, grants.clone())?,
     };

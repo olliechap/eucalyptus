@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [rendering/environment.md](../../modules/rendering/environment.md) |
-| Crates | `euc_env_render` (L3); `euc_env_water` and `euc_env_render_cook` are specified, not built |
+| Crates | `euc_env_render` (L3), `euc_env_water` (L3, shared; ENV-02); `euc_env_render_cook` is specified, not built |
 | Level now | P2 stub: analytic sky, height fog, wind volume; the v1 atmosphere in review (ENV-03) |
 | Next level | settings (M1), v1 sky, clouds, fog and water queries (P4), v2 water and rain (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -19,9 +19,27 @@
   multi-scattering and sky-view LUTs and the aerial-perspective volume from compute passes
   (`env.atmosphere`), the sky, discs and aerial perspective in `env.sky_fog`, stars in `env.stars`,
   fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
-- **Missing:** sky capture, light pollution, volumetric clouds and fog, water and `WaterQuery`,
-  weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 17 keys, 5 live.
+- Sky light capture (ENV-04): `env.sky_capture` projects the main view's sky onto L2 SH
+  (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
+- The sky cubemap (ENV-14): `env.sky_cubemap` draws the captured sky into a prefiltered 128²
+  cube a face a frame; lighting takes the cube for reflections and the SH for ambient.
+- Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
+  a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
+- Clouds and cloud shadows (ENV-06): a cumulus or stratus layer and a cirrus layer over the
+  atmosphere, covered by the weather and drifting on the wind; `env.cloud_shadow` (in prepare),
+  `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
+  `SunOcclusion` and the fog's sun directly; `clouds.rs` is the twin.
+- Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
+  pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
+  spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
+  through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
+  phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
+  speed, still over the hard limits on the 2.1 GHz container.
+- **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
+  (ENV-16), fog materials (ENV-15), temporal fog (ENV-17), VFX smoke in the fog (ENV-18), fog on
+  translucents (ENV-19), drawing water (ENV-07, ENV-08), the water query's hard limits on the
+  reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  Settings: 18 keys, 10 live.
 
 ## Work packages
 
@@ -46,12 +64,352 @@ the wind volume uploads as a GPU texture for VFX and foliage.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MATH-05 | todo |
+| P4 | L | MATH-05 | review |
 
-**Scope.** `euc_env_water` (server-safe, no renderer): `WaterQuery` with flat lakes, Gerstner swell,
-then a CPU FFT cascade. First, because vehicles' boats depend on it. Gate: determinism and perf.
+**Goal.** Gameplay, vehicles, AI, VFX and audio can ask where the water is and how it moves,
+on a client and on a dedicated server, and get the same answer on every machine: the surface
+height, normal, flow and depth at a point, for many points at once, and a fast "no water
+here". The answer comes from one model of the world's water: an ocean whose swell the weather's
+wind raises, lakes, pools and rivers (terrain's river splines among them), over the ground.
 
-**Spec.** Task slicing step 1.
+The outline's scope was "flat lakes, Gerstner swell, then a CPU FFT cascade". This WP is the
+query model and its data: the first two and rivers. Drawing the water is ENV-07 (ocean) and
+ENV-08 (rivers and lakes), which already depend on this WP; the CPU FFT cascade belongs with
+ENV-07, where it must match the GPU's. Bringing a sample to its budget is ENV-20's (see Built).
+
+**Read first.** Module spec: "Water", "Public API sketch" (the `euc_env_water` half), "Data
+formats and schemas" (`WaterShape`), "Performance budgets" (the `WaterQuery` rows),
+"Testing and acceptance criteria" (Determinism, Large world), the invariants (2 and 3),
+ENV-D4 and ENV-D5, Interface requests. Vehicles spec: `VehicleStepContext::water` and its
+Interface requests (`Option<&dyn WaterQuery>`). `euc_math`: `det.rs` (`soft`), `spline.rs`,
+`DAabb`, `Rng`. `euc_weather`: `WindField::prevailing`, `WeatherState`,
+`WeatherKind::wind_factor`. `euc_terrain`: `Terrain::sample`, `SplineRoad`, `SplineKind`.
+
+**Change.** New crate `crates/rendering/euc_env_water` (`side = "shared"`): `src/lib.rs`
+(`WaterQuery`, `WaterSample`, `WaterBed`, `WaterOverBed`, `Underwater`, `WaterError`),
+`src/body.rs`, `src/waves.rs`, `src/trig.rs`, `src/world.rs`, `tests/water.rs`,
+`tests/bench.rs`. `engine/Cargo.toml` (member and workspace dependency), `engine/layers.ron`
+(the crate at L3, peers `euc_env_water` → `euc_weather` and → `euc_terrain`). The module spec,
+the terrain spec's Used by row and `progress.md`.
+
+**API.**
+
+```rust
+pub trait WaterQuery: Send + Sync {
+    fn sample(&self, pos: WorldPos, tick: u64) -> Option<WaterSample>;
+    fn sample_batch(&self, positions: &[WorldPos], tick: u64, out: &mut [Option<WaterSample>]);
+    fn has_water(&self, bounds: &DAabb) -> bool;
+}
+pub struct WaterSample { pub surface_height_m: f64, pub normal: Vec3, pub flow_mps: Vec3,
+    pub depth_m: f32, pub body: Option<WaterBodyId> }
+pub struct WaterBodyId(pub u32);
+pub enum WaterBodyKind { Ocean, River, Lake, Pool }
+pub enum WaterShape { Ocean, Lake(StillWater), Pool(StillWater), River { points: Vec<RiverPoint> } }
+pub struct StillWater { pub outline: Vec<[f64; 2]>, pub level_m: f64, pub depth_m: f32 }
+pub struct RiverPoint { pub pos: WorldPos, pub width_m: f32, pub depth_m: f32, pub speed_mps: f32 }
+impl WaterShape {
+    pub fn kind(&self) -> WaterBodyKind;
+    pub fn river_from_spline(spline: &SplineRoad, depth_m: f32, speed_mps: f32)
+        -> Result<WaterShape, WaterError>;
+    pub fn validate(&self) -> Result<(), WaterError>;
+}
+pub struct WaterBody { pub shape: WaterShape, pub priority: i16 }
+impl WaterBody { pub fn new(shape: WaterShape) -> WaterBody; pub fn kind(&self) -> WaterBodyKind; }
+
+pub struct GerstnerWave { pub direction: Vec2, pub wavelength_m: f32, pub amplitude_m: f32,
+    pub chop_m: f32, pub phase_rad: f32 }
+pub enum WaveSpectrum { PiersonMoskowitz, Jonswap { fetch_km: f32, peak_enhancement: f32 } }
+pub struct OceanWind { pub direction: Vec2, pub speed_mps: f32 }
+impl OceanWind {
+    pub const CALM: OceanWind;
+    pub fn from_weather(wind: &WindField, weather: &WeatherState, t_game_s: f64) -> OceanWind;
+}
+pub enum OceanWaves {
+    Spectrum { spectrum: WaveSpectrum, wind: OceanWind, count: u8, spread: f32,
+               choppiness: f32, amplitude_scale: f32 },
+    Waves(Vec<GerstnerWave>),
+}
+pub struct OceanSettings { pub sea_level_m: f64, pub seed: u64, pub waves: OceanWaves, pub depth_m: f32 }
+impl OceanSettings {
+    pub fn calm(sea_level_m: f64) -> OceanSettings;
+    pub fn wind_sea(sea_level_m: f64, seed: u64, wind: OceanWind) -> OceanSettings;
+    pub fn waves(&self) -> Result<Vec<GerstnerWave>, WaterError>;   // what the GPU uploads
+}
+
+pub struct WaterWorld { /* bodies by id, a ground-cell index, the ocean and the one it replaced */ }
+impl WaterWorld {
+    pub fn new(tick_hz: u32) -> Result<WaterWorld, WaterError>;
+    pub fn tick_hz(&self) -> u32;
+    pub fn time_s(&self, tick: u64) -> f64;
+    pub fn set_ocean(&mut self, settings: OceanSettings, at_tick: u64, blend_ticks: u32)
+        -> Result<(), WaterError>;
+    pub fn ocean(&self) -> &OceanSettings;
+    pub fn insert(&mut self, id: WaterBodyId, body: WaterBody) -> Result<(), WaterError>;
+    pub fn remove(&mut self, id: WaterBodyId) -> Option<WaterBody>;
+    pub fn body(&self, id: WaterBodyId) -> Option<&WaterBody>;
+    pub fn bodies(&self) -> impl ExactSizeIterator<Item = (WaterBodyId, &WaterBody)> + '_;
+    pub fn bodies_in(&self, bounds: &DAabb, out: &mut Vec<WaterBodyId>);
+}
+impl WaterQuery for WaterWorld {}
+
+pub trait WaterBed: Send + Sync { fn bed_height_m(&self, pos: WorldPos) -> Option<f64>; }
+impl WaterBed for Terrain {}
+pub struct WaterOverBed<'a, W: ?Sized, B: ?Sized> { pub water: &'a W, pub bed: &'a B }
+impl<'a, W: WaterQuery + ?Sized, B: WaterBed + ?Sized> WaterOverBed<'a, W, B> {
+    pub fn new(water: &'a W, bed: &'a B) -> Self;
+}
+impl<W: WaterQuery + ?Sized, B: WaterBed + ?Sized> WaterQuery for WaterOverBed<'_, W, B> {}
+
+pub struct Underwater { pub depth_m: f32 }          // an ECS component
+impl Underwater { pub fn at(water: &dyn WaterQuery, pos: WorldPos, tick: u64) -> Option<Underwater>; }
+
+pub enum WaterError { BadOcean(&'static str), BadShape(&'static str),
+    DuplicateBody(WaterBodyId), BadTickRate }
+pub const GRAVITY: f64; pub const MAX_WAVES: usize = 32; pub const DEFAULT_WAVE_COUNT: u8 = 12;
+pub const MAX_CHOPPINESS: f32 = 0.9; pub const NEWTON_STEPS: usize = 2;
+pub const MAX_OUTLINE_POINTS: usize; pub const MAX_RIVER_POINTS: usize;
+pub const MAX_RIVER_WIDTH_M: f32; pub const RIVER_STEP_M: f32 = 2.0;
+```
+
+**Steps.**
+1. The crate, its layer and its two peer edges; `check-deps` and `check-server` pass.
+2. Bodies: validation, the still-water even-odd test, rivers cut every 2 m along the same
+   curve terrain splines use, indexed by 32 m cells; `river_from_spline`.
+3. The ocean: the spectrum draw (seeded `Rng` stream, `det::soft` `exp`, `ln` and `atan2`),
+   the Gerstner evaluation in `f64` with a fused deterministic `sin_cos`, the Newton inversion
+   of the horizontal displacement, the normal from the surface tangents and the flow from the
+   time derivative; `OceanWind::from_weather`.
+4. `WaterWorld`: bodies by id with a 256 m ground-cell index, the overlap rule, the ocean's
+   blend and its one remembered change, the batch reusing the tick's phases, `has_water`.
+5. `WaterBed` for `Terrain`, `WaterOverBed`, `Underwater`.
+6. Tests and the two benches.
+
+**Tests.** Unit (`waves.rs`, `trig.rs`): one wave against its closed form (height, normal,
+vertical velocity); Newton's residual at the steepest sea; the drawn sea's significant height
+against 0.21 U²/g; a short fetch raises less; choppiness held and folding waves refused; the
+draw a pure function of the seed; `sin_cos` against `det::soft` and std. `tests/water.rs`: an
+L-shaped lake; a straight river's fall, current, parabola across, banks and ends; a curved
+river follows its spline; a terrain river spline becomes a river; overlap by priority, then
+surface, then id; insert, remove, list and refusals; `has_water`; the ocean against its closed
+form over a million ticks; chop sharpens crests; the normal is the gradient and the flow the
+surface's rate (finite differences); the same water gives the same bits over 10,000 points at
+100 ticks, and the batch is the single sample; the answer does not depend on worker count or
+`det` strict mode; 90 km from the origin within 1e-4 m; a change of sea blends; the weather
+raises the sea; the bed sets the depth and the shore; terrain is a bed; `Underwater`.
+`tests/bench.rs`: `bench_water_sample`, `bench_water_batch` (ignored; recorded under the
+module's first crate, `euc_env_render::`, where `budgets-sync` files the rows).
+
+**Settings.** None. The waves are world data a server and its clients must share
+(`OceanSettings`), not a player's or a machine's choice; `r.env.water.cpu_fft_res` waits for
+ENV-07's CPU grid.
+
+**Done when.** `cargo test -p euc_env_water`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No renderer, `std::time` or default-hasher type in the crate; every
+transcendental on a sampled path is IEEE-only. `WaterQuery` answers depend on nothing but the
+world's bodies, its ocean settings and the tick.
+
+**Built (review).** As above. Provisional on: none (MATH-05 is done). Choices made here:
+- **A crate of its own, as the spec has it (ENV-D5).** `euc_env_water` is `shared` at L3 with
+  peers `euc_weather` (the wind that raises the sea) and `euc_terrain` (the bed, river
+  splines). The terrain edge is new to the spec's Interface requests ("depends only on core/*
+  and `euc_weather`"), so the bed lives with water rather than every caller passing depths;
+  terrain never depends on water.
+- **Simulation time, not game time.** Tick `n` is `n / tick_hz` seconds. Game time runs at the
+  clock's time scale (120 by default), which would make waves race; the spec's
+  `EnvironmentSnapshot` world time does not exist yet, so the tick is the shared clock.
+- **Gerstner swell first, the FFT later.** A sum of up to 32 Gerstner waves is exact to
+  evaluate anywhere, needs no per-tick work and is the same list the GPU can draw (ENV-07
+  adds its detail cascades over it, visual only). The CPU FFT cascade comes with ENV-07, where
+  it must match the GPU's.
+- **The point above `(x, z)` by Newton.** Gerstner waves move water sideways, so the surface
+  over a point is where some other point's water went. Two Newton steps on the 2×2
+  displacement Jacobian invert it to well under a millimetre at the steepest allowed sea
+  (`MAX_CHOPPINESS` 0.9 keeps the surface from folding); a fixed count keeps it deterministic.
+- **Own fused `sin_cos`.** `det::soft` reduces the argument twice for a sine and a cosine of the
+  same phase. `trig.rs` reduces once with the same Cody-Waite split and polynomials, rounding
+  with the 1.5·2^52 trick instead of a libm call; it matches `det::soft` within 1e-12. It is
+  IEEE-only, so the answer is the same whatever `det::set_strict` says.
+- **Bodies are named by the caller** (`insert(id, body)`), so server and clients name a body
+  alike whatever order its cell streamed in. Overlaps go by priority, then the higher surface,
+  then the greater id; the defaults put rivers over the ocean they run into.
+- **Rivers from terrain splines stand on the spline.** The cook flattens a river spline's
+  ground to the spline's height, so that is the bed on the centre line and the water stands
+  `depth_m` above it.
+- **`has_water` takes `&DAabb`**, world bounds in `f64`, where the spec sketch had a local
+  `Aabb`; a query far from the origin has no local frame to be in.
+- **A new sea blends** over `blend_ticks` and the one before is remembered, so a rollback of a
+  few ticks reads what it read before.
+- Not built: drawing (ENV-07, ENV-08), flow maps, lake wind waves, ripples (visual only),
+  the CPU FFT cascade, the agent surface (`r.env.water_sample`, `r.env.list_water_bodies`),
+  a plugin that keeps a `WaterWorld` in step with streamed `WaterBody` entities.
+
+Still open:
+- **Perf: the budget is not met.** On this container (Xeon at 2.1 GHz, where the platform's
+  `sin` plus `cos` take 15 ns) a sample over the bench's 12-wave sea took 0.94 µs and a
+  64-point batch 40 µs, against 80 ns (hard 150 ns) and 2 µs (hard 4 µs). A direct sum costs
+  waves × three passes; the spec's budget assumes grid lookups. The way to it is ENV-07's per-
+  tick CPU grid (the 64² cascade, sampled by lookup); until then a game can draw fewer waves.
+  Taken by ENV-20 (P4), which makes the evaluator cheap instead of adding a grid.
+- Person check: `engine/layers.ron` is protected: the new crate at L3 and the peers
+  `euc_env_water` → `euc_weather` and `euc_env_water` → `euc_terrain`.
+- Person check: the benches on the reference runner (none recorded here).
+- Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
+  `the_same_water_gives_the_same_bits` against x86-64's bits is not done.
+- Lake outlines are tested point by point (fine for hundreds of points, slow for tens of
+  thousands); no holes (an island is dry bed or a body of its own).
+- The board was not updated (the engine MCP server did not connect).
+
+### ENV-20 Water queries within their budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-02 | review |
+
+**Goal.** A `WaterQuery` sample and a hull's 64-point batch cost what the module's budget table
+allows (80 ns, hard limit 150 ns; 2 µs, hard limit 4 µs), so vehicles, swimming and AI can sample
+the sea every tick on a server and its clients without the ocean dominating the frame. ENV-02's
+answers measured 0.94 µs and 40 µs on a 12-wave sea because each sample sums every Gerstner wave
+directly in `f64`, three times over for the Newton steps. Every determinism property ENV-02 has
+stays: bit-identical across runs, worker counts and `det` strict mode; the batch gives the single
+sample's bits; a rollback reads what it read before; 90 km from the origin within 1e-4 m. The
+error against ENV-02's direct sum is stated as a bound and held by tests.
+
+ENV-02 put the fix, a per-tick CPU wave grid sampled by lookup, into ENV-07's scope, which is P5;
+this WP brings it to P4. It decides how (see Built): a grid cannot cover ENV-02's sea, so the
+evaluator itself is made cheap, and the grid stays with ENV-07's CPU FFT cascade.
+
+**Read first.** Module spec: "Water", "Performance budgets" (the `WaterQuery` rows and the
+server update row), "Testing and acceptance criteria" (Determinism, Large world), "Risks and open
+questions" (cross-platform float determinism). ENV-02 in full, its Built paragraph above all.
+`euc_env_water`: `waves.rs` (`WaveSet::eval`, `Phases`), `trig.rs`, `world.rs` (`OceanAt`,
+`sample_with`, the cell index), `tests/water.rs`, `tests/bench.rs`. `euc_math`: `soa.rs` (the
+lane-loop style the engine vectorises with), `det.rs`. Workspace `clippy.toml` (the lookup-only map
+rule).
+
+**Change.** `crates/rendering/euc_env_water`: new `src/kernel.rs` (the evaluator); `src/waves.rs`
+(`WaveSet` holds a `Kernel`; ENV-02's `f64` sum stays as the test reference); `src/world.rs` (a
+batch answers its ocean points a block at a time; the ground-cell index becomes a fixed-hash
+table); `src/trig.rs` (the `f64` `sin_cos` is the reference's, test only); `src/lib.rs`;
+`tests/water.rs` (the closed-form test holds the stated bound). The module spec, this build spec
+(ENV-02's perf note, ENV-07's scope) and `progress.md`. No new crate, dependency, layer edge or
+setting.
+
+**API.** No public change. `WaterQuery`, `WaterWorld` and `OceanSettings` keep their signatures;
+what changes is the answer's precision, now stated (Tests). Inside the crate:
+
+```rust
+pub(crate) const BLOCK: usize = 16;
+pub(crate) struct Kernel { /* the waves a lane each, f64 wavenumbers, f32 coefficients */ }
+impl Kernel {
+    pub fn new(waves: impl ExactSizeIterator<Item = KernelWave>) -> Kernel;
+    pub fn eval(&self, base: &[f64; MAX_WAVES], x: f64, z: f64) -> SurfacePoint;
+    pub fn eval_block(&self, base: &[f64; MAX_WAVES], x: &[f64; BLOCK], z: &[f64; BLOCK],
+        out: &mut [SurfacePoint; BLOCK]);
+}
+impl WaveSet {
+    pub fn eval(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint;       // the kernel
+    pub fn eval_block(&self, phases: &Phases, x: &[f64; BLOCK], z: &[f64; BLOCK],
+        out: &mut [SurfacePoint; BLOCK]);
+    #[cfg(test)] pub fn reference(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint;
+}
+```
+
+**Steps.**
+1. Measure ENV-02's sample and batch in a release build; find where the time goes.
+2. The kernel: each wave's phase at the asked point formed and reduced by whole turns in `f64`
+   (the anchor, which keeps 90 km precise), then the two Newton steps and the surface in `f32`:
+   the Newton offset is metres, so it adds tens of radians at most to an anchor. A branch-free
+   `f32` `sin_cos` (Cody-Waite reduction, Taylor polynomials on a quarter turn, the quadrant by
+   bit masks). Two kernels with the same per-point operations in the same order: one point
+   across the waves (`eval`), and [`BLOCK`] points across the points (`eval_block`), whose
+   innermost loops are plain loops over arrays the compiler vectorises.
+3. `WaterWorld::sample_batch` queues the points the ocean may take and answers them a block at a
+   time; `sample` takes the single kernel. The ground-cell index becomes an open-addressed table
+   under a fixed hash, built from the sorted map, looked up only.
+4. Tests: the kernel against the `f64` reference within the stated bound on five seas, the block
+   against the single kernel bit for bit; ENV-02's tests unchanged but the closed form's
+   tolerance, which now is the stated bound.
+5. The benches, three runs each, serial; the docs.
+
+**Tests.** Unit (`waves.rs`): `the_kernel_holds_the_f64_reference` (20,000 random points each on
+four drawn seas from 4 to 30 m/s, the steepest allowed among them, and a hand-made sea of 32 waves
+from 0.5 m to 2 km, within 100 km of the origin and 1e7 s of tick zero: the height within
+1e-6 × (1 m + ΣA), the normal within 1e-6 × (1 + ΣAk² × (1 m + Σchop)), the flow within
+1e-6 × (1 m/s + Σω(A + chop))); `a_block_is_the_single_kernel_bit_for_bit` (three seas, far
+points); the closed form and Newton's residual on both the reference and the kernel. `kernel.rs`:
+`sin_cos_matches_std_in_every_quadrant` (within 1e-6 over ±2000 rad). `tests/water.rs`: every
+ENV-02 test, `the_ocean_matches_its_waves_closed_form` within the stated bound instead of 1e-9.
+`tests/bench.rs`: unchanged.
+
+**Settings.** None. `r.env.water.cpu_fft_res` stays ENV-07's.
+
+**Done when.** `cargo test -p euc_env_water`; the benches by hand
+(`cargo test --release -p euc_env_water --test bench -- --ignored --nocapture --test-threads=1`);
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No `unsafe`, intrinsic, target feature or new dependency: the vectorisation is the
+compiler's, over plain loops. Every point's arithmetic is the same in both kernels (no sum
+reordered between them). The bound is stated, measured well inside it, and not widened to pass.
+
+**Built (review).** As above. Provisional on: none (ENV-02 is in review; this builds on its
+crate). Choices made here:
+- **No per-tick grid: the evaluator is made cheap instead.** A grid sampled by lookup must cover
+  every place a query lands. ENV-02's sea is up to 32 Gerstner waves of any direction and
+  wavelength, whose sum is not periodic, so no finite grid covers a world. A periodic tile needs
+  every wave on its lattice, as an FFT ocean's bins are: that would change the waves the renderer
+  draws and the ones games give by hand, and to hold the drawn sea (wavelengths over a factor of
+  15, from 0.7 to 2.7 times the peak frequency) to a centimetre with bilinear lookups a tile needs
+  about 0.5 m spacing over several hundred metres, 10^5 to 10^6 nodes summed every tick against a
+  0.05 ms update budget. Tiles built only where queries land cost more than they save: a 12 m
+  hull's 64 points need about 700 nodes at that spacing, each a full wave sum. So the grid stays
+  with ENV-07's CPU FFT cascade, which lives on a lattice anyway and must match the GPU's, and
+  ENV-20 makes the direct sum fast. The server's per-tick water update is now nothing at all.
+- **`f32` after an `f64` anchor.** Phases far from the origin need `f64`; nothing after the
+  reduction does. Measured against ENV-02's `f64` sum the kernel is within a sixth of the stated
+  height bound on the drawn seas (3.8 µm on a 30 m/s storm whose amplitudes sum to 24 m) and a
+  quarter of each bound on the hand-made 32-wave sea. ENV-02's 1e-9 closed-form tolerance was the
+  `f64` sum's rounding, not a requirement; a micrometre is far below anything buoyancy feels.
+- **Same bits from both kernels, and on every machine.** Each sum over the waves runs in wave
+  order in both kernels, so the batch gives the single sample's bits (ENV-02's test holds, and a
+  new one checks every lane). The code is IEEE operations only, Rust contracts no fused
+  multiply-add, and vectorising elementwise operations changes no result, so the answer does not
+  depend on how much the compiler vectorises, on worker count or on strict mode.
+- **Blocks of 16 points.** 8 and 32 measured slower. A batch queues the points the ocean may take
+  (after the bodies' priorities) and answers them a block at a time; the last block repeats its
+  first point in the unused lanes and drops their answers.
+- **The cell index as a fixed-hash table.** The `BTreeMap` lookup cost tens of nanoseconds a
+  sample; an open-addressed table built from the sorted map costs a hash and a probe. It is only
+  looked up, so its order changes nothing (the clippy rule's "lookup-only" case; no `HashMap`).
+- Not built: a third Newton pass by rotation from the second (it would save about a fifth, at the
+  cost of a bound that depends on the second step being small); AVX2 builds.
+
+Measured on this container (Intel Xeon at 2.1 GHz, 4 vCPUs, the x86-64 baseline target: SSE2
+only), release, benches serial, medians of three runs:
+
+| Bench | ENV-02 | ENV-20 | Target (hard limit) |
+|---|---|---|---|
+| `bench_water_sample` | 956 ns | 276 to 300 ns | 80 ns (150 ns) |
+| `bench_water_batch` (64 points) | 41 µs | 11.2 to 13.3 µs | 2 µs (4 µs) |
+
+The kernel alone takes about 190 ns for one point and 120 ns a point in a block; ENV-02's sum
+takes 650 ns. **The hard limits are not met on this container.** A block runs at about 55 `f32`
+operations per wave per Newton pass, three passes over 12 waves, four lanes wide on SSE2, which is
+the throughput this core gives; a single sample is bound by the latency of three dependent passes.
+
+Still open:
+- **Perf: the hard limits are not met here** (above). The reference runner is faster per core
+  (clock), so the single sample may fall under 150 ns there; the batch needs about three times
+  this container's speed to reach 4 µs at 12 waves. The ways on, smallest first: a game draws
+  fewer waves (cost is linear in them); an x86-64-v3 (AVX2) build doubles the lanes with no code
+  change; the rotation pass above; ENV-07's cascade carrying the wind sea, with fewer Gerstner
+  swell waves summed directly.
+- Person check: `bench_water_sample` and `bench_water_batch` on the reference runner (none
+  recorded here), and whether the budget rows should be filed for them.
+- Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
+  `the_same_water_gives_the_same_bits` against x86-64's bits is not done (as for ENV-02).
+- The board was not updated (the engine MCP server did not connect).
 
 ### ENV-03 Atmosphere LUTs, sky and aerial perspective
 
@@ -235,32 +593,1073 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-03 | todo |
+| P4 | M | ENV-03 | review |
 
-**Scope.** Sky SH and cubemap capture feeding lighting's `SkyLight`. Gate: integration test.
+**Goal.** With the atmosphere on, the sky lights the scene: the feature projects the sky it
+draws (the atmosphere's scattering and the lit ground below the horizon, without the sun and
+moon discs, which lighting's directional light already carries) onto L2 spherical harmonics on
+the GPU, reads them back without stalling, and hands lighting the matching `SkyLight`. Today the
+atmosphere draws a sky that lights nothing: lighting keeps whatever sky light a game set.
+
+This WP was "Sky SH and cubemap capture". It is split: the SH capture and its hand-off to
+lighting's two-hemisphere `SkyLight` are here; the 128² cubemap (amortised over six frames) and
+lighting reading the SH or the cubemap itself (a change to lighting's `SkyLight` and resolve,
+another module) are ENV-14.
+
+**Read first.** Module spec: What to build 3, "Integration contracts" (lighting-gi), task
+slicing step 3, the Implementation status of ENV-03. `euc_env_render/src/atmosphere.rs`
+(`atmosphere_radiance`, `sky_view_*`, `ground_radiance`), `atmosphere_gpu.rs` (the sky-view
+pass, `atmo_sky_pixel`), `feature.rs` (`build_atmosphere`, `ViewLuts`, `SkyViewBake`).
+`euc_lighting`: `SkyLight`, `LightingHandle::set_sky` and `sky_radiance`. `euc_rhi`:
+`Device::read_buffer_async`, `Readback`.
+
+**Change.** `euc_env_render`: `src/capture.rs` (new: `SkySh`, the direction set, the CPU
+reference), `src/atmosphere.rs` (the radiance without discs), `src/atmosphere_gpu.rs` (the
+capture shader and pipeline; `atmo_sky_pixel` split so the capture and the sky share the sky
+and ground part), `src/feature.rs` (the pass, the readback, the hand-off), `src/lib.rs`,
+`tests/gpu.rs`. No new crate edge; no setting.
+
+**API.**
+
+```rust
+/// Radiance as L2 spherical harmonics: nine RGB coefficients, real basis, in nits.
+pub struct SkySh { pub coefficients: [[f32; 3]; 9] }
+impl SkySh {
+    pub const ZERO: SkySh;
+    pub fn basis(dir: Vec3) -> [f32; 9];
+    /// Monte Carlo projection of radiance samples over directions that cover the sphere
+    /// evenly (each sample weighs 4π / n).
+    pub fn project(samples: impl IntoIterator<Item = (Vec3, [f32; 3])>) -> SkySh;
+    pub fn radiance(&self, dir: Vec3) -> [f32; 3];
+    /// Irradiance on a surface facing `normal` (the cosine lobe convolved), in lux.
+    pub fn irradiance(&self, normal: Vec3) -> [f32; 3];
+    /// The cosine-weighted mean radiance over the upper and the lower hemisphere:
+    /// what lighting's `SkyLight` holds.
+    pub fn hemispheres(&self) -> ([f32; 3], [f32; 3]);
+}
+pub const SKY_CAPTURE_DIRECTIONS: u32 = 1_024;
+pub fn sky_capture_direction(index: u32) -> Vec3;      // a spherical Fibonacci set
+/// CPU reference: the sky the capture sees, marched with `steps` samples.
+pub fn capture_sky(sky: &AtmosphereSky, inputs: &SkyInputs, luts: &AtmosphereLuts,
+                   altitude_km: f32, steps: u32) -> SkySh;
+pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
+
+impl EnvironmentHandle {
+    /// Capture the atmosphere's sky for lighting (off by default).
+    pub fn set_sky_capture(&self, on: bool);
+    pub fn sky_capture(&self) -> bool;
+    /// The last capture read back.
+    pub fn sky_sh(&self) -> Option<SkySh>;
+}
+```
+
+**Steps.**
+1. `SkySh` and the direction set on the CPU, with the cosine convolution (π, 2π/3, π/4) for
+   `irradiance`; `hemispheres` is `irradiance(±Y) / π`.
+2. The CPU reference: `atmosphere_radiance` without the discs, over the direction set.
+3. The GPU pass at the Lighting insertion point, for the main view only, after
+   `env.atmosphere` baked its sky-view table: one invocation a direction, `atmo_sky_light`
+   (the scattering from the sky-view table plus the lit ground), projected and summed per
+   workgroup in shared memory into a small storage buffer of partial sums. It runs when the
+   view's sky-view table was baked this frame or no capture was read back yet, and never while
+   a readback is in flight.
+4. In the next prepare the feature starts an async readback of the partial sums; when it
+   lands, it sums them into a `SkySh`, keeps it on the handle and, with a lighting handle,
+   calls `LightingHandle::set_sky` with the hemispheres (intensity scale 1). The analytic sky
+   keeps its own hand-off; capture only acts with the atmosphere on.
+
+**Tests.** Unit: a constant sky projects to one coefficient and gives back its radiance, `πL`
+irradiance and equal hemispheres; a cosine lobe's irradiance matches the analytic value; the
+direction set is unit and balanced (its mean is near zero). CPU reference: a day sky's upper
+hemisphere is brighter and bluer than a night sky's, and the lower hemisphere is the lit
+ground's. GPU (lavapipe): the captured SH matches `capture_sky` within the tolerance ENV-03's
+sky-view tests use; the gate, with lighting: after frames with capture on, lighting's
+`sky_radiance` is the capture's hemispheres; with capture off, lighting's sky is left alone;
+no capture runs while the sun stands still.
+
+**Settings.** None. `r.env.sky_capture` is not added: the handle turns it on, as it turns the
+atmosphere on.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The capture never stalls the CPU on the GPU (one readback in flight at most);
+it costs nothing while the sun and the eye hold still; the sky the capture sees is the sky
+the pass draws, minus the discs.
 
 **Spec.** Task slicing step 3.
+
+**Built (review).** As above: `src/capture.rs` (`SkySh`, `sky_capture_direction`,
+`capture_sky`), `atmosphere_sky_light` in `atmosphere.rs`, the `env.sky_capture` pass and
+`capture_from_sums` in `atmosphere_gpu.rs`, and the readback and hand-off in `feature.rs`
+(`EnvironmentHandle::set_sky_capture`, `sky_capture`, `sky_sh`, `sky_captures`; the
+`env.sky_captures` counter). Provisional on: nothing (ENV-03 is done). Choices made here:
+- **The sky without the discs.** The sun and the moon reach surfaces as lighting's directional
+  light (`ground_light`); a disc in the capture would light them twice. The lit ground below
+  the horizon is in, as the sky pass draws it, so the lower hemisphere is the ground's bounce.
+- **A spherical Fibonacci set of 1,024 directions, sampled from the sky-view table**, not a
+  cubemap: every direction weighs the same `4π / n`, so the projection needs no texel solid
+  angles, and the table is the one the sky pass reads, so the capture and the drawn sky agree.
+  `atmo_sky_pixel` was split so both call one `atmo_sky_light`; the sky goldens are unchanged.
+- **Per-workgroup sums in shared memory, the last sixteen added on the CPU** (in `f64`): no
+  second dispatch and no float atomics, which WGSL lacks.
+- **The readback starts in the next prepare and is taken when it lands** (`read_buffer_async`),
+  so the sky light trails the sky by two or three frames and the CPU never waits. One capture
+  is in flight at most; a sky-view bake while one is in flight is captured after it lands.
+- **Captured when the main view's sky-view table is baked** (the sun or the moon moved 0.1°,
+  their light changed, the eye's altitude moved, the medium changed) and once after capture is
+  turned on, so a still sky costs nothing.
+- **Off by default, with no setting.** It changes what lights a scene, so a game turns it on
+  with the atmosphere; existing scenes keep their sky light. A setting (`r.env.sky_capture`)
+  can follow once the module spec names one.
+- **Lighting gets two hemispheres**, `SkySh::hemispheres` (the cosine-weighted mean radiance
+  above and below the horizon, `irradiance(±Y) / π`), because that is the `SkyLight` lighting
+  has. Lighting reading the SH itself is ENV-14, with the 128² cubemap.
+
+Tests: in `capture.rs`, the direction set is unit and balanced, a constant sky is its first
+coefficient with `πL` irradiance and equal hemispheres, a clamped cosine's irradiance is
+2π/3 within L2's error and a linear sky's is exact, and the reference tells day from night and
+sees the lit ground. In `tests/atmosphere.rs` (lavapipe): `the_sky_capture_matches_the_cpu_reference`
+(off by default; on, every coefficient within 5% of the sky's mean of `capture_sky`'s 32-step
+march, and the hemispheres within 5%) and `lighting_takes_the_captured_sky` (the gate: the atmosphere
+alone leaves lighting's sky unset; with capture on, `LightingHandle::sky_radiance` is the
+capture's hemispheres; a still sun is not captured again; a setting sun is, and lighting
+follows; off, lighting keeps the last capture).
+
+Still open:
+- ENV-14: the cubemap, and lighting reading the SH instead of two hemispheres.
+- Person check: a run on real GPU hardware (the tests ran on lavapipe); no golden was added.
+
+### ENV-14 Sky cubemap capture and lighting reading the sky's SH
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-04 | review |
+
+**Goal.** With sky capture on, lighting is lit by the sky the atmosphere draws, not by two flat
+hemispheres: diffuse ambient from the captured L2 SH (so a low sun lights the side of a wall
+that faces it more than the far side), and the sky's specular from a 128² cubemap prefiltered
+for roughness (so a glossy floor reflects the horizon's gradient and a rough one its blur). The
+cubemap is drawn a face a frame while the sky changes and not at all while it holds still.
+
+Split from ENV-04, which captured the SH and handed lighting its two hemispheres.
+
+**Read first.** Module spec: What to build 3, "Integration contracts" (lighting-gi: "Sky SH/cubemap
+… for `SkyLight`"), the invariants. The ENV-04 Built paragraph above. `euc_env_render`:
+`capture.rs`, `atmosphere_gpu.rs` (`SKY_LIGHT_WGSL`'s `atmo_sky_light`, the capture pass),
+`feature.rs` (the capture's gate, readback and hand-off). `euc_lighting`: `SkyLight`,
+`LightingHandle::set_sky` and `set_sun_occlusion` (the pattern for a texture another feature
+fills), `AMBIENT_WGSL` (`sky_radiance`, `sky_irradiance`, `ambient_radiance`), the resolve's
+indirect specular and `SSR_WGSL`'s miss, `probes.rs` (`ShL2`, the same basis as `SkySh`). Lighting's
+module spec, "Reflections" and "Ambient".
+
+**Change.** `euc_env_render`: `src/capture.rs` (the cube's face directions, mips and roughness,
+the GGX prefilter and its CPU twin), `src/atmosphere_gpu.rs` (the `env.sky_cubemap` shader and
+pipeline), `src/feature.rs` (the cube texture, the face schedule, the pass, the hand-off),
+`src/lib.rs`, `tests/atmosphere.rs`. `euc_lighting` (a minimal hook, with the lighting owner):
+`src/feature.rs` (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes more uniform and two
+flags; the cube and its sampler in the resolve's group 3 and the SSR group), `src/shaders.rs`
+(the sky from the SH and the specular sky from the cube), `src/lib.rs`. No new crate edge; no
+setting.
+
+**API.**
+
+```rust
+// euc_env_render, capture.rs
+pub const SKY_CUBEMAP_SIZE: u32 = 128;
+pub const SKY_CUBEMAP_MIPS: u32 = 8;                  // 128² down to 1²
+pub const SKY_PREFILTER_SAMPLES: u32 = 64;
+/// The direction through (u, v) of a cube face (0..6 is +X, −X, +Y, −Y, +Z, −Z; v down), as
+/// the GPU samples a cube texture.
+pub fn cube_face_direction(face: u32, u: f32, v: f32) -> Vec3;
+pub fn cube_texel_direction(face: u32, mip: u32, x: u32, y: u32) -> Vec3;
+/// GGX roughness a mip is filtered for (mip / (mips − 1)), and back.
+pub fn cube_mip_roughness(mip: u32) -> f32;
+/// The CPU twin of a prefiltered texel: GGX importance samples about `n` (n = v = r),
+/// weighted by n·l, of `radiance`; roughness 0 is `radiance(n)`.
+pub fn prefilter_sky(radiance: impl Fn(Vec3) -> [f32; 3], n: Vec3, roughness: f32) -> [f32; 3];
+pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
+
+impl EnvironmentHandle {
+    /// The sky cubemap once all six faces are drawn (with sky capture on).
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap>;
+    pub fn sky_cube_faces(&self) -> u64;
+}
+
+// euc_lighting
+pub struct SkyCubemap { pub texture: Texture, pub mips: u32 }
+impl LightingHandle {
+    /// The sky's radiance as L2 SH (`ShL2`): replaces the two hemispheres for diffuse ambient
+    /// and the sky where nothing better covers a reflection; None (the default) keeps them.
+    pub fn set_sky_sh(&self, sh: Option<ShL2>);
+    pub fn sky_sh(&self) -> Option<ShL2>;
+    /// A cube texture of the sky's radiance, mip m prefiltered for GGX roughness
+    /// m / (mips − 1): the sky in reflections where no probe covers the point.
+    pub fn set_sky_cubemap(&self, cube: Option<SkyCubemap>);
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap>;
+}
+```
+
+**Steps.**
+1. On the CPU: the cube's face mapping (the Vulkan and D3D convention wgpu samples by), the texel
+   directions per mip, roughness per mip, a Hammersley set of 64 GGX half-vectors and
+   `prefilter_sky` over them.
+2. `env.sky_cubemap` (compute, the main view, after `env.atmosphere`): for one face, every mip,
+   one invocation a texel: mip 0 is `atmo_sky_light` at the texel's direction; mip m is the
+   prefilter of `atmo_sky_light` at roughness m / 7 (the sky is read from the sky-view table,
+   not from mip 0, so a face never waits on the others). One dispatch a mip into a storage view
+   of that face and mip; a 256-byte uniform slot a mip holds the face and mip.
+3. The schedule: a sky-view bake marks all six faces due (as it marks the SH capture due); each
+   frame the next due face is drawn, so a moving sun redraws each face every six frames and a
+   still sky draws nothing. Once all six have been drawn the handle offers the cube and, with a
+   lighting handle, hands it over (`set_sky_cubemap`); turning capture off takes it back.
+4. The SH capture's hand-off adds `set_sky_sh` with the captured SH (the hemispheres are still
+   set, for the forward-lighting contract that translucent surfaces read).
+5. Lighting: with an SH set, `sky_radiance` and `sky_irradiance` read it (the probes' own
+   `sh_radiance`, `sh_irradiance`); with a cube set, the resolve's indirect specular, where no
+   probe covers the point, samples it at mip `roughness × (mips − 1)`, and an SSR miss at mip 0
+   (its ray already follows the lobe). Neither set: the resolve is the same, bit for bit.
+
+**Tests.** Unit (`capture.rs`): the face mapping covers the sphere once (each axis lands on the
+centre of its face, neighbouring faces meet at their edges); the prefilter of a constant sky is
+that constant at every roughness, of a linear sky at roughness 0 the sky itself, and it blurs a
+step more at higher roughness. GPU (lavapipe, `tests/atmosphere.rs`):
+`the_sky_cubemap_matches_the_cpu_reference` (texels of every mip of every face against
+`sky_cube_texel`, the CPU march prefiltered by `prefilter_sky`, within 6% with a floor of a tenth
+of the texel's luminance, the bound the sky-pixel test uses);
+`the_cubemap_is_drawn_a_face_a_frame_and_not_while_still`; `lighting_takes_the_sky_sh_and_cubemap`
+(with capture on, lighting holds the capture's SH and the whole cube). In `euc_lighting`'s
+`tests/gpu.rs`: `the_sky_sh_lights_surfaces_by_direction` (a box's front under a sky brighter
+toward +Z is lit 1.4 times its top, as the SH irradiance says, where the hemispheres light both
+alike; unset, the image is the hemispheres' bit for bit) and `the_sky_cubemap_is_the_specular_sky`
+(a mirror floor under a cube whose colour encodes its direction, laid out by the face table, shows
+the reflected direction's colour, so the table is the GPU sampler's; unset, bit for bit).
+Lighting's own tests pass unchanged.
+
+**Settings.** None: the cubemap follows `EnvironmentHandle::set_sky_capture`.
+
+**Done when.** `cargo test -p euc_env_render -p euc_lighting`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Without an SH or a cube set, lighting's output is unchanged bit for bit. No pass runs
+while the sky holds still. The sky the cube and the SH see is the sky the pass draws, minus the
+discs. Lighting knows nothing of the atmosphere: it takes an SH and a cube texture.
+
+**Spec.** What to build 3; Integration contracts (lighting-gi).
+
+**Built (review).** As above: in `euc_env_render`, `capture.rs` (`cube_face_direction`,
+`cube_texel_direction`, `cube_mip_size`, `cube_mip_roughness`, `prefilter_sky`,
+`sky_cube_texel`), the `env.sky_cubemap` shader, pipeline and texture in `atmosphere_gpu.rs`, and
+the schedule, pass and hand-off in `feature.rs` (`EnvironmentHandle::sky_cubemap`,
+`sky_cube_faces`; the `env.sky_cube_faces` counter); in `euc_lighting`, `SkyCubemap`,
+`LightingHandle::set_sky_sh`, `sky_sh`, `set_sky_cubemap`, `sky_cubemap`,
+`SPECULAR_AMBIENT_WGSL` (`sky_specular`, `ambient_specular`), 144 bytes more uniform (the SH, with
+the cube's last mip in the first coefficient's `w`) and two flags. Provisional on: ENV-04
+(review). Choices made here, for a person to confirm:
+- **Lighting takes an SH and a cube, not the atmosphere.** `set_sky_sh` takes lighting's own
+  `ShL2` (the same real basis and order as `SkySh`), and `SkyCubemap` is a texture and a mip
+  count, set on the handle like `SunOcclusion`: lighting knows nothing of the environment, and a
+  game can hand it a baked sky the same way. `SkyLight` (a reflected component) is unchanged.
+- **The SH replaces the hemispheres everywhere lighting reads the sky** (`sky_radiance`,
+  `sky_irradiance` in `AMBIENT_WGSL`: the resolve's diffuse ambient, SSGI's misses, the specular
+  sky without a cube), through the probes' own `sh_radiance` and `sh_irradiance`. The
+  hemispheres are still set, because the forward-lighting contract (translucent surfaces, the
+  fog's ambient, the clouds' ambient) carries only them; moving that contract to SH is the
+  renderer owner's call.
+- **The cube is for reflections only**, where no probe covers the point: the resolve's indirect
+  specular reads mip `roughness × (mips − 1)`, an SSR ray that leaves the screen mip 0 (the ray
+  already follows the lobe). Diffuse light stays on the SH, which is what an L2 projection is
+  good for and costs one uniform read.
+- **Prefiltered from the sky-view table, not from mip 0.** Every texel of every mip evaluates
+  `atmo_sky_light` at its 64 GGX samples (Hammersley, the split-sum n = v = r), so a face never
+  reads the other faces and there is no ordering between faces drawn on different frames. The
+  sky without discs is smooth, so 64 fixed samples suffice; the cost is about 1.4 M sky-table
+  reads for a whole cube, an eighth of it a frame.
+- **Mip m is roughness m / 7**, linear, 128² to 1², `Rgba16Float`, the hardware face convention
+  (Vulkan and D3D, as wgpu samples). About 0.8 MB, made with the atmosphere's GPU state.
+- **A face a frame after each sky-view bake** (the sun or the moon moved 0.1°, the eye's altitude
+  or the medium changed), round robin, so a moving sun redraws each face every six frames and a
+  still sky draws nothing; turning capture on marks all six due. Lighting gets the cube once all
+  six faces have been drawn, so it never reads an empty face; before that it reads the SH.
+- **Off keeps the last sky**, as ENV-04 does: turning capture off stops the passes and leaves
+  lighting's SH, hemispheres and cube as they were.
+- **`MODEL_RESOURCE_BINDING` moves from 7 to 8** (the cube sits in the resolve's group 3 after
+  the sun occlusion map; it shares the LTC table's linear sampler), and lighting's SSGI and SSR
+  group gains the cube and a sampler at bindings 3 and 4. Without a cube a 1² black cube is bound
+  and the flag skips it. No material module's hash changes: shading models take the constant.
+
+Tests: as above; `the_cube_faces_cover_the_sphere_once` and
+`the_prefilter_keeps_a_constant_and_blurs_a_step_more_when_rougher` in `capture.rs`. The GPU cube
+matched the CPU twin within 1.9% at worst over 1,748 texels on lavapipe.
+
+Still open:
+- ENV-16: clouds in the sky capture (an overcast sky still lights and reflects the clear sky).
+- The forward-lighting contract (translucent surfaces, the fog's and clouds' ambient) still
+  reads the two hemispheres; it could take the SH with the renderer owner.
+- Person check: the lighting hook (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes of
+  uniform, two flags, the cube in the resolve's group 3 moving `MODEL_RESOURCE_BINDING` from 7 to
+  8, and the cube and a sampler in the SSGI and SSR group) with the lighting owner.
+- Person check: a run on real GPU hardware and the pass's cost (not measured: lavapipe only). No
+  golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-05 Volumetric fog and dust
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03 | todo |
+| P4 | L | ENV-03 | review |
 
-**Scope.** Froxel fog on lighting's clusters, dust from weather. Replace ENV-03's humidity and fog haze placeholder. Gate: leaking test, budgets.
+**Goal.** Fog and dust are participating media lit like the scene: a froxel volume per view
+holds the medium (a height-fog layer, the weather's fog or dust drifting on the wind, and
+local `FogVolume`s), lights it by the sun through lighting's shadow cascades, the local lights
+in lighting's froxel lists and the probes or the sky, integrates it front to back and lays it
+over everything drawn and the sky. God rays fall out of the shadowed sun; a sealed room stays
+dark. The weather's fog no longer thickens the whole atmosphere (ENV-03's haze placeholder).
+
+This WP was "Volumetric fog and dust" at size L. It is split: the volume, its media, its
+lighting, the integration and the composite are here; Volume materials in fog volumes (the
+MAT-16 stage), temporal reprojection with jittered samples, VFX's smoke density target and
+the fog for translucent surfaces and particles (`env_fog_apply()`) are ENV-15.
+
+**Read first.** Module spec: "Volumetric fog", What to build 5, 14 and 15, the invariants (5
+and 6), the leaking row of "Testing and acceptance criteria", "Performance budgets" (fog row),
+ENV-D3. The ENV-03 and ENV-04 Built paragraphs above. The renderer's forward-lighting contract:
+`euc_renderer/src/forward_light.rs` and `FORWARD_LIGHT_WGSL` in `shaders.rs` (`fwd_sun_shadow`,
+`fwd_froxel`, `fwd_probe_sh`, `fwd_sky_radiance`). Materials' MAT-16 Built paragraph
+(`volume::twin::Integration`, the stage contract). Lighting's LGT-16 outline. `euc_weather`:
+`WeatherState::fog_density`, `WeatherKind::Sandstorm`, `WindField::sample`.
+
+**Change.** `euc_env_render`: `src/fog.rs` (new: the media, the froxel grid, the CPU twin),
+`src/fog_gpu.rs` (new: the three passes' WGSL and pipelines), `src/feature.rs` (per-view
+volumes, the passes, the handle), `src/atmosphere.rs` (`SkyInputs::from_weather` without fog
+haze), `src/settings.rs`, `src/lib.rs`; `tests/fog.rs` (new). `environment.settings.ron`:
+`r.env.fog_slices` becomes live. No new crate edge; `euc_weather` gains nothing.
+
+**API.**
+
+```rust
+// fog.rs
+/// The medium everywhere: a height layer, with detail noise that drifts on the wind.
+pub struct FogMedia {
+    /// Extinction per metre at and below `base_y_m`; above it falls off as
+    /// exp(-(y - base) / scale_height).
+    pub density: f32, pub base_y_m: f64, pub scale_height_m: f32,
+    pub albedo: [f32; 3],
+    /// Henyey-Greenstein anisotropy of directional and local light, -0.9 to 0.9.
+    pub anisotropy: f32,
+    /// Share of the density modulated by value noise (0 smooth), its cell size, and where the
+    /// noise has drifted to (wind times game time).
+    pub noise: f32, pub noise_cell_m: f32, pub noise_offset_m: DVec3,
+}
+impl FogMedia {
+    pub const NONE: FogMedia;
+    /// Weather fog or dust at the place: `fog_density` 1 is 50 m visibility (Koschmieder,
+    /// 3.912 / 50 per metre); a sandstorm's is dust (tan, a deeper layer, more noise); the
+    /// noise drifts with `wind_m_s` over `t_game_s`.
+    pub fn from_weather(weather: &WeatherState, ground_y_m: f64, wind_m_s: Vec3, t_game_s: f64) -> Self;
+    pub fn extinction_at(&self, p: WorldPos) -> f32;
+}
+pub enum FogShape { Box { half_extents: Vec3 }, Sphere { radius: f32 } }
+/// Local media: tunnels, swamps, smoke-filled rooms. Added to the global medium.
+pub struct FogVolume {
+    pub centre: WorldPos, pub shape: FogShape,
+    pub extinction_per_m: f32, pub albedo: [f32; 3], pub emission: [f32; 3],
+    /// The density ramps from 0 at the surface to full this far inside.
+    pub falloff_m: f32,
+}
+pub const MAX_FOG_VOLUMES: usize = 64;
+pub const FOG_TILE_PX: u32 = 16;
+/// The froxel grid of one view: 16-pixel tiles, `slices` slices to `far_m` on the square of
+/// the view depth.
+pub struct FroxelGrid { pub size: [u32; 3], pub far_m: f32 }
+impl FroxelGrid {
+    pub fn for_view(width: u32, height: u32, slices: u32, far_m: f32) -> Self;
+    pub fn slice_depth(&self, s: f32) -> f32;     // view depth at slice coordinate s
+    pub fn slice_of(&self, view_depth: f32) -> f32;
+}
+pub struct FogPoint { pub scattering: [f32; 3], pub extinction: f32 }
+pub fn medium_at(media: &FogMedia, volumes: &[FogVolume], p: WorldPos) -> Medium;
+pub fn henyey_greenstein(cos_theta: f32, g: f32) -> f32;
+/// The CPU twin of a froxel's light without shadows, probes or local lights.
+pub fn lit_point(medium: &Medium, sun: Option<(Vec3, [f32; 3])>, ambient: [f32; 3],
+    g: f32, to_eye: Vec3) -> FogPoint;
+/// The CPU twin of `env.fog_integrate` along one column: (in-scatter, transmittance) at the
+/// far side of every slice.
+pub fn integrate_column(points: &[FogPoint], steps_m: &[f32]) -> Vec<([f32; 3], f32)>;
+
+// feature.rs
+impl EnvironmentHandle {
+    /// Volumetric fog with this medium; `None` (the default) is the analytic height fog.
+    pub fn set_fog_media(&self, media: Option<FogMedia>);
+    pub fn fog_media(&self) -> Option<FogMedia>;
+    pub fn set_fog_volumes(&self, volumes: Vec<FogVolume>);
+    pub fn fog_outputs(&self, view: ViewId) -> Option<FogOutputs>;
+}
+pub struct FogOutputs { pub grid: FroxelGrid, pub lit_media: Texture, pub integrated: Texture }
+pub const FOG_LIGHT_PASS: &str = "env.fog_light";
+pub const FOG_INTEGRATE_PASS: &str = "env.fog_integrate";
+pub const FOG_APPLY_PASS: &str = "env.fog_apply";
+```
+
+**Steps.**
+1. The media on the CPU, with the froxel grid's maths and the twin of each pass. A medium
+   sample is MAT-16's (`density`, `albedo`, `emission`), so ENV-15 can add Volume materials
+   without changing the sums; the integration step is MAT-16's exact step
+   (`(S − S·T) / σ`), copied here until ENV-15 brings the materials edge.
+2. `env.fog_light` (compute, one invocation a froxel): the medium at the froxel's centre
+   (camera-relative, so origin shifts change nothing), lit by the forward contract it reads
+   like a translucent surface: directional light 0 through `fwd_sun_shadow`, the others
+   unshadowed, each by Henyey-Greenstein; the local lights in lighting's froxel at that point
+   (`fwd_froxel`), by the record's windowed attenuation; the probes' mean radiance where they
+   cover the point, else the sky's. Writes scattered radiance per metre and extinction to the
+   view's lit-media volume (`Rgba16Float`, 3D). The competitive cap clamps extinction.
+3. `env.fog_integrate` (compute, one invocation a column): front to back over the slices,
+   each step the slice's length along the column's ray; writes in-scatter and transmittance at
+   the far side of each slice to the integrated volume.
+4. `env.fog_apply` (raster, after the sky, aerial perspective and the stars): each pixel takes
+   the integrated volume at its view depth (the sky at `r.env.fog_far_m`), blended
+   premultiplied, so the media sit in front of the atmosphere's. The analytic height fog is off
+   while the volume is on. `fog_media` and `fog_inscatter` debug views show it.
+5. `SkyInputs::from_weather`: humidity still thickens the aerosols; fog and dust go to
+   `FogMedia::from_weather`.
+6. Settings and the outputs.
+
+**Tests.** `fog.rs` unit tests: the slice mapping round trips; `medium_at` of a layer and of a
+box and a sphere with falloff; noise stays within its share and drifts with the offset; HG
+integrates to one; a uniform medium integrated in any number of slices is the closed form
+(`albedo·L·(1 − e^{−σd})`, `e^{−σd}`); `from_weather` maps clear to nothing, fog density 1 to
+50 m visibility, a sandstorm to dust; `from_weather`'s haze no longer reads fog.
+`tests/fog.rs` (lavapipe): `the_lit_volume_matches_the_cpu_twin` (sun and ambient from
+lighting, no shadows: froxels read back against `lit_point`); `integration_matches_the_twin`;
+`a_uniform_fog_over_a_wall_is_the_closed_form` (the composited pixel against the closed form);
+`no_fog_leaves_the_atmosphere_untouched` (media of zero density: the image equals the
+atmosphere's, so fog agrees with aerial perspective); `god_rays_follow_the_sun_shadow` (a
+shadowed half of the view has less in-scatter); `a_sealed_room_does_not_leak` (the gate: sun
+overhead with cascades, a zero probe grid in the room: in-scatter inside at most 1% of
+outside); `fog_volumes_add_their_medium`; `fog_slices_setting_resizes_the_grid`; pass timings
+printed.
+
+**Settings.** `r.env.fog_slices` (Int 16 to 128, default 64, live). `r.env.fog_far_m` (live)
+is also the volume's reach. The 16-pixel tile is a constant.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The fog culls no light itself (ENV-D3): it walks lighting's froxel lists. It casts
+no shadow of its own (invariant 6): the sun's shadow is lighting's cascades. Off by default:
+scenes without `set_fog_media` look as before. Every pass has its CPU twin (module rule 3).
 
 **Spec.** Task slicing step 4.
+
+**Built (review).** As above: `src/fog.rs` (`FogMedia`, `FogVolume`, `FogShape`, `FroxelGrid`,
+`medium_at`, `henyey_greenstein`, `lit_point`, `integrate_column`), `src/fog_gpu.rs` (the three
+passes), the handle and per-view volumes in `feature.rs` (`set_fog_media`, `set_fog_volumes`,
+`fog_outputs`, `fog_frames`; the `env.fog_frames` counter), `r.env.fog_slices` live, and
+`SkyInputs::from_weather` without fog haze. Provisional on: nothing (ENV-03 is done). Choices
+made here, for a person to confirm:
+- **Its own froxel grid, lighting's light lists.** The fog's grid is 16-pixel tiles by
+  `r.env.fog_slices` (the spec's 160 × 90 × 64 at 1440p), finer than lighting's 64-pixel,
+  32-slice light grid, because god rays need it. ENV-D3's point, one light list and no second
+  cull, holds: each froxel looks up lighting's froxel at its centre (`fwd_froxel`) and walks that
+  list. It does not wait for LGT-16, which is a coarse irradiance volume for particles (ambient
+  plus a dominant direction, no shadows) and cannot carry shafts; the two can share data later.
+- **Lit through the renderer's forward-lighting contract**, not lighting's internals: the light
+  pass binds `forward.*` at group 2 bindings 2..=9 like a translucent surface (the sun through
+  lighting's cascades, no shadow pass of its own; probes or sky for ambient). It works with no
+  lighting feature too, lit by the renderer's stand-in light. Its WGSL owns only groups 1 and 2
+  and has the shape of a materials `VolumeStage`.
+- **MAT-16's stage contract fits, unchanged.** A stage owns groups 1 and 2 and may read
+  `u_view`; the light pass needs exactly that, with the forward bindings in group 2's slots
+  2..=9 and its own data in group 1. Group 2's layout is the stage's `inputs_layout`. ENV-15
+  registers it as a stage; nothing in `euc_materials` changed here, and no new crate edge.
+- **Slices on the square of the view depth**, as the aerial-perspective volume's are: the first
+  slice is under half a metre deep at 64 slices over 2 km, the last 62 m. A froxel nearer than
+  the near plane is sampled on it (before, the eye's own froxel saw the sun through the roof).
+- **Weather to medium:** `fog_density` 1 is 50 m visibility (Koschmieder: 3.912 / 50 per
+  metre), linear below; fog is white droplets (albedo 0.97, anisotropy 0.6) in a 60 m layer,
+  a sandstorm tan dust (0.8, 0.62, 0.45; 0.5) in a 400 m one with more noise. Value noise
+  (64-cell period, integer hash shared by the CPU and the GPU) drifts by the wind times game
+  time. ENV-03's haze now reads humidity only; its sky goldens are unchanged.
+- **Applied after the atmosphere**, premultiplied, over the sky (at `r.env.fog_far_m`), the
+  aerial perspective and the stars: the media sit in front of the air. The analytic height fog
+  is off while the volume is on, and stays the default.
+- **Ambient is isotropic**: the probes' mean radiance (`c0 · Y0`) where they cover the point,
+  else the mean of the sky's hemispheres; directional and local lights by Henyey-Greenstein.
+- **No temporal pass yet**, so the volume is stable but as coarse as its froxels (ENV-15).
+
+Tests: in `fog.rs`, `the_slice_mapping_round_trips`,
+`a_layer_thins_with_height_and_volumes_add_their_medium`,
+`noise_stays_within_its_share_and_drifts_with_the_offset`, `henyey_greenstein_integrates_to_one`,
+`a_uniform_medium_is_the_closed_form_in_any_number_of_slices`, `weather_maps_to_fog_or_dust`; in
+`settings.rs`, `fog_slices_are_read_and_clamped`; `atmosphere.rs`'s haze test now checks fog is
+not haze. `tests/fog.rs` (lavapipe): `the_lit_volume_matches_the_cpu_twin` (a noisy height
+layer and a fog volume lit by a sun and a sky: every froxel's extinction and scattering within
+1% of `lit_point`, and every integrated froxel within 1% of `integrate_column` of the GPU's lit
+froxels), `a_uniform_fog_over_a_wall_is_the_closed_form` (the composited pixel within 2% of
+`albedo·L·(1 − e^{−σd})`), `no_fog_leaves_the_atmosphere_untouched` (an empty medium leaves
+the atmosphere's image bit for bit), `competitive_play_caps_the_fog` (and the slices setting
+resizes the grid), `a_sealed_room_does_not_leak` (the gate: lighting's sun overhead with
+cascades and a zero probe grid in a closed room: in-scatter within 2.5 m is at most 1% of the
+open air's; it measured 0). On lavapipe at 64 × 64 the light, integrate and apply passes took
+about 0.2, 0.23 and 0.33 ms; not a budget.
+
+Still open:
+- ENV-15: Volume materials in fog volumes; ENV-17: temporal reprojection with jitter; ENV-18:
+  VFX's smoke density target; ENV-19: `env_fog_apply()` for translucent surfaces, water and
+  particles. Cloud shadows on the fog were built by ENV-06.
+- The sky's ambient leaks where no probes cover the fog (the spec's "sheltered map" trap); the
+  sealed-room gate holds because its room has probes.
+- Person check: a run on real GPU hardware and the spec's budget (0.6 ms inject, light and
+  integrate at 1440p); the tests ran on lavapipe only. No golden was added.
+- Person check: the weather-to-medium numbers and the look of fog and dust in a game.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-15 Volume materials in fog volumes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-05, MAT-16 | review |
+
+**Goal.** A fog volume can be a material: a smoke-filled hall whose smoke thins toward the
+ceiling, a swamp whose mist curls with a noise texture, a glowing spore cloud. A `FogVolume` that
+names a Volume-domain material instance takes its medium (density, scattering colour, emission)
+from that material at every froxel inside its shape, lit like the rest of the fog. Until now a
+fog volume was a uniform medium with a ramp at its edge.
+
+This WP was "Fog materials, temporal fog and fog on translucents" at size L, split from ENV-05.
+It is split again: Volume materials are here; temporal reprojection with jitter is ENV-17, VFX's
+smoke density target ENV-18, and `env_fog_apply()` for translucent surfaces, water and particles
+ENV-19. Cloud shadows on the fog, also in the old scope, were built by ENV-06 (`env.fog_light`
+reads the cloud shadow map).
+
+**Read first.** Module spec: "Volumetric fog" (inject, light, integrate), What to build 5,
+Integration points (materials: "`MaterialDomain::Volume` density functions"). The ENV-05 Built
+paragraph above. Materials' MAT-16 Built paragraph and `euc_materials/src/volume.rs`
+(`VolumeStage`, `VolumeDispatch`, `twin`), `runtime.rs` (`add_volume_stage`, `volume_dispatch`),
+`tests/volume.rs` (a stage of a test's own); the terrain feature's use of its stage, the pattern.
+`euc_env_render/src/fog.rs` and `fog_gpu.rs`.
+
+**Change.** `euc_env_render`: `src/fog.rs` (`FogVolume::material`, `medium_at_with`,
+`FroxelGrid::volume_range`), `src/fog_gpu.rs` (the inject stage's WGSL, the accumulator in the
+light pass), `src/feature.rs` (`with_materials`, the stage's registration, the dispatches, the
+counters), `src/lib.rs`, `Cargo.toml` (`euc_materials`), `tests/fog.rs`. `engine/layers.ron`: the
+peer edge `("euc_env_render", "euc_materials")` (protected: a person check). No setting.
+
+**API.**
+
+```rust
+// fog.rs
+pub struct FogVolume {
+    // ... as before, and:
+    /// A Volume-domain material instance whose medium fills the shape (weighted by the
+    /// falloff) in place of `extinction_per_m`, `albedo` and `emission`. Needs the feature's
+    /// material runtime (`EnvironmentFeature::with_materials`); without it the volume keeps
+    /// its own medium.
+    pub material: Option<MaterialId>,
+}
+impl FogVolume { pub fn uniform(centre, shape, extinction_per_m, albedo) -> Self; }
+/// `medium_at` with the medium of each material volume from `material(index, p)` (None: the
+/// volume's own), as the GPU sums them.
+pub fn medium_at_with(media: &FogMedia, volumes: &[FogVolume], p: WorldPos,
+    material: impl Fn(usize, WorldPos) -> Option<Medium>) -> Medium;
+impl FroxelGrid {
+    /// The froxels (min inclusive, max exclusive) whose centres can lie inside `volume`, seen
+    /// by `view`; None when none can.
+    pub fn volume_range(&self, view: &View, volume: &FogVolume, near_m: f32)
+        -> Option<([u32; 3], [u32; 3])>;
+}
+
+// feature.rs
+impl EnvironmentFeature {
+    /// Fog volumes may name Volume materials, evaluated by this runtime.
+    pub fn with_materials(self, runtime: SharedRuntime) -> Self;
+}
+pub const FOG_INJECT_STAGE: &str = "env_fog_inject";
+impl EnvironmentHandle { pub fn fog_material_dispatches(&self) -> u64; pub fn fog_material_fallbacks(&self) -> u64; }
+```
+
+**Steps.**
+1. On the CPU: `material` on `FogVolume` (and a constructor, so callers need not name it), the
+   twin's `medium_at_with`, and each volume's froxel range from its bounding box's corners
+   (the whole grid's tiles when a corner is behind the near plane).
+2. The inject stage, a MAT-16 `VolumeStage` named `env_fog_inject`: group 1 is the fog's uniform,
+   the volume records and the view's accumulator (two `vec4`s of packed halves a froxel: the
+   scattering colour times density and the density; the emission); group 2 the dispatch's
+   target (the volume's index and froxel range). One invocation a froxel of the range: the
+   froxel's centre (as the light pass places it), the volume's falloff weight there, and, inside,
+   `mat_volume_medium(centre, game time)` times the weight added to the accumulator.
+3. The light pass: with any material volume this frame, the accumulator is cleared and each
+   material volume dispatched with its `VolumeDispatch` (its own pipeline, or `standard.volume`
+   while it compiles), each in its own compute pass, then the light dispatch adds the
+   accumulator's medium to the froxel's (the fog's own layer and plain volumes) before lighting
+   the sum once. Material volumes are left out of the plain volumes' records. Lighting is
+   linear in the medium, so this is the same as lighting each medium apart, at one light
+   evaluation a froxel.
+4. Registration: the stage is registered with the runtime the first frame a material volume
+   appears (MAT-16 compiles `standard.volume` for it then, blocking, once); a runtime that
+   refuses it is logged once and material volumes keep their own media.
+5. Counters (`env.fog_material_dispatches`, `env.fog_material_fallbacks`) and the docs.
+
+**Tests.** Unit (`fog.rs`): `medium_at_with` of no material is `medium_at`; a material volume's
+medium replaces its own and takes the falloff; `volume_range` holds every froxel whose centre lies
+inside a box or a sphere (checked against every froxel of a small grid, in front, astride and
+behind the eye) and nothing for a volume behind it. GPU (lavapipe, `tests/fog.rs`, with a material
+runtime): `a_volume_material_matches_the_height_layer_it_replaces` (a box over the whole view whose
+material is the height layer's exponential, under a fog of zero density: every lit froxel within
+1% of the same fog's height layer); `material_volumes_match_the_cpu_twin` (a sphere with a falloff
+and a constant material over a height layer: every lit froxel within 1% of `lit_point` of
+`medium_at_with`); `volumes_without_materials_are_unchanged` (with the runtime and the stage, a
+plain volume's lit volume is bit for bit what it was without them);
+`a_material_volume_without_the_runtime_keeps_its_own_medium`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No material volume, no change: the inject passes run only for volumes that name a
+material. The stage declares groups 1 and 2 only. Materials gain nothing from the environment
+(the edge is one way). The medium is lit once a froxel.
+
+**Spec.** What to build 5; "Volumetric fog"; Integration points (materials).
+
+**Built (review).** As above: `FogVolume::material`, `FogVolume::uniform`, `with_material`,
+`half_extents`, `medium_at_with`, `FroxelGrid::volume_range` and `froxel_centre` in `fog.rs`;
+`fog_inject_stage` (`FOG_INJECT_STAGE`, `env_fog_inject`), the shared volume WGSL and the
+accumulator in `fog_gpu.rs`; `EnvironmentFeature::with_materials`, the stage's registration,
+the dispatches inside `env.fog_light` (`FOG_INJECT_PASS`) and
+`EnvironmentHandle::fog_material_dispatches`, `fog_material_fallbacks` and
+`fog_material_error` (with the `env.fog_material_*` counters) in `feature.rs`; the peer edge in
+`layers.ron`. Provisional on: ENV-05 and MAT-16 (review). Choices made here, for a person to
+confirm:
+- **The material is evaluated by an inject stage, not by the light pass.** The outline had
+  `env.fog_light` registered as the stage and run once a material volume. Lighting is linear in
+  the medium, so the stage only says what the medium is: each material volume's dispatch adds
+  its medium to a per-view accumulator, and the light pass (still the environment's own
+  pipeline) adds that to the froxel's layer and plain volumes and lights the sum once. Material
+  pipelines stay small (no forward-lighting code compiled into each), the light is evaluated
+  once a froxel whatever the number of volumes, and overlapping volumes mix their albedo by
+  extinction exactly as plain ones do. It is the module spec's "inject, then light".
+- **The stage owns groups 1 and 2 only**: group 1 the fog's uniform, the volume records and the
+  accumulator (read-write); group 2 the dispatch's target, the volume's index and froxel range at
+  a 256-byte stride. It reads `u_view` for the froxel's ray and the frame's time
+  (`u_view.params.z`, the time surface materials see). The froxel's centre is the light pass's,
+  one shared WGSL function.
+- **The accumulator is two `vec4`s of halves packed into a `vec4<u32>` a froxel** (16 bytes;
+  15 MB at 1440p with 64 slices), made the first frame a view draws a material volume. Half
+  precision is the lit volume's own. Each dispatch runs in its own compute pass, so the next sees
+  what it added; WGSL has no float atomics and needs none here.
+- **Each volume is dispatched over the froxels it can cover**, from its bounding box's corners
+  projected into tiles and slices (`volume_range`), the whole tile grid from the first slice when
+  a corner is behind the near plane, and not at all when it is behind the eye or past the far
+  slice. A unit test checks every froxel centre inside a box or sphere against the range.
+- **A material volume's own medium is the fallback**: without a runtime, while the runtime
+  refused the stage (`fog_material_error`), or for an id that names no Volume-domain instance,
+  the volume uses `extinction_per_m`, `albedo` and `emission`. While its pipeline compiles,
+  MAT-16's rule applies: `standard.volume` (grey, 0.02 per metre) draws in its shape, counted by
+  `fog_material_fallbacks`.
+- **Registered on first use**, so a game with no material volume pays nothing, not even the
+  blocking compile of `standard.volume` for the stage.
+- **A constructor for `FogVolume`** (`uniform`, `with_material`), because the struct gained a
+  field; callers that built it field by field add `material: None`.
+
+Tests: in `fog.rs`, `a_material_volume_takes_its_medium_from_the_material` and
+`a_volume_range_holds_every_froxel_inside_the_volume`; in `tests/fog.rs` (lavapipe, with a
+material runtime), `a_volume_material_matches_the_height_layer_it_replaces` (every lit froxel of
+a box whose material is the layer's exponential within 1% of the fog's own layer, with the
+material's own pipeline, not the fallback), `material_volumes_match_the_cpu_twin` (a sphere with
+a falloff beside a plain box over a noisy layer, within 1% of `medium_at_with`), and
+`volumes_without_materials_are_unchanged` (bit for bit with the stage registered and without a
+runtime; a volume naming a material without a runtime keeps its own medium, bit for bit). ENV-05's
+tests pass unchanged.
+
+Still open:
+- ENV-17 (temporal fog), ENV-18 (VFX smoke), ENV-19 (fog on translucents).
+- Materials' MAT-16 Built paragraph still says nothing in the engine consumes the stage; the
+  materials owner may update it.
+- Person check: the new peer edge `("euc_env_render", "euc_materials")` in the protected
+  `layers.ron` (both module specs name it: environment's Depends on and Integration points,
+  materials' Used by).
+- Person check: a run on real GPU hardware; the tests ran on lavapipe only. No golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-17 Temporal volumetric fog
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-05 | todo |
+
+**Scope.** Split from ENV-15. Jittered froxel samples (a per-frame offset along the slice and
+within the tile) and temporal reprojection of the lit volume into the last frame's froxels,
+blended at 90% history with rejection where the reprojected froxel left the grid or its medium or
+light changed sharply, so shafts are finer than the froxels at the same cost. Tests on numbers:
+on a static scene the blended volume converges to the twin's average over the jitter set; a moving
+camera rejects what it should; off, the volume is bit for bit ENV-05's.
+
+**Spec.** What to build 5; "Volumetric fog" (step 3).
+
+### ENV-18 VFX smoke in the fog
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-15 | todo |
+
+**Scope.** Split from ENV-15. The `media_density_target`: a per-view 3D render-graph resource on
+the fog's froxel grid that VFX writes smoke into before the fog's light pass (density, scattering
+colour and emission, as the inject accumulator holds them), so particles' smoke is lit, shadowed
+and integrated with the fog. The environment declares and clears it and reads it; VFX's writer is
+a WP of its own with the VFX owner.
+
+**Spec.** "Volumetric fog" (inject); Integration points (vfx).
+
+### ENV-19 Fog on translucent surfaces, water and particles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-05 | todo |
+
+**Scope.** Split from ENV-15. `env_fog_apply()`, a shared shader function registered with
+materials, so translucent surfaces, water and particles drawn after the fog take the integrated
+volume at their own depth (and aerial perspective with it, `env_aerial_perspective()`), instead of
+the fog laid over what is behind them. Needs the materials owner for the translucent template and
+the order of the translucent pass against `env.fog_apply`.
+
+**Spec.** What to build 5; Integration points (materials: `env_fog_apply()`).
 
 ### ENV-06 Clouds v1 and cloud shadows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ENV-03, WTHR-04 | todo |
+| P4 | L | ENV-03, WTHR-04 | review |
 
-**Scope.** One or two cloud layers with coverage from weather, then cloud shadows. Replace ENV-03's `1 − cloud_cover` star dimming. Gate: goldens,
-temporal stability.
+**Goal.** With the atmosphere on, a game can draw one volumetric cloud layer (cumulus or
+stratus) and one cirrus layer whose cover follows the weather: each region's `cloud_cover`
+and rain from `euc_weather`'s grid (fronts included), drifting on the world's `WindField` at
+the layer's altitude, lit by the atmosphere's sun or moon through its transmittance table and
+by the sky light, behind the air's aerial perspective. The clouds cast shadows: a top-down
+transmittance map along the light that lighting's resolve and the volumetric fog both read,
+so cloud shadows sweep over the ground and through god rays. The stars are dimmed by the
+clouds drawn, not by `1 − cloud_cover`. Every GPU pass has a CPU twin.
+
+This WP was "Clouds v1 and cloud shadows" at size L. It is split: the layers, coverage, drift,
+the raymarch, the composite, the shadow map and its two readers are here; temporal
+reprojection (the spec's 1/16 checkerboard with history and rejection, and its temporal
+test), a cooked `CloudNoiseSet`, fly-through, the flat competitive layer, clouds in the sky
+capture and cloud shadows on translucent surfaces are ENV-16.
+
+**Read first.** Module spec: "Volumetric clouds", What to build 4 and 5, the invariants (4, 5
+and 6), ENV-D2, "Definition of done (v1)". Schneider, "The Real-Time Volumetric Cloudscapes of
+Horizon Zero Dawn" (SIGGRAPH 2015) and "Nubis" (2017); Hillaire, "Physically Based Sky,
+Atmosphere and Cloud Rendering in Frostbite" (2016), the energy-conserving step; Wrenninge,
+"Oz: The Great and Volumetric" (2013), the multiple-scattering octaves. The ENV-03, ENV-04,
+ENV-05 and ENV-13 Built paragraphs above. `euc_env_render`: `feature.rs` (`build_atmosphere`,
+`extract`), `atmosphere_gpu.rs` (the transmittance and sky-view lookups, `atmo_aerial`),
+`fog.rs` and `fog_gpu.rs` (the noise hash, the light pass), `wind_gpu.rs` (a pass submitted in
+prepare). `euc_weather`: `WeatherGrid::sample`, `WeatherState`, `WindField::sample`,
+`WorldClock`. `euc_lighting`: the resolve (`RESOLVE_WGSL`, `sun_shadow`), its uniform and
+group 3 (`resolve_pipeline`, `MODEL_RESOURCE_BINDING`).
+
+**Change.** `euc_env_render`: `src/clouds.rs` (new: layers, the coverage map, the noise, the
+density, the march and the shadow march on the CPU), `src/clouds_gpu.rs` (new: the noise bake,
+the shadow pass, the view pass and the composite), `src/feature.rs` (the handle, the weather
+and wind copies in extract, the passes, the hand-off to lighting), `src/fog_gpu.rs` (the sun's
+in-scatter through the cloud shadow), `src/atmosphere_gpu.rs` (stars without the cover
+placeholder while clouds draw), `src/settings.rs`, `src/lib.rs`; `tests/clouds.rs` (new).
+`euc_lighting`: `SunOcclusion` and `LightingHandle::set_sun_occlusion`, one texture in the
+resolve's group 3, two `vec4`s in its uniform, `sun_occlusion()` on the shadowed directional
+light; `src/shaders.rs`, `src/feature.rs`, `src/lib.rs`. `environment.settings.ron`:
+`r.env.cloud_steps`, `r.env.cloud_light_steps` and `r.env.cloud_res_div` become live;
+`r.env.cloud_shadow_res` is new. No new crate edge (`euc_env_render` already depends on
+`euc_lighting` and `euc_weather`); `euc_weather` gains nothing and stays free of render types.
+
+**API.**
+
+```rust
+// clouds.rs
+pub enum CloudKind { Cumulus, Stratus, Cirrus }
+pub enum CloudCover { Weather { scale: f32 }, Fixed(f32) }
+pub struct CloudLayer {
+    pub kind: CloudKind,
+    /// Altitude of the base above the atmosphere's sea level, and the layer's depth (m).
+    pub base_m: f32, pub thickness_m: f32,
+    /// Extinction per metre at full density.
+    pub extinction_per_m: f32,
+    pub cover: CloudCover,
+    /// Size of one cloud cell (m): the coverage noise's period over its cells.
+    pub cell_m: f32,
+}
+impl CloudLayer { pub fn cumulus() -> Self; pub fn stratus() -> Self; pub fn cirrus() -> Self; }
+pub const MAX_CLOUD_LAYERS: usize = 2;
+pub struct Clouds {
+    pub layers: Vec<CloudLayer>,
+    /// `None`: drift on the world's `WindField` at each layer's altitude.
+    pub wind_m_s: Option<Vec3>,
+}
+/// The weather's cloud cover and rain about the eye, on a camera-centred grid.
+pub struct CloudCoverage { /* size, texel_m, corner, (cover, rain) texels */ }
+impl CloudCoverage {
+    pub const SIZE: u32 = 64;
+    pub const TEXEL_M: f32 = 1_000.0;
+    pub fn uniform(cover: f32, rain_mm_per_h: f32) -> Self;
+    pub fn from_weather(state: &WeatherState) -> Self;
+    pub fn from_grid(grid: &WeatherGrid, centre: WorldPos) -> Self;
+    pub fn sample(&self, x_m: f64, z_m: f64) -> (f32, f32);
+}
+/// The light the clouds take: the atmosphere's dominant body outside the air, and the sky.
+pub struct CloudLighting { pub to_light: Vec3, pub illuminance: [f32; 3],
+    pub ambient_up: [f32; 3], pub ambient_down: [f32; 3] }
+impl CloudLighting {
+    pub fn new(sky: &AtmosphereSky, inputs: &SkyInputs, sky_light: Option<([f32; 3], [f32; 3])>) -> Self;
+}
+/// The CPU twin of every cloud pass.
+pub struct CloudTwin { /* layers, coverage, drift, the noise's texels as the GPU holds them */ }
+impl CloudTwin {
+    pub fn new(clouds: &Clouds, coverage: CloudCoverage, drift_m: [f64; 2], planet_radius_m: f32) -> Self;
+    pub fn column_cover(&self, layer: usize, x_m: f64, z_m: f64) -> f32;
+    pub fn density(&mut self, layer: usize, x_m: f64, z_m: f64, altitude_m: f32) -> f32;
+    pub fn march(&mut self, luts: &AtmosphereLuts, light: &CloudLighting, eye: WorldPos,
+        eye_altitude_m: f32, dir: Vec3, max_m: f32, steps: u32, light_steps: u32, jitter: f32) -> CloudSample;
+    pub fn shadow(&mut self, x_m: f64, z_m: f64, to_light: Vec3, steps: u32) -> f32;
+}
+pub struct CloudSample { pub scattered: [f32; 3], pub transmittance: f32, pub distance_m: f32 }
+pub fn cloud_jitter(x: u32, y: u32) -> f32;
+/// Where the shadow map lies: a square on the plane at the lowest base, centred where the
+/// light's ray through the eye crosses it, snapped to its texels.
+pub struct CloudShadowFrame { pub centre: WorldPos, pub extent_m: f32, pub size: u32, pub to_light: Vec3 }
+
+// feature.rs
+impl EnvironmentHandle {
+    /// Clouds over the atmosphere; `None` (the default) draws none.
+    pub fn set_clouds(&self, clouds: Option<Clouds>);
+    pub fn clouds(&self) -> Option<Clouds>;
+    /// A game's own cover; `None` (the default) follows the world's `WeatherGrid`, or the
+    /// sky inputs' `cloud_cover` everywhere without one.
+    pub fn set_cloud_coverage(&self, coverage: Option<CloudCoverage>);
+    /// How far the wind has carried the clouds (x, z in metres).
+    pub fn cloud_drift(&self) -> [f64; 2];
+    pub fn cloud_outputs(&self, view: ViewId) -> Option<CloudOutputs>;
+    pub fn cloud_shadow(&self) -> Option<(CloudShadowFrame, Texture)>;
+}
+pub struct CloudOutputs { pub size: [u32; 2], pub clouds: Texture, pub distance: Texture }
+pub const CLOUD_SHADOW_PASS: &str = "env.cloud_shadow";
+pub const CLOUDS_PASS: &str = "env.clouds";
+pub const CLOUDS_APPLY_PASS: &str = "env.clouds_apply";
+
+// euc_lighting
+pub struct SunOcclusion {
+    /// A square `R32Float` map of the share of the light that gets through, `size` texels a
+    /// side over `extent_m`, lying on the plane `y = centre.y`.
+    pub texture: Texture, pub size: u32, pub centre: WorldPos, pub extent_m: f32,
+    /// The direction the map was made along (to the light), and how far above the plane the
+    /// map fades out (a receiver above it is above the occluders).
+    pub to_light: Vec3, pub fade_m: f32,
+}
+impl LightingHandle {
+    pub fn set_sun_occlusion(&self, occlusion: Option<SunOcclusion>);
+    pub fn sun_occlusion(&self) -> Option<SunOcclusion>;
+}
+```
+
+**Steps.**
+1. The CPU model, in `clouds.rs`. Noise as `fog.rs` does it, an integer hash shared with the
+   GPU: a periodic Perlin-Worley shape noise (128³, Perlin and Worley octaves combined per
+   Schneider) and a Worley detail noise (32³), quantised to 8 bits as the GPU stores them,
+   sampled trilinearly; and a 128² coverage noise, equalised so its values are uniform, so a
+   column is cloudy where the noise exceeds `1 − cover` and the cloudy share of the ground is
+   the cover. The density of a column: the coverage edge, a height profile per kind (cumulus
+   rise with the column's strength, stratus a flat slab, cirrus a thin band), the shape noise
+   and the detail erosion at the edges, rain thickening it. Altitude along a ray is the
+   parabolic approximation of the planet (`h0 + t·μ + t²(1 − μ²)/2R`), so the layers bend
+   below the horizon. The march: up to `cloud_steps` over each layer's span, front to back,
+   each step lit by `cloud_light_steps` toward the light (the atmosphere's transmittance at
+   that altitude, three Wrenninge octaves of a two-lobe Henyey-Greenstein phase) and by the
+   sky's two hemispheres, integrated with Hillaire's energy-conserving step; the shadow march
+   along the light from the map's plane.
+2. `CloudCoverage`: `from_grid` samples `WeatherGrid::sample` on a 64 × 64 grid of 1 km texels
+   centred on the eye and snapped to whole texels; `uniform` and `from_weather` fill one value.
+   The feature builds it in extract from the world's `WeatherGrid` about the last main view,
+   and falls back to `SkyInputs::cloud_cover`.
+3. Drift: in extract, the world's `WindField` at the eye and each layer's altitude, times the
+   step in `WorldClock` game time, adds to the drift (a step back, or one over an hour, is a
+   clock set and adds nothing). The offset is kept in `f64` and passed to the shaders modulo
+   the noise periods, so it never loses precision.
+4. The GPU, in `clouds_gpu.rs`: the shape and detail noise baked once by compute into
+   `Rgba8Unorm` 3D textures, the coverage noise and the coverage map uploaded (`Rgba32Float`,
+   read with `textureLoad` and blended in the shader as on the CPU). `env.cloud_shadow` (in
+   prepare, its own submission, as ENV-13's wind) marches the shadow map, `R32Float`,
+   `r.env.cloud_shadow_res` a side over 32 km. `env.clouds` (compute, per perspective view)
+   marches at `1/r.env.cloud_res_div` of the view, each ray stopped at the farthest geometry
+   under its texel, with a fixed interleaved-gradient jitter, writing scattered light and
+   transmittance (`Rgba16Float`) and the transmittance-weighted distance (`R32Float`).
+   `env.clouds_apply` (raster, after the stars, before the volumetric fog) upsamples with
+   depth-aware weights (a low-resolution texel whose clouds lie beyond a pixel's surface does
+   not cover it), puts the air between the eye and the cloud over it (transmittance from the
+   transmittance table, the air's light from the sky-view table), and blends premultiplied.
+5. The hand-off. The feature gives lighting a `SunOcclusion` of the shadow map each frame
+   while clouds draw (and `None` when they stop); lighting's resolve multiplies its shadowed
+   directional light by the map at the point where the light's ray through the surface
+   crosses the map's plane, fading out above it. `env.fog_light` does the same for the
+   froxels' sun. The stars lose the cover placeholder while clouds draw (the clouds, drawn
+   over them, dim them).
+6. Settings and the outputs.
+
+**Tests.** `clouds.rs` unit tests: the noise is periodic and in range, its 8-bit texels and
+the GPU's formula agree; the coverage noise is uniform (a column is cloudy on the share of the
+ground the cover gives, within 2% at five covers); clear weather has no cloud and overcast
+covers everything; `from_grid` follows a grid with a clear and an overcast region and a front;
+a layer's span on the curved planet (above, inside, below, looking down and at the horizon);
+the march through no cloud is transmittance 1; a uniform slab is the closed form
+(`exp(−σd)`, in-scatter `L·(1 − e^{−σd})` with no self-shadow and one octave); the shadow of a
+thick overcast is near zero and of a clear sky one. `tests/clouds.rs` (lavapipe):
+`no_clouds_leave_the_image_untouched` (bit for bit with clouds never set and with `None`);
+`the_cloud_march_matches_the_cpu_twin` (texels of `env.clouds` against `CloudTwin::march`
+with the same jitter and lighting); `the_shadow_map_matches_the_cpu_twin`;
+`cloud_cover_follows_the_weather` (the shadow map's cloudy share against the cover, a grid
+with a clear and an overcast half); `cloud_shadows_reach_lit_surfaces` (a ground plane lit by
+the sun alone: the lit pixels' ratio to clouds-off is the shadow map at that point, and no
+clouds leave it unchanged); `cloud_shadows_reach_the_fog` (the lit froxels' sun in-scatter
+falls by the same share); `clouds_drift_with_the_world_wind`; `clouds_are_stable_frame_to_frame`
+(the same frame twice is the same image; a tenth of a second of drift moves it by little);
+pass timings printed.
+
+**Settings.** `r.env.cloud_steps` (live), `r.env.cloud_light_steps` (live),
+`r.env.cloud_res_div` (live), `r.env.cloud_shadow_res` (new: Int 256 to 4096, default 2048,
+tiers 512/1024/2048/2048, live). `r.env.cloud_mode` stays unread until ENV-16 builds the flat
+layer.
+
+**Done when.** `cargo test -p euc_env_render -p euc_lighting`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Off by default: a scene without `set_clouds` renders as before, bit for bit
+(lighting included: without a `SunOcclusion` its resolve is unchanged in value). `euc_weather`
+gains nothing. The clouds cast no shadow of their own into lighting's cascades (invariant 6):
+the map is one texture lighting reads, made by the environment. Every pass has its CPU twin
+(module rule 3). Every world-space value reaches the GPU relative to the scene origin
+(invariant 5).
 
 **Spec.** Task slicing step 5.
+
+**Built (review).** As above: `src/clouds.rs` (`CloudLayer`, `CloudKind`, `CloudCover`,
+`Clouds`, `CloudCoverage`, `CloudLighting`, `CloudTwin`, `CloudShadowFrame`, `layer_span`,
+`cloud_light_energy`, `cloud_jitter`), `src/clouds_gpu.rs` (the noise bake, `env.cloud_shadow`,
+`env.clouds`, `env.clouds_apply`), the handle in `feature.rs` (`set_clouds`,
+`set_cloud_coverage`, `cloud_drift`, `set_cloud_drift`, `cloud_outputs`, `cloud_shadow`,
+`cloud_frames`; the `env.cloud_frames` counter), the fog's sun through the cloud shadow
+(`fog_gpu.rs`), the stars without the cover placeholder while clouds draw
+(`atmosphere_gpu.rs`), four live settings; in `euc_lighting`, `SunOcclusion`,
+`LightingHandle::set_sun_occlusion` and `sun_occlusion`. Provisional on: nothing (ENV-03 and
+WTHR-04 are done). Choices made here, for a person to confirm:
+- **How the shadow reaches lit surfaces: one texture lighting reads, a generic
+  `SunOcclusion`.** Lighting owns the sun's shadows, and the environment already depends on
+  lighting (not the reverse), so the smallest change that keeps that is for lighting to take a
+  map it does not make: a square `R32Float` texture of the light's share on a horizontal plane,
+  made along a stated direction, set on its handle. The resolve multiplies its first
+  directional light by the map where the light's ray through the surface crosses the plane
+  (bilinear, held at the edge, faded out above the plane, where a surface is among or over the
+  occluders). That is one binding in the resolve's group 3 (the model resources move up one,
+  `MODEL_RESOURCE_BINDING` 6 → 7), two `vec4`s in its uniform and one flag; without a map the
+  multiply is skipped, so lighting's output is unchanged bit for bit. Lighting knows nothing of
+  clouds: a game could hand it a canopy or a smoke plume the same way. No cloud shadow is
+  rendered into the cascades (invariant 6). Rejected: environment drawing into lighting's
+  cascades or its resolve (another module's internals), and a second shadow pass of lighting's
+  own for clouds (lighting would need the cloud model).
+- **The fog reads the same map itself.** `env.fog_light` belongs to the environment, so it
+  binds the map and applies lighting's formula to the froxels' sun: god rays and cloud
+  shadows agree with the ground. Translucent surfaces and particles, lit through the
+  renderer's forward contract, do not get cloud shadows yet (ENV-16, with the renderer owner).
+- **The map is marched in prepare, on its own submission**, as ENV-13's wind: no graph
+  ordering is needed between the environment and lighting, whichever feature is added first.
+  It spans 32 km about where the light's ray through the eye crosses the lowest base, snapped
+  to whole texels so it does not crawl; the light is held at least 3° up.
+- **Clouds need the atmosphere.** They are lit by the atmosphere's sun or moon outside the air,
+  dimmed at each sample by its transmittance table, and sit behind the air's light from its
+  tables; with the analytic sky `set_clouds` draws nothing.
+- **Coverage: an equalised coverage noise against the weather's cover.** A 256² Perlin-Worley
+  field is ranked so its values are uniform; a column is cloudy where it exceeds `1 − cover`,
+  so the cloudy share of the ground is the cover (within 2% at five covers on the CPU, 6% in
+  the shadow map). The weather's cover and rain come from `WeatherGrid::sample` on a 64 × 64
+  map of 1 km texels about the main view (fronts included), rebuilt when the eye crosses a
+  texel or the grid's time moves a second; without a grid, `SkyInputs::cloud_cover` everywhere;
+  a game may hand its own map. Rain thickens the clouds up to three times. `euc_weather`
+  gained nothing.
+- **The model is Nubis simplified, all procedural.** A periodic Perlin-Worley shape noise
+  (128³) and a Worley detail noise (32³), baked once on the GPU into `Rgba8Unorm` 3D textures
+  from an integer hash the CPU twin shares (no cooked `CloudNoiseSet` yet: ENV-16). Height
+  profiles: cumulus rises with its column's strength and heaps with the shape noise, stratus
+  is a flat sheet, cirrus a thin band. Light: `r.env.cloud_light_steps` toward the light over
+  3 km, three Wrenninge octaves of a two-lobe Henyey-Greenstein phase (0.8 forward, −0.3 back
+  at 30%), the sky's two hemispheres for ambient, Hillaire's energy-conserving step, albedo
+  0.99. The ambient is the sky capture's hemispheres when it runs, else lighting's sky light,
+  else the analytic sky's rule (0.08 nits per lux of the ground light).
+- **The planet bends the layers** by the parabolic approximation of its curvature, so the
+  cloud deck meets the horizon; rays stop at the ground and at 250 km.
+- **No temporal pass.** The march runs every frame at `1/r.env.cloud_res_div` (4 by default),
+  with a fixed interleaved-gradient jitter that does not change between frames, so the image
+  is stable but as coarse as the march; the depth-aware upsample keeps clouds off nearer
+  surfaces. The spec's 1/16 checkerboard with history is ENV-16; more steps are not the fix
+  (the module's known trap).
+- **The air in front of the clouds** is the transmittance from the eye to the cloud from the
+  transmittance table, and the sky-view table's light in the share of the path that distance
+  takes; not the aerial-perspective volume, which reaches 64 km while clouds reach 250.
+- **Stars:** while clouds draw, the stars are no longer dimmed by `1 − cloud_cover`: the
+  clouds are composited over them and dim them by what they let through.
+- **Drift:** in extract, the wind at the eye at the lowest layer's middle (the world's
+  `WindField`, or `Clouds::wind_m_s`) times the `WorldClock` step; a step back or over an hour
+  is a clock set and adds nothing. One drift for all layers.
+
+Tests: in `clouds.rs`, `the_noise_repeats_and_stays_in_range`,
+`the_cloudy_share_of_the_ground_is_the_cover`,
+`clear_weather_has_no_cloud_and_overcast_covers_everything`, `coverage_follows_a_weather_grid`,
+`a_layer_span_bends_over_the_planet`, `no_cloud_lets_everything_through`,
+`a_thick_overcast_casts_a_deep_shadow_and_dims_the_sky`,
+`the_light_energy_is_the_phase_with_no_cloud_in_the_way`,
+`the_shadow_frame_follows_the_eye_along_the_light`; in `settings.rs`,
+`cloud_settings_are_read_and_clamped`. `tests/clouds.rs` (lavapipe):
+`no_clouds_leave_the_image_untouched` (bit for bit with clouds never set, `None`, no layers and
+a clear sky), `the_cloud_march_matches_the_cpu_twin` (two layers, drift and jitter: worst
+transmittance 0.001, worst light 1% of the texel's brightest channel; bounds 0.03 and 6%),
+`the_shadow_map_matches_the_cpu_twin` (within 0.02), `cloud_cover_follows_the_weather` (a
+game's map of 20% and 80%, and the world's `WeatherGrid` clear and overcast halves),
+`cloud_shadows_reach_lit_surfaces` (lighting's resolve: lit over unlit ground is the map at
+each point within 0.05; lighting's occlusion goes when clouds stop),
+`cloud_shadows_reach_the_fog` (every froxel's sun within 0.02 of the map),
+`clouds_drift_with_the_world_wind`, `clouds_are_stable_frame_to_frame`. Lighting's own tests
+pass unchanged. On lavapipe at 64 × 64 (16 × 16 marched) `env.clouds` took about 1.5 ms and
+`env.clouds_apply` 2.2 ms; not a budget.
+
+Still open:
+- ENV-16: temporal reprojection and the temporal test, cloud goldens, the cooked noise set,
+  fly-through, the flat competitive layer (`r.env.cloud_mode`), clouds in the sky capture (an
+  overcast sky still lights the scene with the clear sky's light), cloud shadows on
+  translucents and particles, the cloud density debug view.
+- A receiver among or above the clouds (a mountain or an aircraft) gets the whole column's
+  shadow faded out over the shell's depth, not the clouds above it alone.
+- Person check: the lighting hook (`SunOcclusion`: one binding in the resolve's group 3, which
+  moves `MODEL_RESOURCE_BINDING` from 6 to 7, and two `vec4`s in its uniform) with the
+  lighting owner.
+- Person check: a run on real GPU hardware and the spec's budget (0.8 ms at quarter
+  resolution with temporal reprojection, which is ENV-16); the tests ran on lavapipe only. No
+  golden was added.
+- Person check: the look of clouds across a day and the cover and rain mapping in a game.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+### ENV-16 Temporal clouds, cooked cloud noise and the flat layer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ENV-06 | todo |
+
+**Scope.** Split from ENV-06. Temporal reprojection of the cloud march: a 1/16 checkerboard
+per frame at quarter resolution, reprojected with the cloud motion (wind) and the camera, with
+history rejection, and the spec's temporal test (300 km/h camera and 500 km/h flight, at most
+2% of pixels rejected) and cloud goldens. The cloud noise as a cooked `CloudNoiseSet` asset
+(`euc_env_render_cook`) in place of the runtime bake; fly-through (the near-field full-rate
+march inside the shell); `r.env.cloud_mode = flat` (the competitive 2D layer and cached
+volumes); clouds in the sky capture, so an overcast sky lights the scene grey; cloud shadows
+on translucent surfaces and particles through the forward-lighting contract (with the renderer
+owner); the cloud density debug views.
+
+**Spec.** What to build 4 and 14; "Volumetric clouds"; "Risks and open questions" (cloud cost).
 
 ### ENV-07 Ocean
 
@@ -268,7 +1667,12 @@ temporal stability.
 |---|---|---|---|
 | P5 | L | ENV-02 | todo |
 
-**Scope.** GPU FFT ocean on a projected grid, with shading. Gate: GPU and CPU agree.
+**Scope.** GPU FFT ocean on a projected grid, with shading, over ENV-02's Gerstner swell
+(`OceanSettings::waves`). The matching CPU cascade in `euc_env_water` as a per-tick grid that
+`WaterQuery` samples by lookup, with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
+Bringing `bench_water_sample` to its budget is no longer here: ENV-20 (P4) took it, by making
+the Gerstner evaluator cheap rather than by a grid, which ENV-02's sea cannot use (ENV-20,
+Built); the cascade's lookups must keep within ENV-20's numbers.
 
 **Spec.** Task slicing step 6.
 
@@ -317,7 +1721,7 @@ cloud layer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-05, ENV-01 | todo |
+| P4 | S | WTHR-05, ENV-01 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WTHR-05 done ruling (`reviews/done-sweep/batch8-ruling-a.md` A8). The GPU `WindTexture`
 takes a following field's prevailing wind and per-region speed and gust factors, so VFX and foliage
@@ -327,6 +1731,153 @@ see the weather's wind; today it uploads the P2 parameters.
 `wind_volume_texture_matches_cpu` uses.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (wind).
+
+**Built (review).** What the ruling saw is that nothing fed the texture from the world: a
+`WindVolume` already samples through `WindField::sample_batch`, which brings a following field's
+weather, but only a caller's own volume reached the GPU (`EnvironmentHandle::set_wind`). Now
+`EnvironmentHandle::follow_world_wind(Some(WorldWind { size, extent_m, ground_y_m }))` makes the
+feature build it: `extract` copies the world's `WindField` resource (`clone_from`, so a
+following field's region factors are a copy, not a borrow of the ECS) and the `WorldClock`'s game
+seconds; `prepare` rebuilds the kept volume around the main view (the first view when there is
+no main one) and uploads it into the same texture while its size holds.
+`EnvironmentHandle::wind_bounds` returns the uploaded volume's minimum corner and extent, which
+VFX's `WindVolumeRef` needs and a caller of the followed volume cannot otherwise know.
+`WindVolume::extent_m` is new for it. `euc_env_render` gains a normal dependency on `euc_ecs`
+(lower layer) to name the `World` in `extract`. Provisional on: nothing (WTHR-05 and ENV-01 are
+done). Choices made here:
+- **Opt-in, off by default.** A game that builds its own volume keeps `set_wind`; while
+  following, the followed volume replaces it in the same prepare.
+- **Time is the `WorldClock`'s game seconds, 0 without a clock**, as `WindField::sample` takes
+  game time and the weather plugin advances the clock.
+- **The ground is a plane at `ground_y_m`** (0 by default): `WindField` has no terrain either.
+  Following terrain under the camera is for when foliage reads `env_wind()`.
+- **A frame whose world has no `WindField` keeps the last volume**, and turning following off
+  keeps it too, so readers never see a texture vanish.
+- **The old texture is destroyed** when a volume of another size replaces it; before, it leaked
+  until the device went.
+
+Test: `the_wind_texture_follows_the_worlds_weather_wind` (lavapipe): a 4 × 4 grid with a storm
+front over the volume, a `WindField` following it and a `WorldClock` in a `World`; after
+`Renderer::extract` and a frame, every texel read back equals `WindVolume::rebuild` of the same
+field at the clock's time around the camera (bit for bit, the bound
+`wind_volume_texture_matches_cpu` uses), differs from the profile's steady wind, follows the
+camera and the clock on the next frame into the same texture, and `wind_bounds` matches.
+
+Still open:
+- The default `WorldWind` is the spec's 128 × 16 × 128 volume: 262,144 samples a frame on the
+  CPU, about 40 ms at `bench_wind_one`'s 160 ns for a following field. A game that follows the
+  world's wind now uses a smaller volume; evaluating the wind on the GPU is ENV-13.
+- Person check: a run on real GPU hardware (the test ran on lavapipe).
+
+### ENV-13 Wind volume evaluated on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-12 | review |
+
+**Goal.** A game that follows the world's wind gets the specified 128 × 16 × 128 volume every
+frame without the CPU paying for it: a compute pass evaluates `WindField::sample` (the
+prevailing wind and its turn between epochs, the regions' speed and gust factors, gusts and
+turbulence) at every texel into the wind texture, and the CPU `WindVolume` stays its reference.
+ENV-12 measured about 40 ms a frame on the CPU for that volume.
+
+**Read first.** The ENV-12 Built paragraph above; `euc_env_render/src/lib.rs` (`WindVolume`,
+`WorldWind`), `wind.rs`, `feature.rs` (`follow_wind`, `upload_wind`). `euc_weather/src/lib.rs`
+(`WindField::sample`, `flow`, `value_noise`, `hash`, `WindWeather::draw` and `factors_at`).
+Time-weather's module rules (wind sampling stays pure) and WTHR-13 (which keeps `sample`'s bits).
+
+**Change.** `euc_weather`: `WindField::frame` and the plain-data `WindFrame`, `WindFlow`,
+`WindRegions` (no render types; `sample` is unchanged). `euc_env_render`: `src/wind_gpu.rs`
+(new: the shader, its pipeline and buffers), `src/wind.rs` (the texture gains storage use),
+`src/feature.rs` (the followed volume on the GPU), `src/lib.rs`; `tests/gpu.rs`. No setting.
+
+**API.**
+
+```rust
+// euc_weather
+/// What `WindField::sample` reads at one game time, as plain data, for evaluators elsewhere
+/// (environment's GPU wind pass).
+pub struct WindFrame {
+    pub t_game_s: f64,
+    /// This epoch's flow and the next one's; `turn` is the next one's weight (0 outside the
+    /// turn). A field that follows no weather has one steady flow.
+    pub flows: [WindFlow; 2], pub turn: f32,
+    pub gust_key: u64, pub turbulence_key: u64, pub gust_boost: f32,
+    pub regions: Option<WindRegions>,
+}
+pub struct WindFlow { pub direction: Vec3, pub speed_m_s: f32, pub salt: u64, pub travel_s: f64 }
+pub struct WindRegions { pub origin_x_m: f64, pub origin_z_m: f64, pub cell_m: f64,
+    pub width: u32, pub height: u32, pub factors: Vec<(f32, f32)> }
+impl WindField { pub fn frame(&self, t_game_s: f64) -> WindFrame; }
+
+// euc_env_render
+pub const WIND_PASS: &str = "env.wind";
+impl EnvironmentHandle {
+    /// The followed volume is evaluated on the GPU (the default) or on the CPU.
+    pub fn set_wind_on_gpu(&self, on: bool);
+    pub fn wind_on_gpu(&self) -> bool;
+}
+```
+
+**Steps.**
+1. `WindField::frame`: the epoch draws, the turn's smoothstep weight, the keys, the boost and
+   the region factors `sample` uses, read once a frame.
+2. The shader, one invocation a texel: the region factors by the same bilinear blend, the
+   height profile from a storage buffer, and both flows' gusts and turbulence by the same
+   SplitMix64 lattice hash with 64-bit arithmetic on pairs of `u32`. Lattice coordinates are
+   split on the CPU in `f64` into an integer base (for the volume's corner) and a fraction, so
+   a world far from the origin and a wind that has travelled hundreds of kilometres keep their
+   precision.
+3. The feature: while following the world's wind on the GPU, prepare writes the frame's
+   uniform and buffers and `env.wind` writes the texture before anything reads it; the CPU
+   rebuild no longer runs. `wind_bounds` is unchanged.
+
+**Tests.** `euc_weather`: the frame's flows and keys reproduce `sample` (a CPU evaluation of a
+frame equals `sample` bit for bit for a steady and a following field, in and out of a turn).
+`tests/gpu.rs` (lavapipe): `the_gpu_wind_matches_the_cpu_volume` (a following field with a front,
+far from the origin, at a time in a turn: every texel within 1e-3 m/s plus 1e-3 relative of
+`WindVolume::rebuild`, and the gust within 1e-3); the ENV-12 test still passes on the CPU path.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_env_render -p euc_weather`; `cargo run -p xtask -- ci`.
+
+**Review.** `sample` keeps its bits; `euc_weather` gains no render type. The GPU volume is the
+CPU volume within the stated bound (module rule 3).
+
+**Spec.** [environment.md](../../modules/rendering/environment.md) (What to build 16).
+
+**Built (review).** As above: `WindField::frame`, `sample_in`, `WindFrame`, `WindFlow` and
+`WindRegions` in `euc_weather`; `src/wind_gpu.rs` (`env.wind`, `WIND_PASS`),
+`WindTexture::storage`, and `EnvironmentHandle::set_wind_on_gpu`, `wind_on_gpu` and
+`gpu_wind_frames` in `euc_env_render`. Provisional on: ENV-12 (review). Choices made here:
+- **On the GPU by default** while following the world's wind; `set_wind_on_gpu(false)` keeps
+  ENV-12's CPU rebuild, bit for bit. A volume given to `set_wind` is still uploaded as before.
+- **`euc_weather` hands over plain data**, not shader code: `frame` reads the epoch draws, the
+  turn, the keys, the boost and the region factors once; `sample` is unchanged, and
+  `sample_in` (which evaluates a frame on the CPU with the same `flow`) is held equal to it bit
+  for bit. That also gives WTHR-13 a way to share the draws across a batch. No render type
+  entered `euc_weather`.
+- **64-bit hashing on pairs of `u32`**, the same SplitMix64 finaliser and constants.
+- **Exact integer parts for the lattice**: the volume corner's gust lattice coordinate is split
+  in `f64` on the CPU; the travelled part (`direction · speed · travel_s / scale`, up to about
+  10⁵ cells after an epoch) by an exact two-product (`fma`) and a split on the GPU; turbulence
+  scales that again the same way. Only small fractions are ever rounded to `f32`.
+- **Dispatched in prepare** on its own submission, before the frame's graph, since the wind
+  texture is not per view and its readers (VFX, foliage) read it like an uploaded texture.
+
+Tests: `euc_weather` `a_frame_evaluates_to_the_same_bits_as_sample` (steady and following,
+inside and outside the turn, near and 90 km from the origin); `euc_env_render`
+`the_gpu_wind_matches_the_cpu_volume` (lavapipe: a field following a storm front 90 km from the
+origin in the turn between epochs, worst texel 4.6e-4 relative to `1 + |v|`, and a steady
+field three game years in, 1e-6; the bound is 1e-3); ENV-12's test runs on the CPU path, still
+bit for bit.
+
+Still open:
+- `env_wind()` for shaders (foliage reads the texture) waits for its readers.
+- Person check: a run on real GPU hardware, and the pass's GPU time at 128 × 16 × 128 (not
+  measured: lavapipe only). The CPU frame cost is now `frame` plus three small buffer writes.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ## Module rules for implementers
 

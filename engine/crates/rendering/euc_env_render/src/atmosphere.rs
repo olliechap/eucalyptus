@@ -1036,7 +1036,8 @@ fn refracted(direction: Vec3) -> Vec3 {
 
 impl SkyInputs {
     /// The sky for a celestial state and the weather over the camera. The sun and moon are
-    /// lifted by refraction; humidity above 60%, fog and dust thicken the haze. `snow_cover` is
+    /// lifted by refraction; humidity above 60% thickens the haze. Fog and dust are not haze:
+    /// they are the volumetric fog's medium (`FogMedia::from_weather`, ENV-05). `snow_cover` is
     /// the share of the ground under snow (from `SurfaceSample::snow_m`, as the game judges it).
     pub fn from_weather(
         celestial: &CelestialState,
@@ -1052,7 +1053,7 @@ impl SkyInputs {
             moon_phase: celestial.moon_phase,
             celestial_pole: Vec3::new(pole[0], pole[1], pole[2]),
             sidereal_angle_rad: celestial.sidereal_angle_rad,
-            haze: 1.0 + 2.0 * damp + 30.0 * weather.fog_density.clamp(0.0, 1.0),
+            haze: 1.0 + 2.0 * damp,
             cloud_cover: weather.cloud_cover.clamp(0.0, 1.0),
             snow_cover: clean(snow_cover, 0.0, 1.0, 0.0),
         }
@@ -1172,6 +1173,35 @@ fn limit_nits(c: V3) -> V3 {
     } else {
         c
     }
+}
+
+/// The sky's light along `dir` without the sun and moon discs: the atmosphere's scattering
+/// with `steps` samples and, below the horizon, the lit ground seen through the air. What the
+/// sky light capture projects (ENV-04): the discs reach surfaces as lighting's directional
+/// light. Under the half-float limit with the hue held, as the sky pass writes it.
+pub fn atmosphere_sky_light(
+    luts: &AtmosphereLuts,
+    lights: &[AtmosphereLight],
+    altitude_km: f32,
+    dir: Vec3,
+    steps: u32,
+) -> [f32; 3] {
+    let p = &luts.params;
+    let bottom = f64::from(p.bottom_km());
+    let d = unit(v3(dir));
+    let r = eye_radius(p, altitude_km);
+    let (end, ground) = sky_march(luts, lights, altitude_km, dir, steps);
+    let mut out = end.luminance.map(|v| v.min(f64::from(SUN_DISC_MAX_NITS)));
+    if ground {
+        let t = end.throughput;
+        let mean_t = (t[0] + t[1] + t[2]) / 3.0;
+        let hit = axpy([0.0, r, 0.0], distance_to_ground(bottom, r, d[1]), d);
+        let lit = ground_radiance(luts, lights, unit(hit));
+        for c in 0..3 {
+            out[c] += lit[c] * mean_t;
+        }
+    }
+    to_f32(limit_nits(out))
 }
 
 /// What the sky pass writes for a sky pixel along `dir`, before height fog and stars: the
@@ -1651,10 +1681,14 @@ mod tests {
         assert_eq!(clear.moon_phase, celestial.moon_phase);
         let fog = WeatherState::of_kind(WeatherKind::Fog, 1.0, 8.0, 0.95);
         let foggy = SkyInputs::from_weather(&celestial, &fog, 1.0);
-        assert!(foggy.haze > 5.0 && foggy.cloud_cover >= clear.cloud_cover);
+        assert!(foggy.haze > 2.5 && foggy.cloud_cover >= clear.cloud_cover);
+        // Fog itself is the volumetric fog's medium, not haze (ENV-05).
+        let mut dry_fog = fog;
+        dry_fog.humidity = 0.5;
+        assert_eq!(SkyInputs::from_weather(&celestial, &dry_fog, 0.0).haze, 1.0);
         let sky = AtmosphereSky::default();
         let hazy = sky.params_for(&foggy);
-        assert!(hazy.mie_scattering > sky.params.mie_scattering * 5.0);
+        assert!(hazy.mie_scattering > sky.params.mie_scattering * 2.5);
         assert_eq!(hazy.ground_albedo, sky.snow_albedo);
         assert_eq!(sky.params_for(&clear), sky.params);
         // Haze dims and reddens the sun.
@@ -1662,7 +1696,7 @@ mod tests {
             ground_light(&sky, &clear, 0.0),
             ground_light(&sky, &foggy, 0.0),
         );
-        assert!(b.illuminance_lux < a.illuminance_lux * 0.9);
+        assert!(b.illuminance_lux < a.illuminance_lux * 0.99);
         // Broken values are cleaned, not passed on.
         let broken = SkyInputs {
             haze: f32::NAN,

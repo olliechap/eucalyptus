@@ -31,8 +31,8 @@ use euc_physics::{
 use euc_reflect::Reflect;
 use euc_replication::{
     replication_channels, NetClass, NetClassDesc, NetReplicate, NetRole, Owner, RelevancyMode,
-    Replicated, ReplicationConfig, ReplicationHost, ReplicationPlugin, ReplicationRegistry,
-    ReplicationServer,
+    Replicated, ReplicationClient, ReplicationConfig, ReplicationHost, ReplicationPlugin,
+    ReplicationRegistry, ReplicationServer,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, ConnectionId, Endpoint, EndpointDesc, JitterModel, Key,
@@ -741,6 +741,8 @@ struct Client {
     world: Arc<Mutex<World>>,
     netcode: NetcodeClient,
     asked: Asked,
+    /// The client's replication core: what it has heard and mapped.
+    core: Arc<Mutex<ReplicationClient>>,
 }
 
 struct Scene {
@@ -976,7 +978,8 @@ impl Scene {
             netcode.install(&mut app).unwrap();
             // The game, after netcode's reconcile: remote pawns are kinematic proxies whose
             // `WorldTransform` is their newest server pose (drawn at the interpolated one), and a pawn the client owns, or will own, is a dynamic body.
-            let (game, core) = (Arc::clone(&world), replication.client().unwrap());
+            let repl_core = replication.client().unwrap();
+            let (game, core) = (Arc::clone(&world), Arc::clone(&repl_core));
             app.frame_loop_mut().add_phase_callback(
                 FramePhase::NetReceive,
                 30,
@@ -1030,6 +1033,7 @@ impl Scene {
                 world,
                 netcode: netcode.handle(),
                 asked,
+                core: repl_core,
             });
         }
         Self {
@@ -1767,11 +1771,19 @@ fn a_predicted_grenade_keeps_one_body_on_a_lossy_link() {
     let r = grenade_run(0.2, 0.0, Throw::default());
     println!("{r:?}");
     assert!(r.history.0 >= 400, "{r:?}");
+    // No grenade ever has two bodies at once, and no body is without its entity.
     assert_eq!((r.history.1, r.extra_bodies), (0, 0), "{r:?}");
-    assert_eq!(r.expired, [0, 0], "{r:?}");
+    // A copy expires exactly when its server entity was not on the client a key window past
+    // its key: at 20% loss one reliable resend can take that long. NETC-48 sizes the window to
+    // cover a resend, and then none expire here.
+    assert_eq!(r.expired, r.late_spawns, "{r:?}");
     assert!(r.confirmed.iter().all(|n| *n >= 9), "{r:?}");
+    // Only grenade corrections count here: at 20% loss the pawn's lost inputs correct it too.
     for i in 0..2 {
-        assert!(r.rollbacks[i] <= r.confirmed[i] - r.adopted[i], "{r:?}");
+        assert!(
+            r.grenade_rollbacks[i] <= r.confirmed[i] - r.adopted[i],
+            "{r:?}"
+        );
     }
 }
 
@@ -2306,6 +2318,11 @@ struct GrenadeRun {
     adopted: Vec<u64>,
     confirmed: Vec<u64>,
     expired: Vec<u64>,
+    /// Rollbacks that corrected a grenade; the rest corrected only other entities.
+    grenade_rollbacks: Vec<u64>,
+    /// Server grenades not on their client in a frame a window past their key: each one's
+    /// predicted copy expires by NETC-07's rule.
+    late_spawns: Vec<u64>,
     /// Bodies, summed over frames, with no pawn or grenade behind them, or second for a key.
     extra_bodies: u32,
     /// Grenades the server saw moving upwards.
@@ -2345,19 +2362,76 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
     let mut outcomes: BTreeMap<(usize, u32, u64), ServerStateOutcome> = BTreeMap::new();
     let mut extra_bodies = 0u32;
     let conns: Vec<_> = (0..2).map(|i| s.conn(i).unwrap()).collect();
+    // The key window: a predicted spawn expires in the first frame whose heard server tick is a
+    // window past its key while its server entity has not reached the client (NETC-07).
+    let window = s.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.config().ring_ticks() as u64)
+        .unwrap();
+    // (client, key) -> the server entity's net id; and those that were not on the client in a
+    // frame a window past their key.
+    let mut nets = BTreeMap::new();
+    let mut arrived: std::collections::BTreeSet<(usize, u32)> = Default::default();
+    let mut late_keys: std::collections::BTreeSet<(usize, u32)> = Default::default();
+    let mut rollbacks_seen: Vec<u64> = (0..2)
+        .map(|i| {
+            s.clients[i]
+                .netcode
+                .inspect(|p, _, _| p.stats().rollbacks)
+                .unwrap()
+        })
+        .collect();
+    let mut grenade_rollbacks = vec![0u64; 2];
     for _ in 0..600 {
         s.frames(1);
         let tick = s.server.clock().tick().0;
         {
             let mut w = s.server_world.lock().unwrap();
-            let live: Vec<(u32, Owner, Grenade)> = w
-                .query::<(&SpawnKey, &Owner, &Grenade)>()
+            let live: Vec<(Entity, u32, Owner, Grenade)> = w
+                .query::<(Entity, &SpawnKey, &Owner, &Grenade)>()
                 .iter(&w)
-                .map(|(k, o, g)| (k.key, *o, *g))
+                .map(|(e, k, o, g)| (e, k.key, *o, *g))
                 .collect();
-            for (key, owner, g) in live {
+            let core = s.server_core.lock().unwrap();
+            for (e, key, owner, g) in live {
                 let i = conns.iter().position(|c| *c == owner.0).unwrap();
                 server.insert((i, key, tick), g);
+                if let Some(net) = core.net_entity(e) {
+                    nets.entry((i, key)).or_insert(net);
+                }
+            }
+        }
+        for (i, c) in s.clients.iter().enumerate() {
+            // Rollbacks this frame, by what was mismatched: a grenade, or only other entities
+            // (the pawn, whose inputs a lossy link loses).
+            let (n, names) = c
+                .netcode
+                .inspect(|p, _, _| {
+                    (
+                        p.stats().rollbacks,
+                        p.last_report().components_mismatched.clone(),
+                    )
+                })
+                .unwrap();
+            let new = n - rollbacks_seen[i];
+            rollbacks_seen[i] = n;
+            if new > 0 {
+                let grenade = names.iter().any(|name| name.ends_with("Grenade"));
+                if grenade {
+                    grenade_rollbacks[i] += new;
+                }
+            }
+            let core = c.core.lock().unwrap();
+            let heard = core.server_tick().unwrap_or(0);
+            for (&(ci, key), &net) in &nets {
+                if ci != i || arrived.contains(&(ci, key)) {
+                    continue;
+                }
+                if core.map().entity(net).is_some() {
+                    arrived.insert((ci, key));
+                } else if u64::from(key) + window <= heard {
+                    late_keys.insert((ci, key));
+                }
             }
         }
         for (i, c) in s.clients.iter().enumerate() {
@@ -2463,6 +2537,10 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
         adopted: d(|s| s.spawns_adopted),
         confirmed: d(|s| s.spawns_confirmed),
         expired: d(|s| s.spawns_expired),
+        grenade_rollbacks,
+        late_spawns: (0..2)
+            .map(|i| late_keys.iter().filter(|(c, _)| *c == i).count() as u64)
+            .collect(),
         extra_bodies,
         bounced: up.len(),
         worst,

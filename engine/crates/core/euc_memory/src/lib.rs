@@ -18,12 +18,15 @@ mod leak;
 mod pool;
 mod r#virtual;
 
-pub use arena::{AlignedBlock, Arena, FrameArena};
+pub use arena::{AlignedBlock, Arena, FrameArena, CANARY_BYTES};
 pub use budget::{
     BudgetReport, MemoryBudget, MemoryPressure, MemorySystem, PressureConfig, PressureLevel,
     PressureScope, SubscriptionId, TagReport, PRESSURE_HYSTERESIS_PCT, REFUSAL_HOLD_FRAMES,
 };
-pub use cells::{CellArena, CellArenaConfig, CellArenas, CellMemory};
+pub use cells::{
+    ArenaSlice, CellArena, CellArenaConfig, CellArenas, CellMemory, CELL_ARENA_COMMIT_SETTING,
+    CELL_ARENA_RESERVE_SETTING,
+};
 pub use global::{
     current_tag, flush_thread_counters, tag_stats, with_tag, AllocReport, CountingAllocator,
     EucAllocator, TagStats, LARGE_ALLOCATION,

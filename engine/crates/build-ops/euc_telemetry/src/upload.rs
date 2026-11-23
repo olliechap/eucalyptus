@@ -657,6 +657,24 @@ pub struct UploadReport {
     /// Events held across a region change that were dropped because the held events passed
     /// their byte cap ([`HELD_BYTES`]), since the last flush.
     pub held_dropped: usize,
+    /// Batches ingest refused with 400 or 413: they can never succeed, so they were dropped,
+    /// not spooled or resent (TELE-21).
+    pub rejected: usize,
+}
+
+/// What ingest did with one batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Posted {
+    Taken,
+    /// 400 or 413: resending the same bytes cannot succeed, so the batch is dropped.
+    Rejected,
+    /// A transport error or another status: the batch is kept to send again.
+    Failed,
+}
+
+/// A status that says this batch itself is wrong, not that ingest is unreachable.
+fn rejects_batch(status: u16) -> bool {
+    matches!(status, 400 | 413)
 }
 
 /// The most bytes of events [`Uploader::hold`] keeps in memory, the ring's byte bound.
@@ -931,9 +949,12 @@ impl Uploader {
             if events == 0 {
                 break;
             }
-            if self.post_batch(sink, &body, consent, region.as_deref(), &mut report) {
+            let posted = self.post_batch(sink, &body, consent, region.as_deref(), &mut report);
+            if posted == Posted::Taken {
                 report.batches_sent += 1;
                 report.events_sent += events;
+            } else if posted == Posted::Rejected {
+                report.rejected += 1;
             } else {
                 if self.spool_body(region.as_deref(), &body, sink) {
                     report.spooled += 1;
@@ -1108,10 +1129,17 @@ impl Uploader {
                 }
                 let mut batch = VecDeque::new();
                 let (body, n) = encode_events(registry, &mut h.events, self.batch_bytes);
-                if self.post_batch(sink, &body, consent, h.region.as_deref(), report) {
-                    report.batches_sent += 1;
-                    report.events_sent += n;
-                    continue;
+                match self.post_batch(sink, &body, consent, h.region.as_deref(), report) {
+                    Posted::Taken => {
+                        report.batches_sent += 1;
+                        report.events_sent += n;
+                        continue;
+                    }
+                    Posted::Rejected => {
+                        report.rejected += 1;
+                        continue;
+                    }
+                    Posted::Failed => {}
                 }
                 // Put the batch back: it is spooled with the rest of its group.
                 batch.extend(decode_events(registry, &body));
@@ -1164,9 +1192,18 @@ impl Uploader {
                 continue;
             };
             let sent = match kind {
-                // The spool keeps JSON; a batch is compressed as it is sent.
+                // The spool keeps JSON; a batch is compressed as it is sent. One ingest refuses
+                // with 400 or 413 is removed, so it cannot block the spool (TELE-21).
                 SpoolKind::Events => {
-                    self.post_batch(sink, &body, consent, region.as_deref(), report)
+                    match self.post_batch(sink, &body, consent, region.as_deref(), report) {
+                        Posted::Taken => true,
+                        Posted::Rejected => {
+                            report.rejected += 1;
+                            let _ = std::fs::remove_file(&path);
+                            continue;
+                        }
+                        Posted::Failed => false,
+                    }
                 }
                 SpoolKind::Crash | SpoolKind::UnaskedCrash => {
                     let request = Request::post(kind.path(), "application/json", body)
@@ -1194,8 +1231,8 @@ impl Uploader {
 impl Uploader {
     /// Posts one JSON batch, compressed while this uploader compresses. A 415 to a compressed
     /// batch sends the same batch again as JSON and keeps to JSON for
-    /// [`JSON_FALLBACK_RETRY_S`]. True when ingest took it; its reply's `refused` count is added
-    /// to the report.
+    /// [`JSON_FALLBACK_RETRY_S`]. [`Posted::Taken`] when ingest took it, with its reply's
+    /// `refused` count added to the report; [`Posted::Rejected`] on 400 or 413.
     fn post_batch(
         &mut self,
         sink: &BatchingSink,
@@ -1203,7 +1240,7 @@ impl Uploader {
         consent: Consent,
         region: Option<&str>,
         report: &mut UploadReport,
-    ) -> bool {
+    ) -> Posted {
         if self.json_since_s.is_none()
             && let Some(frame) = compress_batch(json)
         {
@@ -1213,17 +1250,18 @@ impl Uploader {
                 Ok(r) if r.ok() => {
                     report.bytes_sent += request.body.len();
                     report.refused += refused_in(&r);
-                    return true;
+                    return Posted::Taken;
                 }
                 Ok(r) if r.status == 415 => {
                     self.json_since_s = Some(self.last_flush_s.unwrap_or(0.0));
                     report.json_fallback = true;
                 }
-                _ => return false,
+                Ok(r) if rejects_batch(r.status) => return Posted::Rejected,
+                _ => return Posted::Failed,
             }
             // The JSON resend is a new request: consent is read again first (TELE-15).
             if sink.consent() != consent {
-                return false;
+                return Posted::Failed;
             }
         }
         let request =
@@ -1232,9 +1270,10 @@ impl Uploader {
             Ok(r) if r.ok() => {
                 report.bytes_sent += request.body.len();
                 report.refused += refused_in(&r);
-                true
+                Posted::Taken
             }
-            _ => false,
+            Ok(r) if rejects_batch(r.status) => Posted::Rejected,
+            _ => Posted::Failed,
         }
     }
 }

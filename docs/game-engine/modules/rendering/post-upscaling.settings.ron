@@ -15,7 +15,7 @@
         (
             key: "r.post.upscaler",
             name: "Upscaler",
-            help: "Which upscaler rebuilds the output image from the lower internal resolution. Automatic picks one the GPU supports, with in-house TAAU as the fallback.",
+            help: "Which upscaler rebuilds the output image from the lower internal resolution. Automatic is the in-house TAAU; FSR is AMD's FSR 1 spatial upscaler. A choice this GPU or build cannot run falls back to TAAU.",
             section: "Upscaling",
             kind: Choice([
                 (value: "auto", name: "Automatic"),
@@ -30,6 +30,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 2,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -83,6 +84,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -95,6 +97,7 @@
             unit: "ms",
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -106,6 +109,7 @@
             default: 0.5,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -117,6 +121,7 @@
             default: 1.0,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (
@@ -128,6 +133,7 @@
             default: 0.02,
             scope: Game,
             phase: 4,
+            live: true,
             spec: "Dynamic resolution",
         ),
         (

@@ -1,0 +1,518 @@
+//! [`HlodFeature`]: draws the proxy meshes of [`HlodProxies`] into the G-buffer.
+//!
+//! Each proxy mesh is uploaded once (positions and normals, 32-bit indices) and freed when its
+//! proxy is dropped. Every main view culls each proxy's bounds against its frustum on the CPU
+//! and draws each submesh of the rest as one indexed draw at `VisibilityBuffer`, after the
+//! G-buffer's opaque draws, as geometry's impostors do. A proxy writes the standard model:
+//! its material's base colour, the world normal, roughness and metallic, the motion of a
+//! static surface and id 0 (no GPU scene instance). Below opacity 1 it drops pixels with the
+//! impostors' screen-door threshold, so a proxy and its impostors fade as one.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use euc_reflect::settings::SettingValue;
+use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
+use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::{
+    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
+    RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
+    GBUFFER_DEPTH,
+};
+use euc_rhi::{
+    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Format,
+    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
+    ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+};
+
+use crate::proxies::{HlodProxies, ProxyMesh};
+
+/// The setting that turns proxy drawing on (live): proxy meshes and their impostors.
+pub const HLOD_DRAW: &str = "world.hlod_draw";
+/// The proxy pass's name in the frame graph.
+pub const HLOD_PASS: &str = "world.hlod";
+/// Bytes of one draw record: place and opacity, base colour, surface, emission.
+const DRAW_STRIDE: u64 = 64;
+const VERTEX_STRIDE: u64 = 24;
+
+const HLOD_WGSL: &str = r#"
+struct ProxyDraw {
+    // The HLOD origin from the scene origin, and the drawn opacity.
+    place: vec4<f32>,
+    base_color: vec4<f32>,
+    // roughness, metallic, occlusion
+    surface: vec4<f32>,
+    emissive: vec4<f32>,
+};
+@group(2) @binding(0) var<storage, read> proxy_draws: array<ProxyDraw>;
+
+struct ProxyIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @builtin(instance_index) draw: u32,
+};
+
+struct ProxyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) world: vec3<f32>,
+    @location(2) @interpolate(flat) draw: u32,
+};
+
+@vertex
+fn vs_proxy(v: ProxyIn) -> ProxyOut {
+    let d = proxy_draws[v.draw];
+    let world = d.place.xyz + v.position;
+    var out: ProxyOut;
+    out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    out.normal = v.normal;
+    out.world = world;
+    out.draw = v.draw;
+    return out;
+}
+
+// The screen-door threshold of geometry's impostors, so a proxy and its impostors fade alike.
+fn proxy_door(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+}
+
+struct ProxyGBuffer {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal_material: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) ids: u32,
+};
+
+@fragment
+fn fs_proxy(in: ProxyOut, @builtin(front_facing) front: bool) -> ProxyGBuffer {
+    let d = proxy_draws[in.draw];
+    let opacity = d.place.w;
+    if (opacity < 1.0 && opacity <= proxy_door(in.clip.xy)) {
+        discard;
+    }
+    var n = in.normal;
+    if (dot(n, n) < 1e-12) {
+        n = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    n = normalize(n);
+    if (!front) {
+        n = -n;
+    }
+    let clip = u_view.view_proj * vec4<f32>(in.world, 1.0);
+    let prev = u_view.prev_view_proj * vec4<f32>(in.world, 1.0);
+    var out: ProxyGBuffer;
+    out.albedo = vec4<f32>(d.base_color.rgb, d.surface.z);
+    out.normal_material = vec4<f32>(oct_encode(n), d.surface.x, d.surface.y);
+    // The standard model (word 0).
+    out.emissive = vec4<f32>(d.emissive.rgb, 0.0);
+    out.motion = (clip.xy / clip.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
+    // No GPU scene instance: 0, as other feature-drawn surfaces write.
+    out.ids = 0u;
+    return out;
+}
+"#;
+
+struct GpuMesh {
+    vertices: Buffer,
+    indices: Buffer,
+}
+
+struct Gpu {
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    meshes: BTreeMap<u64, GpuMesh>,
+    /// This frame's draw records over every view, grown when a frame needs more.
+    records: Option<(Buffer, u64)>,
+}
+
+/// Counts from the frames so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HlodFeatureCounters {
+    /// Proxies drawn, summed over views and frames.
+    pub drawn: u64,
+    /// Proxies outside a view's frustum, summed over views and frames.
+    pub culled: u64,
+    /// Submesh draws issued, summed over views and frames.
+    pub draws: u64,
+    /// Proxy meshes uploaded.
+    pub uploads: u64,
+    /// Proxy meshes that failed to upload.
+    pub upload_failures: u64,
+}
+
+/// Draws [`HlodProxies`]' proxy meshes into each main view's G-buffer.
+pub struct HlodFeature {
+    proxies: HlodProxies,
+    enabled: bool,
+    gpu: Option<Gpu>,
+    /// Record bytes written this frame, so views share the buffer.
+    cursor: u64,
+    /// Bytes the frame's views asked for; the buffer grows to it before the next frame.
+    wanted: u64,
+    counters: HlodFeatureCounters,
+}
+
+impl HlodFeature {
+    pub const NAME: &'static str = "world.hlod";
+
+    pub fn new(proxies: HlodProxies) -> Self {
+        Self {
+            proxies,
+            enabled: true,
+            gpu: None,
+            cursor: 0,
+            wanted: 0,
+            counters: HlodFeatureCounters::default(),
+        }
+    }
+
+    pub fn counters(&self) -> HlodFeatureCounters {
+        self.counters
+    }
+
+    fn upload(device: &euc_rhi::Device, mesh: &ProxyMesh) -> Result<GpuMesh, RenderError> {
+        let mut vertices = Vec::with_capacity(mesh.vertices.len() * VERTEX_STRIDE as usize);
+        for v in &mesh.vertices {
+            for c in v {
+                vertices.extend(c.to_le_bytes());
+            }
+        }
+        let indices: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let vb = device.create_buffer(&BufferDesc::new(
+            "world.hlod.vertices",
+            vertices.len() as u64,
+            BufferUsage::VERTEX | BufferUsage::COPY_DST,
+        ))?;
+        let ib = match device.create_buffer(&BufferDesc::new(
+            "world.hlod.indices",
+            indices.len() as u64,
+            BufferUsage::INDEX | BufferUsage::COPY_DST,
+        )) {
+            Ok(ib) => ib,
+            Err(e) => {
+                device.destroy_buffer(vb);
+                return Err(e.into());
+            }
+        };
+        let written = device
+            .write_buffer(vb, 0, &vertices)
+            .and_then(|()| device.write_buffer(ib, 0, &indices));
+        if let Err(e) = written {
+            device.destroy_buffer(vb);
+            device.destroy_buffer(ib);
+            return Err(e.into());
+        }
+        Ok(GpuMesh {
+            vertices: vb,
+            indices: ib,
+        })
+    }
+}
+
+/// One submesh draw of a view.
+struct Draw {
+    vertices: Buffer,
+    indices: Buffer,
+    first_index: u32,
+    index_count: u32,
+    record: u32,
+}
+
+impl RenderFeature for HlodFeature {
+    fn name(&self) -> &'static str {
+        Self::NAME
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify)
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let device = ctx.device;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            HLOD_PASS,
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                BindingType::STORAGE_READ,
+            )],
+        ))?;
+        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{HLOD_WGSL}");
+        let mut desc = GraphicsPipelineDesc::new(HLOD_PASS, ctx.shaders.stage(&source, "vs_proxy"));
+        desc.fragment = Some(ctx.shaders.stage(&source, "fs_proxy"));
+        desc.vertex_buffers = vec![VertexBufferLayout {
+            stride: VERTEX_STRIDE,
+            step: VertexStepMode::Vertex,
+            attributes: vec![
+                VertexAttribute {
+                    location: 0,
+                    format: VertexFormat::Float32x3,
+                    offset: 0,
+                },
+                VertexAttribute {
+                    location: 1,
+                    format: VertexFormat::Float32x3,
+                    offset: 12,
+                },
+            ],
+        }];
+        desc.color_targets = vec![
+            ColorTarget::new(Format::Rgba8UnormSrgb),
+            ColorTarget::new(Format::Rgba16Float),
+            ColorTarget::new(Format::Rgba16Float),
+            ColorTarget::new(Format::Rg16Float),
+            ColorTarget::new(Format::R32Uint),
+        ];
+        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+        // A simplified proxy can show a back face through a gap; it is drawn turned to the eye.
+        desc.raster = RasterState {
+            cull: CullMode::None,
+            ..RasterState::default()
+        };
+        desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+        let pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        self.gpu = Some(Gpu {
+            pipeline,
+            layout,
+            meshes: BTreeMap::new(),
+            records: None,
+        });
+        Ok(())
+    }
+
+    fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(());
+        };
+        let device = ctx.device;
+        let table = self.proxies.lock();
+        let live: BTreeMap<u64, Arc<ProxyMesh>> = table
+            .entries
+            .values()
+            .filter_map(|e| e.mesh.clone())
+            .collect();
+        let submeshes: u64 = live.values().map(|m| m.submeshes.len() as u64).sum();
+        drop(table);
+        // Meshes of dropped proxies let go; new ones uploaded.
+        gpu.meshes.retain(|id, mesh| {
+            let keep = live.contains_key(id);
+            if !keep {
+                device.destroy_buffer(mesh.vertices);
+                device.destroy_buffer(mesh.indices);
+            }
+            keep
+        });
+        for (id, mesh) in &live {
+            if gpu.meshes.contains_key(id) {
+                continue;
+            }
+            match Self::upload(device, mesh) {
+                Ok(m) => {
+                    gpu.meshes.insert(*id, m);
+                    self.counters.uploads += 1;
+                }
+                Err(_) => self.counters.upload_failures += 1,
+            }
+        }
+        // Room for every submesh in two views, or what the last frame asked for.
+        let wanted = self
+            .wanted
+            .max(submeshes * DRAW_STRIDE * 2)
+            .max(DRAW_STRIDE);
+        if gpu.records.is_none_or(|(_, size)| size < wanted) {
+            if let Some((old, _)) = gpu.records.take() {
+                device.destroy_buffer(old);
+            }
+            let size = wanted.next_power_of_two();
+            let buffer = device.create_buffer(&BufferDesc::new(
+                "world.hlod.draws",
+                size,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            gpu.records = Some((buffer, size));
+        }
+        self.cursor = 0;
+        self.wanted = 0;
+        Ok(())
+    }
+
+    fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        if !self.enabled || view.kind == ViewKind::Shadow {
+            return;
+        }
+        let Some(gpu) = &self.gpu else {
+            return;
+        };
+        let Some((records, capacity)) = gpu.records else {
+            return;
+        };
+        if graph.texture(GBUFFER_ALBEDO).is_none() {
+            return;
+        }
+        let origin = ctx.scene.origin();
+        let planes = (view.jitter_matrix() * view.view_proj(origin)).frustum_planes();
+        let table = self.proxies.lock();
+        let mut bytes = Vec::new();
+        let mut draws = Vec::new();
+        let mut culled = 0u64;
+        let mut drawn = 0u64;
+        for entry in table.entries.values() {
+            let Some((id, mesh)) = &entry.mesh else {
+                continue;
+            };
+            if entry.drawn <= 0.0 {
+                continue;
+            }
+            let Some(gpu_mesh) = gpu.meshes.get(id) else {
+                continue;
+            };
+            let place = entry.origin.relative_to(origin);
+            let (lo, hi) = (entry.bounds_min, entry.bounds_max);
+            let centre = [0, 1, 2].map(|i| (lo[i] + hi[i]) * 0.5);
+            let radius = [0, 1, 2]
+                .map(|i| (hi[i] - lo[i]) * 0.5)
+                .iter()
+                .map(|h| h * h)
+                .sum::<f32>()
+                .sqrt();
+            let c = [
+                place.x + centre[0],
+                place.y + centre[1],
+                place.z + centre[2],
+            ];
+            if planes
+                .iter()
+                .any(|q| q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + q[3] < -radius)
+            {
+                culled += 1;
+                continue;
+            }
+            drawn += 1;
+            for sub in &mesh.submeshes {
+                let record = ((self.cursor + bytes.len() as u64) / DRAW_STRIDE) as u32;
+                let m = sub.material;
+                for v in [
+                    place.x,
+                    place.y,
+                    place.z,
+                    entry.drawn,
+                    m.base_color[0],
+                    m.base_color[1],
+                    m.base_color[2],
+                    m.base_color[3],
+                    m.roughness,
+                    m.metallic,
+                    m.occlusion,
+                    0.0,
+                    m.emissive[0],
+                    m.emissive[1],
+                    m.emissive[2],
+                    0.0,
+                ] {
+                    bytes.extend(v.to_le_bytes());
+                }
+                draws.push(Draw {
+                    vertices: gpu_mesh.vertices,
+                    indices: gpu_mesh.indices,
+                    first_index: sub.first_index,
+                    index_count: sub.index_count,
+                    record,
+                });
+            }
+        }
+        drop(table);
+        self.counters.culled += culled;
+        let total = bytes.len() as u64;
+        self.wanted += total;
+        if draws.is_empty() || self.cursor + total > capacity {
+            return;
+        }
+        if ctx
+            .device
+            .write_buffer(records, self.cursor, &bytes)
+            .is_err()
+        {
+            return;
+        }
+        self.cursor += total;
+        self.counters.drawn += drawn;
+        self.counters.draws += draws.len() as u64;
+        let (pipeline, layout) = (gpu.pipeline, gpu.layout);
+        let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
+        graph.add_pass(
+            HLOD_PASS,
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            move |pass| {
+                for (slot, name) in GBUFFER_COLORS.iter().enumerate() {
+                    if let Some(target) = pass.texture(name) {
+                        pass.color_target(slot as u8, target, LoadOp::Load, StoreOp::Store);
+                    }
+                }
+                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "world.hlod.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc::sequential(
+                            HLOD_PASS,
+                            layout,
+                            vec![BindingResource::buffer(records)],
+                        ),
+                    );
+                    for d in draws {
+                        ctx.encoder.set_vertex_buffer(0, d.vertices, 0);
+                        ctx.encoder.set_index_buffer(d.indices, 0, IndexFormat::U32);
+                        ctx.encoder
+                            .draw_indexed(d.index_count, 1, d.first_index, 0, d.record);
+                    }
+                    ctx.end_render_pass();
+                })
+            },
+        );
+    }
+
+    fn settings(&self) -> &'static [&'static str] {
+        &[HLOD_DRAW]
+    }
+
+    fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key == HLOD_DRAW
+            && let Some(on) = value.as_bool()
+        {
+            self.enabled = on;
+            self.proxies.set_enabled(on);
+            return true;
+        }
+        false
+    }
+
+    fn counters(&self) -> Vec<(&'static str, u64)> {
+        vec![
+            ("hlod.drawn", self.counters.drawn),
+            ("hlod.culled", self.counters.culled),
+            ("hlod.draws", self.counters.draws),
+            ("hlod.uploads", self.counters.uploads),
+            ("hlod.upload_failures", self.counters.upload_failures),
+        ]
+    }
+}

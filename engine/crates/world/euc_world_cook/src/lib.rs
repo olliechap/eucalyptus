@@ -15,28 +15,37 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod cell_cook;
 mod entities;
 mod hlod;
 mod hlod_cache;
 mod instances;
 mod manifest;
+mod world_command;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{
     install_partition, GeneratedProp, SessionPartition, WorldSurface, GENERATED_LAYER,
     WORLD_INVARIANTS,
 };
+pub use cell_cook::{
+    CellCook, CellCookError, CellEntityCooker, CELL_ENTITIES_STEP_NAME, CELL_ENTITIES_STEP_VERSION,
+};
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
     HlodSettings, HlodSource,
 };
-pub use hlod_cache::{HlodCook, HlodCooker, HLOD_STEP_NAME, HLOD_STEP_VERSION};
+pub use hlod_cache::{
+    rebuild_reasons, HlodCook, HlodCookRecord, HlodCooker, HlodRebuild, HlodStepRecord,
+    RebuildReason, HLOD_STEP_NAME, HLOD_STEP_VERSION,
+};
 pub use instances::{
     check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
     InstanceOverride, LevelBuilder,
 };
 pub use manifest::{ManifestBuilder, ManifestError};
+pub use world_command::{cook_world_hlod, WorldHlodReport, HLOD_RECORD_DIR};
 
 use euc_math::DAabb;
 use euc_world::{CellId, GridDesc};

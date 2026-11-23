@@ -874,6 +874,7 @@ dependencies = [
  "ed25519-dalek",
  "euc_agent_surface",
  "euc_agent_surface_macros",
+ "euc_memory",
  "euc_reflect",
  "getrandom 0.4.3",
  "serde",
@@ -894,6 +895,7 @@ dependencies = [
 name = "euc_agents"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_asset_db",
  "euc_reflect",
  "proc-macro2",
@@ -1257,6 +1259,7 @@ dependencies = [
  "euc_package",
  "euc_physics",
  "euc_platform",
+ "euc_population",
  "euc_post",
  "euc_reflect",
  "euc_renderer",
@@ -1264,6 +1267,7 @@ dependencies = [
  "euc_rhi",
  "euc_script",
  "euc_settings",
+ "euc_terrain_cook",
  "euc_transport",
  "euc_ui",
  "euc_verify",
@@ -1292,13 +1296,28 @@ dependencies = [
 name = "euc_env_render"
 version = "0.1.0"
 dependencies = [
+ "euc_ecs",
  "euc_lighting",
+ "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
  "euc_verify",
  "euc_weather",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_env_water"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_math",
+ "euc_terrain",
+ "euc_verify_harness",
+ "euc_weather",
+ "euc_world",
  "thiserror 2.0.21",
 ]
 
@@ -1406,6 +1425,7 @@ name = "euc_geometry"
 version = "0.1.0"
 dependencies = [
  "euc_geometry_build",
+ "euc_geometry_format",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
@@ -1658,6 +1678,7 @@ dependencies = [
  "euc_tls",
  "euc_transport",
  "getrandom 0.4.3",
+ "libc",
  "prost",
  "serde_json",
  "thiserror 2.0.21",
@@ -1782,13 +1803,20 @@ dependencies = [
 name = "euc_population"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
+ "euc_asset_db",
  "euc_ecs",
+ "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_nav",
+ "euc_nav_build",
  "euc_reflect",
  "euc_weather",
  "euc_world",
+ "euc_world_cook",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -1798,6 +1826,7 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_pipeline",
+ "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
@@ -1989,6 +2018,7 @@ dependencies = [
 name = "euc_terrain"
 version = "0.1.0"
 dependencies = [
+ "euc_diagnostics",
  "euc_ecs",
  "euc_math",
  "euc_reflect",
@@ -2001,7 +2031,9 @@ dependencies = [
 name = "euc_terrain_cook"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_math",
  "euc_nav",
@@ -2009,6 +2041,7 @@ dependencies = [
  "euc_terrain",
  "euc_world",
  "euc_world_cook",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2017,12 +2050,19 @@ name = "euc_terrain_render"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
+ "euc_lighting",
  "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
  "euc_terrain",
+ "euc_terrain_cook",
+ "euc_verify",
+ "euc_verify_harness",
  "euc_world",
 ]
 
@@ -2098,6 +2138,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_ecs",
  "euc_input",
+ "euc_materials",
  "euc_math",
  "euc_platform",
  "euc_reflect",
@@ -2174,6 +2215,7 @@ dependencies = [
  "euc_gameplay_net",
  "euc_gameplay_weapons",
  "euc_input",
+ "euc_kernel",
  "euc_math",
  "euc_memory",
  "euc_netcode",
@@ -2290,6 +2332,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_reflect",
+ "euc_verify_harness",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2325,8 +2368,28 @@ dependencies = [
  "euc_math",
  "euc_reflect",
  "euc_world",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_world_render"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_asset_pipeline",
+ "euc_ecs",
+ "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
+ "euc_math",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_rhi",
+ "euc_verify",
+ "euc_world",
+ "euc_world_cook",
 ]
 
 [[package]]

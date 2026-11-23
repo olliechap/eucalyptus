@@ -47,7 +47,7 @@ pub use draw::{
 pub use euc_vfx_graph::{
     system_from_mvfx, ParamId, VfxGraph, VfxGraphError, VfxParamValue, MAX_USER_PARAMS,
 };
-pub use occluder::Occluder;
+pub use occluder::{Occluder, MAX_OCCLUDERS};
 pub use params::{ParamInfo, VfxParams, MAX_SPAWN_PARAMS};
 
 /// A neutral example impact effect (`impact.example`, `.mvfx` version 2): its size and particle
@@ -70,13 +70,13 @@ pub use impact::{
     physics_surfaces, ImpactCue, ImpactEntrySource, ImpactEvent, ImpactHandle, ImpactKind,
     ImpactOutcome, ImpactPlugin, ImpactResult, ImpactSound, ImpactStats, ImpactTable,
     ImpactTableError, ImpactTableIssue, ImpactTableSource, Impacts, ENERGY_SCALE,
-    EXAMPLE_IMPACT_TABLE, IMPACT_TABLE_VERSION,
+    EXAMPLE_IMPACT_TABLE, IMPACT_TABLE_VERSION, MAX_IMPACT_TABLE_ENTRIES,
 };
 pub use renderers::{
     beam_stage, mesh_stage, particle_stages, renderer_stage, ribbon_stage, BEAM_STAGE, MESH_STAGE,
     RIBBON_STAGE,
 };
-pub use settings::{VfxSettings, VfxTier, SETTING_KEYS};
+pub use settings::{VfxSettings, VfxTier, DEFAULT_OCCLUDING_PARTICLES, SETTING_KEYS};
 pub use sprite::{
     default_sprite_instance_name, default_sprite_material_name, default_sprite_materials,
     sprite_stage, SPRITE_STAGE,
@@ -137,6 +137,13 @@ pub enum VfxError {
     OccluderMismatch,
     #[error("effect instance {0:?} is not an occluding effect")]
     NotOccluding(VfxInstanceId),
+    /// An occluder whose volume fails `SightVolume::is_valid` or whose colour is not finite
+    /// and non-negative (VFX-22).
+    #[error("an occluder needs a finite centre, a finite non-negative size, core depth and colour, and a unit rotation")]
+    InvalidOccluder,
+    /// More occluding effects at once than the composite draws (VFX-22).
+    #[error("at most {max} occluding effects may run at once")]
+    TooManyOccluders { max: usize },
     /// A spawn scale that is not a number (VFX-12).
     #[error("a spawn scale must be a number")]
     BadSpawnScale,

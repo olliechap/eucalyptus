@@ -503,6 +503,32 @@ fn tampered_truncated_and_replayed_packets_are_rejected_and_recovered_from() {
     assert!(conn.replays_rejected > 50, "{conn:?}");
 }
 
+/// TRAN-20: the malformed packet every honest connection counted on `cross_continent` was a
+/// duplicate. The profile duplicates 0.1% of upstream datagrams; the copy fails the replay
+/// window, which counted it as malformed as well as replayed. With seed 7 the first is a
+/// keep-alive about 3.8 s in on this loopback link (tick 488 in the soaks, which send more).
+/// It counts as a replay only, so the connection is never malformed.
+#[test]
+fn a_duplicated_datagram_is_a_replay_and_not_malformed() {
+    let run = |link: NetConditioner| {
+        let mut w = connected(1, Some(link));
+        for _ in 0..1_200 {
+            w.client_conn(0).send(ChannelId(0), b"input").unwrap();
+            w.server_conn_of(1).send(ChannelId(2), b"event").unwrap();
+            w.run(16, 4);
+        }
+        w.server_conn_of(1).stats().clone()
+    };
+    let s = run(NetConditioner::profile("cross_continent").unwrap());
+    assert!(s.replays_rejected >= 1, "the profile duplicated one: {s:?}");
+    assert_eq!(s.malformed_packets, 0, "{s:?}");
+    // Without upstream duplication there is no replay to count.
+    let mut link = NetConditioner::profile("cross_continent").unwrap();
+    link.upstream.duplicate_p = 0.0;
+    let s = run(link);
+    assert_eq!((s.replays_rejected, s.malformed_packets), (0, 0), "{s:?}");
+}
+
 #[test]
 fn disconnects_carry_their_reason() {
     let mut w = connected(2, None);
@@ -734,16 +760,30 @@ fn the_send_budget_and_congestion_control_hold_the_rate() {
     capped.run(2_000, 10);
     assert!(capped.all_connected());
     capped.server_conn_of(1).set_send_budget(100_000);
-    for _ in 0..300 {
-        let conn = capped.server_conn_of(1);
-        let _ = conn.send(SNAPSHOT, &[1; 1100]);
-        let _ = conn.send(INPUT, &[1; 1100]);
-        capped.client_conn(0).send(INPUT, b"ack me").unwrap();
-        capped.run(16, 16);
-    }
-    let s = capped.server_conn_of(1).stats().clone();
+    let mut load = |ticks: u32| {
+        for _ in 0..ticks {
+            let conn = capped.server_conn_of(1);
+            let _ = conn.send(SNAPSHOT, &[1; 1100]);
+            let _ = conn.send(INPUT, &[1; 1100]);
+            capped.client_conn(0).send(INPUT, b"ack me").unwrap();
+            capped.run(16, 16);
+        }
+        capped.server_conn_of(1).stats().clone()
+    };
+    // TRAN-25, J8: cuts are a round trip apart, so the full 1 s queue takes several seconds to
+    // drain, not a cut count; judged on where it settles.
+    let warm = load(750);
+    let s = load(300);
+    println!("bottleneck: {s:?}");
     assert!(s.congestion_cuts > 0, "{s:?}");
-    assert!(s.available_bandwidth_bytes_per_sec < 100_000);
+    // The ceiling ends below the bottleneck (25,000 B/s of 200 kbit/s).
+    assert!(s.available_bandwidth_bytes_per_sec < 25_000, "{s:?}");
+    // Queuing delay stays bounded once it has drained.
+    assert!(s.srtt_ms - s.min_rtt_ms < 50.0, "{s:?}");
+    // Lost packets stop growing.
+    assert_eq!(s.packets_lost, warm.packets_lost, "{s:?}");
+    // A queue grows, so it is never ruled a route step (TRAN-25).
+    assert_eq!(s.route_changes, 0, "{s:?}");
 }
 
 #[test]

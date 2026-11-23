@@ -95,6 +95,14 @@ pub struct Placement {
     pub yaw: f32,
     /// Uniform scale.
     pub scale: f32,
+    /// The placement's up axis, a unit vector: [`Placement::UPRIGHT`] unless it leans with the
+    /// ground (`scatter.place@1`'s `align_to_normal`). The yaw turns about it.
+    pub up: [f32; 3],
+}
+
+impl Placement {
+    /// Straight up: world Y.
+    pub const UPRIGHT: [f32; 3] = [0.0, 1.0, 0.0];
 }
 
 impl Located for Placement {
@@ -115,6 +123,12 @@ impl Located for Placement {
         }
         out.extend(self.yaw.to_bits().to_le_bytes());
         out.extend(self.scale.to_bits().to_le_bytes());
+        // An upright placement hashes as it did before placements had an up axis.
+        if self.up != Self::UPRIGHT {
+            for value in self.up {
+                out.extend(value.to_bits().to_le_bytes());
+            }
+        }
     }
 }
 

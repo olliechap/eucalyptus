@@ -41,13 +41,25 @@
 - The impostor baker (GEOM-05, done): `euc_geometry_build::impostor` draws a mesh from a grid
   of directions on the CPU into an `Impostor` (`euc_geometry_format::impostor`, `MIMP` v1:
   albedo, normal and surface atlases); the asset pipeline's `impostor_cook` runs it as a
-  cached cook step. Nothing draws an impostor yet (GEOM-16).
+  cached cook step.
+- Impostor rendering (GEOM-16, review): `Impostors` holds registered impostors and keyed,
+  fadeable groups of placements; `ImpostorFeature` draws each main view's placements into the
+  G-buffer as camera-facing quads that blend the three frames around the view with depth
+  parallax; `geo.imposters` live.
+- Impostor shadows (GEOM-22, review): shadow views draw each placement's depth with the same
+  frames and coverage, biased in shadow texels; `geo.imposter_shadows` live.
+- Impostor placements culled on the GPU (GEOM-23, review): groups of 256 placements or more
+  live in a pool written when they change; each view culls it in a compute pass (frustum, range,
+  last frame's HZB) into one indirect draw per impostor.
+- Impostors for placed instances (GEOM-24, review): the instance cull hands an instance past its
+  `imposter_distance` to the impostor path when its geometry has an impostor; shadow views switch
+  at the main view's distance. The cross-fade is GEOM-25.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), impostor rendering (GEOM-16), the
-  other `geo.debug_view` values, the agent surface. Settings: 15 keys, 5 live, 2 more read.
+  raster, streamed pages, per-cell instance ranges (GEOM-09), the mesh and impostor cross-fade (GEOM-25), the
+  other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
 
 ## Work packages
 
@@ -915,7 +927,7 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-14 | todo |
+| P4 | M | GEOM-14 | review |
 
 **Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
 ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
@@ -928,6 +940,45 @@ the 0.02 branch in `cluster_quality.rs`.
 distance.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (quality gate).
+
+**Built (review).** The cause is the gate's test mesh, not the builder or the cut rule: the
+rock was a `SourceMesh` with positions and uvs and no normals, so the builder's normal-aware
+error (`ClusterBuildSettings::normal_weight`, 0.5 by default, which the cook step uses with
+every cooked mesh's normals) was off, and the gate measured a hierarchy simplified by position
+alone. A one-pixel geometric error does not bound shading: the rock's finest lumps (5 mm high,
+about 5 cm across) are under a pixel of position at 2.5 m but tilt the normal by up to 0.6 rad,
+so a position-only cut flattens what the light shows. `tests/cluster_quality.rs` now gives the
+rock smooth normals (area-weighted over each position, so the uv seam's two copies share one, as
+an importer computes them) and draws both meshes with the cluster mesh's normals; the 0.02 branch
+is gone and 0.01 holds at every distance. Measured on lavapipe (FLIP mean; triangles of the
+cut):
+
+| | 2.5 m | 6 m | 15 m |
+|---|---|---|---|
+| before: no normals, one-pixel cut | 0.0169 (10,179) | 0.0041 (2,388) | 0.0008 (596) |
+| no normals, half-pixel cut | 0.0133 (18,855) | 0.0037 (4,783) | 0.0008 (1,194) |
+| no normals, cut's own normals | 0.0168 | 0.0040 | 0.0008 |
+| no normals, the rock without its finest lumps | 0.0068 | 0.0027 | 0.0008 |
+| **normals, weight 0.5 (the default), one-pixel cut** | **0.0089 (19,178)** | **0.0023 (9,579)** | **0.0006 (2,389)** |
+| normals, weight 1 | 0.0067 (30,354) | 0.0018 | 0.0005 |
+| normals, weight 2 | 0.0048 (38,372) | 0.0012 | 0.0003 |
+
+So "normals per cluster level" (recomputing each cut's normals) changes nothing, the threshold is
+not the lever (a half-pixel cut keeps as many triangles as the normal-aware cut and is still over),
+and the finest lumps alone are most of the gap. The normal-aware cut spends about twice the
+triangles at 2.5 m, and four times at 15 m, which is the cost of keeping what shading shows. Two
+facts the measurement corrected: the renders are deterministic frame to frame (the same mesh
+drawn three times gives FLIP 0 at every distance), and at 2.5 m the rock covers 12% of the view,
+not all of it; the mean is over the whole frame, so per covered pixel the error is larger, and
+more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
+- Provisional on: GEOM-14 (done).
+- Choices: the gate's mesh carries normals because the cook gives the builder normals for every
+  mesh; the bound, the distances, the framing and the builder's default weight are unchanged
+  (the default already passes, by 11% at 2.5 m on lavapipe).
+- Still open: whether the gate should count covered pixels only (a framing change, for a
+  person): by that measure no cut here is within 0.01 at any distance. A mesh imported without
+  normals is built by position alone and its cuts are worse; the importers compute normals.
+- Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
 
 ## Module rules for implementers
 
@@ -1258,15 +1309,764 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-05, GEOM-13 | todo |
+| P4 | M | GEOM-05, GEOM-13 | review |
 
-**Scope.** Drawing cooked impostors (`MIMP`, GEOM-05): past its impostor distance an instance
-is one quad, the three frames around the view direction blended with depth parallax, written
-to the G-buffer so it is lit like a mesh; `geo.imposters` live; a CPU twin of the frame lookup
-against `frames_around`; world partition's `HlodImpostor` placements and foliage drawn through it.
+**Goal.** Cooked impostors (`MIMP`, GEOM-05) are drawn: a placed impostor is one quad that
+looks like the object from wherever the camera is, written to the G-buffer so it is lit,
+depth-tested and shadowed-onto like a mesh. World partition's level-2 HLOD impostors
+(`HlodImpostor`, WPART-20) can then be shown: the runtime takes placements in groups a caller
+keys and fades, as `HlodRuntime::shown` gives proxies with an opacity.
 
-**Spec.** Imposters; GEO-D7; task slicing step 10.
+**Split.** The outline held three pieces: drawing placements, switching a GPU scene instance
+(props, foliage) to its impostor past an impostor distance, and the HLOD draw. This WP is the
+first, the runtime every caller uses; the instance switch, shadow casting and GPU culling of
+placements at volume are **GEOM-22** (outline, below). The HLOD bridge (`HlodRuntime::shown` to
+`Impostors::set_group`, with the proxy meshes) belongs with world partition's render feature
+(WPART-27's viewport look); this WP gives it the API and a test of placements built from
+`HlodImpostor`'s fields, and adds no crate edge to world partition.
+
+**Read first.** Module spec: Imposters, What to build item 19, GEO-D7, Rendering pipeline task
+slicing step 10. GEOM-05 above (the format: grid of directions, `frames_around`, the three
+planes). `euc_geometry_format/src/impostor.rs`; `euc_terrain_render/src/feature.rs` (a feature
+that writes the G-buffer at `VisibilityBuffer`); `euc_renderer/src/deferred.rs` (the G-buffer's
+targets). World partition build spec, WPART-09 and WPART-20.
+
+**Change.**
+- `euc_geometry/src/impostor.rs` (new), `lib.rs`: `Impostors`, `ImpostorFeature`, the WGSL.
+- `euc_geometry/Cargo.toml`: `euc_geometry_format` as a dependency (L0, the format the
+  runtime reads).
+- `euc_geometry/tests/impostor.rs` (new).
+- `geometry.settings.ron`: `geo.imposters` live.
+
+**API.**
+
+```rust
+pub struct ImpostorId(pub u32);
+pub struct ImpostorPlacement { impostor: ImpostorId, position: WorldPos, rotation: Quat, scale: Vec3 }
+impl ImpostorPlacement {
+    pub fn new(impostor: ImpostorId, position: WorldPos) -> Self;
+    /// HlodImpostor's fields: metres from `origin`, rotation x y z w, scale.
+    pub fn from_parts(impostor: ImpostorId, origin: WorldPos, position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Self;
+}
+#[derive(Clone)] pub struct Impostors; // shared table
+impl Impostors {
+    pub fn register(&self, impostor: Impostor) -> Result<ImpostorId, String>;
+    pub fn remove(&self, impostor: ImpostorId);
+    pub fn set_group(&self, key: u64, placements: Vec<ImpostorPlacement>) -> Result<(), String>;
+    pub fn set_opacity(&self, key: u64, opacity: f32); // screen-door fade, 0 to 1
+    pub fn remove_group(&self, key: u64);
+}
+pub struct ImpostorFeature; // RenderFeature "geometry.impostors"
+pub fn placement_frames(impostor: &Impostor, placement: &ImpostorPlacement, camera: WorldPos) -> [FrameWeight; 3];
+pub const IMPOSTOR_FRAMES_WGSL: &str; // the WGSL port of frames_around
+```
+
+**Steps.**
+1. Upload: each registered impostor's three planes as textures with every level (RGBA8, or
+   BC7 and BC5 where the adapter has BC; refused with a reason where it has not), and a small
+   uniform of its grid, layout, frame size, levels and bounds.
+2. Per main view: cull every placement's sphere against the frustum on the CPU, write the rest
+   (centre from the scene origin, world radius, rotation, scale, the group's opacity) into one
+   buffer the frame's views share, and draw each impostor's placements as one instanced draw
+   of a camera-facing quad at `VisibilityBuffer`, after the G-buffer's opaque draws.
+3. Vertex: the quad through the sphere's centre, wide enough for its outline under
+   perspective; the three frames around the direction to the camera in the object's space
+   (`impostor_frames`, the port of `frames_around`); the level whose texels are about a pixel.
+4. Fragment: the view ray in the object's space; per frame, meet the frame's plane, step once
+   to the depth the frame holds there (parallax), and read the three planes; blend by weight
+   and coverage; drop the pixel under half coverage or under the screen-door threshold of its
+   group's opacity; write base colour, the normal turned back to world space (inverse scale,
+   then rotation), roughness and metallic with the standard model, motion, id 0 (no GPU scene
+   instance, as terrain writes) and the blended surface's depth.
+5. `geo.imposters` turns the feature on and off.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- The shader's frame lookup against `frames_around` over 4,000 random directions, both layouts
+  and two grid sizes, away from grid lines (module rule 1).
+- An impostor of a flat-faced slab against the slab itself at 12 m, turned about a tilted axis
+  and scaled unevenly, at three headings: coverage IoU and the mean colour difference where both
+  draw.
+- Depth: a wall in front hides the impostor whole (the image equals the wall's); in front of a
+  wall it draws as when alone.
+- A group at opacity 0.5 covers about half its pixels, 0 none, 1 all again; `geo.imposters` off
+  draws nothing.
+- Placements from `HlodImpostor`-style parts land where expected; one behind the camera is
+  culled (counters); refusals (unknown impostor, zero scale, invalid impostor); removing an
+  impostor removes its placements.
+- `placement_frames` turns the camera into the object's space.
+
+**Settings.** `geo.imposters` (live). `geo.build.imposter_views` and
+`geo.build.imposter_atlas_px` are the bake's (GEOM-05).
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Review.** That the G-buffer an impostor writes is the standard model's (lit like a mesh),
+that depth is the surface's and not the quad's, and that the HLOD bridge needs no more than
+`set_group` and `set_opacity`.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe: the
+slab's impostor against the slab at three headings covers the same pixels with IoU 0.988, 0.987
+and 0.983 and differs by 2.1, 4.6 and 3.1 of 255 on average where both draw (bounds 0.9 and 12);
+at opacity 0.5 a group covers 3,028 of 6,052 pixels. The frame lookup agrees with `frames_around`
+on every compared direction (3,002 of 4,000; the rest lie within 0.001 of a grid line).
+- Provisional on: GEOM-05 (done), GEOM-13 (done).
+- Choices: the quad faces the camera and depth comes from the frames, so the quad's own plane
+  never shows; one parallax step per frame (the cost of a second sample) rather than a search;
+  CPU culling per view, which is enough for HLOD's placements (thousands) and is what GEOM-23's
+  GPU cull replaces at foliage scale; one draw per impostor kind with its own textures, rather
+  than an atlas array, because impostors differ in size and format; the fade is a screen-door
+  dither, as character rendering fades, so impostors stay in the opaque G-buffer; the id word is
+  0 because a placement is not a GPU scene instance. The pass runs at `VisibilityBuffer` with the
+  G-buffer, as terrain's does, so under the `visbuffer` pipeline it draws where terrain draws.
+- Still open: GEOM-22 (shadow casting), GEOM-23 (GPU culling at volume), GEOM-24 (the instance
+  switch at an impostor distance with a cross-fade); BC planes are uploaded but the tests bake RGBA8 (the BC7
+  encoder is the asset pipeline's); impostors draw no shadows yet.
+- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet. Now that it draws, look at a real tree's and building's impostor in a viewport against the mesh at the switch distance, and run `tests/impostor.rs` on real GPU hardware.
+
+### GEOM-22 Impostor shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-16 | review |
+
+**Goal.** Placed impostors cast shadows: every shadow view draws each placement's depth from
+the light's side with the same frames, parallax and coverage test as the G-buffer pass, so a
+far tree or building drawn as an impostor (world partition's level 2 HLOD, WPART-27) shadows
+the ground as its mesh would.
+
+**Split.** The outline held three pieces, each a review of its own: impostor shadows (this
+WP: a variant of GEOM-16's pass, no new data path); placements culled on the GPU into indirect
+draws for foliage at volume (**GEOM-23**, below); and a GPU scene instance with an impostor
+switching to it past its impostor distance, with a cross-fade (**GEOM-24**, below), which needs
+GEOM-23's GPU-written placements, since the switch is decided by the GPU cull. Shadows come
+first because they need neither and the HLOD feature already places impostors.
+
+**Read first.** Module spec: Imposters, GEO-D7. GEOM-16 above and `euc_geometry/src/impostor.rs`
+(the pass, `door`, the orthographic branches). `euc_terrain_render/src/feature.rs` (a feature
+that draws into `SHADOW_DEPTH` of shadow views at `VisibilityBuffer`). `euc_renderer/src/deferred.rs`
+(`ScenePipelines::shadow`: reverse-Z, the slope bias a raster caster gets; `SHADOW_SLOPE_BIAS`,
+`SHADOW_CONSTANT_BIAS`). `euc_renderer/src/view.rs` (`View::shadow`, orthographic).
+
+**Change.**
+- `euc_geometry/src/impostor.rs`: a depth-only pipeline (`fs_impostor_shadow`), the shadow
+  branch in `build`, the setting, counters.
+- `euc_geometry/tests/impostor.rs`: the shadow tests.
+- `geometry.settings.ron`: `geo.imposter_shadows` (new, live).
+
+**API.**
+
+```rust
+pub const IMPOSTOR_SHADOW_PASS: &str = "geometry.impostors.shadow";
+pub const IMPOSTER_SHADOWS: &str = "geo.imposter_shadows";
+pub struct ImpostorCounters { /* + */ pub shadow_drawn: u64, pub shadow_culled: u64 }
+```
+
+**Steps.**
+1. A second pipeline from the same WGSL: the vertex stage as it is (in an orthographic view the
+   quad faces the light and the frames are those around the light's direction), a fragment
+   stage that runs the same three-frame read and coverage test and writes only `frag_depth`,
+   with no colour target, into `Depth32Float`.
+2. Bias in the shader: a fragment that writes its depth gets no raster bias, so the surface
+   point moves away from the light by `SHADOW_CONSTANT_BIAS`-like texels plus a slope term
+   from the blended normal against the light (`SHADOW_SLOPE_BIAS`), measured in the shadow
+   view's texels (its orthographic height over its height in pixels), so a lit impostor does
+   not shadow itself and a mesh and its impostor shadow alike.
+3. The level in a shadow view: the one whose texels are about a shadow texel (the sphere's
+   diameter over the view's texel size), not level 0.
+4. `build`: a shadow view (`ViewKind::Shadow`) culls placements against its own frustum,
+   writes them into the frame's shared placement buffer as a main view does, and adds
+   `IMPOSTOR_SHADOW_PASS` on `SHADOW_DEPTH`; `uses` adds `SHADOW_DEPTH` at `VisibilityBuffer`.
+   A group's screen-door opacity applies, so a fading HLOD proxy's shadow fades with it.
+5. `geo.imposter_shadows` off draws no shadow pass; `geo.imposters` off draws neither.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- From a shadow view at three light directions, the slab's impostor against the slab drawn as
+  a mesh: the shadow depth's coverage (texels nearer than the far plane) IoU and the mean depth
+  difference in metres where both cover, within a texel and a few centimetres.
+- A lit impostor does not shadow itself: in the same comparison its shadow depth lies behind
+  the mesh's on average and in front of it by more than a texel on at most 5% of the texels.
+- At opacity 0.5 about half the impostor's shadow texels are written, 0 none, 1 all; shadow
+  views cull placements outside them (`shadow_culled`); `geo.imposter_shadows` off writes none
+  and leaves the G-buffer image unchanged; `geo.imposters` off writes neither.
+
+**Settings.** `geo.imposter_shadows` (new, live): on by default; a low tier turns it off.
+
+**Done when.** `cargo test -p euc_geometry`; `cargo run -p xtask -- ci`.
+
+**Review.** That the shadow pass reads the same frames and coverage as the G-buffer pass (one
+WGSL, two fragment stages), and that the bias is in shadow texels, not a constant in metres.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe, from a
+128² shadow view 4 m across (3.1 cm texels) at three light directions, the slab's impostor
+against the slab drawn as a mesh: coverage IoU 0.971, 0.990 and 0.984; the impostor's depth lies
+8.1, 5.0 and 6.4 cm further from the light on average where both cover, and nearer by more than
+a texel on 1.3%, 1.3% and 3.8% of those texels. At opacity 0.5 the shadow covers 2,334 of 4,679
+texels. The G-buffer pass draws what it drew before (the GEOM-16 slab comparison gives the same
+IoU and colour numbers to the digit).
+- Provisional on: GEOM-16 (review).
+- **Split.** GEOM-22 was the outline of three pieces; it is now the shadows, and the GPU cull at
+  volume and the instance switch are GEOM-23 and GEOM-24 (outlines below), in that order because
+  the switch is decided on the GPU and needs placements the GPU writes.
+- **One shader, two fragment stages.** `impostor_surface` is the three-frame read, blend and
+  coverage test both stages call, so what casts is what is drawn; the shadow stage writes only
+  `frag_depth`.
+- **The bias is in the shader, in shadow texels.** A fragment that writes its depth gets no raster
+  bias, so the depth pipeline's slope bias would do nothing: the surface point moves along the
+  light by `IMPOSTOR_SHADOW_CONSTANT_TEXELS` (1.5) plus `SHADOW_SLOPE_BIAS` (2, a mesh caster's
+  slope factor) times the tangent of the blended normal against the light, capped at 10. The
+  constant part is there because an impostor's depth is a one-step parallax blend, good to about
+  a texel; a mesh needs none.
+- **The level in an orthographic view** is the one whose texels are about the view's pixel: the
+  vertex stage used the perspective formula for every view, which in an orthographic view always
+  gave level 0. This also changes an orthographic main view (an editor's), for the better.
+- **The fade applies to shadows**, so a fading HLOD proxy's impostors fade their shadow with them.
+- New setting `geo.imposter_shadows` (live), so a low tier can keep impostors and drop their
+  shadows.
 
 Still open:
-- Person check: GEOM-05: look at a baked atlas of a real tree and a real building (the three planes at each level), and at the object lit from its impostor once GEOM-16 draws one. Every test mesh in GEOM-05 is a generated sphere, box or sheet.
+- Proxy meshes of world partition's HLOD feature (`euc_world_render`) cast no shadow yet; it is
+  the same depth-only variant of that feature's pass (world partition).
+- Person check: look at a real tree's and building's impostor shadow on the ground in a viewport against its mesh's, and run `tests/impostor.rs` on real GPU hardware.
 
+### GEOM-23 Impostor placements culled on the GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-22, GEOM-15 | review |
+
+**Goal.** Impostor placements at foliage volume cost no CPU time per placement per frame: a
+large group's placements live in a GPU pool written only when the group changes, and every
+view (main and shadow) culls them in a compute pass against its frustum, the group's range and,
+in main views, last frame's HZB, writing one indirect draw per impostor. Small groups (HLOD's)
+keep the CPU path, and both paths draw the same image.
+
+**Read first.** Module spec: Imposters, GEO-D7, "Instancing at 50M placed objects". GEOM-15
+(the batcher: one indirect draw per key, written on the GPU), GEOM-16 and GEOM-22 above, and
+TERR-18 (`docs/game-engine/build/world/terrain-foliage.md`, its Built paragraph: 750 impostor
+groups and 2,138,724 instances in `forest_dense(16)`). `euc_geometry/src/impostor.rs` (the
+table, the CPU cull in `build`, the pass, the shader); `euc_geometry/src/culling.rs` (the HZB
+history texture, `OCCLUSION_WGSL`, the per-view stats reader); `euc_renderer/src/feature.rs`
+(`ResourceUse::creates` and how features are ordered); `euc_renderer/src/graph.rs`
+(`history_texture`, `BufferRead::Indirect`); `euc_rhi` `draw_indirect`. Callers:
+`euc_terrain_render/src/foliage.rs` and `euc_world_render/src/proxies.rs`.
+
+**Change.**
+- `euc_geometry/src/impostor.rs`: the pool, the per-frame segment table, the cull pass, the
+  pool-reading draw pipelines, the stats reader; the shader split so both paths share one
+  vertex body and both fragment stages.
+- `euc_geometry/src/culling.rs`: `uses` declares that the feature creates the HZB, so a
+  feature that reads it builds after.
+- `euc_geometry/src/lib.rs`: exports.
+- `euc_geometry/tests/impostor.rs`: the tests below.
+
+**API.**
+
+```rust
+// euc_geometry::impostor
+/// Groups with at least this many placements are culled on the GPU by default.
+pub const GPU_CULL_MIN_PLACEMENTS: u32 = 256;
+pub const IMPOSTOR_CULL_PASS: &str = "geometry.impostors.cull";
+impl ImpostorFeature {
+    /// Groups of at least `placements` placements go to the GPU pool; 0 is every group,
+    /// `u32::MAX` none (the CPU path alone).
+    pub fn with_gpu_cull_min(self, placements: u32) -> Self;
+    /// No HZB test in the GPU cull. For tests and tools.
+    pub fn without_occlusion(self) -> Self;
+    #[doc(hidden)] pub fn with_pool_entries(self, entries: u32) -> Self; // a lower bound, for tests
+    pub fn gpu_stats(&self) -> ImpostorStatsReader;
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImpostorCullStats {
+    pub tested: u32, pub frustum_culled: u32, pub distance_culled: u32,
+    pub occlusion_culled: u32, pub drawn: u32,
+}
+#[derive(Clone, Default)]
+pub struct ImpostorStatsReader;
+impl ImpostorStatsReader {
+    pub fn read(&self, device: &Device, view: ViewId) -> Option<ImpostorCullStats>;
+}
+pub struct ImpostorCounters { /* + */ pub gpu_placements: u64, pub gpu_group_uploads: u64,
+    pub gpu_overflow: u64 }
+```
+
+**Steps.**
+1. The table gives every group a version that `set_group` and `remove` (of an impostor it
+   places) bump; opacity and range are not in the pool and need no upload.
+2. `prepare`: a group of at least the minimum, whose impostors are all uploaded, is resident in
+   the pool: its placements sorted by impostor into runs (segments), each placement 48 bytes
+   (bounds' centre from the group's origin, world radius; rotation; scale and its segment's
+   slot). A range of the pool is allocated first fit from a free list; a freed range is zeroed
+   (segment 0, never drawn). A changed group is freed and allocated again. The pool grows by
+   doubling and is written again whole when it grows; a group that would take it past the
+   device's storage binding stays on the CPU path (`gpu_overflow`).
+3. Each frame `prepare` writes the segment table, 32 bytes a segment slot: the group's origin
+   from the scene origin (f64 on the CPU, then f32), its opacity, its range and flags (drawn
+   in shadow views, in orthographic main views, distance tested), and the dense index of its
+   impostor among those with resident placements; each such impostor gets a region of the
+   per-view visible list as long as its resident placements. No CPU work per placement.
+4. `build`, per view with resident placements: graph buffers `geometry.impostors.args` (16
+   bytes an impostor: a non-indexed indirect draw) and `geometry.impostors.visible` (4 bytes a
+   resident placement); `IMPOSTOR_CULL_PASS` at `PreDepth` sets each draw to 0 vertices from
+   six times its region's start, then one thread a pool entry: its segment drawn at all in this
+   view, the frustum, the range (main perspective views), last frame's HZB with last frame's
+   view-projection (main views, with `geometry.hzb` from the culling feature, `OCCLUSION_WGSL`);
+   a kept placement adds six vertices to its impostor's draw and writes its pool index at the
+   place the old count gives. Dispatched in rows of at most 65,535 workgroups.
+5. The draw: one vertex body for both paths, which reads the placement once (from the CPU
+   path's per-frame records, or from the visible list, the pool and the segment table) and
+   hands it to the fragment stages as flat values, so the G-buffer and shadow stages are the
+   same for both. Each draw is non-instanced (six vertices a placement, the placement is
+   `vertex_index / 6`), so an indirect draw needs no first instance. The CPU path's centre is
+   worked out the same way (from the group's origin, then the offset in f32), so both give the
+   same floats.
+6. The culling feature declares `creates(HZB)`; the impostor feature reads it at `PreDepth`,
+   so it builds after. Without the culling feature there is no HZB test.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- `gpu_and_cpu_paths_draw_the_same_image`: a 400-placement field of two impostors (sphere and
+  hemisphere layouts), each placement turned and scaled its own way, and a 200-placement field
+  ranged from 20 m to 45 m: the lit image of a main view, and a shadow view's depth, byte for
+  byte equal on the GPU path and on the CPU path.
+- `the_gpu_cull_keeps_what_the_cpu_cull_keeps`: the GPU stats of one frame against the CPU
+  path's counters (drawn, frustum culled, distance culled) in a main view and a shadow view (the
+  ranged group without shadows is not tested there); an orthographic main view tests no ranged
+  group; a group faded to 0 is not tested and writes nothing.
+- `occluded_placements_are_not_drawn`: with the culling feature, 60 placements behind a wall
+  are all occlusion culled by frame 3 and the image is the wall's; `without_occlusion` draws
+  all 60 (hidden by depth) and counts none.
+- `the_pool_is_written_only_when_groups_change`: frames, fades and ranges write nothing; new
+  placements write that group alone; a removed group leaves the pool, a group that grows past
+  the minimum joins it, a group that falls below it leaves; removing an impostor rewrites the
+  groups that place it.
+- `a_group_past_the_pools_bound_stays_on_the_cpu_path` (`with_pool_entries`), and joins the
+  pool once room is freed.
+- `a_forest_of_placements_culls_on_the_gpu`: 100 groups of 1,000 placements, ranged as
+  foliage's: the GPU's counts against the CPU path's.
+- Unit tests: the pool's ranges are reused first fit and joined, and segment flags follow the
+  CPU path's rules. The GEOM-16 and GEOM-22 tests pass unchanged on the reworked shader.
+
+**Settings.** None. The GPU cull is always used for groups at or past the minimum.
+
+**Done when.** `cargo test -p euc_geometry`, `cargo test -p euc_terrain_render`,
+`cargo test -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** No per-placement CPU work per frame on the GPU path; both paths give the same image;
+shadow views keep the CPU path's rules (a ranged group without shadows casts nothing); the
+draw contract works without `indirect_first_instance`; a group past the binding falls back.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe: the
+GPU path's image of 600 placements over two impostors (7,172 pixels of impostors) and its shadow
+depth (2,238 texels) are byte for byte the CPU path's; in that main view the GPU cull tests 600,
+culls 349 by the frustum and 27 by range and draws 224, exactly the CPU path's counts; behind a
+wall all 60 placements are occlusion culled from frame 3; 100,000 placements in 100 ranged
+groups cull to 14,224 drawn with the CPU path's counts.
+- Provisional on: GEOM-22 (review); GEOM-15 (done).
+- **A pool written per group, not per frame.** A group's placements are written into the pool
+  when it is set and only then; each frame the CPU writes one 32-byte segment per (group,
+  impostor) run (the group's origin from the scene origin, opacity, range, flags) and nothing
+  per placement. Fades and ranges are segment fields, so HLOD fades and foliage's range changes
+  cost no upload. Freed ranges are zeroed and reused first fit; the pool grows by doubling and
+  is written again whole only then.
+- **Centres from the group's origin.** Pool entries hold centres in f32 from the group's first
+  placement, and the segment adds the group's origin from the scene origin (worked out in f64);
+  the CPU path now computes its centres the same way, which is why both paths give identical
+  floats and images, and why an origin shift (WPART-07) needs no pool write.
+- **Non-instanced indirect draws.** Each draw is six vertices a placement from six times its
+  region's start, so the GPU path needs no `indirect_first_instance` (only compute); both paths
+  use this form, and the placement is read once in the vertex stage and handed to the fragment
+  stages as flat values, so the G-buffer and shadow stages are one code for both.
+- **Regions sized exactly.** Each impostor's region of the per-view visible list is as long as
+  its pooled placements (4 bytes each), so the cull cannot overflow and needs no count buffer;
+  a draw's vertex count is the atomic it appends with.
+- **The HZB is the culling feature's,** last frame's, tested with last frame's view-projection
+  (`OCCLUSION_WGSL`); the culling feature now declares `creates(HZB)` and the impostor feature
+  reads it, so it builds after. There is no second pass: a placement that comes out from behind
+  an occluder is drawn a frame late (as the instance cull without `geo.two_pass_occlusion`).
+  Impostors are far objects, where that frame is rarely seen.
+- **The CPU path stays for groups under 256 placements** (`GPU_CULL_MIN_PLACEMENTS`), which
+  keeps HLOD's groups as they were; a group past the device's storage binding stays on it too
+  (`impostor.gpu_overflow`). On an adapter without compute every group stays on it.
+- **Counts.** The CPU path's counters keep their meaning (CPU path only); the GPU cull's per
+  view come back through `gpu_stats`, as `CullStatsReader` does for the instance cull.
+
+Still open:
+- The GPU cull runs a thread per pooled placement in every view, shadow views included; per-cell
+  ranges of the pool (as GEOM-09 for instances) would make it follow the visible cells.
+- No late pass for disoccluded placements (a frame late, above).
+- Person check: run `tests/impostor.rs` on real GPU hardware (the byte-for-byte comparison
+  assumes correctly rounded float adds, which Vulkan requires).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### GEOM-24 GPU scene instances drawn as their impostor past an impostor distance
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-23 | review |
+
+**Goal.** A GPU scene instance whose geometry has an impostor (props, foliage instance batches)
+is drawn as that impostor past its own impostor distance, decided per instance by the GPU
+instance cull with no CPU work per instance per frame; shadow views switch at the same distance
+from the frame's main camera, so a far instance casts its impostor's shadow. Persistent foliage
+uses it in place of its CPU impostor groups.
+
+**Split.** The outline held the switch and a cross-fade across a band (both drawn with
+complementary screen-door thresholds). The impostor side of a fade is one line of this WP's
+shader, but the mesh side needs a per-instance screen-door in every mesh path: the renderer's
+G-buffer and shadow shaders, the materials' generated stages and the id raster. That is the
+renderer's and the materials' code, a review of its own, so it is **GEOM-25** (outline, below).
+This WP is the hard switch at one distance: no gap and no double draw.
+
+**Read first.** Module spec: Imposters, the `InstanceCullData` sketch (`imposter_distance`,
+`IMPOSTER_ALLOWED`), What to build items 11 and 19. GEOM-15 (the cull data and its per-slot
+buffer), GEOM-19 (the meshlet cull's hand-over by LOD), GEOM-23 above (the impostor draw and its
+fetches). TERR-18 (`docs/game-engine/build/world/terrain-foliage.md`) and its note under this WP.
+`euc_geometry/src/culling.rs` (`CULL_WGSL`, the bindings, `VIS_CULL_STORAGE_BUFFERS`),
+`instancing.rs` (`CullDataBuffer`), `meshlet.rs` (`MESHLET_CULL_WGSL`), `impostor.rs`;
+`euc_renderer` `SCENE_WGSL` (the per-slot transforms); `euc_terrain_render/src/foliage.rs`.
+
+**Change.**
+- `euc_geometry/src/instancing.rs`: `InstanceCullData::imposter_distance` and its CPU twins; the
+  per-slot buffer also holds each geometry's impostor and the hand-over layout.
+- `euc_geometry/src/culling.rs`: `with_impostors`, the hand-over in the cull, the hand-over
+  buffer binding, the shadow views' distance eye, `CullStats::impostors`.
+- `euc_geometry/src/meshlet.rs`: the meshlet cull leaves handed-over instances.
+- `euc_geometry/src/impostor.rs`: `Impostors::set_geometry_impostor`, the scene fetch and its
+  pipelines, the draws of the hand-over buffer; `geo.imposters` shared with the cull.
+- `euc_geometry/tests/impostor.rs`, `tests/visbuffer.rs`: the tests below.
+- `euc_terrain_render/src/foliage.rs`, `tests/foliage.rs`: foliage switches per instance on the
+  GPU; its impostor groups go.
+
+**API.**
+
+```rust
+// euc_geometry::instancing
+pub struct InstanceCullData { /* + */ pub imposter_distance: f32 } // 0: never
+impl InstanceCullData {
+    pub fn with_impostor(self, distance: f32) -> Self;
+    pub fn draws_mesh(&self, distance: f32) -> bool;     // CPU twins, main perspective views:
+    pub fn draws_impostor(&self, distance: f32) -> bool; // exactly one, or neither when out of range
+}
+// euc_geometry::culling
+impl CullingFeature { pub fn with_impostors(self, impostors: Impostors) -> Self; }
+pub struct CullStats { /* + */ pub impostors: u32 }
+// euc_geometry::impostor
+impl Impostors {
+    pub fn set_geometry_impostor(&self, geometry: GeometryId, impostor: Option<ImpostorId>)
+        -> Result<(), String>;
+    pub fn geometry_impostor(&self, geometry: GeometryId) -> Option<ImpostorId>;
+}
+// euc_terrain_render
+pub fn foliage_cull(draw: &FoliageTypeDraw, impostor_distance_m: f32) -> InstanceCullData;
+pub struct FoliageCounters { /* - impostor_groups, impostor_placements, groups_skipped;
+                                + */ pub impostor_instances: u64 }
+```
+
+**Steps.**
+1. `InstanceCullData` takes its fourth float (the pad) as `imposter_distance`; the spec's
+   `IMPOSTER_ALLOWED` is a distance above 0 and a geometry with an impostor.
+2. `Impostors` maps geometries to impostors. When the scene's slots or geometries, the cull
+   table or the map change, the cull data write (GEOM-15's, still only then) also: zeroes the
+   impostor distance of instances whose geometry has none; counts, per impostor, the instances
+   that can switch, which fixes each impostor's run in the hand-over buffer (one 4-word
+   non-indexed indirect draw per impostor, then the runs); and appends one word per geometry
+   after the slots: one more than its impostor's index, or 0. It hands the layout to the table,
+   where the impostor feature reads it.
+3. The cull, after the frustum and the distance range, in a main perspective view (measured from
+   its camera) or a shadow view (from the frame's first main perspective view, set in
+   `prepare`): an instance at or past its impostor distance whose geometry has an impostor is
+   tested against last frame's HZB (main views) and appended to its impostor's run (six more
+   vertices in its draw), counted in `CullStats::impostors`, and not drawn as a mesh, so it
+   writes no draw entry and no visibility-buffer record. Orthographic main views, frozen views,
+   `geo.imposters` off (the impostor feature tells the table) and a frame with no main
+   perspective view (for shadow views) hand nothing over. The plain cull binds 16 storage
+   buffers, the `visbuffer` variant 19 (`VIS_CULL_STORAGE_BUFFERS`).
+4. The meshlet cull (GEOM-19) leaves an instance at or past its impostor distance, so it is
+   drawn once, by the impostor path.
+5. The impostor feature, after the culling feature (it reads `geometry.impostors.handover`),
+   draws each impostor's run with a third fetch of GEOM-23's draw: the slot's transform rows,
+   taken apart into rotation and scale (a mirroring transform flips x), the impostor's bounds
+   centre moved by them; one indirect draw per impostor, in main and shadow views.
+6. Foliage: `FoliageFeature::new` maps each type's geometry to its impostor; a batch's cull
+   data is `foliage_cull` (its cull distance, and the impostor distance when the type has an
+   impostor that starts before its cull distance); the CPU impostor groups, their keys and the
+   per-frame group test go. A client gives the culling feature `with_impostors`.
+
+**Tests** (lavapipe; numbers).
+- `tests/impostor.rs` `instances_switch_to_their_impostor_at_one_distance`: a row of 24 turned,
+  scaled slabs switching at 30 m: the cull keeps exactly the CPU twin's meshes
+  (`draws_mesh`) and hands over exactly its impostors (`draws_impostor`), each instance once;
+  the image matches meshes to 30 m plus the CPU path's ranged impostors from 30 m (IoU, mean
+  difference); an orthographic view, `geo.imposters` off and an unmapped geometry hand nothing
+  over; mapping it again switches again; an unknown impostor is refused.
+- `a_far_instance_casts_its_impostors_shadow`: a shadow view with the main view: the near slab
+  casts its mesh, the far its impostor, covering about the mesh's texels; alone, both meshes.
+- `tests/visbuffer.rs` `a_meshlet_instance_past_its_impostor_distance_is_handed_over`: no
+  records and no meshlet tests for it; one impostor in the stats.
+- Unit: `draws_mesh` and `draws_impostor` never both; the cull data packs the distance;
+  `foliage_cull` hands over at the distance (terrain render).
+- `euc_terrain_render/tests/foliage.rs`: every instance in range drawn once as mesh or impostor
+  against the CPU twin at three distances (`CullStats::visible` and `impostors`); far trees cast
+  their impostors' shadows, near ones their meshes', measured from the main view.
+
+**Settings.** None. `foliage.impostor_distance_m` keeps its meaning.
+
+**Done when.** `cargo test -p euc_geometry`, `cargo test -p euc_terrain_render`,
+`cargo test -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** No instance drawn twice or dropped at the switch; no CPU work per instance per frame;
+the binding counts stay within 16 for the plain cull; a frozen or orthographic view still draws
+meshes; foliage needs no CPU groups.
+
+**Built (review).** As the Steps above. Measured on lavapipe: a row of 24 turned, scaled slabs
+switching at 30 m is drawn as 9 meshes and 15 impostors, exactly the CPU twin's split, and the
+image is identical (IoU 1.0000, mean difference 0.000 over 5,479 pixels) to meshes to 30 m plus
+the CPU path's ranged impostors from 30 m; in a shadow view with the main view the near slab
+casts its mesh and the far its impostor (312 texels against 288 for both meshes alone). The
+foliage block's views at 100 m, 200 m and 4,000 m draw every instance in range once, as mesh or
+impostor, exactly as the twin says.
+- Provisional on: GEOM-23 (review), and through it GEOM-22 (review).
+- **Split.** The cross-fade is GEOM-25 (above): its mesh side is the renderer's and the
+  materials' shaders.
+- **The impostor distance is a cull data float** (the former pad), and the spec's
+  `IMPOSTER_ALLOWED` is "the geometry has an impostor": no flag word, no larger per-slot entry.
+- **The geometry's impostor rides in the cull data buffer** (one word per geometry after the
+  slots), and the instances that can switch fix each impostor's run when the buffer is written
+  (only when slots, geometries, the table or the map change), so the cull needs one more binding,
+  not three, and nothing per frame on the CPU. The plain cull is at 16 storage buffers (still
+  within D3D12 tiers 1 and 2), the `visbuffer` variant at 19.
+- **Shadow views switch from the frame's first main perspective view.** A shadow view has no
+  camera of its own to measure from; without a main view it keeps every caster's mesh. With
+  several main views (split screen) the first decides.
+- **Handed-over instances are tested against last frame's HZB but have no late pass**, as
+  GEOM-23's placements; they write no draw entry and no visibility-buffer record, and the
+  meshlet cull leaves them, so each instance is drawn once.
+- **The impostor feature reads the slot's transform** and takes it apart into rotation and scale
+  in the vertex stage, so the GPU scene stays the one source of where an instance stands.
+- **Frozen and orthographic views draw meshes**, and `geo.imposters` off makes the cull hand
+  nothing over (the impostor feature tells the shared table), so turning impostors off never
+  leaves holes.
+- **Foliage (TERR-18) switched**: no CPU impostor groups, keys, scope or per-frame group test;
+  `foliage_ranges` is `foliage_cull`, and `FoliageCounters` counts `impostor_instances`.
+
+Still open:
+- GEOM-25, the cross-fade.
+- A shadow view over the foliage block crashes lavapipe (a segmentation fault in its compiled
+  shader code); it does on `main` before this WP too, with impostors off.
+  `far_trees_cast_their_impostors_shadow` is ignored for it (GEOM-27: a lavapipe bug, worked around; the test runs).
+- Person check: run `tests/impostor.rs` and `euc_terrain_render`'s ignored
+  `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+- Person check: `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
+  confirm no target adapter reports exactly 18 storage buffers per stage.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### GEOM-25 The mesh and impostor cross-fade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-24 | review |
+
+**Goal.** An instance that switches to its impostor (GEOM-24) does not pop: over a band of
+`geo.imposter_fade_m` past its impostor distance, a main view draws both its mesh and its
+impostor, each keeping the pixels the other drops, with the impostor's share growing across the
+band. Coverage sums to exactly one on every pixel, nothing is drawn twice, and outside the band
+nothing changes.
+
+**Split.** The outline also named the shadow pipelines and the visibility buffer's id raster.
+Both are left out here and filed as **GEOM-26** (outline, below): a fade in shadow views needs a
+fragment stage in the renderer's depth-only shadow pipelines (today they have none, so every
+caster would lose early depth), and the visibility buffer's records and id raster (renderer,
+geometry and materials) are a second set of encodings. In both, the switch stays GEOM-24's hard
+switch at the impostor distance. This WP is the deferred G-buffer path, which is what a player
+sees fade.
+
+**Read first.** Module spec: Imposters. GEOM-24 above (its Steps and Built paragraph).
+`euc_geometry/src/culling.rs` (`CULL_MAIN_WGSL`, `hand_over`, `CullParams.eye`),
+`impostor.rs` (`IMPOSTOR_FETCH_SCENE_WGSL`, `door`, `faded_out`), `instancing.rs` (the batch
+sort's read of the visible list); `euc_renderer/src/shaders.rs` (`SCENE_WGSL`, `GBUFFER_WGSL`:
+the visible list's `slot | lod << 28`); `euc_materials/src/shader.rs` (`MATERIAL_RASTER_WGSL`,
+`MATERIAL_GBUFFER_WGSL`). Materials spec on module hashes and the PSO cache.
+
+**Change.**
+- `euc_renderer/src/shaders.rs`: the draw entry helpers and the screen door in `SCENE_WGSL`;
+  `GBUFFER_WGSL` decodes entries through them and `fs_gbuffer` drops the impostor's pixels.
+- `euc_materials/src/shader.rs`: the generated stages decode entries through the helpers and
+  `mat_pixel` drops the impostor's pixels.
+- `euc_geometry/src/culling.rs`: the band in the cull, `geo.imposter_fade_m`;
+  `impostor.rs`: the fetch reads the share from the hand-over word, `door` is the shared one;
+  `instancing.rs`: the sort reads slots through the helper.
+- `euc_geometry/tests/impostor.rs`: the tests below. `geometry.settings.ron`: the setting.
+
+**API.**
+
+```rust
+// euc_renderer::shaders (WGSL in SCENE_WGSL)
+//   const DRAW_FADE: u32 = 0x80000000u;
+//   fn draw_slot(entry: u32) -> u32;  fn draw_lod(entry: u32) -> u32;
+//   fn draw_fade(entry: u32) -> u32;  // 0, or the impostor's share in sixteenths (1..=15)
+//   fn screen_door(pixel: vec2<f32>) -> f32;
+//   fn mesh_faded_out(pixel: vec2<f32>, fade: u32) -> bool;
+pub const DRAW_FADE: u32 = 0x8000_0000;
+pub const DRAW_FADE_MAX_SLOT: u32 = (1 << 24) - 1;
+pub fn draw_entry(slot: u32, lod: u32, fade: u32) -> u32;
+// euc_geometry::instancing
+impl InstanceCullData { pub fn fade(&self, distance: f32, band_m: f32) -> u32; }
+// euc_geometry::culling
+pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
+```
+
+**Steps.**
+1. A draw entry is `slot | lod << 28`, or, for an instance in its fade band, `slot | fade << 24 |
+   lod << 28 | DRAW_FADE` with a 24-bit slot and `fade` the impostor's share in sixteenths
+   (1 to 15). Bit 31 was never set (LODs and the culled lists' `lod + 4` fit three bits), so
+   every existing entry reads the same. An instance past slot 2^24 - 1 does not fade.
+2. `SCENE_WGSL` gains the helpers and `screen_door` (the impostor's per-pixel threshold, moved
+   here so both sides use one function). A mesh pixel is dropped when `screen_door < fade / 16`;
+   the impostor's is dropped when `screen_door >= fade / 16`, its existing opacity test.
+3. The cull, in a main perspective view without the visibility buffer and with the band above
+   0 (`CullParams.eye.w`): an instance between its impostor distance `d` and `d + band` whose
+   geometry has an impostor is tested against last frame's HZB once, handed over with its
+   share in the hand-over word, and drawn as a mesh with the same share in its draw entry,
+   counted in both `impostors` and `visible`. The share is `1 + floor(15 t)` at `t` of the way
+   across the band. Shadow views and the `visbuffer` variant keep GEOM-24's switch at `d`.
+4. The impostor fetch decodes the slot and turns the share into the placement's opacity
+   (`fade / 16`, 1 for a plain hand-over); `fs_impostor` already drops by it.
+5. The renderer's G-buffer vertex stages and the materials' generated stages read the slot,
+   LOD and share through the helpers and pass the share to the fragment in the flat `ids.y`
+   (`lod | fade << 8`); `fs_gbuffer` and `mat_pixel` drop the impostor's pixels, and the
+   G-buffer id keeps writing `lod` alone. `CpuInstancing`'s sort reads slots with `draw_slot`.
+6. `geo.imposter_fade_m` (new, live, default 8 m): the band's width; 0 is GEOM-24's hard switch.
+
+**Tests** (lavapipe; numbers).
+- `tests/impostor.rs` `instances_cross_fade_over_the_band`: GEOM-24's row of slabs with an 8 m
+  band: the cull draws as meshes exactly the instances the CPU twin says (`draws_mesh`, or in
+  the band) and hands over exactly its impostors, the band's counted in both;
+  `geo.imposter_fade_m` 0 gives GEOM-24's counts. Then one large slab, its mesh red and its
+  impostor grey, 1, 4 and 7 m into the band: every pixel both its mesh alone and its impostor
+  alone cover is covered by the cross-fade (no gap), every red pixel is the mesh's, and the
+  mesh's share of those pixels is `1 - fade / 16` within 0.08, falling across the band.
+- GEOM-24's tests run with the band at 0 and keep their exact counts and images: the hard
+  switch is unchanged. Foliage's twin (`euc_terrain_render`) counts the hard switch, so its
+  test sets the band to 0.
+- Unit: `draw_entry` round-trips through the WGSL helpers' Rust twins; `fade` is 0 outside the
+  band and 1..=15 inside it, rising with distance.
+
+**Settings.** `geo.imposter_fade_m` (new, live, default 8 m).
+
+**Done when.** `cargo test -p euc_geometry -p euc_renderer -p euc_materials`,
+`cargo test -p euc_terrain_render -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** Every existing draw entry reads the same; no pixel of a fading instance is drawn by
+both paths or by neither; no CPU work per instance per frame. `SCENE_WGSL` changes, so every
+material module's hash changes: cooked PSO payloads must be cooked again.
+
+**Built (review).** As the Steps above. Measured on lavapipe: the row with an 8 m band draws 12
+meshes and 15 impostors with 3 in both, exactly the CPU twin. One slab 1, 4 and 7 m into the band
+(fade 2, 8 and 14) leaves no gap on any of the 780 to 1,100 pixels both its mesh alone and its
+impostor alone cover. The mesh keeps 0.875, 0.498 and 0.123 of those pixels, against 0.875, 0.500
+and 0.125 wanted. Provisional on: GEOM-24 (review).
+- **The fade rides in bit 31 of the draw entry**, with a 4-bit share in bits 24 to 27 and a 24-bit
+  slot. No buffer, binding or varying is added: the share reaches the fragment in the flat
+  `ids.y` above the LOD. No existing entry ever set bit 31, so every existing entry decodes the
+  same. An instance past slot 16,777,215 does not fade: it keeps the hard switch.
+- **One screen door for both sides.** The impostor's existing per-pixel threshold moved into
+  `SCENE_WGSL` as `screen_door`. The mesh drops exactly the pixels the impostor keeps at the same
+  share, so the two cover a pixel once between them, not "about once".
+- **Sixteen steps.** Four bits give a share in sixteenths. Over an 8 m band that is a step every
+  half metre, and a step changes only which pixels are kept.
+- **One HZB test for both paths.** A band instance is tested once and handed over before the mesh
+  is drawn, so it never reaches the late pass. The mesh and its impostor are kept or culled
+  together.
+- **Metres, not a share of the distance** (`geo.imposter_fade_m`, default 8 m, 0 for the hard
+  switch), as the outline named it. A proportional band is a possible follow-up if far foliage
+  wants a wider band.
+- **Split: shadows and the visibility buffer keep the hard switch** (GEOM-26). Fading shadows
+  needs a fragment stage in the depth-only shadow pipelines. Fading in `visbuffer` needs a second
+  set of encodings in its records and id raster.
+- **Foliage's test pins the band to 0**: its twin counts each instance exactly once. Its
+  instances fade in play like any other.
+
+Still open:
+- **Every material module's hash changes** (`SCENE_WGSL`, `MATERIAL_RASTER_WGSL` and
+  `MATERIAL_GBUFFER_WGSL` changed), so cooked PSO payloads must be cooked again.
+- GEOM-26 (shadows and the visibility buffer).
+- A shadow view over the foliage block still crashes lavapipe. The cause was not found here, and
+  the ignored test stays ignored (GEOM-27 found and worked around it; the test runs).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Watch the cross-fade on real GPU hardware with TAA on: a fixed screen door can shimmer under
+  TAA jitter. Check whether 8 m suits real content.
+- A run of `tests/impostor.rs` on real GPU hardware. No golden is added.
+
+### GEOM-26 Cross-fade in shadow views and the visibility buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-25 | todo |
+
+**Scope.** Split from GEOM-25. The mesh and impostor cross-fade where GEOM-25 keeps the hard
+switch: shadow views (a fragment stage with the screen door in the renderer's shadow pipelines,
+used only by the draw bins that hold fading entries so other casters keep early depth, and the
+materials' masked shadow stage) and the `visbuffer` pipeline (the fade in the cull's and the
+meshlet cull's records and a screen door in the id raster). Test: GEOM-25's coverage test in a
+shadow map and under `visbuffer`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
+
+
+### GEOM-27 A shadow view over the foliage block no longer crashes lavapipe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-24 | review |
+
+**Goal.** `euc_terrain_render`'s `far_trees_cast_their_impostors_shadow` runs in CI. GEOM-24
+found that a shadow view over TERR-18's foliage block segfaults lavapipe inside its compiled
+shader code, on `main`, with impostors off too, and ignored the test. Find whether the engine or
+lavapipe is at fault, and fix or work around it.
+
+**Read first.** Module spec: Culling. GEOM-24's Built paragraph. `euc_geometry/src/culling.rs`
+(`CULL_MAIN_WGSL`); `euc_renderer/src/shaders.rs` (`ViewUniforms`).
+
+**Evidence.** Under gdb on lavapipe (Mesa 25.2.8, llvmpipe with AVX-512, 8 lanes), four
+compute threads stop at one instruction of a JIT-compiled shader: `cmpl $0x54, 0x8(%rax)` with
+`rax = 0`, followed by a load of the float at byte `0x14c` of the descriptor's buffer and a test
+`> 0.0`. Byte 332 of `ViewUniforms` is `camera_pos.w`, and the only compute read of it tested
+`> 0.0` that a shadow view reaches is the instance cull's
+`(params.flags & FLAG_SHADOW) == 0u && u_view.camera_pos.w > 0.0`. The code picks one lane's
+descriptor pointer from an 8-entry array on the stack: the first active lane, or lane 0 when the
+execution mask is empty. Here the mask was empty (`k0 = 0`: every lane failed `FLAG_SHADOW` or
+had returned) and lanes 0 to 2 held null pointers (inactive when the array was filled), so it
+dereferenced null. A WGSL program cannot do this: the load is in a branch no invocation takes,
+of a uniform that is bound and in range. **The fault is lavapipe's**: llvmpipe runs a branch body
+with an empty mask and scalarises a uniform load there without a guard. It needs a group with
+lanes 0 to 2 inactive at the load of the descriptor and the rest inactive at the branch, which
+the block's many hidden, non-casting and frustum-culled instances give and small scenes do not.
+
+**Change.** `CULL_MAIN_WGSL`'s `cull` reads `u_view.camera_pos` once before any lane returns and
+tests the main-view condition with `&` instead of `&&`, so no uniform load sits in a branch no
+lane may take. Same results on every adapter. The ignored test is un-ignored.
+
+**Tests.** `far_trees_cast_their_impostors_shadow` (lavapipe; numbers): passes, 2,792 meshes and
+547 impostors from the shadow view, each exactly as the CPU twin says.
+
+**Done when.** The test runs un-ignored and CI passes.
+
+**Built (review).** As above.
+- Provisional on: GEOM-24 (review).
+- **A workaround in the engine, not a wait for Mesa**, as for the HZB's one-level-per-branch
+  loads: CI renders on lavapipe, so a shader it cannot run is a test that never runs. The change
+  costs one uniform read per invocation that the shader did anyway in main views.
+- **Only the observed site.** Reverting the first attempt (a `select` in `pick_lod`) left the test
+  passing, so `pick_lod` is unchanged. Other uniform loads under a branch every lane of a group
+  can skip may meet the same lavapipe bug; each would show as a segfault in JIT code and take the
+  same fix.
+
+Still open:
+- Report the llvmpipe bug upstream (Mesa) with a small reproducer; this WP did not build one.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).

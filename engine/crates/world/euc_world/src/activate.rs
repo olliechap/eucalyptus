@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 
 use euc_ecs::{Entity, World};
+use euc_memory::{CellArenaConfig, CellArenas, CellMemory};
 
 mod instances;
 mod layers;
@@ -161,6 +162,20 @@ pub struct Activation {
     placers: BTreeMap<String, Box<dyn InstancePlacer>>,
     /// The persistence hooks' rules, counters and the deltas of unloaded cells (WPART-13).
     persist: PersistShared,
+    /// This build's component layout hashes, for checking what payloads were cooked for.
+    layouts: parsed::LayoutCache,
+    /// Each live cell's arena, by `CellId::to_bits` (WPART-22): opened with the cell's
+    /// `LiveCell` and released where it is removed.
+    arenas: Arenas,
+}
+
+/// The cell arenas, made with the default config until [`Activation::with_cell_arenas`].
+struct Arenas(CellArenas);
+
+impl Default for Arenas {
+    fn default() -> Self {
+        Self(CellArenas::new(CellArenaConfig::default()))
+    }
 }
 
 impl std::fmt::Debug for Activation {
@@ -252,6 +267,26 @@ impl Activation {
             .sum()
     }
 
+    /// The pipeline with each cell's arena made by `config` (WPART-22): the reserve and commit
+    /// step of `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`, and the tag the
+    /// arenas are charged to (`MemTag::World` by default). Called before any cell is live; the
+    /// arenas of live cells, if there are any, are released.
+    pub fn with_cell_arenas(mut self, config: CellArenaConfig) -> Self {
+        self.arenas = Arenas(CellArenas::new(config));
+        self
+    }
+
+    /// Each live cell's arena, by `CellId::to_bits`.
+    pub fn cell_arenas(&self) -> &CellArenas {
+        &self.arenas.0
+    }
+
+    /// Appends what each live cell's arena holds to `out`, ascending by cell id: the
+    /// streaming view's memory by cell.
+    pub fn cell_memory(&self, out: &mut Vec<CellMemory>) {
+        self.arenas.0.report(out);
+    }
+
     /// The [`CellActivator`] for this tick: the pipeline with the world it works on.
     pub fn with_world<'a>(&'a mut self, world: &'a mut World) -> WorldActivator<'a> {
         WorldActivator {
@@ -274,7 +309,16 @@ impl Activation {
     ) -> Result<(), WorldError> {
         // Entity payloads and cooked levels are checked before anything is spawned, so a
         // damaged one fails the cell with nothing to undo, and kept for spawning.
-        let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
+        // The layouts go in the cell's arena, with the instances below (WPART-22).
+        let arena = self.arenas.0.get(cell.to_bits());
+        let parsed = parse_payloads(
+            cell,
+            payloads,
+            &mut self.counters.payloads_parsed,
+            world,
+            &mut self.layouts,
+            arena,
+        )?;
         let instances_hash = payload_kind_hash(INSTANCES_KIND);
         let server = self.is_server();
         for (at, payload) in payloads.iter().enumerate() {
@@ -282,7 +326,13 @@ impl Activation {
                 continue;
             }
             if payload.record.kind == instances_hash {
-                let run = plan_run(cell, payloads, at, &parsed)?;
+                let run = plan_run(
+                    cell,
+                    payloads,
+                    at,
+                    &parsed,
+                    self.arenas.0.get(cell.to_bits()),
+                )?;
                 self.cells.entry(cell).or_default().instance_runs.push(run);
                 continue;
             }
@@ -324,6 +374,10 @@ impl Activation {
     ) -> Result<StepProgress, WorldError> {
         if !self.cells.get(&cell).is_some_and(|live| live.staged) {
             if !self.cells.contains_key(&cell) {
+                // WPART-22: the cell's arena first, so a refused one leaves nothing to undo.
+                self.arenas.0.open(cell.to_bits()).map_err(|err| {
+                    WorldError::Budget(format!("cell {cell} could not open its arena: {err}"))
+                })?;
                 // WPART-13: the cell starts from the delta it left last time.
                 let live = LiveCell {
                     persist: CellPersist::begin(&mut self.persist, cell),
@@ -337,6 +391,7 @@ impl Activation {
             }
         }
         let entities_hash = payload_kind_hash(ENTITIES_KIND);
+        let arena = self.arenas.0.get(cell.to_bits());
         let Some(live) = self.cells.get_mut(&cell) else {
             return Ok(StepProgress::Working);
         };
@@ -347,7 +402,7 @@ impl Activation {
                 let payload = &payloads[live.next.0];
                 let entities = match parsed.get(&live.next.0) {
                     Some(entities) if payload.record.kind == entities_hash => {
-                        entities.payload(&payload.bytes)
+                        entities.payload(&payload.bytes, arena)
                     }
                     _ => {
                         live.next = (live.next.0 + 1, 0);
@@ -389,6 +444,7 @@ impl Activation {
         let stepped = step_runs(
             &mut runs,
             None,
+            arena,
             &self.placers,
             &mut self.counters,
             &mut self.persist,
@@ -455,6 +511,8 @@ impl Activation {
         world: &mut World,
     ) -> StepProgress {
         let Some(live) = self.cells.get_mut(&cell) else {
+            // Nothing live; an arena without a cell would be a leak, so none is kept.
+            self.arenas.0.release(cell.to_bits());
             return StepProgress::Done;
         };
         if !live.deactivating {
@@ -504,6 +562,9 @@ impl Activation {
             // WPART-13: the cell's delta goes back to the store.
             live.persist.finish(&mut self.persist, world, cell);
         }
+        // WPART-22: everything the cell staged goes in one call. Nothing staged in it is
+        // referenced any more: the cell's `LiveCell` is gone.
+        self.arenas.0.release(cell.to_bits());
         for index in loaded.into_iter().rev() {
             self.kinds[index].1.on_unloaded(cell, world);
         }

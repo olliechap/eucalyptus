@@ -771,3 +771,222 @@ fn place_puts_named_things_on_the_ground() {
         ));
     }
 }
+
+// ---------- alignment and clusters (PROC-18) ----------
+
+#[test]
+fn an_aligned_placement_leans_toward_the_ground_by_its_weight() {
+    // A plane rising 0.5 m a metre along X: its normal is (-0.5, 1, 0) normalised.
+    let scene = |align: f64| {
+        graph(
+            vec![
+                poisson(1, &[("spacing_m", f(5.0))]),
+                node(2, "test.plane@1", &[("a", f(0.5)), ("c", f(3.0))]),
+                node(3, "scatter.place@1", &[("align_to_normal", f(align))]),
+            ],
+            vec![
+                edge((1, "points"), (3, "points")),
+                edge((2, "height"), (3, "height")),
+            ],
+        )
+    };
+    let tilt = |up: [f32; 3]| f64::from(up[1]).clamp(-1.0, 1.0).acos().to_degrees();
+    let slope = 0.5f64.atan().to_degrees();
+    let mut last = -1.0;
+    for align in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let placed = placements_of(&scene(align), 3, REGION);
+        assert!(!placed.is_empty());
+        let first = placed.items()[0].up;
+        for item in placed.items() {
+            let up = item.up;
+            let len = up.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!((len - 1.0).abs() < 1e-6, "{up:?}");
+            // On a plane every placement leans the same way: downhill, along -X.
+            assert_eq!(up, first);
+            assert!(up[0] <= 0.0 && up[2] == 0.0, "{up:?}");
+        }
+        let t = tilt(first);
+        assert!(t > last, "{align}: {t} after {last}");
+        last = t;
+        if align == 0.0 {
+            assert_eq!(first, euc_procgen::Placement::UPRIGHT);
+        }
+        if align == 1.0 {
+            assert!((t - slope).abs() < 1e-4, "{t} vs {slope}");
+        }
+        if align == 0.5 {
+            // The normalised blend: half of the way in the vector, a little under in angle.
+            assert!(t > slope * 0.4 && t < slope * 0.5, "{t}");
+        }
+    }
+}
+
+#[test]
+fn upright_placements_hash_as_before_and_alignment_passes_the_tiling_gate() {
+    let registry = registry();
+    let scene = graph(
+        vec![
+            poisson(1, &[("spacing_m", f(3.0))]),
+            node(2, "test.plane@1", &[("a", f(0.3)), ("b", f(-0.2))]),
+            node(3, "scatter.place@1", &[("align_to_normal", f(0.7))]),
+        ],
+        vec![
+            edge((1, "points"), (3, "points")),
+            edge((2, "height"), (3, "height")),
+        ],
+    );
+    let request = EvalRequest {
+        outputs: vec![pin(3, "placements")],
+        region: GridRect::new(-31, -17, 70, 53),
+        seed: SEED,
+        mode: EvalMode::Offline,
+    };
+    check_tiling(
+        &registry,
+        &JobSystem::new(3),
+        &scene,
+        &CompileOptions::default(),
+        &request,
+        &[4096.0, 5.0, 16.0],
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+
+    // An upright placement's content hash leaves the up axis out, as it was before the field.
+    let upright = euc_procgen::Placement {
+        id: OutputElementId(7),
+        template: "rock".into(),
+        pos: [1.0, 2.0, 3.0],
+        yaw: 0.5,
+        scale: 1.25,
+        up: euc_procgen::Placement::UPRIGHT,
+    };
+    let leaning = euc_procgen::Placement {
+        up: [0.6, 0.8, 0.0],
+        ..upright.clone()
+    };
+    let hash = |p: &euc_procgen::Placement| {
+        PlacementSet::new(GridRect::new(0, 0, 8, 8), 1.0, vec![p.clone()])
+            .unwrap()
+            .content_hash()
+    };
+    assert_ne!(hash(&upright), hash(&leaning));
+}
+
+fn clustered(params: &[(&str, ParamValue)]) -> ProcGraph {
+    let mut all = vec![("spacing_m", f(9.0))];
+    all.extend(params.iter().cloned());
+    graph(vec![poisson(1, &all)], vec![])
+}
+
+#[test]
+fn clusters_put_children_around_their_parents() {
+    let cluster = [
+        ("cluster_min", int(3)),
+        ("cluster_max", int(5)),
+        ("cluster_radius_m", f(2.5)),
+    ];
+    let parents = points_of(&clustered(&[]), 1, REGION);
+    let all = points_of(&clustered(&cluster), 1, REGION);
+    let parent_ids: BTreeMap<OutputElementId, (f64, f64)> =
+        parents.items().iter().map(|p| (p.id, (p.x, p.z))).collect();
+    // The parents are all still there, in place.
+    for point in all.items() {
+        if let Some(&(x, z)) = parent_ids.get(&point.id) {
+            assert_eq!((point.x, point.z), (x, z));
+        }
+    }
+    let cell = 9.0 / std::f64::consts::SQRT_2;
+    let mut children_of: BTreeMap<OutputElementId, usize> = BTreeMap::new();
+    for child in all
+        .items()
+        .iter()
+        .filter(|p| !parent_ids.contains_key(&p.id))
+    {
+        // Within the radius of a parent, named by the parent's lattice cell and its index.
+        let parent = parents
+            .items()
+            .iter()
+            .filter(|p| ((p.x - child.x).powi(2) + (p.z - child.z).powi(2)).sqrt() <= 2.5 + 1e-9)
+            .find(|p| {
+                let (cx, cz) = ((p.x / cell).floor() as i64, (p.z / cell).floor() as i64);
+                (1..=5).any(|i| OutputElementId::in_cell(NodeStableId(1), cx, cz, i) == child.id)
+            })
+            .unwrap_or_else(|| panic!("{child:?} has no parent"));
+        *children_of.entry(parent.id).or_default() += 1;
+    }
+    // Parents well inside the region have all their children: 3 to 5.
+    for parent in parents.items() {
+        let inner = (-57.0..57.0).contains(&parent.x) && (-37.0..57.0).contains(&parent.z);
+        let n = children_of.get(&parent.id).copied().unwrap_or(0);
+        assert!(n <= 5, "{n}");
+        if inner {
+            assert!((3..=5).contains(&n), "{parent:?}: {n} children");
+        }
+    }
+    let counts: std::collections::BTreeSet<usize> = children_of.values().copied().collect();
+    assert!(counts.len() >= 2, "the count varies: {counts:?}");
+
+    // Without the parents: only the children.
+    let mut without = cluster.to_vec();
+    without.push(("cluster_keep_parent", ParamValue::Bool(false)));
+    let children = points_of(&clustered(&without), 1, REGION);
+    assert_eq!(children.len(), all.len() - parents.len());
+    assert!(children
+        .items()
+        .iter()
+        .all(|p| !parent_ids.contains_key(&p.id)));
+
+    // Fewer most than least is refused.
+    let bad = clustered(&[
+        ("cluster_min", int(4)),
+        ("cluster_max", int(2)),
+        ("cluster_radius_m", f(1.0)),
+    ]);
+    assert!(try_run(&bad, pin(1, "points"), REGION, 1.0, SEED).is_err());
+}
+
+#[test]
+fn clusters_pass_the_tiling_gate() {
+    let registry = registry();
+    // Clusters wider than the spacing and the tiles, kept off a mask and another set.
+    let scene = graph(
+        vec![
+            poisson(2, &[("spacing_m", f(11.0))]),
+            node(3, "test.half@1", &[("left", f(0.0)), ("right", f(1.0))]),
+            poisson(
+                1,
+                &[
+                    ("spacing_m", f(6.0)),
+                    ("cluster_min", int(2)),
+                    ("cluster_max", int(7)),
+                    ("cluster_radius_m", f(8.0)),
+                    ("avoid_radius_m", f(1.5)),
+                    ("exclude_level", f(0.5)),
+                ],
+            ),
+        ],
+        vec![
+            edge((2, "points"), (1, "avoid")),
+            edge((3, "mask"), (1, "exclude")),
+        ],
+    );
+    let request = EvalRequest {
+        outputs: vec![pin(1, "points")],
+        region: GridRect::new(-31, -17, 70, 53),
+        seed: SEED,
+        mode: EvalMode::Offline,
+    };
+    check_tiling(
+        &registry,
+        &JobSystem::new(3),
+        &scene,
+        &CompileOptions::default(),
+        &request,
+        &[4096.0, 4.0, 7.0, 16.0],
+    )
+    .unwrap_or_else(|failure| panic!("{failure}"));
+    // Children keep off the excluded half and the avoided points.
+    let set = points_of(&scene, 1, GridRect::new(-31, -17, 70, 53));
+    assert!(!set.is_empty());
+    assert!(set.items().iter().all(|p| p.x < 0.0));
+}

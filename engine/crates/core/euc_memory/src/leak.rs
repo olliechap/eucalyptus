@@ -303,6 +303,7 @@ pub(crate) fn end_move(moving: Option<Moving>, at: *mut u8, size: usize) {
 // so it takes the empty walk below.
 #[cfg(all(
     unix,
+    not(miri),
     not(target_os = "emscripten"),
     not(all(target_arch = "arm", not(target_vendor = "apple")))
 ))]
@@ -351,7 +352,7 @@ fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     walk.len
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(miri)))]
 #[inline(never)]
 fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
@@ -367,14 +368,19 @@ fn capture(frames: &mut [usize; MAX_FRAMES]) -> usize {
     len
 }
 
-#[cfg(not(any(
-    windows,
-    all(
-        unix,
-        not(target_os = "emscripten"),
-        not(all(target_arch = "arm", not(target_vendor = "apple")))
-    )
-)))]
+/// No walk: on targets with no unwinder this samples, and under Miri, which cannot call the
+/// platform's unwinder, so the sampler's other paths can run there (MEM-16).
+#[cfg(any(
+    miri,
+    not(any(
+        windows,
+        all(
+            unix,
+            not(target_os = "emscripten"),
+            not(all(target_arch = "arm", not(target_vendor = "apple")))
+        )
+    ))
+))]
 fn capture(_: &mut [usize; MAX_FRAMES]) -> usize {
     0
 }
@@ -545,6 +551,55 @@ mod tests {
             assert_eq!(remove(addr).map(|s| s.addr), Some(addr));
         }
         assert!(remove(same[1]).is_none());
+    }
+
+    /// MEM-16: the sampler's paths through `EucAllocator` at rate 1, on two threads, with the
+    /// rate set to 0 part way; the Miri step runs it.
+    #[test]
+    fn sampled_allocations_reallocs_and_frees_on_two_threads() {
+        use std::alloc::{GlobalAlloc, Layout};
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        static ALLOCATOR: crate::EucAllocator = crate::EucAllocator::new();
+        let rounds = if cfg!(miri) { 3 } else { 64 };
+        let taken = LeakTracker::stats().taken;
+        LeakTracker::set_sample_rate(1);
+        let stop_at = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for thread in 0..2 {
+                let stop_at = &stop_at;
+                scope.spawn(move || {
+                    let layout = |size| Layout::from_size_align(size, 16).unwrap();
+                    let large = LARGE_ALLOCATION + 64;
+                    for round in 0..rounds {
+                        if round == rounds / 2 {
+                            // Both threads reach here; then one turns sampling off mid-run.
+                            stop_at.wait();
+                            if thread == 0 {
+                                LeakTracker::set_sample_rate(0);
+                            }
+                        }
+                        // SAFETY: each pointer comes from the call before with the layout
+                        // passed on, and is freed once.
+                        unsafe {
+                            let p = ALLOCATOR.alloc(layout(64));
+                            assert!(!p.is_null());
+                            p.write(round as u8);
+                            // Small to small, small to large, large to large, large to small.
+                            let p = ALLOCATOR.realloc(p, layout(64), 128);
+                            let p = ALLOCATOR.realloc(p, layout(128), large);
+                            let p = ALLOCATOR.realloc(p, layout(large), 2 * large);
+                            let p = ALLOCATOR.realloc(p, layout(2 * large), 96);
+                            assert_eq!(p.read(), round as u8);
+                            ALLOCATOR.dealloc(p, layout(96));
+                        }
+                    }
+                });
+            }
+        });
+        let stats = LeakTracker::stats();
+        assert_eq!(stats.sample_rate, 0);
+        assert_eq!(stats.live_samples, 0, "every sample was freed or cleared");
+        assert!(stats.taken > taken, "the first rounds were sampled");
     }
 
     #[test]

@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
-use euc_math::{Quat, Vec3};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
@@ -48,8 +48,8 @@ use euc_rhi::{
     BufferDesc, BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc,
     DepthAttachment, Device, FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc,
     PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary,
-    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureRegion, TextureState,
-    TextureUsage, TextureView, TextureViewDesc, ViewDimension, ViewRef,
+    ShaderStages, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
+    TextureState, TextureUsage, TextureView, TextureViewDesc, ViewDimension, ViewRef,
 };
 
 use crate::cluster::{ClusterConfig, ClusterGrid};
@@ -65,12 +65,12 @@ use crate::gpu::{
 };
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
-use crate::probes::ProbeVolume;
+use crate::probes::{ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
 use crate::settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, KEYS};
 use crate::shaders::{
     shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
-    PREPARE_WGSL, RESOLVE_WGSL, SSGI_WGSL, SSR_WGSL,
+    PREPARE_WGSL, RESOLVE_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, cascade_splits, collect_casters, fit_cascades, pick_shadowed, point_shadow,
@@ -83,8 +83,15 @@ use crate::{
     SSR_TRACE, SUN,
 };
 
+/// A filterable float cube texture (the sky cubemap).
+const TEXTURE_CUBE: BindingType = BindingType::SampledTexture {
+    sample: SampleKind::Float { filterable: true },
+    dimension: ViewDimension::Cube,
+    multisampled: false,
+};
+
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
-const UNIFORM_SIZE: u64 = 672;
+const UNIFORM_SIZE: u64 = 848;
 /// Stride of per-layer view uniforms in the shadow view buffer.
 const VIEW_SLOT: u64 = 512;
 /// How far behind each cascade the sun's eye sits, so casters outside the slice still cast.
@@ -229,6 +236,12 @@ struct Emitter {
 }
 
 struct Shared {
+    /// What occludes the shadowed directional light beyond the cascades (clouds).
+    sun_occlusion: Option<SunOcclusion>,
+    /// The sky's radiance as L2 SH, in place of the hemispheres where the sky is read.
+    sky_sh: Option<ShL2>,
+    /// The sky's prefiltered radiance, for the specular sky.
+    sky_cubemap: Option<SkyCubemap>,
     settings: LightingSettings,
     cluster: ClusterConfig,
     debug: LightingDebug,
@@ -283,6 +296,9 @@ impl Default for Shared {
             stats: LightingStats::default(),
             timer: GpuTimer::default(),
             model_error: None,
+            sun_occlusion: None,
+            sky_sh: None,
+            sky_cubemap: None,
         }
     }
 }
@@ -297,7 +313,109 @@ pub(crate) struct BakeRestore {
 #[derive(Clone, Default)]
 pub struct LightingHandle(Arc<Mutex<Shared>>);
 
+/// A map of how much of the shadowed directional light gets through occluders the shadow
+/// cascades do not hold, such as clouds: a square `R32Float` texture of `size` texels a side
+/// over `extent_m`, lying on the horizontal plane at `centre`'s height, made along `to_light`
+/// (the direction toward the light). The resolve multiplies the light at a surface by the map
+/// where the light's ray through the surface crosses that plane (read bilinearly, held at the
+/// edge), fading to no occlusion over `fade_m` above the plane, where a surface is among or
+/// over the occluders. Another feature owns and fills the texture; lighting only reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunOcclusion {
+    pub texture: Texture,
+    pub size: u32,
+    pub centre: WorldPos,
+    pub extent_m: f32,
+    pub to_light: Vec3,
+    pub fade_m: f32,
+}
+
+impl SunOcclusion {
+    /// The map's reading at world point `p` (bilinear, held at the edge), faded above the
+    /// plane, from texels `texels` (`size`², x fastest): the resolve's `sun_occlusion`.
+    pub fn at(&self, texels: &[f32], p: WorldPos) -> f32 {
+        let n = self.size.max(1) as i32;
+        if texels.len() < (n * n) as usize {
+            return 1.0;
+        }
+        let l = self.to_light;
+        let ly = l.y.max(1e-3);
+        let t = ((self.centre.0.y - p.0.y) as f32) / ly;
+        let qx = (p.0.x - self.centre.0.x) as f32 + l.x * t;
+        let qz = (p.0.z - self.centre.0.z) as f32 + l.z * t;
+        let scale = n as f32 / self.extent_m.max(1e-3);
+        let top = (n - 1) as f32;
+        let fx = (qx * scale + 0.5 * n as f32 - 0.5).clamp(0.0, top);
+        let fz = (qz * scale + 0.5 * n as f32 - 0.5).clamp(0.0, top);
+        let (x0, z0) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - x0, fz - z0);
+        let (x0, z0) = (x0 as i32, z0 as i32);
+        let at = |x: i32, z: i32| texels[(z.min(n - 1) * n + x.min(n - 1)) as usize];
+        let a = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
+        let b = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
+        let v = a + (b - a) * tz;
+        let above = ((p.0.y - self.centre.0.y) as f32 / self.fade_m.max(1e-3)).clamp(0.0, 1.0);
+        v + (1.0 - v) * above
+    }
+}
+
+/// A cube texture of the sky's radiance in nits (six layers, `Rgba16Float` or another filterable
+/// float format), mip `m` prefiltered for GGX roughness `m / (mips − 1)` (the split-sum
+/// approximation, n = v = r). The resolve reads it for the sky in reflections where no probe
+/// covers the point; another feature owns and fills it, lighting only reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyCubemap {
+    pub texture: Texture,
+    pub mips: u32,
+}
+
+impl SkyCubemap {
+    /// The mip the resolve reads for `roughness` (fractional: it blends two).
+    pub fn lod(&self, roughness: f32) -> f32 {
+        roughness.clamp(0.0, 1.0) * self.mips.saturating_sub(1) as f32
+    }
+}
+
 impl LightingHandle {
+    /// The sky's radiance as L2 spherical harmonics in nits (the basis of [`ShL2`]). While set
+    /// it replaces the two hemispheres wherever the resolve, SSGI and SSR read the sky: diffuse
+    /// ambient is its irradiance and the sky in a direction its radiance, so a low sun lights
+    /// the side facing it. `None` (the default) keeps the hemispheres. The forward-lighting
+    /// contract (translucent surfaces) keeps the hemispheres either way. The environment's sky
+    /// capture sets it.
+    pub fn set_sky_sh(&self, sh: Option<ShL2>) {
+        self.lock().sky_sh = sh;
+    }
+
+    /// See [`Self::set_sky_sh`].
+    pub fn sky_sh(&self) -> Option<ShL2> {
+        self.lock().sky_sh
+    }
+
+    /// The sky's prefiltered radiance (see [`SkyCubemap`]): where no probe covers a point, the
+    /// resolve's indirect specular reads it at the surface's roughness and an SSR ray that
+    /// leaves the screen reads its sharpest mip, in place of the SH or hemispheres. `None` (the
+    /// default) keeps them. The environment's sky capture sets it.
+    pub fn set_sky_cubemap(&self, cube: Option<SkyCubemap>) {
+        self.lock().sky_cubemap = cube;
+    }
+
+    /// See [`Self::set_sky_cubemap`].
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap> {
+        self.lock().sky_cubemap
+    }
+
+    /// Multiplies the shadowed directional light by `occlusion` (see [`SunOcclusion`]); `None`
+    /// (the default) leaves it as the cascades give it. The environment's clouds set it.
+    pub fn set_sun_occlusion(&self, occlusion: Option<SunOcclusion>) {
+        self.lock().sun_occlusion = occlusion;
+    }
+
+    /// See [`Self::set_sun_occlusion`].
+    pub fn sun_occlusion(&self) -> Option<SunOcclusion> {
+        self.lock().sun_occlusion
+    }
+
     /// Why the resolve for the GPU scene's current shading models failed to build, such as a
     /// model's WGSL that does not compile. Lighting then keeps the last resolve that built (at
     /// registration, the standard model alone), where unknown model ids shade as the standard
@@ -705,6 +823,10 @@ struct Gpu {
     dummy_color: Texture,
     /// What the resolve binds for a shading-model resource no feature put in the graph.
     model_fallback: Texture,
+    /// One texel of 1, bound in place of a sun occlusion map.
+    occlusion_fallback: Texture,
+    /// A black cube, bound in place of a sky cubemap.
+    cube_fallback: Texture,
 }
 
 /// One drawn instance range in a shadow layer.
@@ -884,6 +1006,8 @@ impl LightingFeature {
             (f, BindingType::TEXTURE_2D),
             (f, BindingType::TEXTURE_2D),
             (f, BindingType::Sampler(SamplerKind::Filtering)),
+            (f, BindingType::TEXTURE_2D_UNFILTERED),
+            (f, TEXTURE_CUBE),
         ];
         entries.extend(models.resources().map(|_| (f, model_array)));
         let shadow_layout = layout(device, "lighting.shadow_maps", &entries)?;
@@ -895,6 +1019,7 @@ impl LightingFeature {
             "lighting.resolve",
             &[
                 AMBIENT_WGSL,
+                SPECULAR_AMBIENT_WGSL,
                 LTC_WGSL,
                 GBUFFER_MODEL_WGSL,
                 &model_part,
@@ -973,7 +1098,13 @@ impl RenderFeature for LightingFeature {
         let ssgi_layout = layout(
             device,
             "lighting.ssgi",
-            &[(f, uniform), (f, read), (f, uniform)],
+            &[
+                (f, uniform),
+                (f, read),
+                (f, uniform),
+                (f, TEXTURE_CUBE),
+                (f, BindingType::Sampler(SamplerKind::Filtering)),
+            ],
         )?;
         let data_layout = layout(
             device,
@@ -1031,7 +1162,7 @@ impl RenderFeature for LightingFeature {
             device,
             ctx.shaders,
             "lighting.ssr",
-            &[AMBIENT_WGSL, SSR_WGSL],
+            &[AMBIENT_WGSL, SPECULAR_AMBIENT_WGSL, SSR_WGSL],
             "fs_ssr",
             vec![view, tex4_layout, ssgi_layout],
             hdr,
@@ -1112,6 +1243,29 @@ impl RenderFeature for LightingFeature {
             )
             .with_layers(2),
         )?;
+        let occlusion_fallback = device.create_texture(&TextureDesc::d2(
+            "lighting.no_sun_occlusion",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(
+            occlusion_fallback,
+            &TextureRegion::full(1, 1),
+            &1.0f32.to_le_bytes(),
+            None,
+        )?;
+        let mut cube = TextureDesc::d2(
+            "lighting.no_sky_cubemap",
+            1,
+            1,
+            Format::Rgba16Float,
+            TextureUsage::SAMPLED,
+        );
+        cube.dimension = TextureDimension::Cube;
+        cube.array_layers = 6;
+        let cube_fallback = device.create_texture(&cube)?;
         self.denoiser.register(ctx)?;
         self.timer = GpuTimer::new(device);
         self.shared.lock().timer = self.timer.clone();
@@ -1139,6 +1293,8 @@ impl RenderFeature for LightingFeature {
             dummy_shadow,
             dummy_color,
             model_fallback,
+            occlusion_fallback,
+            cube_fallback,
         });
         Ok(())
     }
@@ -1474,6 +1630,13 @@ impl LightingFeature {
                 s.baking,
             )
         };
+        let sun_occlusion = self.shared.lock().sun_occlusion;
+        let occlusion = sun_occlusion.map_or(gpu.occlusion_fallback, |o| o.texture);
+        let (sky_sh, sky_cubemap) = {
+            let s = self.shared.lock();
+            (s.sky_sh, s.sky_cubemap)
+        };
+        let sky_cube = sky_cubemap.map_or(gpu.cube_fallback, |c| c.texture);
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;
@@ -1791,6 +1954,15 @@ impl LightingFeature {
         if baking {
             flags |= 512;
         }
+        if sun_occlusion.is_some() {
+            flags |= 1024;
+        }
+        if sky_sh.is_some() {
+            flags |= 2048;
+        }
+        if sky_cubemap.is_some() {
+            flags |= 4096;
+        }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -1889,6 +2061,28 @@ impl LightingFeature {
                     u.f([0.0; 4]);
                 }
             }
+        }
+        match sun_occlusion {
+            Some(o) => {
+                let c = o.centre.relative_to(origin);
+                let l = o.to_light;
+                u.f([c.x, c.y, c.z, o.extent_m.max(1e-3)]);
+                u.f([l.x, l.y.max(1e-3), l.z, o.fade_m.max(1e-3)]);
+            }
+            None => {
+                u.f([0.0, 0.0, 0.0, 1.0]);
+                u.f([0.0, 1.0, 0.0, 1.0]);
+            }
+        }
+        // The sky's SH, nine RGB coefficients; .w of the first is the cubemap's last mip.
+        let coeffs = sky_sh.map_or([[0.0; 3]; 9], |sh| sh.coeffs);
+        for (k, c) in coeffs.iter().enumerate() {
+            let w = if k == 0 {
+                sky_cubemap.map_or(0.0, |c| c.mips.saturating_sub(1) as f32)
+            } else {
+                0.0
+            };
+            u.f([c[0], c[1], c[2], w]);
         }
         debug_assert_eq!(u.0.len() as u64, UNIFORM_SIZE);
         device.write_buffer(state.uniform, 0, &u.0)?;
@@ -2196,6 +2390,8 @@ impl LightingFeature {
                                             offset: 0,
                                             size: Some(16),
                                         },
+                                        BindingResource::Texture(sky_cube),
+                                        BindingResource::Sampler(gpu.ltc_sampler),
                                     ],
                                 ),
                             ],
@@ -2232,6 +2428,8 @@ impl LightingFeature {
                     uniform,
                     probes: probes_buffer,
                     pass_params,
+                    sky_cube,
+                    sampler: gpu.ltc_sampler,
                 },
                 hdr_history,
                 self.timer.clone(),
@@ -2337,6 +2535,8 @@ impl LightingFeature {
                         BindingResource::Texture(gpu.ltc[0]),
                         BindingResource::Texture(gpu.ltc[1]),
                         BindingResource::Sampler(gpu.ltc_sampler),
+                        BindingResource::Texture(occlusion),
+                        BindingResource::Texture(sky_cube),
                     ];
                     group3.extend(model_reads.iter().map(|t| {
                         BindingResource::Texture(

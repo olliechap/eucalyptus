@@ -469,40 +469,479 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** Volume materials: density, albedo and emission functions that environment rendering's
-fog and clouds evaluate at a point in space. A caller's stage, as for the particle and terrain
-domains (MAT-07, MAT-10), with a standard volume material and its own permutation budget. Split
+**Goal.** Fog, smoke and clouds can be authored as materials. A Volume-domain graph says what
+the medium is at one point in space: how dense it is, what colour it scatters, what light it
+gives off. A caller's compute stage (environment's froxel inject and cloud march, ENV-05 and
+later) evaluates it at the points it needs and integrates the answers. Environment's
+volumetric fog is not built yet, so this WP defines the domain, its stage, its template and its
+CPU twin, and tests them on numbers through a stage of its own; the consumer comes later. Split
 from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the [environment](../../modules/rendering/environment.md)
-row of Integration points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for environment, and the Done paragraphs for the
+terrain and post-process domains (the terrain domain is the pattern: a caller's stage, a
+pipeline per module and stage, a standard material while compiling). Environment's module spec:
+Volumetric fog (inject, light, integrate) and Volumetric clouds. `euc_materials/src/terrain.rs`,
+the terrain parts of `runtime.rs`, `compile.rs` (explicit gradients) and `shader.rs`.
+
+**Change.**
+- `euc_materials`: `src/volume.rs` (new: `VolumeStage`, `VolumeStageId`, `VolumeDispatch`,
+  `volume_module`, the CPU twin); `graph.rs` (`Volume` built and staged; the output node gains
+  `density`); `compile.rs` (the module: explicit samples at the finest level, the outputs read);
+  `shader.rs` (`VOLUME_TEMPLATE_WGSL`, `volume_pipeline`, `density` in `MaterialOutput`);
+  `material.rs` (`standard_volume_material`); `runtime.rs` (stages, dispatches, the manifest and
+  `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`, `feature.rs` (budget, report, gate and
+  counters); `tests/volume.rs`.
+- `materials-shaders.settings.ron`: `mat.volume_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+// The output node gains `density` (extinction per metre, Volume only). MaterialDomain::Volume
+// is built and staged.
+pub const STANDARD_VOLUME: &str = "standard.volume";
+pub fn standard_volume_material() -> Material;
+pub const VOLUME_TEMPLATE_WGSL: &str;
+
+pub struct VolumeStage {
+    pub name: String,
+    pub wgsl: String,          // groups 1 and 2 and a @compute entry
+    pub entry: String,
+    pub layout: BindGroupLayoutDesc,         // group 1
+    pub inputs_layout: BindGroupLayoutDesc,  // group 2
+}
+pub struct VolumeStageId(pub u32);
+pub struct VolumeDispatch { pub pipeline: PipelineHandle, pub bind_group: BindGroup, pub fallback: bool }
+pub fn volume_module(compiled: &CompiledGraph, stage: &VolumeStage) -> (String, ContentHash);
+pub fn volume_pipeline(label: &str, compiled: &CompiledGraph, stage: &VolumeStage,
+    scene: &SceneLayouts) -> PsoRecord;
+pub mod volume::twin { Medium, sample, transmittance, Integration }
+
+impl MaterialRuntime {
+    pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<VolumeStageId, MaterialError>;
+    pub fn volume_stage(&self, name: &str) -> Option<VolumeStageId>;
+    pub fn volume_dispatch(&mut self, material: Option<MaterialId>, stage: VolumeStageId)
+        -> Option<VolumeDispatch>;
+}
+impl PsoCook { pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<(), MaterialError>; }
+// MaterialCounters gains volume_stages, volume_fallback; settings and the report gain the
+// volume budget.
+```
+
+**Steps.**
+1. **What a Volume graph is.** It says what the medium is at one point:
+   `mat_volume_medium(world, time)` fills the surface (`material.world_position` the point in
+   the view's world space, `material.time`, `material.tex_coord` the point's x and z) and calls
+   the material. The outputs read are `density` (extinction per metre), `base_color` (the
+   single-scattering albedo) and `emissive` (radiance given off per metre). `density` is a new
+   output pin; other domains warn when it is connected.
+2. **No derivatives.** A stage is a compute shader: every sample is at the finest level
+   (`textureSampleLevel(.., 0.0)`), as no screen difference exists.
+3. **The template and its twin.** `mat_volume_medium` (the material's answer, clamped:
+   density at least 0, albedo 0 to 1, emission at least 0), `mat_volume_transmittance(density,
+   step)` = `exp(-density × step)`, and `mat_volume_add` / `MatVolumeIntegration`: a front-to-back
+   march that adds each step's in-scattered and emitted light, integrated exactly over the step
+   (`(S - S × T) / density`), and multiplies the transmittance. `volume::twin` is the same sums.
+4. **The stage.** As for terrain: a caller registers WGSL that owns groups 1 and 2 and a
+   `@compute` entry; every Volume module gets one compute pipeline for each stage;
+   `standard.volume` (a uniform grey medium from its parameters) is compiled for the stage when
+   it is registered, blocking, and dispatches while a material's own pipeline compiles. The
+   manifest and `PsoCook` hold the same records.
+5. **Budget and counters.** `mat.volume_permutation_budget` (permutations times stages, Int 4
+   to 64, default 32), the report, the prewarm gate and the feature's counters.
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_volume_material_compiles_to_a_medium`,
+`volume_reads_density_albedo_and_emission_and_other_domains_warn_on_density`,
+`volume_modules_take_no_derivative`. In `volume.rs`: `a_stage_is_checked_before_anything_compiles`,
+`the_twin_constants_match_the_template`, `a_medium_is_clamped_into_range`,
+`transmittance_falls_off_with_density_and_distance`,
+`a_march_matches_the_closed_form_of_a_uniform_medium`. In `runtime.rs`:
+`volume_permutations_count_once_a_stage_against_their_budget`. In `pso.rs`:
+`the_prewarm_gate_counts_a_volume_fallback`. In `tests/volume.rs` (on an adapter, with a test
+stage that evaluates a material at a row of points and marches a ray):
+`a_volume_material_matches_the_twin_at_points_and_along_a_march` and
+`standard_volume_dispatches_for_no_material_and_for_one_that_fails`.
+
+**Settings.** `mat.volume_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials` and `cargo run -p xtask -- ci` pass, with the GPU
+tests run on an adapter.
+
+**Review.** The WGSL template and `volume::twin` are the same sums. A Volume module holds no
+derivative. The cook's manifest equals the runtime's with a stage registered.
+`MaterialOutput` gains `density`, so every material module's text and hash change: a PSO payload
+cooked before this WP is cooked again.
+
+**Built (review).** As above. Provisional on: MAT-17 and MAT-18 (review), whose changes this
+extends. Choices the module specs leave open or that differ from their text, made here and for a
+person to confirm:
+- **A Volume graph is one point of a medium; the caller owns the march.** Environment's froxel
+  inject, its cloud march and a smoke volume each walk space differently, so the domain gives
+  them the medium (`mat_volume_medium`) and the integration step (`mat_volume_add`), not a
+  march. The stage is a compute shader the caller registers, as terrain's stage is a raster one.
+- **`density` is a new output pin**, extinction per metre, rather than `opacity` read as a
+  density: the name says what it is to authors and agents. `base_color` is the
+  single-scattering albedo and `emissive` the light given off per metre, as other engines read
+  them. `MaterialOutput` gained `density`, so **every material module's text and hash changed:
+  a PSO payload cooked before this WP must be cooked again.**
+- **One extinction for all channels.** Coloured extinction (a `vec3` density) is not built; the
+  albedo colours the scattered light.
+- **The integration is exact for a medium constant over a step**: the source
+  `albedo × density × light + emission` integrated against the step's transmittance,
+  `(S − S × T) / density`, and `S × step` where the medium is thinner than 1e-6 per metre. A
+  uniform medium marched in any number of steps gives the closed form.
+- **Samples take the finest level** (`textureSampleLevel(.., 0.0)`): a compute stage has no
+  screen differences. The surface's differences are zero. Textures are 2D only; a 3D noise
+  texture parameter waits for 3D texture parameters.
+- **`material.tex_coord` is the point's x and z** in the view's world space, so a 2D noise or
+  coverage map can be laid over the ground without a node of its own.
+- **A volume module's group 3 is visible to every stage** (`volume_material_layout_desc`), so
+  the compute stage can read it; no other domain's layouts or records changed.
+- **`standard.volume` dispatches while a material compiles or after it failed**, as
+  `standard.terrain` draws (MAT-D3), and for no material at all: a uniform grey medium, density
+  0.02 per metre.
+- **Not checked against the surface cost limits**, as terrain and post materials are not.
+
+Still open:
+- The consumer: environment's volumetric fog (ENV-05) and clouds register stages and dispatch
+  volume materials; nothing in the engine does yet. Its froxel layout, lighting and temporal
+  blend are environment's.
+- Person check: run `cargo test -p euc_materials --test volume` on real GPU hardware; here it ran
+  on lavapipe only.
+- Coloured extinction; 3D texture parameters for noise; a phase function in the domain (the
+  caller's light term carries it now); `mat_permutation_report`'s volume count.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-17 Post-process domain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** Post-process materials: a full-screen fragment over the scene colour and depth that
-[post-upscaling](../../modules/rendering/post-upscaling.md)'s stack draws at a named point, with
-a standard pass-through material and its own permutation budget. Split from MAT-10.
+**Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
+the view becomes, from the scene's colour and depth there and around it; post draws the effects
+a view's stack names, in order, over its HDR image before the exposure and the grade, each at
+the weight its post volumes give it. Split from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the post-upscaling row of Integration
-points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for post-upscaling, and the Done paragraphs for
+the decal and particle domains (the decal domain is the pattern: one pipeline a module, no
+caller WGSL). Post's module spec: the pass order, `PostVolume`, and POST-09's Built paragraph
+(how a view's stack is blended). `euc_materials/src/shader.rs` (`DECAL_TEMPLATE_WGSL`,
+`decal_pipeline`), `compile.rs` (module assembly, `domain_reads`), the decal parts of
+`runtime.rs`; `euc_post/src/feature.rs` (`build`, from the bloom composite to the tonemap),
+`stack.rs`, `volume.rs`.
+
+**Change.**
+- `euc_materials`: `src/post.rs` (new: `PostDraw`, the group 1 and group 2 layouts, the
+  frame block, the CPU twin); `graph.rs` (`PostProcess` built and caller-drawn, the nodes
+  `material.scene_color`, `material.scene_depth` and `material.screen`); `compile.rs` (the
+  nodes, the module, the outputs read); `shader.rs` (`POST_TEMPLATE_WGSL`, `post_pipeline`);
+  `material.rs` (`standard_post_material`); `runtime.rs` (one pipeline a module,
+  `post_draw`, the manifest and `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`,
+  `feature.rs` (budget, report, gate and counters).
+- `euc_post`: depends on `euc_materials`; `stack.rs` (`PostStack::materials`, `PostMaterial`);
+  `volume.rs` (`PostOverrides::materials` and their blend); `feature.rs`
+  (`PostFeature::with_materials`, one pass a material).
+- `engine/layers.ron`: the peer edge `("euc_post", "euc_materials")`.
+- `materials-shaders.settings.ron`: `mat.post_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+// NodeOp gains SceneColor (input uv, outputs rgba, rgb, r, g, b, a), SceneDepth (input uv,
+// outputs linear, raw) and Screen (outputs size, texel): PostProcess only.
+// MaterialDomain gains is_caller_drawn(): Particle, Terrain and PostProcess.
+pub const STANDARD_POST: &str = "standard.post";
+pub fn standard_post_material() -> Material;
+pub const POST_TEMPLATE_WGSL: &str;
+pub const VS_POST: &str = "vs_material_post";
+pub const FS_POST: &str = "fs_material_post";
+pub const POST_FORMAT: Format = Format::Rgba16Float;
+
+pub mod post {
+    pub fn post_inputs_layout_desc() -> BindGroupLayoutDesc;   // group 1: colour, depth, sampler
+    pub fn post_frame_layout_desc() -> BindGroupLayoutDesc;    // group 2: the frame block
+    pub const POST_FRAME_BYTES: u64 = 16;
+    pub fn post_frame_bytes(weight: f32) -> [u8; 16];
+    pub struct PostDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup }
+    pub mod twin { blend, SKY_DEPTH_M }
+}
+pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts) -> PsoRecord;
+
+impl MaterialRuntime {
+    /// The pipeline and group 3 of a PostProcess instance this frame, or None while it
+    /// compiles, when it failed, or when the id names no PostProcess instance.
+    pub fn post_draw(&mut self, material: MaterialId) -> Option<PostDraw>;
+}
+// MaterialCounters gains post_drawn, post_pending; MaterialSettings and PermutationReport
+// gain the post budget.
+
+// euc_post
+pub struct PostMaterial { pub material: MaterialId, pub weight: f32 }
+// PostStack gains materials: Vec<PostMaterial> (drawn in order); PostOverrides gains
+// materials: Option<Vec<PostMaterial>>.
+pub const MAX_POST_MATERIALS: usize = 8;
+impl PostFeature { pub fn with_materials(runtime: SharedRuntime) -> PostFeature; }
+```
+
+**Steps.**
+1. **What a PostProcess graph is.** It says what one pixel of the view becomes.
+   `material.tex_coord` is the pixel's place on the screen (0 to 1, top left at 0);
+   `material.scene_color` reads the view's HDR there or at another uv, with no filtering
+   between levels; `material.scene_depth` reads the opaque scene's depth (`linear`, metres
+   along the view, or `raw`, the device value); `material.screen` gives the size in pixels and
+   one pixel in uv. `material.world_position` is the point the depth puts there and
+   `material.view_direction` the way back to the camera. The outputs read are `emissive` (the
+   new colour, linear, scene-referred) and `opacity` (how much of it replaces the scene).
+2. **The template and its twin.** `vs_material_post` draws one triangle over the target;
+   `fs_material_post` fills the surface, calls the material and writes `mat_post_blend(scene,
+   emissive, opacity, weight)`: `mix(scene, max(emissive, 0), saturate(opacity) ×
+   saturate(weight))`, the scene's alpha kept. Where the depth is the sky, the point is
+   `SKY_DEPTH_M` along the view ray. `post::twin` is the same sums.
+3. **Pipelines.** One pipeline a PostProcess module, `materials.<m>.post`: no vertex buffers,
+   no depth, one `Rgba16Float` target with no blend. Groups: the view, the inputs (group 1),
+   the frame block (group 2), the material (group 3). The module binds once its pipeline is
+   ready, as a decal's does.
+4. **No pass-through draw while compiling.** `standard.post` is the domain's standard
+   material and is cooked like any other, but a post material still compiling is skipped and
+   counted (`post_pending`): the image without the effect is what a pass-through draws, for a
+   full-screen pass. The prewarm gate counts a pending post material as a fallback frame.
+5. **Post.** `PostStack::materials` names the materials a view draws, each at a weight. Post
+   volumes blend them as they blend the rest (POST-09): a volume's materials fade in from
+   nothing by its weight, and a material already on the stack moves to the volume's weight.
+   The base stack's, then the volumes' by rising priority, keep their order; at most
+   `MAX_POST_MATERIALS` are drawn. `PostFeature::with_materials` draws each with weight above
+   zero as its own pass, `post.material.<i>`, after the lens effects and before the LUT and
+   the tonemap, at the output size; the capture stage `PreGrade` sees them. Without
+   `with_materials` nothing changes.
+6. **Budget and counters.** `mat.post_permutation_budget` (Int 4 to 64, default 32), the
+   report, the gate and the feature's counters (`post.drawn`, `post.pending`).
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_post_material_passes_the_scene_through`,
+`post_nodes_are_refused_outside_the_post_domain`, `post_reads_emissive_and_opacity_and_warns_on_the_rest`,
+`post_modules_have_no_scene_group_and_no_resolve`. In `post.rs`:
+`the_twin_constants_match_the_template`, `a_blend_is_the_scene_until_opacity_and_weight_bring_the_material_in`,
+`the_frame_block_holds_the_weight`. In `runtime.rs`: `post_permutations_count_against_their_budget`
+(the cook's records, budget and the pipeline's targets and groups). In `pso.rs`:
+`the_prewarm_gate_counts_a_pending_post_material`. `euc_post`, in `volume.rs`:
+`a_volume_fades_its_post_materials_in_by_weight`; in `tests/materials.rs` (on an adapter, where
+post draws them): `a_post_material_matches_the_twin_over_a_known_image`,
+`post_materials_draw_before_the_grade_in_order`, `scene_depth_reads_metres_and_the_sky`,
+`a_post_material_that_fails_draws_nothing_and_is_counted` and
+`without_materials_post_draws_as_before`.
+
+**Settings.** `mat.post_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials -p euc_post` and `cargo run -p xtask -- ci` pass,
+with the GPU tests run on an adapter.
+
+**Review.** The WGSL template and `post::twin` are the same sums. The cook's manifest equals
+the runtime's with a post material. Post without `with_materials`, or with an empty list, builds
+the same passes as before. No other module's text or hash changes (no `MaterialOutput` field is
+added).
+
+**Built (review).** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
+draws the materials) rather than a test file in `euc_materials`. Provisional on: nothing; every
+dependency is `done`. Choices the module specs leave open or that differ from their text, made
+here and for a person to confirm:
+- **Post owns the pass; the materials crate owns the shader.** `euc_post` depends on
+  `euc_materials` (a new peer edge, as the terrain feature and VFX depend on it) and asks the
+  runtime for each material's pipeline and group 3 with `post_draw`. The domain needs no caller
+  WGSL and no stage registry: every post module has one pipeline, so the cook needs nothing from
+  post to list it.
+- **One point in the chain: before the exposure and the grade**, after TAA, depth of field,
+  motion blur, bloom and the lens effects, in linear scene-referred HDR at the output size. That
+  is where most screen effects want to read colour (outlines, fog tints, scan effects,
+  desaturation); a point after the tonemap (display-referred) and one before bloom are not built.
+- **The outputs read are `emissive` and `opacity`**, so `MaterialOutput` gains no field and no
+  other module's text or hash changes. The draw blends `mix(scene, emissive, opacity × weight)`.
+- **Skipped, not passed through, while compiling.** A pending or failed post material draws
+  nothing (`post_pending`), which is the image `standard.post` would draw, without a full-screen
+  pass. `standard.post` exists as the domain's standard material and the starting graph; it is
+  cooked like any material but is not a runtime fallback (MAT-D3 asks for a fallback that draws
+  something; here drawing nothing is that). The prewarm gate counts a pending post material as
+  a fallback frame.
+- **Post volumes carry materials.** `PostOverrides::materials` fades a volume's materials in
+  from nothing by its weight, after the stack's own, and moves one already on the stack to its
+  weight, as POST-09 blends every other effect that is off. A camera's overrides apply at full
+  weight. At most `MAX_POST_MATERIALS` (8) with weight are drawn a view.
+- **The sky's depth is 1,000 km** (`post::twin::SKY_DEPTH_M`), so `scene_depth.linear` is a
+  finite number a fog or outline material can divide by; `raw` is 0 there.
+- **The depth is the opaque scene's**, read from the nearest texel (it may be at the render
+  size), unjittered by the material: its point and the colour's can differ by the TAA jitter.
+- **Post materials are not checked against the surface cost limits** (`mat.cost_samples_max`,
+  `mat.cost_alu_max`), as terrain materials are not: a full-screen pass wants its own numbers.
+
+Still open:
+- Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
+  (protected).
+- Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
+  on lavapipe only. The tests compare numbers with the twin; no golden image was added.
+- Person check: whether the competitive profile should refuse post materials, or a list of
+  them, as it refuses other effects; nothing refuses them now.
+- Post materials after the tonemap and before bloom; the view's exposure in a post material;
+  the `mat_permutation_report` schema's post count; `post_*` tools to set a view's materials.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-18 UI domain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** UI materials: a fragment over the UI's quads (uv, vertex colour, clip rectangle) that
-[ui-runtime](../../modules/gameplay/ui-runtime.md) draws at the `Ui` insertion point, unlit and
-blended, with a standard UI material and its own permutation budget. Split from MAT-10.
+**Goal.** A UI quad can be drawn by a material: an animated button, a dissolving icon, a
+gradient panel, a scan-line overlay. A Ui-domain graph says what one pixel of a quad looks
+like from its uv, its tint and the material's parameters; the UI renderer draws a material
+quad in its place in the draw list, clipped like any other, unlit and blended like any other.
+Split from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the ui-runtime row of Integration points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for ui-runtime, and the Done paragraphs for the
+particle and post-process domains. UI's module spec: the renderer integration and the colour
+rules (draw-list colours are straight-alpha sRGB; linear on sRGB and float targets; white at
+the paper white on scRGB). `euc_ui/src/gpu.rs` (instances, batches, `UiDraw::record`) and
+`ui.wgsl`; `euc_ui_core/src/draw.rs` and `raster.rs`.
+
+**Change.**
+- `euc_materials`: `src/ui.rs` (new: the UI domain's contract with the UI renderer: its three
+  layouts, the instance layout, `UiMaterialDraw`, the CPU twin); `graph.rs` (`Ui` built and
+  caller-drawn; `material.vertex_color` reads the quad's tint); `compile.rs` (the module: a
+  private `u_view`, the outputs read); `shader.rs` (`UI_TEMPLATE_WGSL`, `ui_pipeline`);
+  `material.rs` (`standard_ui_material`); `runtime.rs` (UI targets, one pipeline a module and
+  target, `ui_draw`, the manifest and `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`,
+  `feature.rs` (budget, report, gate and counters).
+- `euc_ui_core`: `DrawCmd::Material`; the CPU rasteriser draws its tint.
+- `euc_ui`: depends on `euc_materials` (layer 4 on layer 3, no peer edge); `gpu.rs` takes its
+  layouts and instance layout from `euc_materials::ui`, gives material quads their own batches
+  and draws them with the material's pipeline; `UiRenderer::set_materials`,
+  `UiFeature::with_materials`.
+- `materials-shaders.settings.ron`: `mat.ui_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+pub const STANDARD_UI: &str = "standard.ui";
+pub fn standard_ui_material() -> Material;
+pub const UI_TEMPLATE_WGSL: &str;
+pub const VS_UI: &str = "vs_material_ui";
+pub const FS_UI: &str = "fs_material_ui";
+pub mod ui {
+    pub const UI_INSTANCE_BYTES: u64 = 112;
+    pub fn ui_instance_layout() -> VertexBufferLayout;
+    pub fn ui_globals_layout_desc() -> BindGroupLayoutDesc;   // group 0
+    pub fn ui_textures_layout_desc() -> BindGroupLayoutDesc;  // group 1 (the UI's own)
+    pub fn ui_depth_layout_desc() -> BindGroupLayoutDesc;     // group 2 (the UI's own)
+    pub struct UiMaterialDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup }
+    pub mod twin { srgb_decode, srgb_encode, shade }
+}
+pub fn ui_pipeline(label: &str, compiled: &CompiledGraph, format: Format) -> PsoRecord;
+impl MaterialRuntime {
+    pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError>;
+    pub fn ui_draw(&mut self, material: MaterialId, format: Format) -> Option<UiMaterialDraw>;
+}
+impl PsoCook { pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError>; }
+// MaterialCounters gains ui_targets, ui_drawn, ui_pending; settings and the report gain the
+// UI budget.
+
+// euc_ui_core
+DrawCmd::Material { rect: Rect, material: u32, uv: Rect, tint: Color }
+// euc_ui
+impl UiRenderer { pub fn set_materials(&mut self, runtime: SharedRuntime) -> Result<(), UiRenderError>; }
+impl UiFeature { pub fn with_materials(self, runtime: SharedRuntime) -> UiFeature; }
+```
+
+**Steps.**
+1. **What a Ui graph is.** It shades one pixel of a quad. `material.tex_coord` is the quad's
+   uv (its `uv` rect laid over it), `material.vertex_color` its tint (linear, straight alpha),
+   `material.world_position` the pixel in target pixels. The outputs read are `base_color`
+   (linear) and `opacity`. UI is unlit: no normal, no light, no time from the UI.
+2. **The contract with the UI renderer.** A material quad is an instance in the UI's own
+   format (seven `vec4`s: rect, uv rect, the region inside the clip, tint, unused, kind,
+   occluder), and its pipeline has the UI's groups 0 to 2, so the UI's bound groups stay bound
+   when it switches to a material pipeline and only group 3 changes. The materials crate owns
+   these layouts; the UI renderer takes them from it.
+3. **The template and its twin.** `vs_material_ui` covers the quad's region;
+   `fs_material_ui` fills the surface, calls the material and writes `base_color` and
+   `opacity` as the UI writes a colour: linear (times the white) on sRGB and float targets,
+   sRGB-encoded on plain `Unorm` ones, straight alpha, alpha-blended. `ui::twin::shade` is the
+   same sums.
+4. **Targets.** A UI renderer registers its target's format (`add_ui_target`); each Ui module
+   gets one pipeline for each format, `materials.<m>.ui.<format>`. The cook takes the same
+   formats.
+5. **Drawing.** `ui_draw(material, format)` gives the pipeline and group 3 once the pipeline
+   is ready; while it compiles, the quad draws nothing and `ui_pending` counts it (as post
+   materials, MAT-17). A material quad batches only with quads of the same material.
+6. **Budget and counters.** `mat.ui_permutation_budget` (permutations times targets, Int 4 to
+   64, default 32), the report, the gate and the feature's counters.
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_ui_material_reads_its_image_and_tint`,
+`ui_reads_base_color_and_opacity_and_warns_on_the_rest`, `ui_modules_bind_no_view`. In `ui.rs`:
+`the_twin_matches_the_template`, `shade_writes_linear_or_srgb_as_the_ui_does`. In
+`runtime.rs`: `ui_permutations_count_once_a_target_against_their_budget`. In `pso.rs`:
+`the_prewarm_gate_counts_a_pending_ui_material`. `euc_ui_core`, in `raster.rs`:
+`a_material_quad_rasterises_as_its_tint`. `euc_ui`, in `tests/materials.rs` (on an adapter):
+`a_ui_material_matches_the_twin_on_srgb_and_unorm_targets`,
+`a_material_quad_is_clipped_and_drawn_in_list_order`,
+`a_ui_material_that_fails_draws_nothing_and_is_counted`, and
+`the_ui_and_materials_share_the_ui_layouts`.
+
+**Settings.** `mat.ui_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials -p euc_ui -p euc_ui_core` and `cargo run -p xtask --
+ci` pass, with the GPU tests run on an adapter.
+
+**Review.** The WGSL template and `ui::twin` are the same sums, and the UI's own colour rules.
+A UI without material quads draws exactly as before. No other module's text or hash changes.
+
+**Built (review).** As above. Provisional on: MAT-17 (review), whose post-process domain this
+extends (`is_caller_drawn`, the counters' pattern). Choices the module specs leave open or that
+differ from their text, made here and for a person to confirm:
+- **The UI renderer owns the pass; the materials crate owns the shader and the contract.** A
+  material quad is an instance in the UI's own format and its pipeline has the UI's groups 0 to
+  2, so a run of material quads switches only the pipeline and group 3. `euc_materials::ui`
+  defines those layouts; `euc_ui` builds the same ones (`layout_descs`, `instance_layout`), and
+  `the_ui_and_materials_share_the_ui_layouts` holds the two together.
+- **Behind `euc_ui`'s `materials` feature, off by default.** A 2D client must link no material
+  system (KERN-16, `xtask check-server`'s lean rows), so `euc_ui` depends on `euc_materials`
+  only with the feature (layer 4 on layer 3: no peer edge). Without it, or without
+  `set_materials`, a material quad draws its tint, as the CPU rasteriser does. Two CI steps
+  build and test the feature (`clippy ui materials`, `test ui materials` in
+  `engine/ci/pre-merge.ron`), since no workspace crate turns it on.
+- **A UI module binds no view.** UI pipelines draw outside the 3D renderer too (straight into a
+  swapchain), and group 0 is the UI's globals: a UI module's `u_view` is a private, zero
+  variable, so the shared helpers compile. `material.time` reads 0 in the UI domain; a material
+  animates through its parameters (`set_parameter`) until the UI has a clock to hand over.
+- **The outputs read are `base_color` and `opacity`**, written as the UI writes a colour: linear
+  times the white on sRGB and float targets, sRGB-encoded on plain `Unorm` ones, straight alpha,
+  alpha-blended. `material.vertex_color` is the quad's tint, linear. `MaterialOutput` is
+  unchanged, so no other module's hash changed.
+- **One pipeline a module and target format**, registered by each UI renderer
+  (`add_ui_target`); `mat.ui_permutation_budget` counts permutations times formats.
+- **Skipped while compiling**, as post materials are: a material quad whose pipeline is not
+  ready draws nothing and counts `ui_pending`, which the prewarm gate counts as a fallback.
+  `standard.ui` (an image times the tint) is the domain's standard material and starting graph.
+- **Material quads do not hide behind the scene.** A world-layer run's `DrawCmd::Occlude` test
+  is the UI's own shader's; material quads in it draw in front.
+
+Still open:
+- Person check: run `cargo test -p euc_ui --features materials --test materials` on real GPU
+  hardware; here it ran on lavapipe only. The tests compare bytes with the twin; no golden
+  image was added.
+- Person check: the two new CI steps in `engine/ci/pre-merge.ron`.
+- The game client does not turn the feature on or hand its runtime to `UiFeature`; a 3D game
+  that wants UI materials does both. A UI clock for `material.time`; occlusion for material
+  quads; `mat_permutation_report`'s UI count; material quads from `.mui` templates and style
+  sheets.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-11 Layered BSDF and character shading models
 
@@ -617,7 +1056,7 @@ They passed 30 runs in a row. With the fix, `pso_cook` passed 200 of 200 paralle
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MAT-07 | todo |
+| P4m | S | MAT-07 | review |
 
 **Goal.** A failed decal upload loses nothing: the next successful frame uploads every slot not yet
 written, and the dirty list is bounded by the slot count. Today `update_decals` takes the dirty list
@@ -638,6 +1077,8 @@ path; `decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` calls on 10 
 leave at most 10 entries).
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (decals).
+
+**Built (review).** The decal upload loop is `upload_decal_records(table, full, origin, write)`, over a writer closure. On a failed write the slots not yet written are marked dirty again, so the next frame retries them. `DecalGpu` has a `needs_full` flag, set when the buffer is made or the origin moves and cleared only after a full upload succeeds, in place of setting `origin` at creation; `sync_decal_records` reads and clears it, and `update_decals` calls it. The dirty `Vec` holds each slot once, with a per-slot dirty bit, so it never outgrows the slots. Tests: `runtime::tests::a_failed_decal_upload_retries_every_unwritten_slot` (the growth path through `sync_decal_records` and the flag: a failed full upload keeps it set, and with the re-marks dropped the next upload is still full and leaves no slot at zero, which fails if the flag is ignored; then the incremental path failing its second of three ranges) and `decal::tests::decal_dirty_list_is_bounded_by_the_slots` (10,000 `set_fade` and `set` calls on 10 decals leave 10 entries).
 
 ### MAT-20 Terrain layer maps from assets and a material per layer
 

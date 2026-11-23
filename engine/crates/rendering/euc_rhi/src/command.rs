@@ -389,6 +389,9 @@ pub struct CommandEncoder {
     /// The staging ring's frame at the first `copy_from_staging`.
     staging_frame: Option<u64>,
     passes: Vec<PassMark>,
+    /// Readback buffers (`MAP_READ`) it writes, which `Queue::submit` checks against the
+    /// in-place reads outstanding then (RHI-27).
+    mapped_writes: Vec<wgpu::Buffer>,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -399,6 +402,8 @@ pub struct CommandList {
     /// The staging frame its copies read; `Queue::submit` refuses it in a later frame.
     pub(crate) staging_frame: Option<u64>,
     pub(crate) passes: Vec<PassMark>,
+    /// Readback buffers it writes (RHI-27).
+    pub(crate) mapped_writes: Vec<wgpu::Buffer>,
 }
 
 impl CommandList {
@@ -440,7 +445,28 @@ impl CommandEncoder {
             stats: EncoderStats::default(),
             staging_frame: None,
             passes: Vec::new(),
+            mapped_writes: Vec::new(),
         }
+    }
+
+    /// Whether a command may write `raw` (RHI-27): not while an in-place read of it is
+    /// outstanding, which would fail the whole submit. Refused, it is logged as `EncoderState`
+    /// and the command skipped; allowed, a readback buffer is noted for the submit's own check.
+    fn writable(&mut self, raw: &wgpu::Buffer, what: &str) -> bool {
+        if !raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
+            return true;
+        }
+        if self.device.reading_in_place(raw) {
+            self.report(
+                ValidationKind::EncoderState,
+                format!("{what} writes a buffer with an in-place read outstanding; take or drop the read first"),
+            );
+            return false;
+        }
+        if !self.mapped_writes.contains(raw) {
+            self.mapped_writes.push(raw.clone());
+        }
+        true
     }
 
     pub fn device(&self) -> &Device {
@@ -1350,6 +1376,9 @@ impl CommandEncoder {
             );
             return;
         }
+        if !self.writable(&dst_raw, "copy_buffer") {
+            return;
+        }
         self.stats.copies += 1;
         self.raw
             .copy_buffer_to_buffer(&src_raw, src_offset, &dst_raw, dst_offset, size);
@@ -1404,6 +1433,9 @@ impl CommandEncoder {
             );
             return;
         };
+        if !self.writable(&buffer, "copy_texture_to_buffer") {
+            return;
+        }
         self.stats.copies += 1;
         self.raw.copy_texture_to_buffer(
             raw_image(&texture, region),
@@ -1474,6 +1506,9 @@ impl CommandEncoder {
         ) {
             return;
         }
+        if !self.writable(&raw, "clear_buffer") {
+            return;
+        }
         self.stats.copies += 1;
         self.raw.clear_buffer(&raw, offset, size);
     }
@@ -1520,7 +1555,12 @@ impl CommandEncoder {
             return;
         };
         let size = src.copy_size();
-        if !dst_offset.is_multiple_of(4) || dst_offset + size > dst_raw.size() {
+        // Checked (RHI-28): an offset near `u64::MAX` is refused, not wrapped.
+        if !dst_offset.is_multiple_of(4)
+            || dst_offset
+                .checked_add(size)
+                .is_none_or(|end| end > dst_raw.size())
+        {
             self.report(
                 ValidationKind::EncoderState,
                 format!(
@@ -1529,6 +1569,9 @@ impl CommandEncoder {
                     dst_raw.size()
                 ),
             );
+            return;
+        }
+        if !self.writable(&dst_raw, "copy_from_staging") {
             return;
         }
         self.staging_frame.get_or_insert(src.frame());
@@ -1743,6 +1786,7 @@ impl CommandEncoder {
             queue,
             staging_frame,
             passes,
+            mapped_writes,
             ..
         } = self;
         CommandList {
@@ -1751,6 +1795,7 @@ impl CommandEncoder {
             stats,
             staging_frame,
             passes,
+            mapped_writes,
         }
     }
 

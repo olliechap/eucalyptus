@@ -13,9 +13,9 @@
 //! Glass draws before later translucent features, such as particles, by feature order: the
 //! renderer adds this feature before any a game adds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use euc_math::Vec3;
 use euc_rhi::{
@@ -31,7 +31,7 @@ use crate::deferred::{
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
 use crate::forward_light::{forward_light_layout_entries, ForwardLightReads};
-use crate::graph::{BufferRead, InsertionPoint, PassKind, RenderGraph};
+use crate::graph::{BufferRead, InsertionPoint, PassBuilder, PassContext, PassKind, RenderGraph};
 use crate::math::Mat4Ext;
 use crate::scene::{
     GpuScene, InstanceId, MaterialId, FLAG_HIDDEN, FLAG_MIRRORED, MATERIAL_FLAG_TRANSLUCENT,
@@ -120,7 +120,7 @@ pub fn order(
 }
 
 /// What decides whether two sorted items can share one instanced draw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DrawKey {
     /// The registered material, or `None` for the default pipelines.
     pub source: Option<MaterialId>,
@@ -140,6 +140,214 @@ pub fn runs(keys: &[DrawKey]) -> Vec<(usize, usize)> {
         let mut end = start + 1;
         if !keys[start].two_sided {
             while end < keys.len() && keys[end] == keys[start] {
+                end += 1;
+            }
+        }
+        out.push((start, end - start));
+        start = end;
+    }
+    out
+}
+
+/// The graph name the translucency queue's users declare (REND-14): a feature that submits
+/// declares [`UseKind::Modify`] on it at [`InsertionPoint::Translucency`], and
+/// [`TranslucencyFeature`], which draws the queue, declares [`UseKind::Read`], so every
+/// submitter builds first. It names no graph resource.
+pub const TRANSLUCENT_QUEUE: &str = "renderer.translucent_queue";
+
+/// Where an item draws relative to the others: every `Before` item, then the sorted items back
+/// to front, then every `After` item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TranslucentLayer {
+    /// Before anything sorted: surfaces a distance key cannot order, such as water.
+    Before,
+    /// Sorted back to front by [`TranslucentItem::depth`].
+    Sorted,
+    /// After everything sorted: a low-resolution or order-independent composite.
+    After,
+}
+
+/// How the queue measures an item's depth, the same for every source: the squared distance from
+/// the eye in a perspective view, the view depth in an orthographic one ([`order`]'s key).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SortView {
+    /// The eye, relative to the scene origin.
+    pub eye: Vec3,
+    /// The view's forward direction (−Z of its rotation).
+    pub forward: Vec3,
+    pub orthographic: bool,
+}
+
+impl SortView {
+    pub fn new(view: &View, scene: &GpuScene) -> Self {
+        Self {
+            eye: view.position.relative_to(scene.origin()),
+            forward: view.rotation.rotate(Vec3::new(0.0, 0.0, -1.0)),
+            orthographic: matches!(view.projection, Projection::Orthographic { .. }),
+        }
+    }
+
+    /// The key of an object whose centre (relative to the scene origin) is `centre`: larger
+    /// draws first.
+    pub fn depth(&self, centre: Vec3) -> f32 {
+        let d = centre - self.eye;
+        if self.orthographic {
+            d.dot(self.forward)
+        } else {
+            d.dot(d)
+        }
+    }
+}
+
+/// One object a source asks the queue to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TranslucentItem {
+    pub layer: TranslucentLayer,
+    /// [`SortView::depth`] of the object's centre; ignored in the `Before` and `After` layers.
+    pub depth: f32,
+    /// Breaks ties, lower first: an [`InstanceId::to_bits`], an emitter's id, or a fixed
+    /// layer's order.
+    pub tie: u64,
+    /// Adjacent items of one source with the same `Some` batch are recorded as one span.
+    pub batch: Option<u64>,
+    /// Handed back to the source's recorder.
+    pub payload: u32,
+}
+
+/// Records one span of a source's items: their payloads, in queue order, inside the queue's
+/// render pass (`scene.hdr` loaded, `gbuffer.depth` read-only). It sets every pipeline and bind
+/// group it draws with.
+pub type TranslucentRecorder = Box<dyn FnMut(&mut PassContext<'_>, &[u32]) + Send>;
+
+/// Declares a source's reads in the queue's pass, at graph compile time, and returns its
+/// recorder.
+pub type TranslucentSetup =
+    Box<dyn FnOnce(&mut PassBuilder<'_>) -> TranslucentRecorder + Send + 'static>;
+
+/// Hands a source its spans before the queue's pass is added (VFX-26): the payloads of each
+/// span, in draw order. Called in the queue feature's build, so a source can lay out work its
+/// own earlier passes do at execute time; never called when the queue is not drawn.
+pub type TranslucentOrdered = Box<dyn FnOnce(&[Vec<u32>]) + Send + 'static>;
+
+/// What one feature submitted for a view.
+pub struct TranslucentSource {
+    pub name: &'static str,
+    pub setup: TranslucentSetup,
+    pub items: Vec<TranslucentItem>,
+    /// Told the source's spans before its recorder runs ([`TranslucentQueue::submit_ordered`]).
+    pub ordered: Option<TranslucentOrdered>,
+}
+
+/// A view's translucency queue (REND-14), reached through [`BuildContext::translucent`]. The
+/// renderer empties it before each view's features build; [`TranslucencyFeature`] takes what
+/// was submitted, orders it with [`queue_order`] and records it in one pass.
+#[derive(Default)]
+pub struct TranslucentQueue {
+    sources: Mutex<Vec<TranslucentSource>>,
+}
+
+impl TranslucentQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Submits `items` drawn by the recorder `setup` returns. Nothing is kept for no items.
+    pub fn submit(&self, name: &'static str, setup: TranslucentSetup, items: Vec<TranslucentItem>) {
+        self.push(name, setup, items, None);
+    }
+
+    /// As [`TranslucentQueue::submit`], and `ordered` is told the source's spans (their
+    /// payloads, in draw order) when the queue is ordered, before any pass runs.
+    pub fn submit_ordered(
+        &self,
+        name: &'static str,
+        setup: TranslucentSetup,
+        items: Vec<TranslucentItem>,
+        ordered: TranslucentOrdered,
+    ) {
+        self.push(name, setup, items, Some(ordered));
+    }
+
+    fn push(
+        &self,
+        name: &'static str,
+        setup: TranslucentSetup,
+        items: Vec<TranslucentItem>,
+        ordered: Option<TranslucentOrdered>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        self.lock().push(TranslucentSource {
+            name,
+            setup,
+            items,
+            ordered,
+        });
+    }
+
+    /// Items submitted and not yet taken.
+    pub fn len(&self) -> usize {
+        self.lock().iter().map(|s| s.items.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Takes every source submitted so far, in submission order.
+    pub fn take(&self) -> Vec<TranslucentSource> {
+        std::mem::take(&mut *self.lock())
+    }
+
+    /// Drops what is left and returns how many items that was.
+    pub(crate) fn clear(&self) -> usize {
+        self.take().iter().map(|s| s.items.len()).sum()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<TranslucentSource>> {
+        self.sources.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// The queue's draw order over `(source index, item)` pairs: by layer; in
+/// [`TranslucentLayer::Sorted`] by depth, largest first; then by tie, lower first; then by
+/// source index, then by position in `items`. Returns positions in `items`.
+pub fn queue_order(items: &[(usize, TranslucentItem)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (sa, ia) = items[a];
+        let (sb, ib) = items[b];
+        let depth = if ia.layer == TranslucentLayer::Sorted && ib.layer == TranslucentLayer::Sorted
+        {
+            ib.depth.total_cmp(&ia.depth)
+        } else {
+            std::cmp::Ordering::Equal
+        };
+        ia.layer
+            .cmp(&ib.layer)
+            .then(depth)
+            .then(ia.tie.cmp(&ib.tie))
+            .then(sa.cmp(&sb))
+            .then(a.cmp(&b))
+    });
+    order
+}
+
+/// Spans of `order` (positions in it, `(start, len)`) recorded together: adjacent items of one
+/// source with the same `Some` batch. An item without a batch is a span of its own.
+pub fn queue_spans(items: &[(usize, TranslucentItem)], order: &[usize]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < order.len() {
+        let (source, first) = items[order[start]];
+        let mut end = start + 1;
+        if let Some(batch) = first.batch {
+            while end < order.len() {
+                let (s, item) = items[order[end]];
+                if s != source || item.batch != Some(batch) {
+                    break;
+                }
                 end += 1;
             }
         }
@@ -234,6 +442,7 @@ pub mod twin {
     }
 }
 
+#[derive(Clone, Copy)]
 struct TranslucentGpu {
     fallback: BinPipelines,
     /// The default pipelines' back faces, drawn first for two-sided materials (REND-16).
@@ -252,6 +461,9 @@ pub struct TranslucencyFeature {
     fallback: u64,
     culled: u64,
     draws: u64,
+    queue_items: u64,
+    queue_sources: u64,
+    queue_spans: u64,
     /// Views this frame whose pass bound a published `forward.view_light`; counted in setup.
     forward_lit: Arc<AtomicU64>,
 }
@@ -262,18 +474,245 @@ impl TranslucencyFeature {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Culls and sorts this view's translucent instances, writes their list and returns them as
+    /// the queue's source 0, with whether each draws its back faces too. A span of glass items
+    /// is a run of its sorted list: the queue's order restricted to glass is [`order`]'s.
+    fn glass(
+        &mut self,
+        gpu: TranslucentGpu,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+    ) -> Option<(TranslucentSource, Vec<bool>)> {
+        let scene: &GpuScene = ctx.scene;
+        let sort = SortView::new(view, scene);
+        let planes = view.view_proj(scene.origin()).frustum_planes();
+        let mut items = Vec::new();
+        let mut info = BTreeMap::new();
+        for (slot, geometry, flags) in scene.draw_items() {
+            if flags & FLAG_HIDDEN != 0 {
+                continue;
+            }
+            let Some(material) = scene.slot_material(slot) else {
+                continue;
+            };
+            if scene.uploaded_material_flags(material) & MATERIAL_FLAG_TRANSLUCENT == 0 {
+                continue;
+            }
+            let Some(range) = scene.meshes().lod_range(geometry, 0) else {
+                continue;
+            };
+            let (Some((centre, radius)), Some(id)) =
+                (scene.slot_bounds(slot), scene.slot_instance(slot))
+            else {
+                continue;
+            };
+            let bin = bin_of(range.skinned, flags & FLAG_MIRRORED != 0, false);
+            let mesh = (range.first_index, range.index_count, range.base_vertex);
+            info.insert(slot, (material, bin, mesh));
+            items.push(SortItem {
+                slot,
+                id,
+                centre,
+                radius,
+            });
+        }
+        self.culled += order(
+            sort.eye,
+            sort.forward,
+            sort.orthographic,
+            &planes,
+            &mut items,
+        ) as u64;
+        if items.is_empty() {
+            return None;
+        }
+        let keys: Vec<DrawKey> = items
+            .iter()
+            .map(|item| {
+                let (material, bin, mesh) = info[&item.slot];
+                let draw = scene.translucent_draw(material);
+                // A default material's flag; a registered draw says it with its back faces.
+                let two_sided = match draw {
+                    Some(d) => d.back_faces.is_some(),
+                    None => scene.uploaded_material_flags(material) & MATERIAL_FLAG_TWO_SIDED != 0,
+                };
+                DrawKey {
+                    source: draw.map(|_| material),
+                    two_sided,
+                    bin,
+                    mesh,
+                }
+            })
+            .collect();
+        let draws: Vec<ItemDraw> = keys
+            .iter()
+            .map(|key| {
+                let draw = key.source.and_then(|m| scene.translucent_draw(m));
+                ItemDraw {
+                    pipelines: draw.map_or(gpu.fallback, |d| d.pipelines),
+                    back_faces: match draw {
+                        Some(d) => d.back_faces,
+                        None => key.two_sided.then_some(gpu.fallback_back),
+                    },
+                    group: draw.map(|d| d.bind_group),
+                    bin: key.bin,
+                    mesh: key.mesh,
+                }
+            })
+            .collect();
+        // One batch per distinct one-sided key, so adjacent equal keys merge as `runs` merges
+        // them; a two-sided instance draws back then front faces, alone.
+        let mut batches: HashMap<DrawKey, u64> = HashMap::new();
+        let queued: Vec<TranslucentItem> = items
+            .iter()
+            .zip(&keys)
+            .enumerate()
+            .map(|(i, (item, key))| {
+                let next = batches.len() as u64;
+                TranslucentItem {
+                    layer: TranslucentLayer::Sorted,
+                    depth: sort.depth(item.centre),
+                    tie: item.id.to_bits(),
+                    batch: (!key.two_sided).then(|| *batches.entry(*key).or_insert(next)),
+                    payload: i as u32,
+                }
+            })
+            .collect();
+        self.instances += items.len() as u64;
+        self.fallback += keys.iter().filter(|k| k.source.is_none()).count() as u64;
+
+        // This view's list buffer, grown to the next power of two.
+        let device = ctx.device;
+        let needed = (items.len() as u32).next_power_of_two().max(64);
+        let entry = self.lists.get(&view.id).copied();
+        let buffer = match entry {
+            Some((buffer, capacity, _)) if capacity >= needed => buffer,
+            _ => {
+                if let Some((old, _, _)) = entry {
+                    device.destroy_buffer(old);
+                }
+                let Ok(buffer) = device.create_buffer(&BufferDesc::new(
+                    format!("renderer.translucent_list{}", view.id.0),
+                    needed as u64 * 4,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                )) else {
+                    self.lists.remove(&view.id);
+                    return None;
+                };
+                buffer
+            }
+        };
+        let capacity = entry.map_or(needed, |(_, c, _)| c.max(needed));
+        self.lists.insert(view.id, (buffer, capacity, ctx.frame));
+        let bytes: Vec<u8> = items.iter().flat_map(|i| i.slot.to_le_bytes()).collect();
+        if device.write_buffer(buffer, 0, &bytes).is_err() {
+            return None;
+        }
+        graph.import_buffer(TRANSLUCENT_LIST, buffer, AccessScope::COPY_DST);
+
+        let scene_group = ctx.scene_group;
+        let view_layout = ctx.view_layout;
+        let layout = gpu.layout;
+        let bindings = scene.forward_bindings();
+        let forward_lit = Arc::clone(&self.forward_lit);
+        let vertices = [
+            scene.meshes().static_vertices(),
+            scene.meshes().skinned_vertices(),
+        ];
+        let indices = scene.meshes().indices();
+        let back: Vec<bool> = draws.iter().map(|d| d.back_faces.is_some()).collect();
+        let setup: TranslucentSetup = Box::new(move |pass: &mut PassBuilder<'_>| {
+            let list = pass
+                .buffer(TRANSLUCENT_LIST)
+                .map(|b| pass.read_buffer(b, BufferRead::Storage));
+            let reads = ForwardLightReads::declare(pass);
+            if reads.published() {
+                forward_lit.fetch_add(1, Ordering::Relaxed);
+            }
+            let mut entries: Option<Vec<BindGroupEntry>> = None;
+            Box::new(move |ctx: &mut PassContext<'_>, span: &[u32]| {
+                let (Some(&first), Some(view)) = (span.first(), ctx.view_uniforms()) else {
+                    return;
+                };
+                if entries.is_none() {
+                    let Some(list) = list.and_then(|b| ctx.buffer(b)) else {
+                        return;
+                    };
+                    let mut e = vec![BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::buffer(list),
+                    }];
+                    e.extend(reads.entries(ctx, &bindings));
+                    entries = Some(e);
+                }
+                let Some(entries) = &entries else { return };
+                // A span is `first..first + len` of the sorted list.
+                debug_assert!(span.windows(2).all(|w| w[1] == w[0] + 1));
+                let run = draws[first as usize];
+                let bin = run.bin as usize;
+                let passes = run
+                    .back_faces
+                    .map(|b| b[bin])
+                    .into_iter()
+                    .chain([run.pipelines[bin]]);
+                for pipeline in passes {
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "renderer.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view)],
+                        ),
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc {
+                            label: "renderer.translucent".into(),
+                            layout,
+                            entries: entries.clone(),
+                        },
+                    );
+                    if let Some(group) = run.group {
+                        ctx.encoder.set_bind_group(3, group);
+                    }
+                    ctx.encoder
+                        .set_vertex_buffer(0, vertices[bin_is_skinned(run.bin) as usize], 0);
+                    ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                    let (first_index, index_count, base_vertex) = run.mesh;
+                    ctx.encoder.draw_indexed(
+                        index_count,
+                        span.len() as u32,
+                        first_index,
+                        base_vertex,
+                        first,
+                    );
+                }
+            })
+        });
+        Some((
+            TranslucentSource {
+                name: Self::NAME,
+                setup,
+                items: queued,
+                ordered: None,
+            },
+            back,
+        ))
+    }
 }
 
-/// One instanced draw of the pass.
+/// How one sorted translucent instance draws; a span draws as its first item does.
 #[derive(Clone, Copy, Debug)]
-struct Run {
+struct ItemDraw {
     pipelines: BinPipelines,
     back_faces: Option<BinPipelines>,
     group: Option<euc_rhi::BindGroup>,
     bin: u32,
     mesh: (u32, u32, i32),
-    first: u32,
-    count: u32,
 }
 
 impl RenderFeature for TranslucencyFeature {
@@ -286,6 +725,11 @@ impl RenderFeature for TranslucencyFeature {
         vec![
             ResourceUse::new(InsertionPoint::Translucency, SCENE_HDR, UseKind::Modify),
             ResourceUse::new(InsertionPoint::Translucency, GBUFFER_DEPTH, UseKind::Read),
+            ResourceUse::new(
+                InsertionPoint::Translucency,
+                TRANSLUCENT_QUEUE,
+                UseKind::Read,
+            ),
         ]
     }
 
@@ -349,6 +793,7 @@ impl RenderFeature for TranslucencyFeature {
         if self.frame != Some(ctx.frame) {
             self.frame = Some(ctx.frame);
             (self.instances, self.fallback, self.culled, self.draws) = (0, 0, 0, 0);
+            (self.queue_items, self.queue_sources, self.queue_spans) = (0, 0, 0);
             self.forward_lit.store(0, Ordering::Relaxed);
             // Lists of views not built for two frames go.
             let device = ctx.device;
@@ -360,136 +805,64 @@ impl RenderFeature for TranslucencyFeature {
                 keep
             });
         }
-        let Some(gpu) = &self.gpu else { return };
+        let Some(gpu) = self.gpu else { return };
+        // Without a pass the queue's items stay, and the renderer counts them as late.
         if view.kind == ViewKind::Shadow
             || graph.texture(SCENE_HDR).is_none()
             || graph.texture(GBUFFER_DEPTH).is_none()
         {
             return;
         }
-        let scene: &GpuScene = ctx.scene;
-        let origin = scene.origin();
-        let eye = view.position.relative_to(origin);
-        let forward = view.rotation.rotate(Vec3::new(0.0, 0.0, -1.0));
-        let orthographic = matches!(view.projection, Projection::Orthographic { .. });
-        let planes = view.view_proj(origin).frustum_planes();
-        let mut items = Vec::new();
-        let mut info = BTreeMap::new();
-        for (slot, geometry, flags) in scene.draw_items() {
-            if flags & FLAG_HIDDEN != 0 {
-                continue;
-            }
-            let Some(material) = scene.slot_material(slot) else {
-                continue;
-            };
-            if scene.uploaded_material_flags(material) & MATERIAL_FLAG_TRANSLUCENT == 0 {
-                continue;
-            }
-            let Some(range) = scene.meshes().lod_range(geometry, 0) else {
-                continue;
-            };
-            let (Some((centre, radius)), Some(id)) =
-                (scene.slot_bounds(slot), scene.slot_instance(slot))
-            else {
-                continue;
-            };
-            let bin = bin_of(range.skinned, flags & FLAG_MIRRORED != 0, false);
-            let mesh = (range.first_index, range.index_count, range.base_vertex);
-            info.insert(slot, (material, bin, mesh));
-            items.push(SortItem {
-                slot,
-                id,
-                centre,
-                radius,
-            });
+        // Glass is source 0; every other source submitted before this feature built.
+        let mut sources = Vec::new();
+        let mut glass_back = Vec::new();
+        if let Some((glass, back)) = self.glass(gpu, view, graph, ctx) {
+            sources.push(glass);
+            glass_back = back;
         }
-        self.culled += order(eye, forward, orthographic, &planes, &mut items) as u64;
+        sources.extend(ctx.translucent.take());
+        let items: Vec<(usize, TranslucentItem)> = sources
+            .iter()
+            .enumerate()
+            .flat_map(|(s, source)| source.items.iter().map(move |&item| (s, item)))
+            .collect();
         if items.is_empty() {
             return;
         }
-        let keys: Vec<DrawKey> = items
-            .iter()
-            .map(|item| {
-                let (material, bin, mesh) = info[&item.slot];
-                let draw = scene.translucent_draw(material);
-                // A default material's flag; a registered draw says it with its back faces.
-                let two_sided = match draw {
-                    Some(d) => d.back_faces.is_some(),
-                    None => scene.uploaded_material_flags(material) & MATERIAL_FLAG_TWO_SIDED != 0,
-                };
-                DrawKey {
-                    source: draw.map(|_| material),
-                    two_sided,
-                    bin,
-                    mesh,
-                }
-            })
-            .collect();
-        let runs: Vec<Run> = runs(&keys)
+        let order = queue_order(&items);
+        let spans: Vec<(usize, Vec<u32>)> = queue_spans(&items, &order)
             .into_iter()
             .map(|(start, len)| {
-                let key = keys[start];
-                let draw = key.source.and_then(|m| scene.translucent_draw(m));
-                Run {
-                    pipelines: draw.map_or(gpu.fallback, |d| d.pipelines),
-                    back_faces: match draw {
-                        Some(d) => d.back_faces,
-                        None => key.two_sided.then_some(gpu.fallback_back),
-                    },
-                    group: draw.map(|d| d.bind_group),
-                    bin: key.bin,
-                    mesh: key.mesh,
-                    first: start as u32,
-                    count: len as u32,
-                }
+                let source = items[order[start]].0;
+                let payloads = order[start..start + len]
+                    .iter()
+                    .map(|&k| items[k].1.payload)
+                    .collect();
+                (source, payloads)
             })
             .collect();
-        self.instances += items.len() as u64;
-        self.fallback += keys.iter().filter(|k| k.source.is_none()).count() as u64;
-        self.draws += runs
-            .iter()
-            .map(|r| 1 + r.back_faces.is_some() as u64)
-            .sum::<u64>();
-
-        // This view's list buffer, grown to the next power of two.
-        let device = ctx.device;
-        let needed = (items.len() as u32).next_power_of_two().max(64);
-        let entry = self.lists.get(&view.id).copied();
-        let buffer = match entry {
-            Some((buffer, capacity, _)) if capacity >= needed => buffer,
-            _ => {
-                if let Some((old, _, _)) = entry {
-                    device.destroy_buffer(old);
-                }
-                let Ok(buffer) = device.create_buffer(&BufferDesc::new(
-                    format!("renderer.translucent_list{}", view.id.0),
-                    needed as u64 * 4,
-                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
-                )) else {
-                    self.lists.remove(&view.id);
-                    return;
-                };
-                buffer
-            }
-        };
-        let capacity = entry.map_or(needed, |(_, c, _)| c.max(needed));
-        self.lists.insert(view.id, (buffer, capacity, ctx.frame));
-        let bytes: Vec<u8> = items.iter().flat_map(|i| i.slot.to_le_bytes()).collect();
-        if device.write_buffer(buffer, 0, &bytes).is_err() {
-            return;
+        self.queue_items += items.len() as u64;
+        self.queue_sources += sources.len() as u64;
+        self.queue_spans += spans.len() as u64;
+        if !glass_back.is_empty() {
+            self.draws += spans
+                .iter()
+                .filter(|(source, _)| *source == 0)
+                .map(|(_, payloads)| 1 + glass_back[payloads[0] as usize] as u64)
+                .sum::<u64>();
         }
-        graph.import_buffer(TRANSLUCENT_LIST, buffer, AccessScope::COPY_DST);
-
-        let scene_group = ctx.scene_group;
-        let view_layout = ctx.view_layout;
-        let layout = gpu.layout;
-        let bindings = scene.forward_bindings();
-        let forward_lit = Arc::clone(&self.forward_lit);
-        let vertices = [
-            scene.meshes().static_vertices(),
-            scene.meshes().skinned_vertices(),
-        ];
-        let indices = scene.meshes().indices();
+        let mut setups: Vec<TranslucentSetup> = Vec::with_capacity(sources.len());
+        for (index, source) in sources.into_iter().enumerate() {
+            if let Some(ordered) = source.ordered {
+                let own: Vec<Vec<u32>> = spans
+                    .iter()
+                    .filter(|(s, _)| *s == index)
+                    .map(|(_, payloads)| payloads.clone())
+                    .collect();
+                ordered(&own);
+            }
+            setups.push(source.setup);
+        }
         graph.add_pass(
             "renderer.translucency",
             InsertionPoint::Translucency,
@@ -501,71 +874,14 @@ impl RenderFeature for TranslucencyFeature {
                 if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
                     pass.depth_test(depth);
                 }
-                let list = pass
-                    .buffer(TRANSLUCENT_LIST)
-                    .map(|b| pass.read_buffer(b, BufferRead::Storage));
-                let reads = ForwardLightReads::declare(pass);
-                if reads.published() {
-                    forward_lit.fetch_add(1, Ordering::Relaxed);
-                }
+                let mut recorders: Vec<TranslucentRecorder> =
+                    setups.into_iter().map(|setup| setup(pass)).collect();
                 Box::new(move |ctx| {
-                    let (Some(list), Some(view)) =
-                        (list.and_then(|b| ctx.buffer(b)), ctx.view_uniforms())
-                    else {
-                        return;
-                    };
-                    let mut entries = vec![BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::buffer(list),
-                    }];
-                    entries.extend(reads.entries(ctx, &bindings));
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    for run in &runs {
-                        let bin = run.bin as usize;
-                        let passes = run
-                            .back_faces
-                            .map(|b| b[bin])
-                            .into_iter()
-                            .chain([run.pipelines[bin]]);
-                        for pipeline in passes {
-                            ctx.encoder.set_pipeline(pipeline);
-                            ctx.encoder.bind_transient(
-                                0,
-                                &BindGroupDesc::sequential(
-                                    "renderer.view",
-                                    view_layout,
-                                    vec![BindingResource::buffer(view)],
-                                ),
-                            );
-                            ctx.encoder.set_bind_group(1, scene_group);
-                            ctx.encoder.bind_transient(
-                                2,
-                                &BindGroupDesc {
-                                    label: "renderer.translucent".into(),
-                                    layout,
-                                    entries: entries.clone(),
-                                },
-                            );
-                            if let Some(group) = run.group {
-                                ctx.encoder.set_bind_group(3, group);
-                            }
-                            ctx.encoder.set_vertex_buffer(
-                                0,
-                                vertices[bin_is_skinned(run.bin) as usize],
-                                0,
-                            );
-                            ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
-                            let (first_index, index_count, base_vertex) = run.mesh;
-                            ctx.encoder.draw_indexed(
-                                index_count,
-                                run.count,
-                                first_index,
-                                base_vertex,
-                                run.first,
-                            );
-                        }
+                    for (source, payloads) in &spans {
+                        recorders[*source](ctx, payloads);
                     }
                     ctx.end_render_pass();
                 })
@@ -583,6 +899,9 @@ impl RenderFeature for TranslucencyFeature {
                 "translucent.forward_lit",
                 self.forward_lit.load(Ordering::Relaxed),
             ),
+            ("translucent.queue_items", self.queue_items),
+            ("translucent.queue_sources", self.queue_sources),
+            ("translucent.queue_spans", self.queue_spans),
         ]
     }
 }
@@ -854,5 +1173,157 @@ mod tests {
             OPTION_PRESERVE_SPECULAR
         );
         assert_eq!(constant("TRANSLUCENT_DEFAULT_OPTIONS"), DEFAULT_OPTIONS);
+    }
+
+    fn queued(
+        layer: TranslucentLayer,
+        depth: f32,
+        tie: u64,
+        batch: Option<u64>,
+    ) -> TranslucentItem {
+        TranslucentItem {
+            layer,
+            depth,
+            tie,
+            batch,
+            payload: 0,
+        }
+    }
+
+    #[test]
+    fn queue_order_is_layer_then_depth_then_tie_whatever_the_submission_order() {
+        use TranslucentLayer::{After, Before, Sorted};
+        let items = vec![
+            (0, queued(After, 1.0, 0, None)),
+            (0, queued(Sorted, 2.0, 5, None)),
+            (1, queued(Sorted, 9.0, 0, None)),
+            (1, queued(Before, 100.0, 1, None)),
+            (0, queued(Before, -5.0, 0, None)),
+            (1, queued(Sorted, 2.0, 3, None)),
+            (0, queued(After, 50.0, 0, None)),
+        ];
+        let order = queue_order(&items);
+        // Before by tie (depth ignored), sorted far to near with ties by `tie`, After by
+        // source and index on equal ties.
+        assert_eq!(order, [4, 3, 2, 5, 1, 0, 6]);
+        let mut reversed = items.clone();
+        reversed.reverse();
+        let back: Vec<usize> = queue_order(&reversed)
+            .into_iter()
+            .map(|k| items.len() - 1 - k)
+            .collect();
+        // Only the exact ties (the two `After` items of one source) follow submission order.
+        assert_eq!(back, [4, 3, 2, 5, 1, 6, 0]);
+    }
+
+    #[test]
+    fn equal_keys_fall_back_to_source_then_index() {
+        let s = TranslucentLayer::Sorted;
+        let items = vec![
+            (1, queued(s, 3.0, 0, None)),
+            (0, queued(s, 3.0, 0, None)),
+            (1, queued(s, 3.0, 0, None)),
+            (0, queued(s, 3.0, 0, None)),
+        ];
+        assert_eq!(queue_order(&items), [1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn spans_merge_one_sources_equal_batches_only() {
+        let s = TranslucentLayer::Sorted;
+        let items = vec![
+            (0, queued(s, 9.0, 0, Some(1))),
+            (0, queued(s, 8.0, 0, Some(1))),
+            (1, queued(s, 7.0, 0, Some(1))),
+            (0, queued(s, 6.0, 0, Some(1))),
+            (0, queued(s, 5.0, 0, Some(2))),
+            (0, queued(s, 4.0, 0, None)),
+            (0, queued(s, 3.0, 0, None)),
+            (1, queued(s, 2.0, 0, Some(1))),
+            (1, queued(s, 1.0, 0, Some(1))),
+        ];
+        let order = queue_order(&items);
+        assert_eq!(order, (0..9).collect::<Vec<_>>());
+        assert_eq!(
+            queue_spans(&items, &order),
+            [(0, 2), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 2)]
+        );
+        assert!(queue_spans(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn spans_of_one_source_are_its_runs() {
+        let key = |source: Option<u32>, two_sided: bool, bin: u32, first: u32| DrawKey {
+            source: source.map(MaterialId),
+            two_sided,
+            bin,
+            mesh: (first, 36, 0),
+        };
+        let keys = [
+            key(None, false, 0, 0),
+            key(None, false, 0, 0),
+            key(Some(3), false, 0, 0),
+            key(Some(3), true, 0, 0),
+            key(Some(3), true, 0, 0),
+            key(None, false, 1, 0),
+            key(None, false, 1, 0),
+            key(None, false, 1, 36),
+            key(None, false, 0, 0),
+        ];
+        // Batches as the glass source assigns them.
+        let mut batches: HashMap<DrawKey, u64> = HashMap::new();
+        let items: Vec<(usize, TranslucentItem)> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                let next = batches.len() as u64;
+                let batch = (!k.two_sided).then(|| *batches.entry(*k).or_insert(next));
+                (
+                    0,
+                    queued(TranslucentLayer::Sorted, 100.0 - i as f32, 0, batch),
+                )
+            })
+            .collect();
+        let order = queue_order(&items);
+        assert_eq!(queue_spans(&items, &order), runs(&keys));
+    }
+
+    #[test]
+    fn sort_view_depth_is_the_order_key() {
+        let view = SortView {
+            eye: Vec3::new(1.0, 2.0, 3.0),
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            orthographic: false,
+        };
+        assert_eq!(view.depth(Vec3::new(1.0, 2.0, -1.0)), 16.0);
+        let ortho = SortView {
+            orthographic: true,
+            ..view
+        };
+        assert_eq!(ortho.depth(Vec3::new(5.0, 2.0, -1.0)), 4.0);
+    }
+
+    #[test]
+    fn a_queue_keeps_nothing_for_no_items_and_empties_when_taken() {
+        let queue = TranslucentQueue::new();
+        let setup = || -> TranslucentSetup { Box::new(|_| Box::new(|_, _| {})) };
+        queue.submit("a", setup(), Vec::new());
+        assert!(queue.is_empty());
+        let one = queued(TranslucentLayer::Sorted, 1.0, 0, None);
+        queue.submit("a", setup(), vec![one, one]);
+        queue.submit("b", setup(), vec![one]);
+        assert_eq!(queue.len(), 3);
+        let taken = queue.take();
+        assert_eq!(
+            taken
+                .iter()
+                .map(|s| (s.name, s.items.len()))
+                .collect::<Vec<_>>(),
+            [("a", 2), ("b", 1)]
+        );
+        assert!(queue.is_empty());
+        queue.submit("c", setup(), vec![one]);
+        assert_eq!(queue.clear(), 1);
+        assert_eq!(queue.clear(), 0);
     }
 }

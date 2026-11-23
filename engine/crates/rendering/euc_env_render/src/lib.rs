@@ -10,24 +10,47 @@
 
 pub mod atmosphere;
 mod atmosphere_gpu;
+mod capture;
+pub mod clouds;
+mod clouds_gpu;
 mod feature;
+pub mod fog;
+mod fog_gpu;
 pub mod settings;
 pub mod sky;
 pub mod stars;
 mod wind;
+mod wind_gpu;
 
 pub use atmosphere::{
-    aerial_perspective, aerial_slice_km, atmosphere_radiance, ground_light, moon_illuminance_lux,
-    refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel, sky_view_uv,
-    transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight, AtmosphereLuts,
-    AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
+    aerial_perspective, aerial_slice_km, atmosphere_radiance, atmosphere_sky_light, ground_light,
+    moon_illuminance_lux, refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel,
+    sky_view_uv, transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight,
+    AtmosphereLuts, AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
     AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
 pub use atmosphere_gpu::LUT_FORMAT;
-pub use feature::{
-    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, ATMOSPHERE_PASS, SKY_FOG_PASS,
-    STARS_PASS,
+pub use capture::{
+    capture_sky, cube_face_direction, cube_mip_roughness, cube_mip_size, cube_texel_direction,
+    prefilter_sky, sky_capture_direction, sky_cube_texel, SkySh, SKY_CAPTURE_DIRECTIONS,
+    SKY_CUBEMAP_MIPS, SKY_CUBEMAP_SIZE, SKY_PREFILTER_SAMPLES,
 };
+pub use clouds::{
+    cloud_jitter, cloud_light_energy, layer_span, CloudCover, CloudCoverage, CloudKind, CloudLayer,
+    CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds, MAX_CLOUD_LAYERS,
+};
+pub use clouds_gpu::CLOUD_FORMAT;
+pub use feature::{
+    AtmosphereOutputs, CloudOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs,
+    ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_PASS, CLOUD_SHADOW_PASS, FOG_APPLY_PASS,
+    FOG_INJECT_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_CUBEMAP_PASS,
+    SKY_FOG_PASS, STARS_PASS,
+};
+pub use fog::{
+    henyey_greenstein, integrate_column, lit_point, medium_at, medium_at_with, FogMedia, FogPoint,
+    FogShape, FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
+};
+pub use fog_gpu::{fog_inject_stage, FOG_FORMAT, FOG_INJECT_STAGE};
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
@@ -38,6 +61,7 @@ pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
 pub use wind::WindTexture;
+pub use wind_gpu::WIND_PASS;
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::{WindField, WindQuery, WindSample};
@@ -65,6 +89,30 @@ pub fn fog_amount(fog: HeightFog, eye_y: f32, distance: f32) -> f32 {
 /// A thin read of [`WindField::sample`], so effects and gameplay see the same wind.
 pub fn wind_at(field: &WindField, pos: WorldPos, altitude_m: f32, t_game_s: f64) -> Vec3 {
     field.sample(pos, altitude_m, t_game_s).velocity_m_s
+}
+
+/// How the environment feature samples the world's wind each frame
+/// ([`EnvironmentHandle::follow_world_wind`]): a volume of `size` texels over `extent_m`,
+/// centred on the main view, its bottom at `ground_y_m`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldWind {
+    pub size: [u32; 3],
+    pub extent_m: Vec3,
+    /// World height of the volume's bottom: texel heights above it are the altitude the
+    /// field is sampled at.
+    pub ground_y_m: f64,
+}
+
+impl Default for WorldWind {
+    /// The specified volume ([`WindVolume::SIZE`] over [`WindVolume::EXTENT_M`]) on the
+    /// plane `y = 0`.
+    fn default() -> Self {
+        Self {
+            size: WindVolume::SIZE,
+            extent_m: WindVolume::EXTENT_M,
+            ground_y_m: 0.0,
+        }
+    }
 }
 
 /// CPU reference for the global wind volume: the wind field on a grid around the camera.
@@ -139,6 +187,11 @@ impl WindVolume {
 
     pub fn size(&self) -> [u32; 3] {
         self.size
+    }
+
+    /// What the volume covers, in metres.
+    pub fn extent_m(&self) -> Vec3 {
+        self.extent_m
     }
 
     /// Size of one texel in metres.

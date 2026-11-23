@@ -34,7 +34,7 @@ pub use glyph_grid::{GlyphGrid, GridGlyph};
 pub use matrix::{Mat3, Mat4, Vec3A, Vec4};
 pub use noise::Noise;
 pub use quant::{OctNormal16, OctNormal32, QuantizedQuat, QuantizedVec3, QuatBits};
-pub use sight::{SightShape, SightVolume};
+pub use sight::{SightShape, SightVolume, SIGHT_MAX_SIZE, SIGHT_ROTATION_TOLERANCE};
 pub use soa::{Aabbx8, Vec3x8};
 pub use spline::{MathError, Spline, SplineKind};
 pub use volumes::{Containment, Frustum, Plane, Sphere};

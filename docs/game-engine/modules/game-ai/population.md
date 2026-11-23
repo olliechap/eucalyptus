@@ -34,9 +34,84 @@ of a quarter leaf (32 m) with a `CapacityMap` of sidewalk area and lane length, 
 `DensityField`: target pedestrians and vehicles for every spawn tile within range of a set of
 sources, averaged over four district samples a tile, in tile order, allocation-free once warm.
 
-**Still to do.** Everything that spawns or simulates: traffic (POP-02), the virtual store
-(POP-03), spawning and tiers (POP-04), the agent surface (POP-05), pedestrians, dispatch,
-schedules and overrides (P5), and the cooked district and capacity cell payloads (POP-10).
+**Built, in review (streamed districts and capacity, POP-10).** A leaf cell's cooked districts
+and spawn capacity stream with world partition. `DistrictCellData` (`.mdist`, magic `MDST`,
+version 1) is the cell's raster and every polygon override that reaches the cell, clipped to it;
+`CapacityCellData` (`.mpopcap`, magic `MPCP`, version 1) is the sidewalk area and lane length of
+its 16 spawn tiles, cooked from navigation's export (`LaneChunk::tile_capacity`: sidewalk length
+× width, car and bus lanes each direction) with sidewalk capped at the tile's ground. The
+`"district"` and `"spawn_capacity"` payload kinds (`DistrictCellKind`, `CapacityCellKind`)
+decode and check a payload on load, put it into the world's `DistrictMap` (raster and cooked
+polygons, which the map reads only inside their cell; a polygon added at run time wins ties) or
+`CapacityMap` when the cell activates, and take it out when it goes; a data layer's payload
+replaces the cell's by layer priority and gives it back when the layer goes off. Servers load
+both. Tests: `tests/streaming.rs` on world partition's scripted IO (cells arriving and leaving,
+the density field following them, layers in either order, bad payloads failing their cell) and
+`cooked_polygons_read_as_the_whole_polygons_inside_their_cell`. Not built: the cook processors
+(the asset pipeline has no processor trait yet), spawn point lists and visibility bits in
+`.mpopcap`, and a plugin that registers the kinds.
+
+**Built, in review (virtual store and coarse simulation, POP-03).** `VirtualAgentStore` holds
+every population member without an entity as a `VirtualAgent` record: a caller-chosen
+`AgentId`, kind, archetype, a seed from the world seed and the id, a `PopTier`, `VirtualFlags`
+(notable, on duty, in incident, parked), its position, an opaque `ActivityRef`, an errand
+cursor and its `VirtualMotion` (a dwell until a tick, or a trip with its depart and arrive ticks
+and an optional shared route), as columns by slot with an id index and a list per leaf cell in
+id order. `position_at` gives an agent's exact place at any tick. `VirtualSim` steps the
+records on the fixed tick from a timing wheel: an agent within `near_radius_m` of a source is
+due again one near period later (1 Hz), any other one far period later (0.1 Hz), so the work
+per tick is even. A dwell that ended asks the game's `VirtualPlanner` for an `Errand` (an `Rng`
+stream from the agent's seed and cursor, so order does not matter); a trip whose arrival passed
+puts the agent at its destination, timed from the arrival, not the step. Near trips take a
+route from a `CoarseRouter` (`LaneRouter`: nearest lanes and `LaneGraph::route`, thinned),
+cached per (kind, origin tile, destination tile) and shared by reference count, at most
+`routes_per_tick` built a tick; far trips and the rest go direct at a modelled speed. Per-agent
+work runs as job chunks, writes run in id order, so the result is the same at any worker count.
+Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact 1 Hz and
+0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
+tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
+shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
+nothing). Not built: congestion aggregates per lane (traffic, POP-02), schedules and places
+(POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
+
+**Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
+gives an agent's tier from its ground distance to the nearest source (Active, Reduced, Minimal
+within `pop.tier_distances_m`, else Virtual) with the spec's hysteresis: up at a threshold,
+down only past it by 20 %, and 2 s between changes; an agent in some source's `ViewCone` (half
+the field of view plus 10°) is held one tier higher, so never despawned. The `TierPlanner`
+plans each tick: live agents' tier changes and demotions (farthest first, `pop.despawns_per_tick`)
+and promotions of virtual agents in the cells around each source that no source sees and that
+are past `pop.min_spawn_dist_m.on_foot` (nearest first, `pop.spawns_per_tick`).
+`population_tick` steps the virtual simulation, reads each live member's `MemberPose`, and
+applies the plan through one command buffer: a promotion spawns an entity with a
+`PopulationMember` (id, kind, tier, archetype, notable, appearance seed, activity, last seen)
+and calls the game's `MemberHooks`; a demotion writes the pose and activity back to the record,
+where a trip under way carries on to its destination by its arrival tick. A killed member leaves
+the store unless notable. `PopulationPlugin` installs the resources, reads nine `pop.*`
+settings (`PopulationConfig::from_settings`) and runs it in `FramePhase::Tick`. Tests:
+`tests/tiers.rs` (the gate: promote then demote keeps id, position and activity exactly; trips
+across tiers; zero flips inside the band; spawns out of view and past the minimum; agents in
+view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
+density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
+
+**Built, in review (agent surface, POP-05).** `PopSurface` (feature `tools`, registered by
+`euc_engine_mcp`) puts population behind `pop_*` tools over a host's headless sessions.
+`pop_setup` generates a city in a session: 128 m leaf cells around the origin painted with
+districts in square rings (the engine's four test profiles, or a game's profiles and district
+table as RON), spawn capacity per district, virtual agents spread over it that wander from
+errand to errand, and a `population.tick` system that runs `population_tick` on the session's
+ticks; a host that installed population itself takes the same tools. Reads (`world.read`):
+`pop_stats` (agents by tier and kind, the last tick's numbers, rules, sources, the density
+targets around them), `pop_density` (one spawn tile's district, capacity, target, actual and
+error), `pop_heatmap` (one value per tile over up to 128 × 128 tiles for eleven layers:
+targets, counts, live members, error, district, capacity; a grey PNG on request), `pop_agent`
+and `pop_agents`. Writes (`world.write`): `pop_set_sources`, `pop_spawn`, and `pop_set_clock`,
+the spec's test-only density clock. Density reads use the pinned clock, else the session's
+`WorldClock` and the weather at the point. Not built: `pop.budget` (no `SpawnBudget` or CPU
+timing yet), `pop.override` and `pop.clear_override` (POP-08), `pop.incident` (POP-07).
+
+**Still to do.** Everything that spawns or simulates: traffic (POP-02), density spawning (POP-11), pedestrians, dispatch,
+schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 

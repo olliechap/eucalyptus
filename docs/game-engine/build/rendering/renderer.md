@@ -43,7 +43,9 @@
   32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,
   a per-cell offset table, `origin_revision` and `last_rebase`. A move of the origin rewrites
   one entry per cell and expands on the GPU.
-- **Missing:** `forward3d`, a translucency queue across features, async compute, shaders
+- Translucency queue (REND-14, review): features submit per-object items to a per-view queue
+  that `renderer.translucency` orders and records in one pass; glass is its first source.
+- **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
   reading compact instances in place, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 13 keys, 6 live.
@@ -536,13 +538,174 @@ of the determinant.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-07 | todo |
+| P4 | M | REND-07 | review |
 
-**Scope.** `renderer.translucency` becomes a queue that orders translucent work across features per
-object: modules submit sortable items with sort keys (VFX per emitter, water, hair), with fixed
-layers around it (water and refraction before, the low-resolution composite after). OIT and
-low-resolution translucency (VFX-13) plug into the queue. Fixes glass always drawing before
-particles. Decided in `reviews/rend07-scope-decisions.md` item 4.
+**Goal.** Translucent work from every feature is ordered per object in one place. Today each
+feature draws its own translucent pass at `Translucency`, so the order between features is the
+feature order: glass (`renderer.translucency`) always draws before particles, and a particle
+behind a window draws over it. After this WP the renderer owns a per-view translucency queue: a
+feature submits items, each with a sort key measured one way for everyone, and the renderer
+sorts them and records them back to front in one pass, merging neighbours a feature says can
+share a draw. Glass is the first source. Fixed layers sit around the sorted items: a `Before`
+layer (water surfaces and similar, which a distance key cannot order) and an `After` layer (a
+low-resolution or order-independent composite, VFX-13). Decided in
+`reviews/rend07-scope-decisions.md` item 4.
+
+**Split.** The outline was L: the queue, glass on it, and every other translucent feature moved
+onto it. This WP is the queue and glass (M). Particles submitting one item per emitter is
+**VFX-26** (outline, in the VFX build spec): its draws, gather and sort live in `euc_vfx`, and
+its soft-particle depth read has to work inside the queue's pass. Water and hair submit when they
+exist. Until VFX-26, particles draw after the queue's pass by feature order, as they do now.
+
+**Read first.** Renderer module spec: Visibility buffer and deferred hybrid pipeline, the
+translucency and forward lighting Implementation status (REND-07, LGT-14). REND-07 and REND-16
+above. `euc_renderer/src/translucency.rs` (`order`, `runs`, `TranslucencyFeature::build`),
+`feature.rs` (`BuildContext`, `ResourceUse`, `UseKind`, `order_features`), `graph.rs`
+(`add_pass` runs `setup` at compile time; `PassBuilder`, `PassContext`), `renderer.rs` (the
+per-view build loop), `tests/translucency.rs`. VFX's `feature.rs` (how particles sort and draw
+today) and the VFX build spec's VFX-13, for what must plug in later. Environment's ENV-15 (fog on
+translucent surfaces is a call in each source's shader, `env_fog_apply`, not the queue's).
+
+**Change.** `euc_renderer`: `src/translucency.rs` (the queue, its order and merge rules, glass
+moved onto it), `src/feature.rs` (`BuildContext::translucent`), `src/renderer.rs` (one queue per
+view, cleared before the view's features build, late items counted), `src/lib.rs` (exports),
+`tests/translucency.rs`. Docs: this WP, the renderer module spec's Implementation status,
+`progress.md`, the VFX build spec (VFX-26). No shader, material, VFX or setting change.
+
+**API.**
+
+```rust
+// euc_renderer::translucency
+/// Features that submit declare `UseKind::Modify` on it at `Translucency`; the renderer's
+/// translucency feature declares `Read`, so every submitter builds first.
+pub const TRANSLUCENT_QUEUE: &str = "renderer.translucent_queue";
+
+pub enum TranslucentLayer { Before, Sorted, After }
+
+/// How the queue measures depth, the same for every source: squared distance from the eye in a
+/// perspective view, view depth in an orthographic one (REND-07's `order` key).
+pub struct SortView { pub eye: Vec3, pub forward: Vec3, pub orthographic: bool }
+impl SortView {
+    pub fn new(view: &View, scene: &GpuScene) -> Self;
+    pub fn depth(&self, centre: Vec3) -> f32; // larger draws first
+}
+
+pub struct TranslucentItem {
+    pub layer: TranslucentLayer,
+    /// `SortView::depth` of the object's centre; ignored in `Before` and `After`.
+    pub depth: f32,
+    /// Ties, lower first: an `InstanceId`, an emitter id, or a fixed layer's order.
+    pub tie: u64,
+    /// Adjacent items of one source with the same batch are recorded as one span.
+    pub batch: Option<u64>,
+    /// Handed back to the source's recorder.
+    pub payload: u32,
+}
+
+/// Records one span: the payloads of adjacent items, in queue order.
+pub type TranslucentRecorder = Box<dyn FnMut(&mut PassContext<'_>, &[u32]) + Send>;
+/// Declares the source's reads in the queue's pass and returns its recorder.
+pub type TranslucentSetup = Box<dyn FnOnce(&mut PassBuilder<'_>) -> TranslucentRecorder + Send>;
+
+pub struct TranslucentQueue { /* per view, interior mutability */ }
+impl TranslucentQueue {
+    pub fn submit(&self, name: &'static str, setup: TranslucentSetup,
+                  items: Vec<TranslucentItem>);
+    pub fn len(&self) -> usize;
+}
+
+/// The queue's order and spans as pure functions, the CPU reference the tests use.
+pub fn queue_order(items: &[(usize, TranslucentItem)]) -> Vec<usize>;
+pub fn queue_spans(items: &[(usize, TranslucentItem)], order: &[usize]) -> Vec<(usize, usize)>;
+
+// euc_renderer::feature
+pub struct BuildContext<'a> { /* .. */ pub translucent: &'a TranslucentQueue }
+```
+
+**Steps.**
+1. `queue_order`: layer, then (in `Sorted`) depth largest first by `total_cmp`, then `tie`, then
+   the source's submission index, then the item's index. `queue_spans`: runs of adjacent items
+   from one source with equal `Some` batch. Both pure and unit tested.
+2. `TranslucentQueue`: a `Mutex` of sources (name, setup, items). The renderer holds one, empties
+   it before each view's features build and, after they have, counts what is left as
+   `translucent.queue_late` (a feature that submits without declaring `TRANSLUCENT_QUEUE`, or
+   in a view the queue does not draw, such as a shadow view) and drops it.
+3. `TranslucencyFeature` declares `Read` on `TRANSLUCENT_QUEUE`. In `build` it culls and sorts
+   glass as before, submits one item per instance (depth from `SortView`, tie the `InstanceId`,
+   batch the index of its `DrawKey` among one-sided keys, none for two-sided), takes every
+   source's items, orders them and computes the spans. With no item at all it adds no pass, as
+   before. Otherwise it adds one pass, `renderer.translucency`, with `scene.hdr` loaded and
+   `gbuffer.depth` as the read-only depth: each source's setup declares its reads, then the
+   executor begins the render pass once and calls each span's recorder in order.
+4. Glass's recorder draws a span as REND-07 drew a run: its items are adjacent in glass's own
+   sorted list, because the queue's order restricted to glass is REND-07's order (same key, same
+   tie), so a span is `first..first + count` of the list. A two-sided instance still draws its
+   back faces, then its front.
+5. Counters: `translucent.queue_items`, `translucent.queue_sources`, `translucent.queue_spans`,
+   `translucent.queue_late`; REND-07's counters keep their meaning.
+
+**Tests.**
+- Unit (`translucency.rs`): `queue_order` sorts by layer, depth and tie whatever the submission
+  order; `Before` and `After` ignore depth; equal keys fall back to source then item index; spans
+  never cross sources, never merge `None` batches, and for one source equal REND-07's `runs` on
+  the same keys.
+- `tests/translucency.rs` (lavapipe; numbers):
+  `a_source_between_two_panes_blends_between_them`: two glass panes at 5 m and 15 m and a test
+  source's quad at 10 m over one pixel, each a flat colour: the pixel equals the CPU `over` chain
+  far pane, quad, near pane (within 1/255), and differs from the old order's chain.
+  `queue_records_sources_back_to_front`: three sources' items interleaved by depth are recorded
+  in that order with the expected spans (the recorders log their payloads).
+  `layers_draw_before_and_after_the_sorted_items`. `glass_alone_draws_as_before`: with no other
+  source, the image is bit-identical to REND-07's path on the shared glass scene, and the draw
+  counters are the same. `items_from_a_feature_that_builds_late_are_dropped_and_counted`.
+  The existing REND-07 tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`, `cargo test -p euc_vfx -p euc_materials` (the other
+translucent features, unchanged), `cargo run -p xtask -- ci`.
+
+**Review.** The order restricted to glass is REND-07's, so glass's image does not change. No
+feature names another: sources reach the queue through `BuildContext` and `uses`. The queue adds
+no pass when it is empty. A late item is counted, never drawn out of order.
+
+**Built (review).** As the Steps above. On lavapipe: a source's screen-covering quad sorted
+halfway between two glass panes lands between them: every pixel matches the CPU twin's chain far
+pane, quad, near pane (REND-07's tolerance), and at least 90% of the pixels both panes cover
+differ by more than 0.01 from the old chain (quad after both). The glass scenes of
+`glass_over_a_lit_scene_matches_the_cpu_twin` and
+`two_sided_default_translucent_boxes_draw_their_far_faces_first` hash to the same `scene.hdr`
+bytes on this branch and on `main` before it, and another source's items between the panes
+change no pixel and no glass draw count.
+- Provisional on: nothing (REND-07 is done).
+- **Split.** The outline (L) is two pieces: the queue with glass on it here (M), and particles
+  submitting per emitter as **VFX-26** (outline, VFX build spec), since that work is in
+  `euc_vfx` (its run table, gather and soft-particle depth read). Until then particles draw
+  after the queue's pass by feature order, as before.
+- **Submitters build first, through `uses`.** A source declares `Modify` on the
+  `TRANSLUCENT_QUEUE` name and the translucency feature `Read`, so `order_features` builds every
+  source before the queue is drawn and no feature names another. The alternative, a pass whose
+  setup reads the queue at compile time, would let late features submit but would version a
+  source's own buffers wrongly (its producer passes would be declared after the queue's pass).
+- **One pass, sources record spans.** A source gets the payloads of each span and sets its own
+  pipelines and groups; the queue only orders. Every source's pipelines must match the pass's
+  attachments (`Rgba16Float` blended, `Depth32Float` read-only, reverse Z).
+- **One depth for everyone** (`SortView::depth`): REND-07's key, the squared distance in a
+  perspective view (turning in place never reorders) and the view depth in an orthographic one.
+- **Batches, not runs, cross the API.** Glass's merge rule is now a batch per distinct one-sided
+  draw key, and the queue's spans equal REND-07's runs when glass is alone (unit tested); another
+  source's item between two glass instances splits the run.
+- **Late items are counted, not drawn.** `FrameReport::translucent_late` counts what was
+  submitted after the queue was drawn or in a view without a queue pass (shadow views).
+- No shader, material or setting change: no material module's hash changes.
+
+Still open:
+- Water and hair as sources; VFX-13's low-resolution and OIT composites as `After` items.
+  Particles are a source since VFX-26 (review), which added `submit_ordered`.
+- Items are per object, so two intersecting translucent objects still sort as wholes; per-pixel
+  order is OIT's (VFX-13).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `tests/translucency.rs` on real GPU hardware. No golden is added.
 
 **Spec.** Renderer spec, translucency; `reviews/rend07-translucency-forward.md` planning note 4.
 
@@ -1656,23 +1819,197 @@ frames of the deferred pipeline with translucent instances, and a hard limit of 
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
 
-### REND-31 Compact static instances: what REND-10 left
+### REND-31 Static meshes from world partition into the compact scene
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-10 | todo |
+| P4 | M | REND-10, WPART-07, WPART-27 | review |
 
-**Goal.** Off the P3b → P4 gate. Filed by the REND-10 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B5), from the entry's
-unowned Still open items.
-- A client path that feeds `set_origin` and `spawn_static` from the partition.
-- Shader accessors that read records in place.
-- `bench_rebase` on real hardware.
-- The module spec's precision row as written (the 1 mm checker, FLIP, 600 frames).
+**Goal.** A streamed world's static meshes reach the renderer as compact static instances
+through the engine's own client path, and the renderer's origin follows world partition's. Off
+the P3b → P4 gate. Filed by the REND-10 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B5)
+as "what REND-10 left": this is the first of three pieces (see Split below). Today nothing in
+the engine calls `spawn_static` or `set_origin`, so compact instances and origin moves exist only
+in tests, and every game would write the same cell-to-scene bookkeeping.
 
-**Tests.** A streamed world's statics reach the renderer through the client path; the precision
-row's test passes; `bench_rebase` is logged.
+**Read first.** Renderer module spec: GPU scene, Data formats (the compact layout), What to build
+item 9, RENDER-D5; REND-10 above (its Built paragraph). World partition module spec: Payload
+registry, HLOD, origin rebasing; `euc_world/src/activate.rs` (`CellPayloadKind`, its call
+order), `hlod.rs` (the `MHLD` format this follows), `grid.rs` (`loose_bounds`),
+`partition.rs` (`register_payload_kind`, `local_origin`). `euc_world_render/src/proxies.rs`
+(the shared handle synced once a tick that this copies). `euc_nav_world/src/kind.rs` (a
+payload kind with data layers). `engine/layers.ron`: `euc_world_render` already depends on
+`euc_world`, `euc_geometry` and `euc_renderer`; no new edge.
 
-**Spec.** [renderer.md](../../modules/rendering/renderer.md) (static instances).
+**Change.** `euc_world`: `src/static_mesh.rs` (new; the payload's format), `src/lib.rs`.
+`euc_world_render`: `src/statics.rs` (new), `src/lib.rs`, `Cargo.toml` (`euc_ecs`, a lower
+layer), `tests/statics.rs` (new). Docs: this WP, the renderer and world partition specs'
+Implementation status, `progress.md`. No renderer, geometry or shader change.
+
+**API.**
+
+```rust
+// euc_world
+pub const STATIC_MESHES_KIND: u64 = payload_kind_hash("static_meshes");
+pub const STATIC_MESHES_MAGIC: [u8; 4] = *b"MSTM";
+pub const STATIC_MESHES_VERSION: u16 = 1;
+pub struct StaticMesh {
+    pub mesh: AssetId, pub material: AssetId, pub position: WorldPos,
+    pub rotation: Quat, pub scale: Vec3, pub flags: u32,
+}
+pub struct StaticMeshes { pub cell: CellId, pub meshes: Vec<StaticMesh> }
+impl StaticMeshes {
+    pub fn encode(&self) -> Result<Vec<u8>, WorldError>;
+    pub fn decode(bytes: &[u8]) -> Result<StaticMeshes, WorldError>;
+}
+
+// euc_world_render
+pub trait StaticAssets {
+    fn geometry(&mut self, mesh: AssetId) -> Option<GeometryId>;
+    fn material(&mut self, material: AssetId) -> Option<MaterialId> { Some(MaterialId::DEFAULT) }
+}
+pub fn static_cell_frame(cell: CellId, grid: &GridDesc, meshes: &[StaticMesh]) -> CellFrame;
+#[derive(Clone)] pub struct WorldStatics { /* Arc<Mutex<..>> */ }
+impl WorldStatics {
+    pub fn new() -> Self;
+    pub fn payload_kind(&self) -> StaticMeshesKind;
+    pub fn sync<B: AsRef<[u8]>>(&self, partition: &WorldPartition<B>, renderer: &mut Renderer,
+        assets: &mut dyn StaticAssets);
+    pub fn apply(&self, scene: &mut GpuScene, grid: &GridDesc, assets: &mut dyn StaticAssets);
+    pub fn static_cell(&self, cell: CellId, layer: Option<DataLayerId>) -> Option<StaticCellId>;
+    pub fn counters(&self) -> StaticCounters;
+}
+pub struct StaticMeshesKind; // impl CellPayloadKind ("static_meshes", not server relevant)
+pub struct StaticCounters { pub staged: u32, pub live_cells: u32, pub instances: u32,
+    pub compact: u32, pub waiting: u32, pub refused: u64 }
+```
+
+**Steps.**
+1. `StaticMeshes` (`MSTM` version 1, little-endian): a 20-byte header (magic, version, a zero
+   `u16`, the cell's bits, the count) and 88 bytes a mesh (mesh and material ids, the position as
+   three `f64`, the rotation as four `f32`, the scale as three `f32`, the flags). One valid
+   encoding: `decode` refuses a wrong length, a zero mesh id, a non-finite number, a rotation
+   whose length is more than 1e-3 from 1 and a zero scale, and never panics. The cook writes it
+   (not built here: there is no cook step that reads placed objects yet, WPART-08 says so too).
+2. `static_cell_frame`: the cell's loose bounds on the ground (every object assigned to the cell
+   has its pivot in them), and a reference height halfway between the lowest and highest mesh,
+   with a vertical half range of at least `CellFrame::VERTICAL_HALF_RANGE_M`. A function of the
+   cell, the grid and the payload only, so a cell always gets the same frame.
+3. `StaticMeshesKind` stages decoded payloads per cell and data layer as the partition calls it
+   (`on_loaded` decodes, `on_activate` and `on_layer_activate` make a set wanted,
+   `on_deactivate` and `on_layer_deactivate` unwant it, `on_unloaded` and
+   `on_layer_unloaded` drop it). It holds no renderer: the partition's callbacks see only the
+   ECS world. A payload that does not decode fails its cell.
+4. `WorldStatics::apply`, once a tick after the partition's update: a set that is no longer
+   wanted (or was reloaded) loses its static cell with `remove_static_cell`; a wanted set without
+   one gets `add_static_cell(static_cell_frame(..))` and spawns its meshes with `spawn_static`.
+   A mesh whose geometry or material the assets do not have yet waits and is asked for again on
+   the next tick, so a cell shows what is loaded instead of holding everything back. A spawn the
+   scene refuses (full) waits the same way and counts in `refused`. Work is in cell order, then
+   layer order, so two runs do the same.
+5. `WorldStatics::sync` = `renderer.set_origin(Some(partition.local_origin()))` then `apply` on
+   the renderer's scene with the manifest's grid: the scene origin is the partition's from the
+   next frame on, and the renderer's own 2,048 m rule is off for a game that streams.
+
+**Tests.** `euc_world/src/static_mesh.rs`: encode and decode round-trip; each refusal; every
+truncation and a run of random byte flips decode without panicking.
+`euc_world_render/tests/statics.rs` (lavapipe; each returns early without an adapter), over a
+`WorldPartition` streaming a cooked manifest 100 km from the world origin:
+`streamed_statics_reach_the_scene` (a source walks across the world: the scene has one static
+cell for each active cell with meshes and every mesh as a compact instance within a quantisation
+step of its `f64` position; cells that unload take their instances with them, and the end state
+is an empty scene); `the_scene_origin_follows_the_partition` (after `sync` and a frame,
+`GpuScene::origin` is `local_origin`, which has moved off the world origin);
+`a_mesh_waits_for_its_assets` (a geometry that arrives three ticks late is spawned then, the rest
+at once); `what_does_not_fit_is_stored_full` (a stretched mesh is a full instance in the same
+cell and leaves with it); `a_layer_brings_its_statics_and_takes_them_away`.
+
+**Settings.** None. Streaming distances and the origin policy are world partition's.
+
+**Done when.** `cargo test -p euc_world -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** No renderer or shader change. The callbacks never touch the scene. A cell's frame is a
+function of the cell and its payload. Nothing here runs on a server (`server_relevant` false).
+
+**Built (review).** As above. Provisional on: WPART-27 (review), whose crate this adds to.
+Measured on lavapipe: a source walking a row of twelve 128 m cells 100 km from the world origin
+keeps several cells live at once (more than one, never all twelve), loading ahead and unloading
+behind; every streamed mesh is a compact instance within half a
+24-bit step of its `f64` position, and the scene is empty again once the source leaves. Choices
+made here:
+- **The client path lives in `euc_world_render`**, the client crate that already links
+  `euc_world` and `euc_renderer` (WPART-27). `euc_client` links neither world crate, and the
+  renderer has no edge to `euc_world`; no new edge is needed.
+- **A payload kind of its own (`static_meshes`, `MSTM`)**, not entity components. The engine
+  has no ECS mesh component or extraction for static meshes, and an entity per rock costs ECS
+  memory and a spawn for something that never changes. A flat list decodes in one pass, and a
+  server never loads it (`server_relevant` false). The format is in `euc_world`, beside
+  `MHLD`, so the cook can write it without linking a renderer.
+- **Positions as `f64` world metres** in the payload: the cook does not need to know the
+  renderer's cell frame or bit widths, which can change without a re-cook.
+- **One renderer static cell per world cell and data layer.** A layer's meshes come and go
+  with the layer through `remove_static_cell`, without touching the base set.
+- **The frame is the cell's loose bounds**, since an assigned object's pivot may sit up to
+  half a cell outside the cell; its reference height is the middle of the payload's meshes.
+  With 128 m leaves that is 15 µm horizontal steps.
+- **A mesh whose assets are not loaded waits, alone.** The cell shows what is loaded and asks
+  for the rest each tick, like HLOD's impostors. A scene that is full counts `refused` and
+  retries.
+- **The handle mirrors staged state, as `HlodProxies` does.** Partition callbacks see only the
+  ECS world, so the kind stages and `sync` applies once a tick; the scene changes at one point
+  in the tick.
+- **`sync` sets the renderer's origin every tick** from `WorldPartition::local_origin`, so the
+  renderer's own 2,048 m rule is off for a streamed world, as RENDER-D5 wants.
+
+Still open:
+- **Nothing cooks `static_meshes` yet.** There is no cook step that reads a level's placed
+  objects (WPART-08 says the same of HLOD sources); the tests cook payloads by hand. A cook
+  processor that writes them from a level's static mesh objects is world partition's.
+- **No game client calls `sync` yet.** The engine has no streaming client loop; a game wires it
+  as the crate docs show.
+- REND-32 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
+- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+
+Person check:
+- The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
+- A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
+
+**Split.** REND-10 left four things. This WP is the client path. Shaders reading the compact
+records in place (the GPU memory) is REND-32: it changes every feature crate's shaders. The
+module spec's precision row as written and `bench_rebase` are REND-33: renderer tests and a
+benchmark, independent of both.
+
+### REND-32 Shaders read compact static instances in place
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-10 | todo |
+
+**Scope.** Split from REND-31. Today the GPU holds a static instance's 32-byte record and the
+160 expanded bytes the expansion pass writes for it. Accessor functions in `SCENE_WGSL`
+(transform, previous transform, bounds, info, overrides by slot) that decode a compact record
+from its cell entry, every shader site in the feature crates (renderer, geometry, materials,
+terrain render, iso, VFX; about 27) moved onto them, and the full columns indexed through a
+slot-to-full-instance table so a compact slot holds no expanded bytes. Test: GPU bytes per
+static instance; every column the accessors return equals what the expansion wrote; frames
+byte-equal to the expanded path. Changes every material module's hash: cooked PSO payloads must
+be cooked again.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (GPU scene, static instances).
+
+### REND-33 Static instances: the precision row and `bench_rebase`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-10 | todo |
+
+**Scope.** Split from REND-31. The module spec's precision row as written: a 1 mm checker 100 km
+from the world origin against the same checker at the origin (FLIP ≤ 0.005), and no jitter over
+0.1 px across 600 frames of camera motion with origin moves. `bench_rebase` (16M compact
+instances, the rebase's GPU time) built as a `bench_*` test and logged; its budget is checked on
+real hardware (VER-20).
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
 
 ## Module rules for implementers
 

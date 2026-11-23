@@ -94,6 +94,10 @@
         "euc_char_render": 3,
         "euc_lighting": 3,
         "euc_env_render": 3,
+        // The environment module's water model: water bodies, the ocean's waves and WaterQuery,
+        // with no renderer type, so a dedicated server links it (environment spec, Crate(s) and
+        // ENV-D5; ENV-02).
+        "euc_env_water": 3,
         "euc_voxel": 3,
         "euc_animation": 3,
         // Vehicles: the `VehicleDesc` schema and the API skeleton, and later the wheel, tyre,
@@ -133,6 +137,10 @@
         // Crate(s) and Depends on, "only with the client feature"; TERR-04). A crate of its own
         // because a shared crate may not depend on the renderer, even optionally.
         "euc_terrain_render": 3,
+        // World partition's client side: the HLOD proxy render feature (world partition spec,
+        // Crate(s); WPART-27). A crate of its own because euc_world is shared and names no render
+        // type, and geometry never learns about cells.
+        "euc_world_render": 3,
         // The audio engine's world adapter: listener and emitters from the ECS, and acoustic rays
         // over physics' SceneQuery (audio spec, Crate(s); AUD-05). Neither euc_audio nor physics
         // depends on it.
@@ -243,6 +251,9 @@
         ("euc_geometry", "euc_renderer"),
         ("euc_lighting", "euc_renderer"),
         ("euc_post", "euc_renderer"),
+        // Post draws the post-process materials a view's stack names: their pipelines and
+        // instances come from the material runtime (MAT-17).
+        ("euc_post", "euc_materials"),
         ("euc_materials", "euc_renderer"),
         ("euc_char_render", "euc_renderer"),
         // Character rendering skins its heroes through geometry's compute skinning and draws from its
@@ -295,9 +306,31 @@
         // stage with the material runtime and draws with its pipelines (terrain spec, Depends
         // on; materials spec, Used by; MAT-10). Materials never depends on a terrain crate.
         ("euc_terrain_render", "euc_materials"),
+        // Persistent foliage draws as geometry's instance batches, with its cull data, and as its
+        // impostors past the impostor distance (terrain spec, Integration points; geometry spec,
+        // Used by; TERR-18). Geometry never depends on a terrain crate.
+        ("euc_terrain_render", "euc_geometry"),
+        // The HLOD feature draws euc_world's shown proxies: their meshes in a G-buffer pass of
+        // euc_renderer and their impostors through geometry's Impostors (world partition spec,
+        // HLOD; geometry spec, Used by; WPART-27). None of the three depends on it.
+        ("euc_world_render", "euc_world"),
+        ("euc_world_render", "euc_geometry"),
+        ("euc_world_render", "euc_renderer"),
         ("euc_env_render", "euc_weather"),
         ("euc_env_render", "euc_renderer"),
         ("euc_env_render", "euc_lighting"),
+        // A fog volume's medium can be a Volume-domain material: the fog registers its inject
+        // stage with the material runtime and dispatches its pipelines (environment spec,
+        // Depends on and Integration points; materials spec, Used by; ENV-15). Materials never
+        // depends on the environment.
+        ("euc_env_render", "euc_materials"),
+        // The ocean's waves are raised by the weather's prevailing wind and kind (environment
+        // spec, Depends on; ENV-02). euc_weather never depends on water.
+        ("euc_env_water", "euc_weather"),
+        // The ground under the water is the terrain, and rivers come from terrain's river
+        // splines (environment spec, Integration points; terrain spec, TERR-07; ENV-02).
+        // Terrain never depends on water.
+        ("euc_env_water", "euc_terrain"),
         // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
         // spec, Integration points).
         ("euc_voxel", "euc_renderer"),
@@ -323,6 +356,10 @@
         // Curve24h (population spec, Depends on; time-weather spec, Used by; POP-01).
         // euc_weather never depends on population.
         ("euc_population", "euc_weather"),
+        // Virtual agents follow coarse routes on the lane graph, and traffic later writes its
+        // signal slots (population spec, Depends on and Integration points; navigation spec,
+        // Used by, Integration points and NAV-D7; POP-03). Navigation never depends on population.
+        ("euc_population", "euc_nav"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),

@@ -351,7 +351,14 @@ impl VfxWorld {
                     // The sender's mistake, and only this event's: one bad event must not
                     // take the rest of the run's with it.
                     tracing::warn!("vfx: effect {} not spawned: {e}", system.0);
-                    self.spawn_errors += 1;
+                    if matches!(
+                        e,
+                        VfxError::InvalidOccluder | VfxError::TooManyOccluders { .. }
+                    ) {
+                        self.occluder_errors += 1;
+                    } else {
+                        self.spawn_errors += 1;
+                    }
                 }
             }
         }
@@ -383,6 +390,11 @@ impl VfxWorld {
                 .binary_search_by_key(key, |(entity, _)| entity.to_bits())
                 .is_err()
         }));
+        self.refused_emitters.retain(|key, _| {
+            found
+                .binary_search_by_key(key, |(entity, _)| entity.to_bits())
+                .is_ok()
+        });
         for &key in &gone {
             if let Some(link) = self.emitters.remove(&key)
                 && self.detach(link.instance)
@@ -412,16 +424,17 @@ impl VfxWorld {
                     }
                     // A volume that no longer matches the importance ends the effect, as a new
                     // `Emitter` of that shape is refused (VFX-11 rule 1).
-                    if emitter.occluder != old.occluder
-                        && emitter
-                            .occluder
-                            .is_none_or(|occluder| self.set_occluder(instance, occluder).is_err())
-                    {
-                        tracing::warn!(
-                            "vfx: emitter effect {} ended: {}",
-                            emitter.system.0,
-                            VfxError::OccluderMismatch
-                        );
+                    // An invalid volume ends it too (VFX-22).
+                    let refused = if emitter.occluder != old.occluder {
+                        match emitter.occluder {
+                            None => Some(VfxError::OccluderMismatch),
+                            Some(occluder) => self.set_occluder(instance, occluder).err(),
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(e) = refused {
+                        tracing::warn!("vfx: emitter effect {} ended: {e}", emitter.system.0);
                         self.occluder_errors += 1;
                         if let Some(index) = self.live_index(instance) {
                             self.release(index, crate::world::VfxState::Finished);
@@ -468,15 +481,25 @@ impl VfxWorld {
                 occluder: emitter.occluder,
             };
             let spawned = self.spawn_posed(spawn, position, rotation, Some(emitter.on_end));
-            if let Err(VfxError::OccluderMismatch) = spawned {
-                tracing::warn!(
-                    "vfx: emitter effect {} refused: {}",
-                    emitter.system.0,
-                    VfxError::OccluderMismatch
-                );
-                self.occluder_errors += 1;
+            if let Err(
+                e @ (VfxError::OccluderMismatch
+                | VfxError::InvalidOccluder
+                | VfxError::TooManyOccluders { .. }),
+            ) = &spawned
+            {
+                // Tried again next frame (a slot may free), but told once.
+                let told = self
+                    .refused_emitters
+                    .get(&key)
+                    .is_some_and(|&at| !world.changed::<Emitter>(entity, at));
+                if !told {
+                    tracing::warn!("vfx: emitter effect {} refused: {e}", emitter.system.0);
+                    self.occluder_errors += 1;
+                    self.refused_emitters.insert(key, tick);
+                }
             }
             if let Ok(instance) = spawned {
+                self.refused_emitters.remove(&key);
                 self.emitters.insert(
                     key,
                     EmitterLink {

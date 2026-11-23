@@ -2,13 +2,14 @@
 //! this crate reads.
 
 use euc_reflect::settings::SettingValue;
-use euc_renderer::QualityTier;
+use euc_renderer::{MaterialId, QualityTier};
 
 use crate::access::{
     AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_STRENGTH, FLASH_LIMITER,
     SHARPEN,
 };
 use crate::color::{ColorGrade, Tonemapper};
+use crate::drs::{DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS};
 use crate::effects::{
     DofQuality, DofSettings, LensSettings, MotionBlurSettings, CHROMATIC_ABERRATION, DOF,
     DOF_QUALITY, EFFECT_TOGGLES, GRAIN, LENS_DIRT, LENS_FLARE, MOTION_BLUR, VIGNETTE,
@@ -36,6 +37,10 @@ pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 /// renderer's `render_scale` with it and TAA upsamples to the output (POST-03).
 pub const SCALE: &str = "r.post.scale";
 
+/// `r.post.upscaler`: which upscaler rebuilds the output (`auto`, `taau`, `fsr`, or a plugin's
+/// name); a name not registered or not able to run falls back to TAAU (POST-06).
+pub const UPSCALER: &str = "r.post.upscaler";
+
 /// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
 /// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
 /// stack's HDR output puts the graded image's white at it ([`HdrOutput`]).
@@ -55,6 +60,7 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_SIMULATION,
     REDUCED_MOTION,
     SCALE,
+    UPSCALER,
     DOF,
     DOF_QUALITY,
     MOTION_BLUR,
@@ -66,6 +72,11 @@ pub const SETTINGS: &[&str] = &[
     HDR_MODE,
     HDR_PEAK_NITS,
     PAPER_WHITE,
+    DRS,
+    DRS_TARGET_MS,
+    DRS_MIN_SCALE,
+    DRS_MAX_SCALE,
+    DRS_HYSTERESIS,
 ];
 
 /// Who the stack is tuned for. [`PostStack::set_profile`] installs the competitive profile's
@@ -137,17 +148,23 @@ impl Default for BloomSettings {
 }
 
 /// Rendering below the output size and upsampling to it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpscaleSettings {
     /// Render size per axis as a share of the output, 0.33 to 1 (`r.post.scale`). The stack's
     /// default is 1 (native), so previews and captures that apply no settings stay native;
     /// games get the settings catalogue's 0.67 when they apply settings.
     pub scale: f32,
+    /// The upscaler by name (`r.post.upscaler`): [`crate::AUTO`] (post's TAAU), [`crate::TAAU`]
+    /// or a plugin's name such as `fsr`.
+    pub upscaler: String,
 }
 
 impl Default for UpscaleSettings {
     fn default() -> Self {
-        Self { scale: 1.0 }
+        Self {
+            scale: 1.0,
+            upscaler: crate::upscaler::AUTO.to_string(),
+        }
     }
 }
 
@@ -168,6 +185,9 @@ pub struct PostStack {
     pub bloom: BloomSettings,
     pub taa: TaaSettings,
     pub upscale: UpscaleSettings,
+    /// Dynamic resolution (`r.post.drs`), off by default: while on, it picks the render scale
+    /// within its bounds and `upscale.scale` is only where it starts.
+    pub drs: DrsSettings,
     /// Depth of field (`r.post.dof`), off by default.
     pub dof: DofSettings,
     /// Motion blur (`r.post.mblur`), off by default.
@@ -188,6 +208,32 @@ pub struct PostStack {
     /// The profile's rules, with reduced motion's when it is on, when there are any: settings
     /// outside them are refused.
     pub rules: Option<PostProfileRules>,
+    /// Post-process materials (MAT-17), drawn in this order over the HDR image after the lens
+    /// effects and before the exposure and the grade, by a feature made with
+    /// `PostFeature::with_materials`. Those after the first [`MAX_POST_MATERIALS`] with weight
+    /// are not drawn.
+    pub materials: Vec<PostMaterial>,
+}
+
+/// Most post-process materials one view draws in a frame.
+pub const MAX_POST_MATERIALS: usize = 8;
+
+/// One post-process material on a stack: a `MaterialId` the material runtime gave a
+/// PostProcess-domain instance, and how much of its effect is drawn (0 to 1; 0 draws nothing).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostMaterial {
+    pub material: MaterialId,
+    pub weight: f32,
+}
+
+impl PostMaterial {
+    /// `material` at full weight.
+    pub fn new(material: MaterialId) -> Self {
+        Self {
+            material,
+            weight: 1.0,
+        }
+    }
 }
 
 impl Default for PostStack {
@@ -198,6 +244,7 @@ impl Default for PostStack {
             bloom: BloomSettings::default(),
             taa: TaaSettings::default(),
             upscale: UpscaleSettings::default(),
+            drs: DrsSettings::default(),
             dof: DofSettings::default(),
             motion_blur: MotionBlurSettings::default(),
             lens: LensSettings::default(),
@@ -208,6 +255,7 @@ impl Default for PostStack {
             access: AccessSettings::default(),
             reduced_motion: false,
             rules: None,
+            materials: Vec::new(),
         }
     }
 }
@@ -287,6 +335,16 @@ impl PostStack {
         if let Some(v) = rules.nearest(SCALE, &scale).and_then(|v| v.as_f64()) {
             self.upscale.scale = v as f32;
         }
+        for (key, value) in [
+            (DRS_MIN_SCALE, &mut self.drs.min_scale),
+            (DRS_MAX_SCALE, &mut self.drs.max_scale),
+            (DRS_TARGET_MS, &mut self.drs.target_gpu_ms),
+        ] {
+            let current = SettingValue::Float(f64::from(*value));
+            if let Some(v) = rules.nearest(key, &current).and_then(|v| v.as_f64()) {
+                *value = v as f32;
+            }
+        }
     }
 
     /// Applies one `r.post.*` setting, refusing a value the profile's rules forbid. `Ok(true)`
@@ -345,8 +403,36 @@ impl PostStack {
                 self.taa.gamma = (v as f32).clamp(0.5, 2.0);
                 true
             }),
+            UPSCALER => value.as_str().is_some_and(|name| {
+                let name = name.trim().to_ascii_lowercase();
+                let ok = !name.is_empty();
+                if ok {
+                    self.upscale.upscaler = name;
+                }
+                ok
+            }),
             SCALE => value.as_f64().is_some_and(|v| {
                 self.upscale.scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS => value.as_bool().is_some_and(|on| {
+                self.drs.enabled = on;
+                true
+            }),
+            DRS_TARGET_MS => value.as_f64().is_some_and(|v| {
+                self.drs.target_gpu_ms = (v as f32).clamp(1.0, 50.0);
+                true
+            }),
+            DRS_MIN_SCALE => value.as_f64().is_some_and(|v| {
+                self.drs.min_scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS_MAX_SCALE => value.as_f64().is_some_and(|v| {
+                self.drs.max_scale = (v as f32).clamp(0.33, 1.0);
+                true
+            }),
+            DRS_HYSTERESIS => value.as_f64().is_some_and(|v| {
+                self.drs.hysteresis = (v as f32).clamp(0.0, 0.1);
                 true
             }),
             BLOOM => value.as_bool().is_some_and(|on| {
@@ -611,5 +697,52 @@ mod tests {
         assert!(stack
             .try_setting(MOTION_BLUR, &SettingValue::Bool(true))
             .is_err());
+    }
+
+    #[test]
+    fn drs_settings_apply_by_key_and_the_competitive_rules_bound_them() {
+        let mut stack = PostStack::default();
+        assert!(!stack.drs.enabled, "off unless settings turn it on");
+        for (key, value) in [
+            (DRS, SettingValue::Bool(true)),
+            (DRS_TARGET_MS, SettingValue::Float(12.0)),
+            (DRS_MIN_SCALE, SettingValue::Float(0.55)),
+            (DRS_MAX_SCALE, SettingValue::Float(0.9)),
+            (DRS_HYSTERESIS, SettingValue::Float(0.03)),
+        ] {
+            assert!(stack.apply_setting(key, &value), "{key}");
+            assert!(SETTINGS.contains(&key), "{key}");
+        }
+        let d = stack.drs;
+        assert!(d.enabled && d.target_gpu_ms == 12.0 && d.hysteresis == 0.03);
+        assert_eq!((d.min_scale, d.max_scale), (0.55, 0.9));
+        assert!(!stack.apply_setting(DRS, &SettingValue::Float(1.0)));
+        // Competitive: at least 67% and at most 7.5 ms, pulled inside and refused outside.
+        stack.set_profile(PostProfile::Competitive);
+        assert_eq!(stack.drs.min_scale, 0.67);
+        assert_eq!(stack.drs.target_gpu_ms, 7.5);
+        assert!(stack
+            .try_setting(DRS_MIN_SCALE, &SettingValue::Float(0.5))
+            .is_err());
+        assert!(stack
+            .try_setting(DRS_TARGET_MS, &SettingValue::Float(15.0))
+            .is_err());
+        assert!(stack.apply_setting(DRS_TARGET_MS, &SettingValue::Float(6.0)));
+        assert_eq!(stack.drs.bounds(), (0.67, 0.9));
+    }
+
+    #[test]
+    fn upscaler_setting_applies_and_the_competitive_profile_refuses_ml() {
+        let mut stack = PostStack::default();
+        assert_eq!(stack.upscale.upscaler, "auto");
+        assert!(stack.apply_setting(UPSCALER, &SettingValue::Text("FSR".into())));
+        assert_eq!(stack.upscale.upscaler, "fsr");
+        assert!(!stack.apply_setting(UPSCALER, &SettingValue::Text(" ".into())));
+        assert!(!stack.apply_setting(UPSCALER, &SettingValue::Bool(true)));
+        stack.set_profile(PostProfile::Competitive);
+        assert!(stack
+            .try_setting(UPSCALER, &SettingValue::Text("ml".into()))
+            .is_err());
+        assert!(stack.apply_setting(UPSCALER, &SettingValue::Text("fsr".into())));
     }
 }

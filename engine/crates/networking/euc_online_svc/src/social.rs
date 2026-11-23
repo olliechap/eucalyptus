@@ -12,7 +12,7 @@ use euc_online::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use euc_online::{id128_from_wire, id128_to_wire, wire, AccountId, PartyId, Presence};
 use tonic::{Request, Response, Status};
 
-use crate::service::{caller, store_status, Clock};
+use crate::service::{caller, charged, store_status, Clock};
 use crate::store::{Directory, SocialStore};
 use crate::wire::parties_server::Parties;
 use crate::wire::social_server::Social as SocialTrait;
@@ -119,8 +119,11 @@ impl Parties for SocialService {
         request: Request<wire::GetPartyRequest>,
     ) -> Result<Response<wire::GetPartyResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
         let party = self.run(caller, |s, dir, now| {
-            s.charge_read(caller, now)?;
+            if !charged {
+                s.charge_read(caller, now)?;
+            }
             s.party(caller, now).map(|p| p.with_names(|a| dir.name(a)))
         })?;
         Ok(Response::new(wire::GetPartyResponse {
@@ -145,8 +148,11 @@ impl Parties for SocialService {
         request: Request<wire::ListInvitesRequest>,
     ) -> Result<Response<wire::ListInvitesResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
         let invites = self.run(caller, |s, dir, now| {
-            s.charge_read(caller, now)?;
+            if !charged {
+                s.charge_read(caller, now)?;
+            }
             Ok(s.invites(caller, now)
                 .iter()
                 .map(|i| wire::PartyInvite::from(&i.with_name(|a| dir.name(a))))
@@ -232,16 +238,25 @@ impl SocialTrait for SocialService {
         request: Request<wire::GetPresenceRequest>,
     ) -> Result<Response<wire::GetPresenceResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
+        // The read is charged before the ids are checked, so a bad id costs a read too.
         let accounts = request
             .get_ref()
             .accounts
             .iter()
             .map(|a| id_arg(a).map(AccountId))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>();
         let presence = self.run(caller, |s, _, now| {
-            s.charge_read(caller, now)?;
-            s.presence(caller, &accounts, now)
+            if !charged {
+                s.charge_read(caller, now)?;
+            }
+            match &accounts {
+                Ok(accounts) => s.presence(caller, accounts, now).map(Some),
+                Err(_) => Ok(None),
+            }
         })?;
+        let accounts = accounts?;
+        let presence = presence.ok_or_else(|| Status::internal("internal error"))?;
         Ok(Response::new(wire::GetPresenceResponse {
             presences: accounts
                 .iter()
@@ -282,8 +297,11 @@ impl SocialTrait for SocialService {
         request: Request<wire::ListBlockedRequest>,
     ) -> Result<Response<wire::ListBlockedResponse>, Status> {
         let caller = caller(&request)?;
+        let charged = charged(&request);
         let blocked = self.run(caller, |s, _, now| {
-            s.charge_read(caller, now)?;
+            if !charged {
+                s.charge_read(caller, now)?;
+            }
             Ok(s.blocked(caller, now))
         })?;
         Ok(Response::new(wire::ListBlockedResponse {

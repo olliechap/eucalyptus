@@ -17,7 +17,7 @@ use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
 use crate::packet_log::{PacketDir, PacketLog, PacketLogDump, PacketLogEntry};
 use crate::pmtu::Pmtu;
 use crate::pool::FreeList;
-use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
+use crate::stats::{Congestion, MaxWindow, RttEstimator, TransportStats, Window};
 use crate::token::{ClientId, USER_DATA_BYTES};
 use crate::wire::{
     self, block_len, put_block, Header, PacketType, ACK_HEADER_BYTES, FLAG_ACK_VALID, FLAG_PROBE,
@@ -39,6 +39,11 @@ pub(crate) const MAX_SEQ_AHEAD: u64 = 1 << 15;
 /// room for 4 × rttvar, the peer's ack delay and jitter. A connection whose least round trip
 /// over congestion control's 10 s window stays above it for its timeout ends with `Timeout`.
 pub const MAX_SUPPORTED_RTT_US: u64 = 800_000;
+/// The most of a peer's claimed ack delay transport believes (TRAN-26): what `on_ack` subtracts
+/// from a sample and what the resend timeout allows for. The wire field can claim 16.4 s; past
+/// this bound a peer could floor every sample at 50 µs or slow resends to itself without limit.
+/// A security bound, not a tuning knob, so a constant (the delegated review's J4).
+pub const MAX_ACK_DELAY_ALLOWANCE_US: u64 = 100_000;
 /// Whether TRAN-21's late acks are off on this thread (`faults::set_late_ack_off`); always
 /// `false` without the `test-faults` feature.
 fn late_ack_off() -> bool {
@@ -48,6 +53,45 @@ fn late_ack_off() -> bool {
     }
     false
 }
+/// Whether TRAN-24's handshake seed is off on this thread (`faults::set_handshake_seed_off`);
+/// always `false` without the `test-faults` feature.
+fn handshake_seed_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::handshake_seed_off() {
+        return true;
+    }
+    false
+}
+/// Whether J10's cap on a seed in doubt is off on this thread (`faults::set_seed_cap_off`);
+/// always `false` without the `test-faults` feature.
+fn seed_cap_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::seed_cap_off() {
+        return true;
+    }
+    false
+}
+/// Whether J9's seed doubt is off on this thread (`faults::set_seed_doubt_off`); always
+/// `false` without the `test-faults` feature.
+fn seed_doubt_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::seed_doubt_off() {
+        return true;
+    }
+    false
+}
+/// Whether TRAN-26's ack-delay allowance is off on this thread
+/// (`faults::set_ack_delay_allowance_off`); always `false` without the `test-faults` feature.
+fn ack_delay_allowance_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::ack_delay_allowance_off() {
+        return true;
+    }
+    false
+}
+/// The longest the server holds loss verdicts and unit resends while `Connected`'s round trip
+/// is open (TRAN-24, the delegated review's J7).
+pub const HANDSHAKE_HOLD_US: u64 = 1_000_000;
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -236,6 +280,9 @@ struct SentPacket {
     lost: bool,
     /// The loss window's bucket the verdict was counted in, for a late ack to take it back.
     lost_bucket: u64,
+    /// The black-hole generation its loss was counted in, for a late ack to take it back
+    /// (TRAN-25).
+    pmtu_counted: Option<u64>,
     /// Datagram bytes, for path MTU discovery.
     size: u16,
     /// A path MTU probe: its loss is not packet loss.
@@ -288,6 +335,11 @@ pub struct Connection {
     msg_base: u64,
     msg_states: VecDeque<MsgState>,
     rtt: RttEstimator,
+    /// `L`, the lower end of a handshake seed in doubt (J9), until the first data sample: it
+    /// caps the unit RTO meanwhile (J10).
+    seed_lower_us: Option<u64>,
+    /// A data packet's ack has given a round-trip sample (TRAN-24 follow-up).
+    data_sampled: bool,
     cc: Congestion,
     budget: u32,
     bucket: f64,
@@ -302,6 +354,13 @@ pub struct Connection {
     loss: Window<20>,
     /// Since when the least round trip has been above [`MAX_SUPPORTED_RTT_US`] (TRAN-21, C7).
     rtt_over_since: Option<NetInstant>,
+    /// The largest ack delay the peer claimed in each second of the last ten, each clamped to
+    /// [`MAX_ACK_DELAY_ALLOWANCE_US`] (TRAN-26, RFC 9002's `max_ack_delay`).
+    peer_ack_delay: MaxWindow,
+    /// Server: when `Connected` was first and last sent and how many times (TRAN-24). The
+    /// first packet the client authenticates after it gives the handshake's round-trip sample:
+    /// exact if it went out once, bounded otherwise (J7, J9).
+    pub(crate) connected_sent: Option<(NetInstant, NetInstant, u8)>,
     pub(crate) stats: TransportStats,
     pub(crate) last_recv: NetInstant,
     last_send: Option<NetInstant>,
@@ -431,6 +490,8 @@ impl Connection {
             // 16,384th message (TRAN-12).
             msg_states: VecDeque::with_capacity(MESSAGE_STATES),
             rtt: RttEstimator::default(),
+            seed_lower_us: None,
+            data_sampled: false,
             budget,
             bucket: 0.0,
             last_bucket: None,
@@ -442,6 +503,8 @@ impl Connection {
             recv_rate: Window::new(100_000),
             loss: Window::new(250_000),
             rtt_over_since: None,
+            connected_sent: None,
+            peer_ack_delay: MaxWindow::default(),
             stats,
             last_recv: init.now,
             last_send: None,
@@ -529,6 +592,17 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_on_newest_ack(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        ack_delay_claim_us: u64,
+    ) {
+        self.on_newest_ack(now, at, seq, ack_delay_claim_us);
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_scan_losses(&mut self, now: NetInstant) {
         self.scan_losses(now);
     }
@@ -560,9 +634,137 @@ impl Connection {
         self.rtt.samples()
     }
 
+    /// TRAN-24: the handshake's round trip, from the first send at `sent` to the answer at `at`,
+    /// seeds the estimator, as RFC 6298 and RFC 9002 take their first sample from the
+    /// handshake. Only before any sample, at or after `sent`, and within the connection's
+    /// timeout (C3); floored at 50 µs as `on_ack`'s samples are. It never sets
+    /// `rtt_over_since`: the over-RTT verdict stays with data samples (TRAN-21, C7).
+    ///
+    /// `once`: the message went out once, so the sample is exact and also seeds congestion
+    /// control's min window. After a resend the answer may be to any send, so the round trip
+    /// lies between `U`, timed from the first send, and `L`, from the last: the estimator takes
+    /// `srtt = U`, the safe side, with `rttvar = max((U - L) / 2, min_rto / 4)` for the doubt
+    /// (J9), so the RTO is `U + max(2 (U - L), min_rto)`, not RFC 6298's `3U`. The min window
+    /// does not take it (J7).
+    pub(crate) fn seed_rtt(
+        &mut self,
+        now: NetInstant,
+        sent: NetInstant,
+        last: NetInstant,
+        at: NetInstant,
+        once: bool,
+    ) {
+        if handshake_seed_off() || self.rtt.has_sample() || at < sent {
+            return;
+        }
+        let rtt = at.since(sent);
+        if rtt > self.timeout_us {
+            return;
+        }
+        let rtt = rtt.max(50);
+        if once || seed_doubt_off() {
+            self.rtt.sample(rtt);
+        }
+        if once {
+            let losses = self.real_losses();
+            self.cc.on_rtt(now, rtt, losses);
+        } else if !seed_doubt_off() {
+            let lower = if last <= at { at.since(last) } else { 0 };
+            let floor = u64::from(self.config.min_rto_ms) * 1000 / 4;
+            self.rtt
+                .seed_bound(rtt, (rtt.saturating_sub(lower) / 2).max(floor));
+            self.seed_lower_us = Some(lower);
+        }
+    }
+
+    /// Server: `Connected` is out, no packet from the client has closed its round trip, there
+    /// is no sample yet, and it went out under [`HANDSHAKE_HOLD_US`] ago (TRAN-24, J7). No ack
+    /// can arrive before the client's first packet, so until then nothing is declared lost and
+    /// no unit is resent. Acks, keep-alives, the timeout and handshake resends go on as ever.
+    fn handshake_open(&self, now: NetInstant) -> bool {
+        !handshake_seed_off()
+            && !self.rtt.has_sample()
+            && self.connected_sent.is_some_and(|(sent, _, sends)| {
+                sends != u8::MAX && now.since(sent) < HANDSHAKE_HOLD_US
+            })
+    }
+
+    /// Forgets every round-trip sample, then seeds from a handshake as [`Self::seed_rtt`]
+    /// does: `srtt`, `rttvar` and the unit RTO after it.
+    #[cfg(test)]
+    pub(crate) fn test_seed_fresh(
+        &mut self,
+        sent: NetInstant,
+        last: NetInstant,
+        at: NetInstant,
+        once: bool,
+    ) -> (f64, f64, u64) {
+        self.rtt = RttEstimator::default();
+        self.seed_lower_us = None;
+        self.data_sampled = false;
+        self.seed_rtt(at, sent, last, at, once);
+        (
+            self.rtt.srtt_us(),
+            self.rtt.rttvar_us(),
+            self.unit_rto_us(at),
+        )
+    }
+
+    /// Takes one data sample of `rtt_us`, as an ack would.
+    #[cfg(test)]
+    pub(crate) fn test_data_sample(&mut self, rtt_us: u64) {
+        if self.seed_lower_us.take().is_some() {
+            self.rtt = RttEstimator::default();
+        }
+        self.rtt.sample(rtt_us);
+        self.data_sampled = true;
+    }
+
+    /// The stats as the next flush publishes them.
+    #[cfg(test)]
+    pub(crate) fn test_stats(&mut self, now: NetInstant) -> TransportStats {
+        self.refresh_stats(now);
+        self.stats.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_min_rto_us(&self) -> u64 {
+        u64::from(self.config.min_rto_ms) * 1000
+    }
+
     #[cfg(test)]
     pub(crate) fn test_srtt_us(&self) -> f64 {
         self.rtt.srtt_us()
+    }
+
+    /// Packets declared lost and not taken back by a late ack (TRAN-25's veto).
+    fn real_losses(&self) -> u64 {
+        self.stats
+            .packets_lost
+            .saturating_sub(self.stats.spurious_losses)
+    }
+
+    /// A reliable unit's resend timeout: `srtt + 4 × rttvar` and the peer's largest recent ack
+    /// delay (TRAN-26), under the estimator's 1 s cap. While the round trip is only a
+    /// handshake seed in doubt, it is at most `max(3 L, 200 ms)`, the RTO before TRAN-24 at
+    /// least, so a lost first message under loss is not held to the seed's (J10). The loss limit
+    /// is built on it, so it stays at or above it (J4.2).
+    fn unit_rto_us(&self, now: NetInstant) -> u64 {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        let rto = self.rtt.rto_us(min_rto);
+        let rto = (rto + self.peer_ack_delay.max(now).unwrap_or(0)).min(rto.max(1_000_000));
+        match self.seed_lower_us {
+            Some(lower) if !seed_cap_off() => rto.min((3 * lower).max(200_000)),
+            _ => rto,
+        }
+    }
+
+    /// How old an unacked packet is before it is declared lost: the unit timeout and twice the
+    /// floor, so a packet is never declared lost before its units are due to be resent
+    /// (TRAN-26, J4.2).
+    fn loss_limit_us(&self, now: NetInstant) -> u64 {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        self.unit_rto_us(now) + 2 * min_rto
     }
 
     #[cfg(test)]
@@ -571,9 +773,13 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_unit_rto_us(&self, now: NetInstant) -> u64 {
+        self.unit_rto_us(now)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_loss_limit_us(&self) -> u64 {
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        self.rtt.rto_us(min_rto) + 2 * min_rto
+        self.loss_limit_us(self.last_recv)
     }
 
     #[cfg(test)]
@@ -1079,7 +1285,8 @@ impl Connection {
         let ack_bits =
             u32::from_le_bytes([ack_header[2], ack_header[3], ack_header[4], ack_header[5]]);
         let remote_send_time = u16::from_le_bytes([ack_header[6], ack_header[7]]);
-        let ack_delay_us = u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
+        let ack_delay_claim_us =
+            u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
 
         self.last_recv = self.last_recv.max(arrived);
         self.stats.packets_received += 1;
@@ -1090,7 +1297,7 @@ impl Connection {
             && self.next_seq > 0
             && let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1)
         {
-            self.on_ack(now, arrived, acked, true, ack_delay_us);
+            self.on_newest_ack(now, arrived, acked, ack_delay_claim_us);
             for i in 0..32u64 {
                 if ack_bits & (1 << i) != 0
                     && let Some(s) = acked.checked_sub(i + 1)
@@ -1316,6 +1523,25 @@ impl Connection {
     }
 
     /// `now` is the poll's; `at` is the acking packet's arrival, for the RTT sample only.
+    /// The newest ack in a packet's ack header, with the delay the peer claims it held it
+    /// for: clamped to [`MAX_ACK_DELAY_ALLOWANCE_US`], remembered for the resend timeout, and
+    /// subtracted from the sample (TRAN-26).
+    fn on_newest_ack(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        ack_delay_claim_us: u64,
+    ) {
+        if ack_delay_allowance_off() {
+            self.on_ack(now, at, seq, true, ack_delay_claim_us);
+            return;
+        }
+        let ack_delay_us = ack_delay_claim_us.min(MAX_ACK_DELAY_ALLOWANCE_US);
+        self.peer_ack_delay.add(now, ack_delay_us);
+        self.on_ack(now, at, seq, true, ack_delay_us);
+    }
+
     fn on_ack(
         &mut self,
         now: NetInstant,
@@ -1332,6 +1558,7 @@ impl Connection {
         rec.acked = true;
         let sent_at = rec.sent_at;
         let (size, probe, late, bucket) = (rec.size, rec.probe, rec.lost, rec.lost_bucket);
+        let pmtu_counted = rec.pmtu_counted.take();
         if probe {
             // A probe declared lost was ended then, so this is a live probe's ack (C2).
             self.pmtu.on_ack(now, seq, size);
@@ -1340,10 +1567,15 @@ impl Connection {
         if late {
             // Declared lost by its timeout, yet it arrived (TRAN-21): the verdict was spurious.
             // Its units settle and it gives a sample, so an estimate below the round trip grows
-            // to it. The loss is taken back from the bucket that counted it, and path MTU
-            // discovery keeps the verdict it was given.
+            // to it. The loss is taken back from the bucket that counted it, and from path MTU
+            // discovery's black-hole count: the packet arrived at its size (TRAN-25).
             self.stats.spurious_losses += 1;
             self.loss.take_back(now, bucket, 1);
+            if let Some(generation) = pmtu_counted
+                && !crate::stats::route_rule_off()
+            {
+                self.pmtu.take_back(generation);
+            }
         } else {
             self.pmtu.on_ack(now, seq, size);
         }
@@ -1355,14 +1587,28 @@ impl Connection {
         // older than the connection's timeout (C3).
         if newest && at >= sent_at && at.since(sent_at) <= self.timeout_us {
             let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
+            // A seed in doubt is a bound, not a measurement: the first data sample replaces it,
+            // as a first sample starts the estimator (J10). An exact seed is smoothed as usual.
+            if self.seed_lower_us.take().is_some() && !seed_cap_off() {
+                self.rtt = RttEstimator::default();
+            }
             self.rtt.sample(rtt);
-            self.cc.on_rtt(now, rtt);
+            self.data_sampled = true;
+            let losses = self.real_losses();
+            // J8, J11: a round trip apart, by `srtt` or the newest sample when a step has left
+            // `srtt` behind, at most the supported round trip.
+            self.cc.set_cut_spacing(
+                (self.rtt.srtt_us() as u64)
+                    .max(rtt)
+                    .min(MAX_SUPPORTED_RTT_US),
+            );
+            self.cc.on_rtt(now, rtt, losses);
             // Judged on the path's least round trip over congestion control's window, not on
             // `srtt`: queuing, jitter and the peer's tick lift `srtt` a few milliseconds over
             // the path, so a link at the bound itself would read past it (TRAN-21, C7).
             if self
                 .cc
-                .min_rtt_us(now)
+                .least_rtt_us(now)
                 .is_some_and(|m| m > MAX_SUPPORTED_RTT_US)
             {
                 self.rtt_over_since.get_or_insert(now);
@@ -1412,8 +1658,11 @@ impl Connection {
     /// Marks packets as lost once they are well past their retransmission timeout. Packets are
     /// sent in time order, so the scan stops at the first one still young enough.
     fn scan_losses(&mut self, now: NetInstant) {
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        let limit = self.rtt.rto_us(min_rto) + 2 * min_rto;
+        if self.handshake_open(now) {
+            self.stats.handshake_loss_holds += 1;
+            return;
+        }
+        let limit = self.loss_limit_us(now);
         self.scan_from = self
             .scan_from
             .max(self.next_seq.saturating_sub(SENT_RING as u64));
@@ -1438,7 +1687,7 @@ impl Connection {
             // Lost by its timeout, but its ack may still come (TRAN-21): the record stays live
             // with its units, so a late ack gives a round-trip sample and settles them. Its
             // unreliable messages get their one verdict now.
-            self.pmtu.on_lost(seq, size, self.next_seq);
+            rec.pmtu_counted = self.pmtu.on_lost(seq, size, self.next_seq);
             if late_ack_off() {
                 rec.live = false;
                 rec.units.clear();
@@ -1477,8 +1726,12 @@ impl Connection {
         self.last_bucket = Some(now);
         let cap = (rate * 0.1).max(f64::from(self.pmtu.current()) * MAX_PACKETS_PER_FLUSH as f64);
         self.bucket = (self.bucket + rate * dt).min(cap);
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        let rto = self.rtt.rto_us(min_rto);
+        // While the handshake's round trip is open nothing is resent: no ack can come first.
+        let rto = if self.handshake_open(now) {
+            self.timeout_us
+        } else {
+            self.unit_rto_us(now)
+        };
         let keepalive = u64::from(self.config.keepalive_ms) * 1000;
 
         // Channel order: priority, highest first; equal priorities take turns.
@@ -1592,6 +1845,7 @@ impl Connection {
         rec.live = true;
         rec.acked = false;
         rec.lost = false;
+        rec.pmtu_counted = None;
         rec.sent_at = now;
         rec.size = datagram.len() as u16;
         rec.probe = true;
@@ -1740,6 +1994,7 @@ impl Connection {
         rec.live = true;
         rec.acked = false;
         rec.lost = false;
+        rec.pmtu_counted = None;
         rec.sent_at = now;
         rec.size = out.len() as u16;
         rec.probe = false;
@@ -1762,6 +2017,7 @@ impl Connection {
         self.stats.pmtu_fallbacks = self.pmtu.fallbacks;
         self.stats.srtt_ms = (self.rtt.srtt_us() / 1000.0) as f32;
         self.stats.rttvar_ms = (self.rtt.rttvar_us() / 1000.0) as f32;
+        self.stats.rtt_handshake_only = self.rtt.has_sample() && !self.data_sampled;
         self.stats.min_rtt_ms = self.cc.min_rtt_us(now).map_or(0.0, |v| v as f32 / 1000.0);
         self.stats.jitter_ms = (self.jitter_us / 1000.0) as f32;
         let (sent, lost) = self.loss.sum(now);
@@ -1772,6 +2028,8 @@ impl Connection {
         };
         self.stats.available_bandwidth_bytes_per_sec = self.cc.available();
         self.stats.congestion_cuts = self.cc.cuts();
+        self.stats.route_changes = self.cc.route_changes();
+        self.stats.congestion_cuts_held = self.cc.cuts_held();
         self.stats.unacked_reliable_bytes = self.pending_reliable.min(u32::MAX as usize) as u32;
     }
 

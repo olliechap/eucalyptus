@@ -8,12 +8,15 @@ mod common;
 use common::{depth_of, neighbourhood_edge, pixel_ray, within, Capture, Hit, OrientedBox};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::translucency::twin::{self, Surface};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
 use euc_renderer::translucency::{SortItem, DEFAULT_OPTIONS};
 use euc_renderer::{
     ForwardLight, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams, MeshData,
-    RenderFeature, Renderer, RendererDesc, ResourceUse, UseKind, View, ViewId, FLAG_CAST_SHADOW,
-    FLAG_HIDDEN, GBUFFER_DEPTH, MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR,
-    SHADOW_DEPTH,
+    RenderError, RenderFeature, Renderer, RendererDesc, ResourceUse, SortView, TranslucentItem,
+    TranslucentLayer, UseKind, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_DEPTH,
+    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::Device;
 
@@ -190,6 +193,18 @@ fn twin_frame(
     panes: &[Placed],
     light: &ForwardLight,
 ) -> Vec<Expect> {
+    twin_frame_with(view, pre, panes, light, None)
+}
+
+/// [`twin_frame`] with a screen-covering premultiplied colour `quad.1` blended in before pane
+/// `quad.0` (after every pane when it is `panes.len()`).
+fn twin_frame_with(
+    view: &View,
+    pre: &common::Frame,
+    panes: &[Placed],
+    light: &ForwardLight,
+    quad: Option<(usize, [f32; 4])>,
+) -> Vec<Expect> {
     let hdr = pre.hdr();
     let depth = pre.depth();
     let ids = pre.ids();
@@ -202,6 +217,11 @@ fn twin_frame(
             let mut mask = 0;
             let mut near_edge = false;
             for (k, pane) in panes.iter().enumerate() {
+                if let Some((at, q)) = quad
+                    && at == k
+                {
+                    dst = twin::over(dst, q);
+                }
                 // Near the silhouette: the box grown by 6% in its plane.
                 let grown = OrientedBox {
                     scale: Vec3::new(
@@ -257,9 +277,14 @@ fn twin_frame(
                 );
                 mask |= 1 << k;
             }
+            if let Some((at, q)) = quad
+                && at >= panes.len()
+            {
+                dst = twin::over(dst, q);
+            }
             if near_edge {
                 Expect::Skipped
-            } else if mask == 0 {
+            } else if mask == 0 && quad.is_none() {
                 Expect::Untouched
             } else if depth[i] <= 0.0 || neighbourhood_edge(&ids, SIZE, SIZE, i) {
                 // Sky, or an opaque edge.
@@ -686,5 +711,365 @@ fn two_sided_default_translucent_boxes_draw_their_far_faces_first() {
     // One draw for the far faces and one for the near ones, both from the default pipelines.
     assert_eq!(rig.counter("translucent.draws"), 2);
     assert_eq!(rig.counter("translucent.fallback"), 1);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// A queue source (REND-14) that blends one screen-covering premultiplied colour per item, nearer
+/// than any opaque surface, so only the queue's order decides where it lands.
+struct QuadSource {
+    /// Per item: the colour and the centre its sort depth is measured at.
+    quads: Vec<([f32; 4], Vec3)>,
+    pipelines: Vec<euc_rhi::PipelineHandle>,
+    on: Arc<AtomicBool>,
+}
+
+impl RenderFeature for QuadSource {
+    fn name(&self) -> &'static str {
+        "test.quads"
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        vec![ResourceUse::new(
+            InsertionPoint::Translucency,
+            TRANSLUCENT_QUEUE,
+            UseKind::Modify,
+        )]
+    }
+
+    fn register(&mut self, ctx: &mut euc_renderer::PrepareContext<'_>) -> Result<(), RenderError> {
+        for (c, _) in &self.quads {
+            let source = format!(
+                "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+                    let p = array(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+                    return vec4<f32>(p[i], 0.999, 1.0);
+                }}
+                @fragment fn fs() -> @location(0) vec4<f32> {{
+                    return vec4<f32>({:?}, {:?}, {:?}, {:?});
+                }}",
+                c[0], c[1], c[2], c[3]
+            );
+            let mut desc =
+                euc_rhi::GraphicsPipelineDesc::new("test.quad", ctx.shaders.stage(&source, "vs"));
+            desc.fragment = Some(ctx.shaders.stage(&source, "fs"));
+            desc.depth = Some(euc_rhi::DepthState::reverse_z(
+                euc_rhi::Format::Depth32Float,
+                false,
+            ));
+            desc.color_targets = vec![euc_rhi::ColorTarget::blended(
+                euc_rhi::Format::Rgba16Float,
+                euc_rhi::BlendMode::Premultiplied,
+            )];
+            self.pipelines.push(euc_renderer::deferred::ready_pipeline(
+                ctx.device,
+                ctx.shaders,
+                euc_rhi::PipelineDesc::Graphics(desc),
+            )?);
+        }
+        Ok(())
+    }
+
+    fn build(
+        &mut self,
+        view: &View,
+        _graph: &mut euc_renderer::RenderGraph,
+        ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+        if view.kind == euc_renderer::ViewKind::Shadow || !self.on.load(Ordering::Relaxed) {
+            return;
+        }
+        let sort = SortView::new(view, ctx.scene);
+        let items = self
+            .quads
+            .iter()
+            .enumerate()
+            .map(|(i, (_, centre))| TranslucentItem {
+                layer: TranslucentLayer::Sorted,
+                depth: sort.depth(*centre),
+                tie: i as u64,
+                batch: None,
+                payload: i as u32,
+            })
+            .collect();
+        let pipelines = self.pipelines.clone();
+        ctx.translucent.submit(
+            "test.quads",
+            Box::new(move |_pass| {
+                Box::new(move |ctx, span| {
+                    for &i in span {
+                        ctx.encoder.set_pipeline(pipelines[i as usize]);
+                        ctx.encoder.draw(3, 1, 0, 0);
+                    }
+                })
+            }),
+            items,
+        );
+    }
+}
+
+#[test]
+fn a_source_between_two_panes_blends_between_them() {
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, true);
+    let a = pane_a(&mut rig, 1.6);
+    let b = pane_b(&mut rig);
+    let view = glass_view();
+    let (ca, _) = rig.r.scene().bounds(a.id).unwrap();
+    let (cb, _) = rig.r.scene().bounds(b.id).unwrap();
+    // A is farther; the quad sorts halfway between the two panes.
+    let q = [0.1, 0.05, 0.3, 0.4];
+    let on = Arc::new(AtomicBool::new(false));
+    rig.r
+        .add_feature(Box::new(QuadSource {
+            quads: vec![(q, (ca + cb) * 0.5)],
+            pipelines: Vec::new(),
+            on: on.clone(),
+        }))
+        .unwrap();
+    let (pre, _) = pre_post(&mut rig, &[a, b], std::slice::from_ref(&view));
+    on.store(true, Ordering::Relaxed);
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    let post = [rig.read(view.id)];
+    let light = rig.r.scene().forward_light().clone();
+    let base = &pre[0];
+    let order = [a, b];
+    let expect = twin_frame_with(&view, base, &order, &light, Some((1, q)));
+    let masks = check(&expect, base, &post[0]);
+    let both = covered(&masks, 3);
+    assert!(both >= 80, "{masks:?}");
+    // The old order, every other feature after glass, gives a different picture where both
+    // panes cover.
+    let old = twin_frame_with(&view, base, &order, &light, Some((2, q)));
+    let gpu = post[0].hdr();
+    let differs = (0..gpu.len())
+        .filter(|&i| matches!(expect[i], Expect::Covered(3, _)))
+        .filter(|&i| match old[i] {
+            Expect::Covered(_, o) => (0..3).any(|c| (gpu[i][c] - o[c]).abs() > 0.01),
+            _ => false,
+        })
+        .count();
+    assert!(differs * 10 >= both * 9, "{differs} of {both}");
+    assert_eq!(
+        (
+            rig.counter("translucent.queue_items"),
+            rig.counter("translucent.queue_sources"),
+            rig.counter("translucent.queue_spans"),
+            rig.counter("translucent.draws"),
+        ),
+        (3, 2, 3, 2)
+    );
+    assert_eq!(rig.r.last_report().translucent_late, 0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+type Log = Arc<Mutex<Vec<(&'static str, Vec<u32>)>>>;
+
+/// A queue source that draws nothing and logs the spans it is asked to record.
+struct LogSource {
+    name: &'static str,
+    items: Vec<TranslucentItem>,
+    log: Log,
+    declare: bool,
+    /// Submits with `submit_ordered` and logs the spans it is told here (VFX-26).
+    ordered: Option<Log>,
+}
+
+impl RenderFeature for LogSource {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn uses(&self) -> Vec<ResourceUse> {
+        if !self.declare {
+            return Vec::new();
+        }
+        vec![ResourceUse::new(
+            InsertionPoint::Translucency,
+            TRANSLUCENT_QUEUE,
+            UseKind::Modify,
+        )]
+    }
+
+    fn build(
+        &mut self,
+        view: &View,
+        _graph: &mut euc_renderer::RenderGraph,
+        ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+        if view.kind == euc_renderer::ViewKind::Shadow {
+            return;
+        }
+        let (name, log) = (self.name, self.log.clone());
+        let setup: euc_renderer::TranslucentSetup = Box::new(move |_pass| {
+            Box::new(move |_ctx, span| {
+                log.lock().unwrap().push((name, span.to_vec()));
+            })
+        });
+        match self.ordered.clone() {
+            None => ctx.translucent.submit(name, setup, self.items.clone()),
+            Some(told) => ctx.translucent.submit_ordered(
+                name,
+                setup,
+                self.items.clone(),
+                Box::new(move |spans| {
+                    let mut told = told.lock().unwrap();
+                    told.extend(spans.iter().map(|s| (name, s.clone())));
+                }),
+            ),
+        }
+    }
+}
+
+fn item(layer: TranslucentLayer, depth: f32, batch: Option<u64>, payload: u32) -> TranslucentItem {
+    TranslucentItem {
+        layer,
+        depth,
+        tie: 0,
+        batch,
+        payload,
+    }
+}
+
+#[test]
+fn queue_records_sources_back_to_front_between_its_layers() {
+    use TranslucentLayer::{After, Before, Sorted};
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, false);
+    let log: Log = Arc::default();
+    let told: Log = Arc::default();
+    let source = |name, items| LogSource {
+        name,
+        items,
+        log: log.clone(),
+        declare: true,
+        ordered: (name == "test.x").then(|| told.clone()),
+    };
+    rig.r
+        .add_feature(Box::new(source(
+            "test.x",
+            vec![
+                item(Sorted, 30.0, Some(1), 0),
+                item(Sorted, 20.0, Some(1), 1),
+                item(After, 99.0, None, 2),
+                item(Sorted, 5.0, Some(1), 3),
+            ],
+        )))
+        .unwrap();
+    rig.r
+        .add_feature(Box::new(source(
+            "test.y",
+            vec![
+                item(Sorted, 10.0, Some(7), 0),
+                item(Before, 0.0, None, 1),
+                item(Sorted, 40.0, Some(7), 2),
+                item(Sorted, 9.0, Some(7), 3),
+            ],
+        )))
+        .unwrap();
+    rig.frame(&[glass_view()]);
+    let got = log.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![
+            ("test.y", vec![1]),
+            ("test.y", vec![2]),
+            ("test.x", vec![0, 1]),
+            ("test.y", vec![0, 3]),
+            ("test.x", vec![3]),
+            ("test.x", vec![2]),
+        ]
+    );
+    // A source that asks is told its own spans, in draw order, before they are recorded.
+    assert_eq!(
+        told.lock().unwrap().clone(),
+        vec![
+            ("test.x", vec![0, 1]),
+            ("test.x", vec![3]),
+            ("test.x", vec![2]),
+        ]
+    );
+    assert_eq!(
+        (
+            rig.counter("translucent.queue_items"),
+            rig.counter("translucent.queue_sources"),
+            rig.counter("translucent.queue_spans"),
+            rig.counter("translucent.instances"),
+        ),
+        (8, 2, 6, 0)
+    );
+    // The queue's pass draws though no glass is in view.
+    let passes = &rig.r.last_report().passes;
+    assert!(passes.iter().any(|p| p == "view0/renderer.translucency"));
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn items_from_a_feature_that_builds_late_are_dropped_and_counted() {
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, false);
+    let log: Log = Arc::default();
+    // No `TRANSLUCENT_QUEUE` use: it builds after the queue is drawn.
+    rig.r
+        .add_feature(Box::new(LogSource {
+            name: "test.late",
+            items: vec![item(TranslucentLayer::Sorted, 1.0, None, 0); 3],
+            log: log.clone(),
+            declare: false,
+            ordered: None,
+        }))
+        .unwrap();
+    rig.frame(&[glass_view()]);
+    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(rig.r.last_report().translucent_late, 3);
+    let report = rig.r.last_report();
+    let named = |list: &[String]| list.iter().any(|p| p.ends_with("renderer.translucency"));
+    assert!(!named(&report.passes) && !named(&report.culled));
+}
+
+#[test]
+fn another_source_between_glass_items_changes_no_glass_pixel() {
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, true);
+    let a = pane_a(&mut rig, 1.6);
+    let b = pane_b(&mut rig);
+    let view = glass_view();
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    let alone = rig.read(view.id);
+    let alone_draws = rig.counter("translucent.draws");
+    // A source that draws nothing, with items before, between and after the panes.
+    let (ca, _) = rig.r.scene().bounds(a.id).unwrap();
+    let (cb, _) = rig.r.scene().bounds(b.id).unwrap();
+    let sort = |c: Vec3| {
+        let d = c - view.position.relative_to(rig.r.scene().origin());
+        d.dot(d)
+    };
+    let log: Log = Arc::default();
+    rig.r
+        .add_feature(Box::new(LogSource {
+            name: "test.between",
+            items: vec![
+                item(TranslucentLayer::Sorted, sort(ca) * 4.0, None, 0),
+                item(TranslucentLayer::Sorted, sort((ca + cb) * 0.5), None, 1),
+                item(TranslucentLayer::Sorted, 0.0, None, 2),
+            ],
+            log: log.clone(),
+            declare: true,
+            ordered: None,
+        }))
+        .unwrap();
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    let with = rig.read(view.id);
+    assert!(alone.textures[SCENE_HDR] == with.textures[SCENE_HDR]);
+    assert_eq!(rig.counter("translucent.draws"), alone_draws);
+    let got: Vec<u32> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|(_, s)| s.clone())
+        .collect();
+    assert_eq!(&got[got.len() - 3..], [0, 1, 2]);
+    assert_eq!(rig.counter("translucent.queue_spans"), 5);
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }

@@ -64,13 +64,197 @@ pub struct HlodCook {
     pub cached: u32,
     /// Proxy steps the double-cook sample cooked a second time and found the same.
     pub verified: u32,
+    /// Every proxy step, in manifest order (a cell's two steps, when it has two, merged one
+    /// first): what it was keyed on, for [`rebuild_reasons`] on the next cook.
+    pub steps: Vec<HlodStepRecord>,
+}
+
+/// One proxy step of a cook: the hashes of what it was keyed on and of what it gave. Kept
+/// between cooks ([`HlodCookRecord`]) to tell why a step was cooked again (WPART-28).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HlodStepRecord {
+    pub cell: CellId,
+    /// Whether objects with an impostor were placed as impostors (`true`) or merged. A cell
+    /// below the impostor level with impostor objects under it has a step of each.
+    pub impostors: bool,
+    /// The hash of the recipe: the grid, the world, the cell, the settings and every object
+    /// placed in the cell's children.
+    pub recipe: ContentHash,
+    /// Each child proxy the step was built from, with the hash of its packed bytes, in cell
+    /// order.
+    pub children: Vec<(CellId, ContentHash)>,
+    /// The hash of the packed proxy.
+    pub output: ContentHash,
+    pub cache_hit: bool,
+}
+
+/// Why a proxy step was cooked instead of read from the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RebuildReason {
+    /// The previous cook had no such step: the first cook, or a cell that gained content.
+    New,
+    /// The objects in the cell's children, the settings or the grid changed.
+    Recipe,
+    /// A child proxy changed, was added or went away: these cells.
+    Children(Vec<CellId>),
+    /// The inputs are those of the previous cook, so the cache did not hold the step: it was
+    /// evicted or cleared, or the step's version or this host's tag changed.
+    NotCached,
+}
+
+impl std::fmt::Display for RebuildReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RebuildReason::New => f.write_str("new"),
+            RebuildReason::Recipe => f.write_str("its objects or settings changed"),
+            RebuildReason::Children(cells) => {
+                f.write_str("child proxies changed:")?;
+                for cell in cells {
+                    write!(f, " {cell}")?;
+                }
+                Ok(())
+            }
+            RebuildReason::NotCached => f.write_str("same inputs, not in the cache"),
+        }
+    }
+}
+
+/// A rebuilt step and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HlodRebuild {
+    pub cell: CellId,
+    pub impostors: bool,
+    pub reason: RebuildReason,
+}
+
+/// Why each step of `now` that was cooked (not a cache hit) was cooked, against the steps of
+/// the `previous` cook of the same world, in `now`'s order.
+pub fn rebuild_reasons(previous: &[HlodStepRecord], now: &[HlodStepRecord]) -> Vec<HlodRebuild> {
+    let before: std::collections::BTreeMap<(CellId, bool), &HlodStepRecord> = previous
+        .iter()
+        .map(|step| ((step.cell, step.impostors), step))
+        .collect();
+    now.iter()
+        .filter(|step| !step.cache_hit)
+        .map(|step| {
+            let reason = match before.get(&(step.cell, step.impostors)) {
+                None => RebuildReason::New,
+                Some(old) if old.recipe != step.recipe => RebuildReason::Recipe,
+                Some(old) if old.children != step.children => {
+                    let mut cells: Vec<CellId> = old
+                        .children
+                        .iter()
+                        .filter(|child| !step.children.contains(child))
+                        .chain(
+                            step.children
+                                .iter()
+                                .filter(|child| !old.children.contains(child)),
+                        )
+                        .map(|(cell, _)| *cell)
+                        .collect();
+                    cells.sort_unstable();
+                    cells.dedup();
+                    RebuildReason::Children(cells)
+                }
+                Some(_) => RebuildReason::NotCached,
+            };
+            HlodRebuild {
+                cell: step.cell,
+                impostors: step.impostors,
+                reason,
+            }
+        })
+        .collect()
+}
+
+/// The steps of a world's last HLOD cook, as the command keeps them between cooks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HlodCookRecord {
+    pub world: AssetId,
+    pub steps: Vec<HlodStepRecord>,
+}
+
+/// The first four bytes of an encoded [`HlodCookRecord`].
+const RECORD_MAGIC: [u8; 4] = *b"MHRC";
+const RECORD_VERSION: u16 = 1;
+
+impl HlodCookRecord {
+    /// `magic "MHRC", version u16, world u128, step_count u32`, then per step: cell u64,
+    /// impostors u8, recipe [32], output [32], child_count u32, child_count × (cell u64, hash
+    /// [32]); little-endian. A cache file, not shipped.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&RECORD_MAGIC);
+        out.extend_from_slice(&RECORD_VERSION.to_le_bytes());
+        out.extend_from_slice(&self.world.0.to_le_bytes());
+        out.extend_from_slice(&(self.steps.len() as u32).to_le_bytes());
+        for step in &self.steps {
+            out.extend_from_slice(&step.cell.to_bits().to_le_bytes());
+            out.push(u8::from(step.impostors));
+            out.extend_from_slice(&step.recipe.0);
+            out.extend_from_slice(&step.output.0);
+            out.extend_from_slice(&(step.children.len() as u32).to_le_bytes());
+            for (cell, hash) in &step.children {
+                out.extend_from_slice(&cell.to_bits().to_le_bytes());
+                out.extend_from_slice(&hash.0);
+            }
+        }
+        out
+    }
+
+    /// Reads [`Self::encode`]'s bytes, refusing anything else without panicking. The steps
+    /// read back as cooked, not cache hits.
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let mut cursor = Cursor { bytes, at: 0 };
+        if cursor.take(4)? != RECORD_MAGIC {
+            return Err("not an HLOD cook record".into());
+        }
+        let version = u16::from_le_bytes(cursor.array()?);
+        if version != RECORD_VERSION {
+            return Err(format!(
+                "record version {version}, and this build reads {RECORD_VERSION}"
+            ));
+        }
+        let world = AssetId(u128::from_le_bytes(cursor.array()?));
+        let count = cursor.u32()?;
+        let mut steps = Vec::new();
+        for _ in 0..count {
+            let cell = CellId::from_bits(u64::from_le_bytes(cursor.array()?));
+            let impostors = match cursor.take(1)?[0] {
+                0 => false,
+                1 => true,
+                _ => return Err("a step's impostor flag is not 0 or 1".into()),
+            };
+            let recipe = ContentHash(cursor.array()?);
+            let output = ContentHash(cursor.array()?);
+            let children_count = cursor.u32()?;
+            let mut children = Vec::new();
+            for _ in 0..children_count {
+                let child = CellId::from_bits(u64::from_le_bytes(cursor.array()?));
+                children.push((child, ContentHash(cursor.array()?)));
+            }
+            steps.push(HlodStepRecord {
+                cell,
+                impostors,
+                recipe,
+                children,
+                output,
+                cache_hit: false,
+            });
+        }
+        if cursor.at != bytes.len() {
+            return Err("bytes after the last step".into());
+        }
+        Ok(Self { world, steps })
+    }
 }
 
 /// What a step reports beside its proxy.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Ran {
     cache_hit: bool,
     verified: bool,
+    record: HlodStepRecord,
 }
 
 impl HlodCooker<'_> {
@@ -96,9 +280,23 @@ impl HlodCooker<'_> {
                     .map_err(|e| step_error(cell, e))?;
                 let proxy = unpack(self.world, cell, &output.bytes)
                     .map_err(|reason| HlodError::Cache(format!("the proxy of {cell}: {reason}")))?;
+                let record = HlodStepRecord {
+                    cell,
+                    impostors: input.impostors,
+                    recipe: ContentHash::of(&recipe),
+                    children: input
+                        .children
+                        .iter()
+                        .zip(&children)
+                        .map(|(child, (_, packed))| (child.cell, ContentHash::of(packed)))
+                        .collect(),
+                    output: ContentHash::of(&output.bytes),
+                    cache_hit: output.cache_hit,
+                };
                 let ran = Ran {
                     cache_hit: output.cache_hit,
                     verified: output.verified == Some(true),
+                    record,
                 };
                 Ok((proxy, ran))
             },
@@ -113,6 +311,10 @@ impl HlodCooker<'_> {
                 cook.cached += u32::from(ran.cache_hit);
                 cook.verified += u32::from(ran.verified);
             }
+            let mut records: Vec<HlodStepRecord> =
+                walked.ran.iter().map(|ran| ran.record.clone()).collect();
+            records.sort_by_key(|record| record.impostors);
+            cook.steps.extend(records);
             cook.build.proxies.extend(walked.shown);
         }
         Ok(cook)
@@ -468,5 +670,222 @@ impl<'a> Cursor<'a> {
 
     fn asset(&mut self) -> Result<AssetId, String> {
         self.array().map(AssetId::from_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_math::{Rng, StreamId};
+
+    const WORLD: AssetId = AssetId(0xE0C4_1157);
+
+    fn cell() -> CellId {
+        CellId::new(1, 3, 5, 0).unwrap()
+    }
+
+    fn proxy() -> HlodProxy {
+        let (mesh_id, desc_id) = hlod_asset_ids(WORLD, cell());
+        let desc = HlodDesc {
+            cell: cell(),
+            mesh: mesh_id,
+            source_count: 3,
+            triangle_count: 12,
+            error_m: 0.25,
+            bounds_min: [-1.0, 0.0, -1.0],
+            bounds_max: [1.0, 2.0, 1.0],
+            materials: vec![AssetId::NONE],
+            impostors: Vec::new(),
+        };
+        HlodProxy {
+            cell: cell(),
+            mesh_id,
+            desc_id,
+            // `unpack` does not read the mesh; the cache's hash vouches for it.
+            mesh: b"MSH2 stand-in mesh bytes".to_vec(),
+            desc_bytes: desc.encode().unwrap(),
+            desc,
+            stats: HlodProxyStats {
+                direct_sources: 3,
+                skipped_small: 1,
+                child_proxies: 0,
+                triangles_in: 40,
+                triangles_out: 12,
+                impostors: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_packed_proxy_unpacks_to_itself() {
+        let proxy = proxy();
+        let packed = pack(Some(&proxy));
+        assert_eq!(unpack(WORLD, cell(), &packed), Ok(Some(proxy)));
+        assert_eq!(unpack(WORLD, cell(), &[]), Ok(None));
+    }
+
+    #[test]
+    fn damaged_packed_proxies_are_refused_without_a_panic() {
+        let proxy = proxy();
+        let good = pack(Some(&proxy));
+        let mesh_at = good.len() - proxy.mesh.len();
+        // Cut anywhere before the mesh: the header or the descriptor is short.
+        for len in 1..mesh_at {
+            assert!(unpack(WORLD, cell(), &good[..len]).is_err(), "length {len}");
+        }
+        // Random damage anywhere: refused or read, never a panic.
+        let mut rng = Rng::stream(0x4D9C, StreamId(3));
+        for case in 0..20_000u32 {
+            let mut bytes = good.clone();
+            if case % 4 == 0 {
+                bytes = (0..rng.range_u32(0..300))
+                    .map(|_| rng.next_u32() as u8)
+                    .collect();
+            } else {
+                for _ in 0..rng.range_u32(1..5) {
+                    let at = rng.range_u32(0..bytes.len() as u32) as usize;
+                    bytes[at] = rng.next_u32() as u8;
+                }
+            }
+            let _ = unpack(WORLD, cell(), &bytes);
+        }
+    }
+
+    #[test]
+    fn crafted_packed_proxies_are_refused() {
+        let proxy = proxy();
+        let good = pack(Some(&proxy));
+        // A descriptor length past the end, and the largest one.
+        for len in [good.len() as u32, u32::MAX] {
+            let mut bytes = good.clone();
+            bytes[24..28].copy_from_slice(&len.to_le_bytes());
+            assert!(unpack(WORLD, cell(), &bytes).is_err(), "{len}");
+        }
+        // Another cell's proxy, or another world's, under this cell.
+        let other = CellId::new(1, 4, 5, 0).unwrap();
+        assert_eq!(
+            unpack(WORLD, other, &good),
+            Err("it is another cell's proxy".into())
+        );
+        assert!(unpack(AssetId(7), cell(), &good).is_err());
+        // A mesh beside a descriptor that says there is none.
+        let mut impostors_only = proxy.clone();
+        impostors_only.desc.mesh = AssetId::NONE;
+        impostors_only.desc.materials.clear();
+        impostors_only.desc.triangle_count = 0;
+        impostors_only.desc.impostors = vec![euc_world::HlodImpostor {
+            asset: AssetId(55),
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        }];
+        impostors_only.desc_bytes = impostors_only.desc.encode().unwrap();
+        assert!(unpack(WORLD, cell(), &pack(Some(&impostors_only))).is_err());
+        // Header only, no descriptor.
+        assert!(unpack(WORLD, cell(), &good[..PACK_HEADER]).is_err());
+    }
+
+    #[test]
+    fn a_cook_record_round_trips_and_refuses_damage() {
+        let hash = |b: u8| ContentHash([b; 32]);
+        let record = HlodCookRecord {
+            world: WORLD,
+            steps: vec![
+                HlodStepRecord {
+                    cell: cell(),
+                    impostors: false,
+                    recipe: hash(1),
+                    children: vec![],
+                    output: hash(2),
+                    cache_hit: false,
+                },
+                HlodStepRecord {
+                    cell: CellId::new(2, 1, 2, 0).unwrap(),
+                    impostors: true,
+                    recipe: hash(3),
+                    children: vec![(cell(), hash(2))],
+                    output: hash(4),
+                    cache_hit: false,
+                },
+            ],
+        };
+        let bytes = record.encode();
+        assert_eq!(HlodCookRecord::decode(&bytes), Ok(record));
+        for len in 0..bytes.len() {
+            assert!(
+                HlodCookRecord::decode(&bytes[..len]).is_err(),
+                "length {len}"
+            );
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(HlodCookRecord::decode(&longer).is_err());
+        let mut flag = bytes.clone();
+        flag[4 + 2 + 16 + 4 + 8] = 2;
+        assert!(HlodCookRecord::decode(&flag).is_err());
+    }
+
+    #[test]
+    fn rebuild_reasons_tell_new_recipe_children_and_eviction_apart() {
+        let hash = |b: u8| ContentHash([b; 32]);
+        let leaf = |x: u32| CellId::new(1, x, 0, 0).unwrap();
+        let top = CellId::new(2, 0, 0, 0).unwrap();
+        let step = |cell, recipe, children: Vec<(CellId, ContentHash)>, hit| HlodStepRecord {
+            cell,
+            impostors: true,
+            recipe: hash(recipe),
+            children,
+            output: hash(0),
+            cache_hit: hit,
+        };
+        let before = vec![
+            step(leaf(0), 1, vec![], false),
+            step(leaf(1), 2, vec![], false),
+            step(
+                top,
+                3,
+                vec![(leaf(0), hash(10)), (leaf(1), hash(11))],
+                false,
+            ),
+        ];
+        let now = vec![
+            step(leaf(0), 9, vec![], false),
+            step(leaf(1), 2, vec![], true),
+            step(leaf(2), 4, vec![], false),
+            step(
+                top,
+                3,
+                vec![
+                    (leaf(0), hash(12)),
+                    (leaf(1), hash(11)),
+                    (leaf(2), hash(13)),
+                ],
+                false,
+            ),
+        ];
+        let reasons: Vec<_> = rebuild_reasons(&before, &now)
+            .into_iter()
+            .map(|r| (r.cell, r.reason))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                (leaf(0), RebuildReason::Recipe),
+                (leaf(2), RebuildReason::New),
+                (top, RebuildReason::Children(vec![leaf(0), leaf(2)])),
+            ]
+        );
+        // The same inputs, cooked again: the cache lost them.
+        let again: Vec<_> = before
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.cache_hit = false;
+                s
+            })
+            .collect();
+        assert!(rebuild_reasons(&before, &again)
+            .iter()
+            .all(|r| r.reason == RebuildReason::NotCached));
     }
 }

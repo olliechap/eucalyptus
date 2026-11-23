@@ -36,6 +36,8 @@
 
 **Done (bounded binary reads, REFL-13, done).** `from_binary` caps what a list or struct reserves before it reads its items at 1,024, so the reservations of all open levels stay a small multiple of the input, however many items a damaged input declares.
 
+**Done (duplicate reflected names, REFL-12, review).** The derive refuses two fields, or two variants, that reflect under the same name, so a rename can no longer make one shadow another in `to_value` and `from_value`.
+
 **Still to do.** Container `TypeInfo` (`Option<T>`, `Vec<T>`, arrays) is a leaf that does not name its element type, so a persistent format cannot find an `Entity` inside one from `TypeInfo` alone (ECS-21). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `LocKey`'s `const` hash and collision check, `#[script_api]` and function reflection, and the rest of this spec.
 
 

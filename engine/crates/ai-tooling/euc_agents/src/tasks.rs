@@ -163,6 +163,10 @@ pub struct Task {
     /// again, and a later review without one does not lift that.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gates_workspace: bool,
+    /// The digest of the diff `gates` came from ([`crate::gates::change_digest`]): the move to
+    /// done needs the diff unchanged, not only its gates (AGENT-18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gates_digest: Option<String>,
 }
 
 impl Task {
@@ -534,6 +538,7 @@ impl TaskStore {
             notes: Vec::new(),
             gates: Vec::new(),
             gates_workspace: false,
+            gates_digest: None,
         };
         self.write(&task)?;
         Ok(task)
@@ -603,13 +608,14 @@ impl TaskStore {
             .map(|note| note.trim().to_string())
             .unwrap_or_default();
         if let (Some(TaskState::Review), Some(project)) = (state, &self.project) {
-            let gates = crate::gates::review_gates(project, task.id).map_err(io::Error::other)?;
+            let review = crate::gates::review_change(project, task.id).map_err(io::Error::other)?;
             // Kept once set, so removing the worktree and going back through review is not a
             // way round the recheck at done.
-            task.gates_workspace |= gates.is_some();
-            let gates_read = gates.is_some();
-            if let Some(gates) = gates {
-                task.gates = gates;
+            task.gates_workspace |= review.is_some();
+            let gates_read = review.is_some();
+            if let Some(review) = review {
+                task.gates = review.gates;
+                task.gates_digest = Some(review.digest);
             }
             if gates_read && let Some(line) = crate::gates::gates_note(&task.gates) {
                 text = if text.is_empty() {
@@ -623,10 +629,29 @@ impl TaskStore {
             // The worktree stays writable during review, so the gates a person saw may be an
             // older diff's. Work them out again, before anything is approved, and refuse the
             // move when they differ. This only refuses: nothing here approves a gate.
-            match crate::gates::review_gates(project, task.id).map_err(io::Error::other)? {
+            match crate::gates::review_change(project, task.id).map_err(io::Error::other)? {
                 Some(now) => {
-                    if let Some(reason) = crate::gates::gates_changed(task.id, &task.gates, &now) {
+                    if let Some(reason) =
+                        crate::gates::gates_changed(task.id, &task.gates, &now.gates)
+                    {
                         return Err(io::Error::new(ErrorKind::PermissionDenied, reason));
+                    }
+                    // The same gates over another diff: still not the diff a person saw. A
+                    // task reviewed before the digest was kept has none, and moves on its gates.
+                    if task
+                        .gates_digest
+                        .as_ref()
+                        .is_some_and(|seen| *seen != now.digest)
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::PermissionDenied,
+                            format!(
+                                "task {}'s diff changed after its review, though it needs the \
+                                 same approval gates. Move it back to in progress and to review \
+                                 again, so a person approves the diff as it is",
+                                task.id
+                            ),
+                        ));
                     }
                 }
                 // A task filed before `gates_workspace` was kept has it unset; gates on such

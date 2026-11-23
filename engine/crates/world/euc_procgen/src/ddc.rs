@@ -32,7 +32,7 @@ pub const PROC_DDC_STEP: &str = "euc.procgen.piece";
 /// The version of the entry format and of what goes into a key. Bump it when either changes:
 /// every entry made before is then a miss. A node's own output change bumps the node's
 /// `@version`, not this.
-pub const PROC_DDC_VERSION: u32 = 1;
+pub const PROC_DDC_VERSION: u32 = 2;
 
 /// The raw bytes one compressed block holds at most. Matches `euc_compress`'s decode window.
 const BLOCK: usize = 64 * 1024;
@@ -225,6 +225,9 @@ fn encode_raw(outputs: &NodeOutputs) -> Result<Vec<u8>, ProcError> {
                     }
                     out.extend(placement.yaw.to_bits().to_le_bytes());
                     out.extend(placement.scale.to_bits().to_le_bytes());
+                    for value in placement.up {
+                        out.extend(value.to_bits().to_le_bytes());
+                    }
                 }
             }
             PinData::SplineSet(set) => {
@@ -384,7 +387,7 @@ fn decode_raw(raw: &[u8]) -> Result<NodeOutputs, ProcError> {
             }
             TAG_PLACEMENTS => {
                 let (rect, resolution_m) = (r.rect()?, r.f32()?);
-                let count = r.count(44)?;
+                let count = r.count(56)?;
                 let mut items = Vec::with_capacity(count);
                 for _ in 0..count {
                     items.push(Placement {
@@ -393,6 +396,7 @@ fn decode_raw(raw: &[u8]) -> Result<NodeOutputs, ProcError> {
                         pos: [r.f64()?, r.f64()?, r.f64()?],
                         yaw: r.f32()?,
                         scale: r.f32()?,
+                        up: [r.f32()?, r.f32()?, r.f32()?],
                     });
                 }
                 PinData::Placements(Arc::new(PlacementSet::new(rect, resolution_m, items)?))
@@ -518,6 +522,7 @@ mod tests {
                 pos: [1.0, -2.5, 15.75],
                 yaw: 1.0,
                 scale: 0.75,
+                up: [0.6, 0.8, 0.0],
             }],
         )
         .expect("placements");

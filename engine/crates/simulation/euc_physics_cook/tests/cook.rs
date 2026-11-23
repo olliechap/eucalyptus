@@ -613,3 +613,35 @@ fn a_triangle_over_the_cap_is_refused_in_a_mesh_and_a_height_field() {
         "{err}"
     );
 }
+
+#[test]
+fn a_vertex_budget_below_eight_is_refused_and_eight_holds() {
+    // 3,000 vertices on one convex-ish part.
+    let torus = Mesh::torus(60, 50);
+    assert_eq!(torus.points.len(), 3_000);
+    for limit in 4..8 {
+        let tight = CookBudgets {
+            max_hull_vertices: limit,
+            ..CookBudgets::default()
+        };
+        match cook_convex(&torus.input(), &decompose(1), &tight) {
+            Err(CookError::Input(why)) => assert!(why.contains("8 to 255"), "{why}"),
+            other => panic!("limit {limit}: {other:?}"),
+        }
+    }
+    let eight = CookBudgets {
+        max_hull_vertices: 8,
+        ..CookBudgets::default()
+    };
+    let c = cook_convex(&torus.input(), &decompose(1), &eight).unwrap();
+    let CookedShape::Compound(hulls) = decode(&c.bytes, &DecodeLimits::default()).unwrap().1 else {
+        let CookedShape::Convex(h) = decode(&c.bytes, &DecodeLimits::default()).unwrap().1 else {
+            panic!("a hull");
+        };
+        assert!(h.vertices.len() <= 8, "{} vertices", h.vertices.len());
+        return;
+    };
+    for h in &hulls {
+        assert!(h.vertices.len() <= 8, "{} vertices", h.vertices.len());
+    }
+}

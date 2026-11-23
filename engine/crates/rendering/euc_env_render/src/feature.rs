@@ -12,18 +12,30 @@
 //! It reads `r.env.fog_far_m` (fog stops accumulating there), `r.env.competitive_max_extinction`
 //! (the density cap under [`EnvironmentHandle::set_competitive`]) and the fog views of
 //! `r.env.debug_view`, and uploads the wind volume given to [`EnvironmentHandle::set_wind`].
+//! With [`EnvironmentHandle::follow_world_wind`] it builds that volume itself each frame instead,
+//! from the world's [`WindField`] (which follows the weather when the world has a grid) at the
+//! [`WorldClock`]'s time, around the main view (ENV-12).
 //!
 //! With [`EnvironmentHandle::set_atmosphere`] the sky is the physically based atmosphere
 //! (ENV-03) instead: `env.atmosphere` bakes the view's sky-view table and aerial-perspective
 //! volume, `env.sky_fog` reads them (the sky, the sun and moon discs, the lit ground, aerial
 //! perspective and then height fog over geometry) and `env.stars` adds the star field. The sun
 //! and the moon then come from [`EnvironmentHandle::set_sky_inputs`], not from lighting, and
-//! the feature leaves lighting's sky light alone (sky light capture is ENV-04).
+//! the feature leaves lighting's sky light alone unless [`EnvironmentHandle::set_sky_capture`]
+//! is on: then `env.sky_capture` projects the main view's sky onto L2 SH, the feature reads
+//! the sums back a frame or two later without waiting, and hands lighting the matching
+//! `SkyLight` (ENV-04).
+//!
+//! With [`EnvironmentHandle::set_fog_media`] fog is volumetric (ENV-05): `env.fog_light`
+//! lights the medium at every froxel by the forward-lighting contract lighting publishes (the
+//! sun through its cascades, the local lights in its froxel lists, the probes or the sky),
+//! `env.fog_integrate` marches it front to back, and `env.fog_apply` lays it over the sky, the
+//! aerial perspective and the stars. The analytic height fog is off meanwhile.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_lighting::{LightingHandle, SkyLight, SunState, SUN};
+use euc_lighting::{LightingHandle, ShL2, SkyCubemap, SkyLight, SunOcclusion, SunState, SUN};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
@@ -35,14 +47,23 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, Device,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture,
-    TextureState, TimestampPool,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, ShaderStages, StoreOp,
+    Texture, TextureState, TimestampPool,
 };
 
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
 use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
 use crate::atmosphere_gpu::{
-    view_textures, AtmosphereGpu, FrameValues, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+    capture_from_sums, cube_target_bytes, view_textures, AtmosphereGpu, FrameValues,
+    CAPTURE_SUMS_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+};
+use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
+use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
+use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
+use crate::fog::{FogMedia, FogVolume, FroxelGrid};
+use crate::fog_gpu::{
+    fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_UNIFORM_BYTES,
+    INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
 use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
@@ -50,7 +71,12 @@ use crate::sky::{
 };
 use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
-use crate::WindVolume;
+use crate::wind_gpu::WindGpu;
+use crate::{WindVolume, WorldWind};
+use euc_materials::{SharedRuntime, VolumeDispatch, VolumeStageId};
+use euc_math::{Vec3, WorldPos};
+use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
+use euc_weather::{WeatherGrid, WindField, WorldClock};
 
 /// The sky and fog pass, as it appears in the graph and in timings.
 pub const SKY_FOG_PASS: &str = "env.sky_fog";
@@ -58,6 +84,32 @@ pub const SKY_FOG_PASS: &str = "env.sky_fog";
 pub const ATMOSPHERE_PASS: &str = "env.atmosphere";
 /// The star field's pass.
 pub const STARS_PASS: &str = "env.stars";
+/// The pass that projects the main view's sky onto SH for lighting (ENV-04).
+pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
+/// Draws one face of the sky cubemap, every mip (ENV-14).
+pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
+/// All six faces of the sky cubemap, one bit each.
+const ALL_FACES: u8 = 0b11_1111;
+/// The pass that lights the fog's medium at every froxel (ENV-05).
+pub const FOG_LIGHT_PASS: &str = "env.fog_light";
+/// The compute passes, inside `env.fog_light`, that add fog volumes' materials (ENV-15).
+pub const FOG_INJECT_PASS: &str = "env.fog_inject";
+/// The pass that integrates the lit froxels front to back.
+pub const FOG_INTEGRATE_PASS: &str = "env.fog_integrate";
+/// The pass that lays the integrated fog over the lit HDR.
+pub const FOG_APPLY_PASS: &str = "env.fog_apply";
+/// The pass that marches the cloud shadow map along the light, in prepare (ENV-06).
+pub const CLOUD_SHADOW_PASS: &str = "env.cloud_shadow";
+/// The pass that marches a view's clouds at a fraction of its resolution.
+pub const CLOUDS_PASS: &str = "env.clouds";
+/// The pass that lays a view's clouds over the lit HDR.
+pub const CLOUDS_APPLY_PASS: &str = "env.clouds_apply";
+const CLOUD_COLOR: &str = "env.cloud_color";
+const CLOUD_DISTANCE: &str = "env.cloud_distance";
+/// A clock that steps back, or forward by more than this, was set: the clouds do not drift.
+const CLOUD_DRIFT_MAX_STEP_S: f64 = 3_600.0;
+const FOG_LIT: &str = "env.fog_lit";
+const FOG_INTEGRATED: &str = "env.fog_integrated";
 /// The view's sky-view table and aerial-perspective volume in the graph.
 const SKY_VIEW_LUT: &str = "env.sky_view";
 const AERIAL_VOLUME: &str = "env.aerial";
@@ -78,6 +130,30 @@ pub struct AtmosphereOutputs {
     pub sky_view_lut: Texture,
     /// In-scattered nits and mean transmittance over the view's frustum, a 3D texture.
     pub aerial_perspective: Texture,
+}
+
+/// The volumetric fog's volumes for one view (ENV-05), both [`crate::fog_gpu::FOG_FORMAT`]
+/// 3D textures of `grid.size`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogOutputs {
+    pub grid: FroxelGrid,
+    /// Per froxel: the radiance it scatters toward the eye per metre, with its emission
+    /// (rgb), and its extinction per metre (a).
+    pub lit_media: Texture,
+    /// Per froxel: the light scattered toward the eye (rgb) and the transmittance (a) from
+    /// the eye to the far side of the froxel's slice.
+    pub integrated: Texture,
+}
+
+/// A view's clouds (ENV-06), at `1 / r.env.cloud_res_div` of its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloudOutputs {
+    pub size: [u32; 2],
+    /// Scattered light in nits before the air in front (rgb), transmittance (a);
+    /// [`crate::clouds_gpu::CLOUD_FORMAT`].
+    pub clouds: Texture,
+    /// The light-weighted distance of the clouds in metres (`R32Float`).
+    pub distance: Texture,
 }
 
 const ENV_WGSL: &str = r#"
@@ -204,6 +280,14 @@ struct Shared {
     /// A wind volume to upload in the next prepare.
     wind_pending: Option<WindVolume>,
     wind: Option<Texture>,
+    /// The uploaded volume's minimum corner and extent.
+    wind_bounds: Option<(WorldPos, Vec3)>,
+    /// Build the wind volume from the world's wind each frame.
+    world_wind: Option<WorldWind>,
+    /// Evaluate the followed wind volume on the CPU instead of the GPU.
+    wind_on_cpu: bool,
+    /// Followed volumes evaluated on the GPU so far.
+    gpu_wind_frames: u64,
     pool: Option<TimestampPool>,
     stamps: u32,
     spans: Vec<(String, u32)>,
@@ -217,6 +301,43 @@ struct Shared {
     lut_bakes: u64,
     sky_view_bakes: u64,
     star_draws: u64,
+    /// Capture the atmosphere's sky for lighting.
+    sky_capture: bool,
+    /// A capture is due: the sky changed, or none has been read back since capture was
+    /// turned on.
+    capture_need: bool,
+    /// A capture pass ran and its sums wait to be read back.
+    capture_written: bool,
+    sky_sh: Option<SkySh>,
+    sky_captures: u64,
+    /// Faces of the sky cubemap due to be drawn, one bit each.
+    cube_due: u8,
+    /// The face drawn after the last one.
+    cube_next: u32,
+    /// Faces drawn at least once since the feature began.
+    cube_drawn: u8,
+    /// The sky cubemap's texture, once a face has been drawn.
+    cube_texture: Option<Texture>,
+    sky_cube_faces: u64,
+    /// Volumetric fog's medium; `None` is the analytic height fog.
+    fog_media: Option<FogMedia>,
+    fog_volumes: Vec<FogVolume>,
+    fog_outputs: HashMap<ViewId, FogOutputs>,
+    fog_frames: u64,
+    /// Material volume dispatches and those that drew `standard.volume` in its place (ENV-15).
+    fog_material_dispatches: u64,
+    fog_material_fallbacks: u64,
+    /// Why the material runtime refused the fog's inject stage, if it did.
+    fog_material_error: Option<String>,
+    /// The clouds; `None` draws none.
+    clouds: Option<Clouds>,
+    /// A game's own cover, in place of the world's weather.
+    cloud_coverage: Option<CloudCoverage>,
+    /// How far the wind has carried the clouds (x, z in metres).
+    cloud_drift: [f64; 2],
+    cloud_outputs: HashMap<ViewId, CloudOutputs>,
+    cloud_shadow: Option<(CloudShadowFrame, Texture)>,
+    cloud_frames: u64,
 }
 
 impl Shared {
@@ -300,6 +421,190 @@ impl EnvironmentHandle {
     /// The wind volume's GPU texture (see [`WindTexture`]), once one was uploaded.
     pub fn wind_texture(&self) -> Option<Texture> {
         self.lock().wind
+    }
+
+    /// Where the uploaded wind volume is: its minimum corner in the world and its extent in
+    /// metres, as VFX's wind volume takes them. `None` before the first upload.
+    pub fn wind_bounds(&self) -> Option<(WorldPos, Vec3)> {
+        self.lock().wind_bounds
+    }
+
+    /// With `Some`, the feature builds the wind volume itself each frame: it copies the
+    /// world's [`WindField`] resource and the [`WorldClock`]'s game time in extract (time 0
+    /// without a clock), samples the field over `wind` around the main view in prepare, and
+    /// uploads it. A field that follows a weather grid (the weather plugin makes it follow)
+    /// brings the weather's prevailing wind and each region's speed and gust factors with it,
+    /// so VFX and foliage read the wind gameplay feels. A frame whose world has no `WindField`
+    /// keeps the last volume. While on, a volume given to [`Self::set_wind`] is replaced in
+    /// the same prepare. `None` (the default) stops it and leaves the last volume.
+    pub fn follow_world_wind(&self, wind: Option<WorldWind>) {
+        self.lock().world_wind = wind;
+    }
+
+    /// See [`Self::follow_world_wind`].
+    pub fn world_wind(&self) -> Option<WorldWind> {
+        self.lock().world_wind
+    }
+
+    /// Whether the followed wind volume is evaluated on the GPU (the default, ENV-13) or
+    /// rebuilt on the CPU with [`WindVolume::rebuild`], its reference. Both give the same
+    /// texture within float rounding.
+    pub fn set_wind_on_gpu(&self, on: bool) {
+        self.lock().wind_on_cpu = !on;
+    }
+
+    /// See [`Self::set_wind_on_gpu`].
+    pub fn wind_on_gpu(&self) -> bool {
+        !self.lock().wind_on_cpu
+    }
+
+    /// Followed wind volumes evaluated on the GPU so far.
+    pub fn gpu_wind_frames(&self) -> u64 {
+        self.lock().gpu_wind_frames
+    }
+
+    /// With the atmosphere on, captures its sky for lighting (off by default): whenever the
+    /// main view's sky-view table is baked, `env.sky_capture` projects the sky the sky pass
+    /// draws, without the sun and moon discs, onto L2 SH; a frame or two later the feature
+    /// reads it back without waiting, keeps it ([`Self::sky_sh`]) and, with a lighting
+    /// handle, sets lighting's `SkyLight` to its [`SkySh::hemispheres`]. Off leaves lighting's
+    /// sky light as it last was.
+    pub fn set_sky_capture(&self, on: bool) {
+        let mut s = self.lock();
+        if on && !s.sky_capture {
+            s.capture_need = true;
+            s.cube_due = ALL_FACES;
+        }
+        s.sky_capture = on;
+    }
+
+    /// See [`Self::set_sky_capture`].
+    pub fn sky_capture(&self) -> bool {
+        self.lock().sky_capture
+    }
+
+    /// The last sky capture read back.
+    pub fn sky_sh(&self) -> Option<SkySh> {
+        self.lock().sky_sh
+    }
+
+    /// Sky captures read back so far.
+    pub fn sky_captures(&self) -> u64 {
+        self.lock().sky_captures
+    }
+
+    /// The sky cubemap (ENV-14), once all six faces have been drawn: with sky capture on,
+    /// `env.sky_cubemap` draws the sky the capture sees into a 128² cube, every mip
+    /// prefiltered for GGX roughness (`capture::cube_mip_roughness`), a face a frame after
+    /// each sky-view bake and none while the sky holds still. With a lighting handle the
+    /// feature hands it to lighting ([`LightingHandle::set_sky_cubemap`]) with the SH
+    /// ([`LightingHandle::set_sky_sh`]), for the sky in reflections.
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap> {
+        let s = self.lock();
+        s.cube_texture
+            .filter(|_| s.cube_drawn == ALL_FACES)
+            .map(|texture| SkyCubemap {
+                texture,
+                mips: SKY_CUBEMAP_MIPS,
+            })
+    }
+
+    /// Faces of the sky cubemap drawn so far.
+    pub fn sky_cube_faces(&self) -> u64 {
+        self.lock().sky_cube_faces
+    }
+
+    /// Fog is volumetric with this medium (ENV-05); `None` (the default) is the analytic
+    /// height fog of [`Self::set_fog`]. While on, the analytic fog is not drawn: the froxel
+    /// volume, lit by lighting's forward contract, replaces it out to `r.env.fog_far_m`.
+    pub fn set_fog_media(&self, media: Option<FogMedia>) {
+        self.lock().fog_media = media;
+    }
+
+    pub fn fog_media(&self) -> Option<FogMedia> {
+        self.lock().fog_media
+    }
+
+    /// Local media added to the fog's (the first [`crate::MAX_FOG_VOLUMES`]).
+    pub fn set_fog_volumes(&self, volumes: Vec<FogVolume>) {
+        self.lock().fog_volumes = volumes;
+    }
+
+    pub fn fog_volumes(&self) -> Vec<FogVolume> {
+        self.lock().fog_volumes.clone()
+    }
+
+    /// The volumetric fog's volumes for `view`, once a frame of it was built.
+    pub fn fog_outputs(&self, view: ViewId) -> Option<FogOutputs> {
+        self.lock().fog_outputs.get(&view).copied()
+    }
+
+    /// Views whose volumetric fog was built so far.
+    pub fn fog_frames(&self) -> u64 {
+        self.lock().fog_frames
+    }
+
+    /// Dispatches of fog volumes' materials so far (ENV-15): one a material volume, a view and
+    /// a frame, for volumes the view can see.
+    pub fn fog_material_dispatches(&self) -> u64 {
+        self.lock().fog_material_dispatches
+    }
+
+    /// Of [`Self::fog_material_dispatches`], those that drew `standard.volume` while the
+    /// volume's own material compiled.
+    pub fn fog_material_fallbacks(&self) -> u64 {
+        self.lock().fog_material_fallbacks
+    }
+
+    /// Why the material runtime refused the fog's inject stage, if it did; material volumes
+    /// then keep their own media.
+    pub fn fog_material_error(&self) -> Option<String> {
+        self.lock().fog_material_error.clone()
+    }
+
+    /// Clouds over the atmosphere (ENV-06); `None` (the default) draws none. Clouds draw only
+    /// with the atmosphere on ([`Self::set_atmosphere`]). While they draw, the feature hands a
+    /// lighting handle the cloud shadow map ([`euc_lighting::SunOcclusion`]), the volumetric
+    /// fog's sun goes through it too, and the stars are dimmed by the clouds drawn over them
+    /// rather than by the sky inputs' cover.
+    pub fn set_clouds(&self, clouds: Option<Clouds>) {
+        self.lock().clouds = clouds;
+    }
+
+    pub fn clouds(&self) -> Option<Clouds> {
+        self.lock().clouds.clone()
+    }
+
+    /// A game's own cloud cover; `None` (the default) follows the world's `WeatherGrid` about
+    /// the main view, or the sky inputs' `cloud_cover` everywhere in a world without one.
+    pub fn set_cloud_coverage(&self, coverage: Option<CloudCoverage>) {
+        self.lock().cloud_coverage = coverage;
+    }
+
+    /// How far the wind has carried the clouds so far: x and z in metres.
+    pub fn cloud_drift(&self) -> [f64; 2] {
+        self.lock().cloud_drift
+    }
+
+    /// Sets the drift, as a save or a jump in time would.
+    pub fn set_cloud_drift(&self, drift: [f64; 2]) {
+        self.lock().cloud_drift = drift;
+    }
+
+    /// The clouds of `view`, once a frame of them was built.
+    pub fn cloud_outputs(&self, view: ViewId) -> Option<CloudOutputs> {
+        self.lock().cloud_outputs.get(&view).copied()
+    }
+
+    /// The cloud shadow map (`R32Float`, the share of the light let through) and where it
+    /// lies, once one was made.
+    pub fn cloud_shadow(&self) -> Option<(CloudShadowFrame, Texture)> {
+        self.lock().cloud_shadow
+    }
+
+    /// Frames whose clouds were prepared so far.
+    pub fn cloud_frames(&self) -> u64 {
+        self.lock().cloud_frames
     }
 
     /// Sky and fog draws so far.
@@ -433,6 +738,43 @@ struct FrameAtmosphere {
     debug: bool,
 }
 
+/// A view's cloud targets.
+struct CloudView {
+    size: [u32; 2],
+    color: Texture,
+    distance: Texture,
+}
+
+/// The clouds as prepared for this frame.
+#[derive(Clone, Copy)]
+struct FrameClouds {
+    res_div: u32,
+    occlusion: SunOcclusion,
+}
+
+/// A view's fog volumes and uniform.
+struct FogView {
+    grid: FroxelGrid,
+    lit: Texture,
+    integrated: Texture,
+    uniform: Buffer,
+    /// The material volumes' medium per froxel, made the first frame one draws.
+    media_acc: Option<Buffer>,
+}
+
+/// The volumetric fog as prepared for this frame.
+#[derive(Clone, Copy)]
+struct FrameFog {
+    media: FogMedia,
+    volumes: u32,
+    origin: WorldPos,
+    cap: f32,
+    slices: u32,
+    far_m: f32,
+    /// 0, or the fog debug view's code (1 media, 2 in-scatter).
+    debug: f32,
+}
+
 /// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
 /// with [`EnvironmentHandle::set_atmosphere`]. Keep its [`EnvironmentHandle`] to change them.
 pub struct EnvironmentFeature {
@@ -443,9 +785,44 @@ pub struct EnvironmentFeature {
     views: HashMap<ViewId, Buffer>,
     active: bool,
     wind: Option<WindTexture>,
+    /// The world's wind and game time as of the last extract, while following it.
+    world_wind: Option<(WindField, f64)>,
+    /// The volume built from it, kept so its buffers are reused.
+    world_volume: Option<WindVolume>,
+    /// The followed volume's GPU evaluator (ENV-13).
+    wind_gpu: Option<WindGpu>,
     atmosphere: Option<AtmosphereGpu>,
     frame_atmosphere: Option<FrameAtmosphere>,
     view_luts: HashMap<ViewId, ViewLuts>,
+    /// The sky capture's sums on their way back.
+    capture_readback: Option<Readback>,
+    /// A capture pass was added this frame (one view captures).
+    captured_this_frame: bool,
+    /// A cubemap face was added this frame.
+    cubed_this_frame: bool,
+    /// The sky cubemap this feature gave lighting.
+    cube_given: Option<SkyCubemap>,
+    fog_gpu: Option<FogGpu>,
+    fog_views: HashMap<ViewId, FogView>,
+    frame_fog: Option<FrameFog>,
+    cloud_gpu: Option<CloudGpu>,
+    cloud_views: HashMap<ViewId, CloudView>,
+    frame_clouds: Option<FrameClouds>,
+    /// The main view's eye in the last prepare: where extract samples the weather.
+    cloud_eye: Option<WorldPos>,
+    /// The world's cover about the eye from the last extract, and the grid time it was
+    /// sampled at.
+    world_coverage: Option<(CloudCoverage, f64)>,
+    /// The game time the drift was last advanced to.
+    drift_time: Option<f64>,
+    /// The sun occlusion this feature gave lighting, to take back when clouds stop.
+    occlusion_given: bool,
+    /// Evaluates fog volumes' Volume materials (ENV-15).
+    materials: Option<SharedRuntime>,
+    /// The fog's inject stage once registered; `Some(None)` when the runtime refused it.
+    fog_stage: Option<Option<VolumeStageId>>,
+    /// This frame's fog volumes, for the material dispatches.
+    frame_fog_volumes: Vec<FogVolume>,
 }
 
 impl Default for EnvironmentFeature {
@@ -478,9 +855,29 @@ impl EnvironmentFeature {
             views: HashMap::new(),
             active: false,
             wind: None,
+            world_wind: None,
+            world_volume: None,
+            wind_gpu: None,
             atmosphere: None,
             frame_atmosphere: None,
             view_luts: HashMap::new(),
+            capture_readback: None,
+            captured_this_frame: false,
+            cubed_this_frame: false,
+            cube_given: None,
+            fog_gpu: None,
+            fog_views: HashMap::new(),
+            frame_fog: None,
+            cloud_gpu: None,
+            cloud_views: HashMap::new(),
+            frame_clouds: None,
+            cloud_eye: None,
+            world_coverage: None,
+            drift_time: None,
+            occlusion_given: false,
+            materials: None,
+            fog_stage: None,
+            frame_fog_volumes: Vec::new(),
         }
     }
 
@@ -490,8 +887,104 @@ impl EnvironmentFeature {
         self
     }
 
+    /// Fog volumes may name Volume-domain materials ([`FogVolume::material`]), evaluated by
+    /// this runtime (ENV-15). The fog registers its inject stage with it the first frame a
+    /// material volume appears.
+    pub fn with_materials(mut self, runtime: SharedRuntime) -> Self {
+        self.materials = Some(runtime);
+        self
+    }
+
+    /// Registers the inject stage when a material volume first needs it.
+    fn ensure_fog_stage(&mut self, volumes: &[FogVolume]) {
+        if self.fog_stage.is_some() || !volumes.iter().any(|v| v.material.is_some()) {
+            return;
+        }
+        let Some(runtime) = &self.materials else {
+            return;
+        };
+        let registered = match runtime.lock() {
+            Ok(mut rt) => match rt.volume_stage(crate::fog_gpu::FOG_INJECT_STAGE) {
+                Some(id) => Ok(id),
+                None => rt
+                    .add_volume_stage(fog_inject_stage())
+                    .map_err(|e| e.to_string()),
+            },
+            Err(_) => Err("the material runtime's lock is poisoned".to_string()),
+        };
+        match registered {
+            Ok(id) => self.fog_stage = Some(Some(id)),
+            Err(e) => {
+                self.fog_stage = Some(None);
+                self.shared.lock().fog_material_error = Some(e);
+            }
+        }
+    }
+
     pub fn handle(&self) -> EnvironmentHandle {
         self.shared.clone()
+    }
+
+    /// Takes a sky capture that has come back, and starts reading back one the last frame
+    /// wrote. Never waits on the GPU.
+    fn poll_capture(&mut self, device: &Device) {
+        if let Some(readback) = &mut self.capture_readback
+            && let Some(result) = readback.try_take()
+        {
+            self.capture_readback = None;
+            let sh = result.ok().and_then(|bytes| capture_from_sums(&bytes));
+            let feed = {
+                let mut s = self.shared.lock();
+                match sh {
+                    Some(sh) => {
+                        s.sky_sh = Some(sh);
+                        s.sky_captures += 1;
+                    }
+                    None => s.capture_need = true,
+                }
+                sh.filter(|_| s.sky_capture)
+            };
+            if let (Some(sh), Some(lighting)) = (feed, &self.lighting) {
+                let (upper, lower) = sh.hemispheres();
+                lighting.set_sky(SkyLight {
+                    intensity_scale: 1.0,
+                    upper_hemisphere_color: upper,
+                    lower_hemisphere_color: lower,
+                });
+                lighting.set_sky_sh(Some(ShL2 {
+                    coeffs: sh.coefficients,
+                }));
+                // The analytic sky feeds lighting again when it comes back.
+                self.fed = None;
+            }
+        }
+        // The cubemap, once whole, goes to lighting with the capture.
+        let cube = {
+            let s = self.shared.lock();
+            if s.sky_capture {
+                drop(s);
+                self.shared.sky_cubemap()
+            } else {
+                None
+            }
+        };
+        if let (Some(cube), Some(lighting)) = (cube, &self.lighting)
+            && self.cube_given != Some(cube)
+        {
+            lighting.set_sky_cubemap(Some(cube));
+            self.cube_given = Some(cube);
+        }
+        let written = std::mem::take(&mut self.shared.lock().capture_written);
+        if written && self.capture_readback.is_none() {
+            let started = self
+                .atmosphere
+                .as_ref()
+                .map(|gpu| device.read_buffer_async(gpu.capture_sums, 0, CAPTURE_SUMS_BYTES));
+            match started {
+                Some(Ok(readback)) => self.capture_readback = Some(readback),
+                _ => self.shared.lock().capture_need = true,
+            }
+        }
     }
 
     fn view_buffer(&mut self, device: &Device, view: ViewId) -> Option<Buffer> {
@@ -558,6 +1051,39 @@ impl EnvironmentFeature {
         if rebake {
             luts.baked = Some(now);
         }
+        let capture = view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame && {
+            let mut s = self.shared.lock();
+            s.capture_need |= rebake;
+            let go = s.sky_capture
+                && s.capture_need
+                && !s.capture_written
+                && self.capture_readback.is_none();
+            if go {
+                s.capture_need = false;
+            }
+            go
+        };
+        self.captured_this_frame |= capture;
+        // The cubemap: a bake marks every face due; one due face a frame is drawn.
+        let cube_face = if view.kind == ViewKind::Main && !frame.debug && !self.cubed_this_frame {
+            let mut s = self.shared.lock();
+            if rebake {
+                s.cube_due = ALL_FACES;
+            }
+            let next = s.cube_next;
+            let face = (0..6)
+                .map(|k| (next + k) % 6)
+                .find(|f| s.cube_due & (1 << f) != 0)
+                .filter(|_| s.sky_capture);
+            if let Some(f) = face {
+                s.cube_due &= !(1u8 << f);
+                s.cube_next = (f + 1) % 6;
+            }
+            face
+        } else {
+            None
+        };
+        self.cubed_this_frame |= cube_face.is_some();
         // The table is read with what it was baked for.
         let baked = luts.baked.unwrap_or(now);
         let axes = SkyViewFrame::toward(baked.to_sun);
@@ -696,6 +1222,121 @@ impl EnvironmentFeature {
             );
         }
 
+        if capture {
+            let (pipeline, layout, sums) =
+                (gpu.capture_pipeline, gpu.capture_layout, gpu.capture_sums);
+            let shared = self.shared.clone();
+            let bytes = view_bytes.clone();
+            graph.add_pass(
+                SKY_CAPTURE_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    // Its result leaves the graph by a readback.
+                    pass.side_effect();
+                    let sky_lut = pass
+                        .texture(SKY_VIEW_LUT)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    Box::new(move |ctx| {
+                        let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
+                            shared.lock().capture_need = true;
+                            return;
+                        };
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(SKY_CAPTURE_PASS));
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                SKY_CAPTURE_PASS,
+                                layout,
+                                vec![
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Texture(sky_lut),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::buffer(sums),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.dispatch(SKY_CAPTURE_GROUPS, 1, 1);
+                        ctx.encoder.end_compute_pass();
+                        shared.lock().capture_written = true;
+                    })
+                },
+            );
+        }
+
+        if let Some(face) = cube_face {
+            let (pipeline, layout, targets, cubemap) = (
+                gpu.cubemap_pipeline,
+                gpu.cubemap_layout,
+                gpu.cube_targets,
+                gpu.cubemap,
+            );
+            let mips = SKY_CUBEMAP_MIPS as usize;
+            let views = gpu.cube_views[face as usize * mips..(face as usize + 1) * mips].to_vec();
+            let target_bytes = cube_target_bytes(face);
+            let shared = self.shared.clone();
+            let bytes = view_bytes.clone();
+            graph.add_pass(
+                SKY_CUBEMAP_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    // It writes a texture the graph does not hold, read by lighting next frame.
+                    pass.side_effect();
+                    let sky_lut = pass
+                        .texture(SKY_VIEW_LUT)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    Box::new(move |ctx| {
+                        let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
+                            shared.lock().cube_due |= 1 << face;
+                            return;
+                        };
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        ctx.encoder.update_buffer(targets, 0, &target_bytes);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(SKY_CUBEMAP_PASS));
+                        ctx.encoder.set_pipeline(pipeline);
+                        for (mip, view) in views.iter().enumerate() {
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    SKY_CUBEMAP_PASS,
+                                    layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(view_buffer),
+                                        BindingResource::Texture(transmittance),
+                                        BindingResource::Texture(multi),
+                                        BindingResource::Texture(sky_lut),
+                                        BindingResource::Sampler(sampler),
+                                        BindingResource::Buffer {
+                                            buffer: targets,
+                                            offset: CUBE_TARGET_STRIDE * mip as u64,
+                                            size: Some(16),
+                                        },
+                                        BindingResource::View(*view),
+                                    ],
+                                ),
+                            );
+                            let n = cube_mip_size(mip as u32).div_ceil(8);
+                            ctx.encoder.dispatch(n, n, 1);
+                        }
+                        ctx.encoder.end_compute_pass();
+                        let mut s = shared.lock();
+                        s.cube_drawn |= 1 << face;
+                        s.cube_texture = Some(cubemap);
+                        s.sky_cube_faces += 1;
+                    })
+                },
+            );
+        }
+
         let (pipeline, layout) = (gpu.composite_pipeline, gpu.composite_layout);
         let env_params = env.params;
         let shared = self.shared.clone();
@@ -773,14 +1414,40 @@ impl EnvironmentFeature {
             },
         );
 
-        let Some((stars, count)) = gpu.stars else {
-            return;
-        };
-        if !frame.stars_on || !frame.sky_on || frame.debug {
-            return;
+        let atmosphere = (gpu.uniform, gpu.sampler, gpu.transmittance);
+        if let Some((stars, count)) = gpu.stars
+            && frame.stars_on
+            && frame.sky_on
+            && !frame.debug
+        {
+            Self::add_stars(
+                graph,
+                &self.shared,
+                (view_layout, gpu.stars_pipeline, gpu.stars_layout),
+                (env_params, uniform, view_buffer, transmittance, sampler),
+                (stars, count),
+            );
         }
-        let (pipeline, layout) = (gpu.stars_pipeline, gpu.stars_layout);
-        let shared = self.shared.clone();
+        if !frame.debug {
+            self.build_clouds(view, graph, ctx, view_buffer, atmosphere);
+        }
+    }
+
+    /// The star field's pass.
+    fn add_stars(
+        graph: &mut RenderGraph,
+        shared: &EnvironmentHandle,
+        (view_layout, pipeline, layout): (BindGroupLayout, PipelineHandle, BindGroupLayout),
+        (env_params, uniform, view_buffer, transmittance, sampler): (
+            Buffer,
+            Buffer,
+            Buffer,
+            Texture,
+            euc_rhi::Sampler,
+        ),
+        (stars, count): (Buffer, u32),
+    ) {
+        let shared = shared.clone();
         graph.add_pass(
             STARS_PASS,
             InsertionPoint::Lighting,
@@ -834,9 +1501,896 @@ impl EnvironmentFeature {
     }
 }
 
+impl EnvironmentFeature {
+    /// The volumetric fog's passes for one view: light the froxels, integrate them, lay the
+    /// result over the lit HDR. Perspective views only: an orthographic view keeps no fog.
+    fn build_fog(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let (Some(frame), Some(gpu)) = (self.frame_fog, &self.fog_gpu) else {
+            return;
+        };
+        if !matches!(view.projection, Projection::Perspective { .. }) {
+            return;
+        }
+        let grid = FroxelGrid::for_view(view.width, view.height, frame.slices, frame.far_m);
+        let fog_view = match self.fog_views.get(&view.id) {
+            Some(v) if v.grid == grid => v,
+            _ => {
+                if let Some(old) = self.fog_views.remove(&view.id) {
+                    ctx.device.destroy_texture(old.lit);
+                    ctx.device.destroy_texture(old.integrated);
+                    ctx.device.destroy_buffer(old.uniform);
+                    if let Some(acc) = old.media_acc {
+                        ctx.device.destroy_buffer(acc);
+                    }
+                }
+                let made = (|| -> Result<FogView, RenderError> {
+                    Ok(FogView {
+                        grid,
+                        lit: fog_texture(ctx.device, &format!("env.fog_lit{}", view.id.0), &grid)?,
+                        integrated: fog_texture(
+                            ctx.device,
+                            &format!("env.fog_integrated{}", view.id.0),
+                            &grid,
+                        )?,
+                        uniform: ctx.device.create_buffer(&BufferDesc::new(
+                            format!("env.fog{}", view.id.0),
+                            FOG_UNIFORM_BYTES,
+                            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                        ))?,
+                        media_acc: None,
+                    })
+                })();
+                let Ok(made) = made else { return };
+                self.fog_views.entry(view.id).or_insert(made)
+            }
+        };
+        let (lit, integrated, uniform) = (fog_view.lit, fog_view.integrated, fog_view.uniform);
+        let near_m = match view.projection {
+            Projection::Perspective { near, .. } => near,
+            _ => 0.0,
+        };
+        // Material volumes: each one's dispatch, and the froxels it can cover in this view.
+        let mut material_mask = 0u64;
+        let mut injects: Vec<(u32, VolumeDispatch, [u32; 3], [u32; 3])> = Vec::new();
+        if let (Some(runtime), Some(Some(stage))) = (&self.materials, self.fog_stage)
+            && let Ok(mut rt) = runtime.lock()
+        {
+            for (i, v) in self
+                .frame_fog_volumes
+                .iter()
+                .enumerate()
+                .take(frame.volumes as usize)
+            {
+                let Some(dispatch) = v.material.and_then(|m| rt.volume_dispatch(Some(m), stage))
+                else {
+                    continue;
+                };
+                material_mask |= 1 << i;
+                if let Some((lo, hi)) = grid.volume_range(view, v, near_m) {
+                    injects.push((i as u32, dispatch, lo, hi));
+                }
+            }
+        }
+        let media_acc = if material_mask != 0 {
+            let fog_view = self.fog_views.get_mut(&view.id).expect("the view's fog");
+            if fog_view.media_acc.is_none() {
+                fog_view.media_acc = ctx
+                    .device
+                    .create_buffer(&BufferDesc::new(
+                        format!("env.fog_media{}", view.id.0),
+                        grid.froxels().max(1) * MEDIA_ACC_BYTES,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    ))
+                    .ok();
+            }
+            fog_view.media_acc
+        } else {
+            None
+        };
+        let material_mask = media_acc.map(|_| material_mask);
+        if material_mask.is_some() {
+            let mut s = self.shared.lock();
+            s.fog_material_dispatches += injects.len() as u64;
+            s.fog_material_fallbacks += injects.iter().filter(|d| d.1.fallback).count() as u64;
+        }
+        let mut target_bytes = vec![0u8; injects.len() * INJECT_TARGET_STRIDE as usize];
+        for (k, (index, _, lo, hi)) in injects.iter().enumerate() {
+            let at = k * INJECT_TARGET_STRIDE as usize;
+            target_bytes[at..at + 32].copy_from_slice(&inject_target_bytes(*index, *lo, *hi));
+        }
+        {
+            let mut s = self.shared.lock();
+            s.fog_frames += 1;
+            s.fog_outputs.insert(
+                view.id,
+                FogOutputs {
+                    grid,
+                    lit_media: lit,
+                    integrated,
+                },
+            );
+        }
+        let bytes = fog_uniform(
+            &grid,
+            frame.volumes,
+            &frame.media,
+            frame.origin,
+            frame.cap,
+            frame.debug,
+            near_m,
+            self.frame_clouds.as_ref().map(|c| &c.occlusion),
+            material_mask,
+        );
+        let occlusion = self
+            .frame_clouds
+            .map_or(gpu.no_occlusion, |c| c.occlusion.texture);
+        graph.import_texture(FOG_LIT, lit, TextureState::Undefined);
+        graph.import_texture(FOG_INTEGRATED, integrated, TextureState::Undefined);
+        let view_layout = ctx.view_layout;
+        let bindings = ctx.scene.forward_bindings();
+        let (light_pipeline, light_layout, forward_layout, volumes) = (
+            gpu.light_pipeline,
+            gpu.light_layout,
+            gpu.forward_layout,
+            gpu.volumes,
+        );
+        let (inject_layout, inject_target_layout, inject_targets) = (
+            gpu.inject_layout,
+            gpu.inject_target_layout,
+            gpu.inject_targets,
+        );
+        let media = media_acc.unwrap_or(gpu.no_media);
+        let shared = self.shared.clone();
+        let name = format!("view{}/{FOG_LIGHT_PASS}", view.id.0);
+        graph.add_pass(
+            FOG_LIGHT_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let reads = ForwardLightReads::declare(pass);
+                let out = pass
+                    .texture(FOG_LIT)
+                    .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                Box::new(move |ctx| {
+                    let (Some(out), Some(view_uniforms)) =
+                        (out.and_then(|t| ctx.texture(t)), ctx.view_uniforms())
+                    else {
+                        return;
+                    };
+                    ctx.encoder.update_buffer(uniform, 0, &bytes);
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    let forward = BindGroupDesc {
+                        label: "env.fog_forward".into(),
+                        layout: forward_layout,
+                        entries: reads.entries(ctx, &bindings),
+                    };
+                    let view_group = BindGroupDesc::sequential(
+                        "env.view",
+                        view_layout,
+                        vec![BindingResource::buffer(view_uniforms)],
+                    );
+                    // The material volumes' media first, each dispatch in its own pass so the
+                    // next sees what it added.
+                    if let Some(acc) = media_acc {
+                        ctx.encoder.clear_buffer(acc, 0, None);
+                        if !target_bytes.is_empty() {
+                            ctx.encoder.update_buffer(inject_targets, 0, &target_bytes);
+                        }
+                        for (k, (_, dispatch, lo, hi)) in injects.iter().enumerate() {
+                            ctx.encoder
+                                .begin_compute_pass(&ComputePassDesc::new(FOG_INJECT_PASS));
+                            ctx.encoder.set_pipeline(dispatch.pipeline);
+                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.encoder.bind_transient(
+                                1,
+                                &BindGroupDesc::sequential(
+                                    FOG_INJECT_PASS,
+                                    inject_layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(volumes),
+                                        BindingResource::buffer(acc),
+                                    ],
+                                ),
+                            );
+                            ctx.encoder.bind_transient(
+                                2,
+                                &BindGroupDesc::sequential(
+                                    FOG_INJECT_PASS,
+                                    inject_target_layout,
+                                    vec![BindingResource::Buffer {
+                                        buffer: inject_targets,
+                                        offset: k as u64 * INJECT_TARGET_STRIDE,
+                                        size: Some(32),
+                                    }],
+                                ),
+                            );
+                            ctx.encoder.set_bind_group(3, dispatch.bind_group);
+                            let n = [0, 1, 2].map(|a| (hi[a] - lo[a]).div_ceil(4));
+                            ctx.encoder.dispatch(n[0], n[1], n[2]);
+                            ctx.encoder.end_compute_pass();
+                        }
+                    }
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new(FOG_LIGHT_PASS));
+                    ctx.encoder.set_pipeline(light_pipeline);
+                    ctx.encoder.bind_transient(0, &view_group);
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            FOG_LIGHT_PASS,
+                            light_layout,
+                            vec![
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(volumes),
+                                BindingResource::Texture(out),
+                                BindingResource::Texture(occlusion),
+                                BindingResource::buffer(media),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(2, &forward);
+                    let [x, y, z] = grid.size;
+                    ctx.encoder
+                        .dispatch(x.div_ceil(4), y.div_ceil(4), z.div_ceil(4));
+                    ctx.encoder.end_compute_pass();
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+
+        let (integrate_pipeline, integrate_layout) = (gpu.integrate_pipeline, gpu.integrate_layout);
+        let shared = self.shared.clone();
+        let name = format!("view{}/{FOG_INTEGRATE_PASS}", view.id.0);
+        graph.add_pass(
+            FOG_INTEGRATE_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let lit = pass
+                    .texture(FOG_LIT)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                let out = pass
+                    .texture(FOG_INTEGRATED)
+                    .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                Box::new(move |ctx| {
+                    let (Some(lit), Some(out), Some(view_uniforms)) = (
+                        lit.and_then(|t| ctx.texture(t)),
+                        out.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new(FOG_INTEGRATE_PASS));
+                    ctx.encoder.set_pipeline(integrate_pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "env.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_uniforms)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            FOG_INTEGRATE_PASS,
+                            integrate_layout,
+                            vec![
+                                BindingResource::buffer(uniform),
+                                BindingResource::Texture(lit),
+                                BindingResource::Texture(out),
+                            ],
+                        ),
+                    );
+                    let [x, y, _] = grid.size;
+                    ctx.encoder.dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                    ctx.encoder.end_compute_pass();
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+
+        let (apply_pipeline, apply_layout, sampler) =
+            (gpu.apply_pipeline, gpu.apply_layout, gpu.sampler);
+        let shared = self.shared.clone();
+        let name = format!("view{}/{FOG_APPLY_PASS}", view.id.0);
+        graph.add_pass(
+            FOG_APPLY_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                let fog = pass
+                    .texture(FOG_INTEGRATED)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(fog), Some(view_uniforms)) = (
+                        depth.and_then(|t| ctx.texture(t)),
+                        fog.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(apply_pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                FOG_APPLY_PASS,
+                                apply_layout,
+                                vec![
+                                    BindingResource::Texture(depth),
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::Texture(fog),
+                                    BindingResource::Sampler(sampler),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+    }
+}
+
+/// Uploads `volume` into the wind texture `wind`, a new one if its size changed, and tells
+/// the handle where it is.
+fn upload_wind(
+    wind: &mut Option<WindTexture>,
+    shared: &EnvironmentHandle,
+    device: &Device,
+    volume: &WindVolume,
+) -> Result<(), RenderError> {
+    match wind.as_ref().filter(|t| t.size() == volume.size()) {
+        Some(texture) => texture.upload(device, volume)?,
+        None => {
+            if let Some(old) = wind.take() {
+                device.destroy_texture(old.texture());
+            }
+            *wind = Some(WindTexture::new(device, volume)?);
+        }
+    }
+    let mut s = shared.lock();
+    s.wind = wind.as_ref().map(WindTexture::texture);
+    s.wind_bounds = Some((volume.min_corner(), volume.extent_m()));
+    Ok(())
+}
+
+impl EnvironmentFeature {
+    /// Evaluates the world's wind (from the last extract) around the main view on the GPU,
+    /// straight into the wind texture (ENV-13).
+    fn follow_wind_gpu(
+        &mut self,
+        ctx: &PrepareContext<'_>,
+        follow: WorldWind,
+    ) -> Result<(), RenderError> {
+        let eye = ctx
+            .views
+            .iter()
+            .find(|view| view.kind == ViewKind::Main)
+            .or(ctx.views.first())
+            .map(|view| view.position);
+        let (Some((field, t)), Some(eye)) = (self.world_wind.as_ref(), eye) else {
+            return Ok(());
+        };
+        self.world_volume = None;
+        let size = follow.size.map(|s| s.max(1));
+        let extent = follow.extent_m;
+        let corner = WorldPos(euc_math::DVec3::new(
+            eye.0.x - f64::from(extent.x) * 0.5,
+            follow.ground_y_m,
+            eye.0.z - f64::from(extent.z) * 0.5,
+        ));
+        let reuse = self
+            .wind
+            .as_ref()
+            .is_some_and(|w| w.is_storage() && w.size() == size);
+        if !reuse {
+            if let Some(old) = self.wind.take() {
+                ctx.device.destroy_texture(old.texture());
+            }
+            self.wind = Some(WindTexture::storage(ctx.device, size)?);
+        }
+        if self.wind_gpu.is_none() {
+            self.wind_gpu = Some(WindGpu::new(ctx)?);
+        }
+        let (Some(gpu), Some(texture)) = (self.wind_gpu.as_mut(), self.wind.as_ref()) else {
+            return Ok(());
+        };
+        gpu.run(
+            ctx.device,
+            field,
+            *t,
+            corner,
+            size,
+            extent,
+            texture.texture(),
+        )?;
+        let mut s = self.shared.lock();
+        s.wind = Some(texture.texture());
+        s.wind_bounds = Some((corner, extent));
+        s.gpu_wind_frames += 1;
+        Ok(())
+    }
+}
+
+/// Samples the world's wind (`world_wind`, from the last extract) around the main view into
+/// the followed volume `kept`, reused while its size holds, and uploads it.
+fn follow_wind(
+    ctx: &PrepareContext<'_>,
+    follow: WorldWind,
+    world_wind: Option<&(WindField, f64)>,
+    kept: &mut Option<WindVolume>,
+    wind: &mut Option<WindTexture>,
+    shared: &EnvironmentHandle,
+) -> Result<(), RenderError> {
+    let eye = ctx
+        .views
+        .iter()
+        .find(|view| view.kind == ViewKind::Main)
+        .or(ctx.views.first())
+        .map(|view| view.position);
+    let (Some((field, t)), Some(eye)) = (world_wind, eye) else {
+        return Ok(());
+    };
+    let size = follow.size.map(|s| s.max(1));
+    let volume = match kept {
+        Some(volume) if volume.size() == size && volume.extent_m() == follow.extent_m => volume,
+        _ => kept.insert(WindVolume::new(follow.size, follow.extent_m)),
+    };
+    volume.rebuild(field, eye, follow.ground_y_m, *t);
+    upload_wind(wind, shared, ctx.device, volume)
+}
+
+impl EnvironmentFeature {
+    /// While clouds draw: the world's weather cover about the last main view, and the drift
+    /// advanced by the wind at the lowest layer's middle over the clock's step.
+    fn extract_clouds(&mut self, world: &euc_ecs::World) {
+        let Some(clouds) = self.shared.lock().clouds.clone() else {
+            self.world_coverage = None;
+            self.drift_time = None;
+            return;
+        };
+        match (world.resource::<WeatherGrid>(), self.cloud_eye) {
+            (Some(grid), Some(eye)) => {
+                let now = grid.now_s();
+                let fresh = CloudCoverage::from_grid_corner(eye);
+                let stale = match &self.world_coverage {
+                    Some((held, at)) => held.corner() != fresh || (now - at).abs() >= 1.0,
+                    None => true,
+                };
+                if stale {
+                    self.world_coverage = Some((CloudCoverage::from_grid(grid, eye), now));
+                }
+            }
+            _ => self.world_coverage = None,
+        }
+        let Some(t) = world.resource::<WorldClock>().map(WorldClock::seconds) else {
+            self.drift_time = None;
+            return;
+        };
+        let last = self.drift_time.replace(t);
+        let Some(last) = last else { return };
+        let step = t - last;
+        if !(0.0..=CLOUD_DRIFT_MAX_STEP_S).contains(&step) || step == 0.0 {
+            return;
+        }
+        let wind = match clouds.wind_m_s {
+            Some(v) => v,
+            None => {
+                let Some(field) = world.resource::<WindField>() else {
+                    return;
+                };
+                let altitude = clouds
+                    .used()
+                    .iter()
+                    .map(|l| l.base_m + 0.5 * l.thickness_m)
+                    .reduce(f32::min)
+                    .unwrap_or(0.0);
+                let at = self.cloud_eye.unwrap_or_default();
+                field.sample(at, altitude, t).velocity_m_s
+            }
+        };
+        if !(wind.x.is_finite() && wind.z.is_finite()) {
+            return;
+        }
+        let mut s = self.shared.lock();
+        s.cloud_drift[0] += f64::from(wind.x) * step;
+        s.cloud_drift[1] += f64::from(wind.z) * step;
+    }
+
+    /// Prepares the frame's clouds: the cover map, the uniform, the shadow map (marched now,
+    /// on its own submission) and lighting's sun occlusion.
+    fn prepare_clouds(
+        &mut self,
+        ctx: &PrepareContext<'_>,
+        settings: &EnvSettings,
+    ) -> Result<(), RenderError> {
+        self.frame_clouds = None;
+        let (clouds, coverage, drift, sky_sh) = {
+            let s = self.shared.lock();
+            (
+                s.clouds.clone(),
+                s.cloud_coverage.clone(),
+                s.cloud_drift,
+                s.sky_sh,
+            )
+        };
+        let frame = self.frame_atmosphere;
+        let eye = ctx
+            .views
+            .iter()
+            .find(|view| view.kind == ViewKind::Main)
+            .or(ctx.views.first())
+            .map(|view| view.position);
+        if let Some(eye) = eye {
+            self.cloud_eye = Some(eye);
+        }
+        let ready = match (&clouds, frame, eye) {
+            (Some(c), Some(f), Some(eye)) if !c.used().is_empty() => Some((c.clone(), f, eye)),
+            _ => None,
+        };
+        let Some((clouds, frame, eye)) = ready else {
+            if self.occlusion_given
+                && let Some(lighting) = &self.lighting
+            {
+                lighting.set_sun_occlusion(None);
+            }
+            self.occlusion_given = false;
+            self.cloud_views.clear();
+            let mut s = self.shared.lock();
+            s.cloud_outputs.clear();
+            s.cloud_shadow = None;
+            return Ok(());
+        };
+        if self.cloud_gpu.is_none() {
+            self.cloud_gpu = Some(CloudGpu::new(ctx)?);
+        }
+        let coverage = coverage
+            .or_else(|| self.world_coverage.as_ref().map(|(c, _)| c.clone()))
+            .unwrap_or_else(|| CloudCoverage::uniform(frame.inputs.cloud_cover, 0.0));
+        let sky_light = sky_sh.map(|sh| sh.hemispheres()).or_else(|| {
+            self.lighting
+                .as_ref()
+                .and_then(LightingHandle::sky_radiance)
+        });
+        let lighting = CloudLighting::new(&frame.sky, &frame.inputs, sky_light);
+        let layers = clouds.used();
+        let shell = clouds.shell_m().unwrap_or((0.0, 1.0));
+        let shadow = CloudShadowFrame::new(
+            eye,
+            frame.sky.sea_level_m,
+            shell,
+            lighting.to_light,
+            settings.cloud_shadow_res,
+        );
+        let cloud_frame = CloudFrame {
+            layers,
+            steps: settings.cloud_steps,
+            light_steps: settings.cloud_light_steps,
+            res_div: settings.cloud_res_div,
+            lighting,
+            origin: ctx.scene.origin(),
+            sea_level_m: frame.sky.sea_level_m,
+            planet_radius_m: frame.sky.params.planet_radius_km * 1000.0,
+            drift,
+            shadow,
+        };
+        let Some(gpu) = self.cloud_gpu.as_mut() else {
+            return Ok(());
+        };
+        gpu.set_coverage(ctx.device, &coverage)?;
+        ctx.device.write_buffer(
+            gpu.uniform,
+            0,
+            &crate::clouds_gpu::cloud_uniform(&cloud_frame, &coverage),
+        )?;
+        let map = gpu.run_shadow(ctx.device, shadow.size)?;
+        let occlusion = shadow.occlusion(map);
+        if let Some(lighting) = &self.lighting {
+            lighting.set_sun_occlusion(Some(occlusion));
+            self.occlusion_given = true;
+        }
+        self.frame_clouds = Some(FrameClouds {
+            res_div: settings.cloud_res_div.max(1),
+            occlusion,
+        });
+        let mut s = self.shared.lock();
+        s.cloud_shadow = Some((shadow, map));
+        s.cloud_frames += 1;
+        Ok(())
+    }
+
+    /// A view's cloud passes: the march at a fraction of its size and the composite.
+    fn build_clouds(
+        &mut self,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+        view_buffer: Buffer,
+        atmosphere: (Buffer, euc_rhi::Sampler, Texture),
+    ) {
+        let (Some(frame), Some(gpu)) = (self.frame_clouds, &self.cloud_gpu) else {
+            return;
+        };
+        if !matches!(view.projection, Projection::Perspective { .. }) {
+            return;
+        }
+        let Some((cover_map, _)) = &gpu.cover_map else {
+            return;
+        };
+        let cover_map = *cover_map;
+        let div = frame.res_div;
+        let size = [
+            view.width.div_ceil(div).max(1),
+            view.height.div_ceil(div).max(1),
+        ];
+        let cloud_view = match self.cloud_views.get(&view.id) {
+            Some(v) if v.size == size => v,
+            _ => {
+                if let Some(old) = self.cloud_views.remove(&view.id) {
+                    ctx.device.destroy_texture(old.color);
+                    ctx.device.destroy_texture(old.distance);
+                }
+                let made = (|| -> Result<CloudView, RenderError> {
+                    Ok(CloudView {
+                        size,
+                        color: target(
+                            ctx.device,
+                            &format!("env.clouds{}", view.id.0),
+                            size,
+                            CLOUD_FORMAT,
+                        )?,
+                        distance: target(
+                            ctx.device,
+                            &format!("env.cloud_distance{}", view.id.0),
+                            size,
+                            euc_rhi::Format::R32Float,
+                        )?,
+                    })
+                })();
+                let Ok(made) = made else { return };
+                self.cloud_views.entry(view.id).or_insert(made)
+            }
+        };
+        let (color, distance) = (cloud_view.color, cloud_view.distance);
+        self.shared.lock().cloud_outputs.insert(
+            view.id,
+            CloudOutputs {
+                size,
+                clouds: color,
+                distance,
+            },
+        );
+        graph.import_texture(CLOUD_COLOR, color, TextureState::Undefined);
+        graph.import_texture(CLOUD_DISTANCE, distance, TextureState::Undefined);
+        let (atmo_uniform, lut_sampler, transmittance) = atmosphere;
+        let view_layout = ctx.view_layout;
+        let (uniform, noise_sampler, cover_noise, shape, detail) = (
+            gpu.uniform,
+            gpu.noise_sampler,
+            gpu.cover_noise,
+            gpu.shape,
+            gpu.detail,
+        );
+        let (pipeline, layout) = (gpu.view_pipeline, gpu.view_layout);
+        let shared = self.shared.clone();
+        let name = format!("view{}/{CLOUDS_PASS}", view.id.0);
+        graph.add_pass(
+            CLOUDS_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let depth = pass
+                    .texture(GBUFFER_DEPTH)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                let color_out = pass
+                    .texture(CLOUD_COLOR)
+                    .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                let distance_out = pass
+                    .texture(CLOUD_DISTANCE)
+                    .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                Box::new(move |ctx| {
+                    let (Some(depth), Some(color_out), Some(distance_out), Some(view_uniforms)) = (
+                        depth.and_then(|t| ctx.texture(t)),
+                        color_out.and_then(|t| ctx.texture(t)),
+                        distance_out.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new(CLOUDS_PASS));
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "env.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_uniforms)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            CLOUDS_PASS,
+                            layout,
+                            vec![
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(atmo_uniform),
+                                BindingResource::Texture(cover_map),
+                                BindingResource::Texture(cover_noise),
+                                BindingResource::Texture(shape),
+                                BindingResource::Texture(detail),
+                                BindingResource::Sampler(noise_sampler),
+                                BindingResource::Texture(transmittance),
+                                BindingResource::Sampler(lut_sampler),
+                                BindingResource::Texture(depth),
+                                BindingResource::Texture(color_out),
+                                BindingResource::Texture(distance_out),
+                            ],
+                        ),
+                    );
+                    ctx.encoder
+                        .dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+                    ctx.encoder.end_compute_pass();
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+
+        let (pipeline, layout) = (gpu.apply_pipeline, gpu.apply_layout);
+        let shared = self.shared.clone();
+        let name = format!("view{}/{CLOUDS_APPLY_PASS}", view.id.0);
+        graph.add_pass(
+            CLOUDS_APPLY_PASS,
+            InsertionPoint::Lighting,
+            PassKind::Raster,
+            move |pass| {
+                let mut read = |name: &str| {
+                    pass.texture(name)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled))
+                };
+                let depth = read(GBUFFER_DEPTH);
+                let clouds = read(CLOUD_COLOR);
+                let distances = read(CLOUD_DISTANCE);
+                let sky_lut = read(SKY_VIEW_LUT);
+                if let Some(hdr) = pass.texture(SCENE_HDR) {
+                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let (
+                        Some(depth),
+                        Some(clouds),
+                        Some(distances),
+                        Some(sky_lut),
+                        Some(view_uniforms),
+                    ) = (
+                        depth.and_then(|t| ctx.texture(t)),
+                        clouds.and_then(|t| ctx.texture(t)),
+                        distances.and_then(|t| ctx.texture(t)),
+                        sky_lut.and_then(|t| ctx.texture(t)),
+                        ctx.view_uniforms(),
+                    )
+                    else {
+                        return;
+                    };
+                    let slot = shared.lock().span(&name);
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot));
+                    }
+                    if ctx.begin_render_pass() {
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "env.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                CLOUDS_APPLY_PASS,
+                                layout,
+                                vec![
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(atmo_uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(depth),
+                                    BindingResource::Texture(clouds),
+                                    BindingResource::Texture(distances),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(sky_lut),
+                                    BindingResource::Sampler(lut_sampler),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.draw(3, 1, 0, 0);
+                        ctx.end_render_pass();
+                    }
+                    if let Some((pool, slot)) = slot {
+                        ctx.encoder.write_timestamp(pool.at(slot + 1));
+                        ctx.encoder.resolve_timestamps(pool, slot, 2);
+                    }
+                })
+            },
+        );
+    }
+}
+
 impl RenderFeature for EnvironmentFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Copies the world's wind and game time while the handle follows the world's wind.
+    fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
+        self.extract_clouds(world);
+        if self.shared.lock().world_wind.is_none() {
+            self.world_wind = None;
+            return;
+        }
+        let Some(field) = world.resource::<WindField>() else {
+            self.world_wind = None;
+            return;
+        };
+        let t = world
+            .resource::<WorldClock>()
+            .map_or(0.0, WorldClock::seconds);
+        match &mut self.world_wind {
+            Some((copy, time)) => {
+                copy.clone_from(field);
+                *time = t;
+            }
+            None => self.world_wind = Some((field.clone(), t)),
+        }
     }
 
     /// Draws the sky and blends fog over the lit HDR, after lighting has written it.
@@ -894,7 +2448,10 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
-        let Some(gpu) = &self.gpu else {
+        self.captured_this_frame = false;
+        self.cubed_this_frame = false;
+        self.poll_capture(ctx.device);
+        let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
         let lit_sun = self
@@ -902,7 +2459,8 @@ impl RenderFeature for EnvironmentFeature {
             .as_ref()
             .and_then(|l| l.sun())
             .map(sun_from_lighting);
-        let (sky, sky_on, own_sun, mut fog, settings, competitive, wind) = {
+        let wind_on_cpu = self.shared.lock().wind_on_cpu;
+        let (sky, sky_on, own_sun, mut fog, settings, competitive, wind, world_wind) = {
             let mut s = self.shared.lock();
             s.stamps = 0;
             s.spans.clear();
@@ -914,6 +2472,7 @@ impl RenderFeature for EnvironmentFeature {
                 s.settings,
                 s.competitive,
                 s.wind_pending.take(),
+                s.world_wind,
             )
         };
         let (atmosphere, inputs, stars_pending, stars_set) = {
@@ -935,6 +2494,12 @@ impl RenderFeature for EnvironmentFeature {
                     sky_view_steps: settings.sky_view_steps,
                     aerial_far_km: settings.aerial_far_km,
                     aerial: settings.aerial_perspective,
+                    clouds: self
+                        .shared
+                        .lock()
+                        .clouds
+                        .as_ref()
+                        .is_some_and(|c| !c.used().is_empty()),
                 };
                 let baked = gpu.update(ctx.device, &atmosphere, &inputs, &values)?;
                 let first = !stars_set && gpu.stars.is_none();
@@ -948,7 +2513,7 @@ impl RenderFeature for EnvironmentFeature {
                 }
                 let stars_on = gpu.stars.is_some()
                     && atmosphere.star_brightness > 0.0
-                    && inputs.cloud_cover < 1.0;
+                    && (inputs.cloud_cover < 1.0 || values.clouds);
                 let mut s = self.shared.lock();
                 s.lut_bakes += u64::from(baked);
                 // The catalogue was only taken, not lost, if it could not be uploaded yet.
@@ -967,16 +2532,66 @@ impl RenderFeature for EnvironmentFeature {
             self.shared.lock().stars_pending = Some(stars);
         }
         if let Some(volume) = wind {
-            let reuse = self.wind.as_ref().filter(|t| t.size() == volume.size());
-            match reuse {
-                Some(texture) => texture.upload(ctx.device, &volume)?,
-                None => self.wind = Some(WindTexture::new(ctx.device, &volume)?),
+            upload_wind(&mut self.wind, &self.shared, ctx.device, &volume)?;
+        }
+        match world_wind {
+            Some(follow) if !wind_on_cpu => self.follow_wind_gpu(ctx, follow)?,
+            Some(follow) => follow_wind(
+                ctx,
+                follow,
+                self.world_wind.as_ref(),
+                &mut self.world_volume,
+                &mut self.wind,
+                &self.shared,
+            )?,
+            None => {
+                self.world_wind = None;
+                self.world_volume = None;
             }
-            self.shared.lock().wind = self.wind.as_ref().map(WindTexture::texture);
         }
         if competitive {
             let cap = settings.competitive_max_extinction;
             fog.height_fog.density = fog.height_fog.density.min(cap);
+        }
+        let (fog_media, fog_volumes) = {
+            let s = self.shared.lock();
+            (s.fog_media, s.fog_volumes.clone())
+        };
+        self.frame_fog = None;
+        if let Some(media) = fog_media {
+            if self.fog_gpu.is_none() {
+                self.fog_gpu = Some(FogGpu::new(ctx)?);
+            }
+            if let Some(fog_gpu) = &self.fog_gpu {
+                let origin = ctx.scene.origin();
+                let volumes = fog_gpu.write_volumes(ctx.device, &fog_volumes, origin)?;
+                self.ensure_fog_stage(&fog_volumes);
+                self.frame_fog_volumes = fog_volumes;
+                let debug = match settings.debug_view {
+                    EnvDebugView::FogMedia | EnvDebugView::FogInscatter => {
+                        settings.debug_view.code()
+                    }
+                    _ => 0.0,
+                };
+                self.frame_fog = Some(FrameFog {
+                    media: media.cleaned(),
+                    volumes,
+                    origin,
+                    cap: if competitive {
+                        settings.competitive_max_extinction
+                    } else {
+                        f32::MAX
+                    },
+                    slices: settings.fog_slices,
+                    far_m: settings.fog_far_m,
+                    debug,
+                });
+                // The froxel volume replaces the analytic height fog.
+                fog.enabled = false;
+            }
+        } else {
+            self.fog_views.clear();
+            self.shared.lock().fog_outputs.clear();
         }
         let sun = lit_sun.unwrap_or(own_sun);
         let in_atmosphere = self.frame_atmosphere.is_some();
@@ -986,12 +2601,14 @@ impl RenderFeature for EnvironmentFeature {
             view => view,
         };
         self.active = sky_on
+            || self.frame_fog.is_some()
             || (fog.enabled && fog.height_fog.density > 0.0)
             || debug_view != EnvDebugView::Off
             || (in_atmosphere && settings.aerial_perspective);
         if let Some(frame) = self.frame_atmosphere.as_mut() {
             frame.debug = debug_view != EnvDebugView::Off;
         }
+        self.prepare_clouds(ctx, &settings)?;
         // Lighting's sky light, as the hemispheres to match; before lighting has one, the sun.
         let follows_lighting = sky.brightness == SkyBrightness::Lighting;
         let sky = match sky.brightness {
@@ -1042,8 +2659,9 @@ impl RenderFeature for EnvironmentFeature {
             0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        ctx.device.write_buffer(gpu.params, 0, &bytes)?;
-        ctx.device.write_buffer(gpu.sun, 0, &own_sun.to_bytes())?;
+        ctx.device.write_buffer(params_buffer, 0, &bytes)?;
+        ctx.device
+            .write_buffer(sun_buffer, 0, &own_sun.to_bytes())?;
         if let Some(lighting) = &self.lighting
             && sky_on
             && !in_atmosphere
@@ -1074,6 +2692,9 @@ impl RenderFeature for EnvironmentFeature {
         };
         if let Some(frame) = self.frame_atmosphere {
             self.build_atmosphere(view, graph, ctx, view_buffer, frame);
+            if !frame.debug || self.frame_fog.is_some_and(|f| f.debug > 0.0) {
+                self.build_fog(view, graph, ctx);
+            }
             return;
         }
         let Some(gpu) = &self.gpu else { return };
@@ -1157,6 +2778,7 @@ impl RenderFeature for EnvironmentFeature {
                 })
             },
         );
+        self.build_fog(view, graph, ctx);
     }
 
     fn settings(&self) -> &'static [&'static str] {
@@ -1174,6 +2796,12 @@ impl RenderFeature for EnvironmentFeature {
             ("env.lut_bakes", s.lut_bakes),
             ("env.sky_view_bakes", s.sky_view_bakes),
             ("env.star_draws", s.star_draws),
+            ("env.sky_captures", s.sky_captures),
+            ("env.sky_cube_faces", s.sky_cube_faces),
+            ("env.fog_frames", s.fog_frames),
+            ("env.fog_material_dispatches", s.fog_material_dispatches),
+            ("env.fog_material_fallbacks", s.fog_material_fallbacks),
+            ("env.cloud_frames", s.cloud_frames),
         ]
     }
 }

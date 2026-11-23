@@ -201,6 +201,20 @@
         // The spec gives no triangle budget, error bound or size floor for a proxy; these are
         // chosen with the HLOD builder (WPART-08). One budget at every level means a proxy's
         // detail thins by a quarter per level, as its distance from the camera doubles.
+        // Read by euc_world_render's HLOD feature (WPART-27): proxy meshes and their impostors.
+        (
+            key: "world.hlod_draw",
+            name: "Draw HLOD proxies",
+            help: "Draws the merged stand-ins of distant cells, and their impostors, where the full content is not loaded. Off shows only loaded content.",
+            section: "HLOD and origin",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            cost: [Gpu],
+            phase: 4,
+            spec: "HLOD",
+            live: true,
+        ),
         (
             key: "world.hlod_max_triangles",
             name: "HLOD proxy triangles",

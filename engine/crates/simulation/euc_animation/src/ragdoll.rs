@@ -205,7 +205,8 @@ impl RagdollRig {
                 }
                 let s = Vec3::new(d.x, d.y, d.z);
                 let sin = s.length();
-                let angle = 2.0 * sin.atan2(d.w);
+                // Through `det`, so strict mode gives the same velocities on every OS (PHYS-40).
+                let angle = 2.0 * euc_math::det::atan2(sin, d.w);
                 let angular = if sin > 1e-7 {
                     s * (angle / sin / dt_s)
                 } else {

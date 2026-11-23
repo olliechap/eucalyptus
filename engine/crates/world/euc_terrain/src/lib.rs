@@ -12,12 +12,18 @@
 //! and persistent foliage instances as data ([`FoliageCellData`]; magic `MTFL`;
 //! [`FoliageInstances`]) (TERR-02); a world's layer table ([`TerrainLayer`],
 //! [`Terrain::set_layers`]) (TERR-05); the nav and surface exports ([`TerrainNavGrid`],
-//! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11). The plain-data types the rest of the module is written
+//! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11); foliage types, scatter rules and
+//! hand placements as data ([`FoliageType`], [`ScatterRule`], [`DensityCurve`],
+//! [`FoliagePlacement`]), which `euc_terrain_cook::FoliageScatter` cooks into instance lists
+//! (TERR-08); ground cover's scatter in integers ([`GroundCoverRules`], [`GroundCoverTile`],
+//! [`scatter_ground_cover`]), the CPU twin of `euc_terrain_render`'s GPU pass (TERR-09); debug
+//! views of the resident tiles and foliage as numbers ([`Terrain::debug_grid`]) and lines
+//! ([`draw_tiles`]) (TERR-12). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
-//! Colliders, layers as assets, the foliage bake and editing are later work packages, and
-//! the types that need them (`FoliageType`, `ScatterRule`, `TerrainEditor`,
-//! `TerrainPlugin`) arrive with them. Drawing is `euc_terrain_render`'s.
+//! Colliders and layers as assets are later work packages, and the type that needs
+//! them (`TerrainPlugin`) arrives with them; editing is `euc_terrain_cook`'s
+//! `TerrainDocument` (TERR-12). Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
 //! along world Z. Sample `(i, j)` of a tile is `i` steps along X and `j` along Z from the
@@ -29,8 +35,11 @@
 
 #![forbid(unsafe_code)]
 
+mod debug;
 mod foliage;
+mod foliage_type;
 mod format;
+mod ground_cover;
 mod layer;
 mod nav;
 mod payload;
@@ -39,11 +48,23 @@ mod terrain;
 mod tile;
 mod types;
 
+pub use debug::{draw_tiles, DebugGrid, TerrainDataView, MAX_DEBUG_GRID_POINTS};
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,
 };
+pub use foliage_type::{
+    DensityCurve, FoliagePlacement, FoliageType, ScatterNoise, ScatterRule, FOLIAGE_FLAG_PLACED,
+    MAX_CURVE_POINTS, MAX_FOLIAGE_SCALE, MAX_FOLIAGE_SPACING_M, MIN_FOLIAGE_SCALE,
+    MIN_FOLIAGE_SPACING_M,
+};
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
+pub use ground_cover::{
+    scatter_ground_cover, GroundCoverChunk, GroundCoverInstance, GroundCoverPoints,
+    GroundCoverRules, GroundCoverSpline, GroundCoverSplines, GroundCoverTile, GROUND_COVER_CHUNK_M,
+    GROUND_COVER_FIXED, GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS, MAX_GROUND_COVER_RULES,
+    MAX_GROUND_COVER_RULE_LAYERS, MAX_GROUND_COVER_SPLINE_M,
+};
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
 pub use payload::{

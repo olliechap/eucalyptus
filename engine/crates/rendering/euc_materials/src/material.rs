@@ -32,6 +32,15 @@ pub const STANDARD_PARTICLE_FLIPBOOK: &str = "standard.particle_flipbook";
 /// The standard terrain material: each layer's table colour and roughness over its maps.
 pub const STANDARD_TERRAIN: &str = "standard.terrain";
 
+/// The standard post-process material: the scene, passed through.
+pub const STANDARD_POST: &str = "standard.post";
+
+/// The standard UI material: an image times the quad's tint.
+pub const STANDARD_UI: &str = "standard.ui";
+
+/// The standard volume material: a uniform medium from its parameters.
+pub const STANDARD_VOLUME: &str = "standard.volume";
+
 /// G-buffer channels a decal material writes. All four are required when written in RON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -702,6 +711,69 @@ pub fn standard_particle_material() -> Material {
     let emissive = param(&mut graph, EMISSIVE_FACTOR);
     graph.connect_output(emissive, "out", "emissive");
     Material::new(STANDARD_PARTICLE, graph)
+}
+
+/// `standard.post` (MAT-17): PostProcess domain. The scene's colour at the pixel, at full
+/// opacity: it draws the image it reads. The starting graph for a post material.
+pub fn standard_post_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::PostProcess);
+    let scene = graph.add(NodeOp::SceneColor);
+    graph.connect_output(scene, "rgb", "emissive");
+    Material::new(STANDARD_POST, graph)
+}
+
+/// `standard.ui` (MAT-18): Ui domain. `base_color_map` (white by default) at the quad's uv,
+/// times `base_color_factor` and the quad's tint: colour and opacity. The starting graph for a
+/// UI material.
+pub fn standard_ui_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Ui);
+    graph.parameters = vec![
+        ParameterDecl::color(BASE_COLOR_FACTOR, [1.0; 4]),
+        ParameterDecl::texture(BASE_COLOR_MAP, TextureRef::Builtin(BuiltinTexture::White)),
+    ];
+    let texture = graph.add(NodeOp::Parameter {
+        name: BASE_COLOR_MAP.into(),
+    });
+    let map = graph.add(NodeOp::TextureSample);
+    graph.connect(texture, "out", map, "texture");
+    let factor = graph.add(NodeOp::Parameter {
+        name: BASE_COLOR_FACTOR.into(),
+    });
+    let tinted = graph.add(NodeOp::Multiply);
+    graph.connect(map, "rgba", tinted, "a");
+    graph.connect(factor, "out", tinted, "b");
+    let tint = graph.add(NodeOp::VertexColor);
+    let colour = graph.add(NodeOp::Multiply);
+    graph.connect(tinted, "out", colour, "a");
+    graph.connect(tint, "rgba", colour, "b");
+    let rgb = graph.add(NodeOp::Swizzle { mask: "rgb".into() });
+    graph.connect(colour, "out", rgb, "x");
+    graph.connect_output(rgb, "out", "base_color");
+    let alpha = graph.add(NodeOp::Swizzle { mask: "a".into() });
+    graph.connect(colour, "out", alpha, "x");
+    graph.connect_output(alpha, "out", "opacity");
+    Material::new(STANDARD_UI, graph)
+}
+
+/// `standard.volume` (MAT-16): Volume domain. A uniform medium: `density` (extinction per
+/// metre, 0.02 by default), `albedo` (0.9 grey) and `emission` (none). The starting graph for a
+/// volume material, and what a volume stage dispatches while a material compiles.
+pub fn standard_volume_material() -> Material {
+    let mut graph = MaterialGraph::new(MaterialDomain::Volume);
+    graph.parameters = vec![
+        ParameterDecl::float("density", 0.02),
+        ParameterDecl::color("albedo", [0.9, 0.9, 0.9, 1.0]),
+        ParameterDecl::vec3("emission", [0.0; 3]),
+    ];
+    let param =
+        |graph: &mut MaterialGraph, name: &str| graph.add(NodeOp::Parameter { name: name.into() });
+    let density = param(&mut graph, "density");
+    graph.connect_output(density, "out", "density");
+    let albedo = param(&mut graph, "albedo");
+    graph.connect_output(albedo, "out", "base_color");
+    let emission = param(&mut graph, "emission");
+    graph.connect_output(emission, "out", "emissive");
+    Material::new(STANDARD_VOLUME, graph)
 }
 
 /// `standard.terrain` (MAT-10): Terrain domain. For the layer being shaded: base colour is

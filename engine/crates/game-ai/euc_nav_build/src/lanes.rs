@@ -2,8 +2,9 @@
 //!
 //! The input is plain data in the shape terrain's road cook writes (each lane's run through a
 //! cell, the junctions centred in it); whoever owns the roads copies them in, so navigation and
-//! terrain never name each other. The cook reads every cell at once because a junction's
-//! curves join lanes that may lie in the cells around it.
+//! terrain never name each other. A junction's curves join lanes that may lie in the cells
+//! around it, so the cook reads every cell at once ([`cook_lane_chunks`]) or one cell with the
+//! cells around it ([`cook_lane_cell`], the world's per-cell cook step, NAV-16).
 //!
 //! Output depends only on the input's content: cells, runs and junctions may come in any order.
 
@@ -408,8 +409,37 @@ pub fn cook_lane_chunks(
     cells: &[LaneCellInput],
     settings: &LaneSettings,
 ) -> Result<Vec<LaneChunk>, NavError> {
+    cook(cells.iter().collect(), None, settings)
+}
+
+/// Cooks one cell's chunk, reading the lanes of the cells in `around` (NAV-16). A junction's
+/// curves join lanes that may lie in the cells beside it, so a cell cannot be cooked from its
+/// own road data alone. The result is the chunk [`cook_lane_chunks`] gives for `cell` over the
+/// whole world whenever `around` holds every cell a lane at one of `cell`'s junction arms lies
+/// in: the cell and the eight around it, for junctions smaller than a cell. Only `cell`'s
+/// junctions are cooked; the other cells' lanes are cut and checked as the whole cook does. A
+/// cell given twice, or `cell` itself in `around`, is an error.
+pub fn cook_lane_cell(
+    cell: &LaneCellInput,
+    around: &[LaneCellInput],
+    settings: &LaneSettings,
+) -> Result<LaneChunk, NavError> {
+    let cells = std::iter::once(cell).chain(around).collect();
+    let mut chunks = cook(cells, Some(cell.chunk), settings)?;
+    let at = chunks
+        .iter()
+        .position(|c| c.key == cell.chunk)
+        .ok_or_else(|| bad(format!("lane cell {:#x} was not cooked", cell.chunk.0)))?;
+    Ok(chunks.swap_remove(at))
+}
+
+/// The cook: every cell's lanes, and the junctions of every cell (`only` is `None`) or of one.
+fn cook(
+    mut order: Vec<&LaneCellInput>,
+    only: Option<LaneChunkKey>,
+    settings: &LaneSettings,
+) -> Result<Vec<LaneChunk>, NavError> {
     let step_m = settings.connector_step_m.max(0.05);
-    let mut order: Vec<&LaneCellInput> = cells.iter().collect();
     order.sort_by_key(|c| c.chunk);
     if let Some(w) = order.windows(2).find(|w| w[0].chunk == w[1].chunk) {
         return Err(bad(format!("lane cell {:#x} is given twice", w[0].chunk.0)));
@@ -450,6 +480,9 @@ pub fn cook_lane_chunks(
     let mut cooked: Vec<(Vec<ChunkConnector>, Vec<ChunkJunction>)> =
         vec![(Vec::new(), Vec::new()); chunks.len()];
     for (ci, cell) in order.iter().enumerate() {
+        if only.is_some_and(|key| key != cell.chunk) {
+            continue;
+        }
         let mut junctions: Vec<&JunctionInput> = cell.junctions.iter().collect();
         junctions.sort_by_key(|j| j.id);
         if let Some(w) = junctions.windows(2).find(|w| w[0].id == w[1].id) {

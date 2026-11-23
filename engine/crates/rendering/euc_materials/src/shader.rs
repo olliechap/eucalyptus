@@ -27,16 +27,21 @@ use euc_rhi::{
 };
 
 use crate::compile::{
-    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_RESOLVE, FS_SHADOW, VS_DECAL,
-    VS_SKINNED, VS_STATIC, VS_TILE,
+    CompiledGraph, FS_DECAL, FS_FORWARD, FS_GBUFFER, FS_PARTICLE, FS_POST, FS_RESOLVE, FS_SHADOW,
+    FS_UI, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 use crate::decal::decal_layout_desc;
 use crate::graph::MaterialDomain;
 use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
 use crate::particle::{particle_module, ParticleInputs, ParticleVertexStage};
+use crate::post::{post_frame_layout_desc, post_inputs_layout_desc, POST_FORMAT};
 use crate::pso::{PipelineSpec, PsoRecord};
 use crate::terrain::{terrain_module, TerrainStage};
+use crate::ui::{
+    ui_depth_layout_desc, ui_globals_layout_desc, ui_instance_layout, ui_textures_layout_desc,
+};
+use crate::volume::{volume_module, VolumeStage};
 
 /// The surface helpers every material module shares: the surface and output structs, normal
 /// unpacking and perturbation, the view direction and the debug bin colour.
@@ -83,6 +88,8 @@ struct MaterialOutput {
     occlusion: f32,
     // Terrain domain: how high the layer stands at the point, 0 to 1.
     height: f32,
+    // Volume domain: the medium's extinction per metre.
+    density: f32,
 };
 
 fn mat_unpack_normal(texel: vec3<f32>, strength: f32) -> vec3<f32> {
@@ -199,7 +206,8 @@ fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
     let cur = px.cur_clip.xy / px.cur_clip.w;
     let prev = px.prev_clip.xy / px.prev_clip.w;
     out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
-    out.ids = (px.ids.x + 1u) | (min(px.ids.y, 15u) << 28u);
+    // `ids.y` is the LOD, with a fading instance's share above it (GEOM-25).
+    out.ids = (px.ids.x + 1u) | (min(px.ids.y & 0xffu, 15u) << 28u);
     return out;
 }
 "#;
@@ -224,7 +232,7 @@ struct MatVsOut {
 };
 
 fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, uv1: vec2<f32>, tangent: vec4<f32>) -> MatVsOut {
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     var out: MatVsOut;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
     out.cur_clip = out.clip;
@@ -234,7 +242,8 @@ fn mat_finish(entry: u32, world: vec3<f32>, prev_world: vec3<f32>, normal: vec3<
     out.uv1 = uv1;
     out.tangent = tangent;
     out.world = world;
-    out.ids = vec2<u32>(slot, entry >> 28u);
+    // The LOD, and the impostor's share of a fading instance above it (GEOM-25).
+    out.ids = vec2<u32>(slot, draw_lod(entry) | (draw_fade(entry) << 8u));
     // Instances of other materials: outside every view, dropped before raster.
     if (instance_info[slot].y != u_mat.header.x) {
         out.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
@@ -252,7 +261,7 @@ fn vs_material_static(
     @location(4) uv1: vec2<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     return mat_finish(entry, instance_point(slot, position), prev_instance_point(slot, position), instance_normal(slot, normal), uv, uv1, instance_tangent(slot, tangent));
 }
 
@@ -268,7 +277,7 @@ fn vs_material_skinned(
     @location(6) tangent: vec4<f32>,
 ) -> MatVsOut {
     let entry = visible[instance];
-    let slot = entry & SLOT_MASK;
+    let slot = draw_slot(entry);
     let base = instance_info[slot].w;
     var local = position;
     var prev_local = position;
@@ -308,6 +317,10 @@ fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
 }
 
 fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
+    // A fading instance's mesh leaves the impostor's pixels (GEOM-25).
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
     var px: MatPixel;
     px.ids = in.ids;
     px.cur_clip = in.cur_clip;
@@ -886,6 +899,328 @@ fn mat_terrain_gbuffer(surface: MatTerrainSurface, n: vec3<f32>, cur_clip: vec4<
 }
 "#;
 
+/// The post-process domain's template (MAT-17): one triangle over the target
+/// (`vs_material_post`) and `fs_material_post`, which fills the surface from the view's colour
+/// and depth, calls the material and blends its `emissive` over the scene by `opacity` and the
+/// draw's weight. Group 1 is the inputs ([`crate::post::post_inputs_layout_desc`]), group 2 the
+/// draw's block ([`crate::post::post_frame_layout_desc`]). [`crate::post::twin`] is this text on
+/// the CPU; keep the two the same.
+pub const POST_TEMPLATE_WGSL: &str = r#"
+// The view's HDR colour (linear, before exposure and the grade), the opaque scene's depth
+// (reverse-Z, 0 for the sky, at the render size) and a linear, clamped sampler.
+@group(1) @binding(0) var post_color: texture_2d<f32>;
+@group(1) @binding(1) var post_depth: texture_depth_2d;
+@group(1) @binding(2) var post_sampler: sampler;
+
+// This draw: x is the weight the view's stack gives the material, 0 to 1; yzw are reserved.
+struct MatPostFrame {
+    params: vec4<f32>,
+};
+@group(2) @binding(0) var<uniform> u_post: MatPostFrame;
+
+// How far along the view the sky is, in metres.
+const POST_SKY_DEPTH_M: f32 = 1000000.0;
+
+struct MatPostVsOut {
+    @builtin(position) clip: vec4<f32>,
+    // The pixel's place on the target: 0 to 1, top left at 0.
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_material_post(@builtin(vertex_index) i: u32) -> MatPostVsOut {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    var out: MatPostVsOut;
+    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+// The target's size in pixels.
+fn mat_post_size() -> vec2<f32> {
+    return vec2<f32>(textureDimensions(post_color));
+}
+
+// The device depth at uv, from the nearest texel: the depth may be at a smaller render size.
+fn mat_post_raw_depth(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(post_depth));
+    let px = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
+    return textureLoad(post_depth, px, 0);
+}
+
+fn mat_post_unproject(uv: vec2<f32>, raw: f32) -> vec3<f32> {
+    let h = u_view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, raw, 1.0);
+    return h.xyz / h.w;
+}
+
+fn mat_post_depth_of(world: vec3<f32>) -> f32 {
+    return -(u_view.view_m * vec4<f32>(world, 1.0)).z;
+}
+
+// The point the depth puts at uv, in the view's world space. On the sky it is the point
+// POST_SKY_DEPTH_M along the view through uv.
+fn mat_post_point(uv: vec2<f32>, raw: f32) -> vec3<f32> {
+    if (raw > 0.0) {
+        return mat_post_unproject(uv, raw);
+    }
+    let near = mat_post_unproject(uv, 1.0);
+    let dir = -mat_view_dir(near);
+    let along = max(-(u_view.view_m * vec4<f32>(dir, 0.0)).z, 1e-6);
+    return near + dir * ((POST_SKY_DEPTH_M - mat_post_depth_of(near)) / along);
+}
+
+// Metres along the view to the point at uv whose device depth is raw.
+fn mat_post_view_depth(uv: vec2<f32>, raw: f32) -> f32 {
+    if (raw <= 0.0) {
+        return POST_SKY_DEPTH_M;
+    }
+    return mat_post_depth_of(mat_post_unproject(uv, raw));
+}
+
+// The material's colour over the scene: by its opacity and the draw's weight, never negative;
+// the scene's alpha stays.
+fn mat_post_blend(scene: vec4<f32>, emissive: vec3<f32>, opacity: f32, weight: f32) -> vec4<f32> {
+    let t = clamp(opacity, 0.0, 1.0) * clamp(weight, 0.0, 1.0);
+    return vec4<f32>(mix(scene.rgb, max(emissive, vec3<f32>(0.0)), t), scene.a);
+}
+
+@fragment
+fn fs_material_post(in: MatPostVsOut) -> @location(0) vec4<f32> {
+    let raw = mat_post_raw_depth(in.uv);
+    let world = mat_post_point(in.uv, raw);
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv;
+    s.world_position = world;
+    s.view_dir = mat_view_dir(world);
+    s.normal = s.view_dir;
+    s.time = u_view.params.z;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(world);
+    s.world_dy = dpdy(world);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    let scene = textureSampleLevel(post_color, post_sampler, in.uv, 0.0);
+    var emissive = m.emissive;
+    var opacity = m.opacity;
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        emissive = mat_bin_color(u_mat.header.z);
+        opacity = 1.0;
+    }
+    return mat_post_blend(scene, emissive, opacity, u_post.params.x);
+}
+"#;
+
+/// The UI domain's template (MAT-18): `vs_material_ui` covers a UI quad's region from the UI's
+/// own instance, and `fs_material_ui` fills the surface, calls the material and writes its
+/// `base_color` and `opacity` as the UI writes a colour. Group 0 is the UI's globals; groups 1
+/// and 2 are the UI's and unread ([`crate::ui`]). [`crate::ui::twin`] is this text on the CPU;
+/// keep the two the same.
+pub const UI_TEMPLATE_WGSL: &str = r#"
+// The UI's globals (euc_ui's `Globals`).
+struct MatUiGlobals {
+    // Target size in pixels.
+    size: vec2<f32>,
+    // 0: write sRGB values (plain Unorm targets). 1: write linear values (sRGB or float).
+    mode: u32,
+    // Linear white in mode 1: 1.0, or on a float target the paper white over 80 nits.
+    white: f32,
+    proj: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_ui: MatUiGlobals;
+
+// The UI's instance kind for a material quad.
+const UI_KIND_MATERIAL: f32 = 10.0;
+
+// One UI quad: the UI's instance format.
+struct MatUiInstance {
+    // The quad: x, y, w, h in pixels.
+    @location(0) a: vec4<f32>,
+    // The uv rect laid over it: u, v, w, h.
+    @location(1) b: vec4<f32>,
+    // The drawn area inside the clip: x0, y0, x1, y1.
+    @location(2) region: vec4<f32>,
+    // The tint: straight-alpha sRGB, as in the draw list.
+    @location(3) color: vec4<f32>,
+    @location(4) color2: vec4<f32>,
+    @location(5) params: vec4<f32>,
+    @location(6) occluder: vec4<f32>,
+};
+
+struct MatUiVsOut {
+    @builtin(position) pos: vec4<f32>,
+    // The pixel, in target pixels.
+    @location(0) px: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    // The tint, linear, straight alpha.
+    @location(2) @interpolate(flat) color: vec4<f32>,
+};
+
+fn mat_ui_linear(c: f32) -> f32 {
+    if (c <= 0.04045) {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+fn mat_ui_srgb(c: f32) -> f32 {
+    if (c <= 0.0031308) {
+        return c * 12.92;
+    }
+    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+// A linear colour and its coverage as the UI writes them, straight alpha: linear times the
+// white on sRGB and float targets, sRGB values between 0 and 1 on plain Unorm ones.
+fn mat_ui_shade(color: vec3<f32>, opacity: f32) -> vec4<f32> {
+    let a = clamp(opacity, 0.0, 1.0);
+    if (u_ui.mode == 1u) {
+        return vec4<f32>(max(color, vec3<f32>(0.0)) * u_ui.white, a);
+    }
+    let c = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mat_ui_srgb(c.r), mat_ui_srgb(c.g), mat_ui_srgb(c.b), a);
+}
+
+@vertex
+fn vs_material_ui(@builtin(vertex_index) index: u32, inst: MatUiInstance) -> MatUiVsOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    );
+    let px = mix(inst.region.xy, inst.region.zw, corners[index]);
+    var out: MatUiVsOut;
+    out.pos = vec4<f32>(px.x / u_ui.size.x * 2.0 - 1.0, 1.0 - px.y / u_ui.size.y * 2.0, 0.0, 1.0);
+    out.px = px;
+    out.uv = inst.b.xy + (px - inst.a.xy) / max(inst.a.zw, vec2<f32>(1e-6)) * inst.b.zw;
+    out.color = vec4<f32>(
+        mat_ui_linear(inst.color.r),
+        mat_ui_linear(inst.color.g),
+        mat_ui_linear(inst.color.b),
+        inst.color.a,
+    );
+    return out;
+}
+
+@fragment
+fn fs_material_ui(in: MatUiVsOut) -> @location(0) vec4<f32> {
+    let world = vec3<f32>(in.px, 0.0);
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv;
+    s.world_position = world;
+    s.normal = vec3<f32>(0.0, 0.0, 1.0);
+    s.view_dir = vec3<f32>(0.0, 0.0, 1.0);
+    s.time = 0.0;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(world);
+    s.world_dy = dpdy(world);
+    s.color = in.color;
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    var base = m.base_color;
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+    }
+    return mat_ui_shade(base, m.opacity);
+}
+"#;
+
+/// The volume domain's template (MAT-16). A Volume material says what a medium is at one point
+/// (`evaluate_material(s)`); the caller's [`crate::VolumeStage`] owns the compute entry, calls
+/// `mat_volume_medium` where it needs and may march with `mat_volume_begin` and
+/// `mat_volume_add`. [`crate::volume::twin`] is this text on the CPU; keep the two the same.
+pub const VOLUME_TEMPLATE_WGSL: &str = r#"
+// Below this density a step is treated as empty of extinction.
+const VOLUME_MIN_DENSITY: f32 = 1e-6;
+
+// What the medium is at one point.
+struct MatVolumeMedium {
+    // Extinction per metre.
+    density: f32,
+    // Single-scattering albedo: the share of what it takes out that it scatters, per channel.
+    albedo: vec3<f32>,
+    // Radiance given off per metre.
+    emission: vec3<f32>,
+};
+
+// The material at `world` (the view's world space) at `time` seconds, each output kept in its
+// range. A compute stage has no screen differences: they are zero, and samples take the finest
+// level.
+fn mat_volume_medium(world: vec3<f32>, time: f32) -> MatVolumeMedium {
+    var s: SurfaceContext;
+    s.uv = world.xz;
+    s.uv1 = world.xz;
+    s.world_position = world;
+    s.normal = vec3<f32>(0.0, 1.0, 0.0);
+    s.view_dir = mat_view_dir(world);
+    s.time = time;
+    s.uv_dx = vec2<f32>(0.0);
+    s.uv_dy = vec2<f32>(0.0);
+    s.uv1_dx = vec2<f32>(0.0);
+    s.uv1_dy = vec2<f32>(0.0);
+    s.world_dx = vec3<f32>(0.0);
+    s.world_dy = vec3<f32>(0.0);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    var out: MatVolumeMedium;
+    out.density = max(m.density, 0.0);
+    out.albedo = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    out.emission = max(m.emissive, vec3<f32>(0.0));
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        out.albedo = mat_bin_color(u_mat.header.z);
+    }
+    return out;
+}
+
+// How much light gets through `step_m` metres of a medium of `density`.
+fn mat_volume_transmittance(density: f32, step_m: f32) -> f32 {
+    return exp(-density * max(step_m, 0.0));
+}
+
+// A march front to back from the eye: the light from the media so far that reaches the start,
+// and how much of what lies beyond still gets through.
+struct MatVolumeIntegration {
+    radiance: vec3<f32>,
+    transmittance: f32,
+};
+
+fn mat_volume_begin() -> MatVolumeIntegration {
+    var out: MatVolumeIntegration;
+    out.radiance = vec3<f32>(0.0);
+    out.transmittance = 1.0;
+    return out;
+}
+
+// One step of `step_m` metres through `medium`, lit by `light` (the light arriving at the step
+// times the phase function, per unit of scattering). The source (in-scatter and emission) is
+// integrated exactly for a medium constant over the step.
+fn mat_volume_add(acc: ptr<function, MatVolumeIntegration>, medium: MatVolumeMedium, light: vec3<f32>, step_m: f32) {
+    let step = max(step_m, 0.0);
+    let t = mat_volume_transmittance(medium.density, step);
+    let source = medium.albedo * medium.density * light + medium.emission;
+    var through = source * step;
+    if (medium.density > VOLUME_MIN_DENSITY) {
+        through = source * (1.0 - t) / medium.density;
+    }
+    (*acc).radiance += (*acc).transmittance * through;
+    (*acc).transmittance *= t;
+}
+"#;
+
 /// The renderer's G-buffer formats, in colour-target order.
 pub const GBUFFER_FORMATS: [Format; 5] = [
     Format::Rgba8UnormSrgb,
@@ -993,6 +1328,17 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
         ));
     }
     BindGroupLayoutDesc::new("materials.instance", entries)
+}
+
+/// Group 3 of a volume module's compute pipelines: [`material_layout_desc`] with every binding
+/// visible to every stage, so a compute stage can read the instance.
+pub fn volume_material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
+    let mut desc = material_layout_desc(layout);
+    desc.label = "materials.volume_instance".into();
+    for entry in &mut desc.entries {
+        entry.visibility = ShaderStages::ALL;
+    }
+    desc
 }
 
 /// The renderer's vertex layouts: position, normal, UV; static adds the tangent, skinned adds
@@ -1224,6 +1570,17 @@ pub fn terrain_pipeline(
     )
 }
 
+/// The depth state of every particle pipeline: the translucency queue's read-only
+/// `Depth32Float`, never written and never failing (VFX-26). Sprites test and fade against the
+/// depth they sample, so the image is the same as with no depth attachment.
+pub const PARTICLE_DEPTH: DepthState = DepthState {
+    format: Format::Depth32Float,
+    write: false,
+    compare: CompareFunction::Always,
+    bias: 0,
+    bias_slope_scale: 0.0,
+};
+
 pub fn particle_pipeline(
     label: &str,
     compiled: &CompiledGraph,
@@ -1252,7 +1609,7 @@ pub fn particle_pipeline(
                 cull: CullMode::None,
                 ..RasterState::default()
             },
-            depth: None,
+            depth: Some(PARTICLE_DEPTH),
             color_targets: vec![ColorTarget::blended(
                 Format::Rgba16Float,
                 BlendMode::Premultiplied,
@@ -1262,6 +1619,104 @@ pub fn particle_pipeline(
                 scene.view.clone(),
                 stage.layout.clone(),
                 inputs.layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// The pipeline of one PostProcess module, labelled `materials.<label>.post`: one triangle
+/// over one [`POST_FORMAT`] target, written whole, with no vertex buffers, no culling and no
+/// depth. Groups: the view, the inputs, the draw's block, the material instance.
+pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts) -> PsoRecord {
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.post"),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_POST),
+            fragment: Some(stage(FS_POST)),
+            vertex_buffers: Vec::new(),
+            raster: RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: vec![ColorTarget::new(POST_FORMAT)],
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                post_inputs_layout_desc(),
+                post_frame_layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// One Volume module's compute pipeline for a stage, labelled `materials.<label>.volume.<stage>`:
+/// the stage's entry. Groups: the view, the stage's data, the stage's inputs, the material
+/// instance.
+pub fn volume_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &VolumeStage,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let (_, hash) = volume_module(compiled, stage);
+    PsoRecord::new(
+        format!("materials.{label}.volume.{}", stage.name),
+        PipelineSpec::Compute {
+            shader: ShaderStageRef {
+                bytecode: hash,
+                entry: stage.entry.clone(),
+            },
+            layouts: vec![
+                scene.view.clone(),
+                stage.layout.clone(),
+                stage.inputs_layout.clone(),
+                volume_material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// A target format's name in pipeline labels: `Rgba8UnormSrgb` is `rgba8unormsrgb`.
+pub fn format_label(format: Format) -> String {
+    format!("{format:?}").to_lowercase()
+}
+
+/// The pipeline of one Ui module for targets of `format`, labelled
+/// `materials.<label>.ui.<format>`: six vertices a UI instance, no culling, no depth, one
+/// alpha-blended target. Groups: the UI's globals, textures and scene depth, then the material
+/// instance.
+pub fn ui_pipeline(label: &str, compiled: &CompiledGraph, format: Format) -> PsoRecord {
+    let stage = |entry: &str| ShaderStageRef {
+        bytecode: compiled.hash,
+        entry: entry.to_string(),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.ui.{}", format_label(format)),
+        PipelineSpec::Graphics {
+            vertex: stage(VS_UI),
+            fragment: Some(stage(FS_UI)),
+            vertex_buffers: vec![ui_instance_layout()],
+            raster: RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: None,
+            color_targets: vec![ColorTarget::blended(format, BlendMode::Alpha)],
+            samples: 1,
+            layouts: vec![
+                ui_globals_layout_desc(),
+                ui_textures_layout_desc(),
+                ui_depth_layout_desc(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

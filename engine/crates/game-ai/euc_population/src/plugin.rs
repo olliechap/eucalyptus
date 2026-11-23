@@ -1,0 +1,458 @@
+//! Population on the fixed tick (module spec, "Data flow per tick"; POP-04): the virtual step,
+//! then promotions, tier changes and demotions applied to the world through one command buffer.
+
+use std::sync::{Arc, Mutex};
+
+use euc_ecs::{CommandBuffer, Entity, Resource, World};
+use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
+use euc_math::{Rng, WorldPos};
+use euc_reflect::settings::Resolved;
+use euc_world::GridDesc;
+
+use crate::{
+    CoarseRouter, Errand, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
+    PopulationError, PopulationMember, TierPlanner, TierRules, TierSource, VirtualAgent,
+    VirtualAgentStore, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
+};
+
+/// The plugin's name in the app.
+pub const POPULATION_PLUGIN: &str = "population";
+
+/// The order of the population callback in `FramePhase::Tick`: after weather (-50), so the
+/// tick's clock is set, and before netcode (-10) replicates what spawned.
+pub const POPULATION_TICK_ORDER: i32 = -40;
+
+/// The places population is measured from this tick, written by the game (players, cameras) or
+/// a server (player clusters, POP-D7). A resource.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PopulationSources(pub Vec<TierSource>);
+
+impl Resource for PopulationSources {}
+
+/// The tier rules and the virtual simulation's configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PopulationConfig {
+    pub tiers: TierRules,
+    pub virtual_sim: VirtualSimConfig,
+}
+
+impl PopulationConfig {
+    /// The defaults with a game's resolved `pop.*` settings over them, on a `tick_hz` tick: the
+    /// tier distances, the virtual rates, the spawn and despawn caps and the spawn distance on
+    /// foot. A value of the wrong kind or out of range is refused.
+    pub fn from_settings(values: &Resolved, tick_hz: u32) -> Result<Self, PopulationError> {
+        let mut config = Self::default();
+        let num = |key: &'static str, min: f64, max: f64| -> Result<Option<f64>, PopulationError> {
+            match values.get(key) {
+                None => Ok(None),
+                Some(v) => match v.as_f64() {
+                    Some(x) if x.is_finite() && (min..=max).contains(&x) => Ok(Some(x)),
+                    _ => Err(PopulationError::Invalid(format!(
+                        "setting {key} = {} is out of range",
+                        v.to_json()
+                    ))),
+                },
+            }
+        };
+        let d = &mut config.tiers.distances;
+        if let Some(x) = num("pop.tier_distances_m.active", 10.0, 1000.0)? {
+            d.active_m = x;
+        }
+        if let Some(x) = num("pop.tier_distances_m.reduced", 10.0, 2000.0)? {
+            d.reduced_m = x;
+        }
+        if let Some(x) = num("pop.tier_distances_m.minimal", 10.0, 5000.0)? {
+            d.minimal_m = x;
+        }
+        let v = &mut config.virtual_sim;
+        v.tick_hz = tick_hz;
+        if let Some(x) = num("pop.tier_distances_m.virtual_near", 100.0, 20000.0)? {
+            v.near_radius_m = x;
+        }
+        if let Some(x) = num("pop.virtual_hz_near", 0.1, 10.0)? {
+            v.near_hz = x as f32;
+        }
+        if let Some(x) = num("pop.virtual_hz_far", 0.01, 1.0)? {
+            v.far_hz = x as f32;
+        }
+        let t = &mut config.tiers;
+        if let Some(x) = num("pop.spawns_per_tick", 1.0, 60.0)? {
+            t.spawns_per_tick = x as u32;
+        }
+        if let Some(x) = num("pop.despawns_per_tick", 1.0, 240.0)? {
+            t.despawns_per_tick = x as u32;
+        }
+        if let Some(x) = num("pop.min_spawn_dist_m.on_foot", 0.0, 500.0)? {
+            t.min_spawn_m = x;
+        }
+        // The spec's 2 s dwell, in this tick's ticks.
+        t.dwell_ticks = u64::from(tick_hz) * 2;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), PopulationError> {
+        self.tiers.validate()?;
+        VirtualSim::new(self.virtual_sim).map(|_| ())
+    }
+}
+
+/// What drives a game's population: its errands and what its live members are. A resource.
+pub struct PopulationDriver {
+    planner: Box<dyn VirtualPlanner + Send>,
+    hooks: Arc<dyn MemberHooks>,
+}
+
+impl Resource for PopulationDriver {}
+
+impl std::fmt::Debug for PopulationDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PopulationDriver")
+    }
+}
+
+impl PopulationDriver {
+    pub fn new(
+        planner: impl VirtualPlanner + Send + 'static,
+        hooks: impl MemberHooks + 'static,
+    ) -> Self {
+        Self {
+            planner: Box::new(planner),
+            hooks: Arc::new(hooks),
+        }
+    }
+}
+
+/// The tier rules and the planner's scratch. A resource.
+#[derive(Debug)]
+pub struct PopulationTiers {
+    pub rules: TierRules,
+    planner: TierPlanner,
+}
+
+impl Resource for PopulationTiers {}
+
+/// What the last tick did. A resource.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopulationStats {
+    pub virtual_step: VirtualStats,
+    pub promoted: u32,
+    pub retiered: u32,
+    pub demoted: u32,
+    /// Live members a source sees that would otherwise be virtual.
+    pub held_in_view: u32,
+    /// Promotions and demotions the caps held back.
+    pub deferred: u32,
+    /// Live members whose entity was gone (removed, or virtual again if notable).
+    pub lost: u32,
+}
+
+impl Resource for PopulationStats {}
+
+/// Puts population's resources into `world`: an empty store on `grid`, the virtual simulation,
+/// the tier rules, the live set, empty sources and `driver`. Resources already there are
+/// replaced.
+pub fn install_population(
+    world: &mut World,
+    grid: GridDesc,
+    config: PopulationConfig,
+    driver: PopulationDriver,
+) -> Result<(), PopulationError> {
+    config.tiers.validate()?;
+    let sim = VirtualSim::new(config.virtual_sim)?;
+    world.insert_resource(VirtualAgentStore::new(grid));
+    world.insert_resource(sim);
+    world.insert_resource(PopulationTiers {
+        rules: config.tiers,
+        planner: TierPlanner::new(),
+    });
+    world.insert_resource(LiveMembers::default());
+    world.insert_resource(PopulationSources::default());
+    world.insert_resource(PopulationStats::default());
+    world.insert_resource(driver);
+    Ok(())
+}
+
+struct DynPlanner<'a>(&'a (dyn VirtualPlanner + Send));
+
+impl VirtualPlanner for DynPlanner<'_> {
+    fn next_errand(&self, agent: &VirtualAgent, rng: &mut Rng) -> Errand {
+        self.0.next_errand(agent, rng)
+    }
+}
+
+/// One fixed tick of population on `world`: the virtual simulation steps (from the sources'
+/// positions, routes from `router`), then live members are read, the tier plan is made, and
+/// promotions, tier changes and demotions are applied through one command buffer. Does nothing
+/// until [`install_population`] has run.
+pub fn population_tick(
+    world: &mut World,
+    tick: u64,
+    router: &mut impl CoarseRouter,
+    jobs: Option<&JobSystem>,
+) {
+    let Some(mut store) = world.remove_resource::<VirtualAgentStore>() else {
+        return;
+    };
+    let (Some(mut sim), Some(mut tiers), Some(driver), Some(mut live)) = (
+        world.remove_resource::<VirtualSim>(),
+        world.remove_resource::<PopulationTiers>(),
+        world.remove_resource::<PopulationDriver>(),
+        world.remove_resource::<LiveMembers>(),
+    ) else {
+        world.insert_resource(store);
+        return;
+    };
+    let sources = world
+        .resource::<PopulationSources>()
+        .map(|s| s.0.clone())
+        .unwrap_or_default();
+    let positions: Vec<WorldPos> = sources.iter().map(|s| s.pos).collect();
+    let mut stats = PopulationStats::default();
+
+    sim.step(
+        tick,
+        &positions,
+        &mut store,
+        &DynPlanner(&*driver.planner),
+        router,
+        jobs,
+    );
+    stats.virtual_step = sim.stats();
+
+    // Live members as they are now; entities gone since last tick leave.
+    let mut views = Vec::with_capacity(live.len());
+    let mut lost = Vec::new();
+    for (id, entity) in live.iter() {
+        let Some(member) = world.get::<PopulationMember>(entity).copied() else {
+            lost.push(id);
+            continue;
+        };
+        let record = store.get(id);
+        let pos = world
+            .get::<MemberPose>(entity)
+            .map(|p| p.pos)
+            .or(record.map(|r| r.pos))
+            .unwrap_or(WorldPos::ORIGIN);
+        views.push(LiveView {
+            id,
+            pos,
+            tier: member.tier,
+            since_tick: store.tier_since(id).unwrap_or(0),
+        });
+    }
+    for id in lost {
+        live.remove(id);
+        stats.lost += 1;
+        match store.get(id) {
+            Some(a) if a.is_notable() => {
+                store.demote(id, a.pos, a.activity, tick);
+            }
+            Some(_) => {
+                store.remove(id);
+            }
+            None => {}
+        }
+    }
+
+    let plan = tiers
+        .planner
+        .plan(tick, &sources, &tiers.rules, &store, &views);
+    stats.held_in_view = plan.held_in_view;
+    stats.deferred = plan.deferred;
+    let mut commands = CommandBuffer::new();
+
+    for &id in &plan.seen {
+        if let Some(e) = live.entity(id)
+            && let Some(m) = world.get_mut::<PopulationMember>(e)
+        {
+            m.last_seen_tick = tick;
+        }
+    }
+    for change in &plan.retier {
+        let Some(entity) = live.entity(change.id) else {
+            continue;
+        };
+        store.set_tier(change.id, change.to, tick);
+        let hooks = Arc::clone(&driver.hooks);
+        let to = change.to;
+        commands.push(move |w: &mut World| {
+            let Some(m) = w.get_mut::<PopulationMember>(entity) else {
+                return;
+            };
+            m.tier = to;
+            let member = *m;
+            hooks.tier_changed(w, entity, &member);
+        });
+        stats.retiered += 1;
+    }
+    for change in &plan.demote {
+        let Some(entity) = live.remove(change.id) else {
+            continue;
+        };
+        let activity = world
+            .get::<PopulationMember>(entity)
+            .map(|m| m.activity)
+            .unwrap_or(crate::ActivityRef::NONE);
+        store.demote(change.id, change.pos, activity, tick);
+        let hooks = Arc::clone(&driver.hooks);
+        commands.push(move |w: &mut World| {
+            if let Some(member) = w.get::<PopulationMember>(entity).copied() {
+                hooks.despawning(w, entity, &member);
+            }
+            let _ = w.despawn(entity);
+        });
+        stats.demoted += 1;
+    }
+    for change in &plan.promote {
+        let Some(agent) = store.promote(change.id, change.to, tick) else {
+            continue;
+        };
+        let member = PopulationMember {
+            id: agent.id,
+            kind: agent.kind,
+            tier: change.to,
+            archetype: agent.archetype,
+            notable: agent.is_notable(),
+            appearance_seed: agent.seed,
+            activity: agent.activity,
+            last_seen_tick: 0,
+        };
+        let pos = agent.pos;
+        let hooks = Arc::clone(&driver.hooks);
+        commands.push(move |w: &mut World| {
+            let entity: Entity = w.spawn();
+            let _ = w.insert(entity, member);
+            let _ = w.insert(entity, MemberPose { pos });
+            hooks.spawned(w, entity, &member, pos);
+            if let Some(live) = w.resource_mut::<LiveMembers>() {
+                live.insert(member.id, entity);
+            }
+        });
+        stats.promoted += 1;
+    }
+
+    world.insert_resource(store);
+    world.insert_resource(sim);
+    world.insert_resource(tiers);
+    world.insert_resource(driver);
+    world.insert_resource(live);
+    world.insert_resource(stats);
+    commands.apply(world);
+}
+
+/// Population under the kernel's frame loop: installs the resources and runs
+/// [`population_tick`] once a fixed tick, with no router (trips go direct). A game that routes
+/// on lanes runs [`population_tick`] itself with a [`crate::LaneRouter`].
+pub struct PopulationPlugin {
+    world: Arc<Mutex<World>>,
+    grid: GridDesc,
+    config: PopulationConfig,
+    driver: Mutex<Option<PopulationDriver>>,
+}
+
+impl PopulationPlugin {
+    pub fn new(
+        world: Arc<Mutex<World>>,
+        grid: GridDesc,
+        config: PopulationConfig,
+        driver: PopulationDriver,
+    ) -> Self {
+        Self {
+            world,
+            grid,
+            config,
+            driver: Mutex::new(Some(driver)),
+        }
+    }
+}
+
+impl EnginePlugin for PopulationPlugin {
+    fn name(&self) -> &'static str {
+        POPULATION_PLUGIN
+    }
+
+    fn build(&self, app: &mut App) {
+        let driver = self.driver.lock().ok().and_then(|mut d| d.take());
+        if let (Some(driver), Ok(mut world)) = (driver, self.world.lock()) {
+            // The config was checked when it was made; a bad one installs nothing.
+            let _ = install_population(&mut world, self.grid, self.config, driver);
+        }
+        let world = Arc::clone(&self.world);
+        app.frame_loop_mut().add_phase_callback(
+            FramePhase::Tick,
+            POPULATION_TICK_ORDER,
+            "population.tick",
+            move |ctx| {
+                // A poisoned lock means a panic elsewhere this tick; skip it.
+                if let Ok(mut world) = world.lock() {
+                    population_tick(&mut world, ctx.tick.0, &mut NoRouter, None);
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+
+    use super::*;
+    use crate::TierDistances;
+
+    fn resolved(saved: &[(&str, SettingValue)]) -> Resolved {
+        let text =
+            include_str!("../../../../../docs/game-engine/modules/game-ai/population.settings.ron");
+        let module = ModuleSettings::from_ron(text).unwrap();
+        let mut values = Values::new();
+        for (key, value) in saved {
+            values.set(*key, value.clone());
+        }
+        Catalogue::new(vec![module]).resolve(&values, None)
+    }
+
+    #[test]
+    fn config_reads_the_settings() {
+        // The file's defaults are the spec's, which are the code's.
+        let c = PopulationConfig::from_settings(&resolved(&[]), 60).unwrap();
+        assert_eq!(c, PopulationConfig::default());
+        let c = PopulationConfig::from_settings(
+            &resolved(&[
+                ("pop.tier_distances_m.active", SettingValue::Int(30)),
+                ("pop.tier_distances_m.reduced", SettingValue::Int(90)),
+                ("pop.tier_distances_m.minimal", SettingValue::Int(240)),
+                ("pop.tier_distances_m.virtual_near", SettingValue::Int(1000)),
+                ("pop.virtual_hz_near", SettingValue::Float(2.0)),
+                ("pop.virtual_hz_far", SettingValue::Float(0.2)),
+                ("pop.spawns_per_tick", SettingValue::Int(10)),
+                ("pop.despawns_per_tick", SettingValue::Int(20)),
+                ("pop.min_spawn_dist_m.on_foot", SettingValue::Int(40)),
+            ]),
+            30,
+        )
+        .unwrap();
+        assert_eq!(
+            c.tiers.distances,
+            TierDistances {
+                active_m: 30.0,
+                reduced_m: 90.0,
+                minimal_m: 240.0
+            }
+        );
+        assert_eq!(c.tiers.dwell_ticks, 60);
+        assert_eq!(
+            (c.tiers.spawns_per_tick, c.tiers.despawns_per_tick),
+            (10, 20)
+        );
+        assert_eq!(c.tiers.min_spawn_m, 40.0);
+        let v = c.virtual_sim;
+        assert_eq!(
+            (v.tick_hz, v.near_hz, v.far_hz, v.near_radius_m),
+            (30, 2.0, 0.2, 1000.0)
+        );
+        // Distances that do not rise are refused.
+        let bad = resolved(&[("pop.tier_distances_m.active", SettingValue::Int(500))]);
+        assert!(PopulationConfig::from_settings(&bad, 60).is_err());
+        assert!(PopulationConfig::from_settings(&resolved(&[]), 0).is_err());
+    }
+}

@@ -167,10 +167,10 @@ pub use desc::{ConditionId, ReplicatedDesc, ReplicationCondition, StreamKind};
 pub use euc_replication_macros::{rpc, Replicated};
 pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{
-    Authority, ByteCount, ClientReplicationStats, ComponentNetId, NetClass, NetClassDesc,
-    NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
+    Authority, ByteCount, ClientReplicationStats, ComponentNetId, EntityBytes, NetClass,
+    NetClassDesc, NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId, TOP_ENTITIES,
 };
-pub use plugin::{NetRole, ReplicationPlugin, REPLICATION_PLUGIN};
+pub use plugin::{NetRole, ReplayPlayer, ReplicationPlugin, REPLICATION_PLUGIN};
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub use registry::value_deltas;
@@ -179,7 +179,7 @@ pub use registry::{
     ReplicationRegistryBuilder, MAX_RPCS, SCHEMA_ENCODING,
 };
 pub use relevancy::{
-    ClientView, NetOrigin, NetRelevancyParent, NetTeam, NetViews, RelevancyCandidate,
+    ClientView, LastVerdict, NetOrigin, NetRelevancyParent, NetTeam, NetViews, RelevancyCandidate,
     RelevancyExplanation, RelevancyMode, RelevancyPolicy, RelevancyVerdict, RelevancyVerdicts,
     ViewPoint, CELL_SIZE_M, MAX_PARENT_DEPTH,
 };
@@ -189,8 +189,10 @@ pub use replay::{
     MAX_BUILD_ID_BYTES, MAX_CHUNK_TICKS, MAX_REPLAY_MESSAGE_BYTES, MAX_TICK_MESSAGES,
     PERSONAL_WORDS, REPLAY_FORMAT_VERSION,
 };
+#[doc(hidden)]
+pub use rpc::{ProbeOpaque, ProbeReflected, TypeProbe};
 pub use rpc::{
-    Rpc, RpcCount, RpcDirection, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
+    Rpc, RpcCount, RpcDirection, RpcFieldType, RpcInbox, RpcReceived, RpcRejectReason, RpcRejected,
     RpcRejectionTotals, RpcRejections, RpcStats, RpcValidator, MAX_QUEUED_RPCS,
     MAX_RECORDED_REJECTIONS, MAX_RPC_BYTES, SERVER_BURST_SECONDS,
 };

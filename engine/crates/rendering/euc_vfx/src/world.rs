@@ -205,13 +205,16 @@ pub struct VfxStats {
     /// `Occluding` effect with no occluder, or an occluder on another importance. Each was
     /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
     /// importance ends its effect and is counted here too, as is an occluding event at a world
-    /// position with no owner, which nothing could stop.
+    /// position with no owner, which nothing could stop. So are an invalid occluder and one
+    /// past [`crate::MAX_OCCLUDERS`] (VFX-22). A refused `Emitter` is tried again every frame
+    /// but logged and counted once, until it spawns or changes.
     pub occluder_errors: u64,
     /// `SpawnVfx` events dropped since start because their effect is not loaded. Each was
     /// logged; the other events of the run still spawned.
     pub spawn_errors: u64,
-    /// Occluding effects running with no particles because the heap had no room for them: their
-    /// volumes still block sight, drawn in their flat colour (VFX-11 rule 2).
+    /// Occluding effects running with no particles because the heap, or the
+    /// `vfx.occluding_particles` cap (VFX-22), had no room for them: their volumes still block
+    /// sight, drawn in their flat colour (VFX-11 rule 2).
     pub unpainted_occluders: u32,
 }
 
@@ -270,6 +273,16 @@ pub struct StepJob {
     /// effect, which is never culled.
     pub drawn: bool,
     /// The effect is `Occluding` (VFX-11): its particles paint the smoke target, not the scene.
+    pub occluding: bool,
+}
+
+/// One emitter run a view may draw ([`VfxWorld::draw_candidates`]): what a [`StepJob`] of it
+/// will carry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawCandidate {
+    pub record: u32,
+    pub params: u32,
+    pub position: WorldPos,
     pub occluding: bool,
 }
 
@@ -420,6 +433,10 @@ pub struct VfxWorld {
     page_limit: u32,
     /// The instance of each `Emitter` entity, by `Entity::to_bits`.
     pub(crate) emitters: std::collections::BTreeMap<u64, crate::attach::EmitterLink>,
+    /// Emitters whose occluding spawn was refused, with the change tick of the refusal: each is
+    /// retried every frame, but logged and counted once until it spawns or its `Emitter`
+    /// changes (VFX-22).
+    pub(crate) refused_emitters: std::collections::BTreeMap<u64, u64>,
     /// `sync_ecs`'s query and scratch lists, kept between calls so a frame with no new
     /// `Emitter` allocates nothing (VFX invariant 6).
     pub(crate) sync_scratch: crate::attach::SyncScratch,
@@ -469,6 +486,7 @@ impl VfxWorld {
             heap_generation: 0,
             page_limit: u32::MAX,
             emitters: std::collections::BTreeMap::new(),
+            refused_emitters: std::collections::BTreeMap::new(),
             sync_scratch: Default::default(),
             orphaned_stopped: 0,
             missing_transform: 0,
@@ -713,6 +731,29 @@ impl VfxWorld {
         out.into_iter().collect()
     }
 
+    /// Each emitter run the next step may draw: every live effect's runs except a sleeping
+    /// effect's, which the step leaves out (VFX-26: the translucency queue's items are made at
+    /// build, before the frame's steps). In slot order, then emitter order.
+    pub fn draw_candidates(&self) -> Vec<DrawCandidate> {
+        let mut out = Vec::new();
+        for instance in self.slots.iter().filter_map(|s| s.live.as_ref()) {
+            let occluding = instance.occluding();
+            if !occluding && instance.unseen > OFFSCREEN_GRACE_STEPS {
+                continue;
+            }
+            let params = self.param_base[instance.spawn.system.0 as usize];
+            for (k, run) in instance.runs.iter().enumerate() {
+                out.push(DrawCandidate {
+                    record: run.record,
+                    params: run.row.unwrap_or(params + k as u32),
+                    position: instance.position,
+                    occluding,
+                });
+            }
+        }
+        out
+    }
+
     /// The views effects are drawn in. An effect outside all of them is not drawn, and after
     /// [`OFFSCREEN_GRACE_STEPS`] not simulated; with no views every effect counts as seen.
     pub fn set_views(&mut self, views: Vec<ViewFrustum>) {
@@ -752,6 +793,21 @@ impl VfxWorld {
         self.check_params(spawn.system, &spawn.params)?;
         if (spawn.importance == VfxImportance::Occluding) != spawn.occluder.is_some() {
             return Err(VfxError::OccluderMismatch);
+        }
+        if let Some(occluder) = &spawn.occluder {
+            if !occluder.is_valid() {
+                return Err(VfxError::InvalidOccluder);
+            }
+            let running = self
+                .slots
+                .iter()
+                .filter(|slot| slot.live.as_ref().is_some_and(Instance::occluding))
+                .count();
+            if running >= crate::MAX_OCCLUDERS {
+                return Err(VfxError::TooManyOccluders {
+                    max: crate::MAX_OCCLUDERS,
+                });
+            }
         }
         let index = match self.free_slots.pop() {
             Some(index) => {
@@ -1380,6 +1436,18 @@ impl VfxWorld {
         let occluding = instance.occluding();
         let critical = occluding || instance.spawn.importance == VfxImportance::Critical;
         let lods: &[u8] = if occluding { &[0] } else { &[0, 1] };
+        // Occluding paint has its own fixed cap (VFX-22): over it the effect gets no particles
+        // and its volume draws in its flat colour, so the opacity is unchanged.
+        if occluding {
+            let full: u64 = self
+                .capacities_at(&self.systems[system_index], 1.0)
+                .iter()
+                .map(|c| *c as u64)
+                .sum();
+            if self.occluding_use + full > u64::from(self.settings.occluding_particles) {
+                return false;
+            }
+        }
         loop {
             for &lod in lods {
                 let capacities = if occluding {

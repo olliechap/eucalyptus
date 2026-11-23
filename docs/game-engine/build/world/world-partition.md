@@ -2821,23 +2821,155 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06, WPART-14 | todo |
+| P4 | M | MEM-06, WPART-14, WPART-24 | review |
 
-**Scope.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
-unchanged. The activation pipeline owns a `CellArenas` under `MemTag::World`, keyed by
-`CellId`'s bits, opens a cell's arena when the cell starts activating and releases it in one
-call when the cell reaches `Unloaded`. Staged data that lives as long as the cell (decoded
-entity payloads before they are spawned, instance runs) moves into it, and
-`CellPayloadKind::on_loaded` is handed the cell's arena so terrain and navigation tiles can
-stage there too; that changes a trait other modules implement, so it is agreed with them
-first. `StreamingStats` and the `world_*` surface gain memory by cell (`CellMemory` rows, used
-and committed bytes), which is the module spec's "memory by tag per cell". The partition
-subscribes to `MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and evicts
-on Hard. `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` become live here or in
-MEM-13, whichever lands second.
+**Goal.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
+unchanged. A cell's staged data lives in an arena of its own under `MemTag::World`, opened when
+the cell starts activating and released in one call when it is undone or done deactivating, so
+unloading a cell frees nothing one allocation at a time, and what a cell holds shows as memory
+by cell: the module spec's "memory by tag per cell". A cell whose arena is refused (its
+reservation, or the tag's budget) fails like a damaged payload and is retried, instead of
+pushing the world past its budget.
+
+This WP was the whole outline. It is split (expanded at P4 against the code after WPART-24
+and WPART-26):
+- **WPART-22** (this): the arenas, their lifetime, the partition's own staged data in them,
+  memory by cell, and the two `mem.cell_arena_*` settings.
+- **WPART-30**: handing a cell's arena to other modules' payload kinds (a `CellPayloadKind`
+  change agreed with terrain and navigation) and evicting on Hard pressure, which needs a
+  caller of `MemorySystem::end_frame` (MEM-13).
+
+**Read first.** Module spec "Threading and memory", Integration points (memory), Still to do;
+memory's spec, Cell arenas, and `euc_memory/src/cells.rs`. `euc_world/src/activate.rs`,
+`activate/parsed.rs` (WPART-24), `activate/instances.rs`, `activate/layers.rs`,
+`entities.rs`, `settings.rs`, `stats.rs`, `partition.rs`; `euc_world_cook/src/agent_surface.rs`
+(`world_stats`, `world_cell`).
+
+**Change.**
+- `euc_memory` (`cells.rs`): `ArenaSlice<T>`, a `Copy` handle to a slice stored in a
+  `CellArena`, kept by offset so an owner can keep it beside the arena set across calls;
+  `CellArena::store_slice` and `CellArena::slice`. The arena's borrow-based API cannot be held
+  across calls by a crate without `unsafe`, which `euc_world` forbids.
+- `euc_world`: `Activation` owns a `CellArenas` keyed by `CellId::to_bits`. The parsed layouts
+  of a cell's entity and level payloads (WPART-24) and its expanded level instances are stored
+  in the cell's arena; a data layer switched on later keeps its own on the heap, since a bump
+  arena cannot give back what a layer switched off again would leave. `PartitionSettings`
+  gains `cell_arenas` from `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`.
+  `StreamingStats` gains the arenas' totals; `WorldPartition::cell_memory` gives a row per cell.
+- `euc_world_cook`: `world_stats` reports the totals and `world_cells` each cell's row.
+
+**API.**
+
+```rust
+// euc_memory
+pub struct ArenaSlice<T> { /* arena serial, offset, len */ }   // Copy, Send, Sync
+impl<T> ArenaSlice<T> { pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool; }
+impl CellArena {
+    pub fn store_slice<T: Copy>(&self, values: &[T]) -> Result<ArenaSlice<T>, MemoryError>;
+    pub fn slice<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&[T]>;   // None: another arena's
+}
+
+// euc_world
+impl Activation {
+    pub fn with_cell_arenas(self, config: CellArenaConfig) -> Self;
+    pub fn cell_memory(&self, out: &mut Vec<CellMemory>);
+    pub fn cell_arenas(&self) -> &CellArenas;
+}
+pub struct PartitionSettings { /* ... */ pub cell_arenas: CellArenaConfig }
+pub struct StreamingStats { /* ... */ pub cell_arenas: u32,
+    pub cell_arena_used_bytes: u64, pub cell_arena_committed_bytes: u64 }
+impl WorldPartition { pub fn cell_memory(&self, out: &mut Vec<CellMemory>); }
+```
+
+**Steps.**
+1. `ArenaSlice`, `store_slice` and `slice` in `euc_memory`, with a serial per arena so a
+   handle reads only from the arena that made it.
+2. `Activation` opens a cell's arena with its `LiveCell` and releases it where the cell is
+   removed; a refused open or store is `WorldError::Budget` and fails the cell.
+3. `ParsedEntities` keeps its layout as arena slices for the cell's payloads and as vectors for
+   a layer's; `EntityPayload` reads either. Instance runs keep their instances in the arena.
+4. Settings, stats, `cell_memory`, the surface.
+
+**Tests.** `euc_memory`: a stored slice reads back; another arena's handle reads nothing; an
+empty slice; a refused store. `euc_world` (`tests/cell_memory.rs`): a cell's arena opens when
+it activates, holds its staged layouts and instances, and is released when it unloads, with
+the tag's charge back where it started; a failed cell releases its arena; a layer toggled on
+and off many times does not grow the cell's arena; an arena too small for a cell fails it with
+a budget error and nothing spawned; the settings reach the arenas; stats and rows agree.
+
+**Settings.** `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` become live (read when
+a partition is made, `restart: true`). MEM-13, if it lands later, reads them for its own sets.
+
+**Done when.** `cargo test -p euc_memory -p euc_world -p euc_world_cook` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_memory` is a protected area: `store_slice` and `slice` need a person's review
+of their `unsafe`. A handle is never read through another arena; a cell's arena is released on
+every path that drops its `LiveCell`; nothing a layer stages after the cell is active goes in
+the arena.
 
 **Spec.** Module spec "Threading and memory", Integration points (memory), Still to do (memory
 by tag per cell); memory's spec, Cell arenas.
+
+**Built (review).** As above. Provisional on: MEM-06 (review; this WP builds on its
+`CellArenas` and adds to `cells.rs`), WPART-24 (review, in this batch). Choices made here:
+- **Handles, not borrows.** `CellArena::alloc` hands out borrows of the arena, which a struct
+  that also owns the arena set cannot keep, and `euc_world` forbids `unsafe`. `ArenaSlice<T>`
+  is a `Copy` handle (the arena's serial, an offset and a length) that `store_slice` makes and
+  `slice` reads, for `T: Copy` only. Each arena takes a process-unique serial when it is made,
+  so a handle read through another arena, or through a later arena of the same cell, gives
+  `None`, never another cell's bytes. These are the only new `unsafe` blocks, in `euc_memory`.
+- **What is staged in the arena.** The partition's own plain data that lives while the cell
+  activates: the parsed layouts of its entity payloads and cooked levels (WPART-24's type
+  table and entity offsets) and its level instances once expanded (`ExpandedInstance` is
+  plain data). The overrides of an expansion and per-cell bookkeeping (`LiveCell`, entity
+  lists, persistence) stay on the heap: they hold `String`s, maps and patches.
+- **A data layer switched on later stages on the heap.** A bump arena cannot give back what
+  a layer switched off again leaves, so a layer toggled each night would grow its cell's
+  arena until the cell went. Layers that come with the cell share its arena.
+- **Lifetime.** The arena opens with the cell's `LiveCell`, before anything is staged, so a
+  refused open fails the cell with nothing to undo, and it is released where the `LiveCell`
+  is removed: the end of deactivation, which is also where a failed cell is undone. A refused
+  store (past the reserve, or over the tag's budget) is `WorldError::Budget`: the cell fails,
+  is undone, and is tried again as any failed cell is.
+- **Memory by cell** is `WorldPartition::cell_memory` (memory's `CellMemory` rows),
+  `StreamingStats::cell_arenas` and the used and committed totals, `world_stats`'
+  `cell_arenas` and each `world_cells` row's `memory`. The totals are not metrics yet:
+  `WORLD_METRICS` is a fixed list with its own review.
+- **Settings.** `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` are read by
+  `PartitionSettings::from_settings` and are live; MEM-13 reads them again for its own sets
+  if it needs to. At the defaults a cell reserves 64 MB of address space and commits 64 KB at
+  a time: a cell of 2,000 entities stages about 8 KB.
+
+Tests: `euc_memory` (`cells.rs`): stored slices read back, another arena's or a re-opened
+cell's handle reads nothing, empty and zero-sized slices, a store past the reserve.
+`euc_world`: `tests/cell_arenas.rs` (an arena opens as the cell activates, holds its layouts,
+gives a row per cell and is released when the cell unloads; a failed cell releases it; a
+layer toggled five times leaves the arena as it was; an arena too small fails the cell with
+nothing spawned; memory's settings reach the arenas and the stats agree with the rows) and
+`tests/cell_memory.rs` (the world tag is charged every committed byte while six cells live
+and given all of it back). The instance tests now run their expansions out of the arena.
+
+Still open:
+- Person check: `euc_memory` is a protected area: review `ArenaSlice`, `CellArena::store_slice`, `CellArena::slice` and `CellArenas::used_bytes` (`cells.rs`), and the two `unsafe` blocks in `slice`.
+- Person check: MEM-06 (review): carried; this WP is provisional on it.
+- WPART-30: payload kinds staging in the arena, and eviction on Hard pressure.
+
+### WPART-30 Payload kinds stage in the cell's arena; evict on pressure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-22, MEM-13 | todo |
+
+**Scope.** Split from WPART-22. `CellPayloadKind::on_loaded` is handed the cell's arena (or a
+staging view over it) so terrain and navigation tiles stage there too; that changes a trait
+other modules implement, so it is agreed with them first, and a kind that does not take it
+keeps working. The partition subscribes to
+`MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and, on Hard, releases
+the cells it holds that no source wants (kept by the keep margin or held for a proxy) first.
+
+**Spec.** Module spec "Threading and memory", Integration points (memory); memory's spec, Cell
+arenas and Budgets and pressure.
 
 ### WPART-15 Interiors and portals
 
@@ -2992,7 +3124,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-06 | todo |
+| P4 | S | WPART-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
 are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
@@ -3009,29 +3141,213 @@ re-cooks), or write each value with `encode_versioned` and migrate on load.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
 
+**Built (review).** Keyed, with the layouts also recorded in the payload. Provisional on: none
+(WPART-06 is done). Choices made here, for a person to confirm:
+- **Key, not version.** A cooked payload is derived data: the cook can always make it again
+  from the source, so the cache key is where a layout change belongs, as it is for every other
+  cooked asset. Versioning each value (`encode_versioned`) would repeat a type table in every
+  component of every entity, would need a migration for every layout change of every
+  component a world uses, and, by REFL-05's own note, does not yet reach types inside a
+  container or an enum variant. Migration stays where the source is kept: an authoring format
+  that stores values versioned migrates them before the cook is handed them.
+- **`component_layout_hash`** (`euc_world`): FNV-1a 64 over a component's path, kind and
+  version and each field's name, written type and `optional` flag, through every nested type
+  the derive recorded, and an enum's variants. It is integer-only, so it is the same on every
+  platform; a unit test pins its value for a fixed type. A field added with
+  `#[reflect(default)]` changes it too: a cooked cell takes the authored value, not the default.
+  Not covered (REFL-14): the element type of a container beyond its written name.
+- **`CellEntityCooker`** (`euc_world_cook`): one cell's entity payload as a cook step,
+  `euc.world.cell_entities` version 1, keyed by the cell's entities as the
+  `EntityPayloadBuilder` holds them and by `(path, layout hash)` for every component they use.
+  The step checks each value against its component's current layout as it cooks (a struct
+  must hold every required field, recursively through recorded field types), so a source that
+  no longer fits fails the cook naming the entity and the field, never a cell at activation.
+  `EntityPayloadBuilder::finish_with_layouts` and `LevelBuilder::finish_with_layouts` record
+  the hashes; `finish` records none, for worlds generated and streamed in one process (the
+  agent surface, the streaming gates).
+- **Format change: `MCEL` version 2.** Each entry of the type table is followed by the
+  component's layout hash (`u64`; 0 for not recorded). Activation compares every recorded hash
+  with the running build's, from `World::reflected_info`, once per type (cached), before it
+  spawns anything, and refuses a mismatched payload with `component ... was cooked for another
+  layout of it ...: cook the world again`. A version 1 payload is refused as any other version
+  is; nothing in this repository stores one. Cooked levels (`MLVL`) carry the new payload
+  inside them and keep their own version.
+
+Tests: `tests/cell_cook.rs` in `euc_world_cook`: a cell cooked and then answered from the
+cache; the component gains a required field and the same source is not served from the cache
+but cooked again and refused at cook time naming `owner`; the migrated source cooks afresh and
+activates with the new field; the old build still reads its own cook; a payload cooked for the
+old layout is refused in the new build before anything spawns; required and defaulted fields
+both change the hash; an unregistered component cannot be cooked with layouts. The pinned hash
+is a unit test in `entities.rs`.
+
+Still open:
+- Person check: the entity payload's format changed (`MCEL` version 2, a layout hash per type); sign off on the change and on refusing a mismatched payload at activation instead of loading what still decodes.
+- Not built: a caller. Nothing in the engine cooks a project's cells yet (the generators write payloads in process); the world cook that does hands its cells to `CellEntityCooker`.
+
 ### WPART-27 HLOD proxy render feature
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-09, GEOM-16 | todo |
+| P4 | M | WPART-09, GEOM-16 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-09 done ruling (`reviews/done-sweep/batch13-ruling-b.md` B7). A client render
 feature that draws `HlodRuntime::shown()`: the proxy mesh through geometry and the descriptor's
 impostors through GEOM-16, with the tick opacity interpolated. Add the module spec's golden
 screenshots.
 
-**Tests.** The module spec's HLOD goldens; a fade over ticks draws the interpolated opacity.
+**Where it lives.** A new client crate, `euc_world_render` (L3), the way `euc_terrain_render`
+is terrain's: `euc_world` is shared (a dedicated server links it) and must name no render type,
+and geometry must not learn about cells (GEOM-16 adds no edge to world partition). The crate
+depends on `euc_world`, `euc_geometry` and `euc_renderer` (three peer edges in `layers.ron`)
+and on lower layers only (`euc_asset_pipeline` to decode the proxy mesh, `euc_asset_db`,
+`euc_math`, `euc_rhi`, `euc_reflect`). Nothing in `euc_world` changes: `WorldPartition::hlod`,
+`HlodRuntime::shown`, `desc`, `mesh_bytes` and `GridDesc` are all it reads.
+
+**Read first.** Module spec: HLOD, Testing (the golden row), task slicing step 10. WPART-09
+above (its Built paragraph: the fade counts ticks, a render feature interpolates). Geometry's
+GEOM-16 (`euc_geometry/src/impostor.rs`: the G-buffer pass, the screen-door fade, the groups).
+`euc_world/src/hlod.rs` (`HlodDesc`, `hlod_origin`), `hlod_runtime.rs`. `euc_world_cook/src/hlod.rs`
+(the proxy mesh: a cooked `MSH2` mesh in metres from the cell's HLOD origin, unrotated, one
+submesh per material in `HlodDesc::materials`). `euc_kernel::Time::alpha` (the render
+interpolation factor). `euc_terrain_render` (a world module's render crate).
+
+**Change.**
+- `crates/world/euc_world_render/` (new): `Cargo.toml` (`side = "client"`), `src/lib.rs`,
+  `src/proxies.rs` (the CPU side: `HlodProxies`, `HlodAssets`), `src/feature.rs`
+  (`HlodFeature` and its WGSL), `tests/hlod.rs`, `tests/goldens/*.png`.
+- `engine/Cargo.toml` (member, workspace dependency), `layers.ron` (layer 3, the three peer
+  edges); a budgets baseline if a budget row names the crate (none does yet).
+- `world-partition.settings.ron`: `world.hlod_draw` (new, live).
+- Module spec Crate(s) and Implementation status; geometry spec Used by; `progress.md`.
+
+**API.**
+
+```rust
+/// What the HLOD feature needs from a game's assets.
+pub trait HlodAssets {
+    /// The constant parameters a proxy submesh of `material` is drawn with. The proxy has no
+    /// baked material atlas yet (v2), so a material is its base colour, roughness and metallic.
+    fn material(&self, material: AssetId) -> MaterialParams { MaterialParams::default() }
+    /// The registered impostor of `asset`, or `None` while it is not loaded.
+    fn impostor(&mut self, asset: AssetId) -> Option<ImpostorId> { None }
+}
+#[derive(Clone)] pub struct HlodProxies; // shared table, like `Impostors`
+impl HlodProxies {
+    pub fn new(impostors: Impostors) -> Self;
+    /// Once a tick, after `WorldPartition::update`.
+    pub fn sync(&self, runtime: &HlodRuntime, grid: &GridDesc, assets: &mut dyn HlodAssets);
+    /// Once a frame, before render: the factor between the last two ticks (`Time::alpha`).
+    pub fn set_alpha(&self, alpha: f32);
+    /// The opacity `cell`'s proxy is drawn at this frame: 0 when not drawn.
+    pub fn drawn_opacity(&self, cell: CellId) -> f32;
+    pub fn proxy_count(&self) -> usize;
+    pub fn counters(&self) -> HlodDrawCounters;
+}
+pub struct HlodFeature; // RenderFeature "world.hlod"
+impl HlodFeature { pub fn new(proxies: HlodProxies) -> Self; pub fn counters(&self) -> HlodFeatureCounters; }
+pub const HLOD_DRAW: &str = "world.hlod_draw";
+pub fn interpolate_opacity(previous: f32, current: f32, alpha: f32) -> f32;
+```
+
+**Steps.**
+1. `sync`: for each `HlodDraw` in `shown()`, a proxy that is new decodes its mesh bytes once
+   (`decode_cooked_mesh`) into positions, normals, indices and submeshes, each submesh with
+   its material's parameters, and sets its impostor group (keyed by the cell's bits) with
+   `ImpostorPlacement::from_parts` from the cell's `hlod_origin`. Impostors the assets do not
+   have yet are left out and asked for again each tick until all are placed. The opacity of
+   the last tick becomes the previous one; the runtime's is the current one. A proxy that left
+   `shown()` keeps one more tick at current 0 (its fade ends at 0 between ticks) and is then
+   dropped with its group. A mesh that does not decode is counted and drawn as its impostors
+   alone.
+2. `set_alpha`: every proxy's drawn opacity is `previous + (current − previous) × alpha`,
+   and each impostor group is set to it.
+3. The feature: new meshes are uploaded once (positions and normals in one vertex buffer,
+   32-bit indices), dropped ones freed. Per main view, each proxy's bounds (the descriptor's,
+   from the HLOD origin) is culled against the frustum on the CPU, and each submesh of the
+   rest is one indexed draw at `VisibilityBuffer`, after the G-buffer's opaque draws, writing
+   the standard model as GEOM-16's impostors do: base colour, the world normal, roughness,
+   metallic, motion of a static surface, id 0. A drawn opacity below 1 drops pixels with the
+   same screen-door threshold as impostors, so a proxy and its impostors fade together.
+4. `world.hlod_draw` off draws no proxy mesh and sets every proxy's impostor group to 0.
+
+**Tests** (`tests/hlod.rs`; a real `HlodRuntime` over proxies cooked by `euc_world_cook` from
+generated boxes; GPU tests return early without an adapter).
+- Numbers on every machine: the drawn opacity at alpha 0, ¼, ½ and ¾ of each tick of a fade
+  in and a fade out is the interpolation of the runtime's opacities; a faded-out proxy is
+  dropped one tick after it leaves `shown()`, with its impostor group; which proxies draw
+  (`drawn` per view equals the shown proxies in the frustum, one behind the camera is culled);
+  a proxy's impostors are placed when the assets have them, later if they arrive late; a mesh
+  that does not decode is counted and its impostors still drawn.
+- On the GPU: a proxy against the same boxes drawn as GPU scene instances, coverage IoU and the
+  mean colour difference where both draw (lit like a mesh); a proxy at opacity ½ covers about
+  half its pixels, 0 none, 1 all; `world.hlod_draw` off draws nothing.
+- Goldens (software driver only, FLIP mean ≤ 0.01, the module spec's bound): a generated city
+  streamed to rest around a source, the active leaf cells drawn as scene instances and the
+  rest as proxies, from eight fixed cameras; bless with `EUC_WORLD_BLESS=1`.
+
+**Settings.** `world.hlod_draw` (new, live). The radii, fade length and size ratio are WPART-09's.
+
+**Done when.** `cargo test -p euc_world_render`; `cargo run -p xtask -- ci`.
+
+**Review.** That `euc_world` gained no render type and geometry no world type; that a proxy and
+its impostors fade with one opacity; that the G-buffer a proxy writes is the standard model's.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
+**Built (review).** As above, in the new client crate `euc_world_render` (`src/proxies.rs`,
+`src/feature.rs`, `tests/hlod.rs`, eight PNGs in `tests/goldens/`). Measured on lavapipe: a level 1
+proxy against the eight houses it stands for, drawn as GPU scene instances with the same two
+materials, covers the same pixels (IoU 1.000 over 597) and differs by 0.23 of 255 on average where
+both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
+- Provisional on: WPART-09 (done), GEOM-16 (review: the `Impostors` API this feature places
+  through).
+- **Where it lives.** A crate of its own, as `euc_terrain_render` is terrain's: `euc_world` is
+  shared (a dedicated server links it) and stays free of render types, and geometry must not learn
+  about cells. The crate has three peer edges (`euc_world`, `euc_geometry`, `euc_renderer`) and
+  nothing depends on it; `check-server` passes. `euc_world` is unchanged: `shown`, `desc`,
+  `mesh_bytes` and the grid were already public.
+- **The proxy mesh is drawn by the feature's own G-buffer pass**, not as GPU scene instances. The
+  scene has no per-instance screen-door fade, and adding one changes the G-buffer shaders every
+  mesh draws with; a pass of its own fades with the impostors' exact threshold, so a proxy and its
+  impostors dissolve as one. The cost is no GPU culling and no shadows for proxy meshes: CPU
+  culling per view is cheap at the counts HLOD shows (one proxy per region, tens to hundreds),
+  and a proxy is far from every camera that draws it.
+- **Materials are constants.** The cook writes no material atlas yet (v2), so `HlodAssets::material`
+  gives each submesh the base colour, roughness, metallic, occlusion and emission of its material;
+  a game answers from its material assets. The default is the renderer's default material.
+- **The opacity between ticks.** `sync` keeps each proxy's opacity at the last two ticks and
+  `set_alpha` (the kernel's `Time::alpha`) draws the linear mix. A proxy that leaves `shown()`
+  keeps one more tick at 0, so the last step of its fade-out is interpolated too, and is then
+  dropped with its impostor group. A proxy that comes in starts from 0.
+- **Impostors** are placed with `ImpostorPlacement::from_parts` from the cell's HLOD origin, one
+  group per proxy keyed by the cell's bits. An impostor whose asset is not loaded is left out and
+  asked for again each tick until all are in; the group is set again only when more arrive.
+- **A mesh that does not decode** is counted (`mesh_failures`) and the proxy draws as its
+  impostors alone; the runtime's hold is not affected, which is the runtime's rule (it holds
+  content for a resident proxy, whatever the renderer makes of it).
+- **The goldens** are a generated 2 km city (16 × 16 leaf cells, four houses and a tree with an
+  impostor in each) streamed to rest around a source at its centre, with level 1 proxies kept to
+  600 m and level 2 everywhere: the live cells drawn as scene instances and the rest as proxies,
+  from eight cameras, 128 × 96, FLIP mean ≤ 0.01 on a software driver only. The module spec's row
+  names `city_block_dense` at 20 cameras; no such scene exists in the engine (it would be a game's
+  content), so the goldens are generated and fewer. Blessed with `EUC_WORLD_BLESS=1`.
+- New setting `world.hlod_draw` (live), in the HLOD section beside the HLOD keys.
+
 Still open:
-- Person check: WPART-09: a look at proxies fading in a viewport once a render feature draws them, and the golden screenshots (module spec, Testing).
+- Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22.
+- Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
+- Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
+- The 20-camera goldens on the P4 game's own dense city, which belong to the game.
+- Person check: WPART-09 (carried): look at proxies fading in a viewport now that this feature draws them.
+- Person check: approve the eight golden PNGs in `crates/rendering/euc_world_render/tests/goldens/`, and run `tests/hlod.rs` on real GPU hardware (the goldens hold for lavapipe only).
+- Person check: the new crate's row and three peer edges in `engine/layers.ron` (protected). No budget row names the crate yet, so `budgets-sync --write` adds no baseline for it.
 
 ### WPART-28 Cook a world's HLOD from `eucalyptus-cook` through the Cooker's runner
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-19 | todo |
+| P4 | S | WPART-19 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
 world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
@@ -3041,6 +3357,40 @@ proxy was rebuilt, and test `unpack` on damaged and crafted bytes.
 reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+Still open:
+- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+
+**Built (review).** As above. Provisional on: none (WPART-19 is done). Choices made here:
+- **A command beside the pipeline's binary.** `euc_world_cook` depends on `euc_asset_pipeline`,
+  so `eucalyptus-cook` cannot link the world cook. The new binary `eucalyptus-cook-world` (in
+  `euc_world_cook`) has the `hlod` command, and `eucalyptus-cook` runs any command it does not
+  have as `eucalyptus-cook-<command>` from beside itself, so `eucalyptus-cook world hlod ...`
+  works from the one front door. That is a change to the pipeline's binary (a few lines, no
+  library change); other modules above the pipeline can add cook commands the same way.
+- **The world comes from a RON file** that lists what `HlodSource` holds, with content paths for
+  meshes, materials and impostors, until a world cook writes the sources itself. The command
+  opens the project's `Cooker`, cooks the content (cached) to get the meshes the build ships,
+  hands `Cooker::step_runner` to `HlodCooker`, and with `--out` writes each proxy's mesh and
+  descriptor named by asset id. The HLOD settings are the defaults: the `world.hlod_*` keys
+  are not live yet.
+- **Why a proxy was rebuilt.** `HlodCook::steps` records each step's recipe hash, its
+  children's packed hashes and its output hash. The command keeps them in
+  `.eucalyptus/hlod/<world>.rec` (`HlodCookRecord`, a checked binary file) and
+  `rebuild_reasons` compares: `new`, `its objects or settings changed`, `child proxies
+  changed: <cells>`, or `same inputs, not in the cache` (evicted, cleared, or a new step
+  version or host).
+- **`unpack`** is tested on a packed proxy's every prefix up to its mesh, 20,000 random
+  damages, a descriptor length past the end and at `u32::MAX`, another cell's or another
+  world's proxy, a mesh beside a descriptor that has none, and a header alone. It cannot tell
+  a cut mesh from a short one (the mesh is the rest of the bytes); the cache's entry hash is
+  what catches that.
+
+Tests: `tests/world_command.rs` runs the binary on a generated project (two generated OBJ
+boxes, eight objects): the first cook rebuilds everything as `new`, the second is all hits and
+rebuilds nothing, a moved object rebuilds its proxy for its objects and those above for their
+child, and a cleared cache rebuilds with the same inputs; bad world files fail with a reason.
+`hlod_cache.rs` unit tests cover `unpack`, the record and `rebuild_reasons`.
 
 Still open:
 - Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.

@@ -215,3 +215,34 @@ fn ctrl_shortcuts_are_not_text() {
         ]
     );
 }
+
+#[test]
+fn altgr_characters_are_text_not_shortcuts() {
+    let raw = RawInput::headless();
+    let ev = |kind| RawInputEvent {
+        device: DeviceId::KEYBOARD,
+        t_ns: 0,
+        kind,
+    };
+    let press = |key, pressed| {
+        ev(RawInputKind::Key {
+            key,
+            pressed,
+            repeat: false,
+        })
+    };
+    // Windows reports AltGr as Ctrl+Alt; AltGr+Q is `@` on a German layout.
+    let events = [
+        press(KeyCode::ControlLeft, true),
+        press(KeyCode::AltRight, true),
+        press(KeyCode::Q, true),
+        ev(RawInputKind::Char('@')),
+        press(KeyCode::V, true),
+        press(KeyCode::AltRight, false),
+        press(KeyCode::ControlLeft, false),
+    ];
+    assert_eq!(
+        TextInput::new().edits(&events, &raw),
+        [TextEdit::Insert("@".into())]
+    );
+}

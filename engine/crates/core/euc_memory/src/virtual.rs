@@ -393,14 +393,17 @@ mod sys {
     }
 }
 
-// Miri has no `mmap` with `PROT_NONE`, so these run natively only (MEM-10).
-#[cfg(all(test, not(miri)))]
+// Under Miri these run on the heap backend (MEM-06), which checks the pointer arithmetic; the
+// two that need real address space are left out there (MEM-15).
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::budget::test_budgets as budgets;
     use crate::MemoryBudget;
 
     #[test]
+    // Miri's heap backend would allocate the whole 1 GiB (MEM-15).
+    #[cfg_attr(miri, ignore)]
     fn reserve_large_commit_small() {
         let mut range = VirtualRange::reserve(1 << 30).unwrap();
         assert_eq!(range.reserved(), 1 << 30);
@@ -545,6 +548,8 @@ mod tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
+    // 256 reservations of 1 TiB need real address space, not Miri's heap backend (MEM-15).
+    #[cfg_attr(miri, ignore)]
     fn dropping_a_range_unmaps_it() {
         // 256 TiB in all: more than a 47-bit address space holds, so a range that kept its
         // mapping after drop would make a later reservation fail.

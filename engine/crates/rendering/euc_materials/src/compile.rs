@@ -37,8 +37,17 @@ use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
     MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, TERRAIN_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
+    VOLUME_TEMPLATE_WGSL,
 };
+
+/// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
+/// variable instead of group 0's uniform, which a UI pipeline gives to the UI's globals.
+fn ui_view_wgsl() -> String {
+    let binding = "@group(0) @binding(0) var<uniform> u_view: ViewUniforms;";
+    debug_assert!(VIEW_WGSL.contains(binding));
+    VIEW_WGSL.replace(binding, "var<private> u_view: ViewUniforms;")
+}
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
 /// WGSL side of hot reload.
@@ -260,6 +269,13 @@ pub const VS_DECAL: &str = "vs_material_decal";
 pub const FS_DECAL: &str = "fs_material_decal";
 /// The particle domain's fragment entry (MAT-07); the caller's stage supplies the vertex entry.
 pub const FS_PARTICLE: &str = "fs_material_particle";
+/// The post-process domain's entries (MAT-17): one triangle over the target, and the fragment
+/// that blends the material over the scene.
+pub const VS_POST: &str = "vs_material_post";
+pub const FS_POST: &str = "fs_material_post";
+/// The UI domain's entries (MAT-18): a quad from the UI's instance, and its pixels.
+pub const VS_UI: &str = "vs_material_ui";
+pub const FS_UI: &str = "fs_material_ui";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -659,7 +675,10 @@ impl<'a> Emitter<'a> {
             NodeOp::ViewDirection => Ok(Self::single(Val::code("s.view_dir", ValueType::Vec3))),
             NodeOp::Time => Ok(Self::single(Val::code("s.time", ValueType::Float))),
             NodeOp::VertexColor => {
-                if self.graph.domain != MaterialDomain::Particle {
+                if !matches!(
+                    self.graph.domain,
+                    MaterialDomain::Particle | MaterialDomain::Ui
+                ) {
                     // White, so it folds away outside particles.
                     return Ok(vec![
                         ("rgba".into(), Val::constant(vec![1.0; 4]).ok_or(())?),
@@ -707,8 +726,52 @@ impl<'a> Emitter<'a> {
                     ("weight".into(), Val::code("layer.weight", ValueType::Float)),
                 ])
             }
-            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } => {
-                let rhs = if let NodeOp::TerrainLayerTexture { map } = op {
+            NodeOp::SceneDepth => {
+                self.post_only(id, "material.scene_depth")?;
+                let args = self.inputs(node)?;
+                let Some(uv) = &args[0] else {
+                    return Err(());
+                };
+                let before = self.cse.len();
+                let raw = self.bind(
+                    id,
+                    format!("mat_post_raw_depth({})", uv.wgsl()),
+                    ValueType::Float,
+                    0,
+                );
+                if self.cse.len() > before {
+                    self.cost.texture_samples += 1;
+                }
+                let linear = self.bind(
+                    id,
+                    format!("mat_post_view_depth({}, {})", uv.wgsl(), raw.wgsl()),
+                    ValueType::Float,
+                    8,
+                );
+                Ok(vec![("linear".into(), linear), ("raw".into(), raw)])
+            }
+            NodeOp::Screen => {
+                self.post_only(id, "material.screen")?;
+                Ok(vec![
+                    ("size".into(), Val::code("mat_post_size()", ValueType::Vec2)),
+                    (
+                        "texel".into(),
+                        Val::code("(1.0 / mat_post_size())", ValueType::Vec2),
+                    ),
+                ])
+            }
+            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } | NodeOp::SceneColor => {
+                let rhs = if let NodeOp::SceneColor = op {
+                    self.post_only(id, "material.scene_color")?;
+                    let args = self.inputs(node)?;
+                    let Some(uv) = &args[0] else {
+                        return Err(());
+                    };
+                    format!(
+                        "textureSampleLevel(post_color, post_sampler, {}, 0.0)",
+                        uv.wgsl()
+                    )
+                } else if let NodeOp::TerrainLayerTexture { map } = op {
                     self.terrain_only(id, "material.terrain_layer_texture")?;
                     let args = self.inputs(node)?;
                     let Some(uv) = &args[0] else {
@@ -726,7 +789,15 @@ impl<'a> Emitter<'a> {
                     else {
                         return Err(());
                     };
-                    if self.explicit_gradients() {
+                    if self.graph.domain == MaterialDomain::Volume {
+                        // A compute stage has no screen: the finest level.
+                        format!(
+                            "textureSampleLevel({}, {}, {}, 0.0)",
+                            texture.wgsl(),
+                            sampler.wgsl(),
+                            uv.wgsl()
+                        )
+                    } else if self.explicit_gradients() {
                         let (gx, gy) = self.sample_gradients(node);
                         format!(
                             "textureSampleGrad({}, {}, {}, {gx}, {gy})",
@@ -947,6 +1018,19 @@ impl<'a> Emitter<'a> {
         Err(())
     }
 
+    /// Reports a post node outside the PostProcess domain.
+    fn post_only(&mut self, id: NodeId, kind: &str) -> Result<(), ()> {
+        if self.graph.domain == MaterialDomain::PostProcess {
+            return Ok(());
+        }
+        self.error(
+            id,
+            None,
+            format!("{kind} is only in the post-process domain"),
+        );
+        Err(())
+    }
+
     // ---------- Derivatives (resolve variant and terrain domain) ----------
 
     /// Samples take explicit gradients: the resolve variant has no screen derivatives, and a
@@ -1065,7 +1149,8 @@ impl<'a> Emitter<'a> {
             | NodeOp::Parameter { .. }
             | NodeOp::Time
             | NodeOp::Step
-            | NodeOp::Floor => Ok(Deriv::Zero),
+            | NodeOp::Floor
+            | NodeOp::Screen => Ok(Deriv::Zero),
             NodeOp::TexCoord => Ok(surface_deriv("uv").ok_or(())?),
             NodeOp::TexCoord1 => Ok(surface_deriv("uv1").ok_or(())?),
             NodeOp::WorldPosition => Ok(surface_deriv("world_position").ok_or(())?),
@@ -1084,6 +1169,8 @@ impl<'a> Emitter<'a> {
             | NodeOp::ViewDirection
             | NodeOp::VertexColor
             | NodeOp::ParticleData
+            | NodeOp::SceneColor
+            | NodeOp::SceneDepth
             | NodeOp::Output => Ok(Deriv::Unknown(id)),
             NodeOp::StaticSwitch { name } => {
                 let on = self
@@ -1519,10 +1606,16 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
                 "base_color" | "normal" | "roughness" | "metallic" | "occlusion" | "height"
             );
         }
+        // The new colour and how much of it replaces the scene.
+        MaterialDomain::PostProcess => return matches!(pin, "emissive" | "opacity"),
+        // Unlit: a colour and its coverage.
+        MaterialDomain::Ui => return matches!(pin, "base_color" | "opacity"),
+        // A medium: how dense, what it scatters, what it gives off.
+        MaterialDomain::Volume => return matches!(pin, "density" | "base_color" | "emissive"),
         _ => {}
     }
     match pin {
-        "height" => false,
+        "height" | "density" => false,
         "opacity" => domain == MaterialDomain::Translucent,
         "opacity_mask" | "alpha_cutoff" => domain == MaterialDomain::Masked,
         "occlusion" => domain != MaterialDomain::Translucent,
@@ -1539,7 +1632,7 @@ fn check_structure(
 ) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built yet (surface, masked, translucent, decal, particle and terrain are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain, post-process, ui and volume are)",
             graph.domain.name()
         )));
     }
@@ -1772,9 +1865,16 @@ pub fn compile(
         ),
         LineOrigin::Generated,
     );
-    module.push_text(VIEW_WGSL, LineOrigin::Generated);
-    // Group 1 of a particle or terrain module belongs to the caller's stage.
-    if !graph.domain.is_staged() {
+    if graph.domain == MaterialDomain::Ui {
+        // A UI pipeline binds the UI's own groups 0 to 2, and no view: `u_view` is private and
+        // zero, so helpers that name it still compile.
+        module.push_text(&ui_view_wgsl(), LineOrigin::Generated);
+    } else {
+        module.push_text(VIEW_WGSL, LineOrigin::Generated);
+    }
+    // Group 1 of a particle or terrain module belongs to the caller's stage, and a post
+    // module's to its inputs.
+    if !graph.domain.is_caller_drawn() {
         module.push_text(SCENE_WGSL, LineOrigin::Generated);
     }
     if variant == ShaderVariant::Resolve {
@@ -1796,6 +1896,9 @@ pub fn compile(
             module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
             module.push_text(TERRAIN_TEMPLATE_WGSL, LineOrigin::Generated);
         }
+        MaterialDomain::PostProcess => module.push_text(POST_TEMPLATE_WGSL, LineOrigin::Generated),
+        MaterialDomain::Ui => module.push_text(UI_TEMPLATE_WGSL, LineOrigin::Generated),
+        MaterialDomain::Volume => module.push_text(VOLUME_TEMPLATE_WGSL, LineOrigin::Generated),
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
             // Standard modules stay as they were: only another model writes the model word.
@@ -1959,7 +2062,12 @@ fn fragment_entry(
     }
     match domain {
         // Their templates hold the entries; a terrain stage holds both of its own.
-        MaterialDomain::Decal | MaterialDomain::Particle | MaterialDomain::Terrain => String::new(),
+        MaterialDomain::Decal
+        | MaterialDomain::Particle
+        | MaterialDomain::Terrain
+        | MaterialDomain::PostProcess
+        | MaterialDomain::Ui
+        | MaterialDomain::Volume => String::new(),
         MaterialDomain::Translucent => {
             let normal = if uses_normal {
                 "mat_perturb_normal(s, px.tangent, px.front, m.normal)"
@@ -2897,12 +3005,386 @@ mod tests {
         assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
         assert!(MaterialDomain::Terrain.is_built() && MaterialDomain::Terrain.is_drawn());
         assert!(MaterialDomain::Terrain.is_staged() && !MaterialDomain::Terrain.is_deferred());
+        assert!(!MaterialDomain::Custom(3).is_built());
+    }
+
+    // ---------- Post-process domain (MAT-17) ----------
+
+    #[test]
+    fn the_standard_post_material_passes_the_scene_through() {
+        let compiled = crate::standard_post_material()
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::PostProcess);
+        let function = material_fn(&compiled.wgsl);
+        assert!(
+            function.contains("textureSampleLevel(post_color, post_sampler, s.uv, 0.0)"),
+            "{function}"
+        );
+        assert!(function.contains("out.emissive = n1.rgb;"), "{function}");
+        assert!(function.contains("out.opacity = 1.0"), "{function}");
+        assert_eq!(compiled.cost.texture_samples, 1);
+        // The template's entries, and no G-buffer write.
+        let wgsl = &compiled.wgsl;
+        for entry in [VS_POST, FS_POST] {
+            assert!(wgsl.contains(&format!("fn {entry}(")), "{entry}");
+        }
+        assert!(!wgsl.contains("fn mat_gbuffer("));
+    }
+
+    #[test]
+    fn post_nodes_are_refused_outside_the_post_domain() {
         for domain in [
-            MaterialDomain::Volume,
-            MaterialDomain::PostProcess,
-            MaterialDomain::Ui,
+            MaterialDomain::Surface,
+            MaterialDomain::Translucent,
+            MaterialDomain::Decal,
+            MaterialDomain::Particle,
+            MaterialDomain::Terrain,
         ] {
-            assert!(!domain.is_built());
+            for (op, out, kind) in [
+                (NodeOp::SceneColor, "rgb", "material.scene_color"),
+                (NodeOp::SceneDepth, "linear", "material.scene_depth"),
+                (NodeOp::Screen, "texel", "material.screen"),
+            ] {
+                // Through one component into base colour, which each of these domains reads.
+                let mut graph = MaterialGraph::new(domain);
+                let node = graph.add(op);
+                let x = graph.add(NodeOp::Swizzle { mask: "x".into() });
+                graph.connect(node, out, x, "x");
+                graph.connect_output(x, "out", "base_color");
+                let errors = compile(&graph, &options(ShaderVariant::Raster)).unwrap_err();
+                assert!(
+                    errors.iter().any(|d| d.is_error()
+                        && d.node.is_some()
+                        && d.message
+                            .contains(&format!("{kind} is only in the post-process"))),
+                    "{domain:?}: {errors:?}"
+                );
+            }
+        }
+        // In the domain, each reads what its outputs say.
+        let depth = compile(
+            &to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::SceneDepth,
+                "linear",
+                "opacity",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        let function = material_fn(&depth.wgsl);
+        assert!(function.contains("mat_post_raw_depth(s.uv)"), "{function}");
+        assert!(
+            function.contains("mat_post_view_depth(s.uv, n1)"),
+            "{function}"
+        );
+        let screen = compile(
+            &to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Screen,
+                "size",
+                "opacity",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        let function = material_fn(&screen.wgsl);
+        assert!(
+            function
+                .lines()
+                .any(|l| l.contains("out.opacity = ") && l.contains("mat_post_size()")),
+            "{function}"
+        );
+        let kinds: Vec<_> = crate::catalogue().iter().map(|d| d.kind).collect();
+        for kind in [
+            "material.scene_color",
+            "material.scene_depth",
+            "material.screen",
+        ] {
+            assert!(kinds.contains(&kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn post_reads_emissive_and_opacity_and_warns_on_the_rest() {
+        for pin in [
+            "base_color",
+            "roughness",
+            "metallic",
+            "occlusion",
+            "height",
+            "normal",
+        ] {
+            let graph = to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Constant { value: vec![0.5] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message == format!("the postprocess domain does not use {pin}")),
+                "{pin}: {:?}",
+                compiled.warnings
+            );
+        }
+        for pin in ["emissive", "opacity"] {
+            let graph = to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(compiled.warnings.is_empty(), "{pin}");
+            assert!(material_fn(&compiled.wgsl).contains(&format!("out.{pin} = ")));
+        }
+    }
+
+    #[test]
+    fn post_modules_have_no_scene_group_and_no_resolve() {
+        let graph = crate::standard_post_material().graph;
+        let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
+        assert!(!compiled.wgsl.contains("var<storage, read> transforms"));
+        assert!(compiled
+            .wgsl
+            .contains("@group(1) @binding(0) var post_color: texture_2d<f32>;"));
+        assert!(matches!(
+            graph.compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+        let domain = MaterialDomain::PostProcess;
+        assert!(domain.is_built() && domain.is_drawn() && domain.is_caller_drawn());
+        assert!(!domain.is_staged() && !domain.is_deferred());
+        let text = graph.to_ron().unwrap();
+        assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
+    }
+
+    // ---------- UI domain (MAT-18) ----------
+
+    #[test]
+    fn the_standard_ui_material_reads_its_image_and_tint() {
+        let compiled = crate::standard_ui_material()
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::Ui);
+        let function = material_fn(&compiled.wgsl);
+        assert!(
+            function.contains("textureSample(mat_tex_0, mat_sampler, s.uv)"),
+            "{function}"
+        );
+        // The tint is the quad's colour here, not white.
+        assert!(function.contains("s.color"), "{function}");
+        assert!(function.contains("out.base_color = ") && function.contains("out.opacity = "));
+        assert_eq!(compiled.cost.texture_samples, 1);
+        for entry in [VS_UI, FS_UI] {
+            assert!(compiled.wgsl.contains(&format!("fn {entry}(")), "{entry}");
+        }
+        // Outside the particle and UI domains the vertex colour is still white.
+        let surface = compile(
+            &to_output(
+                MaterialDomain::Surface,
+                NodeOp::VertexColor,
+                "rgb",
+                "base_color",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(!material_fn(&surface.wgsl).contains("s.color"));
+    }
+
+    #[test]
+    fn ui_reads_base_color_and_opacity_and_warns_on_the_rest() {
+        for pin in [
+            "emissive",
+            "roughness",
+            "metallic",
+            "occlusion",
+            "height",
+            "normal",
+        ] {
+            let graph = to_output(
+                MaterialDomain::Ui,
+                NodeOp::Constant { value: vec![0.5] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message == format!("the ui domain does not use {pin}")),
+                "{pin}: {:?}",
+                compiled.warnings
+            );
+        }
+        for pin in ["base_color", "opacity"] {
+            let graph = to_output(
+                MaterialDomain::Ui,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(compiled.warnings.is_empty(), "{pin}");
+        }
+    }
+
+    #[test]
+    fn ui_modules_bind_no_view() {
+        let graph = crate::standard_ui_material().graph;
+        let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
+        let wgsl = &compiled.wgsl;
+        // Group 0 is the UI's globals; the view is private, so helpers that name it compile.
+        assert!(wgsl.contains("var<private> u_view: ViewUniforms;"));
+        assert!(!wgsl.contains("var<uniform> u_view"));
+        assert!(wgsl.contains("@group(0) @binding(0) var<uniform> u_ui: MatUiGlobals;"));
+        assert!(!wgsl.contains("var<storage, read> transforms"));
+        assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
+        assert!(matches!(
+            graph.compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+        let domain = MaterialDomain::Ui;
+        assert!(domain.is_built() && domain.is_drawn() && domain.is_caller_drawn());
+        assert!(!domain.is_staged() && !domain.is_deferred());
+        // Other domains keep the view's uniform.
+        let surface = crate::standard_material(MaterialDomain::Surface)
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(surface
+            .wgsl
+            .contains("@group(0) @binding(0) var<uniform> u_view: ViewUniforms;"));
+    }
+
+    // ---------- Volume domain (MAT-16) ----------
+
+    #[test]
+    fn the_standard_volume_material_compiles_to_a_medium() {
+        let compiled = crate::standard_volume_material()
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::Volume);
+        let function = material_fn(&compiled.wgsl);
+        for pin in ["density", "base_color", "emissive"] {
+            assert!(
+                function
+                    .lines()
+                    .any(|l| l.starts_with(&format!("    out.{pin} = "))
+                        && l.contains("u_mat.rows[")),
+                "{pin}: {function}"
+            );
+        }
+        // The template's functions, no scene group, and no entry of its own.
+        let wgsl = &compiled.wgsl;
+        assert!(wgsl.contains("fn mat_volume_medium(") && wgsl.contains("fn mat_volume_add("));
+        assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
+        assert!(!wgsl.contains("@compute") && !wgsl.contains("@fragment"));
+        let domain = MaterialDomain::Volume;
+        assert!(domain.is_built() && domain.is_drawn() && domain.is_staged());
+        assert!(domain.is_caller_drawn() && !domain.is_deferred());
+        assert!(matches!(
+            crate::standard_volume_material()
+                .graph
+                .compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+    }
+
+    #[test]
+    fn volume_reads_density_albedo_and_emission_and_other_domains_warn_on_density() {
+        for pin in ["density", "base_color", "emissive"] {
+            let graph = to_output(
+                MaterialDomain::Volume,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled.warnings.is_empty(),
+                "{pin}: {:?}",
+                compiled.warnings
+            );
+        }
+        for pin in ["roughness", "opacity", "normal", "occlusion"] {
+            let graph = to_output(
+                MaterialDomain::Volume,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message == format!("the volume domain does not use {pin}")),
+                "{pin}"
+            );
+        }
+        for domain in [
+            MaterialDomain::Surface,
+            MaterialDomain::Terrain,
+            MaterialDomain::PostProcess,
+        ] {
+            let graph = to_output(
+                domain,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                "density",
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message.ends_with("does not use density")),
+                "{domain:?}"
+            );
+            // Every module carries the field, at its default.
+            assert!(material_fn(&compiled.wgsl).contains("out.density = 0.0"));
+        }
+    }
+
+    #[test]
+    fn volume_modules_take_no_derivative() {
+        let mut graph = MaterialGraph::new(MaterialDomain::Volume);
+        graph.parameters = vec![crate::ParameterDecl::texture(
+            "noise",
+            crate::TextureRef::Builtin(crate::BuiltinTexture::White),
+        )];
+        let noise = texture(&mut graph, "noise");
+        let position = graph.add(NodeOp::WorldPosition);
+        let xz = graph.add(NodeOp::Swizzle { mask: "xz".into() });
+        graph.connect(position, "out", xz, "x");
+        let sample = sample(&mut graph, Some((xz, "out")));
+        graph.connect(noise, "out", sample, "texture");
+        graph.connect_output(sample, "r", "density");
+        let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        let function = material_fn(&compiled.wgsl);
+        assert!(
+            function.contains("textureSampleLevel(mat_tex_0, mat_sampler, "),
+            "{function}"
+        );
+        assert!(!function.contains("textureSample(") && !function.contains("textureSampleGrad("));
+        // Nothing in the module takes a screen derivative.
+        for derivative in ["dpdx(", "dpdy(", "fwidth("] {
+            assert!(!compiled.wgsl.contains(derivative), "{derivative}");
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Timestamps and timed passes: pools and slots, pass and encoder timestamps where the caps
 //! allow them, per-frame timed passes resolved on the CPU clock, and the canned timed pass.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use euc_rhi::*;
 
@@ -203,12 +203,10 @@ fn timed_compute_passes_resolve_in_recording_order() {
     device.end_frame(9);
     device.wait_idle().unwrap();
     let mut passes = Vec::new();
-    let deadline = Instant::now() + WAIT;
-    while passes.len() < 3 && Instant::now() < deadline {
-        device.poll();
+    until_landed(&device, "the resolved passes", || {
         passes.extend(device.take_resolved_passes());
-        std::thread::yield_now();
-    }
+        (passes.len() >= 3).then_some(())
+    });
     let got: Vec<_> = passes.iter().map(|p| (p.name, p.frame)).collect();
     assert_eq!(got, [("cts.a", 9), ("cts.b", 9), ("cts.c", 9)]);
     for pass in &passes {
@@ -350,18 +348,7 @@ fn async_timestamp_reads_match_the_blocking_read() {
     submit(&device, timed);
     let sync = device.read_timestamps(pool, 1, 3).unwrap();
     let mut read = device.read_timestamps_async(pool, 1, 3).unwrap();
-    let start = Instant::now();
-    let async_ns = loop {
-        device.poll();
-        if let Some(result) = read.try_take() {
-            break result.unwrap();
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
-        std::thread::yield_now();
-    };
+    let async_ns = until_landed(&device, "the timestamp read", || read.try_take()).unwrap();
     assert_eq!(async_ns, sync);
     assert!(read.try_take().is_none(), "a read is taken once");
 

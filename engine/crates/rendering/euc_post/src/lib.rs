@@ -3,6 +3,8 @@
 //! colour-vision filters and the flash limiter, with CPU references of each step. Profile rules ([`PostProfileRules`]) refuse the
 //! settings a mode forbids, such as the competitive profile's. The CPU `glow`, `tonemap`, `grade` and
 //! `taa_blend` below are the original 8-bit references and stay as they were.
+//! Post-process materials (MAT-17) run before the grade when the feature is made with
+//! [`PostFeature::with_materials`]: [`PostStack::materials`] names them.
 //! This crate does not draw coins or a ring.
 
 #![forbid(unsafe_code)]
@@ -11,14 +13,17 @@ pub mod access;
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod color;
+pub mod drs;
 pub mod effects;
 pub mod exposure;
 mod feature;
+pub mod fsr;
 pub mod output;
 pub mod profile;
 pub mod shaders;
 pub mod stack;
 pub mod timing;
+pub mod upscaler;
 pub mod volume;
 
 pub use access::{
@@ -32,6 +37,9 @@ pub use color::{
     aces_fitted, agx, bake_lut, fit_rec709, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d,
     LutSpace, Tonemapper, WorkingSpace,
 };
+pub use drs::{
+    DrsReport, DrsSample, DrsSettings, DynamicResolution, FrameCostHint, GpuFrameSample,
+};
 pub use effects::{
     apply_grain, default_lens_dirt, grain_noise, DofQuality, DofSettings, LensSettings,
     MotionBlurSettings,
@@ -41,13 +49,16 @@ pub use feature::{
     ExposureReadout, PostFeature, PostHandle, PostStats, Stage, EXPOSURE, EXPOSURE_BYTES,
     HISTOGRAM, POST_COLOR, REACTIVE_MASK, TAA_DEPTH, TAA_HISTORY, TAA_LOCK,
 };
+pub use fsr::{fsr_upscale, FsrUpscaler, FSR_CAPS};
 pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};
 pub use profile::{
     Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,
 };
 pub use stack::{
-    halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings, REDUCED_MOTION,
+    halton, jitter, BloomSettings, PostDebug, PostMaterial, PostProfile, PostStack, TaaSettings,
+    MAX_POST_MATERIALS, REDUCED_MOTION,
 };
+pub use upscaler::{UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, AUTO, TAAU, TAAU_CAPS};
 pub use volume::{blend_volumes, PostOverrides, PostVolume, VolumeShape};
 
 /// Errors from post.
