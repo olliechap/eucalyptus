@@ -603,3 +603,110 @@ fn wind_volume_texture_matches_cpu() {
         .unwrap();
     assert_eq!(first, volume.texels()[..16 * 4]);
 }
+
+/// ENV-12: with `follow_world_wind`, the feature samples the world's `WindField`, here one
+/// that follows a stormy weather grid, around the main view at the clock's time.
+#[test]
+fn the_wind_texture_follows_the_worlds_weather_wind() {
+    use euc_ecs::{World, WorldDesc};
+    use euc_env_render::{WindVolume, WorldWind};
+    use euc_weather::{
+        ClimateProfile, FrontKind, SeasonCalendar, WeatherFront, WeatherGrid, WeatherGridDesc,
+        WindField, WorldClock,
+    };
+    let Some(mut rig) = Rig::new(false, None) else {
+        return;
+    };
+    let mut grid = WeatherGrid::new(
+        WeatherGridDesc::centred(4, 4, 2048, 9),
+        ClimateProfile::temperate(),
+    )
+    .unwrap();
+    let clock = WorldClock::at(0, 200, 15.5);
+    grid.update(&clock, &SeasonCalendar::default());
+    grid.spawn_front(WeatherFront::new(
+        FrontKind::StormCell,
+        at(0.0, 0.0, 0.0),
+        Vec3::ZERO,
+        6_000.0,
+    ))
+    .unwrap();
+    // A front builds over ten game minutes.
+    let mut later = clock;
+    later.set_seconds(clock.seconds() + 900.0);
+    grid.update(&later, &SeasonCalendar::default());
+    let mut field = WindField::default();
+    field.follow(&grid);
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(field.clone());
+    world.insert_resource(later);
+
+    let follow = WorldWind {
+        size: [16, 4, 8],
+        extent_m: Vec3::new(160.0, 40.0, 80.0),
+        ground_y_m: 1.5,
+    };
+    rig.env.follow_world_wind(Some(follow));
+    assert_eq!(rig.env.world_wind(), Some(follow));
+    let eye = at(120.0, 30.0, -60.0);
+    rig.r.extract(&world);
+    rig.render(&camera(eye, at(120.0, 30.0, -61.0)));
+
+    // The CPU reference: the same field over the same volume at the clock's time.
+    let mut expect = WindVolume::new(follow.size, follow.extent_m);
+    expect.rebuild(&field, eye, follow.ground_y_m, later.seconds());
+    let texture = rig.env.wind_texture().expect("uploaded");
+    let device = rig.r.device();
+    let mut texels = Vec::new();
+    for z in 0..follow.size[2] {
+        texels.extend(
+            device
+                .read_texture(texture, 0, z)
+                .unwrap()
+                .to_f32()
+                .unwrap(),
+        );
+    }
+    assert_eq!(texels, expect.texels());
+    assert_eq!(
+        rig.env.wind_bounds(),
+        Some((expect.min_corner(), follow.extent_m))
+    );
+    // It is the weather's wind, not the profile's steady one.
+    let mut steady = WindVolume::new(follow.size, follow.extent_m);
+    steady.rebuild(
+        &WindField::default(),
+        eye,
+        follow.ground_y_m,
+        later.seconds(),
+    );
+    assert_ne!(texels, steady.texels());
+
+    // The next frame follows the camera and the clock.
+    let mut next = later;
+    next.set_seconds(later.seconds() + 2.0);
+    world.insert_resource(next);
+    let eye = at(400.0, 30.0, 90.0);
+    rig.r.extract(&world);
+    rig.render(&camera(eye, at(400.0, 30.0, 89.0)));
+    expect.rebuild(&field, eye, follow.ground_y_m, next.seconds());
+    let mut texels = Vec::new();
+    for z in 0..follow.size[2] {
+        texels.extend(
+            rig.r
+                .device()
+                .read_texture(texture, 0, z)
+                .unwrap()
+                .to_f32()
+                .unwrap(),
+        );
+    }
+    assert_eq!(rig.env.wind_texture(), Some(texture));
+    assert_eq!(texels, expect.texels());
+
+    // Turned off, the last volume stays.
+    rig.env.follow_world_wind(None);
+    rig.r.extract(&world);
+    rig.render(&camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0)));
+    assert_eq!(rig.env.wind_bounds().unwrap().0, expect.min_corner());
+}
