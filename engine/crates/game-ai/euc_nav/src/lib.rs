@@ -17,6 +17,7 @@ mod format;
 mod geom;
 mod grid;
 mod lane;
+mod lane_capacity;
 mod lane_follow;
 mod lane_format;
 mod mesh;
@@ -42,6 +43,7 @@ pub use lane::{
     LaneChunkKey, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKey, LaneKind, LaneKindMask,
     SignalSlotId, SignalState, MAX_LOADED_LANES,
 };
+pub use lane_capacity::{LaneTileCapacity, MAX_CAPACITY_TILES_PER_SIDE};
 pub use lane_follow::{
     lane_follow_target, LaneFollowTarget, LaneFollower, LaneRoute, LaneRouteStep, RoutePoint,
     RouteSignal, RouteVia,

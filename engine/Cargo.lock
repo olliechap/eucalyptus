@@ -1770,12 +1770,14 @@ dependencies = [
 name = "euc_population"
 version = "0.1.0"
 dependencies = [
+ "euc_asset_db",
  "euc_ecs",
  "euc_math",
  "euc_memory",
  "euc_reflect",
  "euc_weather",
  "euc_world",
+ "euc_world_cook",
  "serde",
  "thiserror 2.0.21",
 ]
