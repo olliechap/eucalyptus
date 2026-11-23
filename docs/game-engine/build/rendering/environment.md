@@ -32,11 +32,13 @@
 - Water surface queries (ENV-02): `euc_env_water`, a shared crate a server links, with lakes,
   pools, rivers (also from terrain's river splines) and a Gerstner ocean drawn from a wind-sea
   spectrum under the weather's wind, `WaterWorld` answering `WaterQuery`, the bed from terrain
-  through `WaterOverBed`, and `Underwater`.
+  through `WaterOverBed`, and `Underwater`; the ocean is summed in `f32` lanes after an `f64`
+  phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
+  speed, still over the hard limits on the 2.1 GHz container.
 - **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
   (ENV-16), fog materials (ENV-15), temporal fog (ENV-17), VFX smoke in the fog (ENV-18), fog on
-  translucents (ENV-19), drawing water (ENV-07, ENV-08), a water query that meets its budget
-  (ENV-07's CPU grid), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  translucents (ENV-19), drawing water (ENV-07, ENV-08), the water query's hard limits on the
+  reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 18 keys, 10 live.
 
 ## Work packages
@@ -73,8 +75,7 @@ wind raises, lakes, pools and rivers (terrain's river splines among them), over 
 The outline's scope was "flat lakes, Gerstner swell, then a CPU FFT cascade". This WP is the
 query model and its data: the first two and rivers. Drawing the water is ENV-07 (ocean) and
 ENV-08 (rivers and lakes), which already depend on this WP; the CPU FFT cascade belongs with
-ENV-07, where it must match the GPU's, and so does the per-tick CPU grid that brings a sample
-to its budget (see Built).
+ENV-07, where it must match the GPU's. Bringing a sample to its budget is ENV-20's (see Built).
 
 **Read first.** Module spec: "Water", "Public API sketch" (the `euc_env_water` half), "Data
 formats and schemas" (`WaterShape`), "Performance budgets" (the `WaterQuery` rows),
@@ -250,6 +251,7 @@ Still open:
   64-point batch 40 µs, against 80 ns (hard 150 ns) and 2 µs (hard 4 µs). A direct sum costs
   waves × three passes; the spec's budget assumes grid lookups. The way to it is ENV-07's per-
   tick CPU grid (the 64² cascade, sampled by lookup); until then a game can draw fewer waves.
+  Taken by ENV-20 (P4), which makes the evaluator cheap instead of adding a grid.
 - Person check: `engine/layers.ron` is protected: the new crate at L3 and the peers
   `euc_env_water` → `euc_weather` and `euc_env_water` → `euc_terrain`.
 - Person check: the benches on the reference runner (none recorded here).
@@ -257,6 +259,156 @@ Still open:
   `the_same_water_gives_the_same_bits` against x86-64's bits is not done.
 - Lake outlines are tested point by point (fine for hundreds of points, slow for tens of
   thousands); no holes (an island is dry bed or a body of its own).
+- The board was not updated (the engine MCP server did not connect).
+
+### ENV-20 Water queries within their budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-02 | review |
+
+**Goal.** A `WaterQuery` sample and a hull's 64-point batch cost what the module's budget table
+allows (80 ns, hard limit 150 ns; 2 µs, hard limit 4 µs), so vehicles, swimming and AI can sample
+the sea every tick on a server and its clients without the ocean dominating the frame. ENV-02's
+answers measured 0.94 µs and 40 µs on a 12-wave sea because each sample sums every Gerstner wave
+directly in `f64`, three times over for the Newton steps. Every determinism property ENV-02 has
+stays: bit-identical across runs, worker counts and `det` strict mode; the batch gives the single
+sample's bits; a rollback reads what it read before; 90 km from the origin within 1e-4 m. The
+error against ENV-02's direct sum is stated as a bound and held by tests.
+
+ENV-02 put the fix, a per-tick CPU wave grid sampled by lookup, into ENV-07's scope, which is P5;
+this WP brings it to P4. It decides how (see Built): a grid cannot cover ENV-02's sea, so the
+evaluator itself is made cheap, and the grid stays with ENV-07's CPU FFT cascade.
+
+**Read first.** Module spec: "Water", "Performance budgets" (the `WaterQuery` rows and the
+server update row), "Testing and acceptance criteria" (Determinism, Large world), "Risks and open
+questions" (cross-platform float determinism). ENV-02 in full, its Built paragraph above all.
+`euc_env_water`: `waves.rs` (`WaveSet::eval`, `Phases`), `trig.rs`, `world.rs` (`OceanAt`,
+`sample_with`, the cell index), `tests/water.rs`, `tests/bench.rs`. `euc_math`: `soa.rs` (the
+lane-loop style the engine vectorises with), `det.rs`. Workspace `clippy.toml` (the lookup-only map
+rule).
+
+**Change.** `crates/rendering/euc_env_water`: new `src/kernel.rs` (the evaluator); `src/waves.rs`
+(`WaveSet` holds a `Kernel`; ENV-02's `f64` sum stays as the test reference); `src/world.rs` (a
+batch answers its ocean points a block at a time; the ground-cell index becomes a fixed-hash
+table); `src/trig.rs` (the `f64` `sin_cos` is the reference's, test only); `src/lib.rs`;
+`tests/water.rs` (the closed-form test holds the stated bound). The module spec, this build spec
+(ENV-02's perf note, ENV-07's scope) and `progress.md`. No new crate, dependency, layer edge or
+setting.
+
+**API.** No public change. `WaterQuery`, `WaterWorld` and `OceanSettings` keep their signatures;
+what changes is the answer's precision, now stated (Tests). Inside the crate:
+
+```rust
+pub(crate) const BLOCK: usize = 16;
+pub(crate) struct Kernel { /* the waves a lane each, f64 wavenumbers, f32 coefficients */ }
+impl Kernel {
+    pub fn new(waves: impl ExactSizeIterator<Item = KernelWave>) -> Kernel;
+    pub fn eval(&self, base: &[f64; MAX_WAVES], x: f64, z: f64) -> SurfacePoint;
+    pub fn eval_block(&self, base: &[f64; MAX_WAVES], x: &[f64; BLOCK], z: &[f64; BLOCK],
+        out: &mut [SurfacePoint; BLOCK]);
+}
+impl WaveSet {
+    pub fn eval(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint;       // the kernel
+    pub fn eval_block(&self, phases: &Phases, x: &[f64; BLOCK], z: &[f64; BLOCK],
+        out: &mut [SurfacePoint; BLOCK]);
+    #[cfg(test)] pub fn reference(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint;
+}
+```
+
+**Steps.**
+1. Measure ENV-02's sample and batch in a release build; find where the time goes.
+2. The kernel: each wave's phase at the asked point formed and reduced by whole turns in `f64`
+   (the anchor, which keeps 90 km precise), then the two Newton steps and the surface in `f32`:
+   the Newton offset is metres, so it adds tens of radians at most to an anchor. A branch-free
+   `f32` `sin_cos` (Cody-Waite reduction, Taylor polynomials on a quarter turn, the quadrant by
+   bit masks). Two kernels with the same per-point operations in the same order: one point
+   across the waves (`eval`), and [`BLOCK`] points across the points (`eval_block`), whose
+   innermost loops are plain loops over arrays the compiler vectorises.
+3. `WaterWorld::sample_batch` queues the points the ocean may take and answers them a block at a
+   time; `sample` takes the single kernel. The ground-cell index becomes an open-addressed table
+   under a fixed hash, built from the sorted map, looked up only.
+4. Tests: the kernel against the `f64` reference within the stated bound on five seas, the block
+   against the single kernel bit for bit; ENV-02's tests unchanged but the closed form's
+   tolerance, which now is the stated bound.
+5. The benches, three runs each, serial; the docs.
+
+**Tests.** Unit (`waves.rs`): `the_kernel_holds_the_f64_reference` (20,000 random points each on
+four drawn seas from 4 to 30 m/s, the steepest allowed among them, and a hand-made sea of 32 waves
+from 0.5 m to 2 km, within 100 km of the origin and 1e7 s of tick zero: the height within
+1e-6 × (1 m + ΣA), the normal within 1e-6 × (1 + ΣAk² × (1 m + Σchop)), the flow within
+1e-6 × (1 m/s + Σω(A + chop))); `a_block_is_the_single_kernel_bit_for_bit` (three seas, far
+points); the closed form and Newton's residual on both the reference and the kernel. `kernel.rs`:
+`sin_cos_matches_std_in_every_quadrant` (within 1e-6 over ±2000 rad). `tests/water.rs`: every
+ENV-02 test, `the_ocean_matches_its_waves_closed_form` within the stated bound instead of 1e-9.
+`tests/bench.rs`: unchanged.
+
+**Settings.** None. `r.env.water.cpu_fft_res` stays ENV-07's.
+
+**Done when.** `cargo test -p euc_env_water`; the benches by hand
+(`cargo test --release -p euc_env_water --test bench -- --ignored --nocapture --test-threads=1`);
+`cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No `unsafe`, intrinsic, target feature or new dependency: the vectorisation is the
+compiler's, over plain loops. Every point's arithmetic is the same in both kernels (no sum
+reordered between them). The bound is stated, measured well inside it, and not widened to pass.
+
+**Built (review).** As above. Provisional on: none (ENV-02 is in review; this builds on its
+crate). Choices made here:
+- **No per-tick grid: the evaluator is made cheap instead.** A grid sampled by lookup must cover
+  every place a query lands. ENV-02's sea is up to 32 Gerstner waves of any direction and
+  wavelength, whose sum is not periodic, so no finite grid covers a world. A periodic tile needs
+  every wave on its lattice, as an FFT ocean's bins are: that would change the waves the renderer
+  draws and the ones games give by hand, and to hold the drawn sea (wavelengths over a factor of
+  15, from 0.7 to 2.7 times the peak frequency) to a centimetre with bilinear lookups a tile needs
+  about 0.5 m spacing over several hundred metres, 10^5 to 10^6 nodes summed every tick against a
+  0.05 ms update budget. Tiles built only where queries land cost more than they save: a 12 m
+  hull's 64 points need about 700 nodes at that spacing, each a full wave sum. So the grid stays
+  with ENV-07's CPU FFT cascade, which lives on a lattice anyway and must match the GPU's, and
+  ENV-20 makes the direct sum fast. The server's per-tick water update is now nothing at all.
+- **`f32` after an `f64` anchor.** Phases far from the origin need `f64`; nothing after the
+  reduction does. Measured against ENV-02's `f64` sum the kernel is within a sixth of the stated
+  height bound on the drawn seas (3.8 µm on a 30 m/s storm whose amplitudes sum to 24 m) and a
+  quarter of each bound on the hand-made 32-wave sea. ENV-02's 1e-9 closed-form tolerance was the
+  `f64` sum's rounding, not a requirement; a micrometre is far below anything buoyancy feels.
+- **Same bits from both kernels, and on every machine.** Each sum over the waves runs in wave
+  order in both kernels, so the batch gives the single sample's bits (ENV-02's test holds, and a
+  new one checks every lane). The code is IEEE operations only, Rust contracts no fused
+  multiply-add, and vectorising elementwise operations changes no result, so the answer does not
+  depend on how much the compiler vectorises, on worker count or on strict mode.
+- **Blocks of 16 points.** 8 and 32 measured slower. A batch queues the points the ocean may take
+  (after the bodies' priorities) and answers them a block at a time; the last block repeats its
+  first point in the unused lanes and drops their answers.
+- **The cell index as a fixed-hash table.** The `BTreeMap` lookup cost tens of nanoseconds a
+  sample; an open-addressed table built from the sorted map costs a hash and a probe. It is only
+  looked up, so its order changes nothing (the clippy rule's "lookup-only" case; no `HashMap`).
+- Not built: a third Newton pass by rotation from the second (it would save about a fifth, at the
+  cost of a bound that depends on the second step being small); AVX2 builds.
+
+Measured on this container (Intel Xeon at 2.1 GHz, 4 vCPUs, the x86-64 baseline target: SSE2
+only), release, benches serial, medians of three runs:
+
+| Bench | ENV-02 | ENV-20 | Target (hard limit) |
+|---|---|---|---|
+| `bench_water_sample` | 956 ns | 276 to 300 ns | 80 ns (150 ns) |
+| `bench_water_batch` (64 points) | 41 µs | 11.2 to 13.3 µs | 2 µs (4 µs) |
+
+The kernel alone takes about 190 ns for one point and 120 ns a point in a block; ENV-02's sum
+takes 650 ns. **The hard limits are not met on this container.** A block runs at about 55 `f32`
+operations per wave per Newton pass, three passes over 12 waves, four lanes wide on SSE2, which is
+the throughput this core gives; a single sample is bound by the latency of three dependent passes.
+
+Still open:
+- **Perf: the hard limits are not met here** (above). The reference runner is faster per core
+  (clock), so the single sample may fall under 150 ns there; the batch needs about three times
+  this container's speed to reach 4 µs at 12 waves. The ways on, smallest first: a game draws
+  fewer waves (cost is linear in them); an x86-64-v3 (AVX2) build doubles the lanes with no code
+  change; the rotation pass above; ENV-07's cascade carrying the wind sea, with fewer Gerstner
+  swell waves summed directly.
+- Person check: `bench_water_sample` and `bench_water_batch` on the reference runner (none
+  recorded here), and whether the budget rows should be filed for them.
+- Cross-platform bits: IEEE-only by construction, run on x86-64 only; an ARM64 run of
+  `the_same_water_gives_the_same_bits` against x86-64's bits is not done (as for ENV-02).
 - The board was not updated (the engine MCP server did not connect).
 
 ### ENV-03 Atmosphere LUTs, sky and aerial perspective
@@ -1517,8 +1669,10 @@ owner); the cloud density debug views.
 
 **Scope.** GPU FFT ocean on a projected grid, with shading, over ENV-02's Gerstner swell
 (`OceanSettings::waves`). The matching CPU cascade in `euc_env_water` as a per-tick grid that
-`WaterQuery` samples by lookup, which is how `bench_water_sample` meets its budget (ENV-02's
-direct sum does not), with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
+`WaterQuery` samples by lookup, with `r.env.water.cpu_fft_res`. Gate: GPU and CPU agree.
+Bringing `bench_water_sample` to its budget is no longer here: ENV-20 (P4) took it, by making
+the Gerstner evaluator cheap rather than by a grid, which ENV-02's sea cannot use (ENV-20,
+Built); the cascade's lookups must keep within ENV-20's numbers.
 
 **Spec.** Task slicing step 6.
 

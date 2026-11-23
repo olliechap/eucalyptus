@@ -412,7 +412,8 @@ fn has_water_rejects_what_holds_none() {
 
 #[test]
 fn the_ocean_matches_its_waves_closed_form() {
-    // One sine wave along +Z on a sea at 2 m: h = 2 + A cos(k z - w t + phase).
+    // One sine wave along +Z on a sea at 2 m: h = 2 + A cos(k z - w t + phase), within the
+    // evaluator's stated bound of 1e-6 * (1 m + A) (ENV-20).
     let settings = OceanSettings {
         waves: OceanWaves::Waves(vec![wave(Vec2::Y, 64.0, 0.75, 0.0, 1.0)]),
         ..OceanSettings::calm(2.0)
@@ -425,7 +426,7 @@ fn the_ocean_matches_its_waves_closed_form() {
         for z in [-300.0, 0.0, 13.0, 4_000.0] {
             let s = world.sample(at(55.0, 0.0, z), tick).unwrap();
             let expect = 2.0 + 0.75 * (k * z - w * t + f64::from(1.0_f32)).cos();
-            assert!((s.surface_height_m - expect).abs() < 1e-9);
+            assert!((s.surface_height_m - expect).abs() <= 1e-6 * 1.75);
             assert_eq!(s.depth_m, f32::INFINITY);
         }
     }
