@@ -42,9 +42,12 @@
   a cell's cooked tiles into the world's `StreamedNavMesh` as the cell activates, stitched to
   the neighbouring cells' tiles, with data layers overriding tiles by priority;
   `NavMesh::swap_tiles` and `bake_block` serve it. Tests in `euc_nav_world/tests/streaming.rs`.
-- **Missing:** hierarchical paths, lane and sidewalk graphs, flow fields, flight and water, a
-  renderer path for the debug draws. Settings: 19 keys, 10 live (`flowfield_min_agents` and the
-  debug draws are not).
+- Lane graphs (NAV-06, review): `lane.rs`, `lane_follow.rs` and `lane_format.rs` in `euc_nav`
+  (`LaneGraph` from per-cell `.mlane` chunks, routes, the pure-pursuit follower) and `lanes.rs`
+  in `euc_nav_build` (`cook_lane_chunks`). Tests in `euc_nav_build/tests/lanes.rs`.
+- **Missing:** hierarchical paths, sidewalk graphs, flow fields, flight and water, a renderer
+  path for the debug draws, lane chunks streamed with the world (NAV-16). Settings: 28 keys, 19
+  live (`flowfield_min_agents` and the debug draws are not).
 
 ## Work packages
 
@@ -154,7 +157,7 @@ time with batched dirty regions and atomic tile swaps, and paths in flight repai
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-07 | doing |
+| P4 | L | TERR-07 | review |
 
 **Goal.** Vehicles have a road network to plan on and follow. Terrain's cooked road data (one
 `RoadCellData` per cell: each lane's run through the cell and the junctions centred in it)
@@ -234,11 +237,14 @@ pub fn cook_lane_chunks(cells: &[LaneCellInput], settings: &LaneSettings) -> Res
    join in whichever order they arrive.
 2. Junction connectors are cooked into the chunk of the junction's cell. An arm's incoming lanes
    are its road's lanes that leave at the arm's `s`, its outgoing lanes those entered there.
-   Each incoming lane of one arm joins the lanes of every other arm (U-turns only with
-   `nav.lane_u_turns`), matched left to right by rank, and only between kinds that share a road
-   (car, bus and bike; tram; rail): sidewalks and parking lanes get no connectors (NAV-09). A
-   connector is a cubic Bezier sampled every `nav.lane_connector_step_m`, and records its tightest
-   radius. Every arm with an incoming lane gets a signal slot; its state is `Off` until population
+   Each incoming lane of one arm joins lanes of every other arm (U-turns only with
+   `nav.lane_u_turns`), kind by kind: each kind joins its own kind, and buses and bikes join
+   car lanes where the road ahead has none of theirs; sidewalks and parking lanes get no
+   connectors (NAV-09). Straight on, lanes are matched left to right by rank; a turn of more
+   than 30 degrees is made from the lanes on its own side (leftmost to leftmost, rightmost to
+   rightmost), so turning lanes never cross, whichever side traffic keeps to. A connector is a
+   cubic Bezier sampled every `nav.lane_connector_step_m`, and records its tightest radius.
+   Every arm with an incoming lane gets a signal slot; its state is `Off` until population
    writes it.
 3. Parallel lanes of one run going the same way, side by side (lateral gap within 0.5 m of the
    half widths), may change into each other: an edge that costs the blend
@@ -259,23 +265,29 @@ pub fn cook_lane_chunks(cells: &[LaneCellInput], settings: &LaneSettings) -> Res
    decode refuses anything that is not exactly one valid chunk, without panicking.
 
 **Tests.** `euc_nav_build/tests/lanes.rs` on a generated two-cell city block (a four-way junction
-of two-lane two-way roads, a T junction, a bus lane and a sidewalk):
-`the_block_matches_its_golden` (the gate: every chunk's lanes, connectors, radii and signals as
-text, `EUC_BLESS=1` rewrites it), `the_cook_is_identical_for_any_input_order`,
-`chunks_round_trip_through_mlane`, `cells_join_in_any_order_and_part_cleanly`,
-`a_route_turns_through_the_junction_and_changes_lane_to_do_it`,
-`routes_respect_kinds_width_and_turn_radius`, `a_red_signal_or_congestion_reroutes`,
+of a four-lane avenue with a bus lane and a sidewalk and a two-lane street, and a T junction):
+`the_block_matches_its_golden` (the gate: every chunk's lanes, neighbours, connectors, radii and
+signals as text; `EUC_BLESS=1` rewrites it), `the_block_is_wired_as_drawn`,
+`the_cook_is_identical_for_any_input_order`, `chunks_round_trip_through_mlane`,
+`bad_input_is_refused_with_its_cell`, `a_route_turns_through_the_junction_and_changes_lane_to_do_it`,
+`routes_respect_kinds_width_and_turn_radius`, `a_red_signal_or_congestion_reroutes_or_costs`,
+`cells_join_in_any_order_and_part_cleanly` (also: 50 trips in and out keep the slots to the
+loaded lanes), `stale_lane_ids_stop_resolving`, `nearest_lane_finds_the_lane_going_your_way`,
 `the_follower_drives_every_route_with_zero_lane_departures` (a kinematic bicycle on pure
-pursuit over every route between the block's entries: never more than half a lane from the
-path, and arrives), `stale_lane_ids_stop_resolving`. Unit tests in `euc_nav` for decode of
-damaged chunks, routing ties and the follower's window. `euc_terrain_cook/tests/lane_export.rs`:
-terrain splines crossing at a junction and over a cell edge cook into a connected graph that
-routes across both.
+pursuit over every route from a lane nothing leads into to a lane that leads nowhere: never
+further from the path than half its lane, and arrives). Unit tests in `euc_nav`:
+`a_chunk_round_trips_through_its_bytes`, `decode_refuses_damaged_chunks`,
+`the_follower_keeps_to_its_own_leg_of_a_hairpin`,
+`the_advised_speed_slows_for_the_bend_and_stops_at_the_end`,
+`lane_settings_read_their_keys_and_keep_defaults_out_of_range`. `euc_terrain_cook/tests/lane_export.rs`:
+terrain splines crossing over a cell edge cook into a graph that routes through the junction
+and across the edge, cells inserted far one first.
 
 **Settings.** `nav.lane_lookahead_s` (0.8), `nav.lane_lookahead_min_m` (4),
 `nav.lane_junction_penalty_s` (2), `nav.lane_change_length_m` (20), `nav.lane_change_penalty_s`
-(1), `nav.lane_stop_decel_mps2` (3), `nav.lane_connector_step_m` (1), `nav.lane_u_turns`
-(false), all read by `LaneSettings::from_values` and live.
+(1), `nav.lane_stop_decel_mps2` (3), `nav.lane_lateral_accel_mps2` (3),
+`nav.lane_connector_step_m` (1), `nav.lane_u_turns` (false), all read by
+`LaneSettings::from_values` and live.
 
 **Done when.** `cargo test -p euc_nav -p euc_nav_build -p euc_terrain_cook`;
 `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- check-deps`;
@@ -286,6 +298,47 @@ navigation still have no crate edge. Cook output does not depend on input order.
 use a lane or connector the cost excludes. No hash-order iteration.
 
 **Spec.** Task slicing step 9.
+
+**Built (review).** As above. Provisional on: TERR-07 (review; the lane cook reads the shape of
+its `RoadCellData`, and the meeting test cooks real terrain splines). Choices made here, for a
+person to confirm:
+- **Split the gate.** "P4 traffic with zero lane departures" needs POP-02's traffic, which is not
+  built; it is NAV-17. Here the follower is driven by a scripted kinematic bicycle over every
+  route of the test block (38 routes, worst 0.41 m from the path, half a lane is 1.75 m).
+- **Streaming is NAV-16, not this WP.** The graph is per-cell chunks joined by key from the start
+  (`insert_chunk`, `remove_chunk`, slots reused), so the payload kind is a thin adapter beside
+  `"nav"`. It is left out because the world's lane cook has to read neighbouring cells (a
+  junction's curves join lanes in the cells around it), which wants a cook step design of its
+  own, and because what a data layer's lane chunk means (road closures) is a decision for that
+  WP. `euc_nav_world` is untouched.
+- **Terrain stays a stranger.** The cook takes plain `LaneCellInput`s in the shape of terrain's
+  records and the world's cook copies them in, as TERR-11 did for heights; the copy lives in
+  `euc_terrain_cook/tests/lane_export.rs`, a dev-only test like TERR-11's. No crate edge.
+- **No stubs.** A lane is named by key and entry `s`; ends within 5 cm along their road join.
+  Terrain cuts neighbouring runs at the same `s`, so nothing about the cell edge is cooked.
+- **Lane changes as edges, one per run.** A change starts where the lane is entered and blends
+  over `nav.lane_change_length_m`; a lane entered by a change may not change again in the same
+  run. The search state is (lane, changed), not the exact offset, so a route is the fastest on
+  lanes, not to the centimetre.
+- **Turn lanes from geometry.** Terrain records no turn arrows, so turns come from the lanes on
+  their own side and straight on is matched by rank; a project with marked turn lanes will
+  want them in terrain's lane data first.
+- **The follower advises, the driver decides.** The target speed slows for curves
+  (`nav.lane_lateral_accel_mps2`, a new setting) and the route's end; signals are reported with
+  their distance, never obeyed here.
+- `LaneCost` has no `length_m`: nothing in routing reads a vehicle's length yet. `eta_s` is
+  time at the speed limits; `cost_s` is the search's cost with every term.
+
+Still open:
+- Not built: parking spots, cross-cell lane changes, a spatial index for `nearest_lane` (it scans
+  every loaded lane; fine for spawning, not for per-tick use), `nav.lane_route`, the lane debug
+  draw, the `LaneGraphProcessor` cook step, routing without allocation (`route` allocates its
+  search arrays per call), and the "lane graph quality" rules in `nav.validate`.
+- Person check: approve the lane golden `euc_nav_build/tests/golden/lane_block.txt` (the block's
+  lanes, neighbours, junction curves and signal slots).
+- Person check: the turn-lane rule (turns from the lanes on their own side, straight on by rank)
+  and the one-change-per-run limit are acceptable until terrain carries turn arrows.
+- The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
 ### NAV-07 Terrain and world partition tiles
 
