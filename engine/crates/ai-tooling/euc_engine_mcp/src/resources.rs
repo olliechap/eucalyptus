@@ -304,6 +304,27 @@ mod tests {
     }
 
     #[test]
+    fn a_negative_offset_is_refused() {
+        let resources = Resources::in_memory(1 << 20);
+        let uri = resources
+            .put("result", "t", "text/plain", b"short")
+            .unwrap()
+            .uri;
+        let surface = ResourceSurface::new(resources);
+        let err = surface
+            .resource_read(ReadArgs {
+                uri,
+                offset: Some(-1),
+                limit: Some(8),
+            })
+            .unwrap_err();
+        match err {
+            ToolError::InvalidInput { pointer, .. } => assert_eq!(pointer, "/offset"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn an_offset_past_u32_is_taken() {
         let resources = Resources::in_memory(1 << 20);
         let uri = resources

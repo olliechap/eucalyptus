@@ -27,53 +27,52 @@ pub const CANARY_BYTES: usize = 0;
 #[cfg(debug_assertions)]
 #[derive(Default)]
 struct Canaries {
-    /// Each canary written since the last reset, as the pointer it was written through, so a
-    /// check reads it with the buffer's provenance.
+    /// Each canary written since the last reset, as its offset into the buffer: a pointer
+    /// would dangle once the arena moved, so each check rebuilds it from the buffer's base
+    /// with the buffer's provenance.
     at: RefCell<Vec<CanaryAt>>,
     damaged: Cell<u64>,
 }
 
-/// A canary's place in an arena's buffer.
+/// A canary's place in an arena's buffer: its offset from the buffer's start.
 #[cfg(debug_assertions)]
-struct CanaryAt(*mut u8);
-
-// SAFETY: the pointer is into a buffer the arena owns and moves with it; it is only read or
-// written through the arena, whose own `Send` rules apply.
-#[cfg(debug_assertions)]
-unsafe impl Send for CanaryAt {}
+struct CanaryAt(usize);
 
 #[cfg(debug_assertions)]
 impl Canaries {
-    /// Writes a canary at `at`, which has [`CANARY_BYTES`] the caller owns.
+    /// Writes a canary at `off` bytes into the buffer that starts at `base`.
     ///
     /// # Safety
-    /// `at..at + CANARY_BYTES` is writable memory no live allocation covers.
-    unsafe fn write(&self, at: *mut u8) {
+    /// `base + off..base + off + CANARY_BYTES` lies in that buffer, is writable, and no live
+    /// allocation covers it.
+    unsafe fn write(&self, base: *mut u8, off: usize) {
         // SAFETY: the caller's contract.
-        unsafe { std::ptr::copy_nonoverlapping(CANARY.as_ptr(), at, CANARY_BYTES) };
-        self.at.borrow_mut().push(CanaryAt(at));
+        unsafe { std::ptr::copy_nonoverlapping(CANARY.as_ptr(), base.add(off), CANARY_BYTES) };
+        self.at.borrow_mut().push(CanaryAt(off));
     }
 
     /// Damages canary `n`, as a write one byte past its value would: the tests' stand-in for
     /// an overrun, made through the buffer's own pointer so the test itself stays sound.
     #[cfg(test)]
-    fn scribble(&self, n: usize) {
-        let at = self.at.borrow()[n].0;
+    fn scribble(&self, base: *mut u8, n: usize) {
+        // SAFETY: the offset is inside the buffer `base` starts, as `write` was given it.
+        let at = unsafe { base.add(self.at.borrow()[n].0) };
         // SAFETY: canary `n` was written by `write` since the last reset, and its bytes stay
         // the arena's and unallocated until then.
         unsafe { at.write(!CANARY[0]) };
     }
 
     /// Counts the canaries no longer intact; with `forget`, drops the record, as at a reset.
-    fn check(&self, forget: bool) -> usize {
+    fn check(&self, base: *mut u8, forget: bool) -> usize {
         let mut at = self.at.borrow_mut();
         let damaged = at
             .iter()
             .filter(|canary| {
                 // SAFETY: each canary was written by `write` since the last reset, and the
                 // memory stays mapped and unallocated until then; it is read as bytes.
-                let bytes =
-                    unsafe { std::slice::from_raw_parts(canary.0.cast_const(), CANARY_BYTES) };
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(base.add(canary.0).cast_const(), CANARY_BYTES)
+                };
                 bytes != CANARY
             })
             .count();
@@ -90,6 +89,9 @@ impl Canaries {
 /// [`Arena::alloc`] takes `&self`, so many allocations can be live at once. [`Arena::reset`]
 /// takes `&mut self`, so every allocation has ended before the space is reused. Values are
 /// never dropped: use the arena for plain data, or drop values yourself before a reset.
+///
+/// A debug build keeps [`CANARY_BYTES`] after each allocation, with alignment padding, and
+/// counts them in [`Arena::used_bytes`] and the high-water mark (MEM-14).
 pub struct Arena {
     buf: Box<[UnsafeCell<MaybeUninit<u8>>]>,
     cursor: Cell<usize>,
@@ -148,8 +150,7 @@ impl Arena {
         // SAFETY: `end - CANARY_BYTES..end` lies inside `buf`, past the value, and the cursor
         // has just moved past it, so no other allocation covers it.
         unsafe {
-            let at = UnsafeCell::raw_get(self.buf.as_ptr().add(end - CANARY_BYTES)).cast::<u8>();
-            self.canaries.write(at);
+            self.canaries.write(self.base(), end - CANARY_BYTES);
         }
         // SAFETY: `offset..end` lies inside `buf`, is aligned for `T`, and no other live
         // allocation covers it: the cursor only moves forward until `reset`, which needs
@@ -170,10 +171,16 @@ impl Arena {
         }
     }
 
+    /// The buffer's start, with its provenance, for the canaries' offsets.
+    #[cfg(debug_assertions)]
+    fn base(&self) -> *mut u8 {
+        UnsafeCell::raw_get(self.buf.as_ptr()).cast::<u8>()
+    }
+
     /// Rewinds the arena. A debug build first checks every allocation's canary (MEM-14).
     pub fn reset(&mut self) {
         #[cfg(debug_assertions)]
-        self.canaries.check(true);
+        self.canaries.check(self.base(), true);
         self.cursor.set(0);
     }
 
@@ -181,7 +188,7 @@ impl Arena {
     /// count is the number found by this check. Always 0 in release builds, which write none.
     pub fn check_canaries(&self) -> usize {
         #[cfg(debug_assertions)]
-        return self.canaries.check(false);
+        return self.canaries.check(self.base(), false);
         #[cfg(not(debug_assertions))]
         0
     }
@@ -195,10 +202,14 @@ impl Arena {
         0
     }
 
+    /// Bytes allocated since the last reset. In a debug build each allocation also holds its
+    /// [`CANARY_BYTES`] and their alignment padding, so a debug arena fills sooner than a
+    /// release one.
     pub fn used_bytes(&self) -> usize {
         self.cursor.get()
     }
 
+    /// The most bytes ever in use at once, canaries included in a debug build.
     pub fn high_water_bytes(&self) -> usize {
         self.high_water.get()
     }
@@ -338,7 +349,7 @@ impl FrameArena {
                 ..
             } => {
                 #[cfg(debug_assertions)]
-                canaries.check(true);
+                canaries.check(range.base().as_ptr(), true);
                 range.reset()
             }
         }
@@ -383,7 +394,11 @@ impl FrameArena {
                 unsafe {
                     ptr.as_ptr().write(value);
                     #[cfg(debug_assertions)]
-                    canaries.write(ptr.as_ptr().cast::<u8>().add(layout.size()));
+                    canaries.write(
+                        range.base().as_ptr(),
+                        ptr.as_ptr().cast::<u8>().offset_from(range.base().as_ptr()) as usize
+                            + layout.size(),
+                    );
                     Ok(&mut *ptr.as_ptr())
                 }
             }
@@ -395,7 +410,9 @@ impl FrameArena {
         match &self.backing {
             Backing::Fixed(arena) => arena.check_canaries(),
             #[cfg(debug_assertions)]
-            Backing::Virtual { canaries, .. } => canaries.check(false),
+            Backing::Virtual {
+                range, canaries, ..
+            } => canaries.check(range.base().as_ptr(), false),
             #[cfg(not(debug_assertions))]
             Backing::Virtual { .. } => 0,
         }
@@ -457,7 +474,7 @@ mod tests {
         let _second = arena.alloc(2u32).unwrap();
         assert_eq!(arena.check_canaries(), 0);
         // Overrun `_first` by one byte, into its canary.
-        arena.canaries.scribble(0);
+        arena.canaries.scribble(arena.base(), 0);
         assert_eq!(arena.check_canaries(), 1);
         arena.reset();
         // The reset checked again and found it too.
@@ -483,8 +500,10 @@ mod tests {
             let _value = arena.alloc([7u16; 3]).unwrap();
             // One byte past the value, into its canary.
             match &arena.backing {
-                Backing::Fixed(fixed) => fixed.canaries.scribble(0),
-                Backing::Virtual { canaries, .. } => canaries.scribble(0),
+                Backing::Fixed(fixed) => fixed.canaries.scribble(fixed.base(), 0),
+                Backing::Virtual {
+                    range, canaries, ..
+                } => canaries.scribble(range.base().as_ptr(), 0),
             }
             assert_eq!(arena.guard_violations(), 0, "not checked yet");
             arena.begin_frame();
@@ -638,5 +657,44 @@ mod tests {
         };
         assert!(matches!(err, MemoryError::OutOfMemory { .. }), "{err}");
         assert!(frame.used_bytes() <= 64 * 1024);
+    }
+}
+
+/// B1 of the #608 review: the canaries are offsets, so an arena moved after an allocation
+/// (into a function, into a box) checks the same bytes it wrote. Under Miri a stored pointer
+/// failed here.
+#[cfg(all(test, debug_assertions))]
+mod moved {
+    use super::*;
+
+    #[inline(never)]
+    fn take(mut arena: Arena) -> u64 {
+        arena.reset();
+        arena.guard_violations()
+    }
+
+    #[test]
+    fn an_arena_moved_into_a_function_resets_clean() {
+        let arena = Arena::with_reserve(MemTag::Ecs, 256).unwrap();
+        let _ = arena.alloc(1u32).unwrap();
+        assert_eq!(take(arena), 0);
+    }
+
+    #[test]
+    fn an_arena_moved_into_a_box_checks_clean_and_still_catches_an_overrun() {
+        let arena = Arena::with_reserve(MemTag::Ecs, 256).unwrap();
+        let _ = arena.alloc(1u32).unwrap();
+        let moved = Box::new(arena);
+        assert_eq!(moved.check_canaries(), 0);
+        moved.canaries.scribble(moved.base(), 0);
+        assert_eq!(moved.check_canaries(), 1);
+    }
+
+    #[test]
+    fn a_fixed_frame_arena_moved_after_an_allocation_checks_clean() {
+        let frame = FrameArena::with_reserve(MemTag::Ecs, 1024).unwrap();
+        let _ = frame.alloc(3u64).unwrap();
+        let moved = Box::new(frame);
+        assert_eq!(moved.check_canaries(), 0);
     }
 }
