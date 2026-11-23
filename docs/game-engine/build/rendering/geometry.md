@@ -1852,7 +1852,7 @@ Still open:
 - GEOM-25, the cross-fade.
 - A shadow view over the foliage block crashes lavapipe (a segmentation fault in its compiled
   shader code); it does on `main` before this WP too, with impostors off.
-  `far_trees_cast_their_impostors_shadow` is ignored for it.
+  `far_trees_cast_their_impostors_shadow` is ignored for it (GEOM-27: a lavapipe bug, worked around; the test runs).
 - Person check: run `tests/impostor.rs` and `euc_terrain_render`'s ignored
   `far_trees_cast_their_impostors_shadow` on real GPU hardware.
 - Person check: `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
@@ -1990,7 +1990,7 @@ Still open:
   `MATERIAL_GBUFFER_WGSL` changed), so cooked PSO payloads must be cooked again.
 - GEOM-26 (shadows and the visibility buffer).
 - A shadow view over the foliage block still crashes lavapipe. The cause was not found here, and
-  the ignored test stays ignored.
+  the ignored test stays ignored (GEOM-27 found and worked around it; the test runs).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
@@ -2013,3 +2013,60 @@ shadow map and under `visbuffer`.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
 
+
+### GEOM-27 A shadow view over the foliage block no longer crashes lavapipe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GEOM-24 | review |
+
+**Goal.** `euc_terrain_render`'s `far_trees_cast_their_impostors_shadow` runs in CI. GEOM-24
+found that a shadow view over TERR-18's foliage block segfaults lavapipe inside its compiled
+shader code, on `main`, with impostors off too, and ignored the test. Find whether the engine or
+lavapipe is at fault, and fix or work around it.
+
+**Read first.** Module spec: Culling. GEOM-24's Built paragraph. `euc_geometry/src/culling.rs`
+(`CULL_MAIN_WGSL`); `euc_renderer/src/shaders.rs` (`ViewUniforms`).
+
+**Evidence.** Under gdb on lavapipe (Mesa 25.2.8, llvmpipe with AVX-512, 8 lanes), four
+compute threads stop at one instruction of a JIT-compiled shader: `cmpl $0x54, 0x8(%rax)` with
+`rax = 0`, followed by a load of the float at byte `0x14c` of the descriptor's buffer and a test
+`> 0.0`. Byte 332 of `ViewUniforms` is `camera_pos.w`, and the only compute read of it tested
+`> 0.0` that a shadow view reaches is the instance cull's
+`(params.flags & FLAG_SHADOW) == 0u && u_view.camera_pos.w > 0.0`. The code picks one lane's
+descriptor pointer from an 8-entry array on the stack: the first active lane, or lane 0 when the
+execution mask is empty. Here the mask was empty (`k0 = 0`: every lane failed `FLAG_SHADOW` or
+had returned) and lanes 0 to 2 held null pointers (inactive when the array was filled), so it
+dereferenced null. A WGSL program cannot do this: the load is in a branch no invocation takes,
+of a uniform that is bound and in range. **The fault is lavapipe's**: llvmpipe runs a branch body
+with an empty mask and scalarises a uniform load there without a guard. It needs a group with
+lanes 0 to 2 inactive at the load of the descriptor and the rest inactive at the branch, which
+the block's many hidden, non-casting and frustum-culled instances give and small scenes do not.
+
+**Change.** `CULL_MAIN_WGSL`'s `cull` reads `u_view.camera_pos` once before any lane returns and
+tests the main-view condition with `&` instead of `&&`, so no uniform load sits in a branch no
+lane may take. Same results on every adapter. The ignored test is un-ignored.
+
+**Tests.** `far_trees_cast_their_impostors_shadow` (lavapipe; numbers): passes, 2,792 meshes and
+547 impostors from the shadow view, each exactly as the CPU twin says.
+
+**Done when.** The test runs un-ignored and CI passes.
+
+**Built (review).** As above.
+- Provisional on: GEOM-24 (review).
+- **A workaround in the engine, not a wait for Mesa**, as for the HZB's one-level-per-branch
+  loads: CI renders on lavapipe, so a shader it cannot run is a test that never runs. The change
+  costs one uniform read per invocation that the shader did anyway in main views.
+- **Only the observed site.** Reverting the first attempt (a `select` in `pick_lod`) left the test
+  passing, so `pick_lod` is unchanged. Other uniform loads under a branch every lane of a group
+  can skip may meet the same lavapipe bug; each would show as a segfault in JIT code and take the
+  same fix.
+
+Still open:
+- Report the llvmpipe bug upstream (Mesa) with a small reproducer; this WP did not build one.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
