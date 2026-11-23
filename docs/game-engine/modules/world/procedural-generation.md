@@ -49,6 +49,15 @@ same bits for any tile size, worker count and job order, and equals plain loops 
 adding an unrelated node changes no output. A node that panics, returns the wrong pins or reads
 beyond its declared halo fails the run with the reason.
 
+The proc DDC (PROC-04, review): `Evaluator::with_ddc` puts a `ProcDdc` over the asset
+pipeline's `DerivedDataCache` behind the memory cache. Offline runs read a piece from it before
+computing it and write every piece they compute, keyed by the piece's memo key (node type and
+version, parameters, the keys upstream, seed, tile, rectangle, global domains); entries are the
+outputs with fields split into byte planes, in 64 KiB zstd blocks. Before running, the evaluator
+looks pieces up from the requested outputs upstream, so a node whose readers found all they need
+in a cache is not run or loaded: a warm run reads only the requested outputs. Runtime runs never
+touch the DDC, and a damaged entry is a miss.
+
 The node library's first batch (PROC-05, done) is in `euc_procgen::nodes`: `terrain.noise@1` and
 `mask.noise@1` (fBm, ridged and billow over perlin, simplex or value noise, with domain warp),
 constants, the remap family (`terrain.remap@1`, `mask.remap@1`, `mask.from_height@1`,
@@ -87,12 +96,13 @@ resolution.
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
 `halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
-requested pins. `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
+requested pins. Proc DDC keys name inputs by the keys of the nodes that made them, not by their
+content hashes, and entries are a small binary format rather than `euc_reflect` binary (PROC-04). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The proc DDC, the rest of the node library (GPU erosion, rivers as splines, roads), the bake,
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, roads), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
