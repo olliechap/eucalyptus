@@ -11,7 +11,12 @@
 //! eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target T]
 //! eucalyptus-cook ddc-stats [--project DIR]
 //! eucalyptus-cook fbx-worker
+//! eucalyptus-cook <other> ARGS...   runs eucalyptus-cook-<other> from beside this binary
 //! ```
+//!
+//! A module above the pipeline adds cook commands as its own `eucalyptus-cook-<name>`
+//! binary, so it needs no crate edge from here: world partition's is `eucalyptus-cook world`
+//! (`euc_world_cook`, WPART-28).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,6 +40,8 @@ const USAGE: &str = "usage:
   eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server]
   eucalyptus-cook ddc-stats [--project DIR]
   eucalyptus-cook fbx-worker
+  eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
+    (any other command runs eucalyptus-cook-<command> from beside this binary)
 
 provenance import writes a ThirdParty entry into the .meta of every file in the content's
 source list (assets.json by default) and checks each file's size and SHA-256 first.
@@ -342,6 +349,46 @@ fn run(command: &str, args: Args) -> Result<bool, AssetError> {
     }
 }
 
+/// The commands this binary runs itself.
+const BUILT_IN: [&str; 6] = [
+    "cook",
+    "validate",
+    "provenance",
+    "double-cook",
+    "ddc-stats",
+    "fbx-worker",
+];
+
+/// Runs `command` as the binary `eucalyptus-cook-<command>` beside this one, with `rest`,
+/// and gives its exit code; `None` when there is no such binary.
+fn external(command: &str, rest: &[String]) -> Option<ExitCode> {
+    let named = !command.is_empty()
+        && !command.starts_with('-')
+        && command
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !named {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.with_file_name(format!(
+        "eucalyptus-cook-{command}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    if !path.is_file() {
+        return None;
+    }
+    match std::process::Command::new(&path).args(rest).status() {
+        Ok(status) => Some(ExitCode::from(
+            status.code().map_or(1, |code| code.clamp(0, 255) as u8),
+        )),
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            Some(ExitCode::from(1))
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let Some(command) = all.first().cloned() else {
@@ -354,6 +401,11 @@ fn main() -> ExitCode {
     if command == "--help" || command == "help" {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if !BUILT_IN.contains(&command.as_str()) {
+        if let Some(code) = external(&command, &all[1..]) {
+            return code;
+        }
     }
     let args = match parse(&all[1..]) {
         Ok(args) => args,

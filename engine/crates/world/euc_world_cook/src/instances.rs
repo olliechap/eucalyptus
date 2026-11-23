@@ -259,9 +259,22 @@ impl LevelBuilder {
         Self::default()
     }
 
-    /// Checks the content and writes the level (`MLVL`).
+    /// Checks the content and writes the level (`MLVL`), its entities without their
+    /// components' layouts ([`EntityPayloadBuilder::finish`]).
     pub fn finish(&self) -> Result<Vec<u8>, InstanceError> {
-        let entities = self.entities.finish()?;
+        self.write(&self.entities.finish()?)
+    }
+
+    /// [`Self::finish`] with each component's layout hash from `registry` recorded
+    /// ([`EntityPayloadBuilder::finish_with_layouts`], WPART-26).
+    pub fn finish_with_layouts(
+        &self,
+        registry: &euc_reflect::TypeRegistry,
+    ) -> Result<Vec<u8>, InstanceError> {
+        self.write(&self.entities.finish_with_layouts(registry)?)
+    }
+
+    fn write(&self, entities: &[u8]) -> Result<Vec<u8>, InstanceError> {
         let Ok(entities_len) = u32::try_from(entities.len()) else {
             return Err(InstanceError::TooMany("4 GiB in a payload"));
         };
@@ -273,7 +286,7 @@ impl LevelBuilder {
         out.extend_from_slice(&[0; 4]); // the instance count, written below
         out.extend_from_slice(&[0; 8]);
         debug_assert_eq!(out.len(), LEVEL_HEADER_LEN);
-        out.extend_from_slice(&entities);
+        out.extend_from_slice(entities);
         let count = self.instances.write_records(&mut out)?;
         out[12..16].copy_from_slice(&count.to_le_bytes());
         if u32::try_from(out.len()).is_err() {
