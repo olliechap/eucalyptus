@@ -73,6 +73,8 @@ pub enum CharacterError {
     UnknownCharacter(CharacterId),
     #[error("the character feature has not skinned anything yet")]
     NotReady,
+    #[error("a skin profile's mean free path must be finite and positive")]
+    InvalidSkin,
     #[error(transparent)]
     Render(#[from] RenderError),
     #[error(transparent)]

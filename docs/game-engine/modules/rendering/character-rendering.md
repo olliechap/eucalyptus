@@ -38,6 +38,8 @@
 
 **Done (drawn pose, NETC-13, review).** Extraction reads each character's optional physics `VisualOffset` and draws `WorldTransform::drawn`, so a predicted pawn's correction eases on screen while its simulation snaps. The crate gains no netcode dependency.
 
+**Done (bounded skin table jobs, CHAR-17, review).** Skin table jobs are bounded: a NaN or non-positive path is refused, each family runs one job at a time with the latest path winning, and unwanted layers are dropped every frame.
+
 **Still to do.** The hero screen-space subsurface blur (CHAR-09) and skin transmission, occlusion culling of characters, per-LOD meshes (the near mesh, animation-texture crowds and impostors), `CrowdRenderBatch` with animation textures, hair, sparse shared blendshape deltas and wrinkle maps, cloth rendering, the `r.char.*` settings other than `r.char.debug_view`, `r.char.lod_distances_m` and `r.char.hero_cap` (each waits for the LOD, strand or subsurface work it controls), an animation-to-`CharacterPose` copy system (above L3: the game client, or gameplay behind its `client` feature), and the `char.*` surface.
 
 ## Purpose and scope

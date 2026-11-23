@@ -758,7 +758,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-02 | todo |
+| P4 | S | GEOM-02 | review |
 
 **Goal.** Meshlet culling works for any item count. `dispatch(item_count.div_ceil(64), 1, 1)`
 (`euc_geometry/src/meshlet.rs`:896), with one item per instance and meshlet (:760), passes WebGPU's
@@ -771,11 +771,36 @@ P3b → P4 gate. Filed by the GEOM-02 done ruling (`reviews/done-sweep/batch4-ru
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (meshlets).
 
+**Built (review).** `euc_geometry::meshlet`. The work items are now one entry per instance
+(`MESHLET_ENTRY_STRIDE`, 32 B: slot, first meshlet, the mesh's first index and base vertex, then
+the instance's first work item and meshlet count), not one per (instance, meshlet); an
+invocation finds its instance by a binary search over the entries' first work items
+(`meshlet_work_item` is the CPU twin) and its meshlet by the offset. The dispatch is rows of at
+most 65,535 workgroups (`meshlet_dispatch`, `MAX_WORKGROUPS_PER_DIMENSION`), as many rows as
+the count needs, so 2,100 instances of a 2,000-meshlet mesh (4.2M tests) are two rows. The
+entries are bounded by the device's storage binding and buffer sizes (4,194,304 instances at
+WebGPU's 128 MiB), and the total tests by `u32`; an instance past either keeps the instance
+path, which draws it at its LOD (counter `meshlet.left_out`). Tests: the CPU twins over GEOM-17's
+example and uneven runs (`work_past_one_dispatch_row_is_numbered_once_each`); on lavapipe, twelve
+meshlet spheres culled with one workgroup a row keep exactly the records and counts one dispatch
+keeps, and with room for five entries the other seven are drawn once each from the instance
+cull (`the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items`).
+- Provisional on: GEOM-02 (done).
+- Choices: one entry per instance and a binary search rather than one item per meshlet, so the
+  items buffer grows with instances, not with instances × meshlets (16 B per meshlet test
+  before, 32 B per instance now), and is written in the same CPU scan; rows of workgroups rather
+  than several dispatches, so the pass stays one dispatch with one bind group. 65,535 is used on
+  every adapter rather than read from it: it is WebGPU's guaranteed minimum and `euc_rhi` does
+  not expose the limit.
+- Still open: a scene of more than about 4.2M meshlet instances (past the binding) puts the rest
+  on the instance path whole; the cluster DAG (GEOM-08) replaces this path for large worlds.
+- Person check: none beyond CI; no new golden.
+
 ### GEOM-18 Bound the visbuffer cluster records
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-13 | todo |
+| P4 | S | GEOM-13 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-13 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B3), like GEOM-17. The
 record space is 3 × capacity × 16 B, where capacity is each instance's largest LOD record count
@@ -787,11 +812,34 @@ over. Bound the capacity, or size it by group.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (visibility buffer).
 
+**Built (review).** `euc_geometry::visbuffer`, `culling`. The record capacity per group is
+`vis_record_capacity(wanted, binding)`: the CPU's upper bound (every instance at its largest
+LOD plus every meshlet test), or as many records as three groups of 16 B fit in the device's
+storage binding and buffer sizes, whichever is fewer (2,796,202 a group at 128 MiB). So `ensure`
+no longer fails past the binding and the renderer's unculled LOD 0 raster no longer takes over:
+the culls keep writing up to the bound, and the clamp pass, which already kept draws inside
+their regions, now also counts per group the records it cut (`VIS_DRAWS` words 24 to 26, read as
+`VisFrame::dropped`). `CullingFeature::with_record_bytes` lowers the bound for tests. Tests:
+`the_record_space_stays_inside_the_binding` (the forest's 2.8M bounded to 2,796,202 within
+128 MiB) and, on lavapipe, `a_bounded_record_space_keeps_culling_and_counts_what_it_drops`: a
+16-record sphere under a 4-record bound keeps culling (the renderer's raster does not run), its
+records stay inside 192 bytes and 12 are counted dropped; unbounded, none are.
+- Provisional on: GEOM-13 (done).
+- Choices: bound the shared capacity rather than size each group separately. The upper bound
+  counts every instance at its largest LOD, unculled; what a frame keeps after frustum,
+  occlusion and LOD selection is a small share of it, and 2.8M records a group is 358M
+  triangles a group, more than any frame draws, so the bound is not met in practice and per-group
+  sizing would add CPU work per slot change (mirrored instances are known only on the GPU) for
+  no gain. Dropped records are counted, not hidden.
+- Still open: nothing reads `VisFrame::dropped` outside tests yet; a debug view or a metric
+  could surface it (the agent surface is not built).
+- Person check: none beyond CI; no new golden.
+
 ### GEOM-19 Per-instance cull data on the meshlet path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-15 | todo |
+| P4 | S | GEOM-15 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-15 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B3). The meshlet cull
 (`MESHLET_CULL_WGSL`) never reads `InstanceCullData`, so under the visibility-buffer pipeline no
@@ -804,11 +852,35 @@ occlusion and non-casters only).
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (instancing at volume).
 
+**Built (review).** `euc_geometry::meshlet`, `culling`. The meshlet cull binds the per-instance
+cull data (binding 7, flag 2) and applies it as the instance cull does: in perspective views the
+draw distance range from the instance's bounds centre, and the LOD bias on the error threshold
+(`geo.error_threshold_px`, now passed to the meshlet cull). Meshlets are the finest LOD only, so
+a LOD bias alone would change nothing; under `visbuffer` the two culls now hand an instance over
+by LOD instead: both pick its LOD with one shared WGSL function (`PICK_LOD_WGSL`, the instance
+cull's former inline loop, so the two agree bit for bit), the meshlet cull keeps the instances
+picked at LOD 0, and the instance cull writes the records of meshlet instances it picks past
+LOD 0 (its meshlet-slot mask now skips only LOD 0). So a meshlet geometry with coarser LODs gets
+them at distance, and its LOD bias moves the hand-over. Under `deferred` the meshlet cull applies
+the distance range only. Tests: on lavapipe,
+`meshlet_instances_keep_their_distance_range_and_lod_bias` (a meshlet sphere past a 1 m range has
+no records and none of its meshlets are tested; with a LOD bias of 8 it has exactly the instance
+cull's LOD 2 record and no meshlet tests; both instances in the ids), and
+`a_shadow_view_keeps_a_caster_past_its_draw_distance` (the main view distance culls it, the
+shadow view draws it).
+- Provisional on: GEOM-15 (done).
+- Choices: the LOD hand-over rather than ignoring the bias. Without it a meshlet geometry draws
+  its finest LOD at every distance; with it the meshlet path is the near path and the instance
+  path the far one, each instance from one cull as GEOM-13 requires. A disoccluded meshlet
+  instance past LOD 0 now also gets the instance cull's late pass.
+- Still open: meshlets for LODs past the finest (with the cluster DAG, GEOM-08).
+- Person check: none beyond CI; no new golden.
+
 ### GEOM-20 Impostor step asks the cook's memory gate
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | GEOM-05 | todo |
+| P4 | XS | GEOM-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GEOM-05 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B3). The baker holds f32
 frames at about 40 B a texel, about 2.7 GB at the settings cap (an 8192 atlas), plus a sample
@@ -818,6 +890,26 @@ through the gate before baking.
 **Tests.** A step over the gate's limit waits or is refused, rather than allocating.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (impostors).
+
+**Built (review).** `euc_geometry_build::impostor::bake_memory_estimate(settings, vertices,
+workers)` gives a bake's peak: every frame's `f32` texels at level 0 and the level below, the
+three atlases at every level, and per worker a frame's samples and depths, its projected vertices
+and its texels (2.6 GB plus per-worker buffers at the settings cap, the ruling's figure). The
+impostor step reserves it through the cook's `MemoryGate` (`cook.max_memory_gb`) after reading
+the mesh and before decoding textures or baking, and holds the permit until it returns; a cache
+hit reserves nothing. `ImpostorCooker` has a new `gate` field (`Cooker::memory_gate()`, new;
+`None` for tools outside a cook), and `euc_ddc::CookCtx::workers` (new) gives the estimate the
+worker count. Tests: `the_memory_estimate_follows_the_atlas`; `a_bake_waits_for_the_memory_gate`
+(with the gate held, the bake waits and has not finished; released, it bakes, the gate's peak
+covers the estimate, and a second cook from the cache leaves the gate's stats unchanged).
+- Provisional on: GEOM-05 (done).
+- Choices: wait, not refuse. The gate's rule for every step is that one whose estimate alone
+  passes the cap runs once nothing else holds memory; the impostor step follows it, so an 8192
+  atlas on a small cap still bakes, alone. The gate is a field of the cooker rather than
+  something `euc_ddc`'s step runner holds, because the gate lives in the asset pipeline above it.
+- Still open: world partition's HLOD cook does not bake impostors yet (WPART-20), so nothing in a
+  cook passes the gate today but a direct `ImpostorCooker`.
+- Person check: none.
 
 ### GEOM-21 Close the cluster cut's quality gap at 2.5 m
 

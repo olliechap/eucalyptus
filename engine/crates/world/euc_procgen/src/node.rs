@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Field, GenContext, GridRect, NodeTypeName, ParamValue, Params, PlacementSet, PointSet,
-    ProcError,
+    ProcError, SplineSet,
 };
 
 /// The type of a pin. An edge joins two pins of the same type.
@@ -41,6 +41,8 @@ pub enum PinData {
     PointSet(Arc<PointSet>),
     /// Things to place in the world.
     Placements(Arc<PlacementSet>),
+    /// Roads, rivers, paths and rail lines, each whole.
+    SplineSet(Arc<SplineSet>),
 }
 
 impl PinData {
@@ -52,6 +54,7 @@ impl PinData {
             PinData::Mask(_) => PinType::Mask,
             PinData::PointSet(_) => PinType::PointSet,
             PinData::Placements(_) => PinType::Placements,
+            PinData::SplineSet(_) => PinType::SplineSet,
         }
     }
 
@@ -69,6 +72,7 @@ impl PinData {
             PinData::Heightfield(field) | PinData::Mask(field) => Some(field.rect()),
             PinData::PointSet(set) => Some(set.rect()),
             PinData::Placements(set) => Some(set.rect()),
+            PinData::SplineSet(set) => Some(set.rect()),
             PinData::Scalar(_) | PinData::Seed(_) => None,
         }
     }
@@ -83,6 +87,7 @@ impl PinData {
                 .iter()
                 .map(|item| 64 + item.template.len() as u64)
                 .sum(),
+            PinData::SplineSet(set) => set.byte_size(),
             PinData::Scalar(_) | PinData::Seed(_) => 8,
         }
     }
@@ -248,6 +253,15 @@ impl<'a> NodeInputs<'a> {
         match self.require(pin)? {
             PinData::PointSet(set) => Ok(set),
             other => Err(wrong_type(pin, PinType::PointSet, other)),
+        }
+    }
+
+    /// A spline set input: every spline that reaches the region asked for grown by the node's
+    /// halo, whole.
+    pub fn splines(&self, pin: &str) -> Result<&'a SplineSet, ProcError> {
+        match self.require(pin)? {
+            PinData::SplineSet(set) => Ok(set),
+            other => Err(wrong_type(pin, PinType::SplineSet, other)),
         }
     }
 }

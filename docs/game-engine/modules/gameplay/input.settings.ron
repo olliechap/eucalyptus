@@ -627,6 +627,21 @@
             phase: 1,
             spec: "Data formats and schemas",
         ),
+        // The spec gives no default or range (INPUT-18): the default is an hour of one player
+        // at 60 Hz; the range runs from ten seconds to ten hours of one player. A frame is a
+        // few dozen bytes of action values, so the default holds a few megabytes.
+        (
+            key: "input.record.max_frames",
+            name: "Recording frame limit",
+            help: "Most input frames one recording keeps, over all its players. A recording that reaches it stops taking frames and says so when it is stopped. 216,000 is an hour of one player at 60 Hz, a few megabytes.",
+            section: "Debugging",
+            kind: Int(min: 600, max: 2160000),
+            default: 216000,
+            unit: "frames",
+            scope: Session,
+            phase: 4,
+            spec: "Agent surface",
+        ),
         (
             key: "input.debug.overlay",
             name: "Input debug overlay",

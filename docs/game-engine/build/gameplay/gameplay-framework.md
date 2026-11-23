@@ -2222,7 +2222,7 @@ is still pending.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the GAME-25 done ruling (`reviews/done-sweep/batch19-ruling-a.md` A5, F2). `read` reads any
 project file whole, with no size cap or extension check, and reads `full` after checking `real`;
@@ -2232,6 +2232,8 @@ project file whole, with no size cap or extension check, and reads `full` after 
 **Tests.** An oversize file and a link loop are refused or skipped.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (agent surface).
+
+**Built (review).** `GameplaySurface::read` accepts only `.move.ron` and `.scenario.ron` (checked on the argument and on the canonical path, so a link named like an asset cannot read another file), reads the canonical path it checked, and refuses a file over `MAX_GAMEPLAY_ASSET_BYTES` (1 MiB) through a `take` read. The asset walk uses `DirEntry::file_type`, so it never descends into a linked folder. Test: `agent_surface::tests::oversize_assets_other_files_and_linked_folders_are_refused_or_skipped` (oversize scenario, a `.txt`, a link loop, a link out of `content/`, a `.scenario.ron` link to a `.txt`).
 
 ### GAME-51 3D sprint stamina on the shared `Stamina`
 

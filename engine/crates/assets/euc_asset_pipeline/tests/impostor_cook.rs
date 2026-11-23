@@ -15,9 +15,9 @@ use euc_asset_pipeline::impostor_cook::{
 use euc_asset_pipeline::ir::{AlphaMode, MaterialIr, Pixels, Submesh, TextureRef};
 use euc_asset_pipeline::{
     bc4_decode_block, bc7_decode_block, cook_texture, encode_cooked_mesh, optimize_mesh, psnr,
-    Compression, MeshIr, TextureIr, TextureUsage,
+    Compression, MemoryGate, MeshIr, TextureIr, TextureUsage,
 };
-use euc_geometry_build::impostor::ImpostorSettings;
+use euc_geometry_build::impostor::{bake_memory_estimate, ImpostorSettings};
 use euc_geometry_format::impostor::{Impostor, ImpostorLayout, PlaneFormat};
 use euc_reflect::settings::Values;
 
@@ -246,6 +246,7 @@ fn cooker<'a>(
         runner,
         assets: library,
         settings,
+        gate: None,
     }
 }
 
@@ -677,4 +678,62 @@ fn the_asset_id_is_the_meshs_sub_asset() {
     assert_eq!(material.base_color_texture, Some(textures[1]));
     assert_eq!(material.normal_texture, None);
     assert_eq!(material.metallic_roughness_texture, None);
+}
+
+/// GEOM-20: a bake reserves its estimated peak through the cook's memory gate before it
+/// allocates, and waits while other steps hold more than the cap leaves it; a cache hit asks
+/// for nothing.
+#[test]
+fn a_bake_waits_for_the_memory_gate() {
+    let scratch = Scratch::new("gate");
+    let runner = scratch.runner();
+    let library = library();
+    let source = box_source(&library);
+    let settings = small();
+    // The box has at most 24 vertices; a scratch runner bakes on one worker.
+    let estimate = bake_memory_estimate(&settings.bake, 24, 1);
+    assert!(estimate > 0);
+    // A cap the bake fits alone, held enough of by another step that it does not fit beside.
+    let gate = MemoryGate::new(estimate + 1024);
+    let other = gate.acquire(2048);
+    let done = AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        let baking = scope.spawn(|| {
+            let cooked = ImpostorCooker {
+                gate: Some(&gate),
+                ..cooker(&runner, &library, settings)
+            }
+            .cook(&source)
+            .unwrap();
+            done.store(1, Ordering::SeqCst);
+            cooked
+        });
+        // The bake waits rather than allocating.
+        for _ in 0..2000 {
+            if gate.stats().waits > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(gate.stats().waits, 1);
+        assert_eq!(
+            done.load(Ordering::SeqCst),
+            0,
+            "baked while the gate was full"
+        );
+        drop(other);
+        let cooked = baking.join().unwrap();
+        assert!(!cooked.cache_hit);
+    });
+    let stats = gate.stats();
+    assert!(stats.peak + 1024 >= estimate, "{stats:?}");
+    // From the cache: nothing is reserved.
+    let again = ImpostorCooker {
+        gate: Some(&gate),
+        ..cooker(&runner, &library, settings)
+    }
+    .cook(&source)
+    .unwrap();
+    assert!(again.cache_hit);
+    assert_eq!(gate.stats(), stats);
 }

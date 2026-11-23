@@ -7,9 +7,10 @@ use euc_math::Vec2;
 use euc_procgen::gate::{check_tiling, GateFailure};
 use euc_procgen::{
     compile, CompileOptions, Edge, EvalConfig, EvalMode, EvalRequest, Evaluator, Field, GenContext,
-    GridRect, NodeDesc, NodeInputs, NodeInstance, NodeOutputs, NodeRegistry, NodeStableId,
-    NodeTypeName, ParamDesc, ParamValue, Params, PinData, PinDesc, PinRef, PinType, ProcCache,
-    ProcError, ProcGraph, ProcNode,
+    GenSpline, GridRect, NodeDesc, NodeInputs, NodeInstance, NodeOutputs, NodeRegistry, NodeScope,
+    NodeStableId, NodeTypeName, OutputElementId, ParamDesc, ParamValue, Params, PinData, PinDesc,
+    PinRef, PinType, ProcCache, ProcError, ProcGraph, ProcNode, SplineClass, SplineSet,
+    SplineVertex,
 };
 
 const SEED: u64 = 0x6e6f_6465;
@@ -94,7 +95,65 @@ fn registry() -> NodeRegistry {
     euc_procgen::nodes::register(&mut registry).expect("built-in nodes register");
     registry.register(Box::new(Shape)).expect("registers");
     registry.register(Box::new(Dots)).expect("registers");
+    registry.register(Box::new(Lines)).expect("registers");
     registry
+}
+
+/// `test.lines@1`: a global node with two fixed roads across the gate's region, so a node
+/// that reads splines has some.
+struct Lines;
+
+impl ProcNode for Lines {
+    fn desc(&self) -> NodeDesc {
+        NodeDesc {
+            name: ty("test.lines@1"),
+            category: "test".into(),
+            inputs: vec![],
+            outputs: vec![PinDesc::new("splines", PinType::SplineSet)],
+            params: vec![],
+        }
+    }
+
+    fn scope(&self) -> NodeScope {
+        NodeScope::Global
+    }
+
+    fn evaluate(
+        &self,
+        ctx: &GenContext,
+        _: &Params,
+        _: &NodeInputs<'_>,
+    ) -> Result<NodeOutputs, ProcError> {
+        let vertex = |x: f64, z: f64, width_m: f32| SplineVertex {
+            pos: [x, 0.0, z],
+            width_m,
+            bank_rad: 0.0,
+        };
+        let line = |id: u64, points: Vec<SplineVertex>| GenSpline {
+            id: OutputElementId(id),
+            class: SplineClass::Road,
+            tag: "road".into(),
+            lanes_each_way: 1,
+            speed_limit_mps: 10.0,
+            points,
+        };
+        let set = SplineSet::new(
+            ctx.region,
+            ctx.resolution_m,
+            vec![
+                line(1, vec![vertex(-30.0, -20.0, 3.0), vertex(30.0, 25.0, 3.0)]),
+                line(
+                    2,
+                    vec![
+                        vertex(-12.0, 8.0, 2.0),
+                        vertex(0.0, 2.0, 2.5),
+                        vertex(9.0, 6.0, 4.0),
+                    ],
+                ),
+            ],
+        )?;
+        Ok(NodeOutputs::new().with("splines", PinData::SplineSet(Arc::new(set))))
+    }
 }
 
 fn node(id: u64, node_type: &str, params: &[(&str, ParamValue)]) -> NodeInstance {
@@ -205,6 +264,8 @@ fn the_built_in_nodes_register_once_with_documented_parameters() {
             "mask.noise@1",
             "mask.remap@1",
             "mask.slope@1",
+            "mask.splines@1",
+            "points.anchors@1",
             "scatter.exclude@1",
             "scatter.filter@1",
             "scatter.merge@1",
@@ -279,6 +340,11 @@ fn every_built_in_node_passes_the_tiling_gate() {
                     edges.push(edge((source, "points"), (1, &input.name)));
                     continue;
                 }
+                PinType::SplineSet => {
+                    nodes.push(node(source, "test.lines@1", &[]));
+                    edges.push(edge((source, "splines"), (1, &input.name)));
+                    continue;
+                }
                 other => panic!("{}: no source for a {other:?} input", desc.name),
             };
             nodes.push(node(
@@ -305,6 +371,15 @@ fn every_built_in_node_passes_the_tiling_gate() {
             "scatter.exclude" => &[("radius_m", f(1.0))],
             "scatter.filter" => &[("min", f(0.45)), ("by_chance", ParamValue::Bool(true))],
             "mask.slope" => &[("min_deg", f(30.0)), ("max_deg", f(80.0))],
+            "mask.splines" => &[("widen_m", f(0.5)), ("falloff_m", f(2.5))],
+            "points.anchors" => &[(
+                "points",
+                ParamValue::List(vec![
+                    ParamValue::List(vec![f(0.5), f(1.5)]),
+                    ParamValue::List(vec![f(-5.0), f(3.0)]),
+                    ParamValue::List(vec![f(7.25), f(-2.0)]),
+                ]),
+            )],
             "mask.curvature" => &[("mode", t("signed")), ("scale_m", f(0.2))],
             "terrain.terrace" => &[("step_m", f(15.0))],
             "terrain.blend" | "mask.blend" => &[("mode", t("multiply")), ("amount", f(0.75))],

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::codec::{open_decoder, StreamDecoder};
-use crate::ring::{channel, Producer};
+use crate::ring::{channel, ring_slots, Producer};
 use crate::rt::StreamReader;
 use crate::AudioError;
 
@@ -20,6 +20,14 @@ pub(crate) struct StreamFeed {
     ended: Arc<AtomicBool>,
     /// The lead the ring is sized for, in frames.
     target_frames: usize,
+    /// The ring's and scratch buffer's bytes, charged to the audio memory budget while the
+    /// stream is open (AUD-15).
+    bytes: u64,
+}
+
+/// The ring frames a stream at `sample_rate` keeps for a lead of `buffer_ms`.
+fn ring_frames(sample_rate: u32, buffer_ms: u32) -> usize {
+    (u64::from(sample_rate) * u64::from(buffer_ms) / 1000).max(1) as usize
 }
 
 struct Fill {
@@ -32,6 +40,20 @@ struct Fill {
 }
 
 impl StreamFeed {
+    /// The bytes a stream of `channels` at `sample_rate` holds with a lead of `buffer_ms`:
+    /// its ring and its decode scratch, as `f32`.
+    pub fn bytes_for(channels: usize, sample_rate: u32, buffer_ms: u32) -> u64 {
+        // The ring's slots as `channel` allocates them (a power of two), and the scratch.
+        let samples =
+            ring_slots(ring_frames(sample_rate, buffer_ms) * channels) + CHUNK_FRAMES * channels;
+        samples as u64 * std::mem::size_of::<f32>() as u64
+    }
+
+    /// The bytes this stream holds, as [`StreamFeed::bytes_for`] counted them.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// A stream of `bytes` from frame `start`, filled before it returns, and the audio
     /// thread's end of it.
     pub fn open(
@@ -44,8 +66,7 @@ impl StreamFeed {
         let mut decoder = open_decoder(Arc::clone(bytes))?;
         let format = decoder.format();
         decoder.seek(start)?;
-        let target_frames =
-            (u64::from(format.sample_rate) * u64::from(buffer_ms) / 1000).max(1) as usize;
+        let target_frames = ring_frames(format.sample_rate, buffer_ms);
         let (producer, consumer) = channel(target_frames * format.channels);
         let ended = Arc::new(AtomicBool::new(false));
         let feed = Arc::new(Self {
@@ -60,6 +81,7 @@ impl StreamFeed {
             busy: AtomicBool::new(true),
             ended: Arc::clone(&ended),
             target_frames,
+            bytes: Self::bytes_for(format.channels, format.sample_rate, buffer_ms),
         });
         feed.refill();
         Ok((
@@ -124,6 +146,36 @@ impl StreamFeed {
             restarted = false;
             fill.frames
                 .push_slice(&fill.scratch[..decoded * fill.channels]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{encode_media, MediaCodec};
+
+    /// `bytes_for` is what `open` allocates: the ring's slots and the scratch, at rates and
+    /// leads where the power-of-two rounding differs a lot (AUD-15).
+    #[test]
+    fn a_feeds_bytes_are_its_real_allocation() {
+        for (rate, channels, buffer_ms) in [
+            (48_000, 2, 500),
+            (44_100, 1, 250),
+            (8_000, 2, 1000),
+            (192_000, 2, 120),
+            (32_000, 1, 2000),
+        ] {
+            let pcm = vec![0.0f32; 4096 * channels];
+            let media: Arc<[u8]> = encode_media(MediaCodec::Pcm16, &pcm, channels, rate)
+                .unwrap()
+                .into();
+            let (feed, _reader) = StreamFeed::open(&media, 0, false, 0, buffer_ms).unwrap();
+            let fill = feed.fill.lock().unwrap();
+            let slots = fill.frames.slots() + fill.scratch.capacity();
+            let real = (slots * std::mem::size_of::<f32>()) as u64;
+            assert_eq!(feed.bytes(), real, "{rate} Hz x{channels}, {buffer_ms} ms");
+            assert_eq!(StreamFeed::bytes_for(channels, rate, buffer_ms), real);
         }
     }
 }

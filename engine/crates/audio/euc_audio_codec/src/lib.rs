@@ -20,8 +20,19 @@ pub use adpcm::{decode_adpcm_block, ADPCM_BLOCK_FRAMES, ADPCM_CHANNEL_BYTES};
 #[cfg(feature = "encode")]
 pub use encode::{
     encode_opus, host_math_fingerprint, resample_to_48k, OpusEncodeSettings, OpusSignal,
-    MAX_SOURCE_RATE, MIN_SOURCE_RATE,
 };
+
+/// The lowest and highest sample rates media may have: the resampler's source range. A header
+/// outside it is refused, so a few bytes cannot size a stream's ring by a rate of `u32::MAX`
+/// (AUD-15).
+pub const MIN_SOURCE_RATE: u32 = 8_000;
+pub const MAX_SOURCE_RATE: u32 = 192_000;
+
+/// The most samples (frames times channels) [`decode_media`] decodes at once: 48,000 × 256,
+/// a little over two minutes of 48 kHz stereo, 49 MB of `f32`, so a whole decode's largest
+/// allocation stays under the 64 MiB one input may cause. Longer media streams
+/// (`load_media_streamed`) instead of decoding whole (AUD-17).
+pub const MAX_WHOLE_DECODE_SAMPLES: usize = 48_000 * 256;
 
 /// The audio module's cook settings (`audio-engine.settings.ron`), which the cook reads to pick
 /// a sound's codec and bitrate.
@@ -128,6 +139,11 @@ pub fn media_format(bytes: &[u8]) -> Result<StreamFormat, CodecError> {
     if !(1..=2).contains(&channels) || sample_rate == 0 {
         return Err(bad("media must have 1 or 2 channels and a sample rate"));
     }
+    if !(MIN_SOURCE_RATE..=MAX_SOURCE_RATE).contains(&sample_rate) {
+        return Err(bad(format!(
+            "the sample rate {sample_rate} Hz is outside 8 to 192 kHz"
+        )));
+    }
     let format = StreamFormat {
         codec,
         channels,
@@ -182,6 +198,11 @@ pub fn encode_media(
     if !(1..=2).contains(&channels) || sample_rate == 0 {
         return Err(bad("media must have 1 or 2 channels and a sample rate"));
     }
+    if !(MIN_SOURCE_RATE..=MAX_SOURCE_RATE).contains(&sample_rate) {
+        return Err(bad(format!(
+            "the sample rate {sample_rate} Hz is outside 8 to 192 kHz"
+        )));
+    }
     let frames = samples.len() / channels;
     let samples = &samples[..frames * channels];
     let mut out = header(codec, channels, sample_rate, frames as u64);
@@ -203,13 +224,16 @@ pub(crate) fn to_i16(s: f32) -> i16 {
     (s.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
-/// Decodes all of encoded media to interleaved f32, at the media's own rate.
+/// Decodes all of encoded media to interleaved f32, at the media's own rate. Media of more than
+/// [`MAX_WHOLE_DECODE_SAMPLES`] is refused (stream it instead), and Opus output grows as its
+/// packets decode rather than by the length the header declares (AUD-17).
 pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), CodecError> {
     let format = media_format(bytes)?;
     let total = usize::try_from(format.frames)
         .ok()
         .and_then(|f| f.checked_mul(format.channels))
-        .ok_or_else(|| bad("media too long to decode at once"))?;
+        .filter(|&n| n <= MAX_WHOLE_DECODE_SAMPLES)
+        .ok_or_else(|| bad("media too long to decode at once; stream it"))?;
     let data = media_data(bytes);
     let out = match format.codec {
         MediaCodec::Pcm16 => data
@@ -232,12 +256,26 @@ pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), CodecError
         }
         MediaCodec::Opus => {
             let mut stream = OpusStream::open(std::sync::Arc::from(bytes))?;
-            let mut out = vec![0.0; total];
-            let mut at = 0;
-            while at < total {
-                match stream.decode(&mut out[at..])? {
+            // A packet can be 3 bytes for 960 frames, so the declared length is not reserved up
+            // front: the output grows by what decodes, a second of packets at a time, its
+            // capacity doubling but never past `total`, so no allocation is over `total`.
+            let step = opus_media::FRAME_SAMPLES
+                * usize::from(opus_media::SEEK_INTERVAL)
+                * format.channels;
+            let mut out: Vec<f32> = Vec::new();
+            let mut buf = vec![0.0; step.min(total)];
+            while out.len() < total {
+                let room = (total - out.len()).min(buf.len());
+                match stream.decode(&mut buf[..room])? {
                     0 => return Err(bad("Opus media ended early")),
-                    n => at += n * format.channels,
+                    n => {
+                        let need = out.len() + n * format.channels;
+                        if need > out.capacity() {
+                            let grown = (2 * out.capacity()).max(step).max(need).min(total);
+                            out.reserve_exact(grown - out.len());
+                        }
+                        out.extend_from_slice(&buf[..n * format.channels]);
+                    }
                 }
             }
             out

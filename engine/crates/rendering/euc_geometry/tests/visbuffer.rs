@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use common::{neighbourhood_edge, Capture, Frame};
 use euc_geometry::{
-    build_meshlets, CullStats, CullingFeature, Meshlets, VisFrame, VIS_RASTER_LATE_PASS,
-    VIS_RASTER_PASS,
+    build_meshlets, CullStats, CullingFeature, InstanceCullData, InstanceCulling, Meshlets,
+    VisFrame, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
 };
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::test_scene::{uv_sphere, SharedScene};
@@ -694,4 +694,219 @@ fn draws_stay_inside_their_regions_when_the_records_overflow() {
             assert!(frame.cluster(cluster).is_some(), "cluster {cluster}");
         }
     }
+}
+
+/// GEOM-18: a record space bounded below what the scene could write keeps the culls producing
+/// the visibility buffer, inside its bound, and counts what it dropped.
+#[test]
+fn a_bounded_record_space_keeps_culling_and_counts_what_it_drops() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    // Four records a group: 192 bytes.
+    let bound = 3 * 4 * 16;
+    let culling = CullingFeature::new().with_record_bytes(bound);
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let r_device = rig.r.device().clone();
+    let meshes = rig.r.scene_mut().meshes_mut();
+    // 2,048 triangles: 16 records.
+    let mesh = meshes.upload(&r_device, &uv_sphere(0.5, 32, 32)).unwrap();
+    let sphere = meshes.single(mesh).unwrap();
+    rig.r
+        .scene_mut()
+        .spawn(InstanceDesc::new(sphere, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.frame(&view);
+    let s = rig.stats();
+    let frame = rig.records();
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    assert_eq!(frame.capacity, 4);
+    assert!(3 * frame.capacity as u64 * 16 <= bound);
+    assert_eq!(s.clusters, 16, "{s:?}");
+    assert_eq!(frame.groups[0].len(), 4);
+    assert_eq!(frame.dropped, [12, 0, 0]);
+    // Culling still made the ids; the renderer's unculled raster did not take over.
+    assert_eq!(rig.counter("produced"), 1);
+    assert_eq!(rig.counter("clusters"), 0);
+    assert!(rig
+        .capture
+        .read(&device, ViewId(0))
+        .ids()
+        .iter()
+        .any(|&id| id != 0));
+    // Unbounded, nothing is dropped.
+    let mut free = Rig::new(&device, PipelineKind::VisBuffer, CullingFeature::new());
+    let r_device = free.r.device().clone();
+    let meshes = free.r.scene_mut().meshes_mut();
+    let mesh = meshes.upload(&r_device, &uv_sphere(0.5, 32, 32)).unwrap();
+    let sphere = meshes.single(mesh).unwrap();
+    free.r
+        .scene_mut()
+        .spawn(InstanceDesc::new(sphere, at(0.0, 0.0, -3.0)))
+        .unwrap();
+    free.frame(&view);
+    assert_eq!(free.records().dropped, [0, 0, 0]);
+}
+
+/// A sphere drawn by meshlets with `lods` LODs (the finer ones 2,048, 512 and 128 triangles).
+fn meshlet_sphere(rig: &mut Rig, meshlets: &Meshlets, lods: usize) -> GeometryId {
+    let device = rig.r.device().clone();
+    let (finest, bounds) = build_meshlets(uv_sphere(0.5, 32, 32));
+    let meshes = rig.r.scene_mut().meshes_mut();
+    let mut handles = vec![(meshes.upload(&device, &finest).unwrap(), 0.0)];
+    for (k, (rings, segments)) in [(16, 16), (8, 8)].into_iter().take(lods - 1).enumerate() {
+        let mesh = meshes
+            .upload(&device, &uv_sphere(0.5, rings, segments))
+            .unwrap();
+        handles.push((mesh, [0.03, 0.1][k]));
+    }
+    let geometry = meshes.add_geometry(&handles).unwrap();
+    meshlets.register(geometry, &bounds).unwrap();
+    geometry
+}
+
+/// A row of meshlet spheres ahead of the camera.
+fn meshlet_row(rig: &mut Rig, geometry: GeometryId, count: usize) -> Vec<u32> {
+    let scene = rig.r.scene_mut();
+    (0..count)
+        .map(|i| {
+            let x = (i % 4) as f64 * 1.1 - 1.65;
+            let y = (i / 4) as f64 * 1.1 - 1.1;
+            let id = scene
+                .spawn(InstanceDesc::new(geometry, at(x, y, -4.5)))
+                .unwrap();
+            scene.slot(id).unwrap()
+        })
+        .collect()
+}
+
+fn sorted(frame: &VisFrame) -> Vec<(u32, u32, u32)> {
+    let mut all: Vec<_> = frame
+        .records()
+        .map(|r| (r.slot, r.first_index, r.triangles))
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// GEOM-17: with one workgroup a dispatch row, the meshlet cull's work spans many rows and
+/// keeps exactly the records one row keeps; past the items bound, instances stay on the
+/// instance path and are each still drawn once.
+#[test]
+fn the_meshlet_cull_spans_dispatch_rows_and_bounds_its_items() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let run = |limits: Option<(u32, Option<u64>)>| {
+        let meshlets = Meshlets::new();
+        let mut culling = CullingFeature::new().with_meshlets(meshlets.clone());
+        if let Some((rows, bytes)) = limits {
+            culling = culling.with_meshlet_limits(rows, bytes);
+        }
+        let reader = culling.meshlet_reader().unwrap();
+        let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+        let sphere = meshlet_sphere(&mut rig, &meshlets, 1);
+        let slots = meshlet_row(&mut rig, sphere, 12);
+        let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+        rig.frame(&view);
+        assert_eq!(device.take_validation_errors(), Vec::new());
+        let m = reader.read(&device, ViewId(0)).unwrap();
+        (rig, slots, m.stats)
+    };
+    let (one_row, slots, stats) = run(None);
+    let per = build_meshlets(uv_sphere(0.5, 32, 32)).1.len() as u32;
+    // Every meshlet of every instance was tested, across more than one workgroup.
+    assert_eq!(stats.tested, per * 12, "{stats:?}");
+    assert!(per * 12 > 2 * 64);
+    let (rows, _, row_stats) = run(Some((1, None)));
+    assert_eq!(row_stats, stats);
+    assert_eq!(sorted(&rows.records()), sorted(&one_row.records()));
+    // Room for five instances' entries: the other seven take the instance path at their LOD.
+    let (bounded, _, bounded_stats) = run(Some((1, Some(5 * 32))));
+    assert_eq!(culling_counter(&bounded, "meshlet.left_out"), 7);
+    assert_eq!(bounded_stats.tested, per * 5, "{bounded_stats:?}");
+    let frame = bounded.records();
+    let by = by_slot(&frame);
+    for (i, slot) in slots.iter().enumerate() {
+        let records = by.get(slot).map_or(0, Vec::len);
+        if i >= 5 {
+            assert_eq!(
+                by[slot],
+                expected(bounded.r.scene(), *slot, 0),
+                "slot {slot}"
+            );
+        } else {
+            assert!(records > 0, "slot {slot}");
+            assert!(records <= per as usize);
+        }
+    }
+    assert_eq!(culling_counter(&one_row, "meshlet.left_out"), 0);
+}
+
+/// GEOM-19: a meshlet geometry's instances keep their draw distance range and LOD bias under
+/// the visibility buffer. Past its range one draws nothing; one the instance cull picks past
+/// LOD 0 for is drawn once, from the instance cull at that LOD.
+#[test]
+fn meshlet_instances_keep_their_distance_range_and_lod_bias() {
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let meshlets = Meshlets::new();
+    let instance_culling = InstanceCulling::new();
+    let culling = CullingFeature::new()
+        .with_meshlets(meshlets.clone())
+        .with_instance_culling(instance_culling.clone());
+    let reader = culling.meshlet_reader().unwrap();
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let sphere = meshlet_sphere(&mut rig, &meshlets, 3);
+    let scene = rig.r.scene_mut();
+    let near = scene
+        .spawn(InstanceDesc::new(sphere, at(-0.6, 0.0, -2.0)))
+        .unwrap();
+    let far = scene
+        .spawn(InstanceDesc::new(sphere, at(0.6, 0.0, -2.0)))
+        .unwrap();
+    let (near_slot, far_slot) = (scene.slot(near).unwrap(), scene.slot(far).unwrap());
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    // Both close: both drawn by meshlets at LOD 0.
+    rig.frame(&view);
+    let by = by_slot(&rig.records());
+    assert!(by[&near_slot].iter().all(|r| r.lod == 0) && by[&far_slot].iter().all(|r| r.lod == 0));
+    let both = reader.read(&device, ViewId(0)).unwrap().stats.tested;
+    // A draw distance of 1 m: the second is past it and draws nothing.
+    instance_culling
+        .set(far, InstanceCullData::new(0.0, 1.0))
+        .unwrap();
+    rig.frame(&view);
+    let by = by_slot(&rig.records());
+    assert!(!by.contains_key(&far_slot), "{by:?}");
+    assert!(!by[&near_slot].is_empty());
+    let m = reader.read(&device, ViewId(0)).unwrap();
+    assert_eq!(m.stats.tested * 2, both, "{:?}", m.stats);
+    // A LOD bias of 8 picks the coarsest LOD: the instance cull draws its one record, and the
+    // meshlet cull tests none of its meshlets.
+    instance_culling
+        .set(far, InstanceCullData::new(8.0, 0.0))
+        .unwrap();
+    rig.frame(&view);
+    let frame = rig.records();
+    let by = by_slot(&frame);
+    assert_eq!(
+        by[&far_slot],
+        expected(rig.r.scene(), far_slot, 2),
+        "{by:?}"
+    );
+    assert!(by[&near_slot].iter().all(|r| r.lod == 0));
+    let m = reader.read(&device, ViewId(0)).unwrap();
+    assert_eq!(m.stats.tested * 2, both, "{:?}", m.stats);
+    // Both instances are in the ids, each from one cull.
+    let ids = rig.capture.read(&device, ViewId(0)).ids();
+    for slot in [near_slot, far_slot] {
+        assert!(
+            ids.iter().any(|&id| id & 0x0fff_ffff == slot + 1),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(device.take_validation_errors(), Vec::new());
 }
