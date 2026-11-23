@@ -15,7 +15,7 @@ use crate::graph::{MaterialDomain, ShadingModelId};
 use crate::material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
     standard_particle_material, standard_post_material, standard_terrain_material,
-    standard_ui_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
+    standard_ui_material, standard_volume_material, Material, MaterialInstance, MAX_INSTANCE_DEPTH,
 };
 use crate::params::{ParameterBlock, ParameterValue};
 use crate::runtime::PsoCook;
@@ -153,6 +153,10 @@ pub struct PermutationReport {
     /// registered (none in a `MaterialLibrary`, so 0 there).
     pub ui: u32,
     pub ui_budget: u32,
+    /// Volume-domain permutations: each volume material's combinations times the stages
+    /// registered (none in a `MaterialLibrary`, so 0 there).
+    pub volume: u32,
+    pub volume_budget: u32,
     /// Pipelines in the manifest, or `None` when it cannot be built (see `error`).
     pub pipelines: Option<u32>,
     /// Why the manifest cannot be built: a budget is exceeded or a graph does not compile.
@@ -179,7 +183,7 @@ impl MaterialLibrary {
     }
 
     /// A library with the standard opaque, masked, translucent, decal, particle, flipbook
-    /// particle, terrain, post-process and UI materials.
+    /// particle, terrain, post-process, UI and volume materials.
     pub fn standard(settings: MaterialSettings) -> Self {
         let mut library = Self::new(settings);
         let materials = [
@@ -196,6 +200,7 @@ impl MaterialLibrary {
             standard_terrain_material(),
             standard_post_material(),
             standard_ui_material(),
+            standard_volume_material(),
         ]);
         for material in materials {
             library.materials.insert(material.name.clone(), material);
@@ -407,9 +412,12 @@ impl MaterialLibrary {
             match material.graph.domain {
                 MaterialDomain::Decal => decal += count,
                 MaterialDomain::PostProcess => post += count,
-                // A library registers no particle or terrain stage and no UI target, so their
-                // modules cook nothing.
-                MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Ui => {}
+                // A library registers no particle, terrain or volume stage and no UI target, so
+                // their modules cook nothing.
+                MaterialDomain::Particle
+                | MaterialDomain::Terrain
+                | MaterialDomain::Ui
+                | MaterialDomain::Volume => {}
                 // Translucent permutations count against the Surface budget, as in the cook.
                 domain if domain.is_deferred() || domain == MaterialDomain::Translucent => {
                     surface += count
@@ -464,6 +472,8 @@ impl MaterialLibrary {
             post_budget: self.settings.post_permutation_budget,
             ui: 0,
             ui_budget: self.settings.ui_permutation_budget,
+            volume: 0,
+            volume_budget: self.settings.volume_permutation_budget,
             pipelines,
             error,
         }
@@ -472,14 +482,16 @@ impl MaterialLibrary {
 
 /// A module's permutations against `mat.max_permutations`: its static-switch combinations,
 /// times the two vertex paths for the surface domains. Decal, particle, terrain and
-/// post-process and UI modules have one vertex path each.
+/// post-process, UI and volume modules have one vertex path each (a volume module has none:
+/// it is a compute stage's).
 pub(crate) fn permutation_count(graph: &MaterialGraph) -> u32 {
     let paths = match graph.domain {
         MaterialDomain::Decal
         | MaterialDomain::Particle
         | MaterialDomain::Terrain
         | MaterialDomain::PostProcess
-        | MaterialDomain::Ui => 1,
+        | MaterialDomain::Ui
+        | MaterialDomain::Volume => 1,
         _ => VertexPath::BOTH.len() as u32,
     };
     switch_permutations(graph).len() as u32 * paths
@@ -508,6 +520,7 @@ fn is_pipeline_of(label: &str, material: &str) -> bool {
         ] | ["decal"]
             | ["post"]
             | ["ui", _]
+            | ["volume", _]
             | ["particle", _]
             | ["terrain", _]
     )

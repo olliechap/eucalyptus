@@ -1,0 +1,22 @@
+# A new `include_str!` names a file the scan does not read.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+/// Spins things.
+pub fn spin(speed: f32) -> f32 {
+    speed * 2.0
+}
+
+fn helper() -> u32 {
+    1
+}
+--- after
+/// Spins things.
+pub fn spin(speed: f32) -> f32 {
+    speed * 2.0
+}
+
+fn helper() -> u32 {
+    include_str!("words.txt").len() as u32
+}

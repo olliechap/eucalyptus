@@ -1,0 +1,14 @@
+# A file a changed `lib.rs` pulls in with `include!`, from a folder above.
+expect: public_api:euc_spin
+false_positives: 
+=== engine/crates/gameplay/euc_spin/src/lib.rs
+--- before
+include!("../gen/table.in");
+--- after
+include!("../gen/table.in");
+fn helper() {}
+=== engine/crates/gameplay/euc_spin/gen/table.in
+--- before
+pub const N: u32 = 1;
+--- after
+pub const N: u32 = 2;

@@ -11,7 +11,11 @@
 //! killed server.
 //!
 //! What a caller can make the server start is bounded. Process sessions count against the same
-//! cap as sessions in this process ([`MAX_SESSIONS`](crate::sessions::MAX_SESSIONS) together).
+//! cap as sessions in this process ([`MAX_SESSIONS`](crate::sessions::MAX_SESSIONS) together),
+//! which is per registry: `serve --http` makes one registry for each MCP session. Every child,
+//! live, warm or one of a UDP session's, also holds a place in one [`ChildBudget`] that every
+//! registry made from the same [`ProcessConfig`] shares, so the server as a whole runs at most
+//! [`MAX_CHILDREN`] (MCP-30).
 //! Warm children are kept for at most [`MAX_POOL_KEYS`] plugin and memory limit pairs: opening
 //! with one more pair stops the children of the pair used longest ago. Every tool call first
 //! stops the process sessions whose wall time has passed, so an idle session does not keep its
@@ -20,6 +24,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,6 +35,100 @@ use euc_reflect::settings::Values;
 use serde_json::{json, Value};
 
 use crate::sessions::{RecordedCall, SessionStore};
+
+/// The most session children one server runs at once, live, warm and UDP together, across every
+/// registry made from one [`ProcessConfig`] (MCP-30): a safety limit, like [`MAX_UDP_SESSIONS`].
+/// It fits eight live sessions, one UDP session's server and clients and 23 warm children.
+pub const MAX_CHILDREN: usize = 64;
+
+/// Places warm children may not take, kept for live sessions and a UDP session: eight live
+/// sessions and one UDP session's server and [`MAX_NET_CLIENTS`](crate::net_session::MAX_NET_CLIENTS)
+/// clients.
+const WARM_HEADROOM: usize =
+    crate::sessions::MAX_SESSIONS + 1 + crate::net_session::MAX_NET_CLIENTS as usize;
+
+/// The server-wide count of session children (MCP-30). Clones share the count. Each child holds
+/// a [`ChildPermit`] that gives its place back when the child is dropped.
+#[derive(Clone)]
+pub struct ChildBudget {
+    used: Arc<AtomicUsize>,
+    max: usize,
+}
+
+impl ChildBudget {
+    /// A budget of `max` children.
+    pub fn new(max: usize) -> Self {
+        Self {
+            used: Arc::default(),
+            max,
+        }
+    }
+
+    /// Children holding a place now.
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
+    pub fn max(&self) -> usize {
+        self.max
+    }
+
+    /// Takes `n` places, when the count stays at or under `limit` (never over the budget).
+    fn take_within(&self, n: usize, limit: usize) -> Option<ChildPermit> {
+        let limit = limit.min(self.max);
+        self.used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(n).filter(|&after| after <= limit)
+            })
+            .ok()
+            .map(|_| ChildPermit {
+                used: Arc::clone(&self.used),
+                n,
+            })
+    }
+
+    /// Takes `n` places, or says the server is full.
+    pub(crate) fn take(&self, n: usize) -> Result<ChildPermit, ToolError> {
+        self.take_within(n, self.max).ok_or_else(|| {
+            ToolError::failed(format!(
+                "the server runs {} of its {} session children (live, warm and UDP, across every \
+                 session on it), and this needs {n} more; close a session first",
+                self.used(),
+                self.max
+            ))
+        })
+    }
+
+    /// One place for a warm child, leaving room for live sessions and a UDP session.
+    fn take_warm(&self) -> Option<ChildPermit> {
+        self.take_within(1, self.max.saturating_sub(WARM_HEADROOM))
+    }
+}
+
+impl std::fmt::Debug for ChildBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChildBudget({}/{})", self.used(), self.max)
+    }
+}
+
+/// Two configs are equal when they share one count.
+impl PartialEq for ChildBudget {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.used, &other.used) && self.max == other.max
+    }
+}
+
+/// Places in a [`ChildBudget`], given back on drop.
+pub(crate) struct ChildPermit {
+    used: Arc<AtomicUsize>,
+    n: usize,
+}
+
+impl Drop for ChildPermit {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.n, Ordering::AcqRel);
+    }
+}
 
 /// How process sessions start and what limits they get, from the project's `mcp.*` values.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +153,8 @@ pub struct ProcessConfig {
     /// UDP networked sessions open at once (`mcp.netsim_udp_max_sessions`), at most
     /// [`MAX_UDP_SESSIONS`].
     pub udp_max_sessions: usize,
+    /// The children every registry made from this config (and its clones) shares (MCP-30).
+    pub budget: ChildBudget,
 }
 
 /// The most networked sessions over UDP one server runs at once (MCP-23, C17): a safety limit
@@ -91,6 +192,7 @@ impl ProcessConfig {
                 MAX_UDP_SESSIONS as u64,
                 MAX_UDP_SESSIONS as u64,
             ) as usize,
+            budget: ChildBudget::new(MAX_CHILDREN),
         }
     }
 
@@ -123,12 +225,33 @@ pub(crate) type PoolKey = (Option<PathBuf>, u64);
 
 /// One `eucalyptus-session` child, started by the shared launcher (MCP-23, PR 2 layering
 /// addendum L1, L3), with its answers read as tool results.
-pub(crate) struct Child(euc_verify_scenes::process::Child);
+/// It holds its place in the server's [`ChildBudget`] until it is dropped.
+pub(crate) struct Child(
+    euc_verify_scenes::process::Child,
+    // Declared after the child, so the child is stopped before its place is given back.
+    #[allow(dead_code)] ChildPermit,
+);
 
 impl Child {
+    /// A child for a live session, when the budget has room.
     pub(crate) fn spawn(config: &ProcessConfig, key: &PoolKey) -> Result<Self, ToolError> {
+        let permit = config.budget.take(1)?;
+        Self::spawn_with(config, key, permit)
+    }
+
+    /// A warm child, when the budget has room beyond what live and UDP sessions are kept.
+    fn spawn_warm(config: &ProcessConfig, key: &PoolKey) -> Option<Result<Self, ToolError>> {
+        let permit = config.budget.take_warm()?;
+        Some(Self::spawn_with(config, key, permit))
+    }
+
+    fn spawn_with(
+        config: &ProcessConfig,
+        key: &PoolKey,
+        permit: ChildPermit,
+    ) -> Result<Self, ToolError> {
         euc_verify_scenes::process::Child::spawn(&config.launcher(), key.0.as_deref(), key.1)
-            .map(Self)
+            .map(|child| Self(child, permit))
             .map_err(ToolError::failed)
     }
 
@@ -448,12 +571,14 @@ impl ProcessSessions {
     /// Starts children until `key`'s pool holds `pool_size`.
     fn fill(&mut self, key: &PoolKey) {
         while self.pool(key).len() < self.config.pool_size {
-            match Child::spawn(&self.config, key) {
-                Ok(child) => self.pool(key).push_back(child),
-                Err(err) => {
+            match Child::spawn_warm(&self.config, key) {
+                Some(Ok(child)) => self.pool(key).push_back(child),
+                Some(Err(err)) => {
                     eprintln!("eucalyptus-mcp: warm session not started: {err}");
                     break;
                 }
+                // The server-wide budget keeps the rest for live sessions.
+                None => break,
             }
         }
     }

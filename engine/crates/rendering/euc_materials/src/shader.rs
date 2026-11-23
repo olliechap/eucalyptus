@@ -41,6 +41,7 @@ use crate::terrain::{terrain_module, TerrainStage};
 use crate::ui::{
     ui_depth_layout_desc, ui_globals_layout_desc, ui_instance_layout, ui_textures_layout_desc,
 };
+use crate::volume::{volume_module, VolumeStage};
 
 /// The surface helpers every material module shares: the surface and output structs, normal
 /// unpacking and perturbation, the view direction and the debug bin colour.
@@ -87,6 +88,8 @@ struct MaterialOutput {
     occlusion: f32,
     // Terrain domain: how high the layer stands at the point, 0 to 1.
     height: f32,
+    // Volume domain: the medium's extinction per metre.
+    density: f32,
 };
 
 fn mat_unpack_normal(texel: vec3<f32>, strength: f32) -> vec3<f32> {
@@ -1127,6 +1130,91 @@ fn fs_material_ui(in: MatUiVsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The volume domain's template (MAT-16). A Volume material says what a medium is at one point
+/// (`evaluate_material(s)`); the caller's [`crate::VolumeStage`] owns the compute entry, calls
+/// `mat_volume_medium` where it needs and may march with `mat_volume_begin` and
+/// `mat_volume_add`. [`crate::volume::twin`] is this text on the CPU; keep the two the same.
+pub const VOLUME_TEMPLATE_WGSL: &str = r#"
+// Below this density a step is treated as empty of extinction.
+const VOLUME_MIN_DENSITY: f32 = 1e-6;
+
+// What the medium is at one point.
+struct MatVolumeMedium {
+    // Extinction per metre.
+    density: f32,
+    // Single-scattering albedo: the share of what it takes out that it scatters, per channel.
+    albedo: vec3<f32>,
+    // Radiance given off per metre.
+    emission: vec3<f32>,
+};
+
+// The material at `world` (the view's world space) at `time` seconds, each output kept in its
+// range. A compute stage has no screen differences: they are zero, and samples take the finest
+// level.
+fn mat_volume_medium(world: vec3<f32>, time: f32) -> MatVolumeMedium {
+    var s: SurfaceContext;
+    s.uv = world.xz;
+    s.uv1 = world.xz;
+    s.world_position = world;
+    s.normal = vec3<f32>(0.0, 1.0, 0.0);
+    s.view_dir = mat_view_dir(world);
+    s.time = time;
+    s.uv_dx = vec2<f32>(0.0);
+    s.uv_dy = vec2<f32>(0.0);
+    s.uv1_dx = vec2<f32>(0.0);
+    s.uv1_dy = vec2<f32>(0.0);
+    s.world_dx = vec3<f32>(0.0);
+    s.world_dy = vec3<f32>(0.0);
+    s.color = vec4<f32>(1.0);
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    let m = evaluate_material(s);
+    var out: MatVolumeMedium;
+    out.density = max(m.density, 0.0);
+    out.albedo = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    out.emission = max(m.emissive, vec3<f32>(0.0));
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        out.albedo = mat_bin_color(u_mat.header.z);
+    }
+    return out;
+}
+
+// How much light gets through `step_m` metres of a medium of `density`.
+fn mat_volume_transmittance(density: f32, step_m: f32) -> f32 {
+    return exp(-density * max(step_m, 0.0));
+}
+
+// A march front to back from the eye: the light from the media so far that reaches the start,
+// and how much of what lies beyond still gets through.
+struct MatVolumeIntegration {
+    radiance: vec3<f32>,
+    transmittance: f32,
+};
+
+fn mat_volume_begin() -> MatVolumeIntegration {
+    var out: MatVolumeIntegration;
+    out.radiance = vec3<f32>(0.0);
+    out.transmittance = 1.0;
+    return out;
+}
+
+// One step of `step_m` metres through `medium`, lit by `light` (the light arriving at the step
+// times the phase function, per unit of scattering). The source (in-scatter and emission) is
+// integrated exactly for a medium constant over the step.
+fn mat_volume_add(acc: ptr<function, MatVolumeIntegration>, medium: MatVolumeMedium, light: vec3<f32>, step_m: f32) {
+    let step = max(step_m, 0.0);
+    let t = mat_volume_transmittance(medium.density, step);
+    let source = medium.albedo * medium.density * light + medium.emission;
+    var through = source * step;
+    if (medium.density > VOLUME_MIN_DENSITY) {
+        through = source * (1.0 - t) / medium.density;
+    }
+    (*acc).radiance += (*acc).transmittance * through;
+    (*acc).transmittance *= t;
+}
+"#;
+
 /// The renderer's G-buffer formats, in colour-target order.
 pub const GBUFFER_FORMATS: [Format; 5] = [
     Format::Rgba8UnormSrgb,
@@ -1234,6 +1322,17 @@ pub fn material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
         ));
     }
     BindGroupLayoutDesc::new("materials.instance", entries)
+}
+
+/// Group 3 of a volume module's compute pipelines: [`material_layout_desc`] with every binding
+/// visible to every stage, so a compute stage can read the instance.
+pub fn volume_material_layout_desc(layout: &ParameterLayout) -> BindGroupLayoutDesc {
+    let mut desc = material_layout_desc(layout);
+    desc.label = "materials.volume_instance".into();
+    for entry in &mut desc.entries {
+        entry.visibility = ShaderStages::ALL;
+    }
+    desc
 }
 
 /// The renderer's vertex layouts: position, normal, UV; static adds the tangent, skinned adds
@@ -1536,6 +1635,34 @@ pub fn post_pipeline(label: &str, compiled: &CompiledGraph, scene: &SceneLayouts
                 post_inputs_layout_desc(),
                 post_frame_layout_desc(),
                 material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// One Volume module's compute pipeline for a stage, labelled `materials.<label>.volume.<stage>`:
+/// the stage's entry. Groups: the view, the stage's data, the stage's inputs, the material
+/// instance.
+pub fn volume_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &VolumeStage,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let (_, hash) = volume_module(compiled, stage);
+    PsoRecord::new(
+        format!("materials.{label}.volume.{}", stage.name),
+        PipelineSpec::Compute {
+            shader: ShaderStageRef {
+                bytecode: hash,
+                entry: stage.entry.clone(),
+            },
+            layouts: vec![
+                scene.view.clone(),
+                stage.layout.clone(),
+                stage.inputs_layout.clone(),
+                volume_material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,
         },

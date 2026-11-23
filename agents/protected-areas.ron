@@ -62,5 +62,15 @@
             owners: ["qa-lead"],
             why: "The pre-merge and nightly pipelines and build profiles: what `xtask ci` checks and how shipping builds are made.",
         ),
+        (
+            path: "agents/protected-areas.ron",
+            owners: ["architect"],
+            why: "This map: which paths need which owner. Changing it changes who approves what.",
+        ),
+        (
+            path: "agents/people.ron",
+            owners: ["architect"],
+            why: "Who holds each role that approves a gate.",
+        ),
     ],
 )

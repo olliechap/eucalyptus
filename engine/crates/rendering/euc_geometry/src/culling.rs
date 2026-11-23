@@ -1581,6 +1581,8 @@ impl RenderFeature for CullingFeature {
     /// visibility buffer feature classifies them ([`euc_renderer::visbuffer`]'s producers).
     fn uses(&self) -> Vec<ResourceUse> {
         vec![
+            // Each main view's HZB history, which the impostor feature's GPU cull reads.
+            ResourceUse::creates(HZB),
             ResourceUse::creates(VIS_IDS),
             ResourceUse::creates(VIS_CLUSTERS),
             ResourceUse::new(

@@ -30,6 +30,8 @@ thiserror = { workspace = true }
 # The tests drive a registry.
 euc_agent_surface = { path = ".", features = ["host"] }
 getrandom = { workspace = true }
+# Counts the largest allocation while a large resource is read in pages (MCP-31).
+euc_memory = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

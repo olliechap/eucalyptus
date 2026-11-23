@@ -53,8 +53,8 @@ pub use approval::{
 };
 pub use content::{ContentAgent, ContentScene, CONTENT_AGENTS, CONTENT_LABEL};
 pub use gates::{
-    gates_changed, gates_note, required_gates, review_gates, ApprovalGate, ChangeSet, FileChange,
-    GateKind,
+    change_digest, gates_changed, gates_note, required_gates, review_change, review_gates,
+    ApprovalGate, ChangeSet, FileChange, GateKind, GateReview, NEST_MAX, SCAN_MAX_BYTES,
 };
 pub use harness::{
     find_program, task_prompt, ConfigFormat, Harness, BUILD_ARGS, HARNESSES, SERVER_ARGS,

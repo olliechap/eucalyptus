@@ -6,10 +6,14 @@
 //! (`mcp.resource_store_max_mb`); storing past it drops the resources stored or read longest
 //! ago. A store on disk keeps each resource in a file of its own under one directory, which it
 //! empties when opened and removes when the last handle drops, so resources live as long as the
-//! server that made them.
+//! server that made them. Each file is named by its kind and hash, so two kinds with one hash
+//! never share a file, and a page is read by seeking to it, never by reading the whole file
+//! (MCP-31). A live store holds a lock on its directory's [`LOCK_FILE`], so another server's
+//! [`Resources::sweep_stale`] never removes it.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -21,6 +25,8 @@ pub const DEFAULT_INLINE_MAX_BYTES: usize = 32 * 1024;
 pub const DEFAULT_STORE_MAX_MB: u64 = 8192;
 /// The directory under a project root that holds each server's store, one directory each.
 pub const RESOURCE_DIR: &str = ".eucalyptus/resources";
+/// The file in a store's directory that a live store holds locked (MCP-31).
+pub const LOCK_FILE: &str = ".lock";
 
 /// One stored resource.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +74,8 @@ struct Entry {
 struct Store {
     /// Where the files go; `None` keeps the bytes in memory.
     dir: Option<PathBuf>,
+    /// The store's [`LOCK_FILE`], held locked while the store lives.
+    _lock: Option<fs::File>,
     max_bytes: u64,
     entries: BTreeMap<String, Entry>,
     total: u64,
@@ -83,9 +91,12 @@ impl Drop for Store {
 }
 
 impl Store {
+    /// `euc://<kind>/<hash>`'s file: the kind, hex-encoded so any kind is a safe and distinct
+    /// name, then the hash. Not the URI's last segment alone, which two kinds can share.
     fn file(&self, uri: &str) -> Option<PathBuf> {
-        let id = uri.rsplit('/').next()?;
-        Some(self.dir.as_ref()?.join(id))
+        let (kind, hash) = uri.strip_prefix(RESOURCE_SCHEME)?.rsplit_once('/')?;
+        let kind: String = kind.bytes().map(|b| format!("{b:02x}")).collect();
+        Some(self.dir.as_ref()?.join(format!("{kind}-{hash}")))
     }
 
     fn tick(&mut self) -> u64 {
@@ -117,11 +128,25 @@ impl Store {
         }
     }
 
-    fn bytes(&self, uri: &str) -> Option<Arc<Vec<u8>>> {
+    /// Up to `len` bytes of `uri` from `offset`, and its size. A file is read by seeking to
+    /// the range, so a page costs a page however large the resource (MCP-31).
+    fn range(&self, uri: &str, offset: u64, len: usize) -> Option<(Vec<u8>, u64)> {
         let entry = self.entries.get(uri)?;
+        let total = entry.info.bytes;
+        let start = offset.min(total);
+        let take = (total - start).min(len as u64) as usize;
         match &entry.data {
-            Some(data) => Some(data.clone()),
-            None => fs::read(self.file(uri)?).ok().map(Arc::new),
+            Some(data) => {
+                let start = start as usize;
+                Some((data[start..start + take].to_vec(), total))
+            }
+            None => {
+                let mut file = fs::File::open(self.file(uri)?).ok()?;
+                file.seek(SeekFrom::Start(start)).ok()?;
+                let mut bytes = Vec::with_capacity(take);
+                file.take(take as u64).read_to_end(&mut bytes).ok()?;
+                (bytes.len() == take).then_some((bytes, total))
+            }
         }
     }
 }
@@ -136,18 +161,30 @@ pub struct Resources {
 impl Resources {
     /// A store that keeps its resources in memory, holding at most `max_bytes`.
     pub fn in_memory(max_bytes: u64) -> Self {
-        Self::with_dir(None, max_bytes)
+        Self::with_dir(None, None, max_bytes)
     }
 
-    /// A store in `dir`, which it empties now and removes when the last handle drops.
+    /// A store in `dir`, which it empties now and removes when the last handle drops. It holds
+    /// `dir`'s [`LOCK_FILE`] locked while it lives; a `dir` another live store holds is refused.
     pub fn on_disk(dir: PathBuf, max_bytes: u64) -> Result<Self, ResourceError> {
+        let io = |err: std::io::Error| ResourceError::Io(err.to_string());
+        if held(&dir) {
+            return Err(ResourceError::Io(format!(
+                "{} is another live store's",
+                dir.display()
+            )));
+        }
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).map_err(|err| ResourceError::Io(err.to_string()))?;
-        Ok(Self::with_dir(Some(dir), max_bytes))
+        fs::create_dir_all(&dir).map_err(io)?;
+        let lock = fs::File::create(dir.join(LOCK_FILE)).map_err(io)?;
+        lock.try_lock()
+            .map_err(|err| ResourceError::Io(err.to_string()))?;
+        Ok(Self::with_dir(Some(dir), Some(lock), max_bytes))
     }
 
     /// Removes the stores under `base` (such as a project's [`RESOURCE_DIR`]) that servers
-    /// left there more than a day ago, after a crash.
+    /// left there more than a day ago, after a crash. A store whose [`LOCK_FILE`] is held is
+    /// live, however old, and stays (MCP-31).
     pub fn sweep_stale(base: &Path) {
         let Ok(entries) = fs::read_dir(base) else {
             return;
@@ -160,16 +197,17 @@ impl Resources {
                 .ok()
                 .and_then(|time| time.elapsed().ok())
                 .is_some_and(|age| age > day);
-            if stale {
+            if stale && !held(&entry.path()) {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
     }
 
-    fn with_dir(dir: Option<PathBuf>, max_bytes: u64) -> Self {
+    fn with_dir(dir: Option<PathBuf>, lock: Option<fs::File>, max_bytes: u64) -> Self {
         Self {
             store: Arc::new(Mutex::new(Store {
                 dir,
+                _lock: lock,
                 max_bytes,
                 entries: BTreeMap::new(),
                 total: 0,
@@ -257,13 +295,11 @@ impl Resources {
     pub fn read_range(&self, uri: &str, offset: u64, len: usize) -> Option<(Vec<u8>, u64)> {
         let mut store = self.lock();
         let used = store.tick();
-        let data = store.bytes(uri)?;
+        let page = store.range(uri, offset, len)?;
         if let Some(entry) = store.entries.get_mut(uri) {
             entry.used = used;
         }
-        let start = (offset as usize).min(data.len());
-        let end = start.saturating_add(len).min(data.len());
-        Some((data[start..end].to_vec(), data.len() as u64))
+        Some(page)
     }
 
     /// Every resource, most recently stored or read first.
@@ -285,6 +321,15 @@ impl Resources {
     pub fn max_bytes(&self) -> u64 {
         self.lock().max_bytes
     }
+}
+
+/// Whether `dir`'s [`LOCK_FILE`] is locked by a live store. A directory with no lock file, or
+/// one the platform cannot lock, is not held.
+fn held(dir: &Path) -> bool {
+    let Ok(file) = fs::File::open(dir.join(LOCK_FILE)) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
 #[cfg(test)]
@@ -345,9 +390,55 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("euc-resources-{}", std::process::id()));
         let store = Resources::on_disk(dir.clone(), 1 << 20).unwrap();
         let info = store.put("frame", "f", "image/png", &[7; 300]).unwrap();
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // The resource and the lock file.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         assert_eq!(store.read(&info.uri).unwrap(), vec![7; 300]);
         drop(store);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn two_kinds_with_one_hash_keep_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("euc-resources-kinds-{}", std::process::id()));
+        let store = Resources::on_disk(dir.clone(), 1 << 20).unwrap();
+        let a = store.put("result", "a", "text/plain", b"same").unwrap();
+        let b = store.put("trace", "b", "text/plain", b"same").unwrap();
+        assert_ne!(a.uri, b.uri);
+        // Dropping one leaves the other readable.
+        store.lock().remove(&a.uri);
+        assert_eq!(store.read(&b.uri).unwrap(), b"same");
+        drop(store);
+        assert!(!dir.exists());
+    }
+
+    // Ages a directory by opening it, which Windows does not allow.
+    #[cfg(unix)]
+    #[test]
+    fn a_live_store_survives_another_servers_sweep() {
+        let base = std::env::temp_dir().join(format!("euc-resources-sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let first = Resources::on_disk(base.join("1"), 1 << 20).unwrap();
+        let info = first.put("result", "a", "text/plain", b"kept").unwrap();
+        // A store left by a crashed server: no lock is held.
+        fs::create_dir_all(base.join("crashed")).unwrap();
+        fs::write(base.join("crashed").join(LOCK_FILE), b"").unwrap();
+        // Age both past the sweep's day: set them to the epoch.
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(24 * 3600);
+        for name in ["1", "crashed"] {
+            fs::File::open(base.join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // A second store in the same directory sweeps as it opens.
+        Resources::sweep_stale(&base);
+        let second = Resources::on_disk(base.join("2"), 1 << 20).unwrap();
+        assert!(!base.join("crashed").exists(), "the crashed store is swept");
+        assert_eq!(first.read(&info.uri).unwrap(), b"kept");
+        // A store cannot take a live store's directory.
+        assert!(Resources::on_disk(base.join("1"), 1 << 20).is_err());
+        assert_eq!(first.read(&info.uri).unwrap(), b"kept");
+        drop((first, second));
+        let _ = fs::remove_dir_all(&base);
     }
 }

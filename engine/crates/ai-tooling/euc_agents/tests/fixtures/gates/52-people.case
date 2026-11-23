@@ -1,0 +1,8 @@
+# Who holds which role.
+expect: protected:agents/people.ron
+false_positives: 
+=== agents/people.ron
+--- before
+(people: [])
+--- after
+(people: [(name: "x", roles: ["architect"])])

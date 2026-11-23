@@ -47,13 +47,15 @@
   G-buffer as camera-facing quads that blend the three frames around the view with depth
   parallax; `geo.imposters` live.
 - Impostor shadows (GEOM-22, review): shadow views draw each placement's depth with the same
-  frames and coverage, biased in shadow texels; `geo.imposter_shadows` live. GPU culling at
-  volume and the instance switch are GEOM-23 and GEOM-24.
+  frames and coverage, biased in shadow texels; `geo.imposter_shadows` live.
+- Impostor placements culled on the GPU (GEOM-23, review): groups of 256 placements or more
+  live in a pool written when they change; each view culls it in a compute pass (frustum, range,
+  last frame's HZB) into one indirect draw per impostor. The instance switch is GEOM-24.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), GPU culling of impostor placements (GEOM-23), impostors for placed instances (GEOM-24), the
+  raster, streamed pages, per-cell instance ranges (GEOM-09), impostors for placed instances (GEOM-24), the
   other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
 
 ## Work packages
@@ -1527,14 +1529,170 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-22, GEOM-15 | todo |
+| P4 | M | GEOM-22, GEOM-15 | review |
 
-**Scope.** Split from GEOM-22. GEOM-16 culls every placement per view on the CPU and writes the
-visible ones each frame, which holds for HLOD (thousands) and not for foliage (millions): the
-placements of a group live in a GPU buffer written when the group changes, a compute pass per
-view (main and shadow) culls them against the frustum (and the HZB in main views, as the
-instance cull does) and writes per-impostor indirect draws, as GEOM-15's batching does for
-instances. The CPU path stays for small groups; a test draws the same image both ways.
+**Goal.** Impostor placements at foliage volume cost no CPU time per placement per frame: a
+large group's placements live in a GPU pool written only when the group changes, and every
+view (main and shadow) culls them in a compute pass against its frustum, the group's range and,
+in main views, last frame's HZB, writing one indirect draw per impostor. Small groups (HLOD's)
+keep the CPU path, and both paths draw the same image.
+
+**Read first.** Module spec: Imposters, GEO-D7, "Instancing at 50M placed objects". GEOM-15
+(the batcher: one indirect draw per key, written on the GPU), GEOM-16 and GEOM-22 above, and
+TERR-18 (`docs/game-engine/build/world/terrain-foliage.md`, its Built paragraph: 750 impostor
+groups and 2,138,724 instances in `forest_dense(16)`). `euc_geometry/src/impostor.rs` (the
+table, the CPU cull in `build`, the pass, the shader); `euc_geometry/src/culling.rs` (the HZB
+history texture, `OCCLUSION_WGSL`, the per-view stats reader); `euc_renderer/src/feature.rs`
+(`ResourceUse::creates` and how features are ordered); `euc_renderer/src/graph.rs`
+(`history_texture`, `BufferRead::Indirect`); `euc_rhi` `draw_indirect`. Callers:
+`euc_terrain_render/src/foliage.rs` and `euc_world_render/src/proxies.rs`.
+
+**Change.**
+- `euc_geometry/src/impostor.rs`: the pool, the per-frame segment table, the cull pass, the
+  pool-reading draw pipelines, the stats reader; the shader split so both paths share one
+  vertex body and both fragment stages.
+- `euc_geometry/src/culling.rs`: `uses` declares that the feature creates the HZB, so a
+  feature that reads it builds after.
+- `euc_geometry/src/lib.rs`: exports.
+- `euc_geometry/tests/impostor.rs`: the tests below.
+
+**API.**
+
+```rust
+// euc_geometry::impostor
+/// Groups with at least this many placements are culled on the GPU by default.
+pub const GPU_CULL_MIN_PLACEMENTS: u32 = 256;
+pub const IMPOSTOR_CULL_PASS: &str = "geometry.impostors.cull";
+impl ImpostorFeature {
+    /// Groups of at least `placements` placements go to the GPU pool; 0 is every group,
+    /// `u32::MAX` none (the CPU path alone).
+    pub fn with_gpu_cull_min(self, placements: u32) -> Self;
+    /// No HZB test in the GPU cull. For tests and tools.
+    pub fn without_occlusion(self) -> Self;
+    #[doc(hidden)] pub fn with_pool_entries(self, entries: u32) -> Self; // a lower bound, for tests
+    pub fn gpu_stats(&self) -> ImpostorStatsReader;
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImpostorCullStats {
+    pub tested: u32, pub frustum_culled: u32, pub distance_culled: u32,
+    pub occlusion_culled: u32, pub drawn: u32,
+}
+#[derive(Clone, Default)]
+pub struct ImpostorStatsReader;
+impl ImpostorStatsReader {
+    pub fn read(&self, device: &Device, view: ViewId) -> Option<ImpostorCullStats>;
+}
+pub struct ImpostorCounters { /* + */ pub gpu_placements: u64, pub gpu_group_uploads: u64,
+    pub gpu_overflow: u64 }
+```
+
+**Steps.**
+1. The table gives every group a version that `set_group` and `remove` (of an impostor it
+   places) bump; opacity and range are not in the pool and need no upload.
+2. `prepare`: a group of at least the minimum, whose impostors are all uploaded, is resident in
+   the pool: its placements sorted by impostor into runs (segments), each placement 48 bytes
+   (bounds' centre from the group's origin, world radius; rotation; scale and its segment's
+   slot). A range of the pool is allocated first fit from a free list; a freed range is zeroed
+   (segment 0, never drawn). A changed group is freed and allocated again. The pool grows by
+   doubling and is written again whole when it grows; a group that would take it past the
+   device's storage binding stays on the CPU path (`gpu_overflow`).
+3. Each frame `prepare` writes the segment table, 32 bytes a segment slot: the group's origin
+   from the scene origin (f64 on the CPU, then f32), its opacity, its range and flags (drawn
+   in shadow views, in orthographic main views, distance tested), and the dense index of its
+   impostor among those with resident placements; each such impostor gets a region of the
+   per-view visible list as long as its resident placements. No CPU work per placement.
+4. `build`, per view with resident placements: graph buffers `geometry.impostors.args` (16
+   bytes an impostor: a non-indexed indirect draw) and `geometry.impostors.visible` (4 bytes a
+   resident placement); `IMPOSTOR_CULL_PASS` at `PreDepth` sets each draw to 0 vertices from
+   six times its region's start, then one thread a pool entry: its segment drawn at all in this
+   view, the frustum, the range (main perspective views), last frame's HZB with last frame's
+   view-projection (main views, with `geometry.hzb` from the culling feature, `OCCLUSION_WGSL`);
+   a kept placement adds six vertices to its impostor's draw and writes its pool index at the
+   place the old count gives. Dispatched in rows of at most 65,535 workgroups.
+5. The draw: one vertex body for both paths, which reads the placement once (from the CPU
+   path's per-frame records, or from the visible list, the pool and the segment table) and
+   hands it to the fragment stages as flat values, so the G-buffer and shadow stages are the
+   same for both. Each draw is non-instanced (six vertices a placement, the placement is
+   `vertex_index / 6`), so an indirect draw needs no first instance. The CPU path's centre is
+   worked out the same way (from the group's origin, then the offset in f32), so both give the
+   same floats.
+6. The culling feature declares `creates(HZB)`; the impostor feature reads it at `PreDepth`,
+   so it builds after. Without the culling feature there is no HZB test.
+
+**Tests** (`tests/impostor.rs`, lavapipe; numbers, no goldens).
+- `gpu_and_cpu_paths_draw_the_same_image`: a 400-placement field of two impostors (sphere and
+  hemisphere layouts), each placement turned and scaled its own way, and a 200-placement field
+  ranged from 20 m to 45 m: the lit image of a main view, and a shadow view's depth, byte for
+  byte equal on the GPU path and on the CPU path.
+- `the_gpu_cull_keeps_what_the_cpu_cull_keeps`: the GPU stats of one frame against the CPU
+  path's counters (drawn, frustum culled, distance culled) in a main view and a shadow view (the
+  ranged group without shadows is not tested there); an orthographic main view tests no ranged
+  group; a group faded to 0 is not tested and writes nothing.
+- `occluded_placements_are_not_drawn`: with the culling feature, 60 placements behind a wall
+  are all occlusion culled by frame 3 and the image is the wall's; `without_occlusion` draws
+  all 60 (hidden by depth) and counts none.
+- `the_pool_is_written_only_when_groups_change`: frames, fades and ranges write nothing; new
+  placements write that group alone; a removed group leaves the pool, a group that grows past
+  the minimum joins it, a group that falls below it leaves; removing an impostor rewrites the
+  groups that place it.
+- `a_group_past_the_pools_bound_stays_on_the_cpu_path` (`with_pool_entries`), and joins the
+  pool once room is freed.
+- `a_forest_of_placements_culls_on_the_gpu`: 100 groups of 1,000 placements, ranged as
+  foliage's: the GPU's counts against the CPU path's.
+- Unit tests: the pool's ranges are reused first fit and joined, and segment flags follow the
+  CPU path's rules. The GEOM-16 and GEOM-22 tests pass unchanged on the reworked shader.
+
+**Settings.** None. The GPU cull is always used for groups at or past the minimum.
+
+**Done when.** `cargo test -p euc_geometry`, `cargo test -p euc_terrain_render`,
+`cargo test -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** No per-placement CPU work per frame on the GPU path; both paths give the same image;
+shadow views keep the CPU path's rules (a ranged group without shadows casts nothing); the
+draw contract works without `indirect_first_instance`; a group past the binding falls back.
+
+**Built (review).** As the Steps above, in `euc_geometry::impostor`. Measured on lavapipe: the
+GPU path's image of 600 placements over two impostors (7,172 pixels of impostors) and its shadow
+depth (2,238 texels) are byte for byte the CPU path's; in that main view the GPU cull tests 600,
+culls 349 by the frustum and 27 by range and draws 224, exactly the CPU path's counts; behind a
+wall all 60 placements are occlusion culled from frame 3; 100,000 placements in 100 ranged
+groups cull to 14,224 drawn with the CPU path's counts.
+- Provisional on: GEOM-22 (review); GEOM-15 (done).
+- **A pool written per group, not per frame.** A group's placements are written into the pool
+  when it is set and only then; each frame the CPU writes one 32-byte segment per (group,
+  impostor) run (the group's origin from the scene origin, opacity, range, flags) and nothing
+  per placement. Fades and ranges are segment fields, so HLOD fades and foliage's range changes
+  cost no upload. Freed ranges are zeroed and reused first fit; the pool grows by doubling and
+  is written again whole only then.
+- **Centres from the group's origin.** Pool entries hold centres in f32 from the group's first
+  placement, and the segment adds the group's origin from the scene origin (worked out in f64);
+  the CPU path now computes its centres the same way, which is why both paths give identical
+  floats and images, and why an origin shift (WPART-07) needs no pool write.
+- **Non-instanced indirect draws.** Each draw is six vertices a placement from six times its
+  region's start, so the GPU path needs no `indirect_first_instance` (only compute); both paths
+  use this form, and the placement is read once in the vertex stage and handed to the fragment
+  stages as flat values, so the G-buffer and shadow stages are one code for both.
+- **Regions sized exactly.** Each impostor's region of the per-view visible list is as long as
+  its pooled placements (4 bytes each), so the cull cannot overflow and needs no count buffer;
+  a draw's vertex count is the atomic it appends with.
+- **The HZB is the culling feature's,** last frame's, tested with last frame's view-projection
+  (`OCCLUSION_WGSL`); the culling feature now declares `creates(HZB)` and the impostor feature
+  reads it, so it builds after. There is no second pass: a placement that comes out from behind
+  an occluder is drawn a frame late (as the instance cull without `geo.two_pass_occlusion`).
+  Impostors are far objects, where that frame is rarely seen.
+- **The CPU path stays for groups under 256 placements** (`GPU_CULL_MIN_PLACEMENTS`), which
+  keeps HLOD's groups as they were; a group past the device's storage binding stays on it too
+  (`impostor.gpu_overflow`). On an adapter without compute every group stays on it.
+- **Counts.** The CPU path's counters keep their meaning (CPU path only); the GPU cull's per
+  view come back through `gpu_stats`, as `CullStatsReader` does for the instance cull.
+
+Still open:
+- The GPU cull runs a thread per pooled placement in every view, shadow views included; per-cell
+  ranges of the pool (as GEOM-09 for instances) would make it follow the visible cells.
+- No late pass for disoccluded placements (a frame late, above).
+- Person check: run `tests/impostor.rs` on real GPU hardware (the byte-for-byte comparison
+  assumes correctly rounded float adds, which Vulkan requires).
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 ### GEOM-24 GPU scene instances drawn as their impostor past an impostor distance
 
