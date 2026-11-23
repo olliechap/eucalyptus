@@ -25,8 +25,10 @@
   (POST-09, review). Post-process materials from `euc_materials`
   before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
-  picks the render scale within `r.post.drs_*` bounds (POST-05, review). 26 of 30 settings live.
-- **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
+  picks the render scale within `r.post.drs_*` bounds (POST-05, review).
+  The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
+  from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
+- **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
   generation, DRS without reallocation (POST-18), a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
   limiter (tightened by POST-16, review: a rise limit per unit of time and at most three flashes
@@ -377,11 +379,202 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-03 | todo |
+| P4 | L | POST-03 | review |
 
-**Scope.** `Upscaler` trait, an FSR plugin, then optional vendor plugins each behind a licence check.
+**Goal.** Every way of rebuilding the output from a lower render size sits behind one
+`Upscaler` trait with the same inputs, post's TAAU built in and always there, and an FSR
+plugin ported into the engine as the first plugin, selected by `r.post.upscaler`. Vendor SDK
+plugins (DLSS, XeSS) and the temporal FSR line are split out (POST-19, POST-20): each needs a
+decision this WP cannot make.
 
-**Spec.** Task slicing step 7.
+**Read first.**
+- Module spec: What to build items 3 and 15 (upscaler plugins, sharpening per upscaler),
+  [Pass order](../../modules/rendering/post-upscaling.md#pass-order) ("upscale early"), the
+  `Upscaler`, `UpscaleInputs`, `UpscaleCaps` and `UpscalerRegistry` sketch, invariant 5,
+  Open-source starting points (the FidelityFX row), task slicing step 7, the agent surface's
+  `post.list_upscalers` and `post.set_upscaler`, the known trap "shipping vendor SDKs in the
+  default build without licence approval", POST-D2.
+- POST-03's and POST-05's Built paragraphs (render scale, DRS).
+- `euc_post/src/feature.rs` (`build`'s TAA and bilinear upscale, `jitter`, `render_scale`,
+  `params_bytes`), `shaders.rs` (`TAA_WGSL`'s `resolve`), `stack.rs` (`UpscaleSettings`),
+  `profile.rs` (the competitive rules forbid `r.post.upscaler = "ml"`).
+- AGENTS.md "Licences" and `engine/deny.toml`; CONTRIBUTING on `engine/licence_texts/`.
+- `ffx_fsr1.h` v1.20210629 and `license.txt` in GPUOpen-Effects/FidelityFX-FSR (MIT).
+
+**Change.**
+- New `euc_post/src/upscaler.rs`: the trait, caps, inputs, `UpscalerInfo`, `select`.
+- New `euc_post/src/fsr.rs`: EASU, RCAS and the reversible tonemapper as CPU references, the
+  same in WGSL (`FSR_WGSL`), and `FsrUpscaler`.
+- `stack.rs`: `UpscaleSettings::upscaler` and `r.post.upscaler`.
+- `feature.rs`: the plugins (FSR registered by default, `PostFeature::with_upscaler` for more),
+  their caps per device, selection per frame, TAA at the render size before a spatial plugin,
+  a temporal plugin in place of TAA, the scale and DRS bounds kept inside the active caps,
+  post's sharpening stepping back for an upscaler that sharpens, `PostHandle::upscalers` and
+  `active_upscaler`.
+- `shaders.rs`: TAA can resolve at the render size (`params.taa.w`).
+- `engine/licence_texts/fidelityfx-fsr.txt`: AMD's MIT notice, which the ported code keeps.
+- Settings, docs.
+
+**Decisions made here** (delegated; none marks an Open section Decided).
+- **FSR 1, ported, not a crate.** FSR 1 (EASU and RCAS, `ffx_fsr1.h` v1.20210629) is MIT,
+  which `deny.toml` allows; no crate wraps it, and its two passes are about 300 lines of
+  shader, so they are ported to WGSL and Rust with AMD's notice kept in the file and in
+  `licence_texts/`. FSR 2 and 3 (temporal, MIT in the FidelityFX SDK) are about ten passes and
+  their own history; a faithful port is its own WP (POST-19). FSR 4 is not open source. So the
+  "FSR plugin" built here is FSR 1, under the name `fsr`.
+- **The trait fits this engine's graph.** Inputs are named graph textures and post's exposure
+  buffer, not the sketch's `RgTexture` handles; `add_passes` writes a texture post created.
+  `caps` takes the RHI `Device`; `UpscaleCaps` gains `temporal` and `sharpens` and leaves out
+  `vendor` (no plugin needs it yet). `frame_dt_s` is left out until a temporal plugin reads it.
+- **TAAU stays post's own code, listed as the built-in `taau`.** Its pass shares post's
+  exposure, reactive mask, thin-feature lock, history debug view and parameters; moving it
+  behind the trait would route post's internals through the public inputs for no consumer. It
+  is always available, `auto` picks it, and any name that is not registered or cannot run on
+  the device falls back to it.
+- **Spatial plugins get anti-aliased input**: post runs its TAA at the render size first (the
+  FSR 1 integration guide's order), with jitter at the native phase count; a temporal plugin
+  would replace post's TAA and get the jittered colour, depth, motion and reactive mask.
+- **HDR through the reversible tonemapper.** EASU and RCAS are made for 0..1 perceptual input;
+  the plugin exposes the image with post's exposure, maps it with FSR's own SRTM, upscales and
+  sharpens there, and maps back, as the header advises for linear HDR.
+- **Sharpening per upscaler.** An upscaler that sharpens (`caps.sharpens`) gets
+  `r.post.sharpen` as its strength (RCAS's `2^-stops`, 0 skipping its pass) and post's CAS
+  steps back for that view, so the image is sharpened once.
+- **The scale stays inside the active upscaler's range**: FSR's 50% floor clamps
+  `r.post.scale` and dynamic resolution's lowest scale while FSR is selected.
+- **Vendor SDKs are not added.** DLSS and XeSS need SDKs under vendor licences, a person's
+  decision (module spec "Human review required", AGENTS.md). POST-20 says what each needs so a
+  person can decide; until then `dlss` and `xess` fall back to TAAU.
+
+**API.**
+```rust
+// euc_post::upscaler, re-exported at the crate root
+pub const TAAU: &str = "taau";
+pub const AUTO: &str = "auto";
+pub struct UpscaleCaps { pub min_scale: f32, pub max_scale: f32, pub temporal: bool,
+    pub sharpens: bool, pub needs_exposure: bool, pub added_latency_ms: f32 }
+pub const TAAU_CAPS: UpscaleCaps;
+pub struct UpscaleInputs { pub view: ViewId, pub color: String, pub depth: Option<String>,
+    pub motion: Option<String>, pub reactive: Option<String>, pub exposure: Buffer,
+    pub exposure_name: &'static str, pub jitter_px: [f32; 2], pub camera_cut: bool,
+    pub render_size: [u32; 2], pub output_size: [u32; 2], pub sharpness: f32 }
+pub trait Upscaler: Send {
+    fn name(&self) -> &'static str;
+    fn caps(&self, device: &Device) -> Option<UpscaleCaps>;
+    fn jitter_phases(&self, base: u32, ratio: f32) -> u32 { base }
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> { Ok(()) }
+    fn add_passes(&mut self, device: &Device, graph: &mut RenderGraph,
+        inputs: &UpscaleInputs, output: &str);
+    fn reset_history(&mut self, view: Option<ViewId>) {}
+}
+pub struct UpscalerInfo { pub name: &'static str, pub available: bool,
+    pub caps: Option<UpscaleCaps> }
+pub fn select(wanted: &str, available: &[(&'static str, Option<UpscaleCaps>)]) -> Option<usize>;
+
+// euc_post::fsr, re-exported at the crate root
+pub struct FsrUpscaler;                     // name "fsr"; FsrUpscaler::new()
+pub const FSR_CAPS: UpscaleCaps;
+pub fn easu(load: &dyn Fn(i32, i32) -> [f32; 3], input: [u32; 2], output: [u32; 2],
+    ip: [u32; 2]) -> [f32; 3];
+pub fn rcas(load: &dyn Fn(i32, i32) -> [f32; 3], ip: [i32; 2], sharpness: f32) -> [f32; 3];
+pub fn srtm(c: [f32; 3]) -> [f32; 3];
+pub fn srtm_inv(c: [f32; 3]) -> [f32; 3];
+pub fn fsr_upscale(image: &[[f32; 3]], input: [u32; 2], output: [u32; 2], exposure: f32,
+    sharpness: f32) -> Vec<[f32; 3]>;
+pub const FSR_WGSL: &str;
+
+// euc_post
+pub struct UpscaleSettings { pub scale: f32, pub upscaler: String }   // r.post.upscaler
+impl PostFeature { pub fn with_upscaler(self, upscaler: Box<dyn Upscaler>) -> Self; }
+impl PostHandle {
+    pub fn upscalers(&self) -> Vec<UpscalerInfo>;
+    pub fn active_upscaler(&self) -> &'static str;   // the last view's
+}
+```
+
+**Steps.**
+1. `upscaler.rs` and `fsr.rs`'s CPU references, with unit tests.
+2. `FSR_WGSL` (formula for formula, the header's bit-trick reciprocals included) and
+   `FsrUpscaler`.
+3. `r.post.upscaler` on the stack; the plugin list on the feature; caps per device at register.
+4. `build`: select; for a spatial plugin under render scale, TAA at the render size then the
+   plugin into `post.upscaled`; for a temporal plugin, the plugin in place of TAA; else as
+   before. `jitter`, `render_scale` and the DRS bounds follow the selection.
+5. Licence text, settings, docs.
+
+**Tests.**
+- `upscaler.rs`: `selection_falls_back_to_taau`.
+- `fsr.rs`: `the_reciprocals_are_the_headers`, `srtm_round_trips_and_keeps_the_ratio`,
+  `easu_keeps_flat_colour_and_stays_inside_its_four_nearest` (a hard edge stays monotone,
+  within its neighbours and sharper than bilinear), `rcas_at_zero_changes_nothing_and_never_overshoots`
+  (all-black and all-white neighbourhoods stay finite), `fsr_upscale_keeps_flat_hdr_colour`.
+- `stack.rs`: `upscaler_setting_applies_and_the_competitive_profile_refuses_ml`.
+- `tests/gpu.rs`:
+  - `fsr_matches_its_cpu_reference` (a 32-pixel HDR image upscaled to 64, TAA off, with and
+    without sharpening, against `fsr_upscale`, within 1% plus a half-float step);
+  - `fsr_beats_bilinear_against_the_full_resolution_image` (an edge-rich image rendered at 64,
+    box-filtered to 32, upscaled back: mean FLIP of FSR below bilinear's);
+  - `fsr_at_full_scale_is_native_taa` (texel for texel: no FSR pass at scale 1);
+  - `fsr_runs_taa_at_the_render_size_and_keeps_the_scale_in_range` (the passes and their sizes;
+    `r.post.scale = 0.33` renders at 50%);
+  - `unknown_upscalers_fall_back_to_taau` (`dlss`, `xess`: the TAAU passes, `active_upscaler`
+    is `taau`).
+- Every earlier test passes unchanged: with the default `auto` nothing changes. `euc_settings`'
+  `menu_lists_live_player_rows_and_draws_with_ui_widgets` used `r.post.upscaler` as its
+  example of a row the engine does not read; it now expects the upscaler row in the menu and
+  uses `settings.brightness` for the hidden and the greyed row.
+
+**Settings.** `r.post.upscaler` gets `live: true` (`auto`, `taau`, `fsr`; `dlss`, `xess` and
+`ml` fall back to TAAU until their plugins exist).
+
+**Done when.**
+- `cargo test -p euc_post --features tools`
+- `cargo run -p xtask -- check-settings`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- With `auto` (the default) every earlier output is unchanged.
+- `FSR_WGSL` and the CPU functions are the header's formulas, constant for constant; the
+  engine's additions (clamped loads, the SRTM around both passes, the guards on RCAS's
+  limiters) are marked as such.
+- AMD's notice is in `fsr.rs` and `licence_texts/fidelityfx-fsr.txt`; no new crate, so
+  `Cargo.lock` and `deny.toml` are unchanged.
+- No vendor SDK, binary or header is added.
+- The competitive rules and their hash are unchanged.
+
+**Follow-ups (named, not in this WP).**
+- POST-19: the temporal FSR line as a temporal plugin. POST-20: vendor plugins, after a
+  person's licence decision.
+- `post_list_upscalers` and `post_set_upscaler` on the agent surface (`PostHandle::upscalers`
+  and the setting hold the data).
+- Under dynamic resolution a spatial plugin's TAA history is at the render size, so each scale
+  step restarts it; POST-18 keeps render-size targets at their largest size.
+- The player-facing help still lists `dlss`, `xess` and `ml` choices; they fall back to TAAU.
+
+**Built (review).** As above. On lavapipe a 32-pixel HDR image upscaled to 64 matches
+`fsr_upscale` within 38% of the bound (1% plus a half-float step) without sharpening and
+within 87% of it with RCAS at 0.6. Against the full-resolution image of an edge-rich scene
+(box-filtered to half size, upscaled back), mean FLIP is 0.140 with FSR and 0.209 bilinear. At
+scale 1 FSR adds no pass and the output is native TAA's texel for texel; at `r.post.scale` 0.33
+the scene renders at 50%; `dlss` and `xess` fall back to TAAU. The header's approximate
+reciprocal in RCAS's resolve dims by up to 0.4% even at zero sharpness, so the pass is skipped
+at 0.
+
+Differences from the text and limits:
+- Everything under "Decisions made here"; in particular the plugin is FSR 1 (spatial), not the
+  temporal FSR 2/3 the spec's starting-points row names, and TAAU is not itself a trait object.
+- Measured at 64 pixels on lavapipe only; no timing against a budget (the spec has no FSR row).
+
+Still open:
+- Person check: run FSR on a real GPU at 1080p to 4K and compare it with TAAU at 67% and 50%,
+  and approve or change the CPU-reference bound (1% plus a half-float step: the sharpened case
+  used 87% of it on lavapipe) and the FLIP comparison; no stored picture was approved.
+- Person check: the licence read: FSR 1 is MIT (AMD, 2021), ported with its notice in
+  `fsr.rs` and `engine/licence_texts/fidelityfx-fsr.txt`; no crate or binary was added. Confirm
+  the notice ships with packaged games (`euc-package --licence-texts`).
+- Person check: the choice of FSR 1 for "the FSR plugin" and the split of FSR 2/3 (POST-19)
+  and of DLSS and XeSS (POST-20, a licence decision for a person).
+- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
 
 ### POST-07 Depth of field, motion blur and lens effects
 
@@ -1115,6 +1308,54 @@ the first (`ResourcePool::created` flat) and keeps every history valid.
 
 **Spec.** Dynamic resolution ("render targets are allocated at max size; scale changes only
 viewport"); renderer spec `Viewport`; invariant 4.
+
+### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | XL | POST-06 | todo |
+
+**Scope.** Split from POST-06. Port the temporal FSR upscaler of the FidelityFX SDK (FSR 2.x or
+the FSR 3 upscaler; MIT; confirm the licence of the exact release and record its commit) into
+WGSL as a temporal `Upscaler` plugin: its reconstruct-and-dilate, depth clip, lock, reactive
+and transparency masks, luma pyramid (SPD) and accumulate passes, behind `FsrUpscaler`'s
+sibling `fsr2` with `caps.temporal`, so post skips its own TAA for it. CPU references where a
+pass is a formula (the lock and the accumulation weights), and quality tests against TAAU on
+the thin-wire and pan scenes at 67% and 50% (FLIP against the supersampled pose, as POST-03).
+Decide first whether it earns its place beside TAAU: if TAAU holds the spec's bounds, a port
+of this size may not be worth it, and POST-10's ML upscaler is the next step instead. FSR 4 is
+not open source and is out of scope. Needs `UpscaleInputs::frame_dt_s` and a transparency
+mask from translucency.
+
+**Spec.** What to build item 3; Open-source starting points (FidelityFX); POST-D2.
+
+### POST-20 Vendor upscaler plugins (DLSS, XeSS): licence decision
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POST-06 | todo |
+
+**Scope.** Split from POST-06. A person decides, per SDK, whether the engine may ship a plugin;
+no agent adds a vendor SDK (module spec "Human review required"; known trap "shipping vendor
+SDKs in the default build without licence approval"). What each needs, as found when POST-06
+was built (confirm against the current SDK before deciding):
+- **DLSS** (NVIDIA): a binary SDK under NVIDIA's own licence (not OSI), redistributable DLLs,
+  NVIDIA-only hardware, Vulkan and D3D12 entry points through NGX. A plugin needs the RHI to
+  hand out native Vulkan or D3D12 handles (`wgpu` hal access, `unsafe` in `euc_rhi` only), a
+  `cfg` feature off by default, its own crate so a default build links nothing, and the SDK's
+  attribution and notice terms in the packager.
+- **XeSS** (Intel): an SDK whose licence has changed between releases (a proprietary licence
+  for the binary runtime, with parts later published under MIT); it runs on other vendors' GPUs
+  through DP4a. Same RHI and crate needs as DLSS.
+Decide per SDK: allowed or not; if allowed, which release and licence text, the crate name
+(`euc_post_dlss`, `euc_post_xess`), the feature flag, `deny.toml` entries or exceptions, and the
+notice in `licence_texts/`. Then the build: the plugin behind `Upscaler` with identical inputs,
+`caps` returning `None` where the hardware or driver cannot run it (so `select` falls back to
+TAAU), and the same quality tests as POST-19 on that hardware (a person's run: the containers
+have no GPU).
+
+**Spec.** What to build item 3; Open-source starting points (DLSS, XeSS rows); Human review
+required.
 
 ## Module rules for implementers
 
