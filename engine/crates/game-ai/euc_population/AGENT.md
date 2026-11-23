@@ -2,7 +2,8 @@
 
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
-(POP-03), and later traffic, spawning, pedestrians and dispatch. Spec:
+(POP-03), tiers and the plugin (POP-04), and later traffic, density spawning, pedestrians
+and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
 
@@ -29,5 +30,8 @@ district and capacity payloads (POP-10), the virtual agent store and its coarse 
 - Deterministic from seed and clock: `BTreeMap` and sorted vectors only, no wall clock, no
   unseeded RNG. The per-tick density path does not allocate once warm
   (`tests/density_alloc.rs`), nor does a warm virtual step (`tests/virtual_alloc.rs`).
-- Settings stay in `population.settings.ron`; none is live yet.
+- Live members carry `PopulationMember` and `MemberPose`; a game gives them a body through
+  `MemberHooks`. Promotion happens only out of every source's view and demotion never in view
+  (`tests/tiers.rs`); a member keeps its `AgentId` and seed for life.
+- Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
 - Tests: `cargo test -p euc_population` (the density gate is `tests/density.rs`).

@@ -1,4 +1,6 @@
-// Population settings. Format: docs/game-engine/settings.md.
+// Population settings. Format: docs/game-engine/settings.md. The plugin reads the tier
+// distances, the virtual rates, the spawn and despawn caps and the spawn distance on foot
+// (POP-04); the rest are not read yet.
 //
 // Two cvars hold several values in the spec. `pop.tier_distances_m` ([50, 150, 400, 1500]) is one
 // setting per tier it ends, keyed `pop.tier_distances_m.<tier>`. `pop.min_spawn_dist_m` (25 on
@@ -85,6 +87,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Fidelity tiers",
+            live: true,
         ),
         (
             // Low and Medium were chosen here, as the header says.
@@ -100,6 +103,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Fidelity tiers",
+            live: true,
         ),
         (
             // Low and Medium were chosen here, as the header says.
@@ -115,6 +119,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Fidelity tiers",
+            live: true,
         ),
         (
             key: "pop.tier_distances_m.virtual_near",
@@ -128,6 +133,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Fidelity tiers",
+            live: true,
         ),
         (
             key: "pop.virtual_hz_near",
@@ -141,6 +147,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Virtual simulation",
+            live: true,
         ),
         (
             key: "pop.virtual_hz_far",
@@ -154,6 +161,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Virtual simulation",
+            live: true,
         ),
         (
             key: "pop.spawns_per_tick",
@@ -167,6 +175,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Data flow per tick",
+            live: true,
         ),
         (
             key: "pop.despawns_per_tick",
@@ -180,6 +189,7 @@
             cost: [Cpu],
             phase: 4,
             spec: "Data flow per tick",
+            live: true,
         ),
         (
             key: "pop.min_spawn_dist_m.on_foot",
@@ -192,6 +202,7 @@
             scope: Game,
             phase: 4,
             spec: "Density and spawning",
+            live: true,
         ),
         (
             key: "pop.min_spawn_dist_m.vehicle",
