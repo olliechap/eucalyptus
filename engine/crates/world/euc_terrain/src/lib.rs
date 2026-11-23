@@ -15,7 +15,8 @@
 //! [`Terrain::nav_grid`], [`Terrain::surface_at`]) (TERR-11); foliage types, scatter rules and
 //! hand placements as data ([`FoliageType`], [`ScatterRule`], [`DensityCurve`],
 //! [`FoliagePlacement`]), which `euc_terrain_cook::FoliageScatter` cooks into instance lists
-//! (TERR-08). The plain-data types the rest of the module is written
+//! (TERR-08); ground cover's scatter in integers ([`GroundCoverRules`], [`GroundCoverTile`],
+//! [`scatter_ground_cover`]), the CPU twin of `euc_terrain_render`'s GPU pass (TERR-09). The plain-data types the rest of the module is written
 //! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
 //! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
 //! Colliders, layers as assets, drawing foliage and editing are later work packages, and
@@ -34,6 +35,7 @@
 mod foliage;
 mod foliage_type;
 mod format;
+mod ground_cover;
 mod layer;
 mod nav;
 mod payload;
@@ -52,6 +54,12 @@ pub use foliage_type::{
     MIN_FOLIAGE_SPACING_M,
 };
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
+pub use ground_cover::{
+    scatter_ground_cover, GroundCoverChunk, GroundCoverInstance, GroundCoverPoints,
+    GroundCoverRules, GroundCoverTile, GROUND_COVER_CHUNK_M, GROUND_COVER_FIXED,
+    GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS, MAX_GROUND_COVER_RULES,
+    MAX_GROUND_COVER_RULE_LAYERS,
+};
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
 pub use payload::{

@@ -134,6 +134,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
@@ -147,6 +148,7 @@
             player: Machine,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (
