@@ -1889,10 +1889,9 @@ Still open:
   (lavapipe): it grows in powers of two to 4M slots, 192 MiB in its 48-byte buffer. Rendering's
   to decide (bindings split, or capacity not rounded to a power of two); reference GPUs allow
   more.
-- The impostor placements are culled on the CPU each view (GEOM-23), and a change to the cull
-  table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a cell streaming in costs a
-  full rewrite of a 2M-slot table. GEOM-24 replaces the CPU range with the GPU switch and a
-  cross-fade.
+- A change to the cull table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a
+  cell streaming in costs a full rewrite of a 2M-slot table. (GEOM-24, review, replaced the CPU
+  impostor groups with the per-instance GPU switch; the cross-fade is GEOM-25.)
 - `foliage.instances_visible` (the budget's visible-instance metric) is the cull's
   `CullStats::visible`, read back by tests and tools; no counter of the feature's carries it.
 - Not built: wind, interaction and removal (TERR-09, TERR-10), the asset processors that would

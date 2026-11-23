@@ -50,12 +50,15 @@
   frames and coverage, biased in shadow texels; `geo.imposter_shadows` live.
 - Impostor placements culled on the GPU (GEOM-23, review): groups of 256 placements or more
   live in a pool written when they change; each view culls it in a compute pass (frustum, range,
-  last frame's HZB) into one indirect draw per impostor. The instance switch is GEOM-24.
+  last frame's HZB) into one indirect draw per impostor.
+- Impostors for placed instances (GEOM-24, review): the instance cull hands an instance past its
+  `imposter_distance` to the impostor path when its geometry has an impostor; shadow views switch
+  at the main view's distance. The cross-fade is GEOM-25.
 - Instancing at volume (GEOM-15, done): after each cull pass the batcher regroups every bin
   into one instanced draw per geometry and LOD on the GPU; `InstanceCulling` gives instances a
   LOD bias and a draw distance range; `InstanceBatch` spawns one mesh at many transforms.
 - **Missing:** two-pass occlusion for meshlets, mesh shading, software
-  raster, streamed pages, per-cell instance ranges (GEOM-09), impostors for placed instances (GEOM-24), the
+  raster, streamed pages, per-cell instance ranges (GEOM-09), the mesh and impostor cross-fade (GEOM-25), the
   other `geo.debug_view` values, the agent surface. Settings: 16 keys, 6 live, 2 more read.
 
 ## Work packages
@@ -1698,20 +1701,181 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-23 | todo |
+| P4 | M | GEOM-23 | review |
 
-**Scope.** Split from GEOM-22. A GPU scene instance whose geometry has an impostor (props,
-foliage instance batches) draws as it past its impostor distance: the spec's per-instance
-`imposter_distance` and `IMPOSTER_ALLOWED` in `InstanceCullData`, the instance cull handing the
-instance to the impostor path (GEOM-23's GPU placements) as GEOM-19 hands meshlet instances over
-by LOD, with a cross-fade at the switch (both drawn with complementary screen-door thresholds
-over a band) and the impostor's shadow in shadow views. A test: the mesh and its impostor hand
-over at one distance with no gap and no double draw outside the band.
+**Goal.** A GPU scene instance whose geometry has an impostor (props, foliage instance batches)
+is drawn as that impostor past its own impostor distance, decided per instance by the GPU
+instance cull with no CPU work per instance per frame; shadow views switch at the same distance
+from the frame's main camera, so a far instance casts its impostor's shadow. Persistent foliage
+uses it in place of its CPU impostor groups.
 
-Note (TERR-18): persistent foliage already hands over per instance without a gap, with no GPU
-impostor path: its batches are drawn to the impostor distance (`InstanceCullData::max_distance`)
-and its impostor groups from it (`ImpostorRange`, tested per placement on the CPU). When this WP
-lands, `euc_terrain_render::FoliageFeature` should drop its impostor groups and give its batches
-the per-instance `imposter_distance` instead, so the switch, its cross-fade and the impostor's
-shadow are on the GPU; `ImpostorRange` can then stay for small CPU groups.
+**Split.** The outline held the switch and a cross-fade across a band (both drawn with
+complementary screen-door thresholds). The impostor side of a fade is one line of this WP's
+shader, but the mesh side needs a per-instance screen-door in every mesh path: the renderer's
+G-buffer and shadow shaders, the materials' generated stages and the id raster. That is the
+renderer's and the materials' code, a review of its own, so it is **GEOM-25** (outline, below).
+This WP is the hard switch at one distance: no gap and no double draw.
 
+**Read first.** Module spec: Imposters, the `InstanceCullData` sketch (`imposter_distance`,
+`IMPOSTER_ALLOWED`), What to build items 11 and 19. GEOM-15 (the cull data and its per-slot
+buffer), GEOM-19 (the meshlet cull's hand-over by LOD), GEOM-23 above (the impostor draw and its
+fetches). TERR-18 (`docs/game-engine/build/world/terrain-foliage.md`) and its note under this WP.
+`euc_geometry/src/culling.rs` (`CULL_WGSL`, the bindings, `VIS_CULL_STORAGE_BUFFERS`),
+`instancing.rs` (`CullDataBuffer`), `meshlet.rs` (`MESHLET_CULL_WGSL`), `impostor.rs`;
+`euc_renderer` `SCENE_WGSL` (the per-slot transforms); `euc_terrain_render/src/foliage.rs`.
+
+**Change.**
+- `euc_geometry/src/instancing.rs`: `InstanceCullData::imposter_distance` and its CPU twins; the
+  per-slot buffer also holds each geometry's impostor and the hand-over layout.
+- `euc_geometry/src/culling.rs`: `with_impostors`, the hand-over in the cull, the hand-over
+  buffer binding, the shadow views' distance eye, `CullStats::impostors`.
+- `euc_geometry/src/meshlet.rs`: the meshlet cull leaves handed-over instances.
+- `euc_geometry/src/impostor.rs`: `Impostors::set_geometry_impostor`, the scene fetch and its
+  pipelines, the draws of the hand-over buffer; `geo.imposters` shared with the cull.
+- `euc_geometry/tests/impostor.rs`, `tests/visbuffer.rs`: the tests below.
+- `euc_terrain_render/src/foliage.rs`, `tests/foliage.rs`: foliage switches per instance on the
+  GPU; its impostor groups go.
+
+**API.**
+
+```rust
+// euc_geometry::instancing
+pub struct InstanceCullData { /* + */ pub imposter_distance: f32 } // 0: never
+impl InstanceCullData {
+    pub fn with_impostor(self, distance: f32) -> Self;
+    pub fn draws_mesh(&self, distance: f32) -> bool;     // CPU twins, main perspective views:
+    pub fn draws_impostor(&self, distance: f32) -> bool; // exactly one, or neither when out of range
+}
+// euc_geometry::culling
+impl CullingFeature { pub fn with_impostors(self, impostors: Impostors) -> Self; }
+pub struct CullStats { /* + */ pub impostors: u32 }
+// euc_geometry::impostor
+impl Impostors {
+    pub fn set_geometry_impostor(&self, geometry: GeometryId, impostor: Option<ImpostorId>)
+        -> Result<(), String>;
+    pub fn geometry_impostor(&self, geometry: GeometryId) -> Option<ImpostorId>;
+}
+// euc_terrain_render
+pub fn foliage_cull(draw: &FoliageTypeDraw, impostor_distance_m: f32) -> InstanceCullData;
+pub struct FoliageCounters { /* - impostor_groups, impostor_placements, groups_skipped;
+                                + */ pub impostor_instances: u64 }
+```
+
+**Steps.**
+1. `InstanceCullData` takes its fourth float (the pad) as `imposter_distance`; the spec's
+   `IMPOSTER_ALLOWED` is a distance above 0 and a geometry with an impostor.
+2. `Impostors` maps geometries to impostors. When the scene's slots or geometries, the cull
+   table or the map change, the cull data write (GEOM-15's, still only then) also: zeroes the
+   impostor distance of instances whose geometry has none; counts, per impostor, the instances
+   that can switch, which fixes each impostor's run in the hand-over buffer (one 4-word
+   non-indexed indirect draw per impostor, then the runs); and appends one word per geometry
+   after the slots: one more than its impostor's index, or 0. It hands the layout to the table,
+   where the impostor feature reads it.
+3. The cull, after the frustum and the distance range, in a main perspective view (measured from
+   its camera) or a shadow view (from the frame's first main perspective view, set in
+   `prepare`): an instance at or past its impostor distance whose geometry has an impostor is
+   tested against last frame's HZB (main views) and appended to its impostor's run (six more
+   vertices in its draw), counted in `CullStats::impostors`, and not drawn as a mesh, so it
+   writes no draw entry and no visibility-buffer record. Orthographic main views, frozen views,
+   `geo.imposters` off (the impostor feature tells the table) and a frame with no main
+   perspective view (for shadow views) hand nothing over. The plain cull binds 16 storage
+   buffers, the `visbuffer` variant 19 (`VIS_CULL_STORAGE_BUFFERS`).
+4. The meshlet cull (GEOM-19) leaves an instance at or past its impostor distance, so it is
+   drawn once, by the impostor path.
+5. The impostor feature, after the culling feature (it reads `geometry.impostors.handover`),
+   draws each impostor's run with a third fetch of GEOM-23's draw: the slot's transform rows,
+   taken apart into rotation and scale (a mirroring transform flips x), the impostor's bounds
+   centre moved by them; one indirect draw per impostor, in main and shadow views.
+6. Foliage: `FoliageFeature::new` maps each type's geometry to its impostor; a batch's cull
+   data is `foliage_cull` (its cull distance, and the impostor distance when the type has an
+   impostor that starts before its cull distance); the CPU impostor groups, their keys and the
+   per-frame group test go. A client gives the culling feature `with_impostors`.
+
+**Tests** (lavapipe; numbers).
+- `tests/impostor.rs` `instances_switch_to_their_impostor_at_one_distance`: a row of 24 turned,
+  scaled slabs switching at 30 m: the cull keeps exactly the CPU twin's meshes
+  (`draws_mesh`) and hands over exactly its impostors (`draws_impostor`), each instance once;
+  the image matches meshes to 30 m plus the CPU path's ranged impostors from 30 m (IoU, mean
+  difference); an orthographic view, `geo.imposters` off and an unmapped geometry hand nothing
+  over; mapping it again switches again; an unknown impostor is refused.
+- `a_far_instance_casts_its_impostors_shadow`: a shadow view with the main view: the near slab
+  casts its mesh, the far its impostor, covering about the mesh's texels; alone, both meshes.
+- `tests/visbuffer.rs` `a_meshlet_instance_past_its_impostor_distance_is_handed_over`: no
+  records and no meshlet tests for it; one impostor in the stats.
+- Unit: `draws_mesh` and `draws_impostor` never both; the cull data packs the distance;
+  `foliage_cull` hands over at the distance (terrain render).
+- `euc_terrain_render/tests/foliage.rs`: every instance in range drawn once as mesh or impostor
+  against the CPU twin at three distances (`CullStats::visible` and `impostors`); far trees cast
+  their impostors' shadows, near ones their meshes', measured from the main view.
+
+**Settings.** None. `foliage.impostor_distance_m` keeps its meaning.
+
+**Done when.** `cargo test -p euc_geometry`, `cargo test -p euc_terrain_render`,
+`cargo test -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** No instance drawn twice or dropped at the switch; no CPU work per instance per frame;
+the binding counts stay within 16 for the plain cull; a frozen or orthographic view still draws
+meshes; foliage needs no CPU groups.
+
+**Built (review).** As the Steps above. Measured on lavapipe: a row of 24 turned, scaled slabs
+switching at 30 m is drawn as 9 meshes and 15 impostors, exactly the CPU twin's split, and the
+image is identical (IoU 1.0000, mean difference 0.000 over 5,479 pixels) to meshes to 30 m plus
+the CPU path's ranged impostors from 30 m; in a shadow view with the main view the near slab
+casts its mesh and the far its impostor (312 texels against 288 for both meshes alone). The
+foliage block's views at 100 m, 200 m and 4,000 m draw every instance in range once, as mesh or
+impostor, exactly as the twin says.
+- Provisional on: GEOM-23 (review), and through it GEOM-22 (review).
+- **Split.** The cross-fade is GEOM-25 (above): its mesh side is the renderer's and the
+  materials' shaders.
+- **The impostor distance is a cull data float** (the former pad), and the spec's
+  `IMPOSTER_ALLOWED` is "the geometry has an impostor": no flag word, no larger per-slot entry.
+- **The geometry's impostor rides in the cull data buffer** (one word per geometry after the
+  slots), and the instances that can switch fix each impostor's run when the buffer is written
+  (only when slots, geometries, the table or the map change), so the cull needs one more binding,
+  not three, and nothing per frame on the CPU. The plain cull is at 16 storage buffers (still
+  within D3D12 tiers 1 and 2), the `visbuffer` variant at 19.
+- **Shadow views switch from the frame's first main perspective view.** A shadow view has no
+  camera of its own to measure from; without a main view it keeps every caster's mesh. With
+  several main views (split screen) the first decides.
+- **Handed-over instances are tested against last frame's HZB but have no late pass**, as
+  GEOM-23's placements; they write no draw entry and no visibility-buffer record, and the
+  meshlet cull leaves them, so each instance is drawn once.
+- **The impostor feature reads the slot's transform** and takes it apart into rotation and scale
+  in the vertex stage, so the GPU scene stays the one source of where an instance stands.
+- **Frozen and orthographic views draw meshes**, and `geo.imposters` off makes the cull hand
+  nothing over (the impostor feature tells the shared table), so turning impostors off never
+  leaves holes.
+- **Foliage (TERR-18) switched**: no CPU impostor groups, keys, scope or per-frame group test;
+  `foliage_ranges` is `foliage_cull`, and `FoliageCounters` counts `impostor_instances`.
+
+Still open:
+- GEOM-25, the cross-fade.
+- A shadow view over the foliage block crashes lavapipe (a segmentation fault in its compiled
+  shader code); it does on `main` before this WP too, with impostors off.
+  `far_trees_cast_their_impostors_shadow` is ignored for it.
+- Person check: run `tests/impostor.rs` and `euc_terrain_render`'s ignored
+  `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+- Person check: `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
+  confirm no target adapter reports exactly 18 storage buffers per stage.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+### GEOM-25 The mesh and impostor cross-fade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-24 | todo |
+
+**Scope.** Split from GEOM-24. Over a band past an instance's impostor distance both its mesh and
+its impostor are drawn with complementary screen-door thresholds, so the switch does not pop:
+the cull keeps an instance in the band in both paths with its fade (the hand-over run's entry
+and the mesh's draw entry); the impostor fetch takes the fade as the placement's opacity; every
+mesh path (the renderer's G-buffer, depth and shadow pipelines, the materials' generated
+stages, the visibility buffer's id raster) discards by the complementary threshold. Needs a
+per-instance fade word the renderer's draw-list contract can carry (spare bits of
+`slot | lod << 28`, or a per-view fade buffer), the band's width as a setting
+(`geo.imposter_fade_m`), and the same test as GEOM-24 with no gap, no double draw outside the
+band and coverage summing to one inside it.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters);
+[renderer](../../modules/rendering/renderer.md) (the draw lists);
+[materials](../../modules/rendering/materials-shaders.md) (generated stages).

@@ -245,6 +245,7 @@ fn instances_outside_their_distance_range_are_not_drawn() {
         lod_bias: 0.0,
         min_distance: 3.0,
         max_distance: 20.0,
+        imposter_distance: 0.0,
     };
     let row: Vec<_> = (1..=25)
         .map(|i| BatchTransform::at(at(0.0, -1.0, -(i as f64) * 1.5)))

@@ -71,12 +71,13 @@ Persistent foliage drawn (TERR-18, review): `euc_terrain_render::FoliageFeature`
 world's `FoliageInstances` (by each cell's `generation`) and spawns each active cell's run of a
 type as one geometry `InstanceBatch` (one instanced draw per mesh and LOD), despawned when the
 cell leaves; a world's `FoliageDraw` binds each type to its geometry, material and impostor.
-Each instance of a type with an impostor hands over at `foliage.impostor_distance_m` (live):
-its batch is drawn to that distance by the GPU instance cull and its impostor group (keyed by
-cell and type in a scope of geometry's `Impostors` of its own) from it on, tested per placement
-by the impostor feature's CPU cull from the same bounds' centre (`foliage_ranges`); a type's
-cull distance ends both. Groups no main view can see in range are skipped whole. Meshes cast
-shadows at every distance; impostor groups cast none. Tests count, on any adapter, that every
+Each instance of a type with an impostor hands over at `foliage.impostor_distance_m` (live),
+per instance on the GPU since GEOM-24: the type's geometry is mapped to its impostor in
+geometry's `Impostors` and its batch's cull data carries the impostor distance (`foliage_cull`),
+so the instance cull draws the mesh nearer than it and hands the instance to the impostor
+feature from it on, from the same bounds' centre; a type's cull distance ends both. Shadow views
+switch at the same distance from the main view, so near trees cast their meshes' shadows and far
+ones their impostors'. There are no CPU impostor groups and no per-frame CPU work. Tests count, on any adapter, that every
 instance of `forest_dense` in view is drawn once, as a mesh or as an impostor, exactly as a CPU
 twin says; `bench_forest_dense` times the budget row on hardware.
 

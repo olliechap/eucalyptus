@@ -12,10 +12,13 @@ pub mod atmosphere;
 mod atmosphere_gpu;
 mod capture;
 mod feature;
+pub mod fog;
+mod fog_gpu;
 pub mod settings;
 pub mod sky;
 pub mod stars;
 mod wind;
+mod wind_gpu;
 
 pub use atmosphere::{
     aerial_perspective, aerial_slice_km, atmosphere_radiance, atmosphere_sky_light, ground_light,
@@ -27,9 +30,14 @@ pub use atmosphere::{
 pub use atmosphere_gpu::LUT_FORMAT;
 pub use capture::{capture_sky, sky_capture_direction, SkySh, SKY_CAPTURE_DIRECTIONS};
 pub use feature::{
-    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, ATMOSPHERE_PASS, SKY_CAPTURE_PASS,
-    SKY_FOG_PASS, STARS_PASS,
+    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs, ATMOSPHERE_PASS,
+    FOG_APPLY_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_FOG_PASS, STARS_PASS,
 };
+pub use fog::{
+    henyey_greenstein, integrate_column, lit_point, medium_at, FogMedia, FogPoint, FogShape,
+    FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
+};
+pub use fog_gpu::FOG_FORMAT;
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{
     composite, fog_amount_ray, fog_inscatter, fog_optical_depth, sky_ambient, sky_radiance,
@@ -40,6 +48,7 @@ pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
 pub use wind::WindTexture;
+pub use wind_gpu::WIND_PASS;
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::{WindField, WindQuery, WindSample};
