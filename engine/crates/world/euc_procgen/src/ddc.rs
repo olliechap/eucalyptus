@@ -22,8 +22,8 @@ use euc_ddc::{CacheKey, DerivedDataCache};
 
 use crate::field::MAX_FIELD_SAMPLES;
 use crate::{
-    Field, GridRect, NodeOutputs, OutputElementId, PinData, Placement, PlacementSet, PointSet,
-    ProcError, ScatterPoint,
+    Field, GenSpline, GridRect, NodeOutputs, OutputElementId, PinData, Placement, PlacementSet,
+    PointSet, ProcError, ScatterPoint, SplineClass, SplineSet, SplineVertex,
 };
 
 /// The step name proc DDC keys are made under.
@@ -144,6 +144,7 @@ const TAG_HEIGHTFIELD: u8 = 2;
 const TAG_MASK: u8 = 3;
 const TAG_POINTS: u8 = 4;
 const TAG_PLACEMENTS: u8 = 5;
+const TAG_SPLINES: u8 = 6;
 
 fn put_rect(out: &mut Vec<u8>, rect: GridRect) {
     out.extend(rect.x.to_le_bytes());
@@ -171,7 +172,8 @@ fn put_planes(out: &mut Vec<u8>, data: &[f32]) {
     }
 }
 
-/// The raw (uncompressed) form of a piece's outputs.
+/// The raw (uncompressed) form of a piece's outputs. Every kind of value has a form here: a
+/// new kind of `PinData` does not compile until it has one.
 fn encode_raw(outputs: &NodeOutputs) -> Result<Vec<u8>, ProcError> {
     let mut out = Vec::new();
     let pins: Vec<(&str, &PinData)> = outputs.iter().collect();
@@ -225,12 +227,14 @@ fn encode_raw(outputs: &NodeOutputs) -> Result<Vec<u8>, ProcError> {
                     out.extend(placement.scale.to_bits().to_le_bytes());
                 }
             }
-            #[allow(unreachable_patterns)]
-            other => {
-                return Err(ProcError::Field(format!(
-                    "the proc DDC cannot store a {:?} value yet",
-                    other.pin_type()
-                )))
+            PinData::SplineSet(set) => {
+                out.push(TAG_SPLINES);
+                put_rect(&mut out, set.rect());
+                out.extend(set.resolution_m().to_bits().to_le_bytes());
+                out.extend((set.len() as u64).to_le_bytes());
+                for spline in set.splines() {
+                    spline.write_bits(&mut out);
+                }
             }
         }
     }
@@ -393,6 +397,37 @@ fn decode_raw(raw: &[u8]) -> Result<NodeOutputs, ProcError> {
                 }
                 PinData::Placements(Arc::new(PlacementSet::new(rect, resolution_m, items)?))
             }
+            TAG_SPLINES => {
+                let (rect, resolution_m) = (r.rect()?, r.f32()?);
+                let count = r.count(26)?;
+                let mut splines = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = OutputElementId(r.u64()?);
+                    let class = SplineClass::from_code(r.u8()?)
+                        .ok_or_else(|| bad("unknown spline kind"))?;
+                    let tag = r.str()?;
+                    let lanes_each_way = r.u8()?;
+                    let speed_limit_mps = r.f32()?;
+                    let points = r.count(32)?;
+                    let mut vertices = Vec::with_capacity(points);
+                    for _ in 0..points {
+                        vertices.push(SplineVertex {
+                            pos: [r.f64()?, r.f64()?, r.f64()?],
+                            width_m: r.f32()?,
+                            bank_rad: r.f32()?,
+                        });
+                    }
+                    splines.push(GenSpline {
+                        id,
+                        class,
+                        tag,
+                        lanes_each_way,
+                        speed_limit_mps,
+                        points: vertices,
+                    });
+                }
+                PinData::SplineSet(Arc::new(SplineSet::new(rect, resolution_m, splines)?))
+            }
             _ => return Err(bad("unknown value kind")),
         };
         outputs.set(&name, data);
@@ -486,6 +521,30 @@ mod tests {
             }],
         )
         .expect("placements");
+        let splines = SplineSet::new(
+            GridRect::new(0, 0, 8, 8),
+            2.0,
+            vec![GenSpline {
+                id: OutputElementId(5),
+                class: SplineClass::Rail,
+                tag: "line".into(),
+                lanes_each_way: 0,
+                speed_limit_mps: 0.0,
+                points: vec![
+                    SplineVertex {
+                        pos: [0.5, 1.0, -3.0],
+                        width_m: 3.0,
+                        bank_rad: -0.25,
+                    },
+                    SplineVertex {
+                        pos: [40.0, 2.0, 7.0],
+                        width_m: 3.5,
+                        bank_rad: 0.0,
+                    },
+                ],
+            }],
+        )
+        .expect("splines");
         NodeOutputs::new()
             .with("height", PinData::Heightfield(Arc::new(smooth)))
             .with("mask", PinData::Mask(Arc::new(mask)))
@@ -493,6 +552,7 @@ mod tests {
             .with("seed", PinData::Seed(u64::MAX))
             .with("points", PinData::PointSet(Arc::new(points)))
             .with("placements", PinData::Placements(Arc::new(placements)))
+            .with("splines", PinData::SplineSet(Arc::new(splines)))
     }
 
     fn same(a: &NodeOutputs, b: &NodeOutputs) -> bool {
@@ -504,6 +564,7 @@ mod tests {
                 | (PinData::Mask(x), PinData::Mask(y)) => x.same_bits(y),
                 (PinData::PointSet(x), PinData::PointSet(y)) => x.same_bits(y),
                 (PinData::Placements(x), PinData::Placements(y)) => x.same_bits(y),
+                (PinData::SplineSet(x), PinData::SplineSet(y)) => x.same_bits(y),
                 (x, y) => x == y,
             })
     }
