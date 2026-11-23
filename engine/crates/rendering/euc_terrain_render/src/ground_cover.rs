@@ -27,6 +27,16 @@
 //!
 //! Drawing needs `indirect_first_instance` (as geometry's meshlets do); without it nothing is
 //! drawn and `ground_cover.unsupported` counts the frames.
+//!
+//! **Splines** (TERR-19): rules can measure distance from roads, rivers, paths and rails. The
+//! splines reach the feature as data through [`GroundCoverHandle::set_splines`] (the cook's
+//! `euc_terrain_cook::ground_cover_splines` makes them from a world's roads); each tile's view
+//! then carries every sample's distance to them, and the ground cover is scattered again.
+//!
+//! **Competitive clamps** (TERR-19, module invariant 6): while `gameplay.competitive` is on, the
+//! feature keeps the distance at least [`COMPETITIVE_MIN_GROUND_COVER_M`] and the density scale
+//! at 1, whatever the two settings say, so no quality setting removes grass that can hide a
+//! player. The settings' own rules ask the same; the feature holds it as well.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -50,8 +60,8 @@ use euc_rhi::{
 };
 use euc_terrain::{
     FoliageType, GroundCoverChunk, GroundCoverInstance, GroundCoverPoints, GroundCoverRules,
-    GroundCoverTile, Terrain, TerrainError, GROUND_COVER_CHUNK_M, GROUND_COVER_RULES_HEADER,
-    GROUND_COVER_RULE_WORDS,
+    GroundCoverSplines, GroundCoverTile, Terrain, TerrainError, GROUND_COVER_CHUNK_M,
+    GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -63,6 +73,11 @@ pub const GROUND_COVER_PASS: &str = "foliage.ground_cover";
 pub const GROUND_COVER_DISTANCE: &str = "foliage.groundcover_distance_m";
 /// `foliage.groundcover_density_scale` (live): multiplies every ground-cover rule's density.
 pub const GROUND_COVER_DENSITY: &str = "foliage.groundcover_density_scale";
+/// `gameplay.competitive` (live): competitive modes clamp ground cover (TERR-19).
+pub const COMPETITIVE: &str = "gameplay.competitive";
+/// The least ground-cover distance while `gameplay.competitive` is on, in metres: the
+/// settings' rule `AtLeast("foliage.groundcover_distance_m", 80)`.
+pub const COMPETITIVE_MIN_GROUND_COVER_M: f32 = 80.0;
 /// `foliage.groundcover_distance_m`'s default, in metres.
 pub const DEFAULT_GROUND_COVER_DISTANCE_M: f32 = 80.0;
 /// Chunks this much past the distance are scattered already, so they are ready when seen.
@@ -139,6 +154,9 @@ pub struct GroundCoverWind {
 #[derive(Default)]
 struct Shared {
     wind: GroundCoverWind,
+    /// The splines rules measure distance from, and a count of times they were set.
+    splines: Arc<GroundCoverSplines>,
+    splines_set: u64,
     /// Generated chunks and their slots.
     chunks: BTreeMap<GroundCoverChunk, u32>,
     instances: Option<Buffer>,
@@ -165,6 +183,14 @@ impl GroundCoverHandle {
 
     pub fn wind(&self) -> GroundCoverWind {
         self.state().wind
+    }
+
+    /// The splines ground-cover rules measure distance from, from the next frame on. Every
+    /// near tile is viewed again and its chunks scattered again.
+    pub fn set_splines(&self, splines: GroundCoverSplines) {
+        let mut s = self.state();
+        s.splines = Arc::new(splines);
+        s.splines_set += 1;
     }
 
     /// The chunks scattered on the GPU, in order.
@@ -357,6 +383,12 @@ pub struct GroundCoverFeature {
     rules_dirty: bool,
     draw: Vec<Option<GroundCoverTypeDraw>>,
     distance_m: f32,
+    /// What the two settings ask for, before the competitive clamps.
+    asked_distance_m: f32,
+    asked_density: f32,
+    competitive: bool,
+    splines: Arc<GroundCoverSplines>,
+    splines_set: u64,
     handle: GroundCoverHandle,
     terrain_id: Option<u64>,
     tiles: BTreeMap<CellId, TileSlot>,
@@ -397,6 +429,11 @@ impl GroundCoverFeature {
             rules_dirty: true,
             draw,
             distance_m: DEFAULT_GROUND_COVER_DISTANCE_M,
+            asked_distance_m: DEFAULT_GROUND_COVER_DISTANCE_M,
+            asked_density: 1.0,
+            competitive: false,
+            splines: Arc::default(),
+            splines_set: 0,
             handle: GroundCoverHandle::default(),
             terrain_id: None,
             tiles: BTreeMap::new(),
@@ -416,8 +453,41 @@ impl GroundCoverFeature {
         self.handle.clone()
     }
 
+    /// The distance in use: `foliage.groundcover_distance_m`, clamped in competitive modes.
     pub fn distance_m(&self) -> f32 {
         self.distance_m
+    }
+
+    /// The density scale in use: `foliage.groundcover_density_scale`, 1 in competitive modes.
+    pub fn density_scale(&self) -> f32 {
+        self.rules.density_scale()
+    }
+
+    /// Whether `gameplay.competitive` is on.
+    pub fn competitive(&self) -> bool {
+        self.competitive
+    }
+
+    /// Puts the asked distance and density through the competitive clamps.
+    fn clamp_settings(&mut self) {
+        let (distance, density) = if self.competitive {
+            (
+                self.asked_distance_m.max(COMPETITIVE_MIN_GROUND_COVER_M),
+                1.0,
+            )
+        } else {
+            (self.asked_distance_m, self.asked_density)
+        };
+        if distance != self.distance_m {
+            self.distance_m = distance;
+            // The type table holds the cull distances.
+            self.rules_dirty = true;
+        }
+        let before = self.rules.density_scale();
+        self.rules.set_density_scale(density);
+        if self.rules.density_scale() != before {
+            self.rules_dirty = true;
+        }
     }
 
     pub fn counters(&self) -> GroundCoverCounters {
@@ -447,6 +517,18 @@ impl GroundCoverFeature {
             self.uploads.clear();
             for chunk in self.chunks.values_mut() {
                 chunk.fresh = false;
+            }
+        }
+        let (splines, set) = {
+            let s = self.handle.state();
+            (Arc::clone(&s.splines), s.splines_set)
+        };
+        if set != self.splines_set {
+            // View every tile again with the new distances: a revision no tile has.
+            self.splines = splines;
+            self.splines_set = set;
+            for tile in self.tiles.values_mut() {
+                tile.revision = u64::MAX;
             }
         }
         let Some(eye) = self.eye else {
@@ -493,7 +575,8 @@ impl GroundCoverFeature {
                 continue;
             }
             let view = match GroundCoverTile::new(tile, &self.grid) {
-                Ok(view) => view,
+                Ok(view) if self.splines.is_empty() => view,
+                Ok(view) => view.with_splines(&self.splines, &self.grid),
                 Err(_) => {
                     self.counters.refused_tiles += 1;
                     continue;
@@ -1087,33 +1170,37 @@ impl RenderFeature for GroundCoverFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[GROUND_COVER_DISTANCE, GROUND_COVER_DENSITY]
+        &[GROUND_COVER_DISTANCE, GROUND_COVER_DENSITY, COMPETITIVE]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        let Some(v) = value.as_f64() else {
-            return false;
-        };
         match key {
             GROUND_COVER_DISTANCE => {
-                let d = v.clamp(20.0, 250.0) as f32;
-                if d != self.distance_m {
-                    self.distance_m = d;
-                    // The type table holds the cull distances.
-                    self.rules_dirty = true;
-                }
-                true
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                self.asked_distance_m = v.clamp(20.0, 250.0) as f32;
             }
             GROUND_COVER_DENSITY => {
-                let before = self.rules.density_scale();
-                self.rules.set_density_scale(v as f32);
-                if self.rules.density_scale() != before {
-                    self.rules_dirty = true;
-                }
-                true
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                self.asked_density = if v.is_nan() {
+                    1.0
+                } else {
+                    v.clamp(0.0, 2.0) as f32
+                };
             }
-            _ => false,
+            COMPETITIVE => {
+                let Some(on) = value.as_bool() else {
+                    return false;
+                };
+                self.competitive = on;
+            }
+            _ => return false,
         }
+        self.clamp_settings();
+        true
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
@@ -1137,10 +1224,11 @@ const DRAW_UNIFORM_BYTES: u64 = 4 * 16;
 /// hash, the slot's capacity), the instances and the `draw_indirect` arguments.
 pub fn scatter_wgsl() -> String {
     format!(
-        "const TILE_WORDS: u32 = {}u;\nconst WEIGHTS_AT: u32 = {}u;\nconst QUADS_AT: u32 = {}u;\nconst RULES_HEADER: u32 = {}u;\nconst RULE_WORDS: u32 = {}u;\n{SCATTER_WGSL}",
+        "const TILE_WORDS: u32 = {}u;\nconst WEIGHTS_AT: u32 = {}u;\nconst QUADS_AT: u32 = {}u;\nconst SPLINES_AT: u32 = {}u;\nconst RULES_HEADER: u32 = {}u;\nconst RULE_WORDS: u32 = {}u;\n{SCATTER_WGSL}",
         GroundCoverTile::WORDS,
         GroundCoverTile::WEIGHTS_AT,
         GroundCoverTile::QUADS_AT,
+        GroundCoverTile::SPLINES_AT,
         GROUND_COVER_RULES_HEADER,
         GROUND_COVER_RULE_WORDS,
     )
@@ -1189,6 +1277,10 @@ fn height(i: u32, j: u32) -> i32 {
 fn weight(slot: u32, i: u32, j: u32) -> u32 {
     let w = tiles[tile_base + WEIGHTS_AT + (slot / 4u) * SAMPLES * SAMPLES + j * SAMPLES + i];
     return (w >> (8u * (slot % 4u))) & 255u;
+}
+
+fn spline_at(i: u32, j: u32, shift: u32) -> u32 {
+    return (tiles[tile_base + SPLINES_AT + j * SAMPLES + i] >> shift) & 255u;
 }
 
 fn slot_of(pbase: u32, id: u32) -> u32 {
@@ -1334,6 +1426,13 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (((info >> 24u) & 1u) != 0u) {
             let n = value_noise(rules[rb + 3u], rules[rb + 4u], wx, wz);
             chance = (chance * u32(curve_at(rb + RULE_HEADER + 6u * CURVE_WORDS, n))) >> 15u;
+        }
+        if (((info >> 25u) & 1u) != 0u) {
+            let shift = 8u * ((info >> 26u) & 3u);
+            let a = spline_at(qi, qj, shift) * (1024u - fx) + spline_at(qi + 1u, qj, shift) * fx;
+            let b = spline_at(qi, qj + 1u, shift) * (1024u - fx) + spline_at(qi + 1u, qj + 1u, shift) * fx;
+            let d = i32((a * (1024u - fz) + b * fz) >> 10u);
+            chance = (chance * u32(curve_at(rb + RULE_HEADER + 7u * CURVE_WORDS, d))) >> 15u;
         }
         sum = sum + chance;
         if (u < sum) {
@@ -1629,6 +1728,34 @@ mod tests {
     }
 
     #[test]
+    fn competitive_modes_clamp_the_distance_and_the_density() {
+        let rules = GroundCoverRules::new(1, &[], &[]).unwrap();
+        let mut f =
+            GroundCoverFeature::new(GridDesc::new(128.0, 3, 4, 64.0).unwrap(), rules, Vec::new())
+                .unwrap();
+        assert!(f.settings().contains(&COMPETITIVE));
+        assert!(f.apply_setting(GROUND_COVER_DISTANCE, &SettingValue::Int(40)));
+        assert!(f.apply_setting(GROUND_COVER_DENSITY, &SettingValue::Float(0.25)));
+        assert_eq!((f.distance_m(), f.density_scale()), (40.0, 0.25));
+        // On: at least 80 m and the full density, whatever the two settings say.
+        assert!(f.apply_setting(COMPETITIVE, &SettingValue::Bool(true)));
+        assert!(f.competitive());
+        assert_eq!((f.distance_m(), f.density_scale()), (80.0, 1.0));
+        assert!(f.apply_setting(GROUND_COVER_DENSITY, &SettingValue::Float(0.0)));
+        assert!(f.apply_setting(GROUND_COVER_DISTANCE, &SettingValue::Int(20)));
+        assert_eq!((f.distance_m(), f.density_scale()), (80.0, 1.0));
+        // Further than the clamp, and a denser scale, are a machine's own business only off.
+        assert!(f.apply_setting(GROUND_COVER_DISTANCE, &SettingValue::Int(120)));
+        assert!(f.apply_setting(GROUND_COVER_DENSITY, &SettingValue::Float(2.0)));
+        assert_eq!((f.distance_m(), f.density_scale()), (120.0, 1.0));
+        // Off again: what was asked.
+        assert!(f.apply_setting(COMPETITIVE, &SettingValue::Bool(false)));
+        assert_eq!((f.distance_m(), f.density_scale()), (120.0, 2.0));
+        assert!(!f.apply_setting(COMPETITIVE, &SettingValue::Float(1.0)));
+        assert!(!f.apply_setting("foliage.other", &SettingValue::Float(1.0)));
+    }
+
+    #[test]
     fn the_shader_meets_the_layout_it_is_given() {
         let s = scatter_wgsl();
         assert!(s.contains(&format!(
@@ -1636,6 +1763,10 @@ mod tests {
             GroundCoverTile::WORDS
         )));
         assert!(s.contains("fn cs_scatter("));
+        assert!(s.contains(&format!(
+            "const SPLINES_AT: u32 = {}u;",
+            GroundCoverTile::SPLINES_AT
+        )));
         // No float type in the scatter: every decision is in integers.
         assert!(!s.contains("f32"), "the scatter must not use floats");
         assert!(
