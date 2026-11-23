@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 
+use euc_reflect::TypeRegistry;
 use euc_world::{
-    EntityPayload, ENTITY_PAYLOAD_HEADER_LEN, ENTITY_PAYLOAD_MAGIC, ENTITY_PAYLOAD_VERSION,
+    component_layout_hash, EntityPayload, ENTITY_PAYLOAD_HEADER_LEN, ENTITY_PAYLOAD_MAGIC,
+    ENTITY_PAYLOAD_VERSION, LAYOUT_UNRECORDED,
 };
 
 /// Why an entity payload cannot be written.
@@ -19,6 +21,9 @@ pub enum EntityPayloadError {
     ComponentConflict { guid: u64, type_path: String },
     #[error("the payload has more than {0}")]
     TooMany(&'static str),
+    /// [`EntityPayloadBuilder::finish_with_layouts`] was given a registry without this path.
+    #[error("component `{0}` is not in the type registry, so its layout cannot be recorded")]
+    UnregisteredType(String),
     /// The written bytes did not pass the reader. A bug in the writer, never the caller's.
     #[error("the written payload does not read back: {0}")]
     Unreadable(String),
@@ -83,8 +88,49 @@ impl EntityPayloadBuilder {
         self.entities.is_empty()
     }
 
-    /// Checks the content and writes the payload.
+    /// The entities, by guid, with their components' values by path.
+    pub(crate) fn entities(&self) -> &BTreeMap<u64, BTreeMap<String, Vec<u8>>> {
+        &self.entities
+    }
+
+    /// The component paths used, ascending.
+    pub fn type_paths(&self) -> Vec<&str> {
+        let mut types: Vec<&str> = self
+            .entities
+            .values()
+            .flat_map(|components| components.keys().map(String::as_str))
+            .collect();
+        types.sort_unstable();
+        types.dedup();
+        types
+    }
+
+    /// Checks the content and writes the payload without recording the components' layouts
+    /// ([`LAYOUT_UNRECORDED`]): activation does not check them. For worlds generated and
+    /// streamed in one process; a cook records them with [`Self::finish_with_layouts`].
     pub fn finish(&self) -> Result<Vec<u8>, EntityPayloadError> {
+        self.write(|_| Ok(LAYOUT_UNRECORDED))
+    }
+
+    /// Checks the content and writes the payload with each component's layout hash from
+    /// `registry` (WPART-26), so a build whose layout of a component differs refuses the
+    /// payload instead of misreading it. A path the registry lacks is an error.
+    pub fn finish_with_layouts(
+        &self,
+        registry: &TypeRegistry,
+    ) -> Result<Vec<u8>, EntityPayloadError> {
+        self.write(|path| {
+            registry
+                .get(path)
+                .map(component_layout_hash)
+                .ok_or_else(|| EntityPayloadError::UnregisteredType(path.to_string()))
+        })
+    }
+
+    fn write(
+        &self,
+        layout_of: impl Fn(&str) -> Result<u64, EntityPayloadError>,
+    ) -> Result<Vec<u8>, EntityPayloadError> {
         if self.entities.contains_key(&0) {
             return Err(EntityPayloadError::ZeroGuid);
         }
@@ -122,6 +168,7 @@ impl EntityPayloadBuilder {
             };
             out.extend_from_slice(&len.to_le_bytes());
             out.extend_from_slice(path.as_bytes());
+            out.extend_from_slice(&layout_of(path)?.to_le_bytes());
         }
         for (guid, components) in &self.entities {
             let Ok(count) = u16::try_from(components.len()) else {
