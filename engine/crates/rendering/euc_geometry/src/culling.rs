@@ -333,6 +333,12 @@ fn write_clusters(slot: u32, info: vec4<u32>, lod: u32, late: bool) {}
 const CULL_MAIN_WGSL: &str = r#"
 @compute @workgroup_size(64)
 fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
+    // Read here, before any lane returns, and tested below with `&`, not `&&` (GEOM-27):
+    // llvmpipe runs a branch's body even when no lane takes it, and a uniform load in that
+    // body takes its descriptor from the first active lane, or from lane 0 when there is none,
+    // whose descriptor pointer can be null. A shadow view (every lane fails the first test)
+    // over enough culled instances crashed lavapipe there.
+    let camera = u_view.camera_pos;
     let slot = gid.x;
     if (slot >= params.instance_count) {
         return;
@@ -363,8 +369,8 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         let data = cull_data[slot];
         // Main perspective views only: a shadow or orthographic view's camera is not the
         // player's.
-        if ((params.flags & FLAG_SHADOW) == 0u && u_view.camera_pos.w > 0.0) {
-            let distance = length(c - u_view.camera_pos.xyz);
+        if (((params.flags & FLAG_SHADOW) == 0u) & (camera.w > 0.0)) {
+            let distance = length(c - camera.xyz);
             if (distance < data.y || (data.z > 0.0 && distance >= data.z)) {
                 atomicAdd(&stats[11], 1u);
                 return;
