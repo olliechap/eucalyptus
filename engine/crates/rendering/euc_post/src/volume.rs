@@ -14,7 +14,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 
 use crate::color::{CubeLut, LutSpace, Tonemapper};
 use crate::exposure::ExposureMode;
-use crate::stack::PostStack;
+use crate::stack::{PostMaterial, PostStack};
 
 /// The region a volume covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,6 +97,9 @@ pub struct PostOverrides {
     pub chromatic_strength: Option<f32>,
     /// Turns film grain on at this intensity.
     pub grain_intensity: Option<f32>,
+    /// Post-process materials (MAT-17). Each fades in from nothing to its weight by the
+    /// volume's weight, after the stack's own; one already on the stack moves to its weight.
+    pub materials: Option<Vec<PostMaterial>>,
 }
 
 /// `a` toward `b`; exactly `b` at full weight.
@@ -195,6 +198,20 @@ impl PostOverrides {
             grade.tonemapper = tonemapper;
         }
         blend(&mut stack.access.sharpen, self.sharpen);
+        for material in self.materials.iter().flatten() {
+            let target = material.weight.clamp(0.0, 1.0);
+            match stack
+                .materials
+                .iter_mut()
+                .find(|m| m.material == material.material)
+            {
+                Some(on) => on.weight = lerp(on.weight, target, w),
+                None => stack.materials.push(PostMaterial {
+                    material: material.material,
+                    weight: target * w,
+                }),
+            }
+        }
 
         // Depth of field: the largest circle of confusion is its strength.
         let dof = &mut stack.dof;
@@ -561,5 +578,85 @@ mod tests {
         assert!(!stack.dof.enabled && !stack.lens.vignette);
         assert_eq!(stack.exposure.compensation_ev, 1.0);
         assert_eq!(stack.grade.saturation, 1.4, "the grade is not ruled");
+    }
+
+    #[test]
+    fn a_volume_fades_its_post_materials_in_by_weight() {
+        use crate::stack::PostMaterial;
+        use euc_renderer::MaterialId;
+        let (outline, haze, rain) = (MaterialId(4), MaterialId(7), MaterialId(9));
+        let base = PostStack {
+            materials: vec![PostMaterial {
+                material: outline,
+                weight: 1.0,
+            }],
+            ..PostStack::default()
+        };
+        let volume = |materials: Vec<PostMaterial>| PostVolume {
+            blend_distance_m: 10.0,
+            ..PostVolume::new(
+                sphere(0.0, 5.0),
+                PostOverrides {
+                    materials: Some(materials),
+                    ..PostOverrides::default()
+                },
+            )
+        };
+        let rainy = volume(vec![
+            PostMaterial {
+                material: haze,
+                weight: 0.8,
+            },
+            PostMaterial {
+                material: outline,
+                weight: 0.0,
+            },
+        ]);
+        // Inside, the volume's materials are at their weights, after the stack's own.
+        let inside = blend_volumes(&base, std::slice::from_ref(&rainy), at(0.0, 0.0, 0.0), None);
+        assert_eq!(
+            inside.materials,
+            vec![
+                PostMaterial {
+                    material: outline,
+                    weight: 0.0
+                },
+                PostMaterial {
+                    material: haze,
+                    weight: 0.8
+                },
+            ]
+        );
+        // Halfway through the blend, each is halfway from where it was.
+        let half = blend_volumes(
+            &base,
+            std::slice::from_ref(&rainy),
+            at(10.0, 0.0, 0.0),
+            None,
+        );
+        assert_eq!(half.materials[0].weight, 0.5);
+        assert!((half.materials[1].weight - 0.4).abs() < 1e-6);
+        // Outside, nothing changes; a later volume adds after the first.
+        let outside = blend_volumes(
+            &base,
+            std::slice::from_ref(&rainy),
+            at(20.0, 0.0, 0.0),
+            None,
+        );
+        assert_eq!(outside.materials, base.materials);
+        let wet = volume(vec![PostMaterial {
+            material: rain,
+            weight: 1.0,
+        }]);
+        let both = blend_volumes(&base, &[rainy, wet], at(0.0, 0.0, 0.0), None);
+        let order: Vec<MaterialId> = both.materials.iter().map(|m| m.material).collect();
+        assert_eq!(order, [outline, haze, rain]);
+        // A camera's own list applies at full weight.
+        let camera = PostOverrides {
+            materials: Some(vec![PostMaterial::new(haze)]),
+            ..PostOverrides::default()
+        };
+        let cinematic = blend_volumes(&base, &[], at(0.0, 0.0, 0.0), Some(&camera));
+        assert_eq!(cinematic.materials[1], PostMaterial::new(haze));
     }
 }

@@ -11,6 +11,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_materials::{
+    post_frame_bytes, post_frame_layout_desc, post_inputs_layout_desc, PostDraw, SharedRuntime,
+    POST_FRAME_BYTES,
+};
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
@@ -39,7 +43,7 @@ use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
     LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
 };
-use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, SETTINGS};
+use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
 use crate::volume::{blend_volumes, PostOverrides, PostVolume};
 use crate::PostError;
@@ -75,6 +79,12 @@ pub const DOF_COLOR: &str = "post.dof";
 pub const MOTION_BLUR_COLOR: &str = "post.mblur";
 /// HDR after the lens effects (Rgba16Float), when any runs.
 pub const LENS_COLOR: &str = "post.lens";
+
+/// The HDR after post material `i` (Rgba16Float), `post.material.<i>`, when it draws.
+pub const MATERIAL_COLOR: &str = "post.material";
+/// The stride of one post material's block in a view's block buffer: the uniform offset
+/// alignment every backend accepts.
+const MATERIAL_FRAME_STRIDE: u64 = 256;
 
 /// The grading LUT (a 3D `Rgba16Float` texture, baked on the GPU when the grade changes).
 pub const GRADE_LUT: &str = "post.grade_lut";
@@ -319,6 +329,17 @@ struct Gpu {
     format: Format,
     bake: PipelineHandle,
     bake_layout: BindGroupLayout,
+    /// Post materials' groups 1 and 2 and a depth to read where the view has none (MAT-17),
+    /// when the feature draws them.
+    materials: Option<MaterialGpu>,
+}
+
+#[derive(Clone, Copy)]
+struct MaterialGpu {
+    inputs_layout: BindGroupLayout,
+    frame_layout: BindGroupLayout,
+    /// 1 by 1 `Depth32Float`, never written: the sky everywhere.
+    no_depth: Texture,
 }
 
 /// What post keeps for one view. Each view has its own parameters and grading LUT, because a
@@ -338,6 +359,9 @@ struct ViewState {
     /// the LUT it was made from.
     look: Texture,
     look_source: Option<Arc<CubeLut>>,
+    /// The post materials' blocks, [`MAX_POST_MATERIALS`] of [`MATERIAL_FRAME_STRIDE`] bytes,
+    /// made the first time the view draws one.
+    material_frames: Option<Buffer>,
 }
 
 /// Makes a view's LUT texture, authored LUT and bake parameters ready for `stack`'s grade.
@@ -394,6 +418,8 @@ pub struct PostFeature {
     reset_frame: bool,
     /// Frames prepared, for the grain's noise.
     frame: u32,
+    /// The material runtime post materials come from (MAT-17), when the feature draws them.
+    materials: Option<SharedRuntime>,
 }
 
 impl Default for PostFeature {
@@ -438,7 +464,39 @@ impl PostFeature {
             frame_overrides: HashMap::new(),
             reset_frame: false,
             frame: 0,
+            materials: None,
         }
+    }
+
+    /// A post feature that also draws the post-process materials each view's stack names
+    /// ([`PostStack::materials`], MAT-17), from `runtime`: the runtime the material feature
+    /// keeps, which makes the materials' pipelines and instances.
+    pub fn with_materials(runtime: SharedRuntime) -> Self {
+        Self {
+            materials: Some(runtime),
+            ..Self::new()
+        }
+    }
+
+    /// The draws of `stack`'s post materials this frame, each with its weight: those with
+    /// weight, the first [`MAX_POST_MATERIALS`] of them, less any whose pipeline is not ready.
+    fn material_draws(&self, stack: &PostStack) -> Vec<(PostDraw, f32)> {
+        let Some(runtime) = &self.materials else {
+            return Vec::new();
+        };
+        if stack.materials.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut runtime) = runtime.lock() else {
+            return Vec::new();
+        };
+        stack
+            .materials
+            .iter()
+            .filter(|m| m.weight > 0.0)
+            .take(MAX_POST_MATERIALS)
+            .filter_map(|m| Some((runtime.post_draw(m.material)?, m.weight.min(1.0))))
+            .collect()
     }
 
     /// The handle to keep for changing the stack and reading results.
@@ -589,6 +647,7 @@ impl PostFeature {
             baked: None,
             look: upload_look(device, &identity_look()).ok()?,
             look_source: None,
+            material_frames: None,
         };
         self.shared.lock().exposure.insert(view.id, exposure);
         self.views.insert(view.id, state);
@@ -967,6 +1026,20 @@ impl RenderFeature for PostFeature {
             TextureUsage::SAMPLED | TextureUsage::COPY_DST,
         ))?;
         device.write_texture(dummy, &TextureRegion::full(1, 1), &[0u8; 8], None)?;
+        let materials = match &self.materials {
+            Some(_) => Some(MaterialGpu {
+                inputs_layout: device.create_bind_group_layout(&post_inputs_layout_desc())?,
+                frame_layout: device.create_bind_group_layout(&post_frame_layout_desc())?,
+                no_depth: device.create_texture(&TextureDesc::d2(
+                    "post.no_depth",
+                    1,
+                    1,
+                    Format::Depth32Float,
+                    TextureUsage::SAMPLED | TextureUsage::DEPTH_STENCIL,
+                ))?,
+            }),
+            None => None,
+        };
         let gpu = Gpu {
             histogram: compute(
                 ctx,
@@ -1129,6 +1202,7 @@ impl RenderFeature for PostFeature {
             format,
             bake,
             bake_layout,
+            materials,
         };
         self.gpu = Some(gpu);
         self.shared.lock().timer = GpuTimer::new(device);
@@ -1236,6 +1310,36 @@ impl RenderFeature for PostFeature {
             let mut s = self.shared.lock();
             s.stats.lut_bakes += u64::from(bake);
             s.view_stacks.insert(view.id, stack.clone());
+        }
+        // Post materials (MAT-17): the pipelines ready this frame, and their blocks.
+        let mut material_draws = self.material_draws(&stack);
+        let mut material_frames = None;
+        if !material_draws.is_empty() {
+            let frames = self.views.get_mut(&view.id).and_then(|state| {
+                if state.material_frames.is_none() {
+                    state.material_frames = ctx
+                        .device
+                        .create_buffer(&BufferDesc::new(
+                            format!("post.material_frames{}", view.id.0),
+                            MAX_POST_MATERIALS as u64 * MATERIAL_FRAME_STRIDE,
+                            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+                        ))
+                        .ok();
+                }
+                state.material_frames
+            });
+            let mut bytes = vec![0u8; material_draws.len() * MATERIAL_FRAME_STRIDE as usize];
+            for (i, (_, weight)) in material_draws.iter().enumerate() {
+                let at = i * MATERIAL_FRAME_STRIDE as usize;
+                bytes[at..at + POST_FRAME_BYTES as usize]
+                    .copy_from_slice(&post_frame_bytes(*weight));
+            }
+            match frames {
+                Some(buffer) if ctx.device.write_buffer(buffer, 0, &bytes).is_ok() => {
+                    material_frames = Some(buffer);
+                }
+                _ => material_draws.clear(),
+            }
         }
         let Some(gpu) = &self.gpu else { return };
         let stack = &stack;
@@ -1811,6 +1915,81 @@ impl RenderFeature for PostFeature {
                 LENS_COLOR,
             );
             graded_source = LENS_COLOR.to_string();
+        }
+
+        // Post materials, in the stack's order, each over the image so far.
+        if let (Some(frames), Some(mat)) = (material_frames, gpu.materials) {
+            let has_depth = graph.texture(GBUFFER_DEPTH).is_some();
+            for (i, (draw, _)) in material_draws.iter().copied().enumerate() {
+                let target = format!("{MATERIAL_COLOR}.{i}");
+                graph.create_texture(&target, hdr_desc);
+                let source = graded_source.clone();
+                let out = target.clone();
+                let t = timer.clone();
+                let offset = i as u64 * MATERIAL_FRAME_STRIDE;
+                graph.add_pass(
+                    &target,
+                    InsertionPoint::Post,
+                    PassKind::Raster,
+                    move |pass| {
+                        let color = read(pass, &source);
+                        let depth = if has_depth {
+                            read(pass, GBUFFER_DEPTH)
+                        } else {
+                            None
+                        };
+                        if let Some(dst) = pass.texture(&out) {
+                            pass.color_target(0, dst, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+                        }
+                        Box::new(move |ctx| {
+                            let Some(color) = texture(ctx, color) else {
+                                return;
+                            };
+                            let depth = match depth {
+                                Some(depth) => match texture(ctx, Some(depth)) {
+                                    Some(depth) => depth,
+                                    None => return,
+                                },
+                                None => BindingResource::Texture(mat.no_depth),
+                            };
+                            if ctx.view_uniforms().is_none() || !ctx.begin_render_pass() {
+                                return;
+                            }
+                            let slot = {
+                                let name = ctx.pass_name().to_string();
+                                t.begin(ctx.encoder, &name)
+                            };
+                            ctx.encoder.set_pipeline(draw.pipeline);
+                            bind_view(ctx, &env);
+                            ctx.encoder.bind_transient(
+                                1,
+                                &BindGroupDesc::sequential(
+                                    "post.material.inputs",
+                                    mat.inputs_layout,
+                                    vec![color, depth, BindingResource::Sampler(env.sampler)],
+                                ),
+                            );
+                            ctx.encoder.bind_transient(
+                                2,
+                                &BindGroupDesc::sequential(
+                                    "post.material.frame",
+                                    mat.frame_layout,
+                                    vec![BindingResource::Buffer {
+                                        buffer: frames,
+                                        offset,
+                                        size: Some(POST_FRAME_BYTES),
+                                    }],
+                                ),
+                            );
+                            ctx.encoder.set_bind_group(3, draw.bind_group);
+                            ctx.encoder.draw(3, 1, 0, 0);
+                            ctx.end_render_pass();
+                            t.end(ctx.encoder, slot);
+                        })
+                    },
+                );
+                graded_source = target;
+            }
         }
 
         // The grading LUT: baked by one compute dispatch when the grade changed, read as it is

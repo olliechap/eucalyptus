@@ -1788,6 +1788,7 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_pipeline",
+ "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",

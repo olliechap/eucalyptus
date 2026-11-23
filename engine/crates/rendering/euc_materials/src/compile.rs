@@ -37,7 +37,7 @@ use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
     MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, TERRAIN_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
 };
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
@@ -260,6 +260,10 @@ pub const VS_DECAL: &str = "vs_material_decal";
 pub const FS_DECAL: &str = "fs_material_decal";
 /// The particle domain's fragment entry (MAT-07); the caller's stage supplies the vertex entry.
 pub const FS_PARTICLE: &str = "fs_material_particle";
+/// The post-process domain's entries (MAT-17): one triangle over the target, and the fragment
+/// that blends the material over the scene.
+pub const VS_POST: &str = "vs_material_post";
+pub const FS_POST: &str = "fs_material_post";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -707,8 +711,52 @@ impl<'a> Emitter<'a> {
                     ("weight".into(), Val::code("layer.weight", ValueType::Float)),
                 ])
             }
-            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } => {
-                let rhs = if let NodeOp::TerrainLayerTexture { map } = op {
+            NodeOp::SceneDepth => {
+                self.post_only(id, "material.scene_depth")?;
+                let args = self.inputs(node)?;
+                let Some(uv) = &args[0] else {
+                    return Err(());
+                };
+                let before = self.cse.len();
+                let raw = self.bind(
+                    id,
+                    format!("mat_post_raw_depth({})", uv.wgsl()),
+                    ValueType::Float,
+                    0,
+                );
+                if self.cse.len() > before {
+                    self.cost.texture_samples += 1;
+                }
+                let linear = self.bind(
+                    id,
+                    format!("mat_post_view_depth({}, {})", uv.wgsl(), raw.wgsl()),
+                    ValueType::Float,
+                    8,
+                );
+                Ok(vec![("linear".into(), linear), ("raw".into(), raw)])
+            }
+            NodeOp::Screen => {
+                self.post_only(id, "material.screen")?;
+                Ok(vec![
+                    ("size".into(), Val::code("mat_post_size()", ValueType::Vec2)),
+                    (
+                        "texel".into(),
+                        Val::code("(1.0 / mat_post_size())", ValueType::Vec2),
+                    ),
+                ])
+            }
+            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } | NodeOp::SceneColor => {
+                let rhs = if let NodeOp::SceneColor = op {
+                    self.post_only(id, "material.scene_color")?;
+                    let args = self.inputs(node)?;
+                    let Some(uv) = &args[0] else {
+                        return Err(());
+                    };
+                    format!(
+                        "textureSampleLevel(post_color, post_sampler, {}, 0.0)",
+                        uv.wgsl()
+                    )
+                } else if let NodeOp::TerrainLayerTexture { map } = op {
                     self.terrain_only(id, "material.terrain_layer_texture")?;
                     let args = self.inputs(node)?;
                     let Some(uv) = &args[0] else {
@@ -947,6 +995,19 @@ impl<'a> Emitter<'a> {
         Err(())
     }
 
+    /// Reports a post node outside the PostProcess domain.
+    fn post_only(&mut self, id: NodeId, kind: &str) -> Result<(), ()> {
+        if self.graph.domain == MaterialDomain::PostProcess {
+            return Ok(());
+        }
+        self.error(
+            id,
+            None,
+            format!("{kind} is only in the post-process domain"),
+        );
+        Err(())
+    }
+
     // ---------- Derivatives (resolve variant and terrain domain) ----------
 
     /// Samples take explicit gradients: the resolve variant has no screen derivatives, and a
@@ -1065,7 +1126,8 @@ impl<'a> Emitter<'a> {
             | NodeOp::Parameter { .. }
             | NodeOp::Time
             | NodeOp::Step
-            | NodeOp::Floor => Ok(Deriv::Zero),
+            | NodeOp::Floor
+            | NodeOp::Screen => Ok(Deriv::Zero),
             NodeOp::TexCoord => Ok(surface_deriv("uv").ok_or(())?),
             NodeOp::TexCoord1 => Ok(surface_deriv("uv1").ok_or(())?),
             NodeOp::WorldPosition => Ok(surface_deriv("world_position").ok_or(())?),
@@ -1084,6 +1146,8 @@ impl<'a> Emitter<'a> {
             | NodeOp::ViewDirection
             | NodeOp::VertexColor
             | NodeOp::ParticleData
+            | NodeOp::SceneColor
+            | NodeOp::SceneDepth
             | NodeOp::Output => Ok(Deriv::Unknown(id)),
             NodeOp::StaticSwitch { name } => {
                 let on = self
@@ -1519,6 +1583,8 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
                 "base_color" | "normal" | "roughness" | "metallic" | "occlusion" | "height"
             );
         }
+        // The new colour and how much of it replaces the scene.
+        MaterialDomain::PostProcess => return matches!(pin, "emissive" | "opacity"),
         _ => {}
     }
     match pin {
@@ -1539,7 +1605,7 @@ fn check_structure(
 ) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built yet (surface, masked, translucent, decal, particle and terrain are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain and post-process are)",
             graph.domain.name()
         )));
     }
@@ -1773,8 +1839,9 @@ pub fn compile(
         LineOrigin::Generated,
     );
     module.push_text(VIEW_WGSL, LineOrigin::Generated);
-    // Group 1 of a particle or terrain module belongs to the caller's stage.
-    if !graph.domain.is_staged() {
+    // Group 1 of a particle or terrain module belongs to the caller's stage, and a post
+    // module's to its inputs.
+    if !graph.domain.is_caller_drawn() {
         module.push_text(SCENE_WGSL, LineOrigin::Generated);
     }
     if variant == ShaderVariant::Resolve {
@@ -1796,6 +1863,7 @@ pub fn compile(
             module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
             module.push_text(TERRAIN_TEMPLATE_WGSL, LineOrigin::Generated);
         }
+        MaterialDomain::PostProcess => module.push_text(POST_TEMPLATE_WGSL, LineOrigin::Generated),
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
             // Standard modules stay as they were: only another model writes the model word.
@@ -1959,7 +2027,10 @@ fn fragment_entry(
     }
     match domain {
         // Their templates hold the entries; a terrain stage holds both of its own.
-        MaterialDomain::Decal | MaterialDomain::Particle | MaterialDomain::Terrain => String::new(),
+        MaterialDomain::Decal
+        | MaterialDomain::Particle
+        | MaterialDomain::Terrain
+        | MaterialDomain::PostProcess => String::new(),
         MaterialDomain::Translucent => {
             let normal = if uses_normal {
                 "mat_perturb_normal(s, px.tangent, px.front, m.normal)"
@@ -2897,12 +2968,166 @@ mod tests {
         assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
         assert!(MaterialDomain::Terrain.is_built() && MaterialDomain::Terrain.is_drawn());
         assert!(MaterialDomain::Terrain.is_staged() && !MaterialDomain::Terrain.is_deferred());
-        for domain in [
-            MaterialDomain::Volume,
-            MaterialDomain::PostProcess,
-            MaterialDomain::Ui,
-        ] {
+        for domain in [MaterialDomain::Volume, MaterialDomain::Ui] {
             assert!(!domain.is_built());
         }
+    }
+
+    // ---------- Post-process domain (MAT-17) ----------
+
+    #[test]
+    fn the_standard_post_material_passes_the_scene_through() {
+        let compiled = crate::standard_post_material()
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::PostProcess);
+        let function = material_fn(&compiled.wgsl);
+        assert!(
+            function.contains("textureSampleLevel(post_color, post_sampler, s.uv, 0.0)"),
+            "{function}"
+        );
+        assert!(function.contains("out.emissive = n1.rgb;"), "{function}");
+        assert!(function.contains("out.opacity = 1.0"), "{function}");
+        assert_eq!(compiled.cost.texture_samples, 1);
+        // The template's entries, and no G-buffer write.
+        let wgsl = &compiled.wgsl;
+        for entry in [VS_POST, FS_POST] {
+            assert!(wgsl.contains(&format!("fn {entry}(")), "{entry}");
+        }
+        assert!(!wgsl.contains("fn mat_gbuffer("));
+    }
+
+    #[test]
+    fn post_nodes_are_refused_outside_the_post_domain() {
+        for domain in [
+            MaterialDomain::Surface,
+            MaterialDomain::Translucent,
+            MaterialDomain::Decal,
+            MaterialDomain::Particle,
+            MaterialDomain::Terrain,
+        ] {
+            for (op, out, kind) in [
+                (NodeOp::SceneColor, "rgb", "material.scene_color"),
+                (NodeOp::SceneDepth, "linear", "material.scene_depth"),
+                (NodeOp::Screen, "texel", "material.screen"),
+            ] {
+                // Through one component into base colour, which each of these domains reads.
+                let mut graph = MaterialGraph::new(domain);
+                let node = graph.add(op);
+                let x = graph.add(NodeOp::Swizzle { mask: "x".into() });
+                graph.connect(node, out, x, "x");
+                graph.connect_output(x, "out", "base_color");
+                let errors = compile(&graph, &options(ShaderVariant::Raster)).unwrap_err();
+                assert!(
+                    errors.iter().any(|d| d.is_error()
+                        && d.node.is_some()
+                        && d.message
+                            .contains(&format!("{kind} is only in the post-process"))),
+                    "{domain:?}: {errors:?}"
+                );
+            }
+        }
+        // In the domain, each reads what its outputs say.
+        let depth = compile(
+            &to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::SceneDepth,
+                "linear",
+                "opacity",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        let function = material_fn(&depth.wgsl);
+        assert!(function.contains("mat_post_raw_depth(s.uv)"), "{function}");
+        assert!(
+            function.contains("mat_post_view_depth(s.uv, n1)"),
+            "{function}"
+        );
+        let screen = compile(
+            &to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Screen,
+                "size",
+                "opacity",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        let function = material_fn(&screen.wgsl);
+        assert!(
+            function
+                .lines()
+                .any(|l| l.contains("out.opacity = ") && l.contains("mat_post_size()")),
+            "{function}"
+        );
+        let kinds: Vec<_> = crate::catalogue().iter().map(|d| d.kind).collect();
+        for kind in [
+            "material.scene_color",
+            "material.scene_depth",
+            "material.screen",
+        ] {
+            assert!(kinds.contains(&kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn post_reads_emissive_and_opacity_and_warns_on_the_rest() {
+        for pin in [
+            "base_color",
+            "roughness",
+            "metallic",
+            "occlusion",
+            "height",
+            "normal",
+        ] {
+            let graph = to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Constant { value: vec![0.5] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message == format!("the postprocess domain does not use {pin}")),
+                "{pin}: {:?}",
+                compiled.warnings
+            );
+        }
+        for pin in ["emissive", "opacity"] {
+            let graph = to_output(
+                MaterialDomain::PostProcess,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(compiled.warnings.is_empty(), "{pin}");
+            assert!(material_fn(&compiled.wgsl).contains(&format!("out.{pin} = ")));
+        }
+    }
+
+    #[test]
+    fn post_modules_have_no_scene_group_and_no_resolve() {
+        let graph = crate::standard_post_material().graph;
+        let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
+        assert!(!compiled.wgsl.contains("var<storage, read> transforms"));
+        assert!(compiled
+            .wgsl
+            .contains("@group(1) @binding(0) var post_color: texture_2d<f32>;"));
+        assert!(matches!(
+            graph.compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+        let domain = MaterialDomain::PostProcess;
+        assert!(domain.is_built() && domain.is_drawn() && domain.is_caller_drawn());
+        assert!(!domain.is_staged() && !domain.is_deferred());
+        let text = graph.to_ron().unwrap();
+        assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
     }
 }
