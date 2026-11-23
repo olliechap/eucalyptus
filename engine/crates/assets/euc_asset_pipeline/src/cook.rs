@@ -719,6 +719,12 @@ impl Cooker {
             .with_host_tag(host.as_bytes())
     }
 
+    /// The cook's memory gate (`cook.max_memory_gb`), for steps run outside the built-in ones
+    /// that hold a lot at once, such as the impostor bake.
+    pub fn memory_gate(&self) -> &MemoryGate {
+        &self.gate
+    }
+
     /// The memory gate's peak and waits since the cooker opened (`cook.max_memory_gb`).
     pub fn memory_stats(&self) -> GateStats {
         self.gate.stats()
