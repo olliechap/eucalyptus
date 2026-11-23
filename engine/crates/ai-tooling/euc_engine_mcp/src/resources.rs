@@ -124,6 +124,7 @@ struct ReadArgs {
     uri: String,
     /// The byte to start at, 0 or more: a 64-bit count, so a resource past 4 GiB pages to its
     /// end. Default 0.
+    #[reflect(hint(range(min = 0)))]
     offset: Option<i64>,
     /// At most this many bytes; at most half of `mcp.inline_result_max_bytes`, the default.
     limit: Option<u32>,
