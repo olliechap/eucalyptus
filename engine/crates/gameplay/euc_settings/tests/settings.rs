@@ -400,8 +400,12 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
         "post reads the camera effect rows (POST-07)"
     );
     assert!(
-        !all.contains(&"r.post.upscaler"),
-        "graphics rows the engine does not read stay hidden"
+        all.contains(&"r.post.upscaler"),
+        "post reads the upscaler row (POST-06)"
+    );
+    assert!(
+        !all.contains(&"settings.brightness"),
+        "rows the engine does not read stay hidden"
     );
     assert!(!all.contains(&"r.quality"), "not a player setting");
     assert!(!all.contains(&"ui.text_scale"), "a later phase");
@@ -431,12 +435,12 @@ fn menu_lists_live_player_rows_and_draws_with_ui_widgets() {
             max_phase: 2,
         },
     );
-    let upscaler = greyed
+    let brightness = greyed
         .iter()
         .flat_map(|p| &p.rows)
-        .find(|r| r.key == "r.post.upscaler")
+        .find(|r| r.key == "settings.brightness")
         .unwrap();
-    assert_eq!(upscaler.state, RowState::Unbuilt);
+    assert_eq!(brightness.state, RowState::Unbuilt);
 
     // The game draws a page with UI widgets, names from the string table.
     use euc_ui::{
