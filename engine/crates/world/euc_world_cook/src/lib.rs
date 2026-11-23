@@ -21,6 +21,7 @@ mod hlod;
 mod hlod_cache;
 mod instances;
 mod manifest;
+mod world_command;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{
@@ -35,12 +36,16 @@ pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
     HlodSettings, HlodSource,
 };
-pub use hlod_cache::{HlodCook, HlodCooker, HLOD_STEP_NAME, HLOD_STEP_VERSION};
+pub use hlod_cache::{
+    rebuild_reasons, HlodCook, HlodCookRecord, HlodCooker, HlodRebuild, HlodStepRecord,
+    RebuildReason, HLOD_STEP_NAME, HLOD_STEP_VERSION,
+};
 pub use instances::{
     check_instances, InstanceCheck, InstanceDesc, InstanceError, InstanceListBuilder,
     InstanceOverride, LevelBuilder,
 };
 pub use manifest::{ManifestBuilder, ManifestError};
+pub use world_command::{cook_world_hlod, WorldHlodReport, HLOD_RECORD_DIR};
 
 use euc_math::DAabb;
 use euc_world::{CellId, GridDesc};

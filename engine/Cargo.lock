@@ -2307,6 +2307,7 @@ dependencies = [
  "euc_math",
  "euc_reflect",
  "euc_world",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
