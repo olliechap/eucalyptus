@@ -88,11 +88,12 @@ pub use library::{
 };
 pub use material::{
     standard_decal_material, standard_material, standard_particle_flipbook_material,
-    standard_particle_material, standard_post_material, standard_terrain_material, DecalChannels, DecalOptions,
-    DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting, ParticleOptions,
-    PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting, TranslucentOptions,
-    MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE, STANDARD_PARTICLE,
-    STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST, STANDARD_TERRAIN, STANDARD_TRANSLUCENT,
+    standard_particle_material, standard_post_material, standard_terrain_material, DecalChannels,
+    DecalOptions, DecalReceiver, Material, MaterialInstance, ParticleBlend, ParticleLighting,
+    ParticleOptions, PbrAlphaMode, PbrMaterialData, TranslucentBlend, TranslucentLighting,
+    TranslucentOptions, MAX_INSTANCE_DEPTH, STANDARD_DECAL, STANDARD_MASKED, STANDARD_OPAQUE,
+    STANDARD_PARTICLE, STANDARD_PARTICLE_FLIPBOOK, STANDARD_POST, STANDARD_TERRAIN,
+    STANDARD_TRANSLUCENT,
 };
 pub use params::{
     BuiltinTexture, ParamType, ParameterBlock, ParameterDecl, ParameterLayout, ParameterValue,
@@ -117,11 +118,11 @@ pub use runtime::{
 };
 pub use settings::{MaterialSettings, MATERIAL_SETTINGS};
 pub use shader::{
-    decal_pipeline, particle_pipeline, post_pipeline, resolve_pipeline, terrain_pipeline, MaterialPass,
-    SceneLayouts, VertexPath, DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS, DECAL_TEMPLATE_WGSL,
-    FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL,
-    MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL,
-    TERRAIN_TEMPLATE_WGSL,
+    decal_pipeline, particle_pipeline, post_pipeline, resolve_pipeline, terrain_pipeline,
+    MaterialPass, SceneLayouts, VertexPath, DECAL_MERGE_WGSL, DECAL_TARGET_FORMATS,
+    DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_GBUFFER_WGSL,
+    MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL,
+    POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
 };
 pub use shading::{ShadingModelError, ShadingModelRegistry};
 pub use terrain::{terrain_module, TerrainDraw, TerrainStage, TerrainStageId};

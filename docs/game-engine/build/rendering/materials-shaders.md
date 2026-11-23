@@ -483,7 +483,7 @@ row of Integration points.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | doing |
+| P4 | M | MAT-07 | review |
 
 **Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
 the view becomes, from the scene's colour and depth there and around it; post draws the effects
@@ -590,13 +590,13 @@ impl PostFeature { pub fn with_materials(runtime: SharedRuntime) -> PostFeature;
 `post_nodes_are_refused_outside_the_post_domain`, `post_reads_emissive_and_opacity_and_warns_on_the_rest`,
 `post_modules_have_no_scene_group_and_no_resolve`. In `post.rs`:
 `the_twin_constants_match_the_template`, `a_blend_is_the_scene_until_opacity_and_weight_bring_the_material_in`,
-`the_frame_block_holds_the_weight`. In `shader.rs`: `a_post_pipeline_draws_one_triangle_into_hdr`.
-In `runtime.rs`: `post_permutations_count_against_their_budget`. In `pso.rs`:
-`the_prewarm_gate_counts_a_pending_post_material`. In `tests/post.rs` (on an adapter):
-`a_post_material_matches_the_twin_over_a_known_image`, `scene_depth_reads_metres_and_the_sky`,
-`a_post_material_is_skipped_until_its_pipeline_is_ready`, and the cook's manifest equals the
-runtime's. `euc_post`, in `volume.rs`: `a_volume_fades_its_post_materials_in_by_weight`; in
-`tests/gpu.rs`: `post_materials_draw_before_the_grade_in_order` and
+`the_frame_block_holds_the_weight`. In `runtime.rs`: `post_permutations_count_against_their_budget`
+(the cook's records, budget and the pipeline's targets and groups). In `pso.rs`:
+`the_prewarm_gate_counts_a_pending_post_material`. `euc_post`, in `volume.rs`:
+`a_volume_fades_its_post_materials_in_by_weight`; in `tests/materials.rs` (on an adapter, where
+post draws them): `a_post_material_matches_the_twin_over_a_known_image`,
+`post_materials_draw_before_the_grade_in_order`, `scene_depth_reads_metres_and_the_sky`,
+`a_post_material_that_fails_draws_nothing_and_is_counted` and
 `without_materials_post_draws_as_before`.
 
 **Settings.** `mat.post_permutation_budget` (Int 4 to 64, default 32, Project, live).
@@ -608,6 +608,50 @@ with the GPU tests run on an adapter.
 the runtime's with a post material. Post without `with_materials`, or with an empty list, builds
 the same passes as before. No other module's text or hash changes (no `MaterialOutput` field is
 added).
+
+**Built (review).** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
+draws the materials) rather than a test file in `euc_materials`. Provisional on: nothing; every
+dependency is `done`. Choices the module specs leave open or that differ from their text, made
+here and for a person to confirm:
+- **Post owns the pass; the materials crate owns the shader.** `euc_post` depends on
+  `euc_materials` (a new peer edge, as the terrain feature and VFX depend on it) and asks the
+  runtime for each material's pipeline and group 3 with `post_draw`. The domain needs no caller
+  WGSL and no stage registry: every post module has one pipeline, so the cook needs nothing from
+  post to list it.
+- **One point in the chain: before the exposure and the grade**, after TAA, depth of field,
+  motion blur, bloom and the lens effects, in linear scene-referred HDR at the output size. That
+  is where most screen effects want to read colour (outlines, fog tints, scan effects,
+  desaturation); a point after the tonemap (display-referred) and one before bloom are not built.
+- **The outputs read are `emissive` and `opacity`**, so `MaterialOutput` gains no field and no
+  other module's text or hash changes. The draw blends `mix(scene, emissive, opacity × weight)`.
+- **Skipped, not passed through, while compiling.** A pending or failed post material draws
+  nothing (`post_pending`), which is the image `standard.post` would draw, without a full-screen
+  pass. `standard.post` exists as the domain's standard material and the starting graph; it is
+  cooked like any material but is not a runtime fallback (MAT-D3 asks for a fallback that draws
+  something; here drawing nothing is that). The prewarm gate counts a pending post material as
+  a fallback frame.
+- **Post volumes carry materials.** `PostOverrides::materials` fades a volume's materials in
+  from nothing by its weight, after the stack's own, and moves one already on the stack to its
+  weight, as POST-09 blends every other effect that is off. A camera's overrides apply at full
+  weight. At most `MAX_POST_MATERIALS` (8) with weight are drawn a view.
+- **The sky's depth is 1,000 km** (`post::twin::SKY_DEPTH_M`), so `scene_depth.linear` is a
+  finite number a fog or outline material can divide by; `raw` is 0 there.
+- **The depth is the opaque scene's**, read from the nearest texel (it may be at the render
+  size), unjittered by the material: its point and the colour's can differ by the TAA jitter.
+- **Post materials are not checked against the surface cost limits** (`mat.cost_samples_max`,
+  `mat.cost_alu_max`), as terrain materials are not: a full-screen pass wants its own numbers.
+
+Still open:
+- Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
+  (protected).
+- Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
+  on lavapipe only. The tests compare numbers with the twin; no golden image was added.
+- Person check: whether the competitive profile should refuse post materials, or a list of
+  them, as it refuses other effects; nothing refuses them now.
+- Post materials after the tonemap and before bloom; the view's exposure in a post material;
+  the `mat_permutation_report` schema's post count; `post_*` tools to set a view's materials.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-18 UI domain
 

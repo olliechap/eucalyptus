@@ -1000,7 +1000,11 @@ impl<'a> Emitter<'a> {
         if self.graph.domain == MaterialDomain::PostProcess {
             return Ok(());
         }
-        self.error(id, None, format!("{kind} is only in the post-process domain"));
+        self.error(
+            id,
+            None,
+            format!("{kind} is only in the post-process domain"),
+        );
         Err(())
     }
 
@@ -3019,7 +3023,8 @@ mod tests {
                 assert!(
                     errors.iter().any(|d| d.is_error()
                         && d.node.is_some()
-                        && d.message.contains(&format!("{kind} is only in the post-process"))),
+                        && d.message
+                            .contains(&format!("{kind} is only in the post-process"))),
                     "{domain:?}: {errors:?}"
                 );
             }
@@ -3037,7 +3042,10 @@ mod tests {
         .unwrap();
         let function = material_fn(&depth.wgsl);
         assert!(function.contains("mat_post_raw_depth(s.uv)"), "{function}");
-        assert!(function.contains("mat_post_view_depth(s.uv, n1)"), "{function}");
+        assert!(
+            function.contains("mat_post_view_depth(s.uv, n1)"),
+            "{function}"
+        );
         let screen = compile(
             &to_output(
                 MaterialDomain::PostProcess,

@@ -22,7 +22,8 @@
   scRGB and HDR10 output, the grade baked on the GPU, log LUTs and a Rec. 2020 working space
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
-  (POST-09, review). 21 of 30 settings live.
+  (POST-09, review). 21 of 30 settings live. Post-process materials from `euc_materials`
+  before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
 - **Missing:** the `Upscaler` trait and plugins, ML upscaling, frame
   generation, DRS, a wide-gamut display transform, the rest of the `post.*` surface (`set_stack`,
   upscalers, DRS, latency, goldens, profile validation). A person still has to review the flash
