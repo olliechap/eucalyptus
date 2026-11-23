@@ -98,8 +98,8 @@ pub use static_instance::{
 pub use texture::{gpu_format, upload_cooked_texture, UploadedTexture};
 pub use translucency::{
     queue_order, queue_spans, translucent_layout_desc, SortView, TranslucencyFeature,
-    TranslucentItem, TranslucentLayer, TranslucentQueue, TranslucentRecorder, TranslucentSetup,
-    TranslucentSource, TRANSLUCENT_QUEUE,
+    TranslucentItem, TranslucentLayer, TranslucentOrdered, TranslucentQueue, TranslucentRecorder,
+    TranslucentSetup, TranslucentSource, TRANSLUCENT_QUEUE,
 };
 pub use view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 pub use vis::{

@@ -224,11 +224,18 @@ pub type TranslucentRecorder = Box<dyn FnMut(&mut PassContext<'_>, &[u32]) + Sen
 pub type TranslucentSetup =
     Box<dyn FnOnce(&mut PassBuilder<'_>) -> TranslucentRecorder + Send + 'static>;
 
+/// Hands a source its spans before the queue's pass is added (VFX-26): the payloads of each
+/// span, in draw order. Called in the queue feature's build, so a source can lay out work its
+/// own earlier passes do at execute time; never called when the queue is not drawn.
+pub type TranslucentOrdered = Box<dyn FnOnce(&[Vec<u32>]) + Send + 'static>;
+
 /// What one feature submitted for a view.
 pub struct TranslucentSource {
     pub name: &'static str,
     pub setup: TranslucentSetup,
     pub items: Vec<TranslucentItem>,
+    /// Told the source's spans before its recorder runs ([`TranslucentQueue::submit_ordered`]).
+    pub ordered: Option<TranslucentOrdered>,
 }
 
 /// A view's translucency queue (REND-14), reached through [`BuildContext::translucent`]. The
@@ -246,10 +253,37 @@ impl TranslucentQueue {
 
     /// Submits `items` drawn by the recorder `setup` returns. Nothing is kept for no items.
     pub fn submit(&self, name: &'static str, setup: TranslucentSetup, items: Vec<TranslucentItem>) {
+        self.push(name, setup, items, None);
+    }
+
+    /// As [`TranslucentQueue::submit`], and `ordered` is told the source's spans (their
+    /// payloads, in draw order) when the queue is ordered, before any pass runs.
+    pub fn submit_ordered(
+        &self,
+        name: &'static str,
+        setup: TranslucentSetup,
+        items: Vec<TranslucentItem>,
+        ordered: TranslucentOrdered,
+    ) {
+        self.push(name, setup, items, Some(ordered));
+    }
+
+    fn push(
+        &self,
+        name: &'static str,
+        setup: TranslucentSetup,
+        items: Vec<TranslucentItem>,
+        ordered: Option<TranslucentOrdered>,
+    ) {
         if items.is_empty() {
             return;
         }
-        self.lock().push(TranslucentSource { name, setup, items });
+        self.lock().push(TranslucentSource {
+            name,
+            setup,
+            items,
+            ordered,
+        });
     }
 
     /// Items submitted and not yet taken.
@@ -664,6 +698,7 @@ impl TranslucencyFeature {
                 name: Self::NAME,
                 setup,
                 items: queued,
+                ordered: None,
             },
             back,
         ))
@@ -816,7 +851,18 @@ impl RenderFeature for TranslucencyFeature {
                 .map(|(_, payloads)| 1 + glass_back[payloads[0] as usize] as u64)
                 .sum::<u64>();
         }
-        let setups: Vec<TranslucentSetup> = sources.into_iter().map(|s| s.setup).collect();
+        let mut setups: Vec<TranslucentSetup> = Vec::with_capacity(sources.len());
+        for (index, source) in sources.into_iter().enumerate() {
+            if let Some(ordered) = source.ordered {
+                let own: Vec<Vec<u32>> = spans
+                    .iter()
+                    .filter(|(s, _)| *s == index)
+                    .map(|(_, payloads)| payloads.clone())
+                    .collect();
+                ordered(&own);
+            }
+            setups.push(source.setup);
+        }
         graph.add_pass(
             "renderer.translucency",
             InsertionPoint::Translucency,

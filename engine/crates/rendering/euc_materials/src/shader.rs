@@ -1724,6 +1724,17 @@ pub fn terrain_pipeline(
     )
 }
 
+/// The depth state of every particle pipeline: the translucency queue's read-only
+/// `Depth32Float`, never written and never failing (VFX-26). Sprites test and fade against the
+/// depth they sample, so the image is the same as with no depth attachment.
+pub const PARTICLE_DEPTH: DepthState = DepthState {
+    format: Format::Depth32Float,
+    write: false,
+    compare: CompareFunction::Always,
+    bias: 0,
+    bias_slope_scale: 0.0,
+};
+
 pub fn particle_pipeline(
     label: &str,
     compiled: &CompiledGraph,
@@ -1752,7 +1763,7 @@ pub fn particle_pipeline(
                 cull: CullMode::None,
                 ..RasterState::default()
             },
-            depth: None,
+            depth: Some(PARTICLE_DEPTH),
             color_targets: vec![ColorTarget::blended(
                 Format::Rgba16Float,
                 BlendMode::Premultiplied,

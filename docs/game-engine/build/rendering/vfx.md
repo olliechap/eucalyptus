@@ -1234,22 +1234,166 @@ draw.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-14 | todo |
+| P4 | M | REND-14 | review |
 
-**Scope.** Split from REND-14. `vfx.draw` submits its sprites to the renderer's translucency
-queue (`TRANSLUCENT_QUEUE`) instead of drawing its own pass, so a particle behind a window draws
-before it and one in front after it. One item per visible emitter at its bounds' centre
-(`SortView::depth`), its tie the emitter's id; neighbouring emitters with the same draw share a
-batch, so the queue merges them as `crate::draw` merges runs today, but only where no other
-source's item falls between (the runs are then decided from the queue's order, so the gather's
-run table is written after the queue is ordered, or VFX keys per emitter and the indirect draw
-covers a span). The gather and sort must be declared before the queue's pass (VFX declares
-`Modify` on `TRANSLUCENT_QUEUE`, so it builds first). The soft-particle depth read samples
-`gbuffer.depth` while the queue's pass holds it as a read-only depth attachment: check the RHI
-and the graph allow that, or read a copy. Occluding smoke (VFX-11) and the low-resolution
-composite (VFX-13) stay outside the sorted items: the smoke composite as a `Before` or `After`
-item or its own pass, as the WP decides. Test: a pane between two emitters blends between them
-(numbers, as REND-14's), and every existing VFX test unchanged.
+**Goal.** Particles and glass are drawn in one back-to-front order. Today `vfx.draw` is its own
+pass after the renderer's translucency pass, so every particle draws over every pane: a particle
+behind a window draws over it. After this WP VFX submits its sprites to the renderer's
+translucency queue (REND-14) as one item per visible emitter, so a particle behind a pane draws
+before it and one in front after it, while particles of neighbouring emitters with the same draw
+still share one indirect draw and sort among themselves as they do today. Split from REND-14.
+
+**Read first.** Module spec: What to build 6 and 9 (sorting and translucency), the
+Implementation status (VFX-07 runs, VFX-11 smoke). Renderer build spec REND-14 (its Built
+paragraph). `euc_renderer`: `translucency.rs` (`TranslucentQueue`, `queue_order`,
+`queue_spans`, `TranslucencyFeature::build`), `graph.rs` (`depth_test`, `read_texture`,
+`add_pass`), `renderer.rs` (the per-view queue, `translucent_late`). `euc_vfx`: `feature.rs`
+(`build`, `plan_view`, `build_smoke`), `draw.rs` (`plan_runs`, `sort_key`), `world.rs`
+(`StepJob`, `plan_step`). `euc_materials`: `shader.rs` (`particle_pipeline`).
+
+**Change.** `euc_renderer`: `src/translucency.rs` (a source may ask for its spans:
+`TranslucentQueue::submit_ordered`), `src/lib.rs` (export), `tests/translucency.rs`.
+`euc_materials`: `src/shader.rs` (particle pipelines declare a depth state, so they match the
+queue's pass), `tests/particles.rs` (its pass gets the read-only depth). `euc_vfx`:
+`src/feature.rs` (items at build, run table from the spans, the sort pass, the recorder, the
+smoke composite and debug overlay as `After` items), `src/draw.rs` (`plan_groups`, runs from
+spans), `src/world.rs` (`draw_candidates`), `tests/translucent.rs` (new). Docs: this WP, the VFX
+and materials module specs' Implementation status, `progress.md`, REND-14's Still open.
+
+**API.**
+
+```rust
+// euc_renderer::translucency
+/// Called in the queue feature's build with the source's spans, in draw order: the payloads
+/// of each span. Not called when the queue is not drawn (the items are then late).
+pub type TranslucentOrdered = Box<dyn FnOnce(&[Vec<u32>]) + Send>;
+impl TranslucentQueue {
+    pub fn submit_ordered(&self, name: &'static str, setup: TranslucentSetup,
+                          items: Vec<TranslucentItem>, ordered: TranslucentOrdered);
+}
+
+// euc_vfx::draw
+/// One queue item of VFX: the emitter jobs that draw as one (one emitter, or past the run
+/// limit every emitter with one draw), the draw, and the farthest job's centre.
+pub struct DrawGroup<K = DrawKey> { pub key: K, pub records: Vec<u32>, pub centre: Vec3 }
+pub struct QueueGroups<K = DrawKey> { pub groups: Vec<DrawGroup<K>>, pub collapsed: bool, pub dropped: u32 }
+pub fn plan_groups<K: Copy + PartialEq>(jobs: &[RunInput<K>], camera: Vec3, max_runs: usize)
+    -> QueueGroups<K>;
+/// The run table from the queue's spans of group indices: each span is one run.
+pub struct SpanRuns<K = DrawKey> { pub runs: Vec<K>, pub group_slots: Vec<u32>, pub dropped: u32 }
+pub fn runs_from_spans<K: Copy>(groups: &[DrawGroup<K>], spans: &[Vec<u32>], max_runs: usize)
+    -> SpanRuns<K>;
+
+// euc_vfx::VfxWorld
+pub fn draw_candidates(&self) -> Vec<DrawCandidate>; // record, params, position, occluding
+
+// euc_materials
+pub const PARTICLE_DEPTH: DepthState; // Depth32Float, no write, compare Always
+```
+
+**Steps.**
+1. Renderer: `TranslucentSource` gains `ordered: Option<TranslucentOrdered>`;
+   `TranslucencyFeature::build`, after `queue_spans`, hands each source with one its spans'
+   payloads in draw order, before it adds its pass. `submit` is unchanged.
+2. Materials: particle pipelines declare `Depth32Float`, no write, compare `Always`, so they
+   draw in a pass with the read-only scene depth and the image is unchanged (sprites still test
+   and fade against the depth they sample).
+3. VFX build (per view): the CPU world's live emitter runs (`draw_candidates`: record, row,
+   position, occluding) with a draw and bounds in the frustum become `RunInput`s;
+   `plan_groups` orders them far to near as `plan_runs` does and returns one group per emitter,
+   or one per draw past `MAX_DRAW_RUNS` (the collapse). Each group is a `Sorted` item: depth
+   `SortView::depth` of its centre, tie its first record, batch the index of its `DrawKey` among
+   the view's distinct keys (so equal draws merge in the queue only where nothing falls between),
+   payload its index. Occluding jobs are not items: they paint the smoke target.
+4. The ordered callback stores the view's spans with the frame in the shared state. VFX adds a
+   compute pass `vfx.draw` (side effect, before the queue's pass): at execute, after the step, it
+   builds the run table from the spans (`runs_from_spans`; past `MAX_DRAW_RUNS` the rest are
+   dropped and counted), appends the smoke runs (`plan_runs` over the occluding jobs), maps
+   every drawn job to its run slot, and runs the gather, the bitonic sort and the run arguments
+   as before.
+5. VFX's recorder (setup: read `gbuffer.depth` sampled, declare the forward reads when a lit run
+   is live) binds groups 0..=3 for each span and draws the span's run with one indirect draw.
+   Bind groups are made on its first span and destroyed the next frame.
+6. The smoke paint pass stays a VFX pass (it now holds the read-only depth too, as its pipelines
+   are particle pipelines); the smoke composite becomes an `After` item (tie 0) and the debug
+   overlay another (tie 1), so both still draw after every sorted item.
+
+**Tests.**
+- Unit: `runs_from_spans` (one run per span, records mapped, the cap drops and counts);
+  `plan_groups` equals `plan_runs`' order and collapse; the renderer's `submit_ordered` hands a
+  source its spans split by another source's item.
+- `tests/translucent.rs` (lavapipe; numbers): `a_pane_between_two_emitters_blends_between_them`:
+  two flat-colour clumps on the camera's axis with a glass pane between them, over an emissive
+  backdrop: each layer is measured alone over two backdrop levels as `c + t × behind`, and every
+  pixel all three cover equals the CPU `over` chain far clump, pane, near clump (within
+  1e-2 + 1%, the half-float frames' error) and most differ from the old chain (pane, then both)
+  by more than three times that. `equal_draws_merge_unless_glass_falls_between`:
+  two same-draw emitters merge into one run (`draw_runs` 1, `translucent.queue_spans` counted),
+  and with a pane between them make two. `particles_without_the_queue_are_counted_late`.
+- Every existing VFX test passes unchanged (`runs.rs`, `lit.rs`, `smoke.rs`, `particles.rs` and
+  the rest), and `euc_materials`' and `euc_renderer`'s translucency tests.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_vfx -p euc_renderer -p euc_materials`, `cargo run -p xtask -- ci`.
+
+**Review.** Glass alone draws as before (REND-14's test). VFX alone draws the same image as
+before: one item per emitter merges back into the same runs. The order between particles and
+glass comes from the queue only; VFX never names the renderer's translucency feature. Particle
+PSO records change (depth state), so cooked particle PSOs are cooked again; no material module
+hash changes.
+
+**Built (review).** As the Steps above. On lavapipe: two clumps with a glass pane between them
+blend far clump, pane, near clump: at the 91 pixels all three cover, every channel matches the
+CPU chain built from each layer measured alone (worst 0.012, within 1e-2 + 1%), and 78 of them
+are more than three times that from the old chain (pane, then both clumps). Two clumps with one
+draw are one run with the pane behind them and two with it between (`draw_runs`,
+`translucent.queue_spans`). Every existing VFX test passes unchanged, including the lit, flipbook,
+renderer, run, smoke and weather tests, as do `euc_renderer`'s and `euc_materials`' suites.
+- Provisional on: REND-14 (review).
+- **The queue tells a source its spans** (`TranslucentQueue::submit_ordered`, a renderer hook of
+  one optional callback). VFX's sort must run in a compute pass before the queue's render pass,
+  and its run table depends on where other sources' items fall; the queue knows that only after
+  every source has built. The callback runs in the queue feature's build, so VFX's own earlier
+  pass reads the spans at execute. The alternatives were keying the sort per emitter (one
+  indirect draw per emitter, and overlapping emitters with one material no longer sort their
+  particles together) or moving the step to build (it needs the frame's time and every view's
+  frustum, which only execute has).
+- **Items at build, jobs at execute.** Items come from the CPU world's live runs
+  (`draw_candidates`) and this frame's frustum; the step at execute then decides which jobs
+  draw. An effect spawned this frame has its runs already (they are allocated at spawn), so it
+  draws at once; a run that ends in the step leaves an empty span. The one lag: an effect asleep
+  offscreen that comes into view is woken by the step after the items were made, so it draws
+  from the next frame (its particles were frozen while it slept).
+- **One item per emitter, batched by draw**, so with no glass in between the runs are exactly
+  VFX-07's; the queue's depth key replaces `plan_runs`' distance (the same order in perspective;
+  view depth in an orthographic view, as glass). Past `MAX_DRAW_RUNS` own runs the view submits
+  one item per draw (the old collapse); spans past the limit (only possible with more than a
+  thousand glass items splitting VFX's) are dropped and counted in `draw_runs_dropped`.
+- **Particle pipelines declare a depth state** (`euc_materials::PARTICLE_DEPTH`, compare
+  `Always`, no write), because the queue's pass holds `gbuffer.depth` read-only and every
+  pipeline in it must match. The image is unchanged: sprites still hide and fade by the depth they
+  sample. The RHI and graph allow sampling a texture the pass holds as a read-only depth
+  attachment (wgpu treats both as reads); validation is clean.
+- **Smoke** keeps its paint pass (which now holds the depth read-only too); its composite and
+  then the debug overlay are `After` items, so both still draw after every translucent object.
+  The overlay now draws over the smoke composite rather than under it.
+- `vfx.draw` is now the gather and sort compute pass; its timing no longer includes the sprites'
+  raster, which is in `renderer.translucency`.
+- **PSO cook:** every particle PSO record changes (its depth state), so a game's cooked particle
+  PSOs must be cooked again once. No material module's WGSL hash changes.
+
+Still open:
+- Hardware depth test for particles (compare `GreaterEqual` instead of `Always`) would reject
+  hidden sprite fragments early; it can change edge pixels, so it wants a real-GPU comparison.
+- VFX-13's low-resolution and OIT composites as `After` items.
+- With the renderer's translucency feature disabled, particles are not drawn (counted late), where
+  before they drew in their own pass.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `tests/translucent.rs` and the `euc_vfx` suite on real GPU hardware. No golden
+  is added.
+- Person check: the renderer hook (`submit_ordered`) in `euc_renderer` and the particle depth
+  state in `euc_materials` are outside the VFX crates; confirm both.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); renderer build spec REND-14.
 
