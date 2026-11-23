@@ -1289,6 +1289,7 @@ version = "0.1.0"
 dependencies = [
  "euc_ecs",
  "euc_lighting",
+ "euc_materials",
  "euc_math",
  "euc_reflect",
  "euc_renderer",
