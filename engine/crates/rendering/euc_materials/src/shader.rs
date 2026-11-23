@@ -31,6 +31,7 @@ use crate::compile::{
     FS_UI, VS_DECAL, VS_POST, VS_SKINNED, VS_STATIC, VS_TILE, VS_UI,
 };
 use crate::decal::decal_layout_desc;
+use crate::foliage::{foliage_module, FoliagePass, FoliageStage, FS_FOLIAGE, FS_FOLIAGE_DEPTH};
 use crate::graph::MaterialDomain;
 use crate::material::{DecalChannels, ParticleLighting};
 use crate::params::ParameterLayout;
@@ -899,6 +900,97 @@ fn mat_terrain_gbuffer(surface: MatTerrainSurface, n: vec3<f32>, cur_clip: vec4<
 }
 "#;
 
+/// The foliage domain's template (TERR-21): `FoliageVarying`, which a foliage stage's vertex
+/// entries return, the surface built from it, and the G-buffer write. The module's fragment
+/// entries (`fs_material_foliage`, `fs_material_foliage_depth`) are generated after
+/// `evaluate_material`, since the normal they write depends on the graph. Needs
+/// `euc_renderer::deferred::GBUFFER_MODEL_WGSL` for the model word.
+pub const FOLIAGE_TEMPLATE_WGSL: &str = r#"
+// What a foliage stage's vertex entries return. world is in the view's (origin-relative) space.
+struct FoliageVarying {
+    @builtin(position) clip: vec4<f32>,
+    // Across the blade or card, 0 to 1, and from its tip (0) to its root (1).
+    @location(0) uv: vec2<f32>,
+    // The plant's colour from its stage: what `material.vertex_color` reads.
+    @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+    // The front face's normal; it need not be unit.
+    @location(3) normal: vec3<f32>,
+    // This and last frame's clip positions, for the motion vector.
+    @location(4) cur_clip: vec4<f32>,
+    @location(5) prev_clip: vec4<f32>,
+};
+
+// The surface at a fragment. A back face mirrors the normal across the vertical, so a blade
+// whose normal is bent up stays lit from above on both sides. The screen differences are taken
+// here, before any branch.
+fn mat_foliage_surface(in: FoliageVarying, front: bool) -> SurfaceContext {
+    var n = normalize(in.normal);
+    if (!front) {
+        n = vec3<f32>(-n.x, n.y, -n.z);
+    }
+    var s: SurfaceContext;
+    s.uv = in.uv;
+    s.uv1 = in.uv;
+    s.world_position = in.world;
+    s.normal = n;
+    s.view_dir = mat_view_dir(in.world);
+    s.color = in.color;
+    s.particle = vec4<f32>(0.0);
+    s.frame_size = vec2<f32>(1.0);
+    s.time = u_view.params.z;
+    s.uv_dx = dpdx(in.uv);
+    s.uv_dy = dpdy(in.uv);
+    s.uv1_dx = s.uv_dx;
+    s.uv1_dy = s.uv_dy;
+    s.world_dx = dpdx(in.world);
+    s.world_dy = dpdy(in.world);
+    return s;
+}
+
+fn mat_foliage_oct_wrap(v: vec2<f32>) -> vec2<f32> {
+    return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+// The G-buffer's normal encoding (euc_renderer's `oct_encode`).
+fn mat_foliage_oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    return select(mat_foliage_oct_wrap(p), p, n.z >= 0.0);
+}
+
+struct MatFoliageOut {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal_material: vec4<f32>,
+    @location(2) emissive: vec4<f32>,
+    @location(3) motion: vec2<f32>,
+    @location(4) ids: u32,
+};
+
+// The renderer's thin G-buffer layout (see euc_renderer::deferred) for a foliage surface whose
+// world normal is `n`. Foliage is no instance of the GPU scene: its id is 0. `model` is the
+// model word of the graph's shading model.
+fn mat_foliage_gbuffer(m: MaterialOutput, n: vec3<f32>, cur_clip: vec4<f32>, prev_clip: vec4<f32>, model: f32) -> MatFoliageOut {
+    var base = clamp(m.base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    var emissive = max(m.emissive, vec3<f32>(0.0));
+    var occlusion = clamp(m.occlusion, 0.0, 1.0);
+    // r.mat.debug_bins: colour by material bin.
+    if ((u_mat.header.y & 1u) != 0u) {
+        base = mat_bin_color(u_mat.header.z);
+        emissive = base;
+        occlusion = 1.0;
+    }
+    var out: MatFoliageOut;
+    out.albedo = vec4<f32>(base, occlusion);
+    out.normal_material = vec4<f32>(mat_foliage_oct_encode(n), clamp(m.roughness, 0.0, 1.0), clamp(m.metallic, 0.0, 1.0));
+    out.emissive = vec4<f32>(emissive, model);
+    let cur = cur_clip.xy / cur_clip.w;
+    let prev = prev_clip.xy / prev_clip.w;
+    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
+    out.ids = 0u;
+    return out;
+}
+"#;
+
 /// The post-process domain's template (MAT-17): one triangle over the target
 /// (`vs_material_post`) and `fs_material_post`, which fills the surface from the view's colour
 /// and depth, calls the material and blends its `emissive` over the scene by `opacity` and the
@@ -1516,6 +1608,68 @@ pub fn decal_pipeline(
                 scene.view.clone(),
                 scene.scene.clone(),
                 decal_layout_desc(),
+                material_layout_desc(&compiled.layout),
+            ],
+            push_constant_bytes: 0,
+        },
+    )
+}
+
+/// One Foliage module's pipeline for a stage and pass, labelled
+/// `materials.<label>.foliage.<stage>` (the G-buffer's targets and its reverse-Z depth) or
+/// `materials.<label>.foliage_shadow.<stage>` (a shadow view's depth only, the stage's shadow
+/// vertex entry). No culling: foliage is seen from both sides. Groups: the view, the stage's
+/// data, the stage's inputs, the material instance.
+pub fn foliage_pipeline(
+    label: &str,
+    compiled: &CompiledGraph,
+    stage: &FoliageStage,
+    pass: FoliagePass,
+    scene: &SceneLayouts,
+) -> PsoRecord {
+    let (_, hash) = foliage_module(compiled, stage);
+    let shader = |entry: &str| ShaderStageRef {
+        bytecode: hash,
+        entry: entry.to_string(),
+    };
+    let (fragment, color_targets, depth) = match pass {
+        FoliagePass::GBuffer => (
+            FS_FOLIAGE,
+            GBUFFER_FORMATS
+                .iter()
+                .map(|f| ColorTarget::new(*f))
+                .collect(),
+            DepthState::reverse_z(Format::Depth32Float, true),
+        ),
+        // Reverse-Z, so the bias is negated as the renderer's shadow pipelines negate it.
+        FoliagePass::Shadow => (
+            FS_FOLIAGE_DEPTH,
+            Vec::new(),
+            DepthState {
+                bias: -euc_renderer::SHADOW_CONSTANT_BIAS,
+                bias_slope_scale: -euc_renderer::SHADOW_SLOPE_BIAS,
+                ..DepthState::reverse_z(Format::Depth32Float, true)
+            },
+        ),
+    };
+    PsoRecord::new(
+        format!("materials.{label}.{}.{}", pass.label(), stage.name),
+        PipelineSpec::Graphics {
+            vertex: shader(stage.entry(pass)),
+            fragment: Some(shader(fragment)),
+            vertex_buffers: stage.vertex_buffers.clone(),
+            raster: RasterState {
+                topology: stage.topology,
+                cull: CullMode::None,
+                ..RasterState::default()
+            },
+            depth: Some(depth),
+            color_targets,
+            samples: 1,
+            layouts: vec![
+                scene.view.clone(),
+                stage.layout.clone(),
+                stage.inputs_layout.clone(),
                 material_layout_desc(&compiled.layout),
             ],
             push_constant_bytes: 0,

@@ -306,6 +306,8 @@ impl RenderFeature for MaterialFeature {
             ("terrain.fallback", u64::from(c.terrain_fallback)),
             ("volume.stages", u64::from(c.volume_stages)),
             ("volume.fallback", u64::from(c.volume_fallback)),
+            ("foliage.stages", u64::from(c.foliage_stages)),
+            ("foliage.fallback", u64::from(c.foliage_fallback)),
             ("post.drawn", u64::from(c.post_drawn)),
             ("post.pending", u64::from(c.post_pending)),
             ("ui.targets", u64::from(c.ui_targets)),

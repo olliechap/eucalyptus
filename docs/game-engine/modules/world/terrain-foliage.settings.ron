@@ -152,6 +152,24 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The spec names shadow modes (None, Near, All) but no distance for Near; 30 m and
+            // the tiers are chosen here (TERR-21). 0 turns near ground-cover shadows off.
+            key: "foliage.groundcover_shadow_distance_m",
+            name: "Ground cover shadow distance",
+            help: "How far from the camera grass and small plants that cast near shadows do so. Further costs more in every shadow view.",
+            section: "Foliage",
+            kind: Int(min: 0, max: 250),
+            default: 30,
+            tiers: (low: 0, medium: 15, high: 30, ultra: 60),
+            unit: "m",
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 4,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "foliage.impostor_distance_m",
             name: "Tree impostor distance",
             help: "Distance at which persistent trees switch to impostors. Further keeps full meshes longer at more GPU cost.",

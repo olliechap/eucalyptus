@@ -46,13 +46,16 @@ pub enum MaterialDomain {
     /// A fragment stage fed by a caller's particle vertex stage, drawn in the caller's pass
     /// (MAT-07).
     Particle,
+    /// One point of a blade, card or leaf whose vertices a caller's stage makes: written to the
+    /// G-buffer and cut by its alpha mask, and drawn depth-only into shadow views (TERR-21).
+    Foliage,
     /// Registered by other crates; id < 64.
     Custom(u8),
 }
 
 impl MaterialDomain {
     /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain,
-    /// PostProcess, Ui, Volume.
+    /// PostProcess, Ui, Volume, Foliage.
     pub fn is_built(self) -> bool {
         matches!(
             self,
@@ -65,6 +68,7 @@ impl MaterialDomain {
                 | MaterialDomain::PostProcess
                 | MaterialDomain::Ui
                 | MaterialDomain::Volume
+                | MaterialDomain::Foliage
         )
     }
 
@@ -74,7 +78,7 @@ impl MaterialDomain {
     }
 
     /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle,
-    /// Terrain, PostProcess, Ui, Volume (dispatched by its caller's compute stage).
+    /// Terrain, PostProcess, Ui, Volume (dispatched by its caller's compute stage), Foliage.
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
@@ -87,15 +91,19 @@ impl MaterialDomain {
                 | MaterialDomain::PostProcess
                 | MaterialDomain::Ui
                 | MaterialDomain::Volume
+                | MaterialDomain::Foliage
         )
     }
 
     /// Drawn by a caller over a stage it registers, not by `MaterialFeature`: Particle,
-    /// Terrain and Volume.
+    /// Terrain, Volume and Foliage.
     pub fn is_staged(self) -> bool {
         matches!(
             self,
-            MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Volume
+            MaterialDomain::Particle
+                | MaterialDomain::Terrain
+                | MaterialDomain::Volume
+                | MaterialDomain::Foliage
         )
     }
 
