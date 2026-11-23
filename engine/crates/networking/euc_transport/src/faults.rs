@@ -7,6 +7,7 @@ thread_local! {
     static LATE_ACK_OFF: Cell<bool> = const { Cell::new(false) };
     static HANDSHAKE_SEED_OFF: Cell<bool> = const { Cell::new(false) };
     static ACK_DELAY_ALLOWANCE_OFF: Cell<bool> = const { Cell::new(false) };
+    static ROUTE_RULE_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -41,4 +42,15 @@ pub fn set_ack_delay_allowance_off(off: bool) {
 
 pub(crate) fn ack_delay_allowance_off() -> bool {
     ACK_DELAY_ALLOWANCE_OFF.with(Cell::get)
+}
+
+/// Restores transport's behaviour before TRAN-25 on this thread (`true`), or turns it back off:
+/// no route step is ruled, and a late ack takes nothing back from path MTU discovery's
+/// black-hole count. Only for the pin proofs that show what TRAN-25 moved.
+pub fn set_route_rule_off(off: bool) {
+    ROUTE_RULE_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn route_rule_off() -> bool {
+    ROUTE_RULE_OFF.with(Cell::get)
 }

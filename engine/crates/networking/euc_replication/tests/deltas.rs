@@ -1202,10 +1202,11 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 /// (`EUC_REPL10_BURST_JOIN=1`) they are `main`'s before both (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
-    // TRAN-24 and TRAN-26 came after: their switches are off too, so the run is the transport
-    // TRAN-21 changed.
+    // TRAN-24, TRAN-26 and TRAN-25 came after: their switches are off too, so the run is the
+    // transport TRAN-21 changed.
     euc_transport::faults::set_handshake_seed_off(true);
     euc_transport::faults::set_ack_delay_allowance_off(true);
+    euc_transport::faults::set_route_rule_off(true);
     euc_transport::faults::set_late_ack_off(true);
     let pinned = [
         pinned_run(euc_replication::SendMode::Delta, 21),
@@ -1229,6 +1230,7 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     euc_transport::faults::set_late_ack_off(false);
     euc_transport::faults::set_handshake_seed_off(false);
     euc_transport::faults::set_ack_delay_allowance_off(false);
+    euc_transport::faults::set_route_rule_off(false);
     println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_21);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_21);
@@ -1266,24 +1268,40 @@ fn pins_with(off: &[fn(bool)]) -> ([u64; 3], [u64; 3], [u64; 2]) {
     (pinned, rule_off, by_value)
 }
 
-/// TRAN-26's pin proof: with the ack-delay allowance off, every digest is TRAN-24's.
+/// TRAN-25 moved no digest: with its route rule off they are all the same. Its rule and its
+/// one-cut-per-round-trip spacing do change the transport TRAN-26 replaced, so the earlier
+/// proofs turn it off too.
+#[test]
+fn with_the_route_rule_off_the_payloads_are_as_before_tran_25() {
+    let (pinned, rule_off, by_value) = pins_with(&[euc_transport::faults::set_route_rule_off]);
+    println!("before TRAN-25: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, PINNED);
+    assert_eq!(rule_off, RULE_OFF);
+    assert_eq!(by_value, [PINNED[0], PINNED[2]]);
+}
+
+/// TRAN-26's pin proof: with the ack-delay allowance off (and TRAN-25's route rule, which came
+/// after), every digest is TRAN-24's.
 #[test]
 fn with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26() {
-    let (pinned, rule_off, by_value) =
-        pins_with(&[euc_transport::faults::set_ack_delay_allowance_off]);
+    let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_ack_delay_allowance_off,
+        euc_transport::faults::set_route_rule_off,
+    ]);
     println!("before TRAN-26: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_26);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_26);
     assert_eq!(by_value, [BEFORE_TRAN_26[0], BEFORE_TRAN_26[2]]);
 }
 
-/// TRAN-24's pin proof: with the handshake seed off (and TRAN-26's allowance, which came
-/// after), every digest is the one this build had before it.
+/// TRAN-24's pin proof: with the handshake seed off (and TRAN-26's allowance and TRAN-25's
+/// route rule, which came after), every digest is the one this build had before it.
 #[test]
 fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
     let (pinned, rule_off, by_value) = pins_with(&[
         euc_transport::faults::set_handshake_seed_off,
         euc_transport::faults::set_ack_delay_allowance_off,
+        euc_transport::faults::set_route_rule_off,
     ]);
     println!("before TRAN-24: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_24);

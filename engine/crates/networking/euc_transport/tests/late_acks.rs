@@ -188,20 +188,66 @@ fn with_the_seed_off_the_handshake_gives_no_sample() {
 #[test]
 fn before_tran_21_a_long_route_is_never_acked() {
     // The switches restore the old verdict: a packet declared lost is ended, and with no
-    // handshake seed (TRAN-24) and no ack-delay allowance (TRAN-26) every packet is declared
-    // lost before its ack, so nothing on this
-    // link is ever acked. It is what the pin proofs turn on.
+    // handshake seed (TRAN-24), ack-delay allowance (TRAN-26) or route rule (TRAN-25) every
+    // packet is declared lost before its ack, so nothing on this link is ever acked. It is
+    // what the pin proofs turn on.
     faults::set_late_ack_off(true);
     faults::set_handshake_seed_off(true);
     faults::set_ack_delay_allowance_off(true);
+    faults::set_route_rule_off(true);
     let mut w = connect(150.0, 0.0, 1);
     ticks(&mut w, 2_000);
     faults::set_late_ack_off(false);
     faults::set_handshake_seed_off(false);
     faults::set_ack_delay_allowance_off(false);
+    faults::set_route_rule_off(false);
     let s = server_stats(&mut w);
     assert_eq!(s.packets_acked, 0, "{s:?}");
     assert_eq!(s.spurious_losses, 0);
+}
+
+/// A step from 20 to 150 ms each way at 0% loss, after a settled start with a 100 kB/s budget:
+/// the congestion cuts it costs, the ceiling before it and 3 s after, and the stats then.
+fn route_step() -> (u64, u32, u32, TransportStats) {
+    let mut w = connect(20.0, 0.0, 9);
+    w.server_conn_of(1).set_send_budget(100_000);
+    ticks(&mut w, 3_000);
+    let before = server_stats(&mut w);
+    assert!(w.clients[0].set_conditioner(&link(150.0, 0.0, 10)));
+    ticks(&mut w, 3_000);
+    let after = server_stats(&mut w);
+    (
+        after.congestion_cuts - before.congestion_cuts,
+        before.available_bandwidth_bytes_per_sec,
+        after.available_bandwidth_bytes_per_sec,
+        after,
+    )
+}
+
+/// TRAN-25: a step in the route's round trip is a new base, not queuing: at most one cut, and
+/// the ceiling is back within 10% of its value before the step within 3 s. Path MTU discovery
+/// takes back the losses the step's late acks prove spurious, so no black-hole fallback fires.
+#[test]
+fn a_route_step_is_not_read_as_queuing() {
+    let (cuts, before, after, s) = route_step();
+    println!("route step: {cuts} cuts, ceiling {before} -> {after} B/s; {s:?}");
+    assert!(cuts <= 1, "{cuts} cuts");
+    assert!(
+        within(after as f32, before as f32, 0.1),
+        "{before} -> {after}"
+    );
+    assert!(s.route_changes >= 1, "{s:?}");
+    assert_eq!(s.pmtu_fallbacks, 0, "{s:?}");
+    assert!(s.min_rtt_ms >= 280.0, "the base moved up: {s:?}");
+    // With the rule off the same step cuts the ceiling over and over, as before TRAN-25.
+    faults::set_route_rule_off(true);
+    let (cuts_off, _, after_off, _) = route_step();
+    faults::set_route_rule_off(false);
+    println!("rule off: {cuts_off} cuts, ceiling {after_off} B/s");
+    assert!(
+        cuts_off > 1 && after_off < after,
+        "{cuts_off} cuts, {after_off} B/s"
+    );
 }
 
 /// Steps from 20 ms to `to_ms` each way with `loss` after a settled start; the ticks until the

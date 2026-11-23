@@ -262,6 +262,9 @@ struct SentPacket {
     lost: bool,
     /// The loss window's bucket the verdict was counted in, for a late ack to take it back.
     lost_bucket: u64,
+    /// The black-hole generation its loss was counted in, for a late ack to take it back
+    /// (TRAN-25).
+    pmtu_counted: Option<u64>,
     /// Datagram bytes, for path MTU discovery.
     size: u16,
     /// A path MTU probe: its loss is not packet loss.
@@ -633,7 +636,8 @@ impl Connection {
         let rtt = rtt.max(50);
         self.rtt.sample(rtt);
         if once {
-            self.cc.on_rtt(now, rtt);
+            let losses = self.real_losses();
+            self.cc.on_rtt(now, rtt, losses);
         }
     }
 
@@ -652,6 +656,13 @@ impl Connection {
     #[cfg(test)]
     pub(crate) fn test_srtt_us(&self) -> f64 {
         self.rtt.srtt_us()
+    }
+
+    /// Packets declared lost and not taken back by a late ack (TRAN-25's veto).
+    fn real_losses(&self) -> u64 {
+        self.stats
+            .packets_lost
+            .saturating_sub(self.stats.spurious_losses)
     }
 
     /// A reliable unit's resend timeout: `srtt + 4 × rttvar` and the peer's largest recent ack
@@ -1461,6 +1472,7 @@ impl Connection {
         rec.acked = true;
         let sent_at = rec.sent_at;
         let (size, probe, late, bucket) = (rec.size, rec.probe, rec.lost, rec.lost_bucket);
+        let pmtu_counted = rec.pmtu_counted.take();
         if probe {
             // A probe declared lost was ended then, so this is a live probe's ack (C2).
             self.pmtu.on_ack(now, seq, size);
@@ -1469,10 +1481,15 @@ impl Connection {
         if late {
             // Declared lost by its timeout, yet it arrived (TRAN-21): the verdict was spurious.
             // Its units settle and it gives a sample, so an estimate below the round trip grows
-            // to it. The loss is taken back from the bucket that counted it, and path MTU
-            // discovery keeps the verdict it was given.
+            // to it. The loss is taken back from the bucket that counted it, and from path MTU
+            // discovery's black-hole count: the packet arrived at its size (TRAN-25).
             self.stats.spurious_losses += 1;
             self.loss.take_back(now, bucket, 1);
+            if let Some(generation) = pmtu_counted
+                && !crate::stats::route_rule_off()
+            {
+                self.pmtu.take_back(generation);
+            }
         } else {
             self.pmtu.on_ack(now, seq, size);
         }
@@ -1485,13 +1502,14 @@ impl Connection {
         if newest && at >= sent_at && at.since(sent_at) <= self.timeout_us {
             let rtt = at.since(sent_at).saturating_sub(ack_delay_us).max(50);
             self.rtt.sample(rtt);
-            self.cc.on_rtt(now, rtt);
+            let losses = self.real_losses();
+            self.cc.on_rtt(now, rtt, losses);
             // Judged on the path's least round trip over congestion control's window, not on
             // `srtt`: queuing, jitter and the peer's tick lift `srtt` a few milliseconds over
             // the path, so a link at the bound itself would read past it (TRAN-21, C7).
             if self
                 .cc
-                .min_rtt_us(now)
+                .least_rtt_us(now)
                 .is_some_and(|m| m > MAX_SUPPORTED_RTT_US)
             {
                 self.rtt_over_since.get_or_insert(now);
@@ -1570,7 +1588,7 @@ impl Connection {
             // Lost by its timeout, but its ack may still come (TRAN-21): the record stays live
             // with its units, so a late ack gives a round-trip sample and settles them. Its
             // unreliable messages get their one verdict now.
-            self.pmtu.on_lost(seq, size, self.next_seq);
+            rec.pmtu_counted = self.pmtu.on_lost(seq, size, self.next_seq);
             if late_ack_off() {
                 rec.live = false;
                 rec.units.clear();
@@ -1728,6 +1746,7 @@ impl Connection {
         rec.live = true;
         rec.acked = false;
         rec.lost = false;
+        rec.pmtu_counted = None;
         rec.sent_at = now;
         rec.size = datagram.len() as u16;
         rec.probe = true;
@@ -1876,6 +1895,7 @@ impl Connection {
         rec.live = true;
         rec.acked = false;
         rec.lost = false;
+        rec.pmtu_counted = None;
         rec.sent_at = now;
         rec.size = out.len() as u16;
         rec.probe = false;
@@ -1908,6 +1928,7 @@ impl Connection {
         };
         self.stats.available_bandwidth_bytes_per_sec = self.cc.available();
         self.stats.congestion_cuts = self.cc.cuts();
+        self.stats.route_changes = self.cc.route_changes();
         self.stats.unacked_reliable_bytes = self.pending_reliable.min(u32::MAX as usize) as u32;
     }
 

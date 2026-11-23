@@ -24,7 +24,8 @@ pub struct ChannelStats {
 pub struct TransportStats {
     pub srtt_ms: f32,
     pub rttvar_ms: f32,
-    /// The smallest RTT seen over the last 10 s.
+    /// The base queuing delay is measured from: the smallest RTT seen over the last 10 s, or
+    /// a route step's new base when that is higher (TRAN-25).
     pub min_rtt_ms: f32,
     pub jitter_ms: f32,
     /// Lost share of packets sent over the last 5 s.
@@ -70,6 +71,8 @@ pub struct TransportStats {
     /// Loss scans the server skipped while `Connected`'s round trip was open, for at most
     /// [`crate::connection::HANDSHAKE_HOLD_US`] (TRAN-24).
     pub handshake_loss_holds: u64,
+    /// Round-trip steps congestion control ruled a route change, not queuing (TRAN-25).
+    pub route_changes: u64,
 }
 
 /// RFC 6298 smoothed RTT and variance, in microseconds.
@@ -119,6 +122,16 @@ impl RttEstimator {
         }
         ((self.srtt + 4.0 * self.rttvar) as u64).clamp(min_us, 1_000_000)
     }
+}
+
+/// Whether TRAN-25's route rule is off on this thread (`faults::set_route_rule_off`); always
+/// `false` without the `test-faults` feature.
+pub(crate) fn route_rule_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::route_rule_off() {
+        return true;
+    }
+    false
 }
 
 /// A sum over a sliding window of `N` buckets of `bucket_us` each.
@@ -253,6 +266,17 @@ impl MinWindow {
             .map(|b| b.1)
             .min()
     }
+
+    /// Raises every bucket's minimum to at least `v`, so the window's minimum is `v` or more;
+    /// never lowers one (TRAN-25).
+    pub fn raise_to(&mut self, now: NetInstant, v: u64) {
+        for b in &mut self.buckets {
+            if b.0 != u64::MAX {
+                b.1 = b.1.max(v);
+            }
+        }
+        self.add(now, v);
+    }
 }
 
 /// The lowest ceiling congestion control sets: replication's minimum budget.
@@ -270,9 +294,48 @@ pub struct Congestion {
     over: u32,
     calm: bool,
     min_rtt: MinWindow,
+    /// The least round trip measured in the window, never raised by a route step: what the
+    /// supported-round-trip verdict reads (TRAN-21, C7).
+    least_rtt: MinWindow,
     last_update: Option<NetInstant>,
     cuts: u64,
+    /// The current run of samples over the threshold (TRAN-25): its length, least and largest
+    /// sample, the ceiling and the real loss count when it began.
+    run: Option<Run>,
+    /// When the last route step was ruled; at most one per min window (10 s).
+    last_route_change: Option<NetInstant>,
+    /// No further cut before this: the samples of one round trip read one queue (TRAN-25).
+    cut_hold_until: Option<NetInstant>,
+    route_changes: u64,
 }
+
+/// A run of round-trip samples over the queuing threshold (TRAN-25).
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    len: u32,
+    /// The ceiling when the run began.
+    ceiling: f64,
+    /// The real losses counted when the run began. A loss the step's late acks prove spurious
+    /// is taken back, so the count returns to it; a real loss keeps it above.
+    losses: u64,
+    /// The last [`ROUTE_STEP_SAMPLES`] samples, oldest first once full: a step is judged on
+    /// the run's tail, so the samples of packets in flight across the change do not keep it
+    /// from ever reading flat.
+    tail: [u64; ROUTE_STEP_SAMPLES as usize],
+}
+
+impl Run {
+    fn push(&mut self, rtt_us: u64) {
+        self.tail.rotate_left(1);
+        self.tail[ROUTE_STEP_SAMPLES as usize - 1] = rtt_us;
+        self.len += 1;
+    }
+}
+
+/// Samples in a row over the threshold before a run can be ruled a route step (TRAN-25).
+pub const ROUTE_STEP_SAMPLES: u32 = 4;
+/// The least time between two route steps: the min window's span (TRAN-25, J5).
+pub const ROUTE_STEP_GAP_US: u64 = 10_000_000;
 
 impl Congestion {
     pub fn new(enabled: bool, threshold_ms: u32, budget: u32) -> Self {
@@ -284,8 +347,13 @@ impl Congestion {
             over: 0,
             calm: false,
             min_rtt: MinWindow::default(),
+            least_rtt: MinWindow::default(),
             last_update: None,
             cuts: 0,
+            run: None,
+            last_route_change: None,
+            cut_hold_until: None,
+            route_changes: 0,
         }
     }
 
@@ -300,22 +368,85 @@ impl Congestion {
         }
     }
 
-    pub fn on_rtt(&mut self, now: NetInstant, rtt_us: u64) {
+    /// A round-trip sample. `losses` is the connection's count of packets declared lost and not
+    /// taken back, which vetoes a route step.
+    ///
+    /// TRAN-25: a run of samples over the threshold whose last [`ROUTE_STEP_SAMPLES`] are flat
+    /// (spread at most half the threshold or a tenth of their least), in a run that lost
+    /// nothing for real, is a
+    /// route step, not a queue: the base rises to the least of those samples and the ceiling
+    /// goes back to its value when the run began, never higher and undoing one cut at most.
+    /// A cut is made at most once per round trip (the cutting sample's), since the samples of
+    /// one round trip read the same queue; a step's samples from packets in flight across the
+    /// change then cost one cut before the step is ruled. A step only raises the
+    /// base, never lifts the ceiling above that value, touches nothing else, and is ruled at
+    /// most once per [`ROUTE_STEP_GAP_US`]. A queue grows or loses, so it still cuts.
+    pub fn on_rtt(&mut self, now: NetInstant, rtt_us: u64, losses: u64) {
         self.min_rtt.add(now, rtt_us);
+        self.least_rtt.add(now, rtt_us);
         let base = self.min_rtt.min(now).unwrap_or(rtt_us);
         let queue = rtt_us.saturating_sub(base);
         self.calm = queue < 5_000;
         if queue > self.threshold_us {
+            let ceiling = self.ceiling;
+            self.run
+                .get_or_insert(Run {
+                    len: 0,
+                    ceiling,
+                    losses,
+                    tail: [0; ROUTE_STEP_SAMPLES as usize],
+                })
+                .push(rtt_us);
             self.over += 1;
-            if self.over >= 3 && self.enabled {
+            let held = !route_rule_off() && self.cut_hold_until.is_some_and(|until| now < until);
+            if self.over >= 3 && self.enabled && !held {
                 self.ceiling =
                     (self.ceiling * 0.85).max(CC_FLOOR_BYTES_PER_SEC.min(f64::from(self.budget)));
                 self.over = 0;
                 self.cuts += 1;
+                self.cut_hold_until = Some(now.add_micros(rtt_us));
             }
+            self.rule_route_step(now, losses);
         } else {
             self.over = 0;
+            self.run = None;
         }
+    }
+
+    fn rule_route_step(&mut self, now: NetInstant, losses: u64) {
+        let Some(run) = self.run else {
+            return;
+        };
+        let min = run.tail.iter().copied().min().unwrap_or(0);
+        let max = run.tail.iter().copied().max().unwrap_or(0);
+        let flat = max - min <= (self.threshold_us / 2).max(min / 10);
+        let spaced = self
+            .last_route_change
+            .is_none_or(|at| now.since(at) >= ROUTE_STEP_GAP_US);
+        if route_rule_off()
+            || run.len < ROUTE_STEP_SAMPLES
+            || !flat
+            || losses > run.losses
+            || !spaced
+        {
+            return;
+        }
+        self.min_rtt.raise_to(now, min);
+        // Back to the ceiling when the run began, never higher and undoing one cut at most.
+        let restored = run
+            .ceiling
+            .min(self.ceiling / 0.85)
+            .min(f64::from(self.budget));
+        self.ceiling = self.ceiling.max(restored);
+        self.over = 0;
+        self.run = None;
+        self.last_route_change = Some(now);
+        self.route_changes += 1;
+    }
+
+    /// Route steps ruled (TRAN-25).
+    pub fn route_changes(&self) -> u64 {
+        self.route_changes
     }
 
     /// Grows the ceiling while queues stay short. Call once per send opportunity.
@@ -338,8 +469,15 @@ impl Congestion {
         }
     }
 
+    /// The base queuing delay is measured from: the window's least round trip, raised to a
+    /// route step's new base (TRAN-25).
     pub fn min_rtt_us(&self, now: NetInstant) -> Option<u64> {
         self.min_rtt.min(now)
+    }
+
+    /// The least round trip measured in the window, which a route step does not raise.
+    pub fn least_rtt_us(&self, now: NetInstant) -> Option<u64> {
+        self.least_rtt.min(now)
     }
 
     pub fn cuts(&self) -> u64 {
@@ -379,22 +517,75 @@ mod tests {
     fn queuing_delay_cuts_the_ceiling_and_loss_does_not() {
         let mut cc = Congestion::new(true, 25, 100_000);
         let t = |ms| NetInstant::from_millis(ms);
-        cc.on_rtt(t(0), 50_000);
+        cc.on_rtt(t(0), 50_000, 0);
         for i in 1..=3 {
-            cc.on_rtt(t(i * 10), 90_000);
+            cc.on_rtt(t(i * 10), 90_000, 0);
         }
         assert_eq!(cc.available(), 85_000);
         assert_eq!(cc.cuts(), 1);
         for i in 0..100 {
-            cc.on_rtt(t(100 + i * 100), 51_000);
+            cc.on_rtt(t(100 + i * 100), 51_000, 0);
             cc.update(t(100 + i * 100));
         }
         assert_eq!(cc.available(), 100_000);
         let mut off = Congestion::new(false, 25, 100_000);
-        off.on_rtt(t(0), 10_000);
+        off.on_rtt(t(0), 10_000, 0);
         for i in 1..=10 {
-            off.on_rtt(t(i), 500_000);
+            off.on_rtt(t(i), 500_000, 0);
         }
         assert_eq!(off.available(), 100_000);
+    }
+
+    /// TRAN-25, J5: a peer that alternates its ack timing to make round-trip steps gets no
+    /// ceiling above its value before the first step, and at most one step per 10 s.
+    #[test]
+    fn alternating_steps_lift_no_ceiling() {
+        let t = |ms: u64| NetInstant::from_secs(100).add_millis(ms);
+        let mut cc = Congestion::new(true, 25, 100_000);
+        cc.on_rtt(t(0), 20_000, 0);
+        // A real queue first, so the ceiling is below the budget.
+        for i in 1..=3 {
+            cc.on_rtt(t(i * 10), 20_000 + 40_000 * i, 0);
+        }
+        cc.on_rtt(t(40), 20_000, 0);
+        let start = cc.available();
+        assert!(start < 100_000);
+        let mut ms = 100;
+        for round in 0..30 {
+            // Four flat samples high, then back down: as a step would look, repeatedly.
+            for _ in 0..4 {
+                cc.on_rtt(t(ms), 200_000 + round, 0);
+                ms += 50;
+                assert!(
+                    cc.available() <= start,
+                    "lifted at {ms} ms: {}",
+                    cc.available()
+                );
+            }
+            for _ in 0..4 {
+                cc.on_rtt(t(ms), 20_000, 0);
+                ms += 50;
+            }
+        }
+        let secs = ms / 1000;
+        assert!(cc.route_changes() >= 1, "a step was ruled");
+        assert!(
+            cc.route_changes() <= 1 + secs / 10,
+            "{} steps in {secs} s",
+            cc.route_changes()
+        );
+    }
+
+    /// TRAN-25: a run that lost a packet is not a route step.
+    #[test]
+    fn a_run_with_a_loss_is_not_a_route_step() {
+        let t = |ms: u64| NetInstant::from_secs(100).add_millis(ms);
+        let mut cc = Congestion::new(true, 25, 100_000);
+        cc.on_rtt(t(0), 20_000, 0);
+        for i in 1..=8 {
+            cc.on_rtt(t(i * 50), 200_000, u64::from(i > 1));
+        }
+        assert_eq!(cc.route_changes(), 0);
+        assert!(cc.cuts() >= 2);
     }
 }

@@ -744,6 +744,8 @@ fn the_send_budget_and_congestion_control_hold_the_rate() {
     let s = capped.server_conn_of(1).stats().clone();
     assert!(s.congestion_cuts > 0, "{s:?}");
     assert!(s.available_bandwidth_bytes_per_sec < 100_000);
+    // A queue grows, so it is never ruled a route step (TRAN-25).
+    assert_eq!(s.route_changes, 0, "{s:?}");
 }
 
 #[test]
