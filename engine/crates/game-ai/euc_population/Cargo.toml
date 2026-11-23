@@ -12,25 +12,35 @@ ships = true
 
 [dependencies]
 euc_math = { workspace = true }
+# The job system the virtual simulation spreads its agents over (POP-03).
+euc_kernel = { workspace = true }
 euc_ecs = { workspace = true }
 euc_reflect = { workspace = true }
 # Leaf cells and the grid that districts and spawn tiles sit on (POP-01).
 euc_world = { workspace = true }
 # WorldClock, WeatherKind and Curve24h (POP-01).
 euc_weather = { workspace = true }
+# Coarse routes for virtual agents on the lane graph; later signals and traffic (POP-03).
+euc_nav = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-# The allocation count in tests/density_alloc.rs.
+# The allocation counts in tests/density_alloc.rs and tests/virtual_alloc.rs.
 euc_memory = { workspace = true }
 # tests/streaming.rs streams cooked cells through world partition's fake IO (POP-10).
 euc_asset_db = { workspace = true }
 euc_world_cook = { workspace = true }
+# The lane router's test cooks a road (POP-03). The crate itself never bakes.
+euc_nav_build = { workspace = true, default-features = false }
 
 # The allocation count runs alone, without libtest's threads.
 [[test]]
 name = "density_alloc"
+harness = false
+
+[[test]]
+name = "virtual_alloc"
 harness = false
 
 [lints.rust]

@@ -340,6 +340,10 @@
         // Curve24h (population spec, Depends on; time-weather spec, Used by; POP-01).
         // euc_weather never depends on population.
         ("euc_population", "euc_weather"),
+        // Virtual agents follow coarse routes on the lane graph, and traffic later writes its
+        // signal slots (population spec, Depends on and Integration points; navigation spec,
+        // Used by, Integration points and NAV-D7; POP-03). Navigation never depends on population.
+        ("euc_population", "euc_nav"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),
