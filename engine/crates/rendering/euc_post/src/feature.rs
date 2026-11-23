@@ -39,6 +39,7 @@ use crate::color::{ColorGrade, CubeLut, Lut3d};
 use crate::drs::{DrsReport, DynamicResolution, FrameCostHint, GpuFrameSample};
 use crate::effects::{default_lens_dirt, DofQuality};
 use crate::exposure::{ExposureMode, HISTOGRAM_BINS, HISTOGRAM_MAX_EV, HISTOGRAM_MIN_EV};
+use crate::fsr::FsrUpscaler;
 use crate::output::OutputMode;
 use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL, EXPOSURE_WGSL, HISTOGRAM_WGSL,
@@ -46,6 +47,9 @@ use crate::shaders::{
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
+use crate::upscaler::{
+    select, UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, TAAU, TAAU_CAPS,
+};
 use crate::volume::{blend_volumes, PostOverrides, PostVolume};
 use crate::PostError;
 
@@ -158,6 +162,23 @@ struct Shared {
     drs: DynamicResolution,
     /// What the caller said about the next frame's cost, used by the next `prepare`.
     drs_hint: FrameCostHint,
+    /// Each upscaler plugin's name and what it can do on this device, in registration order.
+    upscalers: Vec<(&'static str, Option<UpscaleCaps>)>,
+    /// The upscaler the last camera view drawn under render scale used.
+    active_upscaler: &'static str,
+}
+
+impl Shared {
+    /// The plugin `r.post.upscaler` selects and its caps, or `None` for post's TAAU.
+    fn selected(&self) -> Option<(usize, UpscaleCaps)> {
+        select(&self.stack.upscale.upscaler, &self.upscalers)
+            .and_then(|i| self.upscalers[i].1.map(|caps| (i, caps)))
+    }
+
+    /// The caps of the selected upscaler.
+    fn selected_caps(&self) -> UpscaleCaps {
+        self.selected().map_or(TAAU_CAPS, |(_, caps)| caps)
+    }
 }
 
 /// Shared access to a [`PostFeature`] after it was added to a renderer.
@@ -238,6 +259,34 @@ impl PostHandle {
     /// from [`Self::reset_history`] wins over any hint.
     pub fn hint_frame_cost(&self, hint: FrameCostHint) {
         self.lock().drs_hint = hint;
+    }
+
+    /// Post's TAAU and every plugin, with whether it can run on this device
+    /// (`post.list_upscalers`). Plugins are listed once the feature is added to a renderer.
+    pub fn upscalers(&self) -> Vec<UpscalerInfo> {
+        let s = self.lock();
+        std::iter::once(UpscalerInfo {
+            name: TAAU,
+            available: true,
+            caps: Some(TAAU_CAPS),
+        })
+        .chain(s.upscalers.iter().map(|(name, caps)| UpscalerInfo {
+            name,
+            available: caps.is_some(),
+            caps: *caps,
+        }))
+        .collect()
+    }
+
+    /// The upscaler the last main or editor view drawn below its output size used; `taau`
+    /// before any was, and when `r.post.upscaler` names one that cannot run.
+    pub fn active_upscaler(&self) -> &'static str {
+        let s = self.lock();
+        if s.active_upscaler.is_empty() {
+            TAAU
+        } else {
+            s.active_upscaler
+        }
     }
 
     /// Dynamic resolution's recent scales and GPU times.
@@ -439,6 +488,8 @@ pub struct PostFeature {
     frame: u32,
     /// The material runtime post materials come from (MAT-17), when the feature draws them.
     materials: Option<SharedRuntime>,
+    /// Upscaler plugins (POST-06): FSR, and any added with [`PostFeature::with_upscaler`].
+    upscalers: Vec<Box<dyn Upscaler>>,
 }
 
 impl Default for PostFeature {
@@ -484,7 +535,16 @@ impl PostFeature {
             reset_frame: false,
             frame: 0,
             materials: None,
+            upscalers: vec![Box::new(FsrUpscaler::new())],
         }
+    }
+
+    /// Adds an upscaler plugin, selected by its name in `r.post.upscaler`; one with the name of
+    /// a plugin already there replaces it. Add plugins before the feature goes to a renderer.
+    pub fn with_upscaler(mut self, upscaler: Box<dyn Upscaler>) -> Self {
+        self.upscalers.retain(|u| u.name() != upscaler.name());
+        self.upscalers.push(upscaler);
+        self
     }
 
     /// A post feature that also draws the post-process materials each view's stack names
@@ -523,8 +583,16 @@ impl PostFeature {
         self.shared.clone()
     }
 
-    /// `PostParams` for a view drawn with stack `s` and a LUT of `lut_size` texels a side.
-    fn params_bytes(&self, s: &PostStack, lut_size: u32) -> Vec<u8> {
+    /// `PostParams` for a view drawn with stack `s` and a LUT of `lut_size` texels a side. With
+    /// `taa_at_render` TAA resolves at the render size (a spatial upscaler follows); with
+    /// `upscaler_sharpens` post's own sharpening steps back.
+    fn params_bytes(
+        &self,
+        s: &PostStack,
+        lut_size: u32,
+        taa_at_render: bool,
+        upscaler_sharpens: bool,
+    ) -> Vec<u8> {
         let e = &s.exposure;
         let (min_ev, max_ev, up, down) = match e.mode {
             ExposureMode::Auto {
@@ -574,7 +642,7 @@ impl PostFeature {
             s.taa.gamma,
             s.taa.max_history.max(1.0),
             s.taa.depth_tolerance,
-            0.0,
+            if taa_at_render { 1.0 } else { 0.0 },
             s.bloom.threshold.max(0.0),
             s.bloom.knee,
             s.bloom.intensity.clamp(0.0, 1.0),
@@ -583,7 +651,7 @@ impl PostFeature {
             0.5 / lut,
             encoding,
             debug,
-            a.sharpen,
+            if upscaler_sharpens { 0.0 } else { a.sharpen },
             if a.flash_limiter { FLASH_MAX_RISE } else { 0.0 },
             if a.filters() { 1.0 } else { 0.0 },
             FLASH_MIN_CHANGE,
@@ -1225,6 +1293,16 @@ impl RenderFeature for PostFeature {
         };
         self.gpu = Some(gpu);
         self.shared.lock().timer = GpuTimer::new(device);
+        let mut listed = Vec::with_capacity(self.upscalers.len());
+        for upscaler in &mut self.upscalers {
+            let mut caps = upscaler.caps(ctx.device);
+            // A plugin that cannot make its pipelines here is listed as unavailable.
+            if caps.is_some() && upscaler.register(ctx).is_err() {
+                caps = None;
+            }
+            listed.push((upscaler.name(), caps));
+        }
+        self.shared.lock().upscalers = listed;
         Ok(())
     }
 
@@ -1236,7 +1314,9 @@ impl RenderFeature for PostFeature {
             self.frame_volumes.clone_from(&s.volumes);
             self.frame_overrides.clone_from(&s.view_overrides);
             // Dynamic resolution picks this frame's scale before the renderer asks for it.
-            let (drs, start) = (s.stack.drs, s.stack.upscale.scale);
+            let (mut drs, start) = (s.stack.drs, s.stack.upscale.scale);
+            // Never below what the selected upscaler is made for.
+            drs.min_scale = drs.min_scale.max(s.selected_caps().min_scale);
             s.drs.configure(drs, start);
             if drs.enabled {
                 let hint = if reset {
@@ -1291,6 +1371,8 @@ impl RenderFeature for PostFeature {
         } else {
             s.stack.upscale.scale
         };
+        let caps = s.selected_caps();
+        let scale = scale.clamp(caps.min_scale, caps.max_scale.max(caps.min_scale));
         (scale < 1.0 && matches!(view.kind, ViewKind::Main | ViewKind::Editor)).then_some(scale)
     }
 
@@ -1300,13 +1382,23 @@ impl RenderFeature for PostFeature {
     }
 
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {
-        let taa = self.shared.lock().stack.taa;
-        let phases = jitter_phases(
-            taa.phases,
-            view.render_ratio()[0].min(view.render_ratio()[1]),
-        );
-        (taa.enabled && matches!(view.kind, ViewKind::Main | ViewKind::Editor))
-            .then(|| jitter(frame, phases))
+        let (taa, selected) = {
+            let s = self.shared.lock();
+            (s.stack.taa, s.selected())
+        };
+        let ratio = view.render_ratio()[0].min(view.render_ratio()[1]);
+        let scaled = ratio < 1.0;
+        let camera = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
+        let (on, phases) = match selected {
+            // A temporal plugin jitters for its own history, with or without post's TAA.
+            Some((i, caps)) if scaled && caps.temporal => {
+                (true, self.upscalers[i].jitter_phases(taa.phases, ratio))
+            }
+            // Post's TAA resolves at the render size before a spatial one: native phases.
+            Some(_) if scaled => (taa.enabled, taa.phases),
+            _ => (taa.enabled, jitter_phases(taa.phases, ratio)),
+        };
+        (on && camera).then(|| jitter(frame, phases))
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
@@ -1321,6 +1413,16 @@ impl RenderFeature for PostFeature {
         // and the profile's rules. Captures and probes keep the base stack.
         let overrides = self.frame_overrides.get(&view.id);
         let camera_view = matches!(view.kind, ViewKind::Main | ViewKind::Editor);
+        // The upscaler plugin this view uses (POST-06): only below the output size, on the
+        // views a player looks through. `None` is post's own TAAU or bilinear upscale.
+        let scaled = [view.width, view.height] != view.output_size();
+        let plugin = if scaled && camera_view {
+            self.shared.lock().selected()
+        } else {
+            None
+        };
+        let taa_at_render = plugin.is_some_and(|(_, caps)| !caps.temporal);
+        let plugin_sharpens = plugin.is_some_and(|(_, caps)| caps.sharpens);
         let stack = if camera_view && (!self.frame_volumes.is_empty() || overrides.is_some()) {
             blend_volumes(
                 &self.frame_stack,
@@ -1347,7 +1449,11 @@ impl RenderFeature for PostFeature {
         let (look, grade_params) = (state.look, state.grade_params);
         if ctx
             .device
-            .write_buffer(params, 0, &self.params_bytes(&stack, lut_size))
+            .write_buffer(
+                params,
+                0,
+                &self.params_bytes(&stack, lut_size, taa_at_render, plugin_sharpens),
+            )
             .is_err()
         {
             return;
@@ -1401,7 +1507,9 @@ impl RenderFeature for PostFeature {
         };
         let shared = self.shared.clone();
         let timer = shared.lock().timer.clone();
+        // Post's TAA, unless a temporal plugin takes its place.
         let temporal = stack.taa.enabled
+            && !plugin.is_some_and(|(_, caps)| caps.temporal)
             && matches!(view.kind, ViewKind::Main | ViewKind::Editor)
             && graph.texture(GBUFFER_DEPTH).is_some()
             && graph.texture(GBUFFER_MOTION).is_some();
@@ -1536,18 +1644,20 @@ impl RenderFeature for PostFeature {
         let taa_current = format!("{TAA_HISTORY}.current");
         let mut color_source = SCENE_HDR.to_string();
         if temporal {
-            let desc = GraphTextureDesc::new(ow, oh, Format::Rgba16Float);
+            // At the output size, or at the render size before a spatial plugin.
+            let (tw, th) = if taa_at_render { (w, h) } else { (ow, oh) };
+            let desc = GraphTextureDesc::new(tw, th, Format::Rgba16Float);
             let history = graph.history_texture(view.id, TAA_HISTORY, desc);
             let depth_history = graph.history_texture(
                 view.id,
                 TAA_DEPTH,
-                GraphTextureDesc::new(ow, oh, Format::R32Float),
+                GraphTextureDesc::new(tw, th, Format::R32Float),
             );
             // The thin-feature lock, at native resolution and under render scale (POST-14).
             let lock_history = graph.history_texture(
                 view.id,
                 TAA_LOCK,
-                GraphTextureDesc::new(ow, oh, Format::Rgba16Float),
+                GraphTextureDesc::new(tw, th, Format::Rgba16Float),
             );
             let taa_pipe = gpu.taa;
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
@@ -1633,7 +1743,29 @@ impl RenderFeature for PostFeature {
                 },
             );
             color_source = taa_current.clone();
-        } else if (w, h) != (ow, oh) {
+        }
+        if let Some((index, _)) = plugin {
+            graph.create_texture(UPSCALED, GraphTextureDesc::new(ow, oh, Format::Rgba16Float));
+            let has = |name: &str| graph.texture(name).is_some().then(|| name.to_string());
+            let inputs = UpscaleInputs {
+                view: view.id,
+                color: color_source.clone(),
+                depth: has(GBUFFER_DEPTH),
+                motion: has(GBUFFER_MOTION),
+                reactive: has(REACTIVE_MASK),
+                exposure: exposure_buffer,
+                exposure_name: EXPOSURE,
+                jitter_px: view.jitter,
+                camera_cut: reset,
+                render_size: [w, h],
+                output_size: [ow, oh],
+                sharpness: stack.access.sharpen.clamp(0.0, 1.0),
+            };
+            let upscaler = &mut self.upscalers[index];
+            upscaler.add_passes(ctx.device, graph, &inputs, UPSCALED);
+            shared.lock().active_upscaler = upscaler.name();
+            color_source = UPSCALED.to_string();
+        } else if !temporal && (w, h) != (ow, oh) {
             graph.create_texture(UPSCALED, GraphTextureDesc::new(ow, oh, Format::Rgba16Float));
             let (pipe, layout) = (gpu.upscale, gpu.bloom_layout);
             let t = timer.clone();

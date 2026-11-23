@@ -12,7 +12,8 @@ struct PostParams {
     adapt: vec4<f32>,
     // Fixed EV100, 0, 0, 0.
     fixed: vec4<f32>,
-    // Clip gamma, max history, depth tolerance, 0.
+    // Clip gamma, max history, depth tolerance, 1 to resolve at the render size (before a
+    // spatial upscaler, POST-06).
     taa: vec4<f32>,
     // Threshold, knee, intensity, 0 (the view's level count is in its flags).
     bloom: vec4<f32>,
@@ -400,7 +401,9 @@ struct Resolved {
 // filter is behind `scaled` (TAAU): the nearer-surface rule, the thin-feature lock and its
 // release run at native resolution too (POST-14).
 fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
-    let out_size = u_view.output.xy;
+    // Before a spatial upscaler TAA resolves at the render size, its history there too.
+    let at_render = params.taa.w != 0.0;
+    let out_size = select(u_view.output.xy, u_view.viewport.xy, at_render);
     let out_last = vec2<i32>(out_size) - vec2<i32>(1);
     let size = u_view.viewport.xy;
     let last = vec2<i32>(size) - vec2<i32>(1);
@@ -408,7 +411,7 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
     // Where this output pixel's centre is in render pixels, and the render pixel it falls in.
     let rp = uv * size;
     let p = clamp(vec2<i32>(rp), vec2<i32>(0), last);
-    let ratio = u_view.output.zw;
+    let ratio = select(u_view.output.zw, vec2<f32>(1.0), at_render);
     var filtered = vec3<f32>(0.0);
     var filter_sum = 0.0;
     var confidence = 0.0;
@@ -549,7 +552,10 @@ fn resolve(pos: vec4<f32>, scaled: bool) -> Resolved {
 // output size.
 @fragment
 fn fs_taa(@builtin(position) pos: vec4<f32>) -> TaaOut {
-    let r = resolve(pos, any(u_view.viewport.xy != u_view.output.xy));
+    let r = resolve(
+        pos,
+        params.taa.w == 0.0 && any(u_view.viewport.xy != u_view.output.xy),
+    );
     var out: TaaOut;
     out.color = r.color;
     out.depth = r.depth;

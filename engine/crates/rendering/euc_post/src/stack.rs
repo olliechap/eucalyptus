@@ -37,6 +37,10 @@ pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 /// renderer's `render_scale` with it and TAA upsamples to the output (POST-03).
 pub const SCALE: &str = "r.post.scale";
 
+/// `r.post.upscaler`: which upscaler rebuilds the output (`auto`, `taau`, `fsr`, or a plugin's
+/// name); a name not registered or not able to run falls back to TAAU (POST-06).
+pub const UPSCALER: &str = "r.post.upscaler";
+
 /// `r.post.paper_white`: white in HDR, in nits. The renderer reads it
 /// (`euc_renderer::settings::PAPER_WHITE`) and hands it to the UI on a float output; the
 /// stack's HDR output puts the graded image's white at it ([`HdrOutput`]).
@@ -56,6 +60,7 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_SIMULATION,
     REDUCED_MOTION,
     SCALE,
+    UPSCALER,
     DOF,
     DOF_QUALITY,
     MOTION_BLUR,
@@ -143,17 +148,23 @@ impl Default for BloomSettings {
 }
 
 /// Rendering below the output size and upsampling to it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpscaleSettings {
     /// Render size per axis as a share of the output, 0.33 to 1 (`r.post.scale`). The stack's
     /// default is 1 (native), so previews and captures that apply no settings stay native;
     /// games get the settings catalogue's 0.67 when they apply settings.
     pub scale: f32,
+    /// The upscaler by name (`r.post.upscaler`): [`crate::AUTO`] (post's TAAU), [`crate::TAAU`]
+    /// or a plugin's name such as `fsr`.
+    pub upscaler: String,
 }
 
 impl Default for UpscaleSettings {
     fn default() -> Self {
-        Self { scale: 1.0 }
+        Self {
+            scale: 1.0,
+            upscaler: crate::upscaler::AUTO.to_string(),
+        }
     }
 }
 
@@ -391,6 +402,14 @@ impl PostStack {
             TAA_GAMMA => value.as_f64().is_some_and(|v| {
                 self.taa.gamma = (v as f32).clamp(0.5, 2.0);
                 true
+            }),
+            UPSCALER => value.as_str().is_some_and(|name| {
+                let name = name.trim().to_ascii_lowercase();
+                let ok = !name.is_empty();
+                if ok {
+                    self.upscale.upscaler = name;
+                }
+                ok
             }),
             SCALE => value.as_f64().is_some_and(|v| {
                 self.upscale.scale = (v as f32).clamp(0.33, 1.0);
@@ -710,5 +729,20 @@ mod tests {
             .is_err());
         assert!(stack.apply_setting(DRS_TARGET_MS, &SettingValue::Float(6.0)));
         assert_eq!(stack.drs.bounds(), (0.67, 0.9));
+    }
+
+    #[test]
+    fn upscaler_setting_applies_and_the_competitive_profile_refuses_ml() {
+        let mut stack = PostStack::default();
+        assert_eq!(stack.upscale.upscaler, "auto");
+        assert!(stack.apply_setting(UPSCALER, &SettingValue::Text("FSR".into())));
+        assert_eq!(stack.upscale.upscaler, "fsr");
+        assert!(!stack.apply_setting(UPSCALER, &SettingValue::Text(" ".into())));
+        assert!(!stack.apply_setting(UPSCALER, &SettingValue::Bool(true)));
+        stack.set_profile(PostProfile::Competitive);
+        assert!(stack
+            .try_setting(UPSCALER, &SettingValue::Text("ml".into()))
+            .is_err());
+        assert!(stack.apply_setting(UPSCALER, &SettingValue::Text("fsr".into())));
     }
 }
