@@ -37,6 +37,8 @@ disallowed_types = "deny"
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
+# The benches record through it (WTHR-12).
+euc_verify_harness = { workspace = true }
 
 [[test]]
 name = "agent_surface"
