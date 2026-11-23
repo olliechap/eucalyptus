@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use euc_math::{DAabb, Vec3, WorldPos};
 
 use crate::body::{Compiled, WaterBody, WaterBodyId};
-use crate::waves::{OceanSettings, Phases, WaveSet};
+use crate::kernel::BLOCK;
+use crate::waves::{OceanSettings, Phases, SurfacePoint, WaveSet};
 use crate::{WaterError, WaterQuery, WaterSample};
 
 /// Metres per cell of the index from the ground plane to the bodies over it.
@@ -36,22 +37,21 @@ struct OceanAt<'a> {
     previous: Option<(&'a WaveSet, Phases, f64)>,
 }
 
+/// The ocean's answer at a point: surface height, normal, flow and depth.
+type OceanValue = (f64, Vec3, Vec3, f32);
+
 impl OceanAt<'_> {
-    fn sample(&self, x: f64, z: f64) -> (f64, Vec3, Vec3, f32) {
-        let eval = |set: &WaveSet, phases: &Phases| {
-            let p = set.eval(phases, x, z);
-            (
-                set.sea_level_m + p.height_m,
-                p.normal,
-                p.velocity,
-                set.depth_m,
-            )
-        };
-        let now = eval(self.current.0, &self.current.1);
-        let Some((set, phases, share)) = &self.previous else {
-            return now;
-        };
-        let then = eval(set, phases);
+    fn value(set: &WaveSet, p: SurfacePoint) -> OceanValue {
+        (
+            set.sea_level_m + p.height_m,
+            p.normal,
+            p.velocity,
+            set.depth_m,
+        )
+    }
+
+    /// The current sea, mixed with the one it is turning from while a change blends in.
+    fn mix(now: OceanValue, then: OceanValue, share: f64) -> OceanValue {
         let w = 1.0 - share;
         let mix = |a: Vec3, b: Vec3| a * (1.0 - w as f32) + b * w as f32;
         let depth = if now.3.is_finite() && then.3.is_finite() {
@@ -66,6 +66,55 @@ impl OceanAt<'_> {
             depth,
         )
     }
+
+    fn sample(&self, x: f64, z: f64) -> OceanValue {
+        let (set, phases) = (self.current.0, &self.current.1);
+        let now = Self::value(set, set.eval(phases, x, z));
+        let Some((set, phases, share)) = &self.previous else {
+            return now;
+        };
+        Self::mix(now, Self::value(set, set.eval(phases, x, z)), *share)
+    }
+
+    /// [`OceanAt::sample`] at a block of points: the same bits, point for point.
+    fn sample_block(&self, x: &[f64; BLOCK], z: &[f64; BLOCK]) -> [OceanValue; BLOCK] {
+        let mut points = [SurfacePoint::FLAT; BLOCK];
+        let (set, phases) = (self.current.0, &self.current.1);
+        set.eval_block(phases, x, z, &mut points);
+        let now = points.map(|p| Self::value(set, p));
+        let Some((set, phases, share)) = &self.previous else {
+            return now;
+        };
+        set.eval_block(phases, x, z, &mut points);
+        std::array::from_fn(|i| Self::mix(now[i], Self::value(set, points[i]), *share))
+    }
+}
+
+/// The winner so far at a point, and its sample.
+type Best = Option<(Key, WaterSample)>;
+
+fn offer(best: &mut Best, key: Key, sample: WaterSample) {
+    let wins = match best {
+        None => true,
+        Some((k, _)) => key
+            .0
+            .cmp(&k.0)
+            .then(key.1.total_cmp(&k.1))
+            .then(key.2.cmp(&k.2))
+            .is_gt(),
+    };
+    if wins {
+        *best = Some((key, sample));
+    }
+}
+
+/// Points of a batch waiting for the ocean, answered a block at a time.
+struct Pending {
+    slot: [usize; BLOCK],
+    best: [Best; BLOCK],
+    x: [f64; BLOCK],
+    z: [f64; BLOCK],
+    len: usize,
 }
 
 /// The water of one world: its bodies and its ocean. Immutable while it is sampled, so any
@@ -83,7 +132,7 @@ pub struct WaterWorld {
     /// Indices into `bodies` of the ocean bodies.
     oceans: Vec<u32>,
     /// Ground cell to indices into `bodies` of the other bodies over it.
-    cells: BTreeMap<(i64, i64), Vec<u32>>,
+    cells: CellIndex,
 }
 
 impl WaterWorld {
@@ -105,7 +154,7 @@ impl WaterWorld {
             },
             bodies: Vec::new(),
             oceans: Vec::new(),
-            cells: BTreeMap::new(),
+            cells: CellIndex::default(),
         })
     }
 
@@ -209,7 +258,7 @@ impl WaterWorld {
 
     fn reindex(&mut self) {
         self.oceans.clear();
-        self.cells.clear();
+        let mut cells: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
         for (index, entry) in self.bodies.iter().enumerate() {
             let Some(b) = &entry.bounds else {
                 self.oceans.push(index as u32);
@@ -217,10 +266,11 @@ impl WaterWorld {
             };
             for cx in body_cell(b.min.0.x)..=body_cell(b.max.0.x) {
                 for cz in body_cell(b.min.0.z)..=body_cell(b.max.0.z) {
-                    self.cells.entry((cx, cz)).or_default().push(index as u32);
+                    cells.entry((cx, cz)).or_default().push(index as u32);
                 }
             }
         }
+        self.cells = CellIndex::new(&cells);
     }
 
     fn ocean_at(&self, tick: u64) -> OceanAt<'_> {
@@ -253,26 +303,12 @@ impl WaterWorld {
         }
     }
 
-    fn sample_with(&self, ocean: &OceanAt<'_>, pos: WorldPos) -> Option<WaterSample> {
-        let (x, z) = (pos.0.x, pos.0.z);
-        // (priority, surface, id) of the winner so far, and its sample.
-        let mut best: Option<(Key, WaterSample)> = None;
-        fn offer(best: &mut Option<(Key, WaterSample)>, key: Key, sample: WaterSample) {
-            let wins = match best {
-                None => true,
-                Some((k, _)) => key
-                    .0
-                    .cmp(&k.0)
-                    .then(key.1.total_cmp(&k.1))
-                    .then(key.2.cmp(&k.2))
-                    .is_gt(),
-            };
-            if wins {
-                *best = Some((key, sample));
-            }
-        }
-        if let Some(indices) = self.cells.get(&(body_cell(x), body_cell(z))) {
-            for &index in indices {
+    /// The bodies other than the ocean at `(x, z)`: the winner among them, and whether an
+    /// ocean could still take the point.
+    fn local(&self, x: f64, z: f64) -> (Best, bool) {
+        let mut best: Best = None;
+        {
+            for &index in self.cells.get(body_cell(x), body_cell(z)) {
                 let entry = &self.bodies[index as usize];
                 if let Some(hit) = entry.compiled.hit(x, z) {
                     offer(
@@ -290,15 +326,22 @@ impl WaterWorld {
             }
         }
         let floor = best.as_ref().map(|(k, _)| k.0);
-        let mut ocean_sample = None;
+        let ocean = self.oceans.iter().any(|&index| {
+            // A body of greater priority already holds the point.
+            !floor.is_some_and(|p| p > self.bodies[index as usize].body.priority)
+        });
+        (best, ocean)
+    }
+
+    /// Offers every ocean body that may still take the point the ocean's answer there.
+    fn with_ocean(&self, mut best: Best, ocean: OceanValue) -> Option<WaterSample> {
+        let floor = best.as_ref().map(|(k, _)| k.0);
+        let (surface, normal, flow, depth) = ocean;
         for &index in &self.oceans {
             let entry = &self.bodies[index as usize];
-            // A body of greater priority already holds the point.
             if floor.is_some_and(|p| p > entry.body.priority) {
                 continue;
             }
-            let (surface, normal, flow, depth) =
-                *ocean_sample.get_or_insert_with(|| ocean.sample(x, z));
             offer(
                 &mut best,
                 (entry.body.priority, surface, entry.id),
@@ -313,6 +356,82 @@ impl WaterWorld {
         }
         best.map(|(_, sample)| sample)
     }
+
+    /// Answers the pending points from one block evaluation of the ocean.
+    fn flush(&self, ocean: &OceanAt<'_>, pending: &mut Pending, out: &mut [Option<WaterSample>]) {
+        if pending.len == 0 {
+            return;
+        }
+        // Unused lanes repeat the first point; their answers are dropped.
+        for i in pending.len..BLOCK {
+            pending.x[i] = pending.x[0];
+            pending.z[i] = pending.z[0];
+        }
+        let values = ocean.sample_block(&pending.x, &pending.z);
+        for (i, value) in values.into_iter().enumerate().take(pending.len) {
+            out[pending.slot[i]] = self.with_ocean(pending.best[i].take(), value);
+        }
+        pending.len = 0;
+    }
+}
+
+/// The ground-cell index as an open-addressed table under a fixed hash, so finding the bodies
+/// over a point is a hash and a probe or two. Only looked up, never walked, so its order
+/// changes nothing; it is rebuilt from a sorted map whenever the bodies change.
+#[derive(Default)]
+struct CellIndex {
+    /// `(cell x, cell z, first, count)` into `indices`; `count` 0 is an empty slot.
+    slots: Vec<(i64, i64, u32, u32)>,
+    indices: Vec<u32>,
+}
+
+impl CellIndex {
+    fn new(cells: &BTreeMap<(i64, i64), Vec<u32>>) -> CellIndex {
+        if cells.is_empty() {
+            return CellIndex::default();
+        }
+        let size = (cells.len() * 2).next_power_of_two();
+        let mut index = CellIndex {
+            slots: vec![(0, 0, 0, 0); size],
+            indices: Vec::new(),
+        };
+        for (&(cx, cz), bodies) in cells {
+            let mut at = cell_hash(cx, cz) & (size - 1);
+            while index.slots[at].3 != 0 {
+                at = (at + 1) & (size - 1);
+            }
+            index.slots[at] = (cx, cz, index.indices.len() as u32, bodies.len() as u32);
+            index.indices.extend_from_slice(bodies);
+        }
+        index
+    }
+
+    /// The bodies over cell `(cx, cz)`.
+    #[inline]
+    fn get(&self, cx: i64, cz: i64) -> &[u32] {
+        if self.slots.is_empty() {
+            return &[];
+        }
+        let mask = self.slots.len() - 1;
+        let mut at = cell_hash(cx, cz) & mask;
+        loop {
+            let (x, z, first, count) = self.slots[at];
+            if count == 0 {
+                return &[];
+            }
+            if x == cx && z == cz {
+                return &self.indices[first as usize..(first + count) as usize];
+            }
+            at = (at + 1) & mask;
+        }
+    }
+}
+
+#[inline]
+fn cell_hash(cx: i64, cz: i64) -> usize {
+    let h = (cx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (cz as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+    (h ^ (h >> 31)) as usize
 }
 
 /// What decides between overlapping bodies: priority, then surface height, then id.
@@ -324,14 +443,42 @@ fn body_cell(v: f64) -> i64 {
 
 impl WaterQuery for WaterWorld {
     fn sample(&self, pos: WorldPos, tick: u64) -> Option<WaterSample> {
-        self.sample_with(&self.ocean_at(tick), pos)
+        let (x, z) = (pos.0.x, pos.0.z);
+        let (best, ocean) = self.local(x, z);
+        if !ocean {
+            return best.map(|(_, sample)| sample);
+        }
+        self.with_ocean(best, self.ocean_at(tick).sample(x, z))
     }
 
     fn sample_batch(&self, positions: &[WorldPos], tick: u64, out: &mut [Option<WaterSample>]) {
         let ocean = self.ocean_at(tick);
-        for (pos, slot) in positions.iter().zip(out.iter_mut()) {
-            *slot = self.sample_with(&ocean, *pos);
+        let mut pending = Pending {
+            slot: [0; BLOCK],
+            best: [None; BLOCK],
+            x: [0.0; BLOCK],
+            z: [0.0; BLOCK],
+            len: 0,
+        };
+        let len = positions.len().min(out.len());
+        for (slot, pos) in positions[..len].iter().enumerate() {
+            let (x, z) = (pos.0.x, pos.0.z);
+            let (best, needs_ocean) = self.local(x, z);
+            if !needs_ocean {
+                out[slot] = best.map(|(_, sample)| sample);
+                continue;
+            }
+            let i = pending.len;
+            pending.slot[i] = slot;
+            pending.best[i] = best;
+            pending.x[i] = x;
+            pending.z[i] = z;
+            pending.len += 1;
+            if pending.len == BLOCK {
+                self.flush(&ocean, &mut pending, out);
+            }
         }
+        self.flush(&ocean, &mut pending, out);
     }
 
     fn has_water(&self, bounds: &DAabb) -> bool {
@@ -350,11 +497,7 @@ impl WaterQuery for WaterWorld {
         }
         for cx in x0..=x1 {
             for cz in z0..=z1 {
-                if self
-                    .cells
-                    .get(&(cx, cz))
-                    .is_some_and(|indices| indices.iter().any(|&i| meets(i)))
-                {
+                if self.cells.get(cx, cz).iter().any(|&i| meets(i)) {
                     return true;
                 }
             }

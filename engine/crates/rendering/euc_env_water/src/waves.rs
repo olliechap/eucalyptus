@@ -9,7 +9,10 @@
 
 use euc_math::det::soft::{cos64, exp64, ln64, sin64};
 
-use crate::trig::{sin_cos, wrap_turns};
+use crate::kernel::{Kernel, KernelWave, BLOCK};
+#[cfg(test)]
+use crate::trig::sin_cos;
+use crate::trig::wrap_turns;
 use euc_math::{Rng, StreamId, Vec2, Vec3};
 use euc_weather::{WeatherState, WindField};
 
@@ -369,10 +372,20 @@ pub(crate) struct SurfacePoint {
     pub velocity: Vec3,
 }
 
+impl SurfacePoint {
+    /// A calm sea's surface.
+    pub const FLAT: SurfacePoint = SurfacePoint {
+        height_m: 0.0,
+        normal: Vec3::Y,
+        velocity: Vec3::ZERO,
+    };
+}
+
 /// An ocean's waves, compiled for evaluation.
 #[derive(Clone, Debug)]
 pub(crate) struct WaveSet {
     terms: Vec<Term>,
+    kernel: Kernel,
     pub sea_level_m: f64,
     pub depth_m: f32,
     /// The sum of the amplitudes: no crest stands higher above the sea level, and no trough
@@ -404,8 +417,17 @@ impl WaveSet {
             })
             .collect();
         let max_amplitude_m = terms.iter().map(|t| t.amplitude).sum();
+        let kernel = Kernel::new(terms.iter().map(|t| KernelWave {
+            dx: t.dx,
+            dz: t.dz,
+            k: t.k,
+            omega: t.omega,
+            amplitude: t.amplitude,
+            chop: t.chop,
+        }));
         Ok(WaveSet {
             terms,
+            kernel,
             sea_level_m: settings.sea_level_m,
             depth_m: settings.depth_m,
             max_amplitude_m,
@@ -423,6 +445,24 @@ impl WaveSet {
 
     /// The surface above world `(x, z)`.
     pub fn eval(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint {
+        self.kernel.eval(&phases.base, x, z)
+    }
+
+    /// [`WaveSet::eval`] at a block of points: the same bits, point for point.
+    pub fn eval_block(
+        &self,
+        phases: &Phases,
+        x: &[f64; BLOCK],
+        z: &[f64; BLOCK],
+        out: &mut [SurfacePoint; BLOCK],
+    ) {
+        self.kernel.eval_block(&phases.base, x, z, out);
+    }
+
+    /// The surface above world `(x, z)` summed directly in `f64`, as ENV-02 built it: the
+    /// reference [`WaveSet::eval`] is held to.
+    #[cfg(test)]
+    pub fn reference(&self, phases: &Phases, x: f64, z: f64) -> SurfacePoint {
         if self.terms.is_empty() {
             return SurfacePoint {
                 height_m: 0.0,
@@ -542,14 +582,119 @@ mod tests {
         let k = TAU / 40.0;
         let w = (GRAVITY * k).sqrt();
         for (x, t) in [(0.0, 0.0), (7.5, 1.25), (-123.0, 30.0), (9_000.0, 4_000.5)] {
-            let p = set.eval(&set.phases(t), x, 3.0);
+            let phases = set.phases(t);
             let theta = k * x - w * t + f64::from(0.3_f32);
-            assert!((p.height_m - 1.5 * theta.cos()).abs() < 1e-9, "{x} {t}");
             // The slope along X is -A k sin(theta).
             let slope = -1.5 * k * theta.sin();
             let expect = Vec3::new(-slope as f32, 1.0, 0.0).normalize_or_zero();
+            // The f64 reference to its rounding; the kernel within its bound (below).
+            let p = set.reference(&phases, x, 3.0);
+            assert!((p.height_m - 1.5 * theta.cos()).abs() < 1e-9, "{x} {t}");
             assert!((p.normal - expect).length() < 1e-5);
             assert!((f64::from(p.velocity.y) - 1.5 * w * theta.sin()).abs() < 1e-5);
+            let p = set.eval(&phases, x, 3.0);
+            assert!((p.height_m - 1.5 * theta.cos()).abs() < 2e-6, "{x} {t}");
+            assert!((p.normal - expect).length() < 1e-5);
+            assert!((f64::from(p.velocity.y) - 1.5 * w * theta.sin()).abs() < 1e-5);
+        }
+    }
+
+    /// Every wave of a hand-made sea of 32: wavelengths from half a metre to 2 km, from every
+    /// direction, chopped to the steepest sea allowed.
+    fn wide_sea() -> OceanSettings {
+        let mut rng = Rng::stream(5, StreamId::from_name("test.wide"));
+        let mut waves: Vec<GerstnerWave> = (0..MAX_WAVES)
+            .map(|i| {
+                let wavelength = 0.5 * 4_000.0_f64.powf(i as f64 / 31.0);
+                let angle = rng.f64() * TAU;
+                GerstnerWave {
+                    direction: Vec2::new(angle.cos() as f32, angle.sin() as f32),
+                    wavelength_m: wavelength as f32,
+                    amplitude_m: (wavelength * 0.02) as f32,
+                    chop_m: 0.0,
+                    phase_rad: (rng.f64() * TAU) as f32,
+                }
+            })
+            .collect();
+        // Chop every wave alike so the sum of k * chop is 0.9 less a hair.
+        let steepness: f64 = waves
+            .iter()
+            .map(|w| TAU / f64::from(w.wavelength_m) * f64::from(w.amplitude_m))
+            .sum();
+        for w in &mut waves {
+            w.chop_m = (f64::from(w.amplitude_m) * 0.899 / steepness) as f32;
+        }
+        OceanSettings {
+            waves: OceanWaves::Waves(waves),
+            ..OceanSettings::calm(0.0)
+        }
+    }
+
+    #[test]
+    fn the_kernel_holds_the_f64_reference() {
+        // The bound the module states, anywhere within 100 km of the origin and 1e7 s of tick
+        // zero: the height within 1e-6 of (1 m + the sum of the amplitudes A); the normal
+        // within 1e-6 of (1 + the sum of A k^2 times (1 m + the sum of the chops)), the f32
+        // rounding of a point displaced that far times the surface's curvature; the flow
+        // within 1e-6 of (1 m/s + the sum of omega * (A + chop)). Measured on these seas: a
+        // quarter of it or less.
+        let mut rng = Rng::stream(3, StreamId::from_name("test"));
+        let seas = [
+            sea(4.0, 0.3),
+            sea(12.0, 0.6),
+            sea(18.0, MAX_CHOPPINESS),
+            sea(30.0, MAX_CHOPPINESS),
+            wide_sea(),
+        ];
+        for settings in &seas {
+            let set = WaveSet::new(settings).unwrap();
+            let amplitudes: f64 = set.terms.iter().map(|t| t.amplitude).sum();
+            let speeds: f64 = set
+                .terms
+                .iter()
+                .map(|t| t.omega * (t.amplitude + t.chop))
+                .sum();
+            let curvature: f64 = set.terms.iter().map(|t| t.amplitude * t.k * t.k).sum();
+            let reach: f64 = 1.0 + set.terms.iter().map(|t| t.chop).sum::<f64>();
+            let height_tol = 1e-6 * (1.0 + amplitudes);
+            let normal_tol = 1e-6 * (1.0 + curvature * reach);
+            let flow_tol = 1e-6 * (1.0 + speeds);
+            for _ in 0..20_000 {
+                let t = rng.f64() * 1.0e7;
+                let x = (rng.f64() * 2.0 - 1.0) * 100_000.0;
+                let z = (rng.f64() * 2.0 - 1.0) * 100_000.0;
+                let phases = set.phases(t);
+                let want = set.reference(&phases, x, z);
+                let got = set.eval(&phases, x, z);
+                assert!(
+                    (want.height_m - got.height_m).abs() <= height_tol,
+                    "height {} {} at {x} {z} {t}",
+                    want.height_m,
+                    got.height_m
+                );
+                assert!(f64::from((want.normal - got.normal).length()) <= normal_tol);
+                assert!(f64::from((want.velocity - got.velocity).length()) <= flow_tol);
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_is_the_single_kernel_bit_for_bit() {
+        let mut rng = Rng::stream(4, StreamId::from_name("test"));
+        for settings in [sea(14.0, 0.8), wide_sea(), OceanSettings::calm(0.0)] {
+            let set = WaveSet::new(&settings).unwrap();
+            let phases = set.phases(rng.f64() * 1.0e5);
+            let x: [f64; BLOCK] = std::array::from_fn(|_| (rng.f64() * 2.0 - 1.0) * 90_000.0);
+            let z: [f64; BLOCK] = std::array::from_fn(|_| (rng.f64() * 2.0 - 1.0) * 90_000.0);
+            let mut out = [SurfacePoint::FLAT; BLOCK];
+            set.eval_block(&phases, &x, &z, &mut out);
+            for p in 0..BLOCK {
+                let (a, b) = (out[p], set.eval(&phases, x[p], z[p]));
+                assert_eq!(a.height_m.to_bits(), b.height_m.to_bits());
+                let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+                assert_eq!(bits(a.normal), bits(b.normal));
+                assert_eq!(bits(a.velocity), bits(b.velocity));
+            }
         }
     }
 
@@ -563,8 +708,9 @@ mod tests {
             let x0 = rng.f64() * 400.0 - 200.0;
             let z0 = rng.f64() * 400.0 - 200.0;
             let (x, y, z) = set.forward(&phases, x0, z0);
-            let p = set.eval(&phases, x, z);
-            assert!((p.height_m - y).abs() < 1e-3, "residual {}", p.height_m - y);
+            for p in [set.reference(&phases, x, z), set.eval(&phases, x, z)] {
+                assert!((p.height_m - y).abs() < 1e-3, "residual {}", p.height_m - y);
+            }
         }
     }
 

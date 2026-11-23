@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod kernel;
 mod trig;
 mod waves;
 mod world;
