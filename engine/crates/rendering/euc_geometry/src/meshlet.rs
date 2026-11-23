@@ -12,9 +12,12 @@
 //! draws into `vis.ids` as REND-06's material binning reads them. Materials an id raster does not
 //! draw (translucent ones, and ones a feature still raster-draws) are skipped. Meshes without
 //! meshlets, and skinned meshes (whose meshlet bounds would not follow the pose), keep the
-//! instance path. Under the `visbuffer` pipeline meshlet instances write no records there, so
-//! each instance is drawn once (GEOM-13); under `deferred` they still draw into the G-buffer
-//! from the instance lists, and the meshlet ids are drawn at `VisibilityBuffer`.
+//! instance path. Under the `visbuffer` pipeline the two culls pick each meshlet instance's LOD
+//! the same way: this cull draws it at LOD 0 and the instance cull past it, so each instance is
+//! drawn once (GEOM-13, GEOM-19); under `deferred` they still draw into the G-buffer from the
+//! instance lists, and the meshlet ids are drawn at `VisibilityBuffer`. Both apply the
+//! instance's draw distance range. The work is one entry per instance and the dispatch is rows
+//! of workgroups ([`meshlet_dispatch`]), so any count fits (GEOM-17).
 //! [`meshlet_test`] is the CPU twin of the GPU test. The id raster needs indirect draws with a
 //! first instance (`indirect_first_instance`); without it no meshlet is culled or drawn.
 
@@ -593,7 +596,8 @@ impl MeshletFrame {
     }
 }
 
-/// What the meshlet cull takes from the instance cull for one view (GEOM-19).
+/// What the meshlet cull takes from the instance cull for one view: its cull data (GEOM-19) and
+/// the record space.
 #[derive(Clone, Copy)]
 pub(crate) struct MeshletCull {
     /// The error threshold in pixels (`geo.error_threshold_px`).
@@ -604,6 +608,10 @@ pub(crate) struct MeshletCull {
     pub(crate) dummy_data: Buffer,
     /// The instance cull draws meshlet instances it picks past LOD 0 (`visbuffer`).
     pub(crate) lod_handoff: bool,
+    /// Records each group of [`VIS_CLUSTERS`] has room for.
+    pub(crate) capacity: u32,
+    /// This pass is the first to write the records this frame, so it sets the draws up.
+    pub(crate) first: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -949,18 +957,16 @@ impl MeshletPath {
 
     /// Main views: the meshlet cull at `PreDepth` against last frame's HZB (or the stand-in
     /// bound without one), into [`VIS_CLUSTERS`] and [`VIS_DRAWS`], which the caller made with
-    /// room for `capacity` records per group. `first` is true when
-    /// this pass is the first to write them this frame, so it sets the draws up.
+    /// room for `instance.capacity` records per group.
     pub(crate) fn build(
         &mut self,
         view: &View,
         graph: &mut RenderGraph,
         ctx: &BuildContext<'_>,
         (hzb, dummy_hzb): (Option<HistoryTexture>, Texture),
-        capacity: u32,
-        first: bool,
         instance: MeshletCull,
     ) {
+        let (capacity, first) = (instance.capacity, instance.first);
         if view.kind == ViewKind::Shadow || self.item_count == 0 {
             return;
         }

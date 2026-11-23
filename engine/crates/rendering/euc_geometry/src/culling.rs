@@ -1385,16 +1385,10 @@ impl RenderFeature for CullingFeature {
                 data: cull_data,
                 dummy_data: dummy_cull_data,
                 lod_handoff: instance_vis && meshlet_slots.is_some(),
+                capacity: vis_capacity,
+                first: !instance_vis,
             };
-            meshlets.build(
-                view,
-                graph,
-                ctx,
-                (hzb, dummy),
-                vis_capacity,
-                !instance_vis,
-                cull,
-            );
+            meshlets.build(view, graph, ctx, (hzb, dummy), cull);
         }
         let meshes = ctx.scene.meshes();
         let mesh_buffers = [
