@@ -5,9 +5,8 @@
 //! instances are drawn as meshes and which as impostors, each exactly once, in main and shadow
 //! views. Each GPU test returns early when there is no adapter.
 //!
-//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances), `bench_forest_dense`
-//! (GPU time on hardware) and `far_trees_cast_their_impostors_shadow` (a shadow view crashes
-//! lavapipe) are ignored.
+//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances) and `bench_forest_dense`
+//! (GPU time on hardware) are ignored.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -580,11 +579,9 @@ fn the_impostor_distance_setting_moves_the_switch() {
     assert_eq!(all.impostors, 0);
 }
 
-/// A shadow view over the block crashes lavapipe (a segmentation fault in its compiled shader
-/// code) on `main` before GEOM-24 too, with impostors off: run on hardware. The switch in
-/// shadow views is tested in `euc_geometry`'s `a_far_instance_casts_its_impostors_shadow`.
+/// A shadow view over the middle of the block with the main view: far casters cast their
+/// impostors. It crashed lavapipe until GEOM-27 (a uniform load in a branch no lane takes).
 #[test]
-#[ignore = "a shadow view over the block crashes lavapipe: run on GPU hardware"]
 fn far_trees_cast_their_impostors_shadow() {
     let (forest, cells) = block();
     let Some(mut rig) = rig(forest, 1 << 20) else {
