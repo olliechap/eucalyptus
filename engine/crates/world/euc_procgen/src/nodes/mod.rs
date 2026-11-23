@@ -20,11 +20,14 @@
 //! | `scatter.exclude@1` | `points`, `other` | `points` | Drops points near another set's |
 //! | `scatter.merge@1` | `a`, `b` | `points` | Two sets as one |
 //! | `scatter.place@1` | `points`, optional `height` | `placements` | Points as named things on the ground |
+//! | `points.anchors@1` | — | `points` | Points a designer places by hand, such as the towns highways join |
+//! | `mask.splines@1` | `splines` | mask | 1 under roads, rivers or rail, with a falloff beside them |
 
 pub mod climate;
 mod fieldops;
 mod masks;
 mod noise;
+pub mod roads;
 pub mod scatter;
 
 use std::sync::Arc;
@@ -59,6 +62,8 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(scatter::Exclude),
         Box::new(scatter::Merge),
         Box::new(scatter::Place),
+        Box::new(roads::Anchors),
+        Box::new(roads::SplineMask),
     ];
     for node in nodes {
         registry.register(node)?;

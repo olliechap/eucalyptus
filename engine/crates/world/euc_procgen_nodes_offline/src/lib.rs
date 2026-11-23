@@ -6,11 +6,14 @@
 //! the CPU reference implementations, both stencil methods run for a fixed number of
 //! iterations, so each has an exact halo and passes the tiling gate like any other tiled node.
 //! And hydrology ([`hydrology`]): `terrain.hydrology@1`, a global node that fills lakes,
-//! accumulates flow and cuts rivers over the whole domain.
+//! accumulates flow and cuts rivers over the whole domain. And highways ([`highway`]):
+//! `road.highway@1`, a global node that routes least-cost roads between anchor points over the
+//! height field and returns them as splines.
 
 #![forbid(unsafe_code)]
 
 pub mod erosion;
+pub mod highway;
 pub mod hydrology;
 
 use euc_procgen::{NodeRegistry, ProcError, ProcNode};
@@ -21,6 +24,7 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(erosion::ThermalErosion),
         Box::new(erosion::HydraulicErosion),
         Box::new(hydrology::Hydrology),
+        Box::new(highway::Highway),
     ];
     for node in nodes {
         registry.register(node)?;
