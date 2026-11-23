@@ -29,6 +29,8 @@ euc_reflect = { workspace = true }
 # Each HLOD proxy is a cached cook step (WPART-19).
 euc_ddc = { workspace = true }
 thiserror = { workspace = true }
+# The world file of `eucalyptus-cook world hlod` (WPART-28).
+serde = { workspace = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
