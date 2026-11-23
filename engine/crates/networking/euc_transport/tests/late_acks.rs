@@ -85,17 +85,29 @@ fn a_long_route_from_the_start_is_acked() {
     // 150 ms each way: a 300 ms round trip, past the 266 ms loss limit a connection has before
     // its first sample.
     let mut w = connect(150.0, 0.0, 1);
-    ticks(&mut w, 2_000);
+    // TRAN-24 seeds exactly only on routes under about 100 ms: here `Connected` is resent
+    // before the client's first packet, so the seed is in doubt and J10 caps the RTO at
+    // `max(3 L, 200 ms)`, under this round trip. The first round trip's resends and spurious
+    // losses are reported, not judged, until `Connected` names the response it answers
+    // (TRAN-31, J13); 7 and 3 when J13 was ruled.
+    ticks(&mut w, 400);
+    let first = server_stats(&mut w);
+    println!(
+        "first round trip: {} resends, {} spurious losses",
+        resends(&first),
+        first.spurious_losses
+    );
+    ticks(&mut w, 1_600);
     let s = server_stats(&mut w);
+    let warm_spurious = s.spurious_losses;
     assert!(s.packets_acked > 0, "{s:?}");
     assert!(within(s.srtt_ms, 300.0, 0.1), "srtt {} ms", s.srtt_ms);
     let warm = resends(&s);
     let sent_before = s.per_channel[EVENTS.0 as usize].messages_sent;
     ticks(&mut w, 5_000);
     let s = server_stats(&mut w);
-    // Every event is delivered once: a unit is never resent after its ack arrived. A few are
-    // resent before it arrives, as on main at any round trip: the RTO (srtt + 4 × rttvar) has
-    // no allowance for the peer's ack delay, up to one 16 ms tick.
+    // Every event is delivered once: a unit is never resent after its ack arrived, nor before:
+    // the RTO allows for the peer's ack delay (TRAN-26).
     w.run(1_000, 4);
     let total = w.server_conn_of(1).stats().per_channel[EVENTS.0 as usize].messages_sent;
     assert_eq!(
@@ -115,30 +127,132 @@ fn a_long_route_from_the_start_is_acked() {
         warm,
         resends(&s)
     );
-    assert!(
-        s.spurious_losses > 0,
-        "the first packets' verdicts were taken back"
-    );
+    // After warm-up no packet is declared lost before its ack.
+    assert_eq!(s.spurious_losses, warm_spurious, "{s:?}");
     assert!(s.loss_ratio < 0.01, "loss {}", s.loss_ratio);
-    assert!(
-        (resends(&s) - warm) * 10 <= sent,
-        "resent before their ack: {} of {sent}",
-        resends(&s) - warm
+    assert_eq!(
+        resends(&s) - warm,
+        0,
+        "resent before their ack, of {sent} after warm-up"
     );
     assert!(w.all_connected());
 }
 
+/// TRAN-24: a handshake answered once seeds both ends' round trip and min window exactly,
+/// before any data is acked.
+#[test]
+fn the_handshake_seeds_the_round_trip_on_both_ends() {
+    // 40 ms each way, no jitter: an 80 ms round trip, under the 100 ms response resend.
+    let mut w = connect_on(link_with(40.0, 0.0, 0.0, 5), 40.0);
+    // One flush refreshes the stats; nothing is sent by the app.
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(within(c.srtt_ms, 80.0, 0.1), "client srtt {} ms", c.srtt_ms);
+    assert!(
+        within(c.min_rtt_ms, 80.0, 0.1),
+        "client min {} ms",
+        c.min_rtt_ms
+    );
+    // The server's sample closes with the client's first packet.
+    w.run(100, 4);
+    let s = server_stats(&mut w);
+    assert!(
+        s.srtt_ms >= 80.0 && s.srtt_ms <= 80.0 * 1.25,
+        "server srtt {} ms",
+        s.srtt_ms
+    );
+    assert!(s.min_rtt_ms >= 80.0 && s.min_rtt_ms <= 100.0, "{s:?}");
+}
+
+/// TRAN-24: on a round trip over the 100 ms response resend the client sends more than one
+/// response, so `Connected` may answer any of them: timed from the first, the sample is an upper
+/// bound. The estimator takes it and the min window does not (Karn).
+#[test]
+fn a_resent_handshake_seeds_an_upper_bound_and_not_the_min_window() {
+    // 80 ms each way: the client's response is resent before `Connected` arrives.
+    let mut w = connect_on(link_with(80.0, 0.0, 0.0, 6), 80.0);
+    w.run(4, 4);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.packets_acked, 0, "{c:?}");
+    assert!(c.srtt_ms >= 160.0, "an upper bound: {} ms", c.srtt_ms);
+    assert_eq!(c.min_rtt_ms, 0.0, "the min window is not seeded: {c:?}");
+}
+
+/// TRAN-24: with the seed off a connection has no sample until data is acked, as before.
+#[test]
+fn with_the_seed_off_the_handshake_gives_no_sample() {
+    faults::set_handshake_seed_off(true);
+    let mut w = connect_on(link_with(40.0, 0.0, 0.0, 5), 40.0);
+    w.run(4, 4);
+    faults::set_handshake_seed_off(false);
+    let c = w.client_conn(0).stats().clone();
+    assert_eq!(c.srtt_ms, 0.0, "{c:?}");
+}
+
 #[test]
 fn before_tran_21_a_long_route_is_never_acked() {
-    // The switch restores the old verdict: a packet declared lost is ended, so nothing on this
-    // link is ever acked. It is what the pin proofs turn on.
+    // The switches restore the old verdict: a packet declared lost is ended, and with no
+    // handshake seed (TRAN-24), ack-delay allowance (TRAN-26) or route rule (TRAN-25) every
+    // packet is declared lost before its ack, so nothing on this link is ever acked. It is
+    // what the pin proofs turn on.
     faults::set_late_ack_off(true);
+    faults::set_handshake_seed_off(true);
+    faults::set_ack_delay_allowance_off(true);
+    faults::set_route_rule_off(true);
     let mut w = connect(150.0, 0.0, 1);
     ticks(&mut w, 2_000);
     faults::set_late_ack_off(false);
+    faults::set_handshake_seed_off(false);
+    faults::set_ack_delay_allowance_off(false);
+    faults::set_route_rule_off(false);
     let s = server_stats(&mut w);
     assert_eq!(s.packets_acked, 0, "{s:?}");
     assert_eq!(s.spurious_losses, 0);
+}
+
+/// A step from 20 to 150 ms each way at 0% loss, after a settled start with a 100 kB/s budget:
+/// the congestion cuts it costs, the ceiling before it and 3 s after, and the stats then.
+fn route_step() -> (u64, u32, u32, TransportStats) {
+    let mut w = connect(20.0, 0.0, 9);
+    w.server_conn_of(1).set_send_budget(100_000);
+    ticks(&mut w, 3_000);
+    let before = server_stats(&mut w);
+    assert!(w.clients[0].set_conditioner(&link(150.0, 0.0, 10)));
+    ticks(&mut w, 3_000);
+    let after = server_stats(&mut w);
+    (
+        after.congestion_cuts - before.congestion_cuts,
+        before.available_bandwidth_bytes_per_sec,
+        after.available_bandwidth_bytes_per_sec,
+        after,
+    )
+}
+
+/// TRAN-25: a step in the route's round trip is a new base, not queuing: at most one cut, and
+/// the ceiling is back within 10% of its value before the step within 3 s. Path MTU discovery
+/// takes back the losses the step's late acks prove spurious, so no black-hole fallback fires.
+#[test]
+fn a_route_step_is_not_read_as_queuing() {
+    let (cuts, before, after, s) = route_step();
+    println!("route step: {cuts} cuts, ceiling {before} -> {after} B/s; {s:?}");
+    assert!(cuts <= 1, "{cuts} cuts");
+    assert!(
+        within(after as f32, before as f32, 0.1),
+        "{before} -> {after}"
+    );
+    assert!(s.route_changes >= 1, "{s:?}");
+    assert_eq!(s.pmtu_fallbacks, 0, "{s:?}");
+    assert!(s.min_rtt_ms >= 280.0, "the base moved up: {s:?}");
+    // With the rule off the same step cuts the ceiling over and over, as before TRAN-25.
+    faults::set_route_rule_off(true);
+    let (cuts_off, _, after_off, _) = route_step();
+    faults::set_route_rule_off(false);
+    println!("rule off: {cuts_off} cuts, ceiling {after_off} B/s");
+    assert!(
+        cuts_off > 1 && after_off < after,
+        "{cuts_off} cuts, {after_off} B/s"
+    );
 }
 
 /// Steps from 20 ms to `to_ms` each way with `loss` after a settled start; the ticks until the

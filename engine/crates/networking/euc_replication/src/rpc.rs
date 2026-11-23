@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use euc_ecs::{Resource, World};
+use euc_reflect::TypeInfo;
 use euc_replication_attrs::Direction;
 use euc_transport::{BitReader, ConnectionId, NetCodec};
 
@@ -40,6 +41,56 @@ pub trait Rpc: NetCodec + Send + Sync + 'static {
     /// under jitter and loss. A client that ignores its limit gets at most one extra second's
     /// worth through, once.
     const MAX_PER_SECOND: u16;
+    /// The words the replay privacy check reads besides [`Rpc::NAME`] (REPL-29): each field's
+    /// name and its type as written, and each variant's name, in source order. `#[rpc]` fills
+    /// it. `None`, the default for a hand-written impl, says the fields are not described, and
+    /// a multicast RPC with none is refused from a recording until it is in the description's
+    /// `exclude` or `public` list.
+    const FIELDS: Option<&'static [&'static str]> = None;
+    /// Each field's type for the replay privacy check (REPL-29, PR #626 review S1), in source
+    /// order: `#[rpc]` fills it, with the type's [`TypeInfo`] where it is reflected, so the check
+    /// reads nested types as it does a component's. `None`, the default, says the types are not
+    /// described: a multicast RPC with none is refused from a recording until it is listed.
+    fn field_types() -> Option<Vec<RpcFieldType>> {
+        None
+    }
+}
+
+/// One field of an RPC for the replay privacy check: where it is (`field`, `Variant.field`, or
+/// `0` for a tuple field), its type as written, and that type's [`TypeInfo`] when the type is
+/// reflected. Built by `#[rpc]`.
+#[derive(Clone, Copy, Debug)]
+pub struct RpcFieldType {
+    pub at: &'static str,
+    pub type_name: &'static str,
+    pub info: Option<&'static TypeInfo>,
+}
+
+/// `#[rpc]`'s probe for a field type's [`TypeInfo`]: autoref picks [`ProbeReflected`] for a
+/// reflected type and [`ProbeOpaque`] for any other.
+#[doc(hidden)]
+pub struct TypeProbe<T>(pub std::marker::PhantomData<T>);
+
+#[doc(hidden)]
+pub trait ProbeReflected {
+    fn probe_info(&self) -> Option<&'static TypeInfo>;
+}
+
+impl<T: euc_reflect::Reflect> ProbeReflected for TypeProbe<T> {
+    fn probe_info(&self) -> Option<&'static TypeInfo> {
+        Some(T::type_info())
+    }
+}
+
+#[doc(hidden)]
+pub trait ProbeOpaque {
+    fn probe_info(&self) -> Option<&'static TypeInfo>;
+}
+
+impl<T> ProbeOpaque for &TypeProbe<T> {
+    fn probe_info(&self) -> Option<&'static TypeInfo> {
+        None
+    }
 }
 
 /// Why an RPC was refused. Replication's own checks give the first five; a validator gives any

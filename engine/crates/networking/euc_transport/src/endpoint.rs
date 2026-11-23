@@ -193,6 +193,13 @@ struct ClientHandshake {
     addr_started: NetInstant,
     last_sent: Option<NetInstant>,
     cookie: Option<Vec<u8>>,
+    /// When the first `ChallengeResponse` for this challenge went out, and how many have
+    /// (TRAN-24). `Connected` does not say which response it answers, so after more than one
+    /// the sample from the first is an upper bound (`Connection::seed_rtt`), and from the last
+    /// a lower one (J9).
+    response_sent_at: Option<NetInstant>,
+    response_last_at: Option<NetInstant>,
+    responses_sent: u8,
 }
 
 /// One per process role: sockets or loopback, the connection table and the handshake.
@@ -593,6 +600,9 @@ impl Endpoint {
             addr_started: now,
             last_sent: None,
             cookie: None,
+            response_sent_at: None,
+            response_last_at: None,
+            responses_sent: 0,
         });
         Ok(id)
     }
@@ -713,6 +723,9 @@ impl Endpoint {
                         hs.addr_started = now;
                         hs.last_sent = None;
                         hs.cookie = None;
+                        hs.response_sent_at = None;
+                        hs.response_last_at = None;
+                        hs.responses_sent = 0;
                     }
                     None => expired.push((conn.id, DisconnectReason::Timeout)),
                 }
@@ -768,7 +781,7 @@ impl Endpoint {
             }
             (EndpointRole::Client, PacketType::Challenge) => self.on_challenge(from, &header, data),
             (EndpointRole::Client, PacketType::Connected) => {
-                self.on_connected(now, from, &header, data)
+                self.on_connected(now, at, from, &header, data)
             }
             (EndpointRole::Client, PacketType::Denied) => self.on_denied(from, &header, data),
             (_, PacketType::Payload | PacketType::KeepAlive | PacketType::Disconnect) => {
@@ -1145,6 +1158,12 @@ impl Endpoint {
         body[22..24].copy_from_slice(&((conn.timeout_us / 1_000_000) as u16).to_le_bytes());
         let remote = conn.remote;
         if conn.seal(now, PacketType::Connected, 0, &body, &mut out) {
+            // TRAN-24: the first and last sends' times, and the count, for the handshake's
+            // sample (J9).
+            conn.connected_sent = Some(match conn.connected_sent {
+                Some((first, _, n)) => (first, now, n.saturating_add(1)),
+                None => (now, now, 1),
+            });
             self.send_raw(now, remote, &out);
         }
         self.out_buf = out;
@@ -1182,10 +1201,18 @@ impl Endpoint {
         ) {
             return false;
         }
+        let first = conn.state == ConnectionState::Connecting;
         conn.state = ConnectionState::Challenged;
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = Some(data[HEADER_BYTES..tag_at].to_vec());
             hs.last_sent = None;
+            // A repeated challenge keeps the first send, so the sample stays an upper bound
+            // (TRAN-24).
+            if first {
+                hs.response_sent_at = None;
+                hs.response_last_at = None;
+                hs.responses_sent = 0;
+            }
         }
         true
     }
@@ -1194,11 +1221,20 @@ impl Endpoint {
     fn on_connected(
         &mut self,
         now: NetInstant,
+        at: NetInstant,
         from: SocketAddr,
         header: &Header,
         data: &mut [u8],
     ) -> bool {
         let layout_hash = self.layout.layout_hash();
+        // Read before the connection is borrowed; used only once `Connected` has opened.
+        let response_sent = self.client.as_ref().and_then(|hs| {
+            Some((
+                hs.response_sent_at?,
+                hs.response_last_at?,
+                hs.responses_sent == 1,
+            ))
+        });
         let Some(conn) = self.client_conn(from) else {
             return false;
         };
@@ -1234,6 +1270,10 @@ impl Endpoint {
         conn.server_info = info;
         conn.state = ConnectionState::Connected;
         conn.last_recv = now;
+        // TRAN-24: the response's round trip, by the datagram's arrival.
+        if let Some((sent, last, once)) = response_sent {
+            conn.seed_rtt(now, sent, last, at, once);
+        }
         self.pending_connected.push(id);
         if let Some(hs) = self.client.as_mut() {
             hs.cookie = None;
@@ -1306,8 +1346,14 @@ impl Endpoint {
         // the budget, so neither a spoofer from another address nor a replay from the peer's
         // own address can drain it. The budget refills by arrival time, so datagrams that
         // waited out a long tick are not shed for it.
+        let replays = conn.stats.replays_rejected;
         let Some(seq) = conn.screen(header, data) else {
-            conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
+            // A sequence the window has seen is a duplicate, which networks make: it counts in
+            // `replays_rejected` only, not as malformed, which anti-cheat reads as the peer's
+            // (TRAN-20).
+            if conn.stats.replays_rejected == replays {
+                conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
+            }
             return false;
         };
         if self.role == EndpointRole::Server
@@ -1325,6 +1371,15 @@ impl Endpoint {
             conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
             return false;
         };
+        // TRAN-24: the first packet the client authenticates after `Connected` closes the
+        // handshake's round trip, by its arrival. Later packets never sample it, even after a
+        // resent `Connected`.
+        if let Some((sent, last, sends)) = conn.connected_sent
+            && sends != u8::MAX
+        {
+            conn.seed_rtt(now, sent, last, at, sends == 1);
+            conn.connected_sent = Some((sent, last, u8::MAX));
+        }
         let size = data.len();
         let body = &data[HEADER_BYTES..tag_at];
         match header.kind {
@@ -1469,6 +1524,7 @@ impl Endpoint {
             return;
         }
         let mut out = Vec::with_capacity(REQUEST_BYTES);
+        let responding = conn.state == ConnectionState::Challenged;
         match conn.state {
             ConnectionState::Connecting => {
                 out.resize(HEADER_BYTES, 0);
@@ -1522,6 +1578,11 @@ impl Endpoint {
             _ => return,
         }
         hs.last_sent = Some(now);
+        if responding {
+            hs.response_sent_at.get_or_insert(now);
+            hs.response_last_at = Some(now);
+            hs.responses_sent = hs.responses_sent.saturating_add(1);
+        }
         let to = conn.remote;
         self.send_raw(now, to, &out);
     }
@@ -1898,6 +1959,62 @@ mod tests {
         (client, server, cid, sid, now)
     }
 
+    /// TRAN-24 follow-up: after the handshake the client's round trip is its seed alone, which
+    /// clock sync ignores, and the flag clears on the first data packet the server acks.
+    #[test]
+    fn the_handshake_only_flag_holds_until_the_first_data_ack() {
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-12", b"server");
+        let desc = EndpointDesc::server(PROTOCOL, mixed_layout(), key);
+        let mut server =
+            Endpoint::loopback(desc, &net, SocketAddr::from(([127, 0, 0, 1], 40000))).unwrap();
+        let mut client = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40001)),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        let cid = client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        let mut seeded = false;
+        for _ in 0..20 {
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+            // The stats are published by a flush.
+            client.flush(now).unwrap();
+            let stats = client.connection(cid).unwrap().stats().clone();
+            if stats.srtt_ms > 0.0 && stats.packets_acked == 0 {
+                assert!(stats.rtt_handshake_only, "{stats:?}");
+                seeded = true;
+                break;
+            }
+        }
+        assert!(seeded, "the client saw its seed before any ack");
+        for _ in 0..20 {
+            client
+                .connection_mut(cid)
+                .unwrap()
+                .send(ChannelId(0), &[1])
+                .unwrap();
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            server.flush(now).unwrap();
+            client.poll(now, &mut ev).unwrap();
+        }
+        client.flush(now).unwrap();
+        let stats = client.connection(cid).unwrap().stats().clone();
+        assert!(stats.packets_acked > 0, "{stats:?}");
+        assert!(!stats.rtt_handshake_only, "a data ack clears it");
+    }
+
     /// Sends `n` one-byte input messages from the client, one datagram each, all at `now`.
     fn flood(client: &mut Endpoint, cid: ConnectionId, now: NetInstant, n: usize) {
         for _ in 0..n {
@@ -2083,7 +2200,7 @@ mod tests {
         let stats = &mut server.connection_mut(sid).unwrap().stats;
         stats.replays_rejected = u32::MAX;
         stats.malformed_packets = u32::MAX;
-        // A replay fails the window: both counters would step past u32::MAX.
+        // A replay fails the window: its counter would step past u32::MAX.
         client.io.send(now, to, &datagram).unwrap();
         server.poll(now, &mut ev).unwrap();
         assert!(ev.messages.is_empty());
@@ -3236,13 +3353,143 @@ mod tests {
         );
     }
 
+    /// TRAN-24, J7: the server holds loss verdicts and unit resends while `Connected`'s round
+    /// trip is open, for at most a second; keep-alives go on throughout. A client that never
+    /// answers leaves the hold after 1 s, and its packets are declared lost and resent as before.
+    #[test]
+    fn the_handshake_hold_ends_after_a_second() {
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-24", b"server");
+        let mut server = Endpoint::loopback(
+            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40010)),
+        )
+        .unwrap();
+        let mut client = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40011)),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        // Until the server has sent `Connected`; after that it hears nothing from the client.
+        for _ in 0..100 {
+            if server.connected_count() == 1 {
+                break;
+            }
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            if server.connected_count() == 0 {
+                server.flush(now).unwrap();
+                client.poll(now, &mut ev).unwrap();
+            }
+        }
+        assert_eq!(server.connected_count(), 1);
+        let sid = server.connections().next().unwrap().id;
+        let start = now;
+        let mut held = 0;
+        let mut after_hold = None;
+        for i in 0..150 {
+            now = now.add_millis(10);
+            let conn = server.connection_mut(sid).unwrap();
+            if i % 2 == 0 {
+                conn.send(ChannelId(1), &[9; 20]).unwrap();
+            }
+            server.flush(now).unwrap();
+            if now.since(start) < 900_000 {
+                let s = server.connection(sid).unwrap().stats();
+                assert_eq!((s.packets_lost, resends_of(s)), (0, 0), "held at {i}");
+                held = s.handshake_loss_holds;
+            } else if now.since(start) > 1_050_000 && after_hold.is_none() {
+                after_hold = Some(server.connection(sid).unwrap().stats().handshake_loss_holds);
+            }
+        }
+        let s = server.connection(sid).unwrap().stats();
+        assert!(held > 0, "the hold ran");
+        assert_eq!(
+            Some(s.handshake_loss_holds),
+            after_hold,
+            "no hold after the second"
+        );
+        assert!(s.packets_lost > 0, "verdicts resume after 1 s: {s:?}");
+        assert!(resends_of(s) > 0, "units are resent after 1 s: {s:?}");
+        assert_eq!(s.srtt_ms, 0.0, "no sample was taken");
+        assert_eq!(server.connected_count(), 1, "the timeout has not run out");
+    }
+
+    fn resends_of(s: &crate::TransportStats) -> u64 {
+        s.per_channel.iter().map(|c| c.resends).sum()
+    }
+
+    /// TRAN-26, J4.1: a claimed ack delay of 16 s is believed only up to the allowance, both in
+    /// the sample it is subtracted from and in the resend timeout.
+    #[test]
+    fn a_hostile_ack_delay_is_clamped() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let seq = sent_with_units(&mut server, sid, t0, Some((1, &[4; 20])))[0];
+        let at = t0.add_millis(300);
+        let conn = server.connection_mut(sid).unwrap();
+        let before = conn.test_srtt_us();
+        conn.test_on_newest_ack(at, at, seq, 16_383 * 250);
+        // The sample is 300 ms less the 100 ms allowance, not floored at 50 µs: `srtt` rises by
+        // an eighth of the difference instead of falling.
+        let after = conn.test_srtt_us();
+        assert!(
+            after > before + (200_000.0 - before) / 8.0 - 1_000.0,
+            "srtt {before} -> {after} us"
+        );
+        assert_eq!(
+            conn.test_unit_rto_us(at),
+            (conn.test_rto_us() + crate::MAX_ACK_DELAY_ALLOWANCE_US).min(1_000_000)
+        );
+    }
+
+    /// TRAN-26: a unit waits the peer's ack delay beyond `srtt + 4 × rttvar` before it is
+    /// resent, and a real loss is still resent within that; a packet is never declared lost
+    /// before its units are due (J4.2).
+    #[test]
+    fn a_unit_is_resent_after_its_rto_and_the_peer_ack_delay() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        // The peer says it held its acks 16 ms, one tick.
+        let seq = sent_with_units(&mut server, sid, t0, Some((1, &[5; 20])))[0];
+        let at = t0.add_millis(40);
+        server
+            .connection_mut(sid)
+            .unwrap()
+            .test_on_newest_ack(at, at, seq, 16_000);
+        let conn = server.connection(sid).unwrap();
+        let rto = conn.test_unit_rto_us(at);
+        assert_eq!(rto, conn.test_rto_us() + 16_000);
+        assert!(
+            conn.test_loss_limit_us() > rto,
+            "loss waits for the unit's resend"
+        );
+        let t1 = at.add_millis(1);
+        let first = sent_with_units(&mut server, sid, t1, Some((1, &[6; 20])));
+        assert_eq!(first.len(), 1);
+        let early = sent_with_units(&mut server, sid, t1.add_micros(rto - 2_000), None);
+        assert!(
+            early.is_empty(),
+            "resent before srtt + 4 × rttvar + ack delay"
+        );
+        let due = sent_with_units(&mut server, sid, t1.add_micros(rto + 1_000), None);
+        assert_eq!(due.len(), 1, "a real loss is resent once its time is up");
+    }
+
     #[test]
     fn a_unit_acked_late_and_through_its_resend_settles_once() {
         // R0 is never acked, so R1 stays queued behind it once acked: its original is acked
         // late and its resend after, and it must settle once.
         let (_client, mut server, _cid, sid, t0) = connected_pair();
         acked(server.connection_mut(sid).unwrap());
-        let rto = server.connection(sid).unwrap().test_rto_us();
+        let rto = server.connection(sid).unwrap().test_unit_rto_us(t0);
         let limit = server.connection(sid).unwrap().test_loss_limit_us();
         let r0 = sent_with_units(&mut server, sid, t0, Some((1, &[1; 80])));
         let t1 = t0.add_micros(rto / 3);
@@ -3348,6 +3595,57 @@ mod tests {
         }
         let srtt = server.connection(sid).unwrap().test_srtt_us();
         (over, srtt)
+    }
+
+    /// J9: after a resend the seed is the interval [L, U]: `srtt = U`, `rttvar = (U - L) / 2`
+    /// at least `min_rto / 4`; with L = U the doubt is the floor alone. J10: until the first
+    /// data sample the unit RTO is at most `max(3 L, 200 ms)`; an exact seed is never capped.
+    #[test]
+    fn a_seed_in_doubt_is_an_interval_and_caps_the_rto_until_data() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let conn = server.connection_mut(sid).unwrap();
+        let ms = |v: u64| t0.add_millis(v);
+        let floor = conn.test_min_rto_us() / 4;
+        // Sent at 0, 100, 200 and 300 ms; answered at 600: U = 600, L = 300.
+        let (srtt, rttvar, rto) = conn.test_seed_fresh(ms(0), ms(300), ms(600), false);
+        assert_eq!(srtt, 600_000.0);
+        assert_eq!(rttvar, 150_000.0);
+        assert_eq!(rto, 900_000, "min(600 + 4 x 150, max(3 x 300, 200)) ms");
+        // The stats say the round trip is the handshake's alone, for clock sync (TRAN-24
+        // follow-up).
+        let stats = conn.test_stats(ms(600));
+        assert_eq!((stats.srtt_ms, stats.rtt_handshake_only), (600.0, true));
+        // L = U: no doubt beyond the floor.
+        let (srtt, rttvar, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(120), false);
+        assert_eq!((srtt, rttvar as u64), (120_000.0, floor));
+        // The RTO also allows for the peer's ack delay seen so far (TRAN-26).
+        assert!((120_000 + 4 * floor..=360_000).contains(&rto), "{rto}");
+        // Heavy loss: U = 600, L = 60. The seed alone would wait out the 1 s cap.
+        let (srtt, _, rto) = conn.test_seed_fresh(ms(0), ms(540), ms(600), false);
+        assert_eq!(srtt, 600_000.0);
+        assert_eq!(rto, 200_000, "max(3 x 60, 200) ms");
+        // The first data sample replaces the seed and ends the cap (J13): the estimator starts
+        // from it, and a later seed in doubt cannot cap it again.
+        conn.test_data_sample(60_000);
+        assert_eq!(conn.test_srtt_us(), 60_000.0);
+        assert!(
+            !conn.test_stats(ms(700)).rtt_handshake_only,
+            "a data sample"
+        );
+        conn.test_data_sample(60_000);
+        assert_eq!(
+            conn.test_srtt_us(),
+            60_000.0,
+            "smoothed, not replaced, once"
+        );
+        // An exact seed is never capped.
+        let (srtt, _, rto) = conn.test_seed_fresh(ms(0), ms(0), ms(600), true);
+        assert_eq!(srtt, 600_000.0);
+        assert!(
+            conn.test_stats(ms(600)).rtt_handshake_only,
+            "exact, and no data yet"
+        );
+        assert_eq!(rto, 1_000_000, "3 x 600 ms under the 1 s cap");
     }
 
     #[test]

@@ -1652,6 +1652,7 @@ dependencies = [
  "euc_tls",
  "euc_transport",
  "getrandom 0.4.3",
+ "libc",
  "prost",
  "serde_json",
  "thiserror 2.0.21",

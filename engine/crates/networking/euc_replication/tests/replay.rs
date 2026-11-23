@@ -344,9 +344,86 @@ fn two_runs_of_the_seeded_session_give_the_same_file_and_the_golden() {
     );
 }
 
+/// One tick's replicated state: per entity, its net id as bits and its components' ids and
+/// bytes.
+type TickState = Vec<(u32, Vec<(u32, Vec<u8>)>)>;
+
+/// Every tick's replicated state in a file, played through a client.
+fn states_by_tick(bytes: &[u8]) -> Vec<TickState> {
+    let (mut client, mut world, registry) = player();
+    let mut reader = open(bytes, &registry);
+    let mut out = Vec::new();
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        let state = client.state(&world);
+        out.push(
+            state
+                .iter()
+                .map(|(net, components)| {
+                    let comps = components
+                        .iter()
+                        .map(|(id, bytes)| (u32::from(id.index()), bytes.to_vec()))
+                        .collect();
+                    (net.to_bits(), comps)
+                })
+                .collect(),
+        );
+    }
+    out
+}
+
+/// Whether two files' states are equal tick for tick once `b`'s net ids are renamed to
+/// `a`'s, under a renaming that is one-to-one. Entities are paired by their state the tick
+/// they first appear.
+fn equal_up_to_net_ids(a: &[u8], b: &[u8]) -> Result<usize, String> {
+    use std::collections::BTreeMap;
+    let (a, b) = (states_by_tick(a), states_by_tick(b));
+    if a.len() != b.len() {
+        return Err(format!("{} ticks against {}", a.len(), b.len()));
+    }
+    let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut back: BTreeMap<u32, u32> = BTreeMap::new();
+    for (t, (sa, sb)) in a.iter().zip(&b).enumerate() {
+        if sa.len() != sb.len() {
+            return Err(format!(
+                "tick {t}: {} entities against {}",
+                sa.len(),
+                sb.len()
+            ));
+        }
+        // New in this tick on both sides, paired by their state.
+        let new_a: Vec<_> = sa.iter().filter(|(n, _)| !map.contains_key(n)).collect();
+        let mut new_b: Vec<_> = sb.iter().filter(|(n, _)| !back.contains_key(n)).collect();
+        for (na, ca) in new_a {
+            let Some(i) = new_b.iter().position(|(_, cb)| cb == ca) else {
+                return Err(format!(
+                    "tick {t}: no entity in the other file matches {na:#x}"
+                ));
+            };
+            let (nb, _) = new_b.remove(i);
+            map.insert(*na, *nb);
+            if back.insert(*nb, *na).is_some() {
+                return Err(format!("tick {t}: {nb:#x} renamed twice"));
+            }
+        }
+        for (na, ca) in sa {
+            let nb = map[na];
+            match sb.iter().find(|(n, _)| *n == nb) {
+                Some((_, cb)) if cb == ca => {}
+                _ => return Err(format!("tick {t}: {na:#x} (as {nb:#x}) differs")),
+            }
+        }
+    }
+    Ok(map.iter().filter(|(a, b)| a != b).count())
+}
+
 /// C7: the recorder's baselines are its own, so the file is the same with no clients, with
 /// clients on clean links and with clients losing a fifth of their packets, whatever they
 /// acknowledged, owned or were sent.
+///
+/// Under loss the file is equal only up to a renaming of net ids (J12): the recorder writes the
+/// server's ids, and an index is reused only once every client has acked its `Despawn`, so a
+/// lossy client's late ack gives a respawn a fresh index. REPL-38 makes the recorder's ids its
+/// own; until then the lossy case compares tick for tick after a one-to-one renaming.
 #[test]
 fn the_file_does_not_depend_on_the_clients_or_the_network() {
     let (alone, _, _) = record(0, |_| None, TICKS);
@@ -355,7 +432,9 @@ fn the_file_does_not_depend_on_the_clients_or_the_network() {
     scene.s.check_complete().unwrap();
     let (rough, _, _) = record(3, |i| Some(lossy(11 + i as u64)), TICKS);
     assert!(alone == clean, "two clean clients changed the file");
-    assert!(alone == rough, "three lossy clients changed the file");
+    let renamed = equal_up_to_net_ids(&alone, &rough)
+        .unwrap_or_else(|e| panic!("three lossy clients changed the file: {e}"));
+    println!("lossy clients: equal after renaming {renamed} net ids");
 }
 
 /// TRAN-22: the recorder's deltas are the same bytes whether written from the encodings' bits
@@ -902,6 +981,183 @@ fn a_personal_name_refuses_to_start_until_it_is_listed() {
         run(&[&typo, &chat], &[&name]),
         Err(ReplicationError::ReplayExclude(n)) if n == [typo.clone()]
     ));
+}
+
+/// REPL-29: a field whose name reads as personal, in a nested type too.
+#[derive(euc_reflect::Reflect, euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Holder {
+    pub user_id: u32,
+    pub level: u8,
+}
+
+/// REPL-29: a public component whose type name is innocent and whose fields are not.
+#[derive(
+    euc_reflect::Reflect,
+    euc_transport::NetCodec,
+    euc_replication::Replicated,
+    Clone,
+    Debug,
+    PartialEq,
+)]
+#[replicated(stream = event, condition = All)]
+pub struct PawnCard {
+    pub display_name: u32,
+    pub holder: Holder,
+    pub score: u16,
+}
+impl euc_ecs::Component for PawnCard {}
+
+/// REPL-29: a multicast RPC whose type name is innocent and one of whose fields is not.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Shout {
+    pub volume: u8,
+    pub email_hash: u32,
+}
+
+/// REPL-29: the privacy check reads field names, nested types and multicast RPC fields, names
+/// every offending field, and `exclude` and `public` each clear a type.
+#[test]
+fn a_personal_field_name_refuses_to_start_and_is_named() {
+    let mut b = rpc_builder();
+    b.register::<PawnCard>().unwrap();
+    b.register_rpc::<Shout>().unwrap();
+    let card = <PawnCard as euc_replication::Replicated>::NAME.to_string();
+    let shout = <Shout as euc_replication::Rpc>::NAME.to_string();
+    assert!(!reads_as_personal(&card) && !reads_as_personal(&shout));
+    let start = |exclude: &[&String], public: &[&String]| {
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.exclude = exclude.iter().map(|s| s.to_string()).collect();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    match start(&[], &[]) {
+        Err(ReplicationError::ReplayPrivacy(names)) => assert_eq!(
+            names,
+            [
+                format!("{card}.display_name"),
+                format!("{card}.holder.user_id"),
+                format!("{shout}.email_hash"),
+            ]
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        start(&[&card], &[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == [format!("{shout}.email_hash")]
+    ));
+    assert!(matches!(
+        start(&[], &[&shout]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n.len() == 2 && n[0].starts_with(&card)
+    ));
+    assert!(start(&[&card], &[&shout]).is_ok());
+    assert!(start(&[&card, &shout], &[]).is_ok());
+    assert!(start(&[], &[&card, &shout]).is_ok());
+    // `#[rpc]` describes the fields: names and types as written, in order.
+    assert_eq!(
+        <Shout as euc_replication::Rpc>::FIELDS,
+        Some(&["volume", "u8", "email_hash", "u32"][..])
+    );
+}
+
+/// PR #626 review S1: a multicast RPC whose field is a reflected type with a personal field.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct ProbeShout {
+    pub who: Holder,
+    pub volume: u8,
+}
+
+/// A field type that is not reflected, so the check cannot read it.
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub struct Blob {
+    pub n: u8,
+}
+
+/// PR #626 review S1: a multicast RPC whose fields are an enum variant's, one plain and one
+/// not reflected.
+#[euc_replication::rpc(multicast, reliable)]
+#[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+pub enum ProbeSignal {
+    At(euc_replication::NetEntity),
+    Carry { blob: Blob },
+}
+
+/// REPL-29, PR #626 review S1: a multicast RPC's nested types are read as a component's are,
+/// and a field whose type is neither reflected nor plain is refused until the RPC is listed.
+/// The first case recorded with no refusal before the review's fix.
+#[test]
+fn a_multicast_rpc_is_refused_for_a_personal_field_in_a_nested_type() {
+    let shout = <ProbeShout as euc_replication::Rpc>::NAME.to_string();
+    let signal = <ProbeSignal as euc_replication::Rpc>::NAME.to_string();
+    let start = |rpc: &dyn Fn(&mut euc_replication::ReplicationRegistryBuilder),
+                 public: &[&String]| {
+        let mut b = rpc_builder();
+        rpc(&mut b);
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    let probe = |b: &mut euc_replication::ReplicationRegistryBuilder| {
+        b.register_rpc::<ProbeShout>().unwrap();
+    };
+    assert!(matches!(
+        start(&probe, &[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == [format!("{shout}.who.user_id")]
+    ));
+    assert!(start(&probe, &[&shout]).is_ok());
+    let types = <ProbeShout as euc_replication::Rpc>::field_types().unwrap();
+    let read: Vec<_> = types
+        .iter()
+        .map(|t| (t.at, t.type_name, t.info.map(|i| i.name)))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("who", "Holder", Some("Holder")),
+            ("volume", "u8", Some("u8"))
+        ]
+    );
+    let signal_rpc = |b: &mut euc_replication::ReplicationRegistryBuilder| {
+        b.register_rpc::<ProbeSignal>().unwrap();
+    };
+    assert!(matches!(
+        start(&signal_rpc, &[]),
+        Err(ReplicationError::ReplayPrivacy(n))
+            if n == [format!("{signal}.Carry.blob (type Blob not reflected)")]
+    ));
+    assert!(start(&signal_rpc, &[&signal]).is_ok());
+}
+
+/// REPL-29: a hand-written multicast RPC does not describe its fields, so it is refused from a
+/// recording until it is listed.
+#[test]
+fn a_multicast_rpc_without_described_fields_is_refused() {
+    #[derive(euc_transport::NetCodec, Clone, Debug, PartialEq)]
+    pub struct Bare {
+        pub n: u8,
+    }
+    impl euc_replication::Rpc for Bare {
+        const NAME: &'static str = "replay_tests::Bare";
+        const DIRECTION: euc_replication::RpcDirection = euc_replication::RpcDirection::Multicast;
+        const RELIABLE: bool = true;
+        const MAX_PER_SECOND: u16 = 0;
+    }
+    let mut b = rpc_builder();
+    b.register_rpc::<Bare>().unwrap();
+    let start = |public: &[&str]| {
+        let mut s = Session::with_builder(0, |_| None, &b);
+        let mut d = desc();
+        d.public = public.iter().map(|s| s.to_string()).collect();
+        s.server.core.start_replay(d, Box::new(File::default()))
+    };
+    assert!(matches!(
+        start(&[]),
+        Err(ReplicationError::ReplayPrivacy(n)) if n == ["replay_tests::Bare (fields not described)"]
+    ));
+    assert!(start(&["replay_tests::Bare"]).is_ok());
 }
 
 /// Recording needs the delta mode, one recording at a time, and a sane keyframe interval and

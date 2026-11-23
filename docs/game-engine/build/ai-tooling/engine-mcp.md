@@ -1275,6 +1275,24 @@ through `Read::take`) and use `connect_timeout`.
 
 **Built (review).** `euc_engine_mcp_client` caps every reply at `MAX_REPLY_BYTES` (64 MiB): `Stdio` reads a line through `read_line_capped`, and `Http` reads its response in chunks under one deadline for the whole reply (`TIMEOUT`), so a server that trickles bytes cannot hold a call open. `TcpStream::connect_timeout` replaces `connect`. Tests: `tests::a_pipe_line_past_the_cap_is_a_protocol_error`, `a_server_that_streams_past_the_cap_gets_a_protocol_error`, `a_trickling_server_runs_into_the_whole_reply_deadline`.
 
+### MCP-33 Follow-ups from the batch 4a review
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | MCP-28, MCP-31 | todo |
+
+**Goal.** Filed by the #608 review (`reviews/p4m-b4a-pr608-review.md`, N1 and N3).
+- **N1 (MCP-28).** Once a drain has claimed a call, `wait` blocks with no bound, so a world hung
+  inside a call hangs its MCP caller too. That keeps a retry from applying a call twice. A person
+  chooses between it and a long second timeout that reports "claimed, outcome unknown".
+- **N3 (MCP-31).** The catalogue gives `resource_read`'s integer `offset` `"minimum": 0.0`. Emit an
+  integer minimum for integer fields.
+
+**Tests.** Per the choice for N1, a hung call's caller either waits or gets the stated error after
+the second timeout; the catalogue's `offset` minimum is `0`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md).
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

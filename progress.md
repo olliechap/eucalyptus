@@ -1153,6 +1153,10 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ · P5 ↑ · P6 v2 · P7 v3
 - The used-token cache fails closed: `UsedTokens` (a `BTreeMap` by id and a `BTreeSet` by expiry, at most 65,536 ids, about 6.3 MiB) never evicts an unexpired id, and a full cache answers a valid challenge response with `Denied(ServerFull)`, counted as `token_cache_full` (TRAN-13, done).
 - The handshake limiter keys an IPv6 source by its /64 and an IPv4-mapped address as its IPv4 address, behind a family byte in the keyed hash; rate, burst and buckets unchanged (TRAN-14, done).
 - Kernel receive-buffer drops: `SocketInfo::os_dropped` and `Endpoint::os_dropped_per_thread` from `SO_MEMINFO`, sampled once a second by each IO thread and kept for reaped sockets, None where the platform has no count; granted send and receive buffers in `SocketInfo` and the bind warning; the `net_socket_info` tool (TRAN-27, done).
+- The handshake seeds the round trip; after a resend the seed is an interval and caps the RTO until data (TRAN-24, review). Clock sync does not use the seed until a data sample (`TransportStats::rtt_handshake_only`).
+- The unit RTO and loss limit allow for the peer's clamped ack delay (TRAN-26, review).
+- Route steps are told from queuing; cuts are a round trip apart; late acks take back black-hole losses (TRAN-25, review).
+- A duplicated datagram is a replay, not a malformed packet (TRAN-20, review).
 
 **To do**
 - **P3 (v1):** sans-IO core (or a wrapped crate behind the engine API), portable sockets, tokens, channels, network conditioner, loopback, relay-only NAT.
@@ -1171,6 +1175,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ cells · P5 ↑ · P6 v2 interest ma
 - Netcode sinks (REPL-22, done): `ReplicationSink` takes chosen components' decoded values (`SinkValue`, a typed downcast with `changed()` and `owned()`) by ownership at their tick, every applied state, on both streams; replication keeps the components present in the world; a switch reroutes with the newest value; removals carry `SinkRemoval`.
 - Dense records and the send path (REPL-21, done): each client's records are 16-byte hot records found through an open-addressed index, the server's tables are arrays by index, the snapshot plan is put in wire order without a sort and bodies are copied word-wise (REPL-07 later replaced the counting pass with a sort of each message's plan, since priority order is not index order; its cost is REPL-35's); `bench_repl_16x60` 0.7 ms from 2.6 ms, client records 25.6 MB at the P6 shape; every payload sent is pinned by a digest from `main`.
 - Owned entities in every snapshot (REPL-24, done): each entity a client owns goes to it every tick, as an empty delta when unchanged, up to 8 a tick in round-robin order, so prediction gets a server state every tick; no wire change.
+- The replay privacy check reads fields, nested types and RPC parameters, and names each personal field (REPL-29, review).
 
 **To do**
 - **P3 (v1):** sending and applying, baselines and deltas, events and RPCs, spatial relevancy, priorities, ownership, replay log, PIE support.

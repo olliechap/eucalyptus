@@ -2981,6 +2981,26 @@ verdict for a known pair and an error for an unknown one; the bench figures are 
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (agent surface).
 
+### REPL-38 Recorder-local net ids
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | REPL-09 | todo |
+
+**Goal.** Off the P3b → P4 gate. Filed by the batch 3 ruling J12 (`plans/p4m-b3-transport-plan.md`).
+The replay recorder writes the server's net ids, and an index is reused only once every client
+has acked its `Despawn`, so a lossy client's late ack gives a respawn a fresh index and client
+loss reaches the file (C7). Give the recorder ids of its own, assigned in its own order and
+reused by its own rule, so the file depends on the server's world alone. A reuse gate the
+recorder cannot see only hides the leak.
+
+**Tests.** `tests/replay.rs` `the_file_does_not_depend_on_the_clients_or_the_network` compares
+the lossy case byte for byte again, without the net-id renaming it allows until then.
+
+**Review.** Networking code, a person's review (module rule 4).
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (replays).
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.
@@ -3035,7 +3055,7 @@ decompressed bytes per compressed byte across the file would bound it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | S | REPL-09 | review |
 
 **Goal.** `start_replay`'s deny-by-default check reads the reflected field names of every public
 component and multicast RPC as well as the type's name, so a public
@@ -3048,6 +3068,8 @@ the field; `exclude` and `public` each clear it; nested types are read.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** The refusal names every offending field, and no recorded type is skipped.
+
+**Built (review).** The replay privacy check reads every component's fields, not its type name alone: `personal_fields` walks each replicated component's reflected fields (to depth 16, through nested types, enum variants and their fields), checking each field's name, its type's name and the nested type's own name, and a recording refuses to start naming each hit as `Type.field`. `#[rpc]` now emits `Rpc::FIELDS` (the struct's or the function form's parameter names and types), and `Rpc::field_types` (each field's type as written, with its `TypeInfo` where the type is reflected), so a multicast RPC is checked the same way: its field words, then each field's reflected type walked as a component's nested type is (PR #626 review S1). The check fails closed: an RPC whose fields or field types are not described (a hand-written `Rpc`) is refused as `"{name} (fields not described)"`, a field whose type is neither reflected nor plain (`PLAIN_TYPES`: the integer and float primitives, `bool`, `char` and `NetEntity`) as `"{name}.{field} (type T not reflected)"`, a hand-written reflected type that does not describe itself as `(type T not described)`, and a type nested past depth 16 as `(nested past 16)` (review N1), each until the RPC or component is listed. Tests: `tests/replay.rs` `a_personal_field_name_refuses_to_start_and_is_named` (a field, a nested holder and an RPC parameter), `a_multicast_rpc_without_described_fields_is_refused` and `a_multicast_rpc_is_refused_for_a_personal_field_in_a_nested_type` (the review's probe `{ who: Holder { user_id } }`, which recorded before the fix, `ci-logs/p4m/repl29-s1-probe.log`, and an enum variant's unreflected field). ONLN-25's follow-up from the #589 review rides with it: the key file opens with `libc::O_NONBLOCK | libc::O_NOFOLLOW` on Unix, so no flag value is spelled per target.
 
 ### REPL-30 Finish the replay on shutdown
 

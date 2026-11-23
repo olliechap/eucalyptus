@@ -464,17 +464,12 @@ fn read_key_file_with(
         options.custom_flags(0x0020_0000);
     }
     // O_NONBLOCK | O_NOFOLLOW: a FIFO swapped in after the first look opens without waiting
-    // for a writer, and a symlink fails to open; the dev and inode check below refuses the FIFO
-    // (ONLN-25 review). The values are the platforms' own; other Unixes rely on that check.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // for a writer, and a symlink fails to open; the checks below refuse the FIFO (ONLN-25
+    // review). The values come from libc, since they differ between architectures.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0o4000 | 0o400000);
-    }
-    #[cfg(target_vendor = "apple")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(0x0004 | 0x0100);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     let file = options.open(path).map_err(|err| {
         // O_NOFOLLOW refuses a symlink swapped in after the first look (ELOOP); say what happened.
@@ -821,7 +816,7 @@ mod tests {
 
     /// ONLN-25 review: a FIFO swapped in after the first look does not block the open, and is
     /// refused.
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    #[cfg(unix)]
     #[test]
     fn a_fifo_swapped_in_after_the_check_is_refused_without_blocking() {
         let dir = temp("fifo_swap");

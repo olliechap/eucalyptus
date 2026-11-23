@@ -199,7 +199,16 @@ impl ClockSync {
             return ReportOutcome::Ignored;
         }
         self.newest_report = Some(report.server_tick);
-        self.srtt_ms = sane_ms(stats.srtt_ms);
+        // A round trip from the handshake alone (TRAN-24) is not used until a data sample: an
+        // upper bound after a resend sized a lead longer than the prediction history, and an
+        // exact one starts predicting a full lead past the newest server state, which owned
+        // entities entering prediction have not run. Without it the connect is as before
+        // TRAN-24: from the server's tick, the lead then grown by the margins.
+        self.srtt_ms = if stats.rtt_handshake_only {
+            0.0
+        } else {
+            sane_ms(stats.srtt_ms)
+        };
         let target = f64::from(report.input_buffer_target_ticks);
         self.target_ticks = if target.is_finite() {
             target.clamp(MIN_TARGET_TICKS, MAX_TARGET_TICKS)
