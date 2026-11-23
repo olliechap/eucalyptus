@@ -48,6 +48,10 @@ struct Lighting {
     sun_bias: vec4<f32>,
     dirs: array<DirLight, 4>,
     cascades: array<Cascade, 4>,
+    // The sun occlusion map's centre (relative to the scene origin; y is its plane) and
+    // extent in metres; the direction it was made along and its fade height.
+    occlusion_map: vec4<f32>,
+    occlusion_dir: vec4<f32>,
 };
 
 const FLAG_AO: u32 = 1u;
@@ -62,6 +66,8 @@ const FLAG_LOCAL_CONTACT: u32 = 128u;
 const FLAG_AREA_POINT: u32 = 256u;
 // A probe bake: drawn emitters' emission is left out of `scene.hdr` too.
 const FLAG_NO_DRAWN_EMISSION: u32 = 512u;
+// The first directional light is multiplied by the sun occlusion map (clouds).
+const FLAG_SUN_OCCLUSION: u32 = 1024u;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -1445,6 +1451,34 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(3) @binding(1) var local_tex: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
 // Bindings 3 to 5 of group 3 are the LTC table, declared in `LTC_WGSL`.
+@group(3) @binding(6) var occlusion_tex: texture_2d<f32>;
+
+// `SunOcclusion::at`: the occlusion map where the light's ray through p crosses its plane,
+// bilinear and held at the edge, faded out above the plane.
+fn sun_occlusion(p: vec3<f32>) -> f32 {
+    if ((lighting.counts.w & FLAG_SUN_OCCLUSION) == 0u) {
+        return 1.0;
+    }
+    let m = lighting.occlusion_map;
+    let l = lighting.occlusion_dir;
+    let n = i32(textureDimensions(occlusion_tex).x);
+    let t = (m.y - p.y) / l.y;
+    let q = (p.xz - m.xz) + l.xz * t;
+    let top = f32(n - 1);
+    let f = clamp(q * (f32(n) / m.w) + vec2<f32>(0.5 * f32(n) - 0.5), vec2<f32>(0.0), vec2<f32>(top));
+    let f0 = floor(f);
+    let w = f - f0;
+    let i0 = vec2<i32>(f0);
+    let i1 = min(i0 + vec2<i32>(1), vec2<i32>(n - 1));
+    let a = textureLoad(occlusion_tex, i0, 0).r;
+    let b = textureLoad(occlusion_tex, vec2<i32>(i1.x, i0.y), 0).r;
+    let c = textureLoad(occlusion_tex, vec2<i32>(i0.x, i1.y), 0).r;
+    let d = textureLoad(occlusion_tex, i1, 0).r;
+    let top_row = a + (b - a) * w.x;
+    let v = top_row + ((c + (d - c) * w.x) - top_row) * w.y;
+    let above = clamp((p.y - m.y) / l.w, 0.0, 1.0);
+    return v + (1.0 - v) * above;
+}
 
 // Contact rays start off their surface: a floor, plus a share of view depth as precision falls.
 const CONTACT_NORMAL_OFFSET_M: f32 = 0.005;
@@ -1696,6 +1730,9 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
             sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, pos.xy, 53.0);
             shadow = min(shadow, sun_contact);
         }
+        if (i == 0u) {
+            shadow = shadow * sun_occlusion(p);
+        }
         if (light.color.w > 0.5) {
             sun_visibility = shadow;
         }
@@ -1840,8 +1877,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
 "#;
 
 /// The first binding of group 3 that holds shading-model resources in the resolve; the shadow
-/// maps and the LTC table come before it.
-pub const MODEL_RESOURCE_BINDING: u32 = 6;
+/// maps, the LTC table and the sun occlusion map come before it.
+pub const MODEL_RESOURCE_BINDING: u32 = 7;
 
 /// The resolve's shading-model part for `models`: their `gb_metallic` mask, resources (group 3
 /// from [`MODEL_RESOURCE_BINDING`]) and evaluation WGSL, and `model_cos`, the direct light of a

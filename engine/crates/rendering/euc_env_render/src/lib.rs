@@ -12,6 +12,7 @@ pub mod atmosphere;
 mod atmosphere_gpu;
 mod capture;
 pub mod clouds;
+mod clouds_gpu;
 mod feature;
 pub mod fog;
 mod fog_gpu;
@@ -35,13 +36,14 @@ pub use clouds::{
 };
 pub use capture::{capture_sky, sky_capture_direction, SkySh, SKY_CAPTURE_DIRECTIONS};
 pub use feature::{
-    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs, ATMOSPHERE_PASS,
+    AtmosphereOutputs, CloudOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs, ATMOSPHERE_PASS, CLOUDS_APPLY_PASS, CLOUDS_PASS, CLOUD_SHADOW_PASS,
     FOG_APPLY_PASS, FOG_INTEGRATE_PASS, FOG_LIGHT_PASS, SKY_CAPTURE_PASS, SKY_FOG_PASS, STARS_PASS,
 };
 pub use fog::{
     henyey_greenstein, integrate_column, lit_point, medium_at, FogMedia, FogPoint, FogShape,
     FogVolume, FroxelGrid, Medium, FOG_EXTINCTION_AT_FULL, FOG_TILE_PX, MAX_FOG_VOLUMES,
 };
+pub use clouds_gpu::CLOUD_FORMAT;
 pub use fog_gpu::FOG_FORMAT;
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{

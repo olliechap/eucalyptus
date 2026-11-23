@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
-use euc_math::{Quat, Vec3};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{ready_pipeline, ScenePipelines};
@@ -84,7 +84,7 @@ use crate::{
 };
 
 /// Bytes of the lighting uniform block (`Lighting` in the shaders).
-const UNIFORM_SIZE: u64 = 672;
+const UNIFORM_SIZE: u64 = 704;
 /// Stride of per-layer view uniforms in the shadow view buffer.
 const VIEW_SLOT: u64 = 512;
 /// How far behind each cascade the sun's eye sits, so casters outside the slice still cast.
@@ -229,6 +229,8 @@ struct Emitter {
 }
 
 struct Shared {
+    /// What occludes the shadowed directional light beyond the cascades (clouds).
+    sun_occlusion: Option<SunOcclusion>,
     settings: LightingSettings,
     cluster: ClusterConfig,
     debug: LightingDebug,
@@ -283,6 +285,7 @@ impl Default for Shared {
             stats: LightingStats::default(),
             timer: GpuTimer::default(),
             model_error: None,
+            sun_occlusion: None,
         }
     }
 }
@@ -297,7 +300,64 @@ pub(crate) struct BakeRestore {
 #[derive(Clone, Default)]
 pub struct LightingHandle(Arc<Mutex<Shared>>);
 
+/// A map of how much of the shadowed directional light gets through occluders the shadow
+/// cascades do not hold, such as clouds: a square `R32Float` texture of `size` texels a side
+/// over `extent_m`, lying on the horizontal plane at `centre`'s height, made along `to_light`
+/// (the direction toward the light). The resolve multiplies the light at a surface by the map
+/// where the light's ray through the surface crosses that plane (read bilinearly, held at the
+/// edge), fading to no occlusion over `fade_m` above the plane, where a surface is among or
+/// over the occluders. Another feature owns and fills the texture; lighting only reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SunOcclusion {
+    pub texture: Texture,
+    pub size: u32,
+    pub centre: WorldPos,
+    pub extent_m: f32,
+    pub to_light: Vec3,
+    pub fade_m: f32,
+}
+
+impl SunOcclusion {
+    /// The map's reading at world point `p` (bilinear, held at the edge), faded above the
+    /// plane, from texels `texels` (`size`², x fastest): the resolve's `sun_occlusion`.
+    pub fn at(&self, texels: &[f32], p: WorldPos) -> f32 {
+        let n = self.size.max(1) as i32;
+        if texels.len() < (n * n) as usize {
+            return 1.0;
+        }
+        let l = self.to_light;
+        let ly = l.y.max(1e-3);
+        let t = ((self.centre.0.y - p.0.y) as f32) / ly;
+        let qx = (p.0.x - self.centre.0.x) as f32 + l.x * t;
+        let qz = (p.0.z - self.centre.0.z) as f32 + l.z * t;
+        let scale = n as f32 / self.extent_m.max(1e-3);
+        let top = (n - 1) as f32;
+        let fx = (qx * scale + 0.5 * n as f32 - 0.5).clamp(0.0, top);
+        let fz = (qz * scale + 0.5 * n as f32 - 0.5).clamp(0.0, top);
+        let (x0, z0) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - x0, fz - z0);
+        let (x0, z0) = (x0 as i32, z0 as i32);
+        let at = |x: i32, z: i32| texels[(z.min(n - 1) * n + x.min(n - 1)) as usize];
+        let a = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
+        let b = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
+        let v = a + (b - a) * tz;
+        let above = ((p.0.y - self.centre.0.y) as f32 / self.fade_m.max(1e-3)).clamp(0.0, 1.0);
+        v + (1.0 - v) * above
+    }
+}
+
 impl LightingHandle {
+    /// Multiplies the shadowed directional light by `occlusion` (see [`SunOcclusion`]); `None`
+    /// (the default) leaves it as the cascades give it. The environment's clouds set it.
+    pub fn set_sun_occlusion(&self, occlusion: Option<SunOcclusion>) {
+        self.lock().sun_occlusion = occlusion;
+    }
+
+    /// See [`Self::set_sun_occlusion`].
+    pub fn sun_occlusion(&self) -> Option<SunOcclusion> {
+        self.lock().sun_occlusion
+    }
+
     /// Why the resolve for the GPU scene's current shading models failed to build, such as a
     /// model's WGSL that does not compile. Lighting then keeps the last resolve that built (at
     /// registration, the standard model alone), where unknown model ids shade as the standard
@@ -705,6 +765,8 @@ struct Gpu {
     dummy_color: Texture,
     /// What the resolve binds for a shading-model resource no feature put in the graph.
     model_fallback: Texture,
+    /// One texel of 1, bound in place of a sun occlusion map.
+    occlusion_fallback: Texture,
 }
 
 /// One drawn instance range in a shadow layer.
@@ -884,6 +946,7 @@ impl LightingFeature {
             (f, BindingType::TEXTURE_2D),
             (f, BindingType::TEXTURE_2D),
             (f, BindingType::Sampler(SamplerKind::Filtering)),
+            (f, BindingType::TEXTURE_2D_UNFILTERED),
         ];
         entries.extend(models.resources().map(|_| (f, model_array)));
         let shadow_layout = layout(device, "lighting.shadow_maps", &entries)?;
@@ -1112,6 +1175,19 @@ impl RenderFeature for LightingFeature {
             )
             .with_layers(2),
         )?;
+        let occlusion_fallback = device.create_texture(&TextureDesc::d2(
+            "lighting.no_sun_occlusion",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(
+            occlusion_fallback,
+            &TextureRegion::full(1, 1),
+            &1.0f32.to_le_bytes(),
+            None,
+        )?;
         self.denoiser.register(ctx)?;
         self.timer = GpuTimer::new(device);
         self.shared.lock().timer = self.timer.clone();
@@ -1139,6 +1215,7 @@ impl RenderFeature for LightingFeature {
             dummy_shadow,
             dummy_color,
             model_fallback,
+            occlusion_fallback,
         });
         Ok(())
     }
@@ -1474,6 +1551,8 @@ impl LightingFeature {
                 s.baking,
             )
         };
+        let sun_occlusion = self.shared.lock().sun_occlusion;
+        let occlusion = sun_occlusion.map_or(gpu.occlusion_fallback, |o| o.texture);
         let gi_screen = settings.gi_method == GiMethod::Screen;
         let ao_on = settings.ao == AoMethod::Gtao;
         let ssr_on = settings.reflections == ReflectionMethod::Ssr;
@@ -1791,6 +1870,9 @@ impl LightingFeature {
         if baking {
             flags |= 512;
         }
+        if sun_occlusion.is_some() {
+            flags |= 1024;
+        }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,
@@ -1888,6 +1970,18 @@ impl LightingFeature {
                     u.mat(&Mat4::IDENTITY);
                     u.f([0.0; 4]);
                 }
+            }
+        }
+        match sun_occlusion {
+            Some(o) => {
+                let c = o.centre.relative_to(origin);
+                let l = o.to_light;
+                u.f([c.x, c.y, c.z, o.extent_m.max(1e-3)]);
+                u.f([l.x, l.y.max(1e-3), l.z, o.fade_m.max(1e-3)]);
+            }
+            None => {
+                u.f([0.0, 0.0, 0.0, 1.0]);
+                u.f([0.0, 1.0, 0.0, 1.0]);
             }
         }
         debug_assert_eq!(u.0.len() as u64, UNIFORM_SIZE);
@@ -2337,6 +2431,7 @@ impl LightingFeature {
                         BindingResource::Texture(gpu.ltc[0]),
                         BindingResource::Texture(gpu.ltc[1]),
                         BindingResource::Sampler(gpu.ltc_sampler),
+                        BindingResource::Texture(occlusion),
                     ];
                     group3.extend(model_reads.iter().map(|t| {
                         BindingResource::Texture(

@@ -20,7 +20,7 @@ use euc_weather::{WeatherGrid, WeatherState};
 use crate::atmosphere::{
     ground_light, transmittance_to_top, AtmosphereLuts, AtmosphereSky, SkyInputs,
 };
-use crate::sky::DEFAULT_NITS_PER_LUX;
+use crate::sky::{DEFAULT_NITS_PER_LUX, SUN_DISC_MAX_NITS};
 
 /// The kind of a cloud layer, which sets its height profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -236,9 +236,7 @@ impl CloudCoverage {
     /// snapped to whole texels so the map does not crawl as the eye moves.
     pub fn from_grid(grid: &WeatherGrid, centre: WorldPos) -> Self {
         let texel = f64::from(Self::TEXEL_M);
-        let half = f64::from(Self::SIZE) * 0.5;
-        let snap = |v: f64| if v.is_finite() { (v / texel).round() - half } else { -half };
-        let (cx, cz) = (snap(centre.0.x) * texel, snap(centre.0.z) * texel);
+        let (cx, cz) = Self::from_grid_corner(centre);
         let mut texels = Vec::with_capacity((Self::SIZE * Self::SIZE) as usize);
         for z in 0..Self::SIZE {
             for x in 0..Self::SIZE {
@@ -261,6 +259,20 @@ impl CloudCoverage {
             corner_z_m: cz,
             texels,
         }
+    }
+
+    /// The least corner a map [`Self::from_grid`] makes about `centre` has.
+    pub fn from_grid_corner(centre: WorldPos) -> (f64, f64) {
+        let texel = f64::from(Self::TEXEL_M);
+        let half = f64::from(Self::SIZE) * 0.5;
+        let snap = |v: f64| {
+            if v.is_finite() {
+                ((v / texel).round() - half) * texel
+            } else {
+                -half * texel
+            }
+        };
+        (snap(centre.0.x), snap(centre.0.z))
     }
 
     /// A map of `size`² texels of `texel_m` with its least corner at `(x, z)`, from a
@@ -929,6 +941,11 @@ impl CloudTwin {
                 }
             }
         }
+        // Held under the half-float limit with its hue, as the shader writes it.
+        let top = scattered[0].max(scattered[1]).max(scattered[2]);
+        if top > SUN_DISC_MAX_NITS {
+            scattered = scattered.map(|c| c * (SUN_DISC_MAX_NITS / top));
+        }
         CloudSample {
             scattered,
             transmittance,
@@ -997,6 +1014,20 @@ impl CloudTwin {
         }
         (-od).exp()
     }
+}
+
+/// The model's constants as WGSL, so the shaders cannot drift from the twin.
+pub(crate) fn wgsl_constants() -> String {
+    format!(
+        "const SALT_PERLIN: u32 = {SALT_PERLIN}u;\nconst SALT_WORLEY: u32 = {SALT_WORLEY}u;\n\
+         const SALT_DETAIL: u32 = {SALT_DETAIL}u;\nconst COVER_EDGE: f32 = {COVER_EDGE:?};\n\
+         const BASE_LO: f32 = {:?};\nconst BASE_HI: f32 = {:?};\nconst DETAIL_LO: f32 = {:?};\n\
+         const DETAIL_HI: f32 = {:?};\nconst SHAPE_FLOOR: f32 = {SHAPE_FLOOR:?};\n\
+         const DETAIL_EROSION: f32 = {DETAIL_EROSION:?};\nconst RAIN_THICKENS: f32 = {RAIN_THICKENS:?};\n\
+         const RAIN_FULL_MM_H: f32 = {RAIN_FULL_MM_H:?};\nconst PHASE_FORWARD: f32 = {PHASE_FORWARD:?};\n\
+         const PHASE_BACK: f32 = {PHASE_BACK:?};\nconst PHASE_BACK_WEIGHT: f32 = {PHASE_BACK_WEIGHT:?};\n",
+        BASE_RANGE.0, BASE_RANGE.1, DETAIL_RANGE.0, DETAIL_RANGE.1,
+    )
 }
 
 /// The march stops once this little of the light behind gets through.
