@@ -12,8 +12,8 @@
 //!
 //! Placements come in groups keyed by the caller ([`Impostors::set_group`]): a world
 //! partition HLOD proxy's impostors are one group, keyed by its cell, faded as a whole with
-//! [`Impostors::set_opacity`] (a screen-door fade). Every main view culls the placements
-//! against its frustum on the CPU and draws the rest, one instanced draw per impostor.
+//! [`Impostors::set_opacity`] (a screen-door fade). On the CPU path every main view culls the
+//! placements against its frustum and draws the rest, one draw per impostor.
 //! `geo.imposters` turns the feature on and off.
 //!
 //! Shadows (GEOM-22): every shadow view culls the placements against its own frustum and draws
@@ -30,8 +30,18 @@
 //! instance drawn to a distance and its impostor drawn from it hand over at one distance; and
 //! callers that share a table key their groups in scopes of their own ([`Impostors::scoped`]).
 //!
-//! Not here yet: GPU culling of placements at volume (GEOM-23) and switching a GPU scene
-//! instance to its impostor past an impostor distance on the GPU, with a cross-fade (GEOM-24).
+//! GPU culling (GEOM-23): a group of at least [`GPU_CULL_MIN_PLACEMENTS`] placements lives in
+//! a GPU pool, written only when the group changes; each frame the CPU writes one segment per
+//! group and impostor (the group's origin from the scene origin, its opacity, range and flags),
+//! nothing per placement. Every view culls the pool in a compute pass ([`IMPOSTOR_CULL_PASS`]):
+//! the CPU path's rules, the frustum, the range and, in main views, last frame's HZB from the
+//! [`crate::CullingFeature`]. A kept placement appends itself to its impostor's region of the
+//! view's visible list and adds six vertices to its non-indexed indirect draw. Both paths share
+//! one vertex body, which reads a placement once and hands it to the fragment stages, so they
+//! draw the same image.
+//!
+//! Not here yet: switching a GPU scene instance to its impostor past an impostor distance on
+//! the GPU, with a cross-fade (GEOM-24).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -969,6 +979,9 @@ struct Gpu {
     instances: Option<(Buffer, u64)>,
 }
 
+/// A run of one impostor in a pooled group: its segment slot, the impostor, its placements.
+type Run = (u32, ImpostorId, u32);
+
 /// One group resident in the GPU pool.
 struct Resident {
     /// The group's version when written.
@@ -976,7 +989,7 @@ struct Resident {
     start: u32,
     len: u32,
     /// Its runs of one impostor each: segment slot, impostor, placements.
-    segments: Vec<(u32, ImpostorId, u32)>,
+    segments: Vec<Run>,
 }
 
 /// The placements of the groups culled on the GPU, 48 bytes an entry
@@ -1073,7 +1086,7 @@ impl Pool {
         group: &Group,
         impostors: &BTreeMap<ImpostorId, Arc<Impostor>>,
         start: u32,
-        slots: &[(u32, ImpostorId, u32)],
+        slots: &[Run],
     ) {
         let Some(buffer) = self.buffer else {
             return;
@@ -1085,10 +1098,7 @@ impl Pool {
             let Some(impostor) = impostors.get(&p.impostor) else {
                 continue;
             };
-            let slot = slots
-                .iter()
-                .find(|s| s.1 == p.impostor)
-                .map_or(0, |s| s.0);
+            let slot = slots.iter().find(|s| s.1 == p.impostor).map_or(0, |s| s.0);
             let (c, radius) = p.sphere(impostor, group.origin);
             let r = p.rotation;
             for v in [
@@ -1224,6 +1234,8 @@ pub struct ImpostorFeature {
     stats: ImpostorStatsReader,
     /// Per view: the GPU cull's parameters.
     cull_params: HashMap<ViewId, Buffer>,
+    /// At most this many pool entries below the device's binding ([`Self::with_pool_entries`]).
+    pool_entries: Option<u32>,
 }
 
 impl ImpostorFeature {
@@ -1245,7 +1257,16 @@ impl ImpostorFeature {
             frame: None,
             stats: ImpostorStatsReader::default(),
             cull_params: HashMap::new(),
+            pool_entries: None,
         }
+    }
+
+    /// Bounds the pool at `entries` placements below the device's storage binding, so a test
+    /// reaches the bound with a small group.
+    #[doc(hidden)]
+    pub fn with_pool_entries(mut self, entries: u32) -> Self {
+        self.pool_entries = Some(entries);
+        self
     }
 
     /// Culls groups of at least `placements` placements on the GPU ([`GPU_CULL_MIN_PLACEMENTS`]
@@ -1293,7 +1314,12 @@ impl ImpostorFeature {
         let Some(gpu) = &self.gpu else {
             return Ok(());
         };
-        let gpu_min = self.gpu_min;
+        // The cull needs compute; without it every group stays on the CPU path.
+        let gpu_min = if device.caps().compute {
+            self.gpu_min
+        } else {
+            u32::MAX
+        };
         let table = self.impostors.lock();
         // Groups that changed, left, or no longer belong.
         let stale: Vec<(u32, u64)> = self
@@ -1301,13 +1327,16 @@ impl ImpostorFeature {
             .groups
             .iter()
             .filter(|(key, r)| {
-                table
-                    .groups
-                    .get(key)
-                    .is_none_or(|g| g.version != r.version || !Self::pooled(gpu_min, g, &gpu.impostors))
+                table.groups.get(key).is_none_or(|g| {
+                    g.version != r.version || !Self::pooled(gpu_min, g, &gpu.impostors)
+                })
             })
             .map(|(key, _)| *key)
             .collect();
+        // Room freed: groups left out for want of it try again.
+        if !stale.is_empty() {
+            self.pool.overflow.clear();
+        }
         for key in stale {
             self.pool.evict(device, key);
         }
@@ -1326,8 +1355,11 @@ impl ImpostorFeature {
             .map(|(key, _)| *key)
             .collect();
         let caps = device.caps();
-        let most = (caps.max_storage_buffer_binding_size.min(caps.max_buffer_size) / POOL_STRIDE)
-            .min(u64::from(u32::MAX)) as u32;
+        let most = (caps
+            .max_storage_buffer_binding_size
+            .min(caps.max_buffer_size)
+            / POOL_STRIDE)
+            .min(u64::from(self.pool_entries.unwrap_or(u32::MAX))) as u32;
         for key in new {
             let group = &table.groups[&key];
             let len = group.placements.len() as u32;
@@ -1340,7 +1372,7 @@ impl ImpostorFeature {
                         continue;
                     }
                     // Grow by doubling and write every resident group again.
-                    let capacity = (needed as u32).next_power_of_two().clamp(1024, most);
+                    let capacity = (needed as u32).next_power_of_two().max(1024).min(most);
                     let buffer = device.create_buffer(&BufferDesc::new(
                         "geometry.impostor.pool",
                         u64::from(capacity) * POOL_STRIDE,
@@ -1350,7 +1382,7 @@ impl ImpostorFeature {
                         device.destroy_buffer(old);
                     }
                     self.pool.capacity = capacity;
-                    let residents: Vec<((u32, u64), u32, Vec<(u32, ImpostorId, u32)>)> = self
+                    let residents: Vec<((u32, u64), u32, Vec<Run>)> = self
                         .pool
                         .groups
                         .iter()
@@ -1374,7 +1406,7 @@ impl ImpostorFeature {
             for p in &group.placements {
                 *runs.entry(p.impostor).or_default() += 1;
             }
-            let slots: Vec<(u32, ImpostorId, u32)> = runs
+            let slots: Vec<Run> = runs
                 .into_iter()
                 .map(|(id, n)| (self.pool.take_slot(), id, n))
                 .collect();
@@ -1686,12 +1718,10 @@ impl ImpostorFeature {
                         ctx.resources.history_valid(t).then_some((texture, d))
                     });
                     let row = ROW_WORKGROUPS * 64;
-                    let (mips, width, height) =
-                        hzb_texture.map_or((1, 1.0, 1.0), |(_, d)| {
-                            (u32::from(d.mips), d.width as f32, d.height as f32)
-                        });
-                    let flags =
-                        u32::from(hzb_texture.is_some()) | if shadow { 2 } else { 0 };
+                    let (mips, width, height) = hzb_texture.map_or((1, 1.0, 1.0), |(_, d)| {
+                        (u32::from(d.mips), d.width as f32, d.height as f32)
+                    });
+                    let flags = u32::from(hzb_texture.is_some()) | if shadow { 2 } else { 0 };
                     let mut bytes = Vec::with_capacity(32);
                     for word in [entries, flags, mips, row] {
                         bytes.extend(word.to_le_bytes());
@@ -1888,10 +1918,7 @@ impl RenderFeature for ImpostorFeature {
             device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))
         };
         let layout = draw_layout(IMPOSTOR_PASS, &[BindingType::STORAGE_READ])?;
-        let pool_layout = draw_layout(
-            "geometry.impostors.pool",
-            &[BindingType::STORAGE_READ; 3],
-        )?;
+        let pool_layout = draw_layout("geometry.impostors.pool", &[BindingType::STORAGE_READ; 3])?;
         let prelude = format!(
             "{VIEW_WGSL}{SCENE_WGSL}{IMPOSTOR_FRAMES_WGSL}\
              const IMP_SHADOW_CONSTANT_TEXELS: f32 = {IMPOSTOR_SHADOW_CONSTANT_TEXELS:?};\n\
@@ -1948,9 +1975,8 @@ impl RenderFeature for ImpostorFeature {
                 BindingType::TEXTURE_2D_UNFILTERED,
             ],
         )?;
-        let cull_source = format!(
-            "{VIEW_WGSL}{IMPOSTOR_SEGMENT_WGSL}{IMPOSTOR_CULL_WGSL}{OCCLUSION_WGSL}"
-        );
+        let cull_source =
+            format!("{VIEW_WGSL}{IMPOSTOR_SEGMENT_WGSL}{IMPOSTOR_CULL_WGSL}{OCCLUSION_WGSL}");
         let cull = ready_pipeline(
             device,
             ctx.shaders,
@@ -2234,6 +2260,55 @@ mod tests {
             };
             assert!(r.check().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn pool_ranges_are_reused_and_joined() {
+        let mut pool = Pool {
+            capacity: 100,
+            ..Pool::default()
+        };
+        assert_eq!(pool.allocate(30), Some(0));
+        assert_eq!(pool.allocate(30), Some(30));
+        assert_eq!(pool.allocate(30), Some(60));
+        assert_eq!(pool.allocate(20), None, "past the capacity");
+        // A freed range is reused first fit; what is left of it stays free.
+        pool.release(0, 30);
+        assert_eq!(pool.allocate(10), Some(0));
+        assert_eq!(pool.free.get(&10), Some(&20));
+        // Neighbours join, and a free range at the end shortens it.
+        pool.release(30, 30);
+        assert_eq!(pool.free.get(&10), Some(&50));
+        pool.release(60, 30);
+        assert_eq!((pool.end, pool.free.len()), (10, 0));
+        assert_eq!(pool.allocate(90), Some(10));
+        // Slots are handed out from 1 and reused.
+        assert_eq!((pool.take_slot(), pool.take_slot()), (1, 2));
+        pool.free_slots.push(1);
+        assert_eq!((pool.take_slot(), pool.take_slot()), (1, 3));
+    }
+
+    #[test]
+    fn segment_flags_follow_the_cpu_rules() {
+        let group = |range| Group {
+            placements: Vec::new(),
+            opacity: 1.0,
+            range,
+            version: 0,
+            origin: WorldPos::ORIGIN,
+        };
+        assert_eq!(
+            group(ImpostorRange::ALL).segment_flags(),
+            SEG_SHADOWS | SEG_ORTHO
+        );
+        let mut range = ImpostorRange {
+            min_distance: 5.0,
+            max_distance: 0.0,
+            shadows: false,
+        };
+        assert_eq!(group(range).segment_flags(), SEG_RANGED);
+        range.shadows = true;
+        assert_eq!(group(range).segment_flags(), SEG_RANGED | SEG_SHADOWS);
     }
 
     #[test]
