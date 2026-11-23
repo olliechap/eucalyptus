@@ -73,8 +73,8 @@ pub use activate::{
 pub use bridge::IoBridge;
 pub use debug::{draw_debug_cells, DebugCell, DebugLookahead};
 pub use entities::{
-    EntityPayload, PayloadComponent, ENTITIES_KIND, ENTITY_PAYLOAD_HEADER_LEN,
-    ENTITY_PAYLOAD_MAGIC, ENTITY_PAYLOAD_VERSION,
+    component_layout_hash, EntityPayload, PayloadComponent, ENTITIES_KIND,
+    ENTITY_PAYLOAD_HEADER_LEN, ENTITY_PAYLOAD_MAGIC, ENTITY_PAYLOAD_VERSION, LAYOUT_UNRECORDED,
 };
 pub use grid::{CellAssignment, CellId, CellRange, GridDesc};
 pub use hlod::{

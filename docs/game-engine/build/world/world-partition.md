@@ -2992,7 +2992,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-06 | todo |
+| P4 | S | WPART-06 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
 are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
@@ -3008,6 +3008,50 @@ re-cooks), or write each value with `encode_versioned` and migrate on load.
 (version), never refused at activation in a cooked build.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
+
+**Built (review).** Keyed, with the layouts also recorded in the payload. Provisional on: none
+(WPART-06 is done). Choices made here, for a person to confirm:
+- **Key, not version.** A cooked payload is derived data: the cook can always make it again
+  from the source, so the cache key is where a layout change belongs, as it is for every other
+  cooked asset. Versioning each value (`encode_versioned`) would repeat a type table in every
+  component of every entity, would need a migration for every layout change of every
+  component a world uses, and, by REFL-05's own note, does not yet reach types inside a
+  container or an enum variant. Migration stays where the source is kept: an authoring format
+  that stores values versioned migrates them before the cook is handed them.
+- **`component_layout_hash`** (`euc_world`): FNV-1a 64 over a component's path, kind and
+  version and each field's name, written type and `optional` flag, through every nested type
+  the derive recorded, and an enum's variants. It is integer-only, so it is the same on every
+  platform; a unit test pins its value for a fixed type. A field added with
+  `#[reflect(default)]` changes it too: a cooked cell takes the authored value, not the default.
+  Not covered (REFL-14): the element type of a container beyond its written name.
+- **`CellEntityCooker`** (`euc_world_cook`): one cell's entity payload as a cook step,
+  `euc.world.cell_entities` version 1, keyed by the cell's entities as the
+  `EntityPayloadBuilder` holds them and by `(path, layout hash)` for every component they use.
+  The step checks each value against its component's current layout as it cooks (a struct
+  must hold every required field, recursively through recorded field types), so a source that
+  no longer fits fails the cook naming the entity and the field, never a cell at activation.
+  `EntityPayloadBuilder::finish_with_layouts` and `LevelBuilder::finish_with_layouts` record
+  the hashes; `finish` records none, for worlds generated and streamed in one process (the
+  agent surface, the streaming gates).
+- **Format change: `MCEL` version 2.** Each entry of the type table is followed by the
+  component's layout hash (`u64`; 0 for not recorded). Activation compares every recorded hash
+  with the running build's, from `World::reflected_info`, once per type (cached), before it
+  spawns anything, and refuses a mismatched payload with `component ... was cooked for another
+  layout of it ...: cook the world again`. A version 1 payload is refused as any other version
+  is; nothing in this repository stores one. Cooked levels (`MLVL`) carry the new payload
+  inside them and keep their own version.
+
+Tests: `tests/cell_cook.rs` in `euc_world_cook`: a cell cooked and then answered from the
+cache; the component gains a required field and the same source is not served from the cache
+but cooked again and refused at cook time naming `owner`; the migrated source cooks afresh and
+activates with the new field; the old build still reads its own cook; a payload cooked for the
+old layout is refused in the new build before anything spawns; required and defaulted fields
+both change the hash; an unregistered component cannot be cooked with layouts. The pinned hash
+is a unit test in `entities.rs`.
+
+Still open:
+- Person check: the entity payload's format changed (`MCEL` version 2, a layout hash per type); sign off on the change and on refusing a mismatched payload at activation instead of loading what still decodes.
+- Not built: a caller. Nothing in the engine cooks a project's cells yet (the generators write payloads in process); the world cook that does hands its cells to `CellEntityCooker`.
 
 ### WPART-27 HLOD proxy render feature
 
@@ -3031,7 +3075,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-19 | todo |
+| P4 | S | WPART-19 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
 world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
@@ -3041,6 +3085,40 @@ proxy was rebuilt, and test `unpack` on damaged and crafted bytes.
 reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
+
+Still open:
+- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+
+**Built (review).** As above. Provisional on: none (WPART-19 is done). Choices made here:
+- **A command beside the pipeline's binary.** `euc_world_cook` depends on `euc_asset_pipeline`,
+  so `eucalyptus-cook` cannot link the world cook. The new binary `eucalyptus-cook-world` (in
+  `euc_world_cook`) has the `hlod` command, and `eucalyptus-cook` runs any command it does not
+  have as `eucalyptus-cook-<command>` from beside itself, so `eucalyptus-cook world hlod ...`
+  works from the one front door. That is a change to the pipeline's binary (a few lines, no
+  library change); other modules above the pipeline can add cook commands the same way.
+- **The world comes from a RON file** that lists what `HlodSource` holds, with content paths for
+  meshes, materials and impostors, until a world cook writes the sources itself. The command
+  opens the project's `Cooker`, cooks the content (cached) to get the meshes the build ships,
+  hands `Cooker::step_runner` to `HlodCooker`, and with `--out` writes each proxy's mesh and
+  descriptor named by asset id. The HLOD settings are the defaults: the `world.hlod_*` keys
+  are not live yet.
+- **Why a proxy was rebuilt.** `HlodCook::steps` records each step's recipe hash, its
+  children's packed hashes and its output hash. The command keeps them in
+  `.eucalyptus/hlod/<world>.rec` (`HlodCookRecord`, a checked binary file) and
+  `rebuild_reasons` compares: `new`, `its objects or settings changed`, `child proxies
+  changed: <cells>`, or `same inputs, not in the cache` (evicted, cleared, or a new step
+  version or host).
+- **`unpack`** is tested on a packed proxy's every prefix up to its mesh, 20,000 random
+  damages, a descriptor length past the end and at `u32::MAX`, another cell's or another
+  world's proxy, a mesh beside a descriptor that has none, and a header alone. It cannot tell
+  a cut mesh from a short one (the mesh is the rest of the bytes); the cache's entry hash is
+  what catches that.
+
+Tests: `tests/world_command.rs` runs the binary on a generated project (two generated OBJ
+boxes, eight objects): the first cook rebuilds everything as `new`, the second is all hits and
+rebuilds nothing, a moved object rebuilds its proxy for its objects and those above for their
+child, and a cleared cache rebuilds with the same inputs; bad world files fail with a reason.
+`hlod_cache.rs` unit tests cover `unpack`, the record and `rebuild_reasons`.
 
 Still open:
 - Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
