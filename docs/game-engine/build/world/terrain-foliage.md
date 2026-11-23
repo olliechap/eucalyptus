@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -26,7 +26,10 @@ review): the `terrain`, `terrain_hlod` and `foliage` payload kinds put tiles, fa
 and foliage instances into the world with their cells. The nav and surface exports are built
 (TERR-11, done): a tile as a `TerrainNavGrid` of heights and per-quad areas that navigation's
 `HeightGrid` source bakes from with no crate edge, a layer's `surface` and `nav_area`, and
-`Terrain::surface_at`. Nothing collides yet, and no plugin wires
+`Terrain::surface_at`. Persistent foliage is cooked (TERR-08, review): `FoliageType`,
+`ScatterRule` and `FoliagePlacement` as data, and the cook's `FoliageScatter`, a world-lattice
+scatter thinned to each type's spacing that writes each cell's `MTFL` list the same alone or with
+the whole world; `forest_dense` is its test world. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
@@ -1092,16 +1095,220 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B8, with the MTRD v1 layout check made (delegated), TERR-17 filed, and the viewport look carried to VER-23; record `reviews/done-sweep/TERR-07.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
-### TERR-08 Persistent foliage
+### TERR-08 Persistent foliage: types, scatter rules and the cook-time scatter
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-02, GEOM-05, GEOM-15 | todo |
+| P4 | M | TERR-02, TERR-07 | review |
 
-**Scope.** Cook-time scatter, instance payloads, geometry instancing and geometry-baked impostors.
-Gate: `forest_dense` performance.
+**Goal.** Trees, bushes and rocks are cooked: a world's foliage types and scatter rules, plus
+hand and procgen placements, become each leaf cell's `MTFL` instance list (TERR-02's payload),
+deterministically and with no seams at cell edges. A cell's list is the same bytes whether it is
+cooked alone or with the whole world, on any machine and in any order, so a cook farm can split
+the world freely. The instances sit on the cooked LOD-0 ground, follow the rules' layer, slope,
+altitude, noise and road-distance curves, keep their types' spacing (across types and across
+cells), avoid holes and exclusion zones, and are sorted by type and then Morton order. A
+`forest_dense` test world (4 km², about 2M instances) is cooked from seeds for this WP's numbers
+and TERR-18's drawing gate.
 
-**Spec.** Task slicing step 9.
+**Split.** The outline held two reviewable pieces. This WP is the data and the cook (shared
+crates only; the payload and its streaming exist since TERR-02). Drawing them through
+geometry's instancing (GEOM-15) and impostors (GEOM-16, GEOM-22), the client plugin side, and
+the `forest_dense` performance gate are **TERR-18** (outline, below). GEOM-24 (the per-instance
+switch to an impostor) and GEOM-23 (impostor placements culled on the GPU) are geometry's and
+are not built here.
+
+**Read first.** Module spec: What to build items 8, 9, 11 and 17, "Foliage and scatter",
+the `FoliageType` and `ScatterRule` sketch, "Data formats and schemas" (foliage payload), the
+foliage rows of Performance budgets, Testing (the cook determinism row), invariants 2 and 4,
+TERRAIN-D4. TERR-02 above (`FoliageInstance`, `FoliageCellData`, ids by index) and TERR-07
+(`RoadCurve`, `Station`). `euc_procgen/src/nodes/scatter.rs` (`scatter.poisson@1`: the lattice
+scatter this follows, so procgen's placements and the cook's agree in kind);
+`euc_math::det::soft` (transcendentals that give the same bits everywhere), `mix64`,
+`Noise`; `CellId::bounds`.
+
+**Change.**
+- `euc_terrain`: `src/foliage_type.rs` (new: `FoliageType`, `DensityCurve`, `ScatterRule`,
+  `ScatterNoise`, `FoliagePlacement`, `FOLIAGE_FLAG_PLACED`), `lib.rs` exports,
+  `TerrainError::BadFoliage`.
+- `euc_terrain_cook`: `src/foliage.rs` (new: `FoliageScatter`, the scatter),
+  `src/forest.rs` (new: the `forest_dense` test world), `lib.rs`,
+  `TerrainCookError::Foliage`; `tests/foliage_scatter.rs` (new) and a streaming case in
+  `tests/payloads.rs`.
+- No new crate, dependency or layer edge. The cook does not depend on `euc_procgen` (procgen
+  writes terrain's inputs, so the edge would run the wrong way); a procgen `Placement` becomes
+  a `FoliagePlacement` in the caller.
+
+**API.**
+
+```rust
+// euc_terrain
+pub struct FoliageType {
+    pub name: String,
+    pub tier: FoliageTier,          // the cook scatters Persistent types only
+    pub scale_range: (f32, f32),    // uniform between, both in 1/16..16
+    pub align_to_normal: f32,       // 0 upright, 1 along the ground normal
+    pub min_spacing_m: f32,         // 0.25..=32; two types keep their mean apart
+    pub cull_distance_m: f32,       // for TERR-18's draw distance; 0 is none
+    pub collision: CollisionClass,
+    pub shadows: ShadowMode,
+}
+impl FoliageType { pub fn new(name: &str, tier: FoliageTier, min_spacing_m: f32) -> Self;
+                   pub fn validate(&self) -> Result<(), TerrainError>; }
+pub struct DensityCurve { /* points (x, y), x ascending, y in 0..=1 */ }
+impl DensityCurve {
+    pub fn one() -> Self;                                   // 1 everywhere
+    pub fn new(points: Vec<[f32; 2]>) -> Result<Self, TerrainError>;
+    pub fn at(&self, x: f32) -> f32;                        // linear, held at the ends
+}
+pub struct ScatterNoise { pub seed: u64, pub scale_m: f32, pub curve: DensityCurve }
+pub struct ScatterRule {
+    pub type_index: u16,
+    pub density_per_m2: f32,
+    pub layer_weights: Vec<(TerrainLayerId, DensityCurve)>, // max over the list; empty = 1
+    pub slope_deg: DensityCurve,
+    pub altitude_m: DensityCurve,
+    pub spline_distance: Option<(SplineKind, DensityCurve)>, // metres from the spline's edge
+    pub noise: Option<ScatterNoise>,
+    pub seed: u64,
+}
+impl ScatterRule { pub fn new(type_index: u16, density_per_m2: f32, seed: u64) -> Self; }
+pub struct FoliagePlacement { pub type_index: u16, pub position: WorldPos, pub rotation: Quat, pub scale: f32 }
+pub const FOLIAGE_FLAG_PLACED: u8 = 1;
+
+// euc_terrain_cook
+pub const SCATTER_ROUNDS: u32 = 3;
+pub struct ScatterExclusion { pub min: [f64; 2], pub max: [f64; 2] } // world X, Z
+pub struct FoliageScatter { /* grid, types, rules, placements, splines, exclusions, seed */ }
+impl FoliageScatter {
+    pub fn new(grid: GridDesc, types: Vec<FoliageType>, rules: Vec<ScatterRule>, seed: u64)
+        -> Result<Self, TerrainCookError>;
+    pub fn with_placements(self, placements: Vec<FoliagePlacement>) -> Result<Self, TerrainCookError>;
+    pub fn with_roads(self, roads: &[RoadCurve]) -> Self;
+    pub fn with_exclusions(self, zones: Vec<ScatterExclusion>) -> Self;
+    pub fn reach_m(&self) -> f64;  // how far outside a cell its list depends on
+    pub fn cook_cell(&self, ground: &Terrain, cell: CellId) -> Result<FoliageCellData, TerrainCookError>;
+    pub fn cook_all(&self, ground: &Terrain) -> Result<Vec<FoliageCellData>, TerrainCookError>;
+}
+pub mod forest { pub struct ForestDense { .. } pub fn forest_dense(cells_per_side: u32) -> ForestDense; }
+```
+
+**Steps.**
+1. The types and rules are plain data with `validate`; `FoliageScatter::new` refuses a rule
+   whose type is missing, a non-finite or negative density, and a type outside its ranges.
+   Rules of `GroundCover` types are kept but not scattered here (TERR-09 runs them on the GPU).
+2. **A lattice in world metres per rule**, as `scatter.poisson@1` lays one out: cells
+   `min_spacing_m / √2` across, anchored at the world origin, each offering one candidate at a
+   hashed place (24-bit fractions, so the position is exact in `f64`) with a hashed 64-bit
+   priority, from `mix64` of the scatter seed, the rule's seed, its type and the lattice cell.
+3. A candidate is dropped where there is no cooked ground, over a hole, in an exclusion zone,
+   and by chance against its density: `density_per_m2` times the product of the rule's curves
+   (the layer curve is the greatest over its listed layers' weights, bilinear between samples;
+   slope in degrees from the LOD-0 normal; altitude; noise; distance from the nearest station
+   of a spline of the rule's kind, minus its half width) times the lattice cell's area,
+   compared as a 32-bit fixed-point fraction.
+4. **Spacing**: hand placements are kept as given and suppress candidates within their pair
+   spacing (the mean of the two types' spacing). Then `SCATTER_ROUNDS` rounds: a candidate with
+   no live or kept neighbour of higher priority within the pair spacing is kept, and live
+   candidates within the pair spacing of a newly kept one are dropped; what is still live after
+   the last round is dropped. A cell's result depends only on candidates within
+   `reach_m = (2·rounds + 1) · max spacing`, so the cook of a cell reads the ground and
+   candidates of that margin around it and keeps the kept points inside its half-open bounds.
+5. **The instance**: offset from the cell's centre at height 0, height from the cooked LOD-0
+   surface (what TERR-04 draws, so a trunk meets the ground); yaw hashed, turned towards the
+   ground normal by `align_to_normal`; scale uniform in the type's range; all with `f64`
+   basic operations and `euc_math::det::soft` sine and cosine, so every machine gets the same
+   bits. Hand placements carry `FOLIAGE_FLAG_PLACED`.
+6. **Order**: by type, then Morton order of the offset quantised to 1/65536 of the cell, then
+   priority; ids are indices (TERR-02), so a cell's ids are stable for as long as its inputs
+   within reach are.
+7. `forest_dense(n)`: an `n` × `n` block of leaf cells (16 for the spec's 4 km²) of rolling
+   hills from `euc_math::Noise` with a fixed seed, three layers painted by height and slope, a
+   road through the middle, five persistent types (two trees, a bush, a fern, a rock) and a
+   ground-cover grass the cook skips, tuned to about 8,000 instances per 128 m cell (the spec's
+   dense forest cell, ≈ 160 KB of `MTFL`).
+
+**Tests.** `euc_terrain/src/foliage_type.rs`: `curves_are_linear_and_held_at_their_ends`,
+`curves_and_types_out_of_range_are_refused`. `euc_terrain_cook/src/foliage.rs`:
+`yaw_and_tilt_quaternions_are_unit_and_lean_to_the_normal`, `morton_interleaves_x_in_the_even_bits`. `euc_terrain_cook/tests/foliage_scatter.rs`:
+`the_scatter_is_the_same_bytes_twice_and_in_any_order`,
+`a_cell_cooks_the_same_alone_as_with_the_whole_world`,
+`no_two_instances_are_closer_than_their_spacing_even_across_cells`,
+`density_follows_the_rule_on_flat_ground`,
+`slope_altitude_and_layer_curves_shape_where_instances_grow`,
+`no_instance_grows_on_a_road_in_a_hole_or_in_an_exclusion_zone`,
+`hand_placements_are_kept_and_clear_their_spacing`,
+`instances_sit_on_the_cooked_ground_and_follow_their_type`,
+`instances_are_sorted_by_type_then_morton_order`,
+`ground_cover_rules_are_not_cooked`, `bad_rules_and_placements_are_refused`,
+`forest_dense_cells_hold_about_eight_thousand_instances` (3 × 3 cells), and the ignored
+`forest_dense_whole_world` (16 × 16 cells: at least 2M instances; prints the cook time).
+`tests/payloads.rs`: `cooked_foliage_streams_in_with_its_cells`.
+
+**Settings.** None. `foliage.impostor_distance_m` is TERR-18's.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook`, `cargo run -p xtask -- ci`;
+`cargo test --release -p euc_terrain_cook --test foliage_scatter -- --ignored --nocapture`
+prints at least 2,000,000 instances.
+
+**Review.** Cook code uses no wall clock, unseeded RNG or hashed containers, and no platform
+transcendental. The scatter's reach covers every input a cell's list depends on (the
+alone-versus-whole test). `MTFL` is unchanged. No crate edge.
+
+**Built (review).** As above. `forest_dense(16)` (the spec's 4 km²) cooks to 2,138,724
+instances in 256 cells, 42.8 MB of `MTFL` (8,354 instances and about 167 KB a cell), in 84 ms a
+cell on the build container in release; its 3 × 3 block averages 8,230 a cell. A cell cooked
+with only the 3 × 3 tiles around it gives the same bytes as with the whole world, and no two
+instances are nearer than their pair spacing across 4 × 4 cells.
+Provisional on: nothing (TERR-02 and TERR-07 are done). Choices the module spec leaves open,
+made here for a person to confirm:
+- **Split.** TERR-08 is the data and the cook; drawing through geometry and the `forest_dense`
+  performance gate are TERR-18 (outline, above). The `MTFL` payload and its streaming were
+  already TERR-02's, so the first piece is the scatter.
+- **Types and rules are plain data in `euc_terrain`**, not assets: like `TerrainLayer`
+  (TERR-05) they wait for the asset pipeline's processors. `FoliageType` has no mesh, wind or
+  interaction yet: the mesh and impostor are bound to a type by TERR-18's client table, wind and
+  interaction come with ground cover and the interaction field (TERR-09, TERR-10). A rule's
+  biome mask is not here: procgen's biome classification (PROC-07) can weight a layer or hand
+  over placements until masks are assets. Curves are `DensityCurve`s (piecewise linear, at most
+  16 points, factors 0 to 1).
+- **One lattice scatter, the same scheme as procgen's `scatter.poisson@1`**, written again in
+  the cook rather than called: procgen writes terrain's inputs (rules, tiles, splines), so an
+  edge from `euc_terrain_cook` to `euc_procgen` would run against that flow. A procgen
+  `Placement` becomes a `FoliagePlacement`.
+- **Spacing across types is the mean of the two types' spacings** (a tree of 4 m and a fern of
+  0.8 m keep 2.4 m apart), and hand placements always win and are never thinned against each
+  other. The layer factor is the greatest over the rule's listed layers, so "on forest floor or
+  meadow" is one rule.
+- **Determinism by construction**: candidates are keyed by world lattice cell, not by cell or
+  order; slope uses `det::soft::atan2_64`, yaw `det::soft::sin64` and `cos64`; the density test
+  is a 32-bit fixed-point compare. Instances sit on the cooked LOD-0 surface (sampled from the
+  `Terrain` of cooked tiles), not the float source, so a trunk meets the ground TERR-04 draws.
+- **Spline distance** is to the nearest road station (0.5 m apart) less its half width, so it is
+  good to a quarter of a metre; stations are indexed in 16 m buckets.
+- **Ids**: an instance's id is its index (TERR-02), and the list is sorted by type, Morton order
+  of the offset at 1/65,536 of the cell, then priority. Ids hold across re-cooks while the
+  inputs within `reach_m` of the cell are unchanged; an edit nearer than that renumbers the
+  cell's list.
+- **Cells with no instances get no payload** (`cook_all` leaves them out).
+- **`forest_dense` lives in `euc_terrain_cook::forest`**, public, so TERR-18's draw tests and
+  bench can build the same world; it is generated from seeds, not content.
+
+Still open:
+- Person check: the scatter determinism rules (module spec, "Human review required"): world
+  lattice per rule, the rounds and reach, the mean pair spacing, the fixed-point density test,
+  soft transcendentals.
+- Person check: `forest_dense`'s make-up (five persistent types tuned to about 8,000 instances
+  per 128 m cell, a ground-cover grass, three layers and one road) as the spec's worst-case
+  foliage world.
+- Removed instances (felled trees) are recorded by id (TERR-10); a re-cook that renumbers a
+  cell's list would leave a persistence patch pointing at other instances. TERR-10 should key
+  removals with the cell list's content hash, or by position, when it records them.
+- Not built: the asset processors that read types and rules from files, incremental re-cook by
+  `ContentHash`, biome masks, and the `foliage.density_report` and `foliage.rule_preview` agent
+  tools (TERR-12).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not
+  updated. cargo-deny and Miri are not installed here.
 
 ### TERR-09 GPU ground cover
 
@@ -1466,6 +1673,32 @@ is done). No code change.
 
 Still open:
 - None.
+
+### TERR-18 Persistent foliage drawn, and the `forest_dense` gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | todo |
+
+**Scope.** Split from TERR-08. A client foliage feature in `euc_terrain_render` that puts each
+active cell's `FoliageInstances` into the GPU scene as one `InstanceBatch` a type (GEOM-15: one
+instanced draw per mesh and LOD, the type's `cull_distance_m` as the batch's
+`InstanceCullData::max_distance`), spawned when the cell activates and despawned when it goes,
+with a world's type-to-mesh table (geometry, material and impostor per `FoliageType`). Until
+GEOM-24 switches an instance to its impostor on the GPU, distant trees switch **per cell** on the
+CPU: a cell whose nearest point is past `foliage.impostor_distance_m` (made live here) shows its
+trees as an `Impostors` group keyed by cell and type (GEOM-16, shadows from GEOM-22), and its
+batch's instances get `min_distance` past that distance through `InstanceCulling::set_many`, so
+mesh and impostor never both draw; GEOM-24 replaces that with the per-instance switch and
+cross-fade, and GEOM-23 culls the placements on the GPU when they number in the millions. The
+gate: `forest_dense` (TERR-08's world) drawn from its worst view, with tests on numbers that hold
+on any adapter (instances spawned per cell, draws per mesh and LOD, impostor placements, nothing
+drawn twice at the switch) and a hardware bench of the "Persistent foliage culling + draw, dense
+forest" budget row (≤ 1.5 ms, 2M visible instances) with its baseline, recorded on reference
+hardware as a person check.
+
+**Spec.** Task slicing step 9 (the drawing half); Performance budgets (the persistent foliage
+and visible instances rows).
 
 ## Module rules for implementers
 

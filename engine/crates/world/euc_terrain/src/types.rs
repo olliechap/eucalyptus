@@ -119,6 +119,9 @@ pub enum TerrainError {
     /// A spline the cook cannot use.
     #[error("invalid spline {id}: {reason}")]
     BadSpline { id: u32, reason: &'static str },
+    /// A foliage type, scatter rule or placement that cannot be used (TERR-08).
+    #[error("bad foliage: {0}")]
+    BadFoliage(&'static str),
     /// Bytes that are not a cooked tile payload this build reads.
     #[error("terrain payload does not decode: {0}")]
     PayloadDecode(&'static str),
