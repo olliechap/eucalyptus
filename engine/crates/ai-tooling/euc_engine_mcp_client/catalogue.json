@@ -5466,6 +5466,577 @@
       ]
     },
     {
+      "name": "pop",
+      "summary": "A session's population: a generated city of districts and virtual agents, the density field's targets against what is there per spawn tile and as heatmaps, the store and its tiers, sources, spawns and a pinned density clock.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "id": 1,
+                "session": "s1"
+              },
+              "title": "Agent 1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "at_tick": {
+                "description": "Default: now.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "pop_agent",
+          "permission": "world.read",
+          "summary": "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district. With at_tick it gives where the record puts it at that tick.",
+          "title": "Read one agent",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "centre": [
+                  0,
+                  0,
+                  0
+                ],
+                "radius_m": 300,
+                "session": "s1",
+                "tier": "Minimal"
+              },
+              "title": "Live agents within 300 m of the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "centre": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "Pedestrian",
+                  "Vehicle",
+                  "Wildlife",
+                  "ServiceUnit"
+                ]
+              },
+              "limit": {
+                "description": "Default 100.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "radius_m": {
+                "description": "With centre. Default 200.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "Active",
+                  "Reduced",
+                  "Minimal",
+                  "Virtual"
+                ]
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "pop_agents",
+          "permission": "world.read",
+          "summary": "Lists members by ascending id with their kind, tier and place now, filtered by distance on the ground from a centre, tier and kind. Returns the total that match and whether the list was cut at the limit.",
+          "title": "List agents",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "pos": [
+                  0,
+                  0,
+                  0
+                ],
+                "session": "s1"
+              },
+              "title": "The tile at the origin"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "pos": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "pop_density",
+          "permission": "world.read",
+          "summary": "Returns the spawn tile (32 m on the default grid) at a position: its district and capacity, the density field's target pedestrians and vehicles there now, the members actually in it (virtual and live), and the error, actual minus target. The target is evaluated at the clock pinned with pop_set_clock, else the session's world clock and the weather at the position.",
+          "title": "Read one spawn tile's density",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "layer": "target_pedestrians",
+                "session": "s1"
+              },
+              "title": "Pedestrian targets over the middle kilometre"
+            },
+            {
+              "args": {
+                "centre": [
+                  0,
+                  0,
+                  0
+                ],
+                "layer": "error_pedestrians",
+                "png": true,
+                "radius_m": 1024,
+                "session": "s1"
+              },
+              "title": "Where pedestrians are short, as a picture"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "centre": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "layer": {
+                "enum": [
+                  "target_pedestrians",
+                  "target_vehicles",
+                  "pedestrians",
+                  "vehicles",
+                  "agents",
+                  "live",
+                  "error_pedestrians",
+                  "error_vehicles",
+                  "district",
+                  "sidewalk_m2",
+                  "lane_m"
+                ]
+              },
+              "png": {
+                "description": "Also return a grey PNG of the map. Default false.",
+                "type": "boolean"
+              },
+              "radius_m": {
+                "description": "Half the side of the square mapped. Default 512.",
+                "maximum": 4096,
+                "minimum": 1,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "layer"
+            ],
+            "type": "object"
+          },
+          "name": "pop_heatmap",
+          "permission": "world.read",
+          "summary": "Returns a grid of spawn tiles around a centre with one value per tile, row-major from the least x and z (row 0 is the north edge): target_pedestrians or target_vehicles (the density field's targets), pedestrians, vehicles, agents or live (members there now), error_pedestrians or error_vehicles (actual minus target), district (its id), sidewalk_m2 or lane_m (capacity). With png it also returns the map as a grey picture, black at the least value and white at the most. At most 16,384 tiles.",
+          "title": "Map a layer over spawn tiles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "hour": 8,
+                "session": "s1",
+                "weather": "Rain",
+                "weekday": 0
+              },
+              "title": "Rush hour on a rainy Monday"
+            },
+            {
+              "args": {
+                "clear": true,
+                "session": "s1"
+              },
+              "title": "Back to the world clock"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "clear": {
+                "description": "Unpin everything before the parts given. Default false.",
+                "type": "boolean"
+              },
+              "hour": {
+                "maximum": 24,
+                "minimum": 0,
+                "type": "number"
+              },
+              "scale": {
+                "description": "Multiplies every target, as pop.density_scale does.",
+                "maximum": 4,
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "weather": {
+                "enum": [
+                  "Clear",
+                  "Cloudy",
+                  "Overcast",
+                  "Rain",
+                  "Storm",
+                  "Fog",
+                  "Snow",
+                  "Sandstorm"
+                ]
+              },
+              "weekday": {
+                "maximum": 6,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "pop_set_clock",
+          "permission": "world.write",
+          "summary": "Test only: pins the hour, weekday, weather or scale the density reads (pop_density, pop_heatmap, pop_stats) are evaluated at, in place of the world clock and weather. Parts not given stay as they were; clear first unpins everything. It changes no agent.",
+          "title": "Pin the density clock",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1",
+                "sources": [
+                  {
+                    "forward": [
+                      0,
+                      0,
+                      -1
+                    ],
+                    "fov_deg": 90,
+                    "pos": [
+                      0,
+                      0,
+                      0
+                    ]
+                  }
+                ]
+              },
+              "title": "A camera at the origin looking north"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "forward": {
+                      "description": "The view direction. Default: no view.",
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "fov_deg": {
+                      "description": "Horizontal field of view. Default 90.",
+                      "maximum": 179,
+                      "minimum": 1,
+                      "type": "number"
+                    },
+                    "pos": {
+                      "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "range_m": {
+                      "description": "How far the view reaches. Default 2000.",
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "pos"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "type": "array"
+              }
+            },
+            "required": [
+              "session",
+              "sources"
+            ],
+            "type": "object"
+          },
+          "name": "pop_set_sources",
+          "permission": "world.write",
+          "summary": "Replaces the places population is measured from (players, cameras; a server's player clusters). From the next tick, virtual agents near a source and out of its view come alive at the tier their distance gives, and live ones far from every source go back to virtual, with the 20 % band and 2 s dwell. A source with forward has a view: agents in it are held one tier higher and never despawned. An empty list removes them all.",
+          "title": "Place the sources",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "The test city, 1 km square, 2,000 agents"
+            },
+            {
+              "args": {
+                "agents": 10000,
+                "cells_per_side": 16,
+                "seed": 7,
+                "session": "s1",
+                "vehicle_share": 0.5
+              },
+              "title": "A 2 km city of 10,000 agents, half of them driving"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "agents": {
+                "description": "Virtual agents to make. Default 2,000.",
+                "maximum": 100000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cells_per_side": {
+                "description": "Leaf cells along a side. Default 8 (1 km).",
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "districts": {
+                "description": "A district table as RON (DistrictTable). Its districts are painted in rings by ascending id.",
+                "type": "string"
+              },
+              "profiles": {
+                "description": "Population profiles, each as RON (PopulationProfile). Give with `districts`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "seed": {
+                "description": "The world seed: places, kinds and every agent's seed. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "vehicle_share": {
+                "description": "The share of agents that drive, where the district's profile has vehicles. Default 0.25.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "pop_setup",
+          "permission": "world.write",
+          "summary": "Generates a city in a session's world and puts population on it: a square of 128 m leaf cells centred on the origin, painted with districts in square rings (the first district in the middle), spawn capacity per district, a store of virtual agents spread over it that wander from errand to errand, and a system that runs population (the virtual simulation, then tiers) on every tick the session steps. With no tables it uses the engine's four test districts (core, mixed, residential, parkland); give `profiles` and `districts` to paint a game's own. Nothing comes alive until a source is placed (pop_set_sources). Call it once per session. Returns the bounds, the districts and the agents made.",
+          "title": "Give a session a population",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "count": 50,
+                "pos": [
+                  100,
+                  0,
+                  100
+                ],
+                "radius_m": 100,
+                "session": "s1"
+              },
+              "title": "Fifty pedestrians in a 100 m disc"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "archetype": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "count": {
+                "description": "Default 1.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "dwell_s": {
+                "description": "Game seconds before the first errand. Default 0.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "kind": {
+                "enum": [
+                  "Pedestrian",
+                  "Vehicle",
+                  "Wildlife",
+                  "ServiceUnit"
+                ]
+              },
+              "notable": {
+                "description": "Kept when killed, and never dropped. Default false.",
+                "type": "boolean"
+              },
+              "pos": {
+                "description": "A world position [x, y, z] in metres. North is -z, east is +x.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "radius_m": {
+                "description": "Default 0: all at pos.",
+                "maximum": 2000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "pos"
+            ],
+            "type": "object"
+          },
+          "name": "pop_spawn",
+          "permission": "world.write",
+          "summary": "Adds virtual agents around a position, spread evenly over a disc, with ids after the highest in the store. Their archetype is the one given, else one the district's profile picks. They dwell for dwell_s, then the session's planner gives them errands; they come alive only through tiers, near a source and out of view. Returns the ids made.",
+          "title": "Spawn virtual agents",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Population in s1"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "pop_stats",
+          "permission": "world.read",
+          "summary": "Returns the store's agents by tier and kind, how many are spawned (live), what the last tick did (promotions, tier changes, demotions, those held in view or deferred by the caps, and the virtual step's counts), the tier rules and virtual rates in use, the sources, and the density field's target totals out to the Minimal distance around them.",
+          "title": "Read population's numbers",
+          "version": 1
+        }
+      ]
+    },
+    {
       "name": "post",
       "summary": "The post stack a profile gives, and post's exposure, GPU pass timings and stage captures for a built-in scene on this machine.",
       "tools": [
