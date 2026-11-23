@@ -77,7 +77,7 @@ impl ChildBudget {
     fn take_within(&self, n: usize, limit: usize) -> Option<ChildPermit> {
         let limit = limit.min(self.max);
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(n).filter(|&after| after <= limit)
             })
             .ok()
@@ -226,7 +226,11 @@ pub(crate) type PoolKey = (Option<PathBuf>, u64);
 /// One `eucalyptus-session` child, started by the shared launcher (MCP-23, PR 2 layering
 /// addendum L1, L3), with its answers read as tool results.
 /// It holds its place in the server's [`ChildBudget`] until it is dropped.
-pub(crate) struct Child(euc_verify_scenes::process::Child, ChildPermit);
+pub(crate) struct Child(
+    euc_verify_scenes::process::Child,
+    // Declared after the child, so the child is stopped before its place is given back.
+    #[allow(dead_code)] ChildPermit,
+);
 
 impl Child {
     /// A child for a live session, when the budget has room.
