@@ -17,7 +17,7 @@ use crate::crypto::{Direction, PacketKey, ReplayWindow, TAG_BYTES};
 use crate::packet_log::{PacketDir, PacketLog, PacketLogDump, PacketLogEntry};
 use crate::pmtu::Pmtu;
 use crate::pool::FreeList;
-use crate::stats::{Congestion, RttEstimator, TransportStats, Window};
+use crate::stats::{Congestion, MaxWindow, RttEstimator, TransportStats, Window};
 use crate::token::{ClientId, USER_DATA_BYTES};
 use crate::wire::{
     self, block_len, put_block, Header, PacketType, ACK_HEADER_BYTES, FLAG_ACK_VALID, FLAG_PROBE,
@@ -39,6 +39,11 @@ pub(crate) const MAX_SEQ_AHEAD: u64 = 1 << 15;
 /// room for 4 × rttvar, the peer's ack delay and jitter. A connection whose least round trip
 /// over congestion control's 10 s window stays above it for its timeout ends with `Timeout`.
 pub const MAX_SUPPORTED_RTT_US: u64 = 800_000;
+/// The most of a peer's claimed ack delay transport believes (TRAN-26): what `on_ack` subtracts
+/// from a sample and what the resend timeout allows for. The wire field can claim 16.4 s; past
+/// this bound a peer could floor every sample at 50 µs or slow resends to itself without limit.
+/// A security bound, not a tuning knob, so a constant (the delegated review's J4).
+pub const MAX_ACK_DELAY_ALLOWANCE_US: u64 = 100_000;
 /// Whether TRAN-21's late acks are off on this thread (`faults::set_late_ack_off`); always
 /// `false` without the `test-faults` feature.
 fn late_ack_off() -> bool {
@@ -57,6 +62,18 @@ fn handshake_seed_off() -> bool {
     }
     false
 }
+/// Whether TRAN-26's ack-delay allowance is off on this thread
+/// (`faults::set_ack_delay_allowance_off`); always `false` without the `test-faults` feature.
+fn ack_delay_allowance_off() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::ack_delay_allowance_off() {
+        return true;
+    }
+    false
+}
+/// The longest the server holds loss verdicts and unit resends while `Connected`'s round trip
+/// is open (TRAN-24, the delegated review's J7).
+pub const HANDSHAKE_HOLD_US: u64 = 1_000_000;
 /// Message ids whose ack state is remembered.
 const MESSAGE_STATES: usize = 16_384;
 /// The most datagrams one connection sends per flush.
@@ -311,6 +328,9 @@ pub struct Connection {
     loss: Window<20>,
     /// Since when the least round trip has been above [`MAX_SUPPORTED_RTT_US`] (TRAN-21, C7).
     rtt_over_since: Option<NetInstant>,
+    /// The largest ack delay the peer claimed in each second of the last ten, each clamped to
+    /// [`MAX_ACK_DELAY_ALLOWANCE_US`] (TRAN-26, RFC 9002's `max_ack_delay`).
+    peer_ack_delay: MaxWindow,
     /// Server: when `Connected` was first sent and how many times (TRAN-24). The first packet
     /// the client authenticates after it gives the handshake's round-trip sample, if it went
     /// out once.
@@ -456,6 +476,7 @@ impl Connection {
             loss: Window::new(250_000),
             rtt_over_since: None,
             connected_sent: None,
+            peer_ack_delay: MaxWindow::default(),
             stats,
             last_recv: init.now,
             last_send: None,
@@ -543,6 +564,17 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_on_newest_ack(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        ack_delay_claim_us: u64,
+    ) {
+        self.on_newest_ack(now, at, seq, ack_delay_claim_us);
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_scan_losses(&mut self, now: NetInstant) {
         self.scan_losses(now);
     }
@@ -605,20 +637,37 @@ impl Connection {
         }
     }
 
-    /// Server: `Connected` is out and no packet from the client has closed its round trip, and
-    /// there is no sample yet (TRAN-24). No ack can arrive before that packet, so until it does
-    /// nothing is declared lost or resent; the connection's timeout still bounds the wait.
-    fn handshake_open(&self) -> bool {
+    /// Server: `Connected` is out, no packet from the client has closed its round trip, there
+    /// is no sample yet, and it went out under [`HANDSHAKE_HOLD_US`] ago (TRAN-24, J7). No ack
+    /// can arrive before the client's first packet, so until then nothing is declared lost and
+    /// no unit is resent. Acks, keep-alives, the timeout and handshake resends go on as ever.
+    fn handshake_open(&self, now: NetInstant) -> bool {
         !handshake_seed_off()
             && !self.rtt.has_sample()
-            && self
-                .connected_sent
-                .is_some_and(|(_, sends)| sends != u8::MAX)
+            && self.connected_sent.is_some_and(|(sent, sends)| {
+                sends != u8::MAX && now.since(sent) < HANDSHAKE_HOLD_US
+            })
     }
 
     #[cfg(test)]
     pub(crate) fn test_srtt_us(&self) -> f64 {
         self.rtt.srtt_us()
+    }
+
+    /// A reliable unit's resend timeout: `srtt + 4 × rttvar` and the peer's largest recent ack
+    /// delay (TRAN-26), under the estimator's 1 s cap.
+    fn unit_rto_us(&self, now: NetInstant) -> u64 {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        let rto = self.rtt.rto_us(min_rto);
+        (rto + self.peer_ack_delay.max(now).unwrap_or(0)).min(rto.max(1_000_000))
+    }
+
+    /// How old an unacked packet is before it is declared lost: the unit timeout and twice the
+    /// floor, so a packet is never declared lost before its units are due to be resent
+    /// (TRAN-26, J4.2).
+    fn loss_limit_us(&self, now: NetInstant) -> u64 {
+        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
+        self.unit_rto_us(now) + 2 * min_rto
     }
 
     #[cfg(test)]
@@ -627,9 +676,13 @@ impl Connection {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_unit_rto_us(&self, now: NetInstant) -> u64 {
+        self.unit_rto_us(now)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_loss_limit_us(&self) -> u64 {
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        self.rtt.rto_us(min_rto) + 2 * min_rto
+        self.loss_limit_us(self.last_recv)
     }
 
     #[cfg(test)]
@@ -1135,7 +1188,8 @@ impl Connection {
         let ack_bits =
             u32::from_le_bytes([ack_header[2], ack_header[3], ack_header[4], ack_header[5]]);
         let remote_send_time = u16::from_le_bytes([ack_header[6], ack_header[7]]);
-        let ack_delay_us = u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
+        let ack_delay_claim_us =
+            u64::from(u16::from_le_bytes([ack_header[8], ack_header[9]])) * 250;
 
         self.last_recv = self.last_recv.max(arrived);
         self.stats.packets_received += 1;
@@ -1146,7 +1200,7 @@ impl Connection {
             && self.next_seq > 0
             && let Some(acked) = wire::reconstruct_ack(ack16, self.next_seq - 1)
         {
-            self.on_ack(now, arrived, acked, true, ack_delay_us);
+            self.on_newest_ack(now, arrived, acked, ack_delay_claim_us);
             for i in 0..32u64 {
                 if ack_bits & (1 << i) != 0
                     && let Some(s) = acked.checked_sub(i + 1)
@@ -1372,6 +1426,25 @@ impl Connection {
     }
 
     /// `now` is the poll's; `at` is the acking packet's arrival, for the RTT sample only.
+    /// The newest ack in a packet's ack header, with the delay the peer claims it held it
+    /// for: clamped to [`MAX_ACK_DELAY_ALLOWANCE_US`], remembered for the resend timeout, and
+    /// subtracted from the sample (TRAN-26).
+    fn on_newest_ack(
+        &mut self,
+        now: NetInstant,
+        at: NetInstant,
+        seq: u64,
+        ack_delay_claim_us: u64,
+    ) {
+        if ack_delay_allowance_off() {
+            self.on_ack(now, at, seq, true, ack_delay_claim_us);
+            return;
+        }
+        let ack_delay_us = ack_delay_claim_us.min(MAX_ACK_DELAY_ALLOWANCE_US);
+        self.peer_ack_delay.add(now, ack_delay_us);
+        self.on_ack(now, at, seq, true, ack_delay_us);
+    }
+
     fn on_ack(
         &mut self,
         now: NetInstant,
@@ -1468,11 +1541,11 @@ impl Connection {
     /// Marks packets as lost once they are well past their retransmission timeout. Packets are
     /// sent in time order, so the scan stops at the first one still young enough.
     fn scan_losses(&mut self, now: NetInstant) {
-        if self.handshake_open() {
+        if self.handshake_open(now) {
+            self.stats.handshake_loss_holds += 1;
             return;
         }
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
-        let limit = self.rtt.rto_us(min_rto) + 2 * min_rto;
+        let limit = self.loss_limit_us(now);
         self.scan_from = self
             .scan_from
             .max(self.next_seq.saturating_sub(SENT_RING as u64));
@@ -1536,12 +1609,11 @@ impl Connection {
         self.last_bucket = Some(now);
         let cap = (rate * 0.1).max(f64::from(self.pmtu.current()) * MAX_PACKETS_PER_FLUSH as f64);
         self.bucket = (self.bucket + rate * dt).min(cap);
-        let min_rto = u64::from(self.config.min_rto_ms) * 1000;
         // While the handshake's round trip is open nothing is resent: no ack can come first.
-        let rto = if self.handshake_open() {
+        let rto = if self.handshake_open(now) {
             self.timeout_us
         } else {
-            self.rtt.rto_us(min_rto)
+            self.unit_rto_us(now)
         };
         let keepalive = u64::from(self.config.keepalive_ms) * 1000;
 

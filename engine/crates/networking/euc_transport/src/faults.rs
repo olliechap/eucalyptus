@@ -6,6 +6,7 @@ use std::cell::Cell;
 thread_local! {
     static LATE_ACK_OFF: Cell<bool> = const { Cell::new(false) };
     static HANDSHAKE_SEED_OFF: Cell<bool> = const { Cell::new(false) };
+    static ACK_DELAY_ALLOWANCE_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Restores transport's behaviour before TRAN-21 on this thread (`true`), or turns it back off:
@@ -29,4 +30,15 @@ pub fn set_handshake_seed_off(off: bool) {
 
 pub(crate) fn handshake_seed_off() -> bool {
     HANDSHAKE_SEED_OFF.with(Cell::get)
+}
+
+/// Restores transport's behaviour before TRAN-26 on this thread (`true`), or turns it back off:
+/// the peer's claimed ack delay is subtracted unclamped, and neither the unit resend timeout nor
+/// the loss limit allows for it. Only for the pin proofs that show what TRAN-26 moved.
+pub fn set_ack_delay_allowance_off(off: bool) {
+    ACK_DELAY_ALLOWANCE_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn ack_delay_allowance_off() -> bool {
+    ACK_DELAY_ALLOWANCE_OFF.with(Cell::get)
 }

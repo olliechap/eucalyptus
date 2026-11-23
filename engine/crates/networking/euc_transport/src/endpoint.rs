@@ -3281,13 +3281,143 @@ mod tests {
         );
     }
 
+    /// TRAN-24, J7: the server holds loss verdicts and unit resends while `Connected`'s round
+    /// trip is open, for at most a second; keep-alives go on throughout. A client that never
+    /// answers leaves the hold after 1 s, and its packets are declared lost and resent as before.
+    #[test]
+    fn the_handshake_hold_ends_after_a_second() {
+        let net = LoopbackNet::new();
+        let key = Key::derive("tran-24", b"server");
+        let mut server = Endpoint::loopback(
+            EndpointDesc::server(PROTOCOL, mixed_layout(), key),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40010)),
+        )
+        .unwrap();
+        let mut client = Endpoint::loopback(
+            EndpointDesc::client(PROTOCOL, mixed_layout()),
+            &net,
+            SocketAddr::from(([127, 0, 0, 1], 40011)),
+        )
+        .unwrap();
+        let minter = TokenMinter::new(PROTOCOL, key);
+        let mut now = NetInstant::from_secs(1_000);
+        client
+            .connect(now, token(&minter, server.local_addr(), now.as_secs()))
+            .unwrap();
+        let mut ev = TransportEvents::default();
+        // Until the server has sent `Connected`; after that it hears nothing from the client.
+        for _ in 0..100 {
+            if server.connected_count() == 1 {
+                break;
+            }
+            now = now.add_millis(10);
+            client.flush(now).unwrap();
+            server.poll(now, &mut ev).unwrap();
+            if server.connected_count() == 0 {
+                server.flush(now).unwrap();
+                client.poll(now, &mut ev).unwrap();
+            }
+        }
+        assert_eq!(server.connected_count(), 1);
+        let sid = server.connections().next().unwrap().id;
+        let start = now;
+        let mut held = 0;
+        let mut after_hold = None;
+        for i in 0..150 {
+            now = now.add_millis(10);
+            let conn = server.connection_mut(sid).unwrap();
+            if i % 2 == 0 {
+                conn.send(ChannelId(1), &[9; 20]).unwrap();
+            }
+            server.flush(now).unwrap();
+            if now.since(start) < 900_000 {
+                let s = server.connection(sid).unwrap().stats();
+                assert_eq!((s.packets_lost, resends_of(s)), (0, 0), "held at {i}");
+                held = s.handshake_loss_holds;
+            } else if now.since(start) > 1_050_000 && after_hold.is_none() {
+                after_hold = Some(server.connection(sid).unwrap().stats().handshake_loss_holds);
+            }
+        }
+        let s = server.connection(sid).unwrap().stats();
+        assert!(held > 0, "the hold ran");
+        assert_eq!(
+            Some(s.handshake_loss_holds),
+            after_hold,
+            "no hold after the second"
+        );
+        assert!(s.packets_lost > 0, "verdicts resume after 1 s: {s:?}");
+        assert!(resends_of(s) > 0, "units are resent after 1 s: {s:?}");
+        assert_eq!(s.srtt_ms, 0.0, "no sample was taken");
+        assert_eq!(server.connected_count(), 1, "the timeout has not run out");
+    }
+
+    fn resends_of(s: &crate::TransportStats) -> u64 {
+        s.per_channel.iter().map(|c| c.resends).sum()
+    }
+
+    /// TRAN-26, J4.1: a claimed ack delay of 16 s is believed only up to the allowance, both in
+    /// the sample it is subtracted from and in the resend timeout.
+    #[test]
+    fn a_hostile_ack_delay_is_clamped() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        let seq = sent_with_units(&mut server, sid, t0, Some((1, &[4; 20])))[0];
+        let at = t0.add_millis(300);
+        let conn = server.connection_mut(sid).unwrap();
+        let before = conn.test_srtt_us();
+        conn.test_on_newest_ack(at, at, seq, 16_383 * 250);
+        // The sample is 300 ms less the 100 ms allowance, not floored at 50 µs: `srtt` rises by
+        // an eighth of the difference instead of falling.
+        let after = conn.test_srtt_us();
+        assert!(
+            after > before + (200_000.0 - before) / 8.0 - 1_000.0,
+            "srtt {before} -> {after} us"
+        );
+        assert_eq!(
+            conn.test_unit_rto_us(at),
+            (conn.test_rto_us() + crate::MAX_ACK_DELAY_ALLOWANCE_US).min(1_000_000)
+        );
+    }
+
+    /// TRAN-26: a unit waits the peer's ack delay beyond `srtt + 4 × rttvar` before it is
+    /// resent, and a real loss is still resent within that; a packet is never declared lost
+    /// before its units are due (J4.2).
+    #[test]
+    fn a_unit_is_resent_after_its_rto_and_the_peer_ack_delay() {
+        let (_client, mut server, _cid, sid, t0) = connected_pair();
+        // The peer says it held its acks 16 ms, one tick.
+        let seq = sent_with_units(&mut server, sid, t0, Some((1, &[5; 20])))[0];
+        let at = t0.add_millis(40);
+        server
+            .connection_mut(sid)
+            .unwrap()
+            .test_on_newest_ack(at, at, seq, 16_000);
+        let conn = server.connection(sid).unwrap();
+        let rto = conn.test_unit_rto_us(at);
+        assert_eq!(rto, conn.test_rto_us() + 16_000);
+        assert!(
+            conn.test_loss_limit_us() > rto,
+            "loss waits for the unit's resend"
+        );
+        let t1 = at.add_millis(1);
+        let first = sent_with_units(&mut server, sid, t1, Some((1, &[6; 20])));
+        assert_eq!(first.len(), 1);
+        let early = sent_with_units(&mut server, sid, t1.add_micros(rto - 2_000), None);
+        assert!(
+            early.is_empty(),
+            "resent before srtt + 4 × rttvar + ack delay"
+        );
+        let due = sent_with_units(&mut server, sid, t1.add_micros(rto + 1_000), None);
+        assert_eq!(due.len(), 1, "a real loss is resent once its time is up");
+    }
+
     #[test]
     fn a_unit_acked_late_and_through_its_resend_settles_once() {
         // R0 is never acked, so R1 stays queued behind it once acked: its original is acked
         // late and its resend after, and it must settle once.
         let (_client, mut server, _cid, sid, t0) = connected_pair();
         acked(server.connection_mut(sid).unwrap());
-        let rto = server.connection(sid).unwrap().test_rto_us();
+        let rto = server.connection(sid).unwrap().test_unit_rto_us(t0);
         let limit = server.connection(sid).unwrap().test_loss_limit_us();
         let r0 = sent_with_units(&mut server, sid, t0, Some((1, &[1; 80])));
         let t1 = t0.add_micros(rto / 3);

@@ -1202,8 +1202,10 @@ fn with_the_delivery_rule_off_the_payloads_are_as_before_it() {
 /// (`EUC_REPL10_BURST_JOIN=1`) they are `main`'s before both (`ci-logs/repl10-pins.log`).
 #[test]
 fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
-    // TRAN-24 came after: its seed is off too, so the run is the transport TRAN-21 changed.
+    // TRAN-24 and TRAN-26 came after: their switches are off too, so the run is the transport
+    // TRAN-21 changed.
     euc_transport::faults::set_handshake_seed_off(true);
+    euc_transport::faults::set_ack_delay_allowance_off(true);
     euc_transport::faults::set_late_ack_off(true);
     let pinned = [
         pinned_run(euc_replication::SendMode::Delta, 21),
@@ -1226,18 +1228,19 @@ fn with_late_acks_ignored_the_payloads_are_as_before_tran_21() {
     };
     euc_transport::faults::set_late_ack_off(false);
     euc_transport::faults::set_handshake_seed_off(false);
+    euc_transport::faults::set_ack_delay_allowance_off(false);
     println!("before TRAN-21: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_21);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_21);
     assert_eq!(by_value, [BEFORE_TRAN_21[0], BEFORE_TRAN_21[2]]);
 }
 
-/// TRAN-24's pin proof: with the handshake seed off (the transport's `test-faults` switch),
-/// every digest is the one this build had before it: the pinned runs, the runs with REPL-33's
-/// rule off, and the by-value runs.
-#[test]
-fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
-    euc_transport::faults::set_handshake_seed_off(true);
+/// The pinned runs, the runs with REPL-33's rule off and the by-value runs, with `off` set on
+/// this thread's transport switches for the whole of them.
+fn pins_with(off: &[fn(bool)]) -> ([u64; 3], [u64; 3], [u64; 2]) {
+    for set in off {
+        set(true);
+    }
     let pinned = [
         pinned_run(euc_replication::SendMode::Delta, 21),
         pinned_run(euc_replication::SendMode::FullState, 21),
@@ -1257,7 +1260,31 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
             pinned_run(euc_replication::SendMode::Delta, 7),
         ]
     };
-    euc_transport::faults::set_handshake_seed_off(false);
+    for set in off {
+        set(false);
+    }
+    (pinned, rule_off, by_value)
+}
+
+/// TRAN-26's pin proof: with the ack-delay allowance off, every digest is TRAN-24's.
+#[test]
+fn with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26() {
+    let (pinned, rule_off, by_value) =
+        pins_with(&[euc_transport::faults::set_ack_delay_allowance_off]);
+    println!("before TRAN-26: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
+    assert_eq!(pinned, BEFORE_TRAN_26);
+    assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_26);
+    assert_eq!(by_value, [BEFORE_TRAN_26[0], BEFORE_TRAN_26[2]]);
+}
+
+/// TRAN-24's pin proof: with the handshake seed off (and TRAN-26's allowance, which came
+/// after), every digest is the one this build had before it.
+#[test]
+fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
+    let (pinned, rule_off, by_value) = pins_with(&[
+        euc_transport::faults::set_handshake_seed_off,
+        euc_transport::faults::set_ack_delay_allowance_off,
+    ]);
     println!("before TRAN-24: {pinned:#018x?} {rule_off:#018x?} {by_value:#018x?}");
     assert_eq!(pinned, BEFORE_TRAN_24);
     assert_eq!(rule_off, RULE_OFF_BEFORE_TRAN_24);
@@ -1303,13 +1330,30 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// No replication code changed. `with_the_handshake_seed_off_the_payloads_are_as_before_tran_24`
 /// reproduces the digests before it with the seed off; REPL-33's mutations R5 and R6 were re-run
 /// against the new pins (`ci-logs/p4m/tran24-pins.log`).
+///
+/// TRAN-26 changed all three on purpose, through transport's timing only: the peer's claimed
+/// ack delay is clamped to 100 ms where it is subtracted from a sample, and the unit resend
+/// timeout and the loss limit allow for it, so fewer units are resent before their ack.
+/// `with_the_ack_delay_allowance_off_the_payloads_are_as_before_tran_26` reproduces the digests
+/// before it; R5 and R6 were re-run against the new pins (`ci-logs/p4m/tran26-pins.log`).
 const PINNED: [u64; 3] = [
+    0x0699_a52d_4541_74f1,
+    0x435e_ee40_bd3a_ec59,
+    0x9883_d80c_0c65_935a,
+];
+/// The digests with REPL-33's rule off.
+const RULE_OFF: [u64; 3] = [
+    0x55ce_301a_7647_e43b,
+    0x435e_ee40_bd3a_ec59,
+    0xaa98_75d4_5e1a_e2f7,
+];
+/// `PINNED` and `RULE_OFF` before TRAN-26 (TRAN-24's pins).
+const BEFORE_TRAN_26: [u64; 3] = [
     0x5488_081c_12e7_499a,
     0x4787_b3ec_974c_2f64,
     0x8a5d_7443_66d5_7320,
 ];
-/// The digests with REPL-33's rule off.
-const RULE_OFF: [u64; 3] = [
+const RULE_OFF_BEFORE_TRAN_26: [u64; 3] = [
     0xedfb_9ca8_eba4_0d8f,
     0x4787_b3ec_974c_2f64,
     0x052b_1ecf_60e1_b113,

@@ -101,9 +101,8 @@ fn a_long_route_from_the_start_is_acked() {
     let sent_before = s.per_channel[EVENTS.0 as usize].messages_sent;
     ticks(&mut w, 5_000);
     let s = server_stats(&mut w);
-    // Every event is delivered once: a unit is never resent after its ack arrived. A few are
-    // resent before it arrives, as on main at any round trip: the RTO (srtt + 4 × rttvar) has
-    // no allowance for the peer's ack delay, up to one 16 ms tick.
+    // Every event is delivered once: a unit is never resent after its ack arrived, nor before:
+    // the RTO allows for the peer's ack delay (TRAN-26).
     w.run(1_000, 4);
     let total = w.server_conn_of(1).stats().per_channel[EVENTS.0 as usize].messages_sent;
     assert_eq!(
@@ -126,10 +125,10 @@ fn a_long_route_from_the_start_is_acked() {
     // TRAN-24: no packet is declared lost before its ack, from the first.
     assert_eq!(s.spurious_losses, 0, "{s:?}");
     assert!(s.loss_ratio < 0.01, "loss {}", s.loss_ratio);
-    assert!(
-        (resends(&s) - warm) * 10 <= sent,
-        "resent before their ack: {} of {sent}",
-        resends(&s) - warm
+    assert_eq!(
+        resends(&s) - warm,
+        0,
+        "resent before their ack, of {sent} after warm-up"
     );
     assert!(w.all_connected());
 }
@@ -189,14 +188,17 @@ fn with_the_seed_off_the_handshake_gives_no_sample() {
 #[test]
 fn before_tran_21_a_long_route_is_never_acked() {
     // The switches restore the old verdict: a packet declared lost is ended, and with no
-    // handshake seed (TRAN-24) every packet is declared lost before its ack, so nothing on this
+    // handshake seed (TRAN-24) and no ack-delay allowance (TRAN-26) every packet is declared
+    // lost before its ack, so nothing on this
     // link is ever acked. It is what the pin proofs turn on.
     faults::set_late_ack_off(true);
     faults::set_handshake_seed_off(true);
+    faults::set_ack_delay_allowance_off(true);
     let mut w = connect(150.0, 0.0, 1);
     ticks(&mut w, 2_000);
     faults::set_late_ack_off(false);
     faults::set_handshake_seed_off(false);
+    faults::set_ack_delay_allowance_off(false);
     let s = server_stats(&mut w);
     assert_eq!(s.packets_acked, 0, "{s:?}");
     assert_eq!(s.spurious_losses, 0);

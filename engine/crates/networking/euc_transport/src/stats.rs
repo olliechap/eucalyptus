@@ -67,6 +67,9 @@ pub struct TransportStats {
     pub replays_rejected: u32,
     /// Times congestion control cut the send ceiling.
     pub congestion_cuts: u64,
+    /// Loss scans the server skipped while `Connected`'s round trip was open, for at most
+    /// [`crate::connection::HANDSHAKE_HOLD_US`] (TRAN-24).
+    pub handshake_loss_holds: u64,
 }
 
 /// RFC 6298 smoothed RTT and variance, in microseconds.
@@ -179,6 +182,41 @@ impl<const N: usize> Window<N> {
 
     pub fn span_secs(&self) -> f64 {
         (self.bucket_us * N as u64) as f64 / 1e6
+    }
+}
+
+/// Windowed maximum over 10 one-second buckets: fixed memory, no allocation per value.
+#[derive(Clone, Debug)]
+pub struct MaxWindow {
+    buckets: [(u64, u64); 10],
+}
+
+impl Default for MaxWindow {
+    fn default() -> Self {
+        Self {
+            buckets: [(u64::MAX, 0); 10],
+        }
+    }
+}
+
+impl MaxWindow {
+    pub fn add(&mut self, now: NetInstant, v: u64) {
+        let index = now.as_secs();
+        let b = &mut self.buckets[(index % 10) as usize];
+        if b.0 != index {
+            *b = (index, v);
+        } else {
+            b.1 = b.1.max(v);
+        }
+    }
+
+    pub fn max(&self, now: NetInstant) -> Option<u64> {
+        let index = now.as_secs();
+        self.buckets
+            .iter()
+            .filter(|b| b.0 != u64::MAX && b.0 <= index && index - b.0 < 10)
+            .map(|b| b.1)
+            .max()
     }
 }
 
