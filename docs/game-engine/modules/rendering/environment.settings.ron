@@ -105,6 +105,23 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The spec's step 3 (90% history, jittered samples). On from Medium was chosen
+            // here (ENV-17): Low keeps the cheaper ENV-05 volume without the history's memory.
+            key: "r.env.fog_temporal",
+            name: "Temporal volumetric fog",
+            help: "Samples the fog at a different point inside each cell every frame and blends it with the last frames, so light shafts look sharper than the fog grid at the same cost.",
+            section: "Fog",
+            kind: Toggle,
+            default: true,
+            tiers: (low: false, medium: true, high: true, ultra: true),
+            scope: Game,
+            player: Machine,
+            cost: [Vram],
+            phase: 4,
+            live: true,
+            spec: "Volumetric fog",
+        ),
+        (
             key: "r.env.fog_far_m",
             name: "Volumetric fog distance",
             help: "How far the volumetric fog grid reaches from the camera.",
