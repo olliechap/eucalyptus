@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), the editor data model, debug views and agent surface (TERR-12, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -29,7 +29,11 @@ and foliage instances into the world with their cells. The nav and surface expor
 `Terrain::surface_at`. Persistent foliage is cooked (TERR-08, review): `FoliageType`,
 `ScatterRule` and `FoliagePlacement` as data, and the cook's `FoliageScatter`, a world-lattice
 scatter thinned to each type's spacing that writes each cell's `MTFL` list the same alone or with
-the whole world; `forest_dense` is its test world. Nothing collides yet, and no plugin wires
+the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
+`TerrainDocument` of authored sources, splines and foliage takes strokes, spline and foliage
+edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
+again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
+drives it in a headless session. Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
@@ -1732,12 +1736,186 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-05, TERR-07 | todo |
+| P4 | M | TERR-05, TERR-07 | review |
 
-**Scope.** Strokes, undo and re-cook as data (the brushes are world-editor WPs), `terrain.*` tools,
-debug views of tiles, LODs and layers.
+**Goal.** A world's authored terrain can be edited as data: brush strokes (sculpt, smooth,
+flatten, paint, holes), splines placed and removed, and persistent foliage placed and erased,
+each a plain, undoable, serialisable command, with only the region an edit touched cooked
+again, to the same bytes a whole-world cook gives. An agent (and the studio, which builds on
+the agent surface) drives it in a headless session through `terrain_*` tools, and reads the
+ground and its debug views as numbers and lines. The studio's brushes, gizmos and previews are
+its own; this WP is the engine side.
 
-**Spec.** Task slicing steps 13 and 14.
+This WP was the outline "Strokes, undo and re-cook as data, `terrain.*` tools, debug views of
+tiles, LODs and layers". It is built as one piece; split out to TERR-20: source tiles on disk
+and an edit's cook through the asset pipeline, captured debug images, `erode`, and the brush
+and re-cook benches.
+
+**Read first.** Module spec: What to build items 16 and 19, "Data formats and schemas" (source
+tiles, brush stroke log), the API sketch's Editing section, "Agent surface", the brush and
+re-cook rows of Performance budgets, the brush property row of Testing, invariants 3 and 4, and
+the Known trap on a ninth layer. `euc_terrain_cook`'s `SourceSet` (the cook reads the sources
+within two cells), `apply_roads`, `FoliageScatter` and `forest.rs`; `euc_terrain`'s `Terrain`
+and `FoliageInstances`. The agent-surface pattern: WPART-21 (`euc_world_cook/src/agent_surface.rs`,
+its tests and registration) and POP-05; WPART-14's `debug_cells` and `draw_debug_cells` for
+debug views as data plus `DebugDraw` lines.
+
+**Change.**
+- `euc_terrain_cook`: `src/edit.rs` (new: `TerrainDocument`, `TerrainEdit`, `BrushStroke`,
+  `BrushOp`, `StrokeSample`, `FoliageInputs`, `EditId`, `EditReceipt`, `RecookReport`),
+  `src/edit_log.rs` (new: the `MTED` edit log), `src/debug.rs` (new: `draw_splines`),
+  `src/agent_surface.rs` (new, feature `tools`), `src/forest.rs` (`forest_document`;
+  `forest_dense` is that document cooked), `src/lib.rs` (`TerrainCookError::BadEdit` and
+  `EditLogDecode`), `Cargo.toml` (the `tools` feature, `euc_diagnostics`),
+  `tests/edit.rs` and `tests/agent_surface.rs` (new).
+- `euc_terrain`: `src/debug.rs` (new: `TerrainDebugView`, `DebugGrid`,
+  `Terrain::debug_grid`, `draw_tiles`), `Cargo.toml` (`euc_diagnostics`).
+- `euc_engine_mcp`: the registration and `tests/terrain.rs` (new); `euc_engine_mcp_client`:
+  `catalogue.json`. `docs/agents.md`.
+
+**API.**
+
+```rust
+// euc_terrain_cook
+pub enum BrushOp { Raise, Lower, Smooth, Flatten { height_m: f32 },
+                   Paint { layer: TerrainLayerId }, Hole { cut: bool } }
+pub struct StrokeSample { pub x: f64, pub z: f64, pub pressure: f32 }
+pub struct BrushStroke { pub op: BrushOp, pub samples: Vec<StrokeSample>,
+                         pub radius_m: f32, pub falloff: f32, pub strength: f32 }
+pub enum TerrainEdit { Stroke(BrushStroke), PlaceSpline(SplineRoad), RemoveSpline { id: u32 },
+                       PlaceFoliage(Vec<FoliagePlacement>), EraseFoliage(ScatterExclusion) }
+pub struct FoliageInputs { pub types, pub rules, pub seed: u64, pub placements, pub exclusions }
+pub struct TerrainDocument { /* sources, layers, splines, foliage, history, stale sets */ }
+impl TerrainDocument {
+    pub fn new(sources: SourceSet, layers: Vec<TerrainLayer>, splines: Vec<SplineRoad>,
+               foliage: Option<FoliageInputs>) -> Result<Self, TerrainCookError>;
+    pub fn apply(&mut self, edit: TerrainEdit) -> Result<EditReceipt, TerrainCookError>;
+    pub fn undo(&mut self) -> Option<EditReceipt>;
+    pub fn redo(&mut self) -> Result<Option<EditReceipt>, TerrainCookError>;
+    pub fn history(&self) / redo_list(&self) / stale_tiles(&self) / stale_foliage(&self);
+    pub fn cook_tiles(&self, cells: &[CellId]) -> Result<Vec<HeightfieldTile>, TerrainCookError>;
+    pub fn cook_all_tiles(&self) -> Result<Vec<HeightfieldTile>, TerrainCookError>;
+    pub fn foliage_scatter(&self) -> Result<Option<FoliageScatter>, TerrainCookError>;
+    pub fn recook(&mut self, terrain: &mut Terrain, foliage: &mut FoliageInstances)
+        -> Result<RecookReport, TerrainCookError>;
+}
+pub fn encode_edits<'a>(edits: impl IntoIterator<Item = &'a TerrainEdit>) -> Vec<u8>;
+pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError>;
+pub fn draw_splines(roads: &[RoadCurve], origin: WorldPos, draw: &mut DebugDraw) -> usize;
+pub fn forest::forest_document(cells_per_side: u32) -> TerrainDocument;
+// feature `tools`
+pub struct TerrainSurface; pub struct SessionTerrain { pub document: TerrainDocument }
+pub fn install_document(world: &mut World, document: TerrainDocument) -> Result<bool, _>;
+pub const TERRAIN_INVARIANTS: [&str; 7];
+
+// euc_terrain
+pub enum TerrainDebugView { Height, Slope, Layer, Weight(TerrainLayerId), Surface, Holes,
+                            Density(Option<u16>) }
+pub struct DebugGrid { pub min: [f64; 2], pub spacing_m: f64, pub columns: u32, pub rows: u32 }
+impl Terrain { pub fn debug_grid(&self, view, grid: &DebugGrid,
+                                 foliage: Option<&FoliageInstances>, out: &mut Vec<f32>); }
+pub fn draw_tiles(terrain: &Terrain, min: [f64; 2], max: [f64; 2], holes: bool,
+                  origin: WorldPos, draw: &mut DebugDraw) -> usize;
+```
+
+Tools, all taking `session`: `terrain_setup` (`world.write`; the forest test world at 1 to 4
+cells a side, with or without foliage), `terrain_info`, `terrain_sample`, `terrain_tile_info`,
+`terrain_history`, `terrain_debug_view`, `terrain_debug_lines` (`world.read`),
+`terrain_stroke`, `terrain_spline_place`, `terrain_spline_remove`, `terrain_foliage_place`,
+`terrain_foliage_erase`, `terrain_undo`, `terrain_redo`, `terrain_recook` (`world.write`; the
+edit tools cook the stale region again unless `recook` is false).
+
+**Steps.**
+1. The document and the commands; a stroke dabs each sample over every source tile it reaches
+   on a copy, refuses a ninth layer, and keeps the prior tiles for undo.
+2. Stale tracking: a changed tile stales the tiles within two cells and the foliage within the
+   scatter's reach; a spline stales the tiles under it and the foliage its distance curves
+   reach; foliage edits stale foliage only.
+3. The region cook: the sources within two cells of each stale cell, the roads applied to that
+   copy, each cell cooked; then the foliage of stale cells from the updated `Terrain`.
+4. The `MTED` edit log writer and reader.
+5. Debug views: `debug_grid`, `draw_tiles`, `draw_splines`.
+6. The surface, its registration, the catalogue.
+
+**Tests.** `euc_terrain_cook/tests/edit.rs`: random strokes (300, with undos between) then undo
+give the sources back bit for bit; redo gives the same sources and keeps edit numbers; a raise
+lifts the ground under the brush and nowhere else; the stale region cooks to the same tiles as
+a whole-world cook through strokes and a moved road; removing the road gives back the ground as
+authored; a ninth layer is refused with nothing changed; bad strokes are refused; holes are cut
+and filled and drawn; the edit log round-trips, replays to the same document and refuses
+damaged bytes without panicking; foliage edits cook the same as a whole-world cook and undo;
+the debug views read the cooked ground. `tests/agent_surface.rs`, on a host that is not the MCP
+server: nothing before setup; strokes, undo, redo, recook; splines paint and go; foliage edits
+and the density view; debug views and tile info; bad arguments name their field; a host's own
+document; every tool meets the contract and its permission. `euc_engine_mcp/tests/terrain.rs`:
+the same edits give the same ground in two of the server's sessions.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook --features
+euc_terrain_cook/tools`, `cargo test -p euc_engine_mcp --test terrain --test contract`,
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** An edit changes only the authored inputs and is a pure function of the document
+and the command; undo is exact; the region cook equals the whole cook; the reader of the edit
+log never panics or over-allocates.
+
+**Built (review).** As above. Provisional on: TERR-08 and TERR-09 (review; the document holds
+TERR-08's foliage inputs, and `forest_dense` is now this document cooked, to the same bytes).
+Choices made here:
+- **The document is in `euc_terrain_cook`, not a `TerrainEditor` trait in `euc_terrain`.**
+  Edits change float source tiles (invariant 4), which only the cook has, and the cook's
+  shared-edge rules decide what a region cook needs. A runtime crate never edits.
+- **Splines are applied at cook, never baked into the sources** (TERRAIN-D6): the document
+  keeps the sources as authored, so removing or moving a road gives the ground back.
+- **Undo keeps whole prior tiles.** A stroke's undo is the prior source tile of each cell it
+  changed (66 KB for a 129² tile, about 1 MB for a 513² one; at most 256 edits are kept).
+  Exact by construction, which the property test holds; rectangle patches that keep only the
+  touched samples are TERR-20's if memory needs them. Undo is a linear history, not a patch by
+  id: collaboration needs ordering rules the studio has not decided.
+- **Smoothing reads neighbours within the tile.** At a tile's edge the cook's owner rule
+  decides the shared sample, so there is no crack either way, and an edit stays a function of
+  each tile alone.
+- **The edit log is binary (`MTED`), not RON.** `euc_terrain`'s types carry no serde (nor do
+  `WorldPos` and `Quat`), floats round-trip exactly, and a reader of our own refuses damage the
+  way the other terrain payloads do.
+- **Tools change the session's document, so they need `world.write`, not `asset.write`.**
+  Nothing touches project files until source tiles live on disk (TERR-20). Foliage tools are
+  `terrain_foliage_*` in one namespace: they share the document's history.
+- **Debug views read cooked data**, so a server or a headless session has them; the level view
+  of the drawn terrain stays the render feature's. Values come on a grid of up to 65,536 points
+  (4,096 through the tool); lines are `DebugDraw` lines in metres from an origin.
+- **The region cook takes the sources within two cells**, applies every road to that copy and
+  cooks the stale cells: the same bytes as the whole cook, which a test holds through strokes
+  and a moved road.
+- Not built (TERR-20): source tiles on disk and the cook of an edit through the asset
+  pipeline, `terrain.capture_debug_view` as an image, `erode`, the brush (8 ms) and re-cook
+  (1 s) benches, `foliage.rule_preview`, and `foliage.remove` (TERR-10's removal).
+
+Still open:
+- Person check: the tool descriptions, read as an agent would; `catalogue.json` grew by 15
+  tools.
+- Person check: the `MTED` edit log is a new format (module spec, Human review: format
+  changes).
+- The property test runs 300 random strokes, not the spec's 10k cases, to keep the debug test
+  run short.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+
+### TERR-20 Editor: source tiles on disk, cook, images and benches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-12 | todo |
+
+**Scope.** Split from TERR-12. Source tiles on disk (`height.r32f.zst`, weights, holes,
+`meta.ron`) with a document loaded from and saved to them, and an edit's region cook through
+the asset pipeline's processors and cache; `terrain_capture_debug_view` as an image of the drawn
+level and layer views; `erode`; rectangle undo patches if whole-tile undo costs too much; the
+brush apply (radius 50 m on a 513² tile, 8 ms) and region re-cook (1 s) benches; scatter rule
+preview (`foliage.rule_preview`).
+
+**Spec.** What to build 16 and 19; Data formats (source tiles); Performance budgets (editor
+rows); Agent surface.
 
 ### TERR-13 v2: mesh shaders, virtual foliage, deformation
 
