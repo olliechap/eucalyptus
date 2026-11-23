@@ -24,7 +24,9 @@
 - The sky cubemap (ENV-14): `env.sky_cubemap` draws the captured sky into a prefiltered 128²
   cube a face a frame; lighting takes the cube for reflections and the SH for ambient.
 - Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
-  a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
+  a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin. With
+  `r.env.fog_temporal` (ENV-17) each froxel is sampled at a jittered point and blended at 90%
+  with last frame's volume, reprojected from a graph history pair.
 - Clouds and cloud shadows (ENV-06): a cumulus or stratus layer and a cirrus layer over the
   atmosphere, covered by the weather and drifting on the wind; `env.cloud_shadow` (in prepare),
   `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
@@ -36,10 +38,10 @@
   phase anchor, a block of 16 points at a time in a batch (ENV-20), about 3.5 times ENV-02's
   speed, still over the hard limits on the 2.1 GHz container.
 - **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
-  (ENV-16), fog materials (ENV-15), temporal fog (ENV-17), VFX smoke in the fog (ENV-18), fog on
+  (ENV-16), fog materials (ENV-15), VFX smoke in the fog (ENV-18), fog on
   translucents (ENV-19), drawing water (ENV-07, ENV-08), the water query's hard limits on the
   reference runner (ENV-20, a Person check), the water agent surface, weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
-  Settings: 18 keys, 10 live.
+  Settings: 19 keys, 11 live.
 
 ## Work packages
 
@@ -1287,7 +1289,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-05 | doing |
+| P4 | M | ENV-05 | review |
 
 **Goal.** The spec's step 3 of the volumetric fog: each frame the light pass samples every
 froxel at a jittered point inside it and blends the result with last frame's lit volume,
@@ -1358,10 +1360,11 @@ and averages near 0; `froxel_point` at 0 is `froxel_centre`; `froxel_coord` of e
 centre is its index (within 1e-3) and None behind the eye or past the far plane;
 `temporal_blend` keeps 90% of history, takes `current` alone without history, and rejects a
 change of extinction or brightness past the ratio. GPU (lavapipe, `tests/fog.rs`):
-`temporal_off_is_env05_bit_for_bit` (two frames with the setting off give the lit volume a frame
-of ENV-05's would, bit for bit, and the twin test's values);
+`temporal_off_reads_no_history` (with the setting off the jitter is 0, nothing is blended, two
+frames give the same lit volume bit for bit, and it is the twin's at the froxels' centres);
 `a_still_scene_converges_to_the_twins_average` (40 frames of a still camera: every lit froxel
-within 1% of the twin's exponential average of `lit_point` at each frame's jittered point);
+within 1% of the twin's exponential average of `lit_point` at each frame's jittered point, with
+the history rounded to halves as the GPU keeps it);
 `a_turning_camera_rejects_what_left_the_grid` (a camera turned between frames: froxels whose
 centre was outside last frame's grid are this frame's sample alone, bit for bit, and the rest
 are blended); `a_camera_cut_drops_the_history` (`Renderer::reset_history` between frames: no
@@ -1378,6 +1381,55 @@ eight loads a froxel. Rejection is by grid, cut and a ratio of the froxel's own 
 neighbourhood clamp. Nothing in the simulation reads the fog.
 
 **Spec.** What to build 5; "Volumetric fog" (step 3); the test table's "Temporal" row.
+
+**Built (review).** As above. `fog.rs`: `fog_jitter`, `FroxelGrid::froxel_point` and
+`froxel_coord`, `temporal_blend` and the constants (`FOG_JITTER_FRAMES` 16,
+`FOG_HISTORY_WEIGHT` 0.9, `FOG_REJECT_RATIO` 8, `FOG_REJECT_FLOOR` 1e-4). `fog_gpu.rs`: the
+uniform's temporal block (176 bytes now), `fog_froxel_point_at`, `fog_reproject`,
+`fog_history_at`, `fog_temporal_blend` and the history bindings (5 and 6, with 2-layer stand-ins
+while off). `feature.rs`: the history pair `env.fog_history`, `FogOutputs::jitter` and
+`history`. `r.env.fog_temporal` is live. ENV-05's, ENV-06's and ENV-15's GPU tests now turn it
+off, since they compare against the froxels' centres; they pass unchanged otherwise. With it off
+the lit and integrated volumes were compared with the previous code's over three frames of the
+twin test's scene on lavapipe: identical bytes.
+
+Provisional on: the module owner's review of the choices below.
+
+Choices:
+- The history is a render-graph history pair, not textures the fog owns, so a camera cut, a
+  resize or a skipped frame drops it with TAA's, and no renderer change was needed. Pairs are
+  2D, so the history is a 2D array with a layer a slice; the light pass filters it itself with
+  eight loads, which also lets the twin match it. The far distance is not in the pair's
+  description, so the fog drops the history itself the frame a new grid is made.
+- The froxel's centre, not its jittered point, is reprojected, so a still camera reads its own
+  froxel and the history is not smeared across neighbours each frame.
+- Last frame's camera is the renderer's `prev_view_proj`, which it makes relative to this
+  frame's scene origin; an origin shift needs no rejection of its own.
+- Rejection by a ratio of the froxel's own extinction and summed light (8 times either way),
+  without a neighbourhood clamp: the jitter itself moves a sample across a shaft's edge, so a
+  tight clamp would reject exactly where the history earns its keep. At 8, a shaft's edge blends
+  where the sun's in-scatter is under about 7 times the ambient's, and a dense volume switched on
+  over thin fog is rejected.
+- Halton bases 2, 3 and 5 over 16 frames, starting at index 1; the base-5 axis averages -0.06
+  froxels over the cycle.
+- On by default and from Medium up; Low keeps ENV-05's volume and saves the history's two
+  volumes a view.
+
+Still open:
+- No neighbourhood clamp, so a light that dims by less than 8 times in a frame fades over about
+  ten frames.
+- Where the sun's in-scatter is more than about 7 times the ambient's (a bright shaft in a dark
+  room), a sample that crosses the shaft's edge rejects the history, and that edge stays as
+  coarse as ENV-05's. A ratio on the extinction alone, or a per-light test, would keep it; the
+  module owner should pick.
+- The material volumes' inject stage samples the jittered point too; a material that varies
+  faster than a froxel is supersampled the same way.
+
+Person checks:
+- The spec's "Temporal" test row (no visible ghost trails under a 300 km/h camera, at most 2% of
+  pixels flagged) needs a real scene and GPU; not measured here.
+- The fog budget (0.6 ms, hard 0.9 ms) on the reference GPU with the history's read and write.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-18 VFX smoke in the fog
 

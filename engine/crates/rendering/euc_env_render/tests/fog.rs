@@ -1,16 +1,16 @@
 //! GPU tests of the volumetric fog (ENV-05) on whatever adapter is present (lavapipe in CI).
 //! The lit froxels and the integrated volume are read back and compared with the CPU twin in
 //! `euc_env_render::fog`; the composite with the closed form of a uniform medium; a sealed
-//! room with lighting's cascades and probes for leaks. Each test returns early without an
-//! adapter.
+//! room with lighting's cascades and probes for leaks; the temporal fog (ENV-17) with the twin's
+//! jitter, reprojection and blend. Each test returns early without an adapter.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use euc_env_render::{
-    integrate_column, lit_point, medium_at, medium_at_with, AtmosphereSky, EnvironmentFeature,
-    EnvironmentHandle, FogMedia, FogPoint, FogSettings, FogShape, FogVolume, FroxelGrid, Medium,
-    SkyInputs,
+    integrate_column, lit_point, medium_at, medium_at_with, temporal_blend, AtmosphereSky,
+    EnvironmentFeature, EnvironmentHandle, FogMedia, FogPoint, FogSettings, FogShape, FogVolume,
+    FroxelGrid, Medium, SkyInputs, FOG_JITTER_FRAMES,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, ProbeVolume, SkyLight};
 use euc_materials::{
@@ -204,7 +204,7 @@ impl Rig {
             .upload(&device, &MeshData::cube(0.5))
             .expect("mesh");
         let cube = r.scene_mut().meshes_mut().single(mesh).expect("geometry");
-        Some(Self {
+        let mut rig = Self {
             r,
             light,
             env: handle,
@@ -212,7 +212,11 @@ impl Rig {
             grab,
             cube,
             materials: runtime,
-        })
+        };
+        // ENV-05's and ENV-15's tests sample the froxels' centres; the temporal tests (ENV-17)
+        // turn it back on.
+        rig.set("r.env.fog_temporal", SettingValue::Bool(false));
+        Some(rig)
     }
 
     /// A Volume-domain material instance of `graph`.
@@ -927,4 +931,277 @@ fn volumes_without_materials_are_unchanged() {
     lit_of(&mut rig, vec![test_volume(), ball]);
     assert!(rig.env.fog_material_dispatches() > 0);
     assert_eq!(lit_of(&mut rig, vec![test_volume()]), want);
+}
+
+// ENV-17: temporal fog.
+
+/// `x` rounded to the nearest half, as the history's `Rgba16Float` keeps it (normal range).
+fn half(x: f32) -> f32 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let bits = x.to_bits();
+    f32::from_bits((bits + 0x0fff + ((bits >> 13) & 1)) & !0x1fff)
+}
+
+/// A temporal rig: [`Rig::new`] with `r.env.fog_temporal` on, the small grid, the test
+/// medium and light, a floor.
+fn temporal_rig(volumes: Vec<FogVolume>) -> Option<(Rig, FroxelGrid)> {
+    let mut rig = Rig::new(false, false)?;
+    rig.set("r.env.fog_temporal", SettingValue::Bool(true));
+    let grid = small_grid(&mut rig);
+    rig.env.set_fog_media(Some(test_media()));
+    rig.env.set_fog_volumes(volumes);
+    rig.env.set_fog(FogSettings {
+        enabled: false,
+        ..FogSettings::default()
+    });
+    *rig.light.lock().unwrap() = Some(test_light());
+    rig.add_box(Vec3::new(0.0, -0.5, -100.0), Vec3::new(400.0, 1.0, 400.0));
+    Some((rig, grid))
+}
+
+/// The twin's lit froxel `f` of `view` at `jitter`: `lit_point` of the medium there.
+fn twin_froxel(
+    view: &View,
+    grid: &FroxelGrid,
+    volumes: &[FogVolume],
+    f: [u32; 3],
+    jitter: [f32; 3],
+) -> [f32; 4] {
+    let light = test_light();
+    let sun = light.directional[0];
+    let ambient = [0, 1, 2].map(|i| 0.5 * (light.sky_up[i] + light.sky_down[i]));
+    let local = grid.froxel_point(view, 0.1, f, jitter);
+    let medium = medium_at(&test_media(), volumes, view.position.offset(local));
+    let lit = lit_point(
+        &medium,
+        Some((sun.direction, sun.color)),
+        ambient,
+        test_media().anisotropy,
+        local.normalize_or_zero() * -1.0,
+    );
+    [
+        lit.scattering[0],
+        lit.scattering[1],
+        lit.scattering[2],
+        lit.extinction,
+    ]
+}
+
+/// `volume` (slice-major, as `read_volume` returns it) at continuous froxel coordinates,
+/// filtered as `fog_history_at` filters it.
+fn trilinear(volume: &[Vec<[f32; 4]>], grid: &FroxelGrid, f: [f32; 3]) -> [f32; 4] {
+    let top = grid.size.map(|n| n as f32 - 1.0);
+    let c = [0, 1, 2].map(|a| f[a].clamp(0.0, top[a]));
+    let i0 = c.map(|v| v.floor() as u32);
+    let t = [0, 1, 2].map(|a| c[a] - i0[a] as f32);
+    let i1 = [0, 1, 2].map(|a| (i0[a] + 1).min(grid.size[a] - 1));
+    let mut out = [0.0f32; 4];
+    for corner in 0..8u32 {
+        let pick = |a: usize| corner & (1 << a) != 0;
+        let i = [0, 1, 2].map(|a| if pick(a) { i1[a] } else { i0[a] });
+        let w = (0..3)
+            .map(|a| if pick(a) { t[a] } else { 1.0 - t[a] })
+            .product::<f32>();
+        let v = volume[i[2] as usize][(i[1] * grid.size[0] + i[0]) as usize];
+        for k in 0..4 {
+            out[k] += w * v[k];
+        }
+    }
+    out
+}
+
+fn assert_froxel(got: [f32; 4], want: [f32; 4], what: &str) {
+    assert!(
+        close(got[3], want[3], 0.01, 1e-4),
+        "{what}: extinction {got:?} vs {want:?}"
+    );
+    for c in 0..3 {
+        assert!(
+            close(got[c], want[c], 0.01, 1e-3),
+            "{what}: scattering {c} {got:?} vs {want:?}"
+        );
+    }
+}
+
+fn froxels(grid: &FroxelGrid) -> impl Iterator<Item = [u32; 3]> + '_ {
+    let [nx, ny, nz] = grid.size;
+    (0..nz).flat_map(move |z| (0..ny).flat_map(move |y| (0..nx).map(move |x| [x, y, z])))
+}
+
+fn lit_at(volume: &[Vec<[f32; 4]>], grid: &FroxelGrid, [x, y, z]: [u32; 3]) -> [f32; 4] {
+    volume[z as usize][(y * grid.size[0] + x) as usize]
+}
+
+#[test]
+fn temporal_off_reads_no_history() {
+    let Some((mut rig, grid)) = temporal_rig(vec![test_volume()]) else {
+        return;
+    };
+    rig.set("r.env.fog_temporal", SettingValue::Bool(false));
+    let view = camera(at(0.0, 3.0, 0.0), at(0.2, 2.5, -1.0));
+    let mut volumes = Vec::new();
+    for _ in 0..2 {
+        rig.frame(std::slice::from_ref(&view));
+        let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+        assert_eq!(out.jitter, [0.0; 3]);
+        assert!(!out.history);
+        volumes.push(rig.read_volume(out.lit_media, &grid));
+    }
+    // The centres, the same two frames running, and the twin's (ENV-05's test holds the rest).
+    let bits = |v: &Vec<Vec<[f32; 4]>>| -> Vec<u32> {
+        v.iter().flatten().flatten().map(|f| f.to_bits()).collect()
+    };
+    assert_eq!(bits(&volumes[0]), bits(&volumes[1]));
+    for f in froxels(&grid) {
+        let want = twin_froxel(&view, &grid, &[test_volume()], f, [0.0; 3]);
+        assert_froxel(lit_at(&volumes[1], &grid, f), want, &format!("{f:?}"));
+    }
+}
+
+#[test]
+fn a_still_scene_converges_to_the_twins_average() {
+    let volumes = vec![test_volume()];
+    let Some((mut rig, grid)) = temporal_rig(volumes.clone()) else {
+        return;
+    };
+    let view = camera(at(0.0, 3.0, 0.0), at(0.2, 2.5, -1.0));
+    let mut twin: Vec<Option<[f32; 4]>> = vec![None; grid.froxels() as usize];
+    let mut jitters = Vec::new();
+    const FRAMES: usize = 40;
+    for frame in 0..FRAMES {
+        rig.frame(std::slice::from_ref(&view));
+        let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+        assert_eq!(out.history, frame > 0, "frame {frame}");
+        jitters.push(out.jitter);
+        for (k, f) in froxels(&grid).enumerate() {
+            let current = twin_froxel(&view, &grid, &volumes, f, out.jitter);
+            let history = if out.history { twin[k] } else { None };
+            twin[k] = Some(temporal_blend(current, history).map(half));
+        }
+    }
+    // Every frame of the sequence was used, each once a cycle.
+    jitters.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    jitters.dedup();
+    assert_eq!(jitters.len(), FOG_JITTER_FRAMES as usize);
+    assert!(jitters.iter().all(|j| *j != [0.0; 3]));
+    let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+    let lit = rig.read_volume(out.lit_media, &grid);
+    let mut moved = 0;
+    for (k, f) in froxels(&grid).enumerate() {
+        let want = twin[k].expect("twin");
+        let got = lit_at(&lit, &grid, f);
+        assert_froxel(got, want, &format!("{f:?}"));
+        // The history is doing work: the result is not this frame's sample.
+        let alone = twin_froxel(&view, &grid, &volumes, f, out.jitter);
+        moved += usize::from(!close(got[3], alone[3], 0.01, 1e-4));
+    }
+    assert!(
+        moved > 16,
+        "only {moved} froxels differ from one frame's sample"
+    );
+}
+
+#[test]
+fn a_turning_camera_rejects_what_left_the_grid() {
+    let volumes = vec![test_volume()];
+    let Some((mut rig, grid)) = temporal_rig(volumes.clone()) else {
+        return;
+    };
+    let eye = at(0.0, 3.0, 0.0);
+    let before = camera(eye, at(0.0, 2.5, -1.0));
+    rig.frame(std::slice::from_ref(&before));
+    let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+    let history = rig.read_volume(out.lit_media, &grid);
+    // A quarter turn of the field of view to the right.
+    let after = camera(eye, at(0.3, 2.5, -1.0));
+    rig.frame(std::slice::from_ref(&after));
+    let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+    assert!(out.history);
+    let lit = rig.read_volume(out.lit_media, &grid);
+    let (mut rejected, mut blended) = (0, 0);
+    for f in froxels(&grid) {
+        let current = twin_froxel(&after, &grid, &volumes, f, out.jitter);
+        let centre = grid.froxel_centre(&after, 0.1, f);
+        let got = lit_at(&lit, &grid, f);
+        match grid.froxel_coord(&before, centre) {
+            None => {
+                rejected += 1;
+                assert_froxel(got, current, &format!("{f:?} left the grid"));
+            }
+            Some(c) => {
+                let h = trilinear(&history, &grid, c);
+                let want = temporal_blend(current, Some(h));
+                blended += usize::from(want != current);
+                assert_froxel(got, want, &format!("{f:?} from {c:?}"));
+            }
+        }
+    }
+    assert!(
+        rejected >= 16 && blended >= 16,
+        "{rejected} rejected, {blended} blended"
+    );
+}
+
+#[test]
+fn a_camera_cut_drops_the_history() {
+    let volumes = vec![test_volume()];
+    let Some((mut rig, grid)) = temporal_rig(volumes.clone()) else {
+        return;
+    };
+    let view = camera(at(0.0, 3.0, 0.0), at(0.2, 2.5, -1.0));
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    assert!(rig.env.fog_outputs(ViewId(0)).expect("fog outputs").history);
+    rig.r.reset_history();
+    rig.frame(std::slice::from_ref(&view));
+    let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+    assert!(!out.history);
+    let lit = rig.read_volume(out.lit_media, &grid);
+    for f in froxels(&grid) {
+        let want = twin_froxel(&view, &grid, &volumes, f, out.jitter);
+        assert_froxel(lit_at(&lit, &grid, f), want, &format!("{f:?}"));
+    }
+    // A new far distance drops it too: the graph's history cannot see it.
+    rig.frame(std::slice::from_ref(&view));
+    assert!(rig.env.fog_outputs(ViewId(0)).expect("fog outputs").history);
+    rig.set("r.env.fog_far_m", SettingValue::Int(300));
+    rig.frame(std::slice::from_ref(&view));
+    assert!(!rig.env.fog_outputs(ViewId(0)).expect("fog outputs").history);
+}
+
+#[test]
+fn a_fog_volume_switched_on_is_rejected() {
+    let Some((mut rig, grid)) = temporal_rig(Vec::new()) else {
+        return;
+    };
+    let view = camera(at(0.0, 3.0, 0.0), at(0.2, 2.5, -1.0));
+    rig.frame(std::slice::from_ref(&view));
+    rig.frame(std::slice::from_ref(&view));
+    // Fifty times the layer's extinction, far past the reject ratio.
+    let dense = FogVolume {
+        extinction_per_m: 1.0,
+        falloff_m: 0.0,
+        emission: [0.0; 3],
+        ..test_volume()
+    };
+    rig.env.set_fog_volumes(vec![dense]);
+    rig.frame(std::slice::from_ref(&view));
+    let out = rig.env.fog_outputs(ViewId(0)).expect("fog outputs");
+    assert!(out.history);
+    let lit = rig.read_volume(out.lit_media, &grid);
+    let mut inside = 0;
+    for f in froxels(&grid) {
+        let centre = grid.froxel_centre(&view, 0.1, f);
+        let point = grid.froxel_point(&view, 0.1, f, out.jitter);
+        let weight = |p: Vec3| dense.weight(view.position.offset(p).relative_to(dense.centre));
+        // Inside at both the centre and this frame's point: history held no volume there.
+        if weight(centre) > 0.0 && weight(point) > 0.0 {
+            inside += 1;
+            let want = twin_froxel(&view, &grid, &[dense], f, out.jitter);
+            assert_froxel(lit_at(&lit, &grid, f), want, &format!("{f:?}"));
+        }
+    }
+    assert!(inside > 4, "only {inside} froxels in the volume");
 }

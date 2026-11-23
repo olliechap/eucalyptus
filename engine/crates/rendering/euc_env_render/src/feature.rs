@@ -40,9 +40,9 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId, ViewKind,
-    GBUFFER_DEPTH, SCENE_HDR,
+    BufferRead, BuildContext, GraphTextureDesc, InsertionPoint, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
+    ViewId, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -60,10 +60,11 @@ use crate::atmosphere_gpu::{
 use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
 use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
 use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
+use crate::fog::fog_jitter;
 use crate::fog::{FogMedia, FogVolume, FroxelGrid};
 use crate::fog_gpu::{
-    fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_UNIFORM_BYTES,
-    INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
+    fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
+    FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
 use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
@@ -110,6 +111,8 @@ const CLOUD_DISTANCE: &str = "env.cloud_distance";
 const CLOUD_DRIFT_MAX_STEP_S: f64 = 3_600.0;
 const FOG_LIT: &str = "env.fog_lit";
 const FOG_INTEGRATED: &str = "env.fog_integrated";
+/// The view's temporal fog history (ENV-17): last frame's lit volume, a layer a slice.
+const FOG_HISTORY: &str = "env.fog_history";
 /// The view's sky-view table and aerial-perspective volume in the graph.
 const SKY_VIEW_LUT: &str = "env.sky_view";
 const AERIAL_VOLUME: &str = "env.aerial";
@@ -143,6 +146,12 @@ pub struct FogOutputs {
     /// Per froxel: the light scattered toward the eye (rgb) and the transmittance (a) from
     /// the eye to the far side of the froxel's slice.
     pub integrated: Texture,
+    /// The frame's jitter in froxels ([`crate::fog_jitter`]); 0 with temporal fog off.
+    pub jitter: [f32; 3],
+    /// Whether the light pass blended last frame's history in (ENV-17): temporal fog on and
+    /// the history usable (not the view's first frame, after a camera cut, a resize, a skipped
+    /// frame or a change of `r.env.fog_far_m`).
+    pub history: bool,
 }
 
 /// A view's clouds (ENV-06), at `1 / r.env.cloud_res_div` of its size.
@@ -760,6 +769,9 @@ struct FogView {
     uniform: Buffer,
     /// The material volumes' medium per froxel, made the first frame one draws.
     media_acc: Option<Buffer>,
+    /// False until the view has built one frame with this grid, so a new far distance (which
+    /// the graph's history does not see) drops the history.
+    built: bool,
 }
 
 /// The volumetric fog as prepared for this frame.
@@ -773,6 +785,8 @@ struct FrameFog {
     far_m: f32,
     /// 0, or the fog debug view's code (1 media, 2 in-scatter).
     debug: f32,
+    /// `r.env.fog_temporal` (ENV-17).
+    temporal: bool,
 }
 
 /// The sky and height fog on the GPU: the analytic sky, or the physically based atmosphere
@@ -1538,6 +1552,7 @@ impl EnvironmentFeature {
                             BufferUsage::UNIFORM | BufferUsage::COPY_DST,
                         ))?,
                         media_acc: None,
+                        built: false,
                     })
                 })();
                 let Ok(made) = made else { return };
@@ -1545,6 +1560,7 @@ impl EnvironmentFeature {
             }
         };
         let (lit, integrated, uniform) = (fog_view.lit, fog_view.integrated, fog_view.uniform);
+        let fresh = !fog_view.built;
         let near_m = match view.projection {
             Projection::Perspective { near, .. } => near,
             _ => 0.0,
@@ -1598,6 +1614,17 @@ impl EnvironmentFeature {
             let at = k * INJECT_TARGET_STRIDE as usize;
             target_bytes[at..at + 32].copy_from_slice(&inject_target_bytes(*index, *lo, *hi));
         }
+        // Temporal fog (ENV-17): this frame's jitter and the view's history pair, a layer a
+        // slice.
+        let temporal = frame.temporal.then(|| fog_jitter(ctx.frame));
+        let history = temporal.map(|_| {
+            let mut desc = GraphTextureDesc::new(grid.size[0], grid.size[1], FOG_FORMAT);
+            desc.layers = grid.size[2] as u16;
+            graph.history_texture(view.id, FOG_HISTORY, desc)
+        });
+        if let Some(v) = self.fog_views.get_mut(&view.id) {
+            v.built = true;
+        }
         {
             let mut s = self.shared.lock();
             s.fog_frames += 1;
@@ -1607,6 +1634,8 @@ impl EnvironmentFeature {
                     grid,
                     lit_media: lit,
                     integrated,
+                    jitter: temporal.unwrap_or([0.0; 3]),
+                    history: false,
                 },
             );
         }
@@ -1620,6 +1649,7 @@ impl EnvironmentFeature {
             near_m,
             self.frame_clouds.as_ref().map(|c| &c.occlusion),
             material_mask,
+            temporal,
         );
         let occlusion = self
             .frame_clouds
@@ -1640,6 +1670,8 @@ impl EnvironmentFeature {
             gpu.inject_targets,
         );
         let media = media_acc.unwrap_or(gpu.no_media);
+        let (no_history, no_history_out) = (gpu.no_history, gpu.no_history_out);
+        let view_id = view.id;
         let shared = self.shared.clone();
         let name = format!("view{}/{FOG_LIGHT_PASS}", view.id.0);
         graph.add_pass(
@@ -1651,12 +1683,34 @@ impl EnvironmentFeature {
                 let out = pass
                     .texture(FOG_LIT)
                     .map(|t| pass.write_texture(t, TextureWrite::Storage));
+                let history = history.map(|h| {
+                    (
+                        pass.read_texture(h.previous, TextureRead::Sampled),
+                        pass.write_texture(h.current, TextureWrite::Storage),
+                    )
+                });
+                let mut bytes = bytes;
                 Box::new(move |ctx| {
                     let (Some(out), Some(view_uniforms)) =
                         (out.and_then(|t| ctx.texture(t)), ctx.view_uniforms())
                     else {
                         return;
                     };
+                    let (history_in, history_out, blend) = match history {
+                        Some((previous, current)) => {
+                            let (Some(p), Some(c)) = (ctx.texture(previous), ctx.texture(current))
+                            else {
+                                return;
+                            };
+                            (p, c, !fresh && ctx.resources.history_valid(previous))
+                        }
+                        None => (no_history, no_history_out, false),
+                    };
+                    let at = FOG_HISTORY_FLAG_OFFSET;
+                    bytes[at..at + 4].copy_from_slice(&u32::from(blend).to_le_bytes());
+                    if let Some(o) = shared.lock().fog_outputs.get_mut(&view_id) {
+                        o.history = blend;
+                    }
                     ctx.encoder.update_buffer(uniform, 0, &bytes);
                     let slot = shared.lock().span(&name);
                     if let Some((pool, slot)) = slot {
@@ -1729,6 +1783,8 @@ impl EnvironmentFeature {
                                 BindingResource::Texture(out),
                                 BindingResource::Texture(occlusion),
                                 BindingResource::buffer(media),
+                                BindingResource::Texture(history_in),
+                                BindingResource::Texture(history_out),
                             ],
                         ),
                     );
@@ -2585,6 +2641,7 @@ impl RenderFeature for EnvironmentFeature {
                     slices: settings.fog_slices,
                     far_m: settings.fog_far_m,
                     debug,
+                    temporal: settings.fog_temporal,
                 });
                 // The froxel volume replaces the analytic height fog.
                 fog.enabled = false;
