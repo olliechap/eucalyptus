@@ -123,15 +123,13 @@ impl Authenticator {
             .map_err(store_status)?;
         self.charge(account, request.uri().path())?;
         request.extensions_mut().insert(Caller(account));
+        request.extensions_mut().insert(Charged);
         Ok(())
     }
 
     /// Charges a call to `path` to `account`'s bucket for it (ONLN-17).
     fn charge(&self, account: AccountId, path: &str) -> Result<(), Status> {
         let method = Method::from_path(path);
-        if method.is_some_and(|m| CHARGED_IN_HANDLER.contains(&m)) {
-            return Ok(());
-        }
         let budget = method.map_or(Budget::Write, Method::budget);
         let now_s = self.clock.now_s();
         let mut out = None;
@@ -154,8 +152,10 @@ impl Authenticator {
     }
 }
 
-/// The reads whose handlers charge the caller's read bucket themselves, under the same lock as
-/// the read (ONLN-16); the [`Authenticator`] charges every other authenticated call (ONLN-17).
+/// The reads whose handlers charge the caller's read bucket themselves (ONLN-16) when the call
+/// did not come through the [`Authenticator`]. Through it, every authenticated call is charged
+/// before its body is decoded (ONLN-17, PR #630 review S1), so a body that fails to decode or a
+/// bad id is charged too, and the handler does not charge it again.
 pub const CHARGED_IN_HANDLER: [Method; 6] = [
     Method::GetParty,
     Method::ListInvites,
@@ -229,6 +229,16 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
         Box::pin(inner.call(request))
     }
+}
+
+/// Marks a request the [`Authenticator`] has charged to its caller's budget (ONLN-17).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Charged;
+
+/// Whether the call was charged before it reached its handler: a handler-charged read charges
+/// only when it was not.
+pub(crate) fn charged<T>(request: &Request<T>) -> bool {
+    request.extensions().get::<Charged>().is_some()
 }
 
 pub(crate) fn caller<T>(request: &Request<T>) -> Result<AccountId, Status> {

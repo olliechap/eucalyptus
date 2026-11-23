@@ -1194,12 +1194,19 @@ pub fn deleting_an_invitee_changes_nothing_the_inviter_sees<H: Harness>(h: &mut 
         code(call!(h, lead, invite(AccountId(0x60e_2000)))),
         StatusCode::ResourceExhausted
     );
-    // Each leaves at its own expiry: the full party takes invites again. Read from the party,
-    // not the export: the account has used its EXPORT_BURST exports, one comes back each
-    // EXPORT_REFILL_S (ONLN-17), and a sign-in does not last that long.
+    // Each leaves at its own expiry: the party takes all MAX_PARTY_INVITES new invites, which
+    // it can only if every old slot, the three deleted invitees' included, is free. This reads
+    // the slots, not the export record: the account has used its EXPORT_BURST exports, one
+    // comes back each EXPORT_REFILL_S (ONLN-17), and a sign-in does not last that long, so
+    // the export record's expiry is not read here.
     pass(h, INVITE_LIFE_S, &mut [&mut lead]);
     for i in 0..INVITE_BURST as u128 {
         call!(h, lead, invite(AccountId(0x60e_3000 + i))).unwrap();
+    }
+    let rest = MAX_PARTY_INVITES as u128 - INVITE_BURST as u128;
+    pass(h, INVITE_REFILL_S * rest as u64, &mut [&mut lead]);
+    for i in 0..rest {
+        call!(h, lead, invite(AccountId(0x60e_4000 + i))).unwrap();
     }
     call!(h, lead, leave_party()).unwrap();
 }

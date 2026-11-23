@@ -266,7 +266,7 @@ fn admit(auth: &Authenticator, bearer: &str, path: &str) -> Result<(), tonic::St
 
 /// ONLN-17: a caller over its budget gets `ResourceExhausted` on each class, with the class's
 /// one message, while another account is served; each class runs dry on its own; the
-/// handler-charged reads and `Login` are not charged at the authenticator.
+/// handler-charged reads are charged there as reads, and `Login` is not charged.
 #[test]
 fn a_caller_over_each_budget_is_refused_while_another_is_served() {
     let store = Arc::new(session_store());
@@ -335,16 +335,118 @@ fn a_caller_over_each_budget_is_refused_while_another_is_served() {
             .code(),
         Code::ResourceExhausted
     );
-    // The handler-charged reads pass the authenticator uncharged, so they are charged once.
-    for _ in 0..READ_BURST * 2 {
-        for m in CHARGED_IN_HANDLER {
-            admit(&auth, &fresh, m.path()).unwrap();
-        }
+    // The handler-charged reads are charged at the authenticator too, before their bodies are
+    // decoded (review S1): with one read spent above, the bucket holds READ_BURST - 1 more.
+    for i in 1..READ_BURST {
+        let m = CHARGED_IN_HANDLER[i as usize % CHARGED_IN_HANDLER.len()];
+        admit(&auth, &fresh, m.path()).unwrap_or_else(|s| panic!("{m:?}: {s:?}"));
+    }
+    for m in CHARGED_IN_HANDLER {
+        assert_eq!(
+            admit(&auth, &fresh, m.path()).unwrap_err().code(),
+            Code::ResourceExhausted,
+            "{m:?}"
+        );
     }
     // `Login` is open: no account, no bucket.
     for _ in 0..WRITE_BURST * 2 {
         admit(&auth, "", Method::Login.path()).unwrap();
     }
+}
+
+/// PR #630 review S1: a call that its handler refuses before charging (a bad id, here) is
+/// still charged, because the authenticator charges it before the body is read. The review's
+/// probe: 300 `GetPresence` calls with a 3-byte id each, through the authenticator and the
+/// handler. Before the fix all 300 were `InvalidArgument` and the bucket stayed full.
+#[test]
+fn a_call_refused_in_its_handler_is_still_charged() {
+    let store = Arc::new(session_store());
+    let clock = ManualClock::at_ms(START_MS);
+    let auth = Authenticator::new(store.clone(), Arc::new(clock.clone()));
+    let social = SocialService::new(store.clone(), Arc::new(clock.clone()));
+    let (_, bearer) = signed_in(&store, "probe", clock.now_s());
+    let call = |accounts: Vec<Vec<u8>>| {
+        let mut request = http::Request::builder()
+            .uri(Method::GetPresence.path())
+            .header(http::header::AUTHORIZATION, &bearer)
+            .body(wire::GetPresenceRequest { accounts })
+            .unwrap();
+        auth.check(&mut request, &[Method::Login.path()])?;
+        common::runtime()
+            .block_on(social.get_presence(tonic::Request::from_http(request)))
+            .map(drop)
+    };
+    let codes: Vec<Code> = (0..300)
+        .map(|_| call(vec![vec![1, 2, 3]]).unwrap_err().code())
+        .collect();
+    let bad = codes
+        .iter()
+        .filter(|c| **c == Code::InvalidArgument)
+        .count();
+    assert_eq!(bad, READ_BURST as usize, "{codes:?}");
+    assert!(codes[bad..].iter().all(|c| *c == Code::ResourceExhausted));
+    // The bucket is empty: a good read is refused as well, not served.
+    assert_eq!(call(vec![]).unwrap_err().code(), Code::ResourceExhausted);
+    // A good read through both is charged once, not twice.
+    clock.advance_s(READ_REFILL_S * u64::from(READ_BURST));
+    let (_, again) = signed_in(&store, "probe", clock.now_s());
+    let mut served = 0;
+    while {
+        let mut request = http::Request::builder()
+            .uri(Method::GetPresence.path())
+            .header(http::header::AUTHORIZATION, &again)
+            .body(wire::GetPresenceRequest { accounts: vec![] })
+            .unwrap();
+        auth.check(&mut request, &[Method::Login.path()]).is_ok()
+            && common::runtime()
+                .block_on(social.get_presence(tonic::Request::from_http(request)))
+                .is_ok()
+    } {
+        served += 1;
+    }
+    assert_eq!(served, READ_BURST);
+}
+
+/// PR #630 review S1, through the served stack: a `GetPresence` whose body fails to decode
+/// is charged at the authenticator before tonic decodes it, so the bucket runs dry.
+#[test]
+fn a_body_that_fails_to_decode_is_still_charged() {
+    use tonic::codegen::Service;
+    let store = Arc::new(session_store());
+    let clock = ManualClock::at_ms(START_MS);
+    let (_, bearer) = signed_in(&store, "garbage", clock.now_s());
+    let mut social = euc_online_svc::social(store.clone(), Arc::new(clock.clone()));
+    // One gRPC frame whose 3 bytes are not a protobuf message (field 31, wire type 7).
+    let frame = vec![0, 0, 0, 0, 3, 0xff, 0xff, 0xff];
+    let codes: Vec<String> = common::runtime().block_on(async {
+        let mut codes = Vec::new();
+        for _ in 0..READ_BURST + 5 {
+            let request = http::Request::builder()
+                .method("POST")
+                .uri(Method::GetPresence.path())
+                .header(http::header::AUTHORIZATION, &bearer)
+                .header(http::header::CONTENT_TYPE, "application/grpc")
+                .body(tonic::body::Body::new(axum::body::Body::from(
+                    frame.clone(),
+                )))
+                .unwrap();
+            let response = social.call(request).await.unwrap();
+            // A refusal before the handler is a trailers-only response: the status is a header.
+            let code = response
+                .headers()
+                .get("grpc-status")
+                .map(|v| v.to_str().unwrap().to_string());
+            codes.push(code.unwrap_or_default());
+        }
+        codes
+    });
+    let exhausted = (Code::ResourceExhausted as i32).to_string();
+    let refused = codes.iter().filter(|c| **c != exhausted).count();
+    assert_eq!(refused, READ_BURST as usize, "{codes:?}");
+    assert!(
+        codes[..refused].iter().all(|c| !c.is_empty() && *c != "0"),
+        "{codes:?}"
+    );
 }
 
 /// The SDK's only steady write, its presence refresh, sits far under the write refill.
