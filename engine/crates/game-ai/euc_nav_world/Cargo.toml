@@ -1,6 +1,6 @@
 [package]
 name = "euc_nav_world"
-description = "Navigation's world adapter: nav tiles as a world partition payload kind, streamed and stitched with their cells."
+description = "Navigation's world adapter: nav tiles and lane chunks as world partition payload kinds, streamed and joined with their cells."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

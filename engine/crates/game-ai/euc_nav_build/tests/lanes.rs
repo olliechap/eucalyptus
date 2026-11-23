@@ -387,6 +387,26 @@ fn the_cook_is_identical_for_any_input_order() {
 }
 
 #[test]
+fn each_cell_cooked_with_its_neighbours_is_the_whole_cook() {
+    let cells = block();
+    let settings = LaneSettings::default();
+    let whole = cook();
+    for (i, cell) in cells.iter().enumerate() {
+        let around: Vec<LaneCellInput> = cells
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, c)| c.clone())
+            .collect();
+        let chunk = cook_lane_cell(cell, &around, &settings).unwrap();
+        let want = whole.iter().find(|c| c.key == cell.chunk).unwrap();
+        assert_eq!(chunk.encode(), want.encode(), "{:#x}", cell.chunk.0);
+    }
+    // The cell itself among the cells around it is a cell given twice.
+    assert!(cook_lane_cell(&cells[0], &cells, &settings).is_err());
+}
+
+#[test]
 fn chunks_round_trip_through_mlane() {
     for c in cook() {
         assert_eq!(LaneChunk::decode(&c.encode()).unwrap(), c);
