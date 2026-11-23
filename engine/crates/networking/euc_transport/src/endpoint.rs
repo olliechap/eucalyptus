@@ -1337,8 +1337,14 @@ impl Endpoint {
         // the budget, so neither a spoofer from another address nor a replay from the peer's
         // own address can drain it. The budget refills by arrival time, so datagrams that
         // waited out a long tick are not shed for it.
+        let replays = conn.stats.replays_rejected;
         let Some(seq) = conn.screen(header, data) else {
-            conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
+            // A sequence the window has seen is a duplicate, which networks make: it counts in
+            // `replays_rejected` only, not as malformed, which anti-cheat reads as the peer's
+            // (TRAN-20).
+            if conn.stats.replays_rejected == replays {
+                conn.stats.malformed_packets = conn.stats.malformed_packets.saturating_add(1);
+            }
             return false;
         };
         if self.role == EndpointRole::Server
@@ -2128,7 +2134,7 @@ mod tests {
         let stats = &mut server.connection_mut(sid).unwrap().stats;
         stats.replays_rejected = u32::MAX;
         stats.malformed_packets = u32::MAX;
-        // A replay fails the window: both counters would step past u32::MAX.
+        // A replay fails the window: its counter would step past u32::MAX.
         client.io.send(now, to, &datagram).unwrap();
         server.poll(now, &mut ev).unwrap();
         assert!(ev.messages.is_empty());

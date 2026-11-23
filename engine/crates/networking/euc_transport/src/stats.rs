@@ -46,6 +46,7 @@ pub struct TransportStats {
     /// Times the path MTU fell back to the floor after packets above it were lost.
     pub pmtu_fallbacks: u64,
     /// Packets for this connection that failed to parse or authenticate. Anti-cheat reads it.
+    /// A duplicate is not one: it counts in `replays_rejected` (TRAN-20).
     pub malformed_packets: u32,
     /// Packets dropped by rate limits, including datagrams shed unopened over the receive
     /// budget (`net.recv_datagrams_per_s`, TRAN-17). Anti-cheat reads it. Unauthenticated
@@ -64,7 +65,8 @@ pub struct TransportStats {
     pub bytes_received: u64,
     /// `bytes_sent` plus 28 bytes of IPv4 and UDP header per datagram.
     pub wire_bytes_sent: u64,
-    /// Duplicate or replayed packets rejected before decryption.
+    /// Duplicate or replayed packets rejected before decryption. A network duplicates datagrams
+    /// (the `cross_continent` profile does 0.1% upstream), so an honest connection counts some.
     pub replays_rejected: u32,
     /// Times congestion control cut the send ceiling.
     pub congestion_cuts: u64,

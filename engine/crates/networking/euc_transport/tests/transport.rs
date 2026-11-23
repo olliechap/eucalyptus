@@ -503,6 +503,32 @@ fn tampered_truncated_and_replayed_packets_are_rejected_and_recovered_from() {
     assert!(conn.replays_rejected > 50, "{conn:?}");
 }
 
+/// TRAN-20: the malformed packet every honest connection counted on `cross_continent` was a
+/// duplicate. The profile duplicates 0.1% of upstream datagrams; the copy fails the replay
+/// window, which counted it as malformed as well as replayed. With seed 7 the first is a
+/// keep-alive about 3.8 s in on this loopback link (tick 488 in the soaks, which send more).
+/// It counts as a replay only, so the connection is never malformed.
+#[test]
+fn a_duplicated_datagram_is_a_replay_and_not_malformed() {
+    let run = |link: NetConditioner| {
+        let mut w = connected(1, Some(link));
+        for _ in 0..1_200 {
+            w.client_conn(0).send(ChannelId(0), b"input").unwrap();
+            w.server_conn_of(1).send(ChannelId(2), b"event").unwrap();
+            w.run(16, 4);
+        }
+        w.server_conn_of(1).stats().clone()
+    };
+    let s = run(NetConditioner::profile("cross_continent").unwrap());
+    assert!(s.replays_rejected >= 1, "the profile duplicated one: {s:?}");
+    assert_eq!(s.malformed_packets, 0, "{s:?}");
+    // Without upstream duplication there is no replay to count.
+    let mut link = NetConditioner::profile("cross_continent").unwrap();
+    link.upstream.duplicate_p = 0.0;
+    let s = run(link);
+    assert_eq!((s.replays_rejected, s.malformed_packets), (0, 0), "{s:?}");
+}
+
 #[test]
 fn disconnects_carry_their_reason() {
     let mut w = connected(2, None);
