@@ -2005,6 +2005,9 @@ name = "euc_terrain_render"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_materials",
  "euc_math",
@@ -2012,6 +2015,7 @@ dependencies = [
  "euc_renderer",
  "euc_rhi",
  "euc_terrain",
+ "euc_terrain_cook",
  "euc_verify",
  "euc_world",
 ]

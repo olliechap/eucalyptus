@@ -12,6 +12,8 @@ ships = true
 
 [dependencies]
 euc_ecs = { workspace = true }
+# Persistent foliage draws as geometry's instance batches and impostors (TERR-18).
+euc_geometry = { workspace = true }
 euc_materials = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
@@ -24,6 +26,10 @@ euc_world = { workspace = true }
 # The lit golden views (TERR-15): lighting's sun and sky light, and PNG goldens with FLIP.
 euc_lighting = { workspace = true }
 euc_verify = { workspace = true }
+# The foliage gate (TERR-18): `forest_dense` cooked, and its trees' impostors baked.
+euc_geometry_build = { workspace = true }
+euc_geometry_format = { workspace = true }
+euc_terrain_cook = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
