@@ -2,3 +2,5 @@
 channel = "1.99.0"
 # llvm-tools: the packer strips shipping binaries with its llvm-objcopy (TELE-06).
 components = ["rustfmt", "clippy", "llvm-tools"]
+# The browser build (PLAT-24): `xtask ci` checks the 2D client for it.
+targets = ["wasm32-unknown-unknown"]

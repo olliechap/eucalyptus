@@ -430,12 +430,16 @@ impl Client {
                 report!("{program}: gamepads: gilrs (SDL: {e})")
             }
             (euc_platform::GamepadBackend::Gilrs, None) => report!("{program}: gamepads: gilrs"),
-            (euc_platform::GamepadBackend::Headless, Some(e)) => {
+            // A browser reads no pads yet (PLAT-25) and has no raw mouse: it says nothing of either.
+            (euc_platform::GamepadBackend::Headless, Some(e)) if !cfg!(target_arch = "wasm32") => {
                 report!("{program}: gamepads are off ({e})")
             }
-            (euc_platform::GamepadBackend::Headless, None) => {}
+            (euc_platform::GamepadBackend::Headless, _) => {}
         }
-        if let Some(e) = input.raw_mouse_error() {
+        if let Some(e) = input
+            .raw_mouse_error()
+            .filter(|_| !cfg!(target_arch = "wasm32"))
+        {
             report!("{program}: raw mouse is off ({e})");
         } else if input.raw.mouse_backend() != euc_platform::MouseBackend::Window {
             report!(
