@@ -51,10 +51,10 @@ use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{VIS_CLUSTER_STRIDE, VIS_CLUSTER_TRIANGLES};
 use euc_renderer::{
     visbuffer_active, BufferWrite, BuildContext, GpuScene, GraphBufferDesc, GraphTexture,
-    GraphTextureDesc, InsertionPoint, PassContext, PassKind, PrepareContext, RenderError,
-    Projection, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
-    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH,
-    LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, VIS_CLUSTERS, VIS_IDS,
+    GraphTextureDesc, InsertionPoint, PassContext, PassKind, PrepareContext, Projection,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
+    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE,
+    GBUFFER_DEPTH, LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -1211,6 +1211,7 @@ impl RenderFeature for CullingFeature {
             }
             (bytes, eye)
         });
+        let handing_over = handover_args.is_some();
         if two_pass {
             let late = DRAW_BINS as u64 * capacity as u64;
             let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
@@ -1502,7 +1503,7 @@ impl RenderFeature for CullingFeature {
         {
             let cull = MeshletCull {
                 threshold_px: self.threshold_px,
-                impostors: handover_args.is_some(),
+                impostors: handing_over,
                 data: cull_data,
                 dummy_data: dummy_cull_data,
                 lod_handoff: instance_vis && meshlet_slots.is_some(),

@@ -372,7 +372,9 @@ impl InstanceCullData {
     /// Whether a main perspective view `distance` metres away draws the instance as its
     /// impostor (where its geometry has one): in range and at or past the impostor distance.
     pub fn draws_impostor(&self, distance: f32) -> bool {
-        self.in_range(distance) && self.imposter_distance > 0.0 && distance >= self.imposter_distance
+        self.in_range(distance)
+            && self.imposter_distance > 0.0
+            && distance >= self.imposter_distance
     }
 
     /// Whether a main perspective view `distance` metres away draws the instance as its mesh:
@@ -508,8 +510,11 @@ impl InstanceCulling {
         let mut bytes = vec![0u8; capacity * 16 + geometries.div_ceil(4).max(1) * 16];
         let mut table = self.lock();
         // Which geometry each slot draws, only when some instance can switch.
-        let switching =
-            !map.is_empty() && table.by_instance.values().any(|d| d.imposter_distance > 0.0);
+        let switching = !map.is_empty()
+            && table
+                .by_instance
+                .values()
+                .any(|d| d.imposter_distance > 0.0);
         let mut geometry_of = Vec::new();
         if switching {
             geometry_of = vec![None; scene.capacity() as usize];
@@ -780,10 +785,16 @@ mod tests {
     fn an_instance_is_drawn_as_its_mesh_or_its_impostor_never_both() {
         let d = InstanceCullData::new(0.0, 500.0).with_impostor(100.0);
         for distance in [0.0, 99.9, 100.0, 100.1, 499.9] {
-            assert!(d.draws_mesh(distance) != d.draws_impostor(distance), "{distance}");
+            assert!(
+                d.draws_mesh(distance) != d.draws_impostor(distance),
+                "{distance}"
+            );
         }
         assert!(d.draws_mesh(99.9) && d.draws_impostor(100.0));
-        assert!(!d.draws_mesh(500.0) && !d.draws_impostor(500.0), "out of range");
+        assert!(
+            !d.draws_mesh(500.0) && !d.draws_impostor(500.0),
+            "out of range"
+        );
         let mesh_only = InstanceCullData::new(0.0, 500.0);
         assert!(mesh_only.draws_mesh(400.0) && !mesh_only.draws_impostor(400.0));
         assert!(d.with_impostor(-1.0).check().is_err());
@@ -792,7 +803,9 @@ mod tests {
 
     #[test]
     fn cull_data_packs_to_sixteen_bytes() {
-        let bytes = InstanceCullData::new(0.5, 80.0).with_impostor(40.0).to_bytes();
+        let bytes = InstanceCullData::new(0.5, 80.0)
+            .with_impostor(40.0)
+            .to_bytes();
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0.5);
         assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 80.0);
         assert_eq!(f32::from_le_bytes(bytes[12..16].try_into().unwrap()), 40.0);

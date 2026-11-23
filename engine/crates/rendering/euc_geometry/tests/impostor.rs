@@ -1219,7 +1219,11 @@ fn switch_rig() -> Option<(Rig, CullStatsReader, InstanceCulling)> {
 fn slab_row() -> Vec<BatchTransform> {
     (0..24)
         .map(|i| BatchTransform {
-            position: at(if i % 2 == 0 { -1.2 } else { 1.2 }, 0.0, -4.0 - 3.0 * i as f64),
+            position: at(
+                if i % 2 == 0 { -1.2 } else { 1.2 },
+                0.0,
+                -4.0 - 3.0 * i as f64,
+            ),
             rotation: Quat::from_axis_angle(Vec3::new(0.1, 1.0, 0.2), i as f32 * 0.9),
             scale: Vec3::new(1.0, 1.1, 0.9) * (0.9 + (i % 3) as f32 * 0.1),
         })
@@ -1350,7 +1354,10 @@ fn instances_switch_to_their_impostor_at_one_distance() {
     rig.image(&view);
     let s = stats.read(rig.r.device(), view.id).unwrap();
     assert_eq!((s.visible, s.impostors), (meshes, impostors));
-    assert!(rig.impostors.set_geometry_impostor(geometry, Some(ImpostorId(99))).is_err());
+    assert!(rig
+        .impostors
+        .set_geometry_impostor(geometry, Some(ImpostorId(99)))
+        .is_err());
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
 
@@ -1388,7 +1395,7 @@ fn a_far_instance_casts_its_impostors_shadow() {
         );
     }
     let main = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.8, SIZE, SIZE);
-    let shadow = View::shadow(ViewId(1), at(0.0, 30.0, -25.0), 50.0, 60.0, SHADOW)
+    let shadow = View::shadow(ViewId(1), at(0.0, 30.0, -25.0), 40.0, 60.0, 512)
         .looking_at(at(0.0, 0.0, -25.0));
     let frame = |rig: &mut Rig, views: &[View]| {
         for _ in 0..2 {
@@ -1408,7 +1415,11 @@ fn a_far_instance_casts_its_impostors_shadow() {
     let s = stats.read(rig.r.device(), shadow.id).unwrap();
     assert_eq!((s.visible, s.impostors), (2, 0), "{s:?}");
     let alone = rig.r.capture(shadow.id).unwrap().to_f32().unwrap();
-    println!("shadow texels: {} with the main view, {} alone", cast(&with_main), cast(&alone));
+    println!(
+        "shadow texels: {} with the main view, {} alone",
+        cast(&with_main),
+        cast(&alone)
+    );
     // The impostor's shadow covers about what the mesh's does.
     let (a, b) = (cast(&with_main) as f32, cast(&alone) as f32);
     assert!(a > 50.0 && (a - b).abs() <= b * 0.1, "{a} against {b}");

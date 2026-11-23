@@ -1817,6 +1817,48 @@ pub struct FoliageCounters { /* - impostor_groups, impostor_placements, groups_s
 the binding counts stay within 16 for the plain cull; a frozen or orthographic view still draws
 meshes; foliage needs no CPU groups.
 
+**Built (review).** As the Steps above. Measured on lavapipe: a row of 24 turned, scaled slabs
+switching at 30 m is drawn as 9 meshes and 15 impostors, exactly the CPU twin's split, and the
+image is identical (IoU 1.0000, mean difference 0.000 over 5,479 pixels) to meshes to 30 m plus
+the CPU path's ranged impostors from 30 m; in a shadow view with the main view the near slab
+casts its mesh and the far its impostor (312 texels against 288 for both meshes alone). The
+foliage block's views at 100 m, 200 m and 4,000 m draw every instance in range once, as mesh or
+impostor, exactly as the twin says.
+- Provisional on: GEOM-23 (review), and through it GEOM-22 (review).
+- **Split.** The cross-fade is GEOM-25 (above): its mesh side is the renderer's and the
+  materials' shaders.
+- **The impostor distance is a cull data float** (the former pad), and the spec's
+  `IMPOSTER_ALLOWED` is "the geometry has an impostor": no flag word, no larger per-slot entry.
+- **The geometry's impostor rides in the cull data buffer** (one word per geometry after the
+  slots), and the instances that can switch fix each impostor's run when the buffer is written
+  (only when slots, geometries, the table or the map change), so the cull needs one more binding,
+  not three, and nothing per frame on the CPU. The plain cull is at 16 storage buffers (still
+  within D3D12 tiers 1 and 2), the `visbuffer` variant at 19.
+- **Shadow views switch from the frame's first main perspective view.** A shadow view has no
+  camera of its own to measure from; without a main view it keeps every caster's mesh. With
+  several main views (split screen) the first decides.
+- **Handed-over instances are tested against last frame's HZB but have no late pass**, as
+  GEOM-23's placements; they write no draw entry and no visibility-buffer record, and the
+  meshlet cull leaves them, so each instance is drawn once.
+- **The impostor feature reads the slot's transform** and takes it apart into rotation and scale
+  in the vertex stage, so the GPU scene stays the one source of where an instance stands.
+- **Frozen and orthographic views draw meshes**, and `geo.imposters` off makes the cull hand
+  nothing over (the impostor feature tells the shared table), so turning impostors off never
+  leaves holes.
+- **Foliage (TERR-18) switched**: no CPU impostor groups, keys, scope or per-frame group test;
+  `foliage_ranges` is `foliage_cull`, and `FoliageCounters` counts `impostor_instances`.
+
+Still open:
+- GEOM-25, the cross-fade.
+- A shadow view over the foliage block crashes lavapipe (a segmentation fault in its compiled
+  shader code); it does on `main` before this WP too, with impostors off.
+  `far_trees_cast_their_impostors_shadow` is ignored for it.
+- Person check: run `tests/impostor.rs` and `euc_terrain_render`'s ignored
+  `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+- Person check: `VIS_CULL_STORAGE_BUFFERS` moves from 18 to 19 (the plain cull from 15 to 16);
+  confirm no target adapter reports exactly 18 storage buffers per stage.
+- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
 ### GEOM-25 The mesh and impostor cross-fade
 
 | Milestone | Size | Depends on | Status |

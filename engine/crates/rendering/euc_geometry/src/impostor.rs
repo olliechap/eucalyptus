@@ -54,10 +54,10 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GeometryId, GraphBufferDesc, InsertionPoint, Mat4Ext, PassKind,
-    PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
-    UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
-    SHADOW_SLOPE_BIAS,
+    BufferRead, BufferWrite, BuildContext, GeometryId, GraphBufferDesc, InsertionPoint, Mat4Ext,
+    PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse,
+    TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH,
+    SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,

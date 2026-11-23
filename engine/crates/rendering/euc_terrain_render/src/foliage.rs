@@ -176,7 +176,6 @@ struct TypeDraw {
 /// One drawn cell.
 struct CellDraw {
     generation: u64,
-    data: Arc<FoliageCellData>,
     types: Vec<TypeDraw>,
     undrawn: u64,
 }
@@ -356,7 +355,6 @@ impl FoliageFeature {
             cell,
             CellDraw {
                 generation,
-                data,
                 types,
                 undrawn,
             },
@@ -471,7 +469,10 @@ mod tests {
             assert_eq!((data.max_distance, data.imposter_distance), (cull, 400.0));
             // Exactly one of the two at every distance to the cull distance.
             for d in [0.0, 399.9, 400.0, 400.1, 1000.0, 1499.9] {
-                assert!(data.draws_mesh(d) != data.draws_impostor(d), "{cull}: {d} m");
+                assert!(
+                    data.draws_mesh(d) != data.draws_impostor(d),
+                    "{cull}: {d} m"
+                );
                 assert_eq!(data.draws_impostor(d), d >= 400.0, "{cull}: {d} m");
             }
             if cull > 0.0 {
@@ -491,7 +492,10 @@ mod tests {
             foliage_cull(&draw(true, 300.0), 400.0),
             InstanceCullData::new(0.0, 300.0)
         );
-        assert_eq!(foliage_cull(&draw(false, 0.0), 400.0), InstanceCullData::NONE);
+        assert_eq!(
+            foliage_cull(&draw(false, 0.0), 400.0),
+            InstanceCullData::NONE
+        );
         // From a type: its cull distance and shadows.
         let mut ty = FoliageType::new("fern", FoliageTier::Persistent, 0.8);
         ty.cull_distance_m = 120.0;

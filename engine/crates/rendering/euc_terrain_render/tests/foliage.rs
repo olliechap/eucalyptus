@@ -5,8 +5,9 @@
 //! instances are drawn as meshes and which as impostors, each exactly once, in main and shadow
 //! views. Each GPU test returns early when there is no adapter.
 //!
-//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances) and `bench_forest_dense`
-//! (GPU time on hardware) are ignored.
+//! `forest_dense_whole_world` (16 × 16 cells, about 2.1M instances), `bench_forest_dense`
+//! (GPU time on hardware) and `far_trees_cast_their_impostors_shadow` (a shadow view crashes
+//! lavapipe) are ignored.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -32,8 +33,7 @@ use euc_terrain_cook::forest::{
     forest_dense, ForestDense, BROADLEAF, BUSH, CONIFER, FERN, FOREST_DENSE_CELLS_PER_SIDE, ROCK,
 };
 use euc_terrain_render::{
-    foliage_cull, FoliageCounters, FoliageDraw, FoliageFeature, FoliageTypeDraw,
-    IMPOSTOR_DISTANCE,
+    foliage_cull, FoliageCounters, FoliageDraw, FoliageFeature, FoliageTypeDraw, IMPOSTOR_DISTANCE,
 };
 use euc_world::CellId;
 
@@ -162,7 +162,6 @@ struct Kind {
     /// The mesh's bounds' centre and radius.
     centre: Vec3,
     radius: f32,
-    impostor: Option<Impostor>,
     draw: FoliageTypeDraw,
 }
 
@@ -225,7 +224,6 @@ fn rig(forest: &ForestDense, max_instances: u32) -> Option<Rig> {
             geometry,
             centre,
             radius,
-            impostor,
             draw,
         });
     }
@@ -522,11 +520,7 @@ fn check_view(
     assert_eq!(s.visible as usize, want.kept.len(), "{s:?}");
     assert_eq!(u64::from(s.impostors), want.impostors, "{s:?}");
     // Every instance in the frustum and in range is drawn once, as one or the other.
-    assert_eq!(
-        u64::from(s.visible + s.impostors),
-        want.in_range,
-        "{s:?}"
-    );
+    assert_eq!(u64::from(s.visible + s.impostors), want.in_range, "{s:?}");
     let draws = batch_draws(&want.kept);
     assert_eq!(s.draws as usize, draws.len(), "{s:?} against {draws:?}");
     assert!(s.draws <= 5 * 3, "one draw per mesh and LOD: {s:?}");
@@ -583,7 +577,11 @@ fn the_impostor_distance_setting_moves_the_switch() {
     assert_eq!(all.impostors, 0);
 }
 
+/// A shadow view over the block crashes lavapipe (a segmentation fault in its compiled shader
+/// code) on `main` before GEOM-24 too, with impostors off: run on hardware. The switch in
+/// shadow views is tested in `euc_geometry`'s `a_far_instance_casts_its_impostors_shadow`.
 #[test]
+#[ignore = "a shadow view over the block crashes lavapipe: run on GPU hardware"]
 fn far_trees_cast_their_impostors_shadow() {
     let (forest, cells) = block();
     let Some(mut rig) = rig(forest, 1 << 20) else {

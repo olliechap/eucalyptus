@@ -952,8 +952,12 @@ fn a_meshlet_instance_past_its_impostor_distance_is_handed_over() {
         ..ImpostorSettings::default()
     };
     let bake = ImpostorBake::new(&bake_mesh, &[BakeMaterial::default()], &settings).unwrap();
-    let frames = (0..bake.frame_count()).map(|i| bake.render_frame(i)).collect();
-    let kind = impostors.register(bake.assemble(frames).unwrap().0).unwrap();
+    let frames = (0..bake.frame_count())
+        .map(|i| bake.render_frame(i))
+        .collect();
+    let kind = impostors
+        .register(bake.assemble(frames).unwrap().0)
+        .unwrap();
     impostors.set_geometry_impostor(sphere, Some(kind)).unwrap();
     let scene = rig.r.scene_mut();
     let near = scene
