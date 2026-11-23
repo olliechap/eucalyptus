@@ -29,10 +29,11 @@ use euc_ecs::{EcsError, Entity, EntityGuid, Event, World};
 use euc_reflect::Value;
 
 use super::instances::{plan_run, step_runs};
+use super::parsed::{parse_payloads, Parsed};
 use super::persist::PersistShared;
 use super::{Activation, ActivationCounters, LiveCell};
-use crate::entities::{parse_entities, EntityPayload, ENTITIES_KIND};
-use crate::instance::{LevelPayload, INSTANCES_KIND, LEVEL_KIND};
+use crate::entities::{EntityPayload, ENTITIES_KIND};
+use crate::instance::INSTANCES_KIND;
 use crate::{
     payload_kind_hash, ActivationBudget, CellId, DataLayerId, LoadedPayload, StepProgress,
     WorldError,
@@ -69,6 +70,9 @@ pub(super) struct LiveLayer {
     next: (usize, usize),
     /// Registry indices of the kinds that were given a payload of this layer.
     pub(super) kinds: Vec<usize>,
+    /// The layer's entity and level payloads, parsed once when it was staged (WPART-24).
+    /// Emptied when the layer is active.
+    parsed: Parsed,
     staged: bool,
     pub(super) activated: bool,
     deactivating: bool,
@@ -415,27 +419,16 @@ impl Activation {
         }
         if !state.staged {
             state.staged = true;
+            // Checked before anything is spawned, and kept for spawning.
+            let parsed = parse_payloads(cell, payloads, &mut self.counters.payloads_parsed)?;
             let instances_hash = payload_kind_hash(INSTANCES_KIND);
-            let level_hash = payload_kind_hash(LEVEL_KIND);
             for (at, payload) in payloads.iter().enumerate() {
-                if payload.record.kind == entities_hash {
-                    // Checked before anything is spawned.
-                    parse_entities(cell, &payload.bytes)?;
-                    continue;
-                }
-                if payload.record.kind == level_hash {
-                    LevelPayload::parse(&payload.bytes).map_err(|reason| {
-                        WorldError::PayloadDecode {
-                            cell,
-                            kind: LEVEL_KIND,
-                            reason,
-                        }
-                    })?;
+                if parsed.contains_key(&at) {
                     continue;
                 }
                 if payload.record.kind == instances_hash {
                     // The layer's own instance list, against the levels listed with it.
-                    let mut run = plan_run(cell, payloads, at)?;
+                    let mut run = plan_run(cell, payloads, at, &parsed)?;
                     run.layer = Some(layer);
                     live.instance_runs.push(run);
                     continue;
@@ -462,45 +455,62 @@ impl Activation {
                 }
                 kind.on_loaded(cell, Some(layer), &payload.bytes, world)?;
             }
+            live.layers.entry(layer).or_default().parsed = parsed;
         }
         let mut next = live.layers.get(&layer).map_or((0, 0), |state| state.next);
+        // Out of the layer while `place_entity` borrows the cell, and back whatever happens.
+        let parsed = live
+            .layers
+            .get_mut(&layer)
+            .map(|state| std::mem::take(&mut state.parsed))
+            .unwrap_or_default();
         let mut progress = StepProgress::Done;
-        'payloads: while next.0 < payloads.len() {
-            let payload = &payloads[next.0];
-            if payload.record.kind != entities_hash {
+        let mut spawn = || -> Result<(), WorldError> {
+            'payloads: while next.0 < payloads.len() {
+                let payload = &payloads[next.0];
+                let entities = match parsed.get(&next.0) {
+                    Some(entities) if payload.record.kind == entities_hash => {
+                        entities.payload(&payload.bytes)
+                    }
+                    _ => {
+                        next = (next.0 + 1, 0);
+                        continue;
+                    }
+                };
+                while next.1 < entities.len() {
+                    if budget.entities_left == 0 {
+                        progress = StepProgress::Working;
+                        break 'payloads;
+                    }
+                    let index = next.1;
+                    next.1 += 1;
+                    // The position is kept even when this entity fails, as for a cell.
+                    if let Some(state) = live.layers.get_mut(&layer) {
+                        state.next = next;
+                    }
+                    let placed = place_entity(
+                        &mut self.counters,
+                        &mut self.persist,
+                        &self.layer_priorities,
+                        live,
+                        cell,
+                        Some(layer),
+                        &entities,
+                        index,
+                        world,
+                    )?;
+                    if placed != Placed::Skipped {
+                        budget.entities_left -= 1;
+                    }
+                }
                 next = (next.0 + 1, 0);
-                continue;
             }
-            let parsed = parse_entities(cell, &payload.bytes)?;
-            while next.1 < parsed.len() {
-                if budget.entities_left == 0 {
-                    progress = StepProgress::Working;
-                    break 'payloads;
-                }
-                let index = next.1;
-                next.1 += 1;
-                // The position is kept even when this entity fails, as for a cell.
-                if let Some(state) = live.layers.get_mut(&layer) {
-                    state.next = next;
-                }
-                let placed = place_entity(
-                    &mut self.counters,
-                    &mut self.persist,
-                    &self.layer_priorities,
-                    live,
-                    cell,
-                    Some(layer),
-                    &parsed,
-                    index,
-                    world,
-                )?;
-                if placed != Placed::Skipped {
-                    budget.entities_left -= 1;
-                }
-            }
-            next = (next.0 + 1, 0);
-        }
+            Ok(())
+        };
+        let spawned = spawn();
         let state = live.layers.entry(layer).or_default();
+        state.parsed = parsed;
+        spawned?;
         state.next = next;
         if progress == StepProgress::Working {
             return Ok(progress);
@@ -525,6 +535,7 @@ impl Activation {
         }
         let state = live.layers.entry(layer).or_default();
         state.activated = true;
+        state.parsed.clear();
         let kinds = state.kinds.clone();
         for index in kinds {
             self.kinds[index].1.on_layer_activate(cell, layer, world);

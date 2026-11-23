@@ -23,8 +23,8 @@ use euc_asset_format::wire::{Reader, Writer};
 use euc_asset_format::CookedTexture;
 use euc_ddc::{CookCtx, CookStep, StepError, StepInputs, StepRunner};
 use euc_geometry_build::impostor::{
-    BakeAlpha, BakeMaterial, BakeMesh, BakeSection, BakeTexture, ImpostorBake, ImpostorSettings,
-    ImpostorStats, IMPOSTOR_BAKER_VERSION,
+    bake_memory_estimate, BakeAlpha, BakeMaterial, BakeMesh, BakeSection, BakeTexture,
+    ImpostorBake, ImpostorSettings, ImpostorStats, IMPOSTOR_BAKER_VERSION,
 };
 use euc_geometry_format::impostor::{
     Impostor, ImpostorLayout, ImpostorPlane, PlaneFormat, MAX_FRAMES, MIN_FRAMES,
@@ -34,7 +34,7 @@ use euc_reflect::settings::{SettingValue, Values};
 use crate::ir::{AlphaMode, MaterialIr};
 use crate::mesh::decode_cooked_mesh;
 use crate::texture::{bc4_encode_block, bc7_encode_block, Compression};
-use crate::AssetError;
+use crate::{AssetError, MemoryGate};
 
 /// The name of the impostor step in cache keys and cook reports.
 pub const IMPOSTOR_STEP_NAME: &str = "euc.geometry.impostor";
@@ -217,6 +217,10 @@ pub struct ImpostorCooker<'a> {
     pub runner: &'a StepRunner,
     pub assets: &'a dyn ImpostorAssets,
     pub settings: ImpostorCookSettings,
+    /// The cook's memory gate (`Cooker::memory_gate`, `cook.max_memory_gb`): a bake reserves
+    /// its estimated peak through it first and waits while other steps hold too much
+    /// (GEOM-20). `None` bakes without asking, as a tool outside a cook may.
+    pub gate: Option<&'a MemoryGate>,
 }
 
 impl ImpostorCooker<'_> {
@@ -225,6 +229,7 @@ impl ImpostorCooker<'_> {
         let recipe = encode_recipe(&self.settings, source);
         let step = ImpostorStep {
             assets: self.assets,
+            gate: self.gate,
         };
         let output = self
             .runner
@@ -250,6 +255,7 @@ impl ImpostorCooker<'_> {
         let recipe = encode_recipe(&self.settings, source);
         let step = ImpostorStep {
             assets: self.assets,
+            gate: self.gate,
         };
         self.runner
             .double_cook(&step, &StepInputs::new().with("recipe", &recipe))
@@ -397,6 +403,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
 /// hash in its recipe and checked against it, so the field is not an input the key misses.
 struct ImpostorStep<'a> {
     assets: &'a dyn ImpostorAssets,
+    gate: Option<&'a MemoryGate>,
 }
 
 impl ImpostorStep<'_> {
@@ -444,6 +451,15 @@ impl CookStep for ImpostorStep<'_> {
         }
         let mesh = decode_cooked_mesh(&bytes).map_err(|e| e.to_string())?;
         drop(bytes);
+        // The bake's peak, reserved before it allocates (GEOM-20): only a bake asks, not a
+        // cache hit, and the permit is held until the step returns.
+        let _memory = self.gate.map(|gate| {
+            gate.acquire(bake_memory_estimate(
+                &settings.bake,
+                mesh.positions.len(),
+                ctx.workers(),
+            ))
+        });
         if mesh.is_skinned() {
             ctx.warn("a skinned mesh is baked in its bind pose");
         }

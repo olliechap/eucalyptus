@@ -873,7 +873,7 @@ zone; stalls past the cap leave a crash report's slot free.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PLAT-14 | todo |
+| P4m | XS | PLAT-14 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-14 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A4, F2). `fs::read(path)`
 reads a save of any size whole, so a corrupt or huge file in the save folder exhausts memory on
@@ -884,6 +884,8 @@ reason.
 **Tests.** A file over the cap is set aside as `.bad` without being read whole.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built (review).** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
 
 ### PLAT-18 Raw mouse on macOS (IOHID)
 
