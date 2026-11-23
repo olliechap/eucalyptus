@@ -33,8 +33,10 @@
 //! Not here yet: GPU culling of placements at volume (GEOM-23) and switching a GPU scene
 //! instance to its impostor past an impostor distance on the GPU, with a cross-fade (GEOM-24).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::culling::{HZB, OCCLUSION_WGSL};
 
 use euc_geometry_format::impostor::{frames_around, FrameWeight, Impostor, PlaneFormat};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -42,15 +44,17 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, Projection, RenderError,
-    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
-    GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    BufferRead, BufferWrite, BuildContext, GraphBufferDesc, InsertionPoint, Mat4Ext, PassKind,
+    PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
+    SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Device,
-    Format, GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, RasterState, RhiError,
-    Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture, TextureDesc, TextureUsage,
+    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
+    ComputePipelineDesc, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, LoadOp,
+    PipelineDesc, PipelineHandle, RasterState, RhiError, Sampler, SamplerDesc, SamplerKind,
+    ShaderStages, StoreOp, Texture, TextureDesc, TextureUsage,
 };
 
 /// The setting that turns impostor drawing on (live).
@@ -69,6 +73,33 @@ pub const IMPOSTOR_SHADOW_CONSTANT_TEXELS: f32 = 1.5;
 const INSTANCE_STRIDE: u64 = 48;
 /// Bytes of an impostor's parameters: frames, layout, frame texels, levels; the bounds.
 const PARAMS_BYTES: u64 = 32;
+/// Groups with at least this many placements are culled on the GPU by default
+/// ([`ImpostorFeature::with_gpu_cull_min`]): below it a group's CPU cull costs less than its
+/// share of a pass over the pool.
+pub const GPU_CULL_MIN_PLACEMENTS: u32 = 256;
+/// The GPU cull's pass, one per view with pooled placements (GEOM-23).
+pub const IMPOSTOR_CULL_PASS: &str = "geometry.impostors.cull";
+/// Per view: one non-indexed indirect draw per impostor with pooled placements.
+const IMPOSTOR_ARGS: &str = "geometry.impostors.args";
+/// Per view: the pool entries each draw draws, a region per impostor.
+const IMPOSTOR_VISIBLE: &str = "geometry.impostors.visible";
+/// Bytes of one pool entry: centre from the group's origin and radius, rotation, scale and
+/// segment slot.
+const POOL_STRIDE: u64 = 48;
+/// Bytes of one segment slot ([`IMPOSTOR_SEGMENT_WGSL`]).
+const SEGMENT_BYTES: u64 = 32;
+/// Bytes of one non-indexed indirect draw.
+const ARGS_BYTES: u64 = 16;
+/// `u32` counts in a view's GPU cull stats ([`ImpostorCullStats`]).
+const CULL_STATS_WORDS: u64 = 8;
+/// Workgroups in a row of the GPU cull's dispatch.
+const ROW_WORKGROUPS: u32 = 65_535;
+/// Segment flags: the group is drawn in shadow views.
+const SEG_SHADOWS: u32 = 1;
+/// The group is drawn in orthographic main views.
+const SEG_ORTHO: u32 = 2;
+/// The group's range is tested in main perspective views.
+const SEG_RANGED: u32 = 4;
 
 /// An impostor registered with [`Impostors`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -199,11 +230,29 @@ struct Group {
     placements: Vec<ImpostorPlacement>,
     opacity: f32,
     range: ImpostorRange,
+    /// Bumped whenever the placements change, so the GPU pool knows to write them again.
+    version: u64,
+    /// The point the group's centres are measured from: its first placement's position.
+    origin: WorldPos,
+}
+
+impl Group {
+    /// Flags of the segment table ([`SEG_SHADOWS`], [`SEG_ORTHO`], [`SEG_RANGED`]): the rules
+    /// the CPU cull applies to the group, for the GPU cull.
+    fn segment_flags(&self) -> u32 {
+        if self.range.limited() {
+            SEG_RANGED | if self.range.shadows { SEG_SHADOWS } else { 0 }
+        } else {
+            SEG_SHADOWS | SEG_ORTHO
+        }
+    }
 }
 
 #[derive(Default)]
 struct Table {
     next: u32,
+    /// The last group version handed out.
+    versions: u64,
     impostors: BTreeMap<ImpostorId, Arc<Impostor>>,
     /// Keyed by scope ([`Impostors::scoped`]) and the caller's key.
     groups: BTreeMap<(u32, u64), Group>,
@@ -256,9 +305,16 @@ impl Impostors {
     pub fn remove(&self, impostor: ImpostorId) {
         let mut table = self.lock();
         if table.impostors.remove(&impostor).is_some() {
+            let mut versions = table.versions;
             for group in table.groups.values_mut() {
+                let before = group.placements.len();
                 group.placements.retain(|p| p.impostor != impostor);
+                if group.placements.len() != before {
+                    versions += 1;
+                    group.version = versions;
+                }
             }
+            table.versions = versions;
             table.dirty = true;
         }
     }
@@ -283,12 +339,17 @@ impl Impostors {
             .groups
             .get(&key)
             .map_or((1.0, ImpostorRange::ALL), |g| (g.opacity, g.range));
+        table.versions += 1;
+        let version = table.versions;
+        let origin = placements.first().map_or(WorldPos::ORIGIN, |p| p.position);
         table.groups.insert(
             key,
             Group {
                 placements,
                 opacity,
                 range,
+                version,
+                origin,
             },
         );
         Ok(())
@@ -462,8 +523,10 @@ fn impostor_frame_basis(direction: vec3<f32>) -> mat3x3<f32> {
 }
 "#;
 
-/// The draw: group 2 holds the impostor's parameters, atlases and sampler, and the placements.
-const IMPOSTOR_WGSL: &str = r#"
+/// The draw's common part: group 2 holds the impostor's parameters, atlases and sampler; the
+/// placements follow in one of two fetches ([`IMPOSTOR_FETCH_CPU_WGSL`],
+/// [`IMPOSTOR_FETCH_POOL_WGSL`]), which give the vertex stage a [`Placement`] and nothing else.
+const IMPOSTOR_HEAD_WGSL: &str = r#"
 struct ImpostorParams {
     // frames, layout, frame texels, levels
     info: vec4<u32>,
@@ -475,10 +538,67 @@ struct ImpostorParams {
 @group(2) @binding(2) var normal_atlas: texture_2d<f32>;
 @group(2) @binding(3) var surface_atlas: texture_2d<f32>;
 @group(2) @binding(4) var atlas_sampler: sampler;
+
+// One placement as drawn: the bounds' centre from the scene origin, the world radius, the
+// rotation, the scale and the group's opacity.
+struct Placement {
+    centre: vec3<f32>,
+    radius: f32,
+    rotation: vec4<f32>,
+    scale: vec3<f32>,
+    opacity: f32,
+};
+"#;
+
+/// The segment table both the pool's fetch and the GPU cull read: per segment slot, the group's
+/// origin from the scene origin, its opacity, its range, its flags and its impostor's index
+/// among this frame's drawn impostors. Slot 0 is never drawn (opacity 0).
+const IMPOSTOR_SEGMENT_WGSL: &str = r#"
+struct Segment {
+    offset: vec3<f32>,
+    opacity: f32,
+    min_distance: f32,
+    max_distance: f32,
+    flags: u32,
+    kind: u32,
+};
+const SEG_SHADOWS: u32 = 1u;
+const SEG_ORTHO: u32 = 2u;
+const SEG_RANGED: u32 = 4u;
+"#;
+
+/// The CPU path's placements: three `vec4`s each, written each frame by the CPU cull.
+const IMPOSTOR_FETCH_CPU_WGSL: &str = r#"
 // Three per placement: [centre (origin-relative), world radius], rotation (x y z w),
 // [scale, opacity].
 @group(2) @binding(5) var<storage, read> placements: array<vec4<f32>>;
 
+fn fetch_placement(i: u32) -> Placement {
+    let c = placements[i * 3u];
+    let s = placements[i * 3u + 2u];
+    return Placement(c.xyz, c.w, placements[i * 3u + 1u], s.xyz, s.w);
+}
+"#;
+
+/// The GPU path's placements: the view's visible list names pool entries, each of which names
+/// its segment.
+const IMPOSTOR_FETCH_POOL_WGSL: &str = r#"
+@group(2) @binding(5) var<storage, read> visible: array<u32>;
+// Three per entry: [centre from the group's origin, world radius], rotation, [scale, segment].
+@group(2) @binding(6) var<storage, read> pool: array<vec4<f32>>;
+@group(2) @binding(7) var<storage, read> segments: array<Segment>;
+
+fn fetch_placement(i: u32) -> Placement {
+    let e = visible[i];
+    let c = pool[e * 3u];
+    let s = pool[e * 3u + 2u];
+    let seg = segments[bitcast<u32>(s.w)];
+    return Placement(c.xyz + seg.offset, c.w, pool[e * 3u + 1u], s.xyz, seg.opacity);
+}
+"#;
+
+/// The draw's vertex and fragment stages, shared by both fetches.
+const IMPOSTOR_WGSL: &str = r#"
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
@@ -491,34 +611,37 @@ fn quat_inverse_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 struct ImpOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) @interpolate(flat) placement: u32,
-    @location(2) @interpolate(flat) frame0: vec3<f32>,
-    @location(3) @interpolate(flat) frame1: vec3<f32>,
-    @location(4) @interpolate(flat) frame2: vec3<f32>,
-    @location(5) @interpolate(flat) lod: f32,
+    // The placement, as `Placement` holds it: [centre, radius], rotation, [scale, opacity].
+    @location(1) @interpolate(flat) p_centre: vec4<f32>,
+    @location(2) @interpolate(flat) p_rotation: vec4<f32>,
+    @location(3) @interpolate(flat) p_scale: vec4<f32>,
+    @location(4) @interpolate(flat) frame0: vec3<f32>,
+    @location(5) @interpolate(flat) frame1: vec3<f32>,
+    @location(6) @interpolate(flat) frame2: vec3<f32>,
+    @location(7) @interpolate(flat) lod: f32,
 };
 
+fn placement_of(in: ImpOut) -> Placement {
+    return Placement(in.p_centre.xyz, in.p_centre.w, in.p_rotation, in.p_scale.xyz, in.p_scale.w);
+}
+
 // The object-space point of a world point of placement `p`.
-fn to_object(p: u32, world: vec3<f32>) -> vec3<f32> {
-    let c = placements[p * 3u];
-    let q = placements[p * 3u + 1u];
-    let s = placements[p * 3u + 2u].xyz;
-    return quat_inverse_rotate(q, world - c.xyz) / s + imp.bounds.xyz;
+fn to_object(p: Placement, world: vec3<f32>) -> vec3<f32> {
+    return quat_inverse_rotate(p.rotation, world - p.centre) / p.scale + imp.bounds.xyz;
 }
 
-fn to_world(p: u32, local: vec3<f32>) -> vec3<f32> {
-    let c = placements[p * 3u];
-    let q = placements[p * 3u + 1u];
-    let s = placements[p * 3u + 2u].xyz;
-    return c.xyz + quat_rotate(q, (local - imp.bounds.xyz) * s);
+fn to_world(p: Placement, local: vec3<f32>) -> vec3<f32> {
+    return p.centre + quat_rotate(p.rotation, (local - imp.bounds.xyz) * p.scale);
 }
 
+// Six vertices a placement, `vertex_index / 6` its index in the draw's placements: a draw
+// needs no first instance, so the GPU path's indirect draws work on every adapter.
 @vertex
-fn vs_impostor(@builtin(vertex_index) vertex: u32, @builtin(instance_index) placement: u32) -> ImpOut {
+fn vs_impostor(@builtin(vertex_index) vertex: u32) -> ImpOut {
     var out: ImpOut;
-    let c = placements[placement * 3u];
-    let centre = c.xyz;
-    let radius = c.w;
+    let pl = fetch_placement(vertex / 6u);
+    let centre = pl.centre;
+    let radius = pl.radius;
     // A quad through the centre facing the camera, wide enough to hold the sphere's outline.
     var to_cam = u_view.camera_pos.xyz - centre;
     if (u_view.camera_pos.w <= 0.0) {
@@ -543,13 +666,15 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, @builtin(instance_index) plac
     let world = centre + (right * corner.x + up * corner.y) * half;
     out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
     out.world = world;
-    out.placement = placement;
+    out.p_centre = vec4<f32>(pl.centre, pl.radius);
+    out.p_rotation = pl.rotation;
+    out.p_scale = vec4<f32>(pl.scale, pl.opacity);
     // The frames around the direction to the camera, in the object's space.
     var eye = u_view.camera_pos.xyz;
     if (u_view.camera_pos.w <= 0.0) {
         eye = centre + forward * radius * 4.0;
     }
-    let local_eye = to_object(placement, eye);
+    let local_eye = to_object(pl, eye);
     let frames = impostor_frames(imp.info.y, imp.info.x, local_eye - imp.bounds.xyz);
     out.frame0 = frames[0];
     out.frame1 = frames[1];
@@ -640,14 +765,14 @@ struct ImpSurface {
 };
 
 fn impostor_surface(in: ImpOut) -> ImpSurface {
-    let p = in.placement;
+    let p = placement_of(in);
     var out: ImpSurface;
     // The view ray through the pixel, in the object's space.
     var origin = u_view.camera_pos.xyz;
     var dir = normalize(in.world - u_view.camera_pos.xyz);
     if (u_view.camera_pos.w <= 0.0) {
         dir = -vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z);
-        origin = in.world - dir * placements[p * 3u].w * 4.0;
+        origin = in.world - dir * p.radius * 4.0;
     }
     let o = to_object(p, origin);
     let r = normalize(to_object(p, origin + dir) - o);
@@ -678,16 +803,14 @@ fn impostor_surface(in: ImpOut) -> ImpSurface {
     out.albedo = albedo / total;
     out.surface = surface / total;
     // The normal back into world space: the inverse scale, then the rotation.
-    let q = placements[p * 3u + 1u];
-    let s = placements[p * 3u + 2u].xyz;
-    out.normal = normalize(quat_rotate(q, normalize(normal / total) / s));
+    out.normal = normalize(quat_rotate(p.rotation, normalize(normal / total) / p.scale));
     out.world = to_world(p, point / total);
     return out;
 }
 
 // Whether the pixel is dropped by its group's screen-door fade.
 fn faded_out(in: ImpOut) -> bool {
-    let opacity = placements[in.placement * 3u + 2u].w;
+    let opacity = in.p_scale.w;
     return opacity < 1.0 && opacity <= door(in.clip.xy);
 }
 
@@ -740,6 +863,87 @@ fn fs_impostor_shadow(in: ImpOut) -> @builtin(frag_depth) f32 {
 }
 "#;
 
+/// The GPU cull of pooled placements: one thread a pool entry, per view. A kept placement adds
+/// six vertices to its impostor's draw and writes its entry into the draw's region of the
+/// visible list. Follows the view prelude, the segment table and the HZB test.
+const IMPOSTOR_CULL_WGSL: &str = r#"
+struct ImpCullParams {
+    // Pool entries to test.
+    count: u32,
+    flags: u32,
+    hzb_mips: u32,
+    // Threads in a dispatch row.
+    row: u32,
+    hzb_width: f32,
+    hzb_height: f32,
+    kinds: u32,
+    pad: u32,
+};
+@group(1) @binding(0) var<uniform> params: ImpCullParams;
+@group(1) @binding(1) var<storage, read> pool: array<vec4<f32>>;
+@group(1) @binding(2) var<storage, read> segments: array<Segment>;
+// Per drawn impostor, a non-indexed indirect draw: vertex count, instance count, first vertex,
+// first instance. The first vertex is six times the start of the impostor's region.
+@group(1) @binding(3) var<storage, read_write> args: array<atomic<u32>>;
+@group(1) @binding(4) var<storage, read_write> visible: array<u32>;
+// Tested, frustum culled, distance culled, occlusion culled, drawn.
+@group(1) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
+@group(1) @binding(6) var hzb: texture_2d<f32>;
+
+const CULL_HZB: u32 = 1u;
+const CULL_SHADOW: u32 = 2u;
+
+@compute @workgroup_size(64)
+fn impostor_cull(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * params.row;
+    if (i >= params.count) {
+        return;
+    }
+    let c = pool[i * 3u];
+    let seg = segments[bitcast<u32>(pool[i * 3u + 2u].w)];
+    // A free entry names slot 0, which is never drawn; so does a group faded out.
+    if (seg.opacity <= 0.0) {
+        return;
+    }
+    // The CPU cull's rules: a ranged group casts only when its range says, and an orthographic
+    // main view draws no ranged group.
+    let shadow = (params.flags & CULL_SHADOW) != 0u;
+    let perspective = u_view.camera_pos.w > 0.0;
+    if (shadow) {
+        if ((seg.flags & SEG_SHADOWS) == 0u) {
+            return;
+        }
+    } else if (!perspective && (seg.flags & SEG_ORTHO) == 0u) {
+        return;
+    }
+    atomicAdd(&stats[0], 1u);
+    let centre = c.xyz + seg.offset;
+    let r = c.w;
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let p = u_view.planes[k];
+        if (dot(p.xyz, centre) + p.w < -r) {
+            atomicAdd(&stats[1], 1u);
+            return;
+        }
+    }
+    if (!shadow && perspective && (seg.flags & SEG_RANGED) != 0u) {
+        let d = length(centre - u_view.camera_pos.xyz);
+        if (d < seg.min_distance || (seg.max_distance > 0.0 && d >= seg.max_distance)) {
+            atomicAdd(&stats[2], 1u);
+            return;
+        }
+    }
+    if ((params.flags & CULL_HZB) != 0u && occluded(centre, r)) {
+        atomicAdd(&stats[3], 1u);
+        return;
+    }
+    atomicAdd(&stats[4], 1u);
+    let n = atomicAdd(&args[seg.kind * 4u], 6u) / 6u;
+    let region = atomicLoad(&args[seg.kind * 4u + 2u]) / 6u;
+    visible[region + n] = i;
+}
+"#;
+
 /// One impostor on the GPU.
 struct GpuImpostor {
     textures: [Texture; 3],
@@ -751,31 +955,254 @@ struct Gpu {
     /// Depth only, for shadow views.
     shadow_pipeline: PipelineHandle,
     layout: BindGroupLayout,
+    /// The same stages over the pool ([`IMPOSTOR_FETCH_POOL_WGSL`]).
+    pool_pipeline: PipelineHandle,
+    pool_shadow_pipeline: PipelineHandle,
+    pool_layout: BindGroupLayout,
+    cull: PipelineHandle,
+    cull_layout: BindGroupLayout,
+    /// Bound in place of the HZB where there is none.
+    dummy_hzb: Texture,
     sampler: Sampler,
     impostors: BTreeMap<ImpostorId, GpuImpostor>,
     /// This frame's placements over every view, grown when a frame needs more.
     instances: Option<(Buffer, u64)>,
 }
 
+/// One group resident in the GPU pool.
+struct Resident {
+    /// The group's version when written.
+    version: u64,
+    start: u32,
+    len: u32,
+    /// Its runs of one impostor each: segment slot, impostor, placements.
+    segments: Vec<(u32, ImpostorId, u32)>,
+}
+
+/// The placements of the groups culled on the GPU, 48 bytes an entry
+/// ([`IMPOSTOR_FETCH_POOL_WGSL`]), written only when a group changes.
+#[derive(Default)]
+struct Pool {
+    buffer: Option<Buffer>,
+    /// Entries the buffer holds.
+    capacity: u32,
+    /// Entries in use or free from the start: what the cull dispatches over.
+    end: u32,
+    /// Free ranges below `end`, by start.
+    free: BTreeMap<u32, u32>,
+    groups: BTreeMap<(u32, u64), Resident>,
+    /// Groups left on the CPU path because the pool would pass the binding, at their version.
+    overflow: BTreeMap<(u32, u64), u64>,
+    /// The last segment slot handed out; slot 0 is never drawn.
+    next_slot: u32,
+    free_slots: Vec<u32>,
+    segments: Option<(Buffer, u64)>,
+    /// Groups written, for the counter.
+    writes: u64,
+}
+
+impl Pool {
+    fn take_slot(&mut self) -> u32 {
+        self.free_slots.pop().unwrap_or_else(|| {
+            self.next_slot += 1;
+            self.next_slot
+        })
+    }
+
+    /// A range of `len` entries: the first free one that fits, or past the end.
+    fn allocate(&mut self, len: u32) -> Option<u32> {
+        let found = self
+            .free
+            .iter()
+            .find(|(_, n)| **n >= len)
+            .map(|(s, n)| (*s, *n));
+        if let Some((start, n)) = found {
+            self.free.remove(&start);
+            if n > len {
+                self.free.insert(start + len, n - len);
+            }
+            return Some(start);
+        }
+        let end = self.end.checked_add(len)?;
+        if end > self.capacity {
+            return None;
+        }
+        let start = self.end;
+        self.end = end;
+        Some(start)
+    }
+
+    /// Returns a range, joined with its free neighbours; a free range at the end shortens it.
+    fn release(&mut self, start: u32, len: u32) {
+        let (mut start, mut len) = (start, len);
+        if let Some((&s, &n)) = self.free.range(..start).next_back()
+            && s + n == start
+        {
+            self.free.remove(&s);
+            start = s;
+            len += n;
+        }
+        if let Some(n) = self.free.remove(&(start + len)) {
+            len += n;
+        }
+        if start + len >= self.end {
+            self.end = start;
+        } else {
+            self.free.insert(start, len);
+        }
+    }
+
+    /// Takes `key` out of the pool: its range zeroed (slot 0, never drawn) and freed, its
+    /// slots freed.
+    fn evict(&mut self, device: &Device, key: (u32, u64)) {
+        let Some(r) = self.groups.remove(&key) else {
+            return;
+        };
+        if let Some(buffer) = self.buffer {
+            let zeros = vec![0u8; r.len as usize * POOL_STRIDE as usize];
+            let _ = device.write_buffer(buffer, u64::from(r.start) * POOL_STRIDE, &zeros);
+        }
+        self.release(r.start, r.len);
+        self.free_slots.extend(r.segments.iter().map(|s| s.0));
+    }
+
+    /// Writes `group` at `start`, sorted into runs of one impostor, with `slots` for its runs.
+    fn write(
+        &mut self,
+        device: &Device,
+        group: &Group,
+        impostors: &BTreeMap<ImpostorId, Arc<Impostor>>,
+        start: u32,
+        slots: &[(u32, ImpostorId, u32)],
+    ) {
+        let Some(buffer) = self.buffer else {
+            return;
+        };
+        let mut order: Vec<&ImpostorPlacement> = group.placements.iter().collect();
+        order.sort_by_key(|p| p.impostor);
+        let mut bytes = Vec::with_capacity(order.len() * POOL_STRIDE as usize);
+        for p in order {
+            let Some(impostor) = impostors.get(&p.impostor) else {
+                continue;
+            };
+            let slot = slots
+                .iter()
+                .find(|s| s.1 == p.impostor)
+                .map_or(0, |s| s.0);
+            let (c, radius) = p.sphere(impostor, group.origin);
+            let r = p.rotation;
+            for v in [
+                c.x,
+                c.y,
+                c.z,
+                radius,
+                r.x,
+                r.y,
+                r.z,
+                r.w,
+                p.scale.x,
+                p.scale.y,
+                p.scale.z,
+                f32::from_bits(slot),
+            ] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        if device
+            .write_buffer(buffer, u64::from(start) * POOL_STRIDE, &bytes)
+            .is_ok()
+        {
+            self.writes += 1;
+        }
+    }
+
+    /// Placements resident, over every group.
+    fn placements(&self) -> u64 {
+        self.groups.values().map(|r| u64::from(r.len)).sum()
+    }
+}
+
+/// What this frame's GPU cull draws: the pool, the segment table, and per drawn impostor its
+/// region of the visible list.
+#[derive(Clone)]
+struct GpuFrame {
+    pool: Buffer,
+    segments: Buffer,
+    /// Pool entries the cull tests.
+    entries: u32,
+    /// Per drawn impostor, in index order: the impostor, its region's start and length.
+    kinds: Vec<(ImpostorId, u32, u32)>,
+    /// Entries of the visible list: the regions' total.
+    total: u32,
+}
+
 /// Counts from the frames so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ImpostorCounters {
-    /// Placements drawn, summed over views and frames.
+    /// Placements the CPU path drew, summed over views and frames.
     pub drawn: u64,
-    /// Placements outside a view's frustum, summed over views and frames.
+    /// Placements outside a view's frustum on the CPU path, summed over views and frames.
     pub culled: u64,
     /// Impostors whose atlases were uploaded.
     pub uploads: u64,
-    /// Placements drawn into shadow views, summed over views and frames.
+    /// Placements the CPU path drew into shadow views, summed over views and frames.
     pub shadow_drawn: u64,
-    /// Placements outside a shadow view's frustum, summed over views and frames.
+    /// Placements outside a shadow view's frustum on the CPU path, summed over views and
+    /// frames.
     pub shadow_culled: u64,
     /// Placements of ranged groups ([`ImpostorRange`]) inside a main view's frustum but out of
-    /// their range, summed over views and frames.
+    /// their range on the CPU path, summed over views and frames.
     pub distance_culled: u64,
+    /// Placements resident in the GPU pool now (GEOM-23); the GPU cull's own counts are read
+    /// with [`ImpostorFeature::gpu_stats`].
+    pub gpu_placements: u64,
+    /// Groups written into the pool since the start.
+    pub gpu_group_uploads: u64,
+    /// Groups big enough for the pool left on the CPU path because the pool would pass the
+    /// device's storage binding, now.
+    pub gpu_overflow: u64,
 }
 
-/// Draws [`Impostors`]' placements into each main view's G-buffer.
+/// One view's GPU cull results from the last frame that culled it (GEOM-23).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImpostorCullStats {
+    /// Pool placements the view considered: drawn at all in it (opacity above 0, and in
+    /// shadow views a group that casts).
+    pub tested: u32,
+    pub frustum_culled: u32,
+    /// Inside the frustum, out of their group's range (main perspective views).
+    pub distance_culled: u32,
+    /// Behind last frame's depth (main views, with the culling feature's HZB).
+    pub occlusion_culled: u32,
+    pub drawn: u32,
+}
+
+/// A shared handle to read the GPU cull's per-view results ([`ImpostorFeature::gpu_stats`]).
+#[derive(Clone, Default)]
+pub struct ImpostorStatsReader(Arc<Mutex<HashMap<ViewId, Buffer>>>);
+
+impl ImpostorStatsReader {
+    /// Reads `view`'s counts back, waiting for the GPU. For tests and tools.
+    pub fn read(&self, device: &Device, view: ViewId) -> Option<ImpostorCullStats> {
+        let buffer = *self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&view)?;
+        let bytes = device.read_buffer(buffer, 0, CULL_STATS_WORDS * 4).ok()?;
+        let (words, _) = bytes.as_chunks::<4>();
+        let w: Vec<u32> = words.iter().map(|b| u32::from_le_bytes(*b)).collect();
+        Some(ImpostorCullStats {
+            tested: w[0],
+            frustum_culled: w[1],
+            distance_culled: w[2],
+            occlusion_culled: w[3],
+            drawn: w[4],
+        })
+    }
+}
+
+/// Draws [`Impostors`]' placements into each main view's G-buffer and each shadow view's depth.
 pub struct ImpostorFeature {
     impostors: Impostors,
     enabled: bool,
@@ -785,7 +1212,18 @@ pub struct ImpostorFeature {
     cursor: u64,
     /// Bytes the frame's views asked for; the buffer grows to it before the next frame.
     wanted: u64,
+    /// Placements of the groups on the CPU path that are drawn at all, this frame.
+    cpu_placements: u64,
     counters: ImpostorCounters,
+    /// Groups of at least this many placements are culled on the GPU.
+    gpu_min: u32,
+    /// Test pooled placements against the culling feature's HZB in main views.
+    occlusion: bool,
+    pool: Pool,
+    frame: Option<GpuFrame>,
+    stats: ImpostorStatsReader,
+    /// Per view: the GPU cull's parameters.
+    cull_params: HashMap<ViewId, Buffer>,
 }
 
 impl ImpostorFeature {
@@ -799,12 +1237,531 @@ impl ImpostorFeature {
             gpu: None,
             cursor: 0,
             wanted: 0,
+            cpu_placements: 0,
             counters: ImpostorCounters::default(),
+            gpu_min: GPU_CULL_MIN_PLACEMENTS,
+            occlusion: true,
+            pool: Pool::default(),
+            frame: None,
+            stats: ImpostorStatsReader::default(),
+            cull_params: HashMap::new(),
         }
     }
 
+    /// Culls groups of at least `placements` placements on the GPU ([`GPU_CULL_MIN_PLACEMENTS`]
+    /// by default): 0 is every group, `u32::MAX` none, which leaves the CPU path alone.
+    pub fn with_gpu_cull_min(mut self, placements: u32) -> Self {
+        self.gpu_min = placements;
+        self
+    }
+
+    /// Leaves out the GPU cull's HZB test. For tests and tools.
+    pub fn without_occlusion(mut self) -> Self {
+        self.occlusion = false;
+        self
+    }
+
+    /// The handle to read each view's GPU cull results through ([`ImpostorCullStats`]).
+    pub fn gpu_stats(&self) -> ImpostorStatsReader {
+        self.stats.clone()
+    }
+
     pub fn counters(&self) -> ImpostorCounters {
-        self.counters
+        ImpostorCounters {
+            gpu_placements: self.pool.placements(),
+            gpu_group_uploads: self.pool.writes,
+            gpu_overflow: self.pool.overflow.len() as u64,
+            ..self.counters
+        }
+    }
+
+    /// Whether `group` belongs in the pool: big enough, and every impostor it places uploaded.
+    fn pooled(gpu_min: u32, group: &Group, uploaded: &BTreeMap<ImpostorId, GpuImpostor>) -> bool {
+        gpu_min != u32::MAX
+            && !group.placements.is_empty()
+            && group.placements.len() as u64 >= u64::from(gpu_min)
+            && group
+                .placements
+                .iter()
+                .all(|p| uploaded.contains_key(&p.impostor))
+    }
+
+    /// Brings the pool up to date with the table and writes this frame's segment table: groups
+    /// that changed or left are evicted, new and changed ones written, and nothing else is
+    /// touched. The CPU work is per group, never per placement, unless a group changed.
+    fn prepare_pool(&mut self, device: &Device, origin: WorldPos) -> Result<(), RenderError> {
+        let Some(gpu) = &self.gpu else {
+            return Ok(());
+        };
+        let gpu_min = self.gpu_min;
+        let table = self.impostors.lock();
+        // Groups that changed, left, or no longer belong.
+        let stale: Vec<(u32, u64)> = self
+            .pool
+            .groups
+            .iter()
+            .filter(|(key, r)| {
+                table
+                    .groups
+                    .get(key)
+                    .is_none_or(|g| g.version != r.version || !Self::pooled(gpu_min, g, &gpu.impostors))
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            self.pool.evict(device, key);
+        }
+        self.pool
+            .overflow
+            .retain(|key, version| table.groups.get(key).is_some_and(|g| g.version == *version));
+        // Groups to write.
+        let new: Vec<(u32, u64)> = table
+            .groups
+            .iter()
+            .filter(|(key, g)| {
+                !self.pool.groups.contains_key(key)
+                    && !self.pool.overflow.contains_key(key)
+                    && Self::pooled(gpu_min, g, &gpu.impostors)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        let caps = device.caps();
+        let most = (caps.max_storage_buffer_binding_size.min(caps.max_buffer_size) / POOL_STRIDE)
+            .min(u64::from(u32::MAX)) as u32;
+        for key in new {
+            let group = &table.groups[&key];
+            let len = group.placements.len() as u32;
+            let start = match self.pool.allocate(len) {
+                Some(start) => start,
+                None => {
+                    let needed = u64::from(self.pool.end) + u64::from(len);
+                    if needed > u64::from(most) {
+                        self.pool.overflow.insert(key, group.version);
+                        continue;
+                    }
+                    // Grow by doubling and write every resident group again.
+                    let capacity = (needed as u32).next_power_of_two().clamp(1024, most);
+                    let buffer = device.create_buffer(&BufferDesc::new(
+                        "geometry.impostor.pool",
+                        u64::from(capacity) * POOL_STRIDE,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    ))?;
+                    if let Some(old) = self.pool.buffer.replace(buffer) {
+                        device.destroy_buffer(old);
+                    }
+                    self.pool.capacity = capacity;
+                    let residents: Vec<((u32, u64), u32, Vec<(u32, ImpostorId, u32)>)> = self
+                        .pool
+                        .groups
+                        .iter()
+                        .map(|(k, r)| (*k, r.start, r.segments.clone()))
+                        .collect();
+                    for (k, s, slots) in residents {
+                        self.pool
+                            .write(device, &table.groups[&k], &table.impostors, s, &slots);
+                    }
+                    match self.pool.allocate(len) {
+                        Some(start) => start,
+                        None => {
+                            self.pool.overflow.insert(key, group.version);
+                            continue;
+                        }
+                    }
+                }
+            };
+            // Runs of one impostor each, in impostor order.
+            let mut runs: BTreeMap<ImpostorId, u32> = BTreeMap::new();
+            for p in &group.placements {
+                *runs.entry(p.impostor).or_default() += 1;
+            }
+            let slots: Vec<(u32, ImpostorId, u32)> = runs
+                .into_iter()
+                .map(|(id, n)| (self.pool.take_slot(), id, n))
+                .collect();
+            self.pool
+                .write(device, group, &table.impostors, start, &slots);
+            self.pool.groups.insert(
+                key,
+                Resident {
+                    version: group.version,
+                    start,
+                    len,
+                    segments: slots,
+                },
+            );
+        }
+        // The CPU path's placements this frame.
+        self.cpu_placements = table
+            .groups
+            .iter()
+            .filter(|(key, g)| g.opacity > 0.0 && !self.pool.groups.contains_key(key))
+            .map(|(_, g)| g.placements.len() as u64)
+            .sum();
+        // This frame's segment table and regions.
+        let mut kinds: BTreeMap<ImpostorId, u32> = BTreeMap::new();
+        for r in self.pool.groups.values() {
+            for (_, id, n) in &r.segments {
+                *kinds.entry(*id).or_default() += n;
+            }
+        }
+        let index: BTreeMap<ImpostorId, u32> = kinds
+            .keys()
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32))
+            .collect();
+        let mut regions = Vec::with_capacity(kinds.len());
+        let mut total = 0u32;
+        for (id, n) in &kinds {
+            regions.push((*id, total, *n));
+            total += n;
+        }
+        let (Some(pool), true) = (self.pool.buffer, total > 0) else {
+            self.frame = None;
+            return Ok(());
+        };
+        let mut bytes = vec![0u8; (self.pool.next_slot as usize + 1) * SEGMENT_BYTES as usize];
+        for (key, r) in &self.pool.groups {
+            let group = &table.groups[key];
+            let offset = group.origin.relative_to(origin);
+            let flags = group.segment_flags();
+            for (slot, id, _) in &r.segments {
+                let at = *slot as usize * SEGMENT_BYTES as usize;
+                let words: [u32; 8] = [
+                    offset.x.to_bits(),
+                    offset.y.to_bits(),
+                    offset.z.to_bits(),
+                    group.opacity.to_bits(),
+                    group.range.min_distance.to_bits(),
+                    group.range.max_distance.to_bits(),
+                    flags,
+                    index[id],
+                ];
+                for (k, w) in words.iter().enumerate() {
+                    bytes[at + k * 4..at + k * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+        drop(table);
+        let size = bytes.len() as u64;
+        if self.pool.segments.is_none_or(|(_, s)| s < size) {
+            if let Some((old, _)) = self.pool.segments.take() {
+                device.destroy_buffer(old);
+            }
+            let size = size.next_power_of_two().max(256);
+            let buffer = device.create_buffer(&BufferDesc::new(
+                "geometry.impostor.segments",
+                size,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))?;
+            self.pool.segments = Some((buffer, size));
+        }
+        let Some((segments, _)) = self.pool.segments else {
+            return Ok(());
+        };
+        device.write_buffer(segments, 0, &bytes)?;
+        self.frame = Some(GpuFrame {
+            pool,
+            segments,
+            entries: self.pool.end,
+            kinds: regions,
+            total,
+        });
+        Ok(())
+    }
+
+    fn view_cull_buffers(&mut self, device: &Device, view: ViewId) -> Option<(Buffer, Buffer)> {
+        let mut stats = self.stats.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(params), Some(s)) = (self.cull_params.get(&view), stats.get(&view)) {
+            return Some((*params, *s));
+        }
+        let params = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.impostor.cull.params",
+                32,
+                BufferUsage::UNIFORM,
+            ))
+            .ok()?;
+        let s = device
+            .create_buffer(&BufferDesc::new(
+                "geometry.impostor.cull.stats",
+                CULL_STATS_WORDS * 4,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            ))
+            .ok()?;
+        self.cull_params.insert(view, params);
+        stats.insert(view, s);
+        Some((params, s))
+    }
+
+    /// The CPU path for `view`: every placement of the groups not in the pool culled against
+    /// the view's frustum (and range), written into the frame's shared records, one draw per
+    /// impostor.
+    fn cpu_draws(&mut self, view: &View, ctx: &BuildContext<'_>) -> Vec<Draw> {
+        let shadow = view.kind == ViewKind::Shadow;
+        let Some(gpu) = &self.gpu else {
+            return Vec::new();
+        };
+        let Some((instances, capacity)) = gpu.instances else {
+            return Vec::new();
+        };
+        let origin = ctx.scene.origin();
+        let planes = (view.jitter_matrix() * view.view_proj(origin)).frustum_planes();
+        // The visible placements, impostor by impostor: one draw each.
+        let table = self.impostors.lock();
+        let mut by_impostor: BTreeMap<ImpostorId, Vec<u8>> = BTreeMap::new();
+        let mut culled = 0u64;
+        let mut distance_culled = 0u64;
+        // The camera, as the instance cull sees it: main perspective views test distance.
+        let perspective = matches!(view.projection, Projection::Perspective { .. });
+        let eye = view.position.relative_to(origin);
+        for (key, group) in &table.groups {
+            if group.opacity <= 0.0 || self.pool.groups.contains_key(key) {
+                continue;
+            }
+            let ranged = group.range.limited();
+            if ranged
+                && (if shadow {
+                    !group.range.shadows
+                } else {
+                    !perspective
+                })
+            {
+                continue;
+            }
+            let test_distance = ranged && !shadow;
+            // Centres from the group's origin, then moved by it in f32, as the GPU path does.
+            let offset = group.origin.relative_to(origin);
+            for p in &group.placements {
+                let Some(impostor) = table.impostors.get(&p.impostor) else {
+                    continue;
+                };
+                let (local, radius) = p.sphere(impostor, group.origin);
+                let centre = local + offset;
+                let outside = planes
+                    .iter()
+                    .any(|q| q[0] * centre.x + q[1] * centre.y + q[2] * centre.z + q[3] < -radius);
+                if outside {
+                    culled += 1;
+                    continue;
+                }
+                if test_distance && !group.range.in_range((centre - eye).length()) {
+                    distance_culled += 1;
+                    continue;
+                }
+                let bytes = by_impostor.entry(p.impostor).or_default();
+                let r = p.rotation;
+                for v in [
+                    centre.x,
+                    centre.y,
+                    centre.z,
+                    radius,
+                    r.x,
+                    r.y,
+                    r.z,
+                    r.w,
+                    p.scale.x,
+                    p.scale.y,
+                    p.scale.z,
+                    group.opacity,
+                ] {
+                    bytes.extend(v.to_le_bytes());
+                }
+            }
+        }
+        drop(table);
+        if shadow {
+            self.counters.shadow_culled += culled;
+        } else {
+            self.counters.culled += culled;
+            self.counters.distance_culled += distance_culled;
+        }
+        let total: u64 = by_impostor.values().map(|b| b.len() as u64).sum();
+        self.wanted += total;
+        let mut draws = Vec::new();
+        if total == 0 || self.cursor + total > capacity {
+            return draws;
+        }
+        for (id, bytes) in by_impostor {
+            let Some(g) = gpu.impostors.get(&id) else {
+                continue;
+            };
+            if ctx
+                .device
+                .write_buffer(instances, self.cursor, &bytes)
+                .is_err()
+            {
+                continue;
+            }
+            let first = (self.cursor / INSTANCE_STRIDE) as u32;
+            let count = (bytes.len() as u64 / INSTANCE_STRIDE) as u32;
+            self.cursor += bytes.len() as u64;
+            if shadow {
+                self.counters.shadow_drawn += u64::from(count);
+            } else {
+                self.counters.drawn += u64::from(count);
+            }
+            draws.push(Draw::Cpu {
+                resources: vec![
+                    BindingResource::buffer(g.params),
+                    BindingResource::Texture(g.textures[0]),
+                    BindingResource::Texture(g.textures[1]),
+                    BindingResource::Texture(g.textures[2]),
+                    BindingResource::Sampler(gpu.sampler),
+                    BindingResource::buffer(instances),
+                ],
+                first,
+                count,
+            });
+        }
+        draws
+    }
+
+    /// The GPU path for `view`: the cull pass over the pool at `PreDepth` into the view's
+    /// draws and visible list, and one indirect draw per impostor appended to `draws`. False
+    /// when nothing is pooled.
+    fn pool_cull(
+        &mut self,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+        draws: &mut Vec<Draw>,
+    ) -> bool {
+        let shadow = view.kind == ViewKind::Shadow;
+        let Some(frame) = self.frame.clone() else {
+            return false;
+        };
+        let Some((params, stats)) = self.view_cull_buffers(ctx.device, view.id) else {
+            return false;
+        };
+        let Some(gpu) = &self.gpu else {
+            return false;
+        };
+        graph.create_buffer(
+            IMPOSTOR_ARGS,
+            GraphBufferDesc {
+                size: frame.kinds.len() as u64 * ARGS_BYTES,
+            },
+        );
+        graph.create_buffer(
+            IMPOSTOR_VISIBLE,
+            GraphBufferDesc {
+                size: u64::from(frame.total).max(4) * 4,
+            },
+        );
+        // Last frame's depth, from the culling feature, in main views.
+        let hzb = if !shadow && self.occlusion && ctx.creates(HZB) {
+            graph
+                .texture(&format!("{HZB}.previous"))
+                .and_then(|t| graph.texture_desc(t).map(|d| (t, d)))
+        } else {
+            None
+        };
+        let (cull, cull_layout, dummy_hzb) = (gpu.cull, gpu.cull_layout, gpu.dummy_hzb);
+        let view_layout = ctx.view_layout;
+        let (pool, segments, entries) = (frame.pool, frame.segments, frame.entries);
+        let regions: Vec<u32> = frame.kinds.iter().map(|k| k.1).collect();
+        graph.add_pass(
+            IMPOSTOR_CULL_PASS,
+            InsertionPoint::PreDepth,
+            PassKind::Compute { async_ok: true },
+            move |pass| {
+                let args = pass
+                    .buffer(IMPOSTOR_ARGS)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Storage));
+                let visible = pass
+                    .buffer(IMPOSTOR_VISIBLE)
+                    .map(|b| pass.write_buffer(b, BufferWrite::Storage));
+                let hzb = hzb.map(|(t, d)| (pass.read_texture(t, TextureRead::Sampled), d));
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let (Some(args), Some(visible), Some(view_buffer)) = (
+                        args.and_then(|b| ctx.buffer(b)),
+                        visible.and_then(|b| ctx.buffer(b)),
+                        ctx.view_uniforms(),
+                    ) else {
+                        return;
+                    };
+                    let hzb_texture = hzb.and_then(|(t, d)| {
+                        let texture = ctx.texture(t)?;
+                        ctx.resources.history_valid(t).then_some((texture, d))
+                    });
+                    let row = ROW_WORKGROUPS * 64;
+                    let (mips, width, height) =
+                        hzb_texture.map_or((1, 1.0, 1.0), |(_, d)| {
+                            (u32::from(d.mips), d.width as f32, d.height as f32)
+                        });
+                    let flags =
+                        u32::from(hzb_texture.is_some()) | if shadow { 2 } else { 0 };
+                    let mut bytes = Vec::with_capacity(32);
+                    for word in [entries, flags, mips, row] {
+                        bytes.extend(word.to_le_bytes());
+                    }
+                    for value in [width, height] {
+                        bytes.extend(value.to_le_bytes());
+                    }
+                    for word in [regions.len() as u32, 0] {
+                        bytes.extend(word.to_le_bytes());
+                    }
+                    ctx.encoder.update_buffer(params, 0, &bytes);
+                    // Each draw starts empty at six times its region's start.
+                    let mut initial = Vec::with_capacity(regions.len() * 16);
+                    for start in &regions {
+                        for word in [0, 1, 6 * start, 0] {
+                            initial.extend(word.to_le_bytes());
+                        }
+                    }
+                    ctx.encoder.update_buffer(args, 0, &initial);
+                    ctx.encoder.clear_buffer(stats, 0, None);
+                    let group = BindGroupDesc::sequential(
+                        IMPOSTOR_CULL_PASS,
+                        cull_layout,
+                        vec![
+                            BindingResource::buffer(params),
+                            BindingResource::buffer(pool),
+                            BindingResource::buffer(segments),
+                            BindingResource::buffer(args),
+                            BindingResource::buffer(visible),
+                            BindingResource::buffer(stats),
+                            BindingResource::Texture(hzb_texture.map_or(dummy_hzb, |(t, _)| t)),
+                        ],
+                    );
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new(IMPOSTOR_CULL_PASS));
+                    ctx.encoder.set_pipeline(cull);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "geometry.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_buffer)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(1, &group);
+                    let groups = entries.div_ceil(64).max(1);
+                    let x = groups.min(ROW_WORKGROUPS);
+                    ctx.encoder.dispatch(x, groups.div_ceil(x), 1);
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+        for (index, (id, _, _)) in frame.kinds.iter().enumerate() {
+            let Some(g) = gpu.impostors.get(id) else {
+                continue;
+            };
+            draws.push(Draw::Pool {
+                resources: vec![
+                    BindingResource::buffer(g.params),
+                    BindingResource::Texture(g.textures[0]),
+                    BindingResource::Texture(g.textures[1]),
+                    BindingResource::Texture(g.textures[2]),
+                    BindingResource::Sampler(gpu.sampler),
+                    BindingResource::buffer(pool),
+                    BindingResource::buffer(segments),
+                ],
+                index: index as u32,
+            });
+        }
+        true
     }
 
     fn upload(device: &Device, impostor: &Impostor) -> Result<GpuImpostor, String> {
@@ -871,6 +1828,21 @@ impl ImpostorFeature {
     }
 }
 
+/// One draw of the view's impostor pass: the bind group's resources, and which placements.
+enum Draw {
+    /// The CPU path: `count` placements from the frame's records, from `first`.
+    Cpu {
+        resources: Vec<BindingResource>,
+        first: u32,
+        count: u32,
+    },
+    /// The GPU path: the indirect draw at `index` of the view's args.
+    Pool {
+        resources: Vec<BindingResource>,
+        index: u32,
+    },
+}
+
 impl RenderFeature for ImpostorFeature {
     fn name(&self) -> &'static str {
         Self::NAME
@@ -883,67 +1855,130 @@ impl RenderFeature for ImpostorFeature {
             SHADOW_DEPTH,
             UseKind::Modify,
         ));
+        // The GPU cull reads the culling feature's HZB, so it builds after that feature.
+        uses.push(ResourceUse::new(
+            InsertionPoint::PreDepth,
+            HZB,
+            UseKind::Read,
+        ));
         uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let device = ctx.device;
-        let entries = [
-            BindingType::UniformBuffer,
-            BindingType::TEXTURE_2D,
-            BindingType::TEXTURE_2D,
-            BindingType::TEXTURE_2D,
-            BindingType::Sampler(SamplerKind::Filtering),
-            BindingType::STORAGE_READ,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, ty)| {
-            BindGroupLayoutEntry::new(i as u32, ShaderStages::VERTEX | ShaderStages::FRAGMENT, ty)
-        })
-        .collect();
-        let layout =
-            device.create_bind_group_layout(&BindGroupLayoutDesc::new(IMPOSTOR_PASS, entries))?;
-        let source = format!(
+        let draw_layout = |label: &str, extra: &[BindingType]| {
+            let entries = [
+                BindingType::UniformBuffer,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::Sampler(SamplerKind::Filtering),
+            ]
+            .iter()
+            .chain(extra)
+            .enumerate()
+            .map(|(i, ty)| {
+                BindGroupLayoutEntry::new(
+                    i as u32,
+                    ShaderStages::VERTEX | ShaderStages::FRAGMENT,
+                    *ty,
+                )
+            })
+            .collect();
+            device.create_bind_group_layout(&BindGroupLayoutDesc::new(label, entries))
+        };
+        let layout = draw_layout(IMPOSTOR_PASS, &[BindingType::STORAGE_READ])?;
+        let pool_layout = draw_layout(
+            "geometry.impostors.pool",
+            &[BindingType::STORAGE_READ; 3],
+        )?;
+        let prelude = format!(
             "{VIEW_WGSL}{SCENE_WGSL}{IMPOSTOR_FRAMES_WGSL}\
              const IMP_SHADOW_CONSTANT_TEXELS: f32 = {IMPOSTOR_SHADOW_CONSTANT_TEXELS:?};\n\
              const IMP_SHADOW_SLOPE_TEXELS: f32 = {SHADOW_SLOPE_BIAS:?};\n\
-             {IMPOSTOR_WGSL}"
+             {IMPOSTOR_HEAD_WGSL}{IMPOSTOR_SEGMENT_WGSL}"
         );
-        let mut shadow = GraphicsPipelineDesc::new(
-            IMPOSTOR_SHADOW_PASS,
-            ctx.shaders.stage(&source, "vs_impostor"),
+        let cpu_source = format!("{prelude}{IMPOSTOR_FETCH_CPU_WGSL}{IMPOSTOR_WGSL}");
+        let pool_source = format!("{prelude}{IMPOSTOR_FETCH_POOL_WGSL}{IMPOSTOR_WGSL}");
+        let pipelines = |source: &str, layout: BindGroupLayout, label: &str| {
+            let mut shadow = GraphicsPipelineDesc::new(
+                format!("{label}.shadow"),
+                ctx.shaders.stage(source, "vs_impostor"),
+            );
+            shadow.fragment = Some(ctx.shaders.stage(source, "fs_impostor_shadow"));
+            shadow.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+            shadow.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            shadow.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+            let shadow = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
+            let mut desc =
+                GraphicsPipelineDesc::new(label, ctx.shaders.stage(source, "vs_impostor"));
+            desc.fragment = Some(ctx.shaders.stage(source, "fs_impostor"));
+            desc.color_targets = vec![
+                ColorTarget::new(Format::Rgba8UnormSrgb),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rgba16Float),
+                ColorTarget::new(Format::Rg16Float),
+                ColorTarget::new(Format::R32Uint),
+            ];
+            desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+            let main = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+            Ok::<_, RenderError>((main, shadow))
+        };
+        let (pipeline, shadow_pipeline) = pipelines(&cpu_source, layout, IMPOSTOR_PASS)?;
+        let (pool_pipeline, pool_shadow_pipeline) =
+            pipelines(&pool_source, pool_layout, "geometry.impostors.pool")?;
+        let cull_layout = crate::culling::layout(
+            device,
+            IMPOSTOR_CULL_PASS,
+            vec![
+                BindingType::UniformBuffer,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_READ,
+                BindingType::STORAGE_RW,
+                BindingType::STORAGE_RW,
+                BindingType::STORAGE_RW,
+                BindingType::TEXTURE_2D_UNFILTERED,
+            ],
+        )?;
+        let cull_source = format!(
+            "{VIEW_WGSL}{IMPOSTOR_SEGMENT_WGSL}{IMPOSTOR_CULL_WGSL}{OCCLUSION_WGSL}"
         );
-        shadow.fragment = Some(ctx.shaders.stage(&source, "fs_impostor_shadow"));
-        shadow.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-        shadow.raster = RasterState {
-            cull: CullMode::None,
-            ..RasterState::default()
-        };
-        shadow.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
-        let shadow_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
-        let mut desc =
-            GraphicsPipelineDesc::new(IMPOSTOR_PASS, ctx.shaders.stage(&source, "vs_impostor"));
-        desc.fragment = Some(ctx.shaders.stage(&source, "fs_impostor"));
-        desc.color_targets = vec![
-            ColorTarget::new(Format::Rgba8UnormSrgb),
-            ColorTarget::new(Format::Rgba16Float),
-            ColorTarget::new(Format::Rgba16Float),
-            ColorTarget::new(Format::Rg16Float),
-            ColorTarget::new(Format::R32Uint),
-        ];
-        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-        desc.raster = RasterState {
-            cull: CullMode::None,
-            ..RasterState::default()
-        };
-        desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
-        let pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let cull = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: IMPOSTOR_CULL_PASS.to_string(),
+                shader: ctx.shaders.stage(&cull_source, "impostor_cull"),
+                layouts: vec![ctx.view_layout, cull_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        let dummy_hzb = device.create_texture(&TextureDesc::d2(
+            "geometry.impostor.hzb.none",
+            1,
+            1,
+            Format::R32Float,
+            TextureUsage::SAMPLED,
+        ))?;
         let sampler = device.create_sampler(&SamplerDesc::linear("geometry.impostor"))?;
         self.gpu = Some(Gpu {
             pipeline,
             shadow_pipeline,
             layout,
+            pool_pipeline,
+            pool_shadow_pipeline,
+            pool_layout,
+            cull,
+            cull_layout,
+            dummy_hzb,
             sampler,
             impostors: BTreeMap::new(),
             instances: None,
@@ -988,10 +2023,14 @@ impl RenderFeature for ImpostorFeature {
             }
         }
         drop(table);
-        // Room for every placement in two views, or what the last frame asked for.
+        self.prepare_pool(device, ctx.scene.origin())?;
+        let Some(gpu) = &mut self.gpu else {
+            return Ok(());
+        };
+        // Room for the CPU path's placements in two views, or what the last frame asked for.
         let wanted = self
             .wanted
-            .max(self.impostors.drawn_placement_count() as u64 * INSTANCE_STRIDE * 2)
+            .max(self.cpu_placements * INSTANCE_STRIDE * 2)
             .max(INSTANCE_STRIDE);
         if gpu.instances.is_none_or(|(_, size)| size < wanted) {
             if let Some((old, _)) = gpu.instances.take() {
@@ -1015,130 +2054,24 @@ impl RenderFeature for ImpostorFeature {
         if !self.enabled || (shadow && !self.shadows) {
             return;
         }
-        let Some(gpu) = &self.gpu else {
-            return;
-        };
-        let Some((instances, capacity)) = gpu.instances else {
-            return;
-        };
         let target = if shadow { SHADOW_DEPTH } else { GBUFFER_ALBEDO };
-        if graph.texture(target).is_none() {
+        if self.gpu.is_none() || graph.texture(target).is_none() {
             return;
         }
-        let origin = ctx.scene.origin();
-        let planes = (view.jitter_matrix() * view.view_proj(origin)).frustum_planes();
-        // The visible placements, impostor by impostor: one draw each.
-        let table = self.impostors.lock();
-        let mut by_impostor: BTreeMap<ImpostorId, Vec<u8>> = BTreeMap::new();
-        let mut culled = 0u64;
-        let mut distance_culled = 0u64;
-        // The camera, as the instance cull sees it: main perspective views test distance.
-        let perspective = matches!(view.projection, Projection::Perspective { .. });
-        let eye = view.position.relative_to(origin);
-        for group in table.groups.values() {
-            if group.opacity <= 0.0 {
-                continue;
-            }
-            let ranged = group.range.limited();
-            if ranged
-                && (if shadow {
-                    !group.range.shadows
-                } else {
-                    !perspective
-                })
-            {
-                continue;
-            }
-            let test_distance = ranged && !shadow;
-            for p in &group.placements {
-                let Some(impostor) = table.impostors.get(&p.impostor) else {
-                    continue;
-                };
-                let (centre, radius) = p.sphere(impostor, origin);
-                let outside = planes
-                    .iter()
-                    .any(|q| q[0] * centre.x + q[1] * centre.y + q[2] * centre.z + q[3] < -radius);
-                if outside {
-                    culled += 1;
-                    continue;
-                }
-                if test_distance && !group.range.in_range((centre - eye).length()) {
-                    distance_culled += 1;
-                    continue;
-                }
-                let bytes = by_impostor.entry(p.impostor).or_default();
-                let r = p.rotation;
-                for v in [
-                    centre.x,
-                    centre.y,
-                    centre.z,
-                    radius,
-                    r.x,
-                    r.y,
-                    r.z,
-                    r.w,
-                    p.scale.x,
-                    p.scale.y,
-                    p.scale.z,
-                    group.opacity,
-                ] {
-                    bytes.extend(v.to_le_bytes());
-                }
-            }
-        }
-        drop(table);
-        if shadow {
-            self.counters.shadow_culled += culled;
-        } else {
-            self.counters.culled += culled;
-            self.counters.distance_culled += distance_culled;
-        }
-        let total: u64 = by_impostor.values().map(|b| b.len() as u64).sum();
-        self.wanted += total;
-        if total == 0 || self.cursor + total > capacity {
-            return;
-        }
-        let mut draws = Vec::new();
-        for (id, bytes) in by_impostor {
-            let Some(g) = gpu.impostors.get(&id) else {
-                continue;
-            };
-            if ctx
-                .device
-                .write_buffer(instances, self.cursor, &bytes)
-                .is_err()
-            {
-                continue;
-            }
-            let first = (self.cursor / INSTANCE_STRIDE) as u32;
-            let count = (bytes.len() as u64 / INSTANCE_STRIDE) as u32;
-            self.cursor += bytes.len() as u64;
-            if shadow {
-                self.counters.shadow_drawn += u64::from(count);
-            } else {
-                self.counters.drawn += u64::from(count);
-            }
-            draws.push((
-                vec![
-                    BindingResource::buffer(g.params),
-                    BindingResource::Texture(g.textures[0]),
-                    BindingResource::Texture(g.textures[1]),
-                    BindingResource::Texture(g.textures[2]),
-                    BindingResource::Sampler(gpu.sampler),
-                    BindingResource::buffer(instances),
-                ],
-                first,
-                count,
-            ));
-        }
+        let mut draws = self.cpu_draws(view, ctx);
+        let pooled = self.pool_cull(view, graph, ctx, &mut draws);
         if draws.is_empty() {
             return;
         }
-        let (pipeline, layout) = if shadow {
-            (gpu.shadow_pipeline, gpu.layout)
-        } else {
-            (gpu.pipeline, gpu.layout)
+        let Some(gpu) = &self.gpu else {
+            return;
         };
+        let (pipeline, pool_pipeline) = if shadow {
+            (gpu.shadow_pipeline, gpu.pool_shadow_pipeline)
+        } else {
+            (gpu.pipeline, gpu.pool_pipeline)
+        };
+        let (layout, pool_layout) = (gpu.layout, gpu.pool_layout);
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
         let name = if shadow {
             IMPOSTOR_SHADOW_PASS
@@ -1164,29 +2097,72 @@ impl RenderFeature for ImpostorFeature {
                         pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
                     }
                 }
+                let lists = if pooled {
+                    (
+                        pass.buffer(IMPOSTOR_ARGS)
+                            .map(|b| pass.read_buffer(b, BufferRead::Indirect)),
+                        pass.buffer(IMPOSTOR_VISIBLE)
+                            .map(|b| pass.read_buffer(b, BufferRead::Storage)),
+                    )
+                } else {
+                    (None, None)
+                };
                 Box::new(move |ctx| {
                     let Some(view) = ctx.view_uniforms() else {
                         return;
                     };
+                    let args = lists.0.and_then(|b| ctx.buffer(b));
+                    let visible = lists.1.and_then(|b| ctx.buffer(b));
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
-                        0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                    let view_group = BindGroupDesc::sequential(
+                        "geometry.view",
+                        view_layout,
+                        vec![BindingResource::buffer(view)],
                     );
-                    ctx.encoder.set_bind_group(1, scene_group);
-                    for (resources, first, count) in draws {
-                        ctx.encoder.bind_transient(
-                            2,
-                            &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
-                        );
-                        ctx.encoder.draw(6, count, 0, first);
+                    let mut bound = None;
+                    for draw in draws {
+                        let pool = matches!(draw, Draw::Pool { .. });
+                        if bound != Some(pool) {
+                            ctx.encoder
+                                .set_pipeline(if pool { pool_pipeline } else { pipeline });
+                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.encoder.set_bind_group(1, scene_group);
+                            bound = Some(pool);
+                        }
+                        match draw {
+                            Draw::Cpu {
+                                resources,
+                                first,
+                                count,
+                            } => {
+                                ctx.encoder.bind_transient(
+                                    2,
+                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
+                                );
+                                ctx.encoder.draw(6 * count, 1, 6 * first, 0);
+                            }
+                            Draw::Pool {
+                                mut resources,
+                                index,
+                            } => {
+                                let (Some(args), Some(visible)) = (args, visible) else {
+                                    continue;
+                                };
+                                resources.insert(5, BindingResource::buffer(visible));
+                                ctx.encoder.bind_transient(
+                                    2,
+                                    &BindGroupDesc::sequential(
+                                        "geometry.impostors.pool",
+                                        pool_layout,
+                                        resources,
+                                    ),
+                                );
+                                ctx.encoder
+                                    .draw_indirect(args, u64::from(index) * ARGS_BYTES);
+                            }
+                        }
                     }
                     ctx.end_render_pass();
                 })
@@ -1211,13 +2187,17 @@ impl RenderFeature for ImpostorFeature {
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
+        let c = self.counters();
         vec![
-            ("impostor.drawn", self.counters.drawn),
-            ("impostor.culled", self.counters.culled),
-            ("impostor.uploads", self.counters.uploads),
-            ("impostor.shadow_drawn", self.counters.shadow_drawn),
-            ("impostor.shadow_culled", self.counters.shadow_culled),
-            ("impostor.distance_culled", self.counters.distance_culled),
+            ("impostor.drawn", c.drawn),
+            ("impostor.culled", c.culled),
+            ("impostor.uploads", c.uploads),
+            ("impostor.shadow_drawn", c.shadow_drawn),
+            ("impostor.shadow_culled", c.shadow_culled),
+            ("impostor.distance_culled", c.distance_culled),
+            ("impostor.gpu_placements", c.gpu_placements),
+            ("impostor.gpu_group_uploads", c.gpu_group_uploads),
+            ("impostor.gpu_overflow", c.gpu_overflow),
         ]
     }
 }
