@@ -2821,23 +2821,155 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-06, WPART-14 | todo |
+| P4 | M | MEM-06, WPART-14, WPART-24 | review |
 
-**Scope.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
-unchanged. The activation pipeline owns a `CellArenas` under `MemTag::World`, keyed by
-`CellId`'s bits, opens a cell's arena when the cell starts activating and releases it in one
-call when the cell reaches `Unloaded`. Staged data that lives as long as the cell (decoded
-entity payloads before they are spawned, instance runs) moves into it, and
-`CellPayloadKind::on_loaded` is handed the cell's arena so terrain and navigation tiles can
-stage there too; that changes a trait other modules implement, so it is agreed with them
-first. `StreamingStats` and the `world_*` surface gain memory by cell (`CellMemory` rows, used
-and committed bytes), which is the module spec's "memory by tag per cell". The partition
-subscribes to `MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and evicts
-on Hard. `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` become live here or in
-MEM-13, whichever lands second.
+**Goal.** Follow-up from MEM-06, which built `euc_memory::CellArenas` and left the partition
+unchanged. A cell's staged data lives in an arena of its own under `MemTag::World`, opened when
+the cell starts activating and released in one call when it is undone or done deactivating, so
+unloading a cell frees nothing one allocation at a time, and what a cell holds shows as memory
+by cell: the module spec's "memory by tag per cell". A cell whose arena is refused (its
+reservation, or the tag's budget) fails like a damaged payload and is retried, instead of
+pushing the world past its budget.
+
+This WP was the whole outline. It is split (expanded at P4 against the code after WPART-24
+and WPART-26):
+- **WPART-22** (this): the arenas, their lifetime, the partition's own staged data in them,
+  memory by cell, and the two `mem.cell_arena_*` settings.
+- **WPART-30**: handing a cell's arena to other modules' payload kinds (a `CellPayloadKind`
+  change agreed with terrain and navigation) and evicting on Hard pressure, which needs a
+  caller of `MemorySystem::end_frame` (MEM-13).
+
+**Read first.** Module spec "Threading and memory", Integration points (memory), Still to do;
+memory's spec, Cell arenas, and `euc_memory/src/cells.rs`. `euc_world/src/activate.rs`,
+`activate/parsed.rs` (WPART-24), `activate/instances.rs`, `activate/layers.rs`,
+`entities.rs`, `settings.rs`, `stats.rs`, `partition.rs`; `euc_world_cook/src/agent_surface.rs`
+(`world_stats`, `world_cell`).
+
+**Change.**
+- `euc_memory` (`cells.rs`): `ArenaSlice<T>`, a `Copy` handle to a slice stored in a
+  `CellArena`, kept by offset so an owner can keep it beside the arena set across calls;
+  `CellArena::store_slice` and `CellArena::slice`. The arena's borrow-based API cannot be held
+  across calls by a crate without `unsafe`, which `euc_world` forbids.
+- `euc_world`: `Activation` owns a `CellArenas` keyed by `CellId::to_bits`. The parsed layouts
+  of a cell's entity and level payloads (WPART-24) and its expanded level instances are stored
+  in the cell's arena; a data layer switched on later keeps its own on the heap, since a bump
+  arena cannot give back what a layer switched off again would leave. `PartitionSettings`
+  gains `cell_arenas` from `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`.
+  `StreamingStats` gains the arenas' totals; `WorldPartition::cell_memory` gives a row per cell.
+- `euc_world_cook`: `world_stats` reports the totals and `world_cells` each cell's row.
+
+**API.**
+
+```rust
+// euc_memory
+pub struct ArenaSlice<T> { /* arena serial, offset, len */ }   // Copy, Send, Sync
+impl<T> ArenaSlice<T> { pub fn len(&self) -> usize; pub fn is_empty(&self) -> bool; }
+impl CellArena {
+    pub fn store_slice<T: Copy>(&self, values: &[T]) -> Result<ArenaSlice<T>, MemoryError>;
+    pub fn slice<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&[T]>;   // None: another arena's
+}
+
+// euc_world
+impl Activation {
+    pub fn with_cell_arenas(self, config: CellArenaConfig) -> Self;
+    pub fn cell_memory(&self, out: &mut Vec<CellMemory>);
+    pub fn cell_arenas(&self) -> &CellArenas;
+}
+pub struct PartitionSettings { /* ... */ pub cell_arenas: CellArenaConfig }
+pub struct StreamingStats { /* ... */ pub cell_arenas: u32,
+    pub cell_arena_used_bytes: u64, pub cell_arena_committed_bytes: u64 }
+impl WorldPartition { pub fn cell_memory(&self, out: &mut Vec<CellMemory>); }
+```
+
+**Steps.**
+1. `ArenaSlice`, `store_slice` and `slice` in `euc_memory`, with a serial per arena so a
+   handle reads only from the arena that made it.
+2. `Activation` opens a cell's arena with its `LiveCell` and releases it where the cell is
+   removed; a refused open or store is `WorldError::Budget` and fails the cell.
+3. `ParsedEntities` keeps its layout as arena slices for the cell's payloads and as vectors for
+   a layer's; `EntityPayload` reads either. Instance runs keep their instances in the arena.
+4. Settings, stats, `cell_memory`, the surface.
+
+**Tests.** `euc_memory`: a stored slice reads back; another arena's handle reads nothing; an
+empty slice; a refused store. `euc_world` (`tests/cell_memory.rs`): a cell's arena opens when
+it activates, holds its staged layouts and instances, and is released when it unloads, with
+the tag's charge back where it started; a failed cell releases its arena; a layer toggled on
+and off many times does not grow the cell's arena; an arena too small for a cell fails it with
+a budget error and nothing spawned; the settings reach the arenas; stats and rows agree.
+
+**Settings.** `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` become live (read when
+a partition is made, `restart: true`). MEM-13, if it lands later, reads them for its own sets.
+
+**Done when.** `cargo test -p euc_memory -p euc_world -p euc_world_cook` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** `euc_memory` is a protected area: `store_slice` and `slice` need a person's review
+of their `unsafe`. A handle is never read through another arena; a cell's arena is released on
+every path that drops its `LiveCell`; nothing a layer stages after the cell is active goes in
+the arena.
 
 **Spec.** Module spec "Threading and memory", Integration points (memory), Still to do (memory
 by tag per cell); memory's spec, Cell arenas.
+
+**Built (review).** As above. Provisional on: MEM-06 (review; this WP builds on its
+`CellArenas` and adds to `cells.rs`), WPART-24 (review, in this batch). Choices made here:
+- **Handles, not borrows.** `CellArena::alloc` hands out borrows of the arena, which a struct
+  that also owns the arena set cannot keep, and `euc_world` forbids `unsafe`. `ArenaSlice<T>`
+  is a `Copy` handle (the arena's serial, an offset and a length) that `store_slice` makes and
+  `slice` reads, for `T: Copy` only. Each arena takes a process-unique serial when it is made,
+  so a handle read through another arena, or through a later arena of the same cell, gives
+  `None`, never another cell's bytes. These are the only new `unsafe` blocks, in `euc_memory`.
+- **What is staged in the arena.** The partition's own plain data that lives while the cell
+  activates: the parsed layouts of its entity payloads and cooked levels (WPART-24's type
+  table and entity offsets) and its level instances once expanded (`ExpandedInstance` is
+  plain data). The overrides of an expansion and per-cell bookkeeping (`LiveCell`, entity
+  lists, persistence) stay on the heap: they hold `String`s, maps and patches.
+- **A data layer switched on later stages on the heap.** A bump arena cannot give back what
+  a layer switched off again leaves, so a layer toggled each night would grow its cell's
+  arena until the cell went. Layers that come with the cell share its arena.
+- **Lifetime.** The arena opens with the cell's `LiveCell`, before anything is staged, so a
+  refused open fails the cell with nothing to undo, and it is released where the `LiveCell`
+  is removed: the end of deactivation, which is also where a failed cell is undone. A refused
+  store (past the reserve, or over the tag's budget) is `WorldError::Budget`: the cell fails,
+  is undone, and is tried again as any failed cell is.
+- **Memory by cell** is `WorldPartition::cell_memory` (memory's `CellMemory` rows),
+  `StreamingStats::cell_arenas` and the used and committed totals, `world_stats`'
+  `cell_arenas` and each `world_cells` row's `memory`. The totals are not metrics yet:
+  `WORLD_METRICS` is a fixed list with its own review.
+- **Settings.** `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` are read by
+  `PartitionSettings::from_settings` and are live; MEM-13 reads them again for its own sets
+  if it needs to. At the defaults a cell reserves 64 MB of address space and commits 64 KB at
+  a time: a cell of 2,000 entities stages about 8 KB.
+
+Tests: `euc_memory` (`cells.rs`): stored slices read back, another arena's or a re-opened
+cell's handle reads nothing, empty and zero-sized slices, a store past the reserve.
+`euc_world`: `tests/cell_arenas.rs` (an arena opens as the cell activates, holds its layouts,
+gives a row per cell and is released when the cell unloads; a failed cell releases it; a
+layer toggled five times leaves the arena as it was; an arena too small fails the cell with
+nothing spawned; memory's settings reach the arenas and the stats agree with the rows) and
+`tests/cell_memory.rs` (the world tag is charged every committed byte while six cells live
+and given all of it back). The instance tests now run their expansions out of the arena.
+
+Still open:
+- Person check: `euc_memory` is a protected area: review `ArenaSlice`, `CellArena::store_slice`, `CellArena::slice` and `CellArenas::used_bytes` (`cells.rs`), and the two `unsafe` blocks in `slice`.
+- Person check: MEM-06 (review): carried; this WP is provisional on it.
+- WPART-30: payload kinds staging in the arena, and eviction on Hard pressure.
+
+### WPART-30 Payload kinds stage in the cell's arena; evict on pressure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | WPART-22, MEM-13 | todo |
+
+**Scope.** Split from WPART-22. `CellPayloadKind::on_loaded` is handed the cell's arena (or a
+staging view over it) so terrain and navigation tiles stage there too; that changes a trait
+other modules implement, so it is agreed with them first, and a kind that does not take it
+keeps working. The partition subscribes to
+`MemorySystem::on_frame_pressure(PressureScope::Tag(MemTag::World))` and, on Hard, releases
+the cells it holds that no source wants (kept by the keep margin or held for a proxy) first.
+
+**Spec.** Module spec "Threading and memory", Integration points (memory); memory's spec, Cell
+arenas and Budgets and pressure.
 
 ### WPART-15 Interiors and portals
 
@@ -3203,7 +3335,7 @@ both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
 - New setting `world.hlod_draw` (live), in the HLOD section beside the HLOD keys.
 
 Still open:
-- Shadows from proxy meshes and from impostors (impostor shadows are GEOM-22).
+- Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22.
 - Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.

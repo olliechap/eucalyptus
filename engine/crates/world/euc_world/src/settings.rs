@@ -3,6 +3,7 @@
 //! These are the `world.*` keys the runtime reads. Grid settings (`world.leaf_size_m` and the
 //! rest) are fixed when a world is cooked and come from the manifest, not from here.
 
+use euc_memory::CellArenaConfig;
 use euc_reflect::settings::Resolved;
 
 use crate::{HlodConfig, OriginConfig, PartitionRole, PlannerConfig, StreamConfig, WorldError};
@@ -20,6 +21,8 @@ pub const MAX_RESIDENT_CELLS_SETTING: &str = "world.max_resident_cells";
 pub const ACTIVATE_SLICE_SETTING: &str = "world.activate_slice_entities";
 pub const HLOD_HYSTERESIS_SETTING: &str = "world.hlod_hysteresis";
 pub const REBASE_DISTANCE_SETTING: &str = "world.rebase_distance_m";
+/// Memory's keys for the cell arenas the partition keeps (WPART-22).
+pub use euc_memory::{CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING};
 
 /// Everything a [`crate::WorldPartition`] is configured with.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,6 +32,9 @@ pub struct PartitionSettings {
     pub stream: StreamConfig,
     pub hlod: HlodConfig,
     pub origin: OriginConfig,
+    /// How each cell's arena is made: `MemTag::World`, with memory's
+    /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb` (WPART-22).
+    pub cell_arenas: CellArenaConfig,
 }
 
 impl PartitionSettings {
@@ -51,6 +57,7 @@ impl PartitionSettings {
                 role,
                 ..OriginConfig::default()
             },
+            cell_arenas: CellArenaConfig::default(),
         }
     }
 
@@ -102,6 +109,12 @@ impl PartitionSettings {
         }
         if let Some(share) = number(HLOD_HYSTERESIS_SETTING, 0.0, 1.0)? {
             settings.hlod.hysteresis = share as f32;
+        }
+        if let Some(megabytes) = number(CELL_ARENA_RESERVE_SETTING, 1.0, 4096.0)? {
+            settings.cell_arenas.reserve_bytes = (megabytes as usize) << 20;
+        }
+        if let Some(kilobytes) = number(CELL_ARENA_COMMIT_SETTING, 0.0, 16384.0)? {
+            settings.cell_arenas.commit_step_bytes = (kilobytes as usize) << 10;
         }
         if let Some(metres) = number(REBASE_DISTANCE_SETTING, 2.0, 1.0e9)? {
             settings.origin = OriginConfig::for_rebase_distance(metres, role);

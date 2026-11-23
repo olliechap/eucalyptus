@@ -346,6 +346,11 @@ fn stats_json(stats: &StreamingStats) -> Value {
         "proxies_resident": stats.proxies_resident,
         "proxies_shown": stats.proxies_shown,
         "live_entities": stats.live_entities,
+        "cell_arenas": {
+            "cells": stats.cell_arenas,
+            "used_bytes": stats.cell_arena_used_bytes,
+            "committed_bytes": stats.cell_arena_committed_bytes,
+        },
         "pop_ins_now": stats.pop_ins_now,
         "holes_now": stats.holes_now,
         "deadline_hit_ratio": stats.deadline_hit_ratio(),
@@ -570,8 +575,20 @@ fn debug_cell_json(cell: &DebugCell, partition: &WorldPartition) -> Value {
         .manifest()
         .find(cell.cell)
         .map_or(0, |record| record.bytes);
+    // What the cell's arena holds, for a cell that has one (WPART-22).
+    let memory = partition
+        .activation()
+        .cell_arenas()
+        .get(cell.cell.to_bits())
+        .map_or(Value::Null, |arena| {
+            json!({
+                "used_bytes": arena.used_bytes(),
+                "committed_bytes": arena.committed_bytes(),
+            })
+        });
     json!({
         "cell": cell_text(cell.cell),
+        "memory": memory,
         "state": format!("{:?}", cell.state),
         "wanted": cell.wanted,
         "held": cell.held,
@@ -1059,7 +1076,7 @@ impl AgentSurface for WorldSurface {
             ToolDesc::new(
                 "world_cells",
                 "List the cells being streamed",
-                "Lists every cell the partition is doing anything with (requested, loaded, activating, active, deactivating, unloading, or wanted), ascending by id, with its state, bytes and bounds. Cells that are unloaded and not wanted are not listed. Filter by a box on the ground, a state or a level.",
+                "Lists every cell the partition is doing anything with (requested, loaded, activating, active, deactivating, unloading, or wanted), ascending by id, with its state, bytes, bounds and what its arena holds (`memory`, used and committed bytes; null for a cell with none). Cells that are unloaded and not wanted are not listed. Filter by a box on the ground, a state or a level.",
                 Permission::WorldRead,
             )
             .example("The active cells", json!({ "session": "s1", "state": "Active" }))
