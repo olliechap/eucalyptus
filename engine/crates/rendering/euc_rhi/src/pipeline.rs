@@ -529,8 +529,13 @@ pub(crate) struct CacheInner {
     compile_micros: AtomicU64,
     disk_hits: AtomicU64,
     disk_misses: AtomicU64,
-    /// `mark_first_frame` ran, so later calls skip the disk lock.
+    /// The crash marker is cleared, so later `mark_first_frame` calls skip the disk lock.
     marked: AtomicBool,
+    /// The serial of the first frame's last submit, once `mark_first_frame` ran with the device
+    /// alive; `u64::MAX` before. The marker clears when it completes (RHI-31).
+    first_frame: AtomicU64,
+    /// The device's timeline, for its loss and fences (RHI-31).
+    timeline: std::sync::OnceLock<Arc<crate::queue::Timeline>>,
 }
 
 /// The on-disk side of the cache.
@@ -732,6 +737,8 @@ impl PipelineCache {
                 disk_hits: AtomicU64::new(0),
                 disk_misses: AtomicU64::new(0),
                 marked: AtomicBool::new(false),
+                first_frame: AtomicU64::new(u64::MAX),
+                timeline: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -863,7 +870,28 @@ impl PipelineCache {
     /// Call once a frame has presented: the driver took this run's cache blob without crashing,
     /// so its crash marker is removed and the next launch hands the blob over again. Also done
     /// when the cache closes. Later calls, and calls when no blob was handed over, do nothing.
+    ///
+    /// The first call notes the frame's last submit, and the marker is removed once that
+    /// submit's fence has completed: by this call, or a later one. A frame that lost the device
+    /// proves nothing, so on a lost device the marker stays (RHI-31).
     pub fn mark_first_frame(&self) {
+        if self.inner.marked.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(timeline) = self.inner.timeline.get() {
+            if timeline.is_lost() {
+                return;
+            }
+            let _ = self.inner.first_frame.compare_exchange(
+                u64::MAX,
+                timeline.submitted(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            if timeline.completed() < self.inner.first_frame.load(Ordering::Acquire) {
+                return;
+            }
+        }
         if self.inner.marked.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -876,6 +904,11 @@ impl PipelineCache {
         {
             let _ = std::fs::remove_file(marker);
         }
+    }
+
+    /// Gives the cache its device's timeline, for `mark_first_frame` and the close (RHI-31).
+    pub(crate) fn attach_timeline(&self, timeline: &Arc<crate::queue::Timeline>) {
+        let _ = self.inner.timeline.set(Arc::clone(timeline));
     }
 
     /// What the on-disk cache found when the device opened; `None` without a cache path.
@@ -1321,8 +1354,9 @@ impl Drop for CacheInner {
             Err(_) => (false, None),
         };
         // A clean close is as good as a presented frame: the driver survived the blob. Unwinding
-        // from a panic is not clean, so the marker stays.
-        if let Some(marker) = marker.filter(|_| !std::thread::panicking()) {
+        // from a panic is not clean, and nor is a lost device (RHI-31), so the marker stays.
+        let lost = self.timeline.get().is_some_and(|t| t.is_lost());
+        if let Some(marker) = marker.filter(|_| !std::thread::panicking() && !lost) {
             let _ = std::fs::remove_file(marker);
         }
         // Nothing can report a failure now; the next run starts from the old file.

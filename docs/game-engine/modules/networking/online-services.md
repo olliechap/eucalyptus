@@ -48,6 +48,10 @@
 
 **Fleet hosts.** A node that runs a fleet's game servers must meet the server image's node requirement for socket buffers (`net.core.rmem_max` and `wmem_max`, packaging-deployment's "Server images and certification", TRAN-27).
 
+**Done (a replaced connection in its own poll, ONLN-23, review).** A connection replaced in the poll that admitted it never reaches the game.
+
+**Done (join key file checks, ONLN-25, review).** The join key load refuses a FIFO or other non-file without blocking, and on Windows a link swapped in after the check.
+
 **Still to do.** Everything else in this module: matchmaking and the services after allocation; the first production sign-in platform, and with it the sign-in-to-play path in the cluster, which waits for it (ONLN-21); a placement that follows its game server (a server that shut itself down keeps its placement until the session ends) and refusing a server name already allocated (ONLN-19); zeroising keys and their copies (ONLN-20); a static key copier for the fleet's init step (PKG-16); friends (ONLN-14); a per-account budget for every call (ONLN-17); a `services-ship` packaging profile (PKG-17); the ledger's `Deleted` entry on deletion (ONLN-09); export of ledger entries, inventory snapshots and voice metadata; durable audit storage; server streaming on the gRPC-Web transport (ONLN-08; ONLN-03 polls), `voice_frames`, two join keys valid at once for rotation, and the agent surface.
 
 ## Purpose and scope

@@ -46,6 +46,8 @@
 
 **Resolution (delegated review, 2026-11-13).** A build has two ids with a fixed mapping, because no single id can do both jobs. Code identity is the binary's GNU build-id: symbols are keyed by it and by nothing else, and a crash report names it for each module. Release identity is packaging's `BuildId(u128)`: the manifest records its binary's GNU id, and the symbol store's `builds/<release id>.json` lists a release's binaries. `EUC_BUILD_ID` and telemetry's `BuildId(u64)` stay as they are, and symbolication does not depend on them. PKG-14 brings the run-time id to the release id (reviews/tele06-plan-review.md, R12). A person may revisit this.
 
+**Done (refused batches are dropped, TELE-21, review).** A batch the ingest refuses (400, 413) is dropped and counted, not retried forever from the spool.
+
 **Still to do.** calling the network reporters from the engine's client and server (TELE-17), platform minidumps in `CrashUpload` (TELE-18; diagnostics' text report is read instead), symbols for Windows and macOS builds (TELE-19), each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11; the telemetry id it maps from is TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), a rule for changing a shipped event (TELE-16), `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
 
 ## Purpose and scope

@@ -1194,7 +1194,7 @@ the ONLN-02 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-04 | todo |
+| P4m | XS | ONLN-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ONLN-04 done ruling (`reviews/done-sweep/batch6-ruling-b.md` B1a). `JoinGate::admit_events`
 documents (`euc_online/src/join.rs`:343) that disconnects are passed on only for connections the game
@@ -1209,6 +1209,8 @@ for the replaced connection (`the_gate_keeps_the_newest_connection_per_account` 
 two-poll case).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join tokens).
+
+**Built (review).** The join gate puts a replaced connection into `closing` only when it was not admitted in the same poll's `connected` list, so a connection that is admitted and replaced in one poll never reaches the game and is never closed twice. Test: `tests/join_gate.rs::a_connection_replaced_in_its_own_poll_never_reaches_the_game` (fails on the old code).
 
 ### ONLN-24 Fleet deployment beyond the local kind cluster
 
@@ -1234,7 +1236,7 @@ but a local kind cluster stays a person's step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-22 | todo |
+| P4m | XS | ONLN-22 | review |
 
 **Goal.** Filed by the review of PR #559 (`reviews/p3b-batch1-pr559-review.md` P3). ONLN-22's
 identity check is Unix only, so on Windows a symlink swapped in between the check and the open is
@@ -1247,6 +1249,8 @@ instead of blocking the open.
 is refused without blocking.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys).
+
+**Built (review).** The join key load refuses a path that is not a regular file before it opens it, so a FIFO cannot block the server's start, and on Windows opens with `FILE_FLAG_OPEN_REPARSE_POINT` and refuses what the open reports as a link, so a link swapped in after the check is not followed. On Linux, Android and Apple platforms the open adds `O_NONBLOCK | O_NOFOLLOW` (review S4), so a FIFO swapped in after the check opens without waiting and is refused by the dev and inode check, and a symlink fails to open. Tests: `join::tests::a_fifo_swapped_in_after_the_check_is_refused_without_blocking`, `join::tests::a_fifo_at_the_key_path_is_refused_without_blocking` (Unix) and `a_symlink_swapped_in_after_the_check_is_refused_on_windows` (Windows only, not run in this container).
 
 ## Module rules for implementers
 

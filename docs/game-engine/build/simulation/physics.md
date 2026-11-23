@@ -1690,7 +1690,7 @@ and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PHYS-05 | todo |
+| P4m | XS | PHYS-05 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PHYS-05 done ruling (`reviews/done-sweep/batch20-ruling-b.md` B7).
 `euc_animation/src/ragdoll.rs` computes `sin.atan2(d.w)` with the platform function, and that value
@@ -1700,6 +1700,8 @@ must match across OSes. Use `euc_math::det::atan2`.
 **Tests.** With strict mode on, fixed poses give golden-bit angular velocities.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (ragdolls).
+
+**Built (review).** The ragdoll's drive angle is `2 · det::atan2(sin, w)`, so strict mode gives the same bits on every platform. Test: `euc_animation/tests/ragdoll_strict.rs` hashes the drive velocities of fixed poses in strict mode against a golden (the platform path gives another hash, so it discriminates).
 
 ### PHYS-41 Precise query: the ball's cost and a production-path golden
 
@@ -1731,7 +1733,7 @@ digest is pinned.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** `cook_convex` never returns a hull over `max_hull_vertices`. `check_budgets` accepts the
 budget from 4 (`euc_physics_cook/src/lib.rs`:307), but `limit_vertices` (`convex.rs`:375) always
@@ -1747,6 +1749,8 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 `CookError::Input`.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (collider cooking, PHYS-04).
+
+**Built (review).** `check_budgets` refuses `max_hull_vertices` below 8 ("is not 8 to 255"), matching the setting's floor, since `limit_vertices` seeds up to six axis extremes. Test: `tests/cook.rs::a_vertex_budget_below_eight_is_refused_and_eight_holds` (a 3,000-vertex torus: limits 4 to 7 are `CookError::Input`, 8 gives at most 8 vertices).
 
 ### PHYS-39 The mover's cost in crowds and at far origin
 

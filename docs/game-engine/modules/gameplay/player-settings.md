@@ -48,6 +48,8 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 
 **Done (roaming through online services, SET-05, done).** `euc_client::ProfileRoaming` syncs the profile document with the account's profile bytes: it reads them, merges them with `import_roaming`, writes `export_roaming`'s result with the revision it read, and on an `Aborted` write (another machine went first) tries again, three tries in all. It writes nothing when nothing changed, and nothing leaves the machine with `settings.roaming` off. Machine rows never roam either way. It sits in the game client, behind its default `online` feature, so `euc_settings` and `euc_online` do not depend on each other.
 
+**Done (a game's locks stay, SET-12, review).** Over a running game's store, `settings_locks` is refused, so the game's session locks hold.
+
 **Still to do.** The renderer reading `settings.brightness` in post's SDR output transform (with `apply_brightness`'s curve), and a game drawing the first-launch card. Measuring a desktop card faster than the reference against the Ultra band, tools that rebind and that apply a whole profile in a headless session, and the online-services hand-off of the roaming bytes. The variable-refresh default (a frame cap 3 Hz under the monitor's maximum when it reports VRR) needs VRR detection; there is no refresh-minus-3 choice yet. Adapter memory: the RHI reports none through `wgpu`, so the probe cannot give a known 12 GB card Ultra.
 
 ## Purpose and scope

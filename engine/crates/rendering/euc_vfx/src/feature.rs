@@ -93,6 +93,7 @@ const FEATURE_SETTINGS: &[&str] = &[
     "vfx.budget.weather.particles",
     "vfx.budget.cinematic.particles",
     "vfx.competitive_smoke_floor",
+    "vfx.occluding_particles",
     DEBUG_VIEW,
 ];
 
@@ -612,6 +613,7 @@ struct Smoke {
 @group(1) @binding(2) var smoke_depth: texture_depth_2d;
 
 const SMOKE_SKY_M: f32 = 100000.0;
+const MAX_OCCLUDERS: u32 = 64u;
 
 fn smoke_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -698,7 +700,8 @@ fn fs_smoke(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var tau = 0.0;
     var tinted = vec3<f32>(0.0);
-    let count = u32(smoke.header.x);
+    // The buffer holds at most MAX_OCCLUDERS; the bound holds even if it lied.
+    let count = min(u32(smoke.header.x), MAX_OCCLUDERS);
     for (var i = 0u; i < count; i++) {
         let o = smoke.items[i];
         let t = smoke_optical_depth(o, near, far);
@@ -828,8 +831,9 @@ struct Shared {
     kernel_stats: VfxKernelStats,
     /// Each view's occluding runs this frame, from its draw pass for its smoke paint pass.
     smoke_draws: HashMap<ViewId, SmokeDraw>,
-    /// Each view's smoke composite buffer and its size in bytes.
-    smoke_buffers: HashMap<ViewId, (Buffer, u64)>,
+    /// Each view's smoke composite buffer, its size in bytes and the frame it last drew;
+    /// freed a few frames after its view goes away (VFX-22).
+    smoke_buffers: HashMap<ViewId, (Buffer, u64, u64)>,
     /// Occluding effects already warned that their lit paint falls back to unlit.
     smoke_lit_logged: std::collections::BTreeSet<u32>,
 }
@@ -930,6 +934,14 @@ impl Vfx {
         occluder: crate::Occluder,
     ) -> Result<(), VfxError> {
         self.lock().world.set_occluder(id, occluder)
+    }
+
+    /// The views holding a smoke composite buffer now (VFX-22), for tests.
+    #[doc(hidden)]
+    pub fn smoke_buffer_views(&self) -> Vec<ViewId> {
+        let mut views: Vec<ViewId> = self.lock().smoke_buffers.keys().copied().collect();
+        views.sort_by_key(|v| v.0);
+        views
     }
 
     /// The occluding effects running now, for tools and tests.
@@ -1393,7 +1405,7 @@ impl VfxFeature {
                     let device = ctx.device;
                     let buffer = {
                         let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        smoke_buffer(device, &mut state.smoke_buffers, view_id, &smoke)
+                        smoke_buffer(device, &mut state.smoke_buffers, view_id, frame, &smoke)
                     };
                     let Some(buffer) = buffer else { return };
                     if !ctx.begin_render_pass() {
@@ -1897,6 +1909,17 @@ impl RenderFeature for VfxFeature {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = &mut *guard;
         state.origin = ctx.scene.origin();
+        // A view not drawn for two frames is gone: free its smoke buffer (VFX-22), as the
+        // lighting feature frees its per-view state.
+        let keep_after = ctx.frame.saturating_sub(2);
+        state.smoke_buffers.retain(|_, (buffer, _, last)| {
+            let keep = *last >= keep_after;
+            if !keep {
+                device.destroy_buffer(*buffer);
+            }
+            keep
+        });
+        state.smoke_draws.retain(|_, draw| draw.frame >= keep_after);
         // The heap is made the first time an effect runs, so scenes without effects pay nothing.
         let generation = state.world.heap_generation();
         let stale = state
@@ -2769,12 +2792,13 @@ fn plan_view(state: &mut Shared, frustum: ViewFrustum, camera: Vec3) -> crate::d
 /// The view's smoke composite buffer holding `bytes`, grown to fit them.
 fn smoke_buffer(
     device: &Device,
-    buffers: &mut HashMap<ViewId, (Buffer, u64)>,
+    buffers: &mut HashMap<ViewId, (Buffer, u64, u64)>,
     view: ViewId,
+    frame: u64,
     bytes: &[u8],
 ) -> Option<Buffer> {
     let size = bytes.len() as u64;
-    if buffers.get(&view).is_none_or(|(_, cap)| *cap < size) {
+    if buffers.get(&view).is_none_or(|(_, cap, _)| *cap < size) {
         let cap = size
             .next_power_of_two()
             .max(SMOKE_HEADER_BYTES + 4 * SMOKE_OCCLUDER_BYTES);
@@ -2785,11 +2809,13 @@ fn smoke_buffer(
                 BufferUsage::STORAGE | BufferUsage::COPY_DST,
             ))
             .ok()?;
-        if let Some((old, _)) = buffers.insert(view, (buffer, cap)) {
+        if let Some((old, _, _)) = buffers.insert(view, (buffer, cap, frame)) {
             device.destroy_buffer(old);
         }
     }
-    let (buffer, _) = buffers.get(&view).copied()?;
+    let entry = buffers.get_mut(&view)?;
+    entry.2 = frame;
+    let buffer = entry.0;
     device.write_buffer(buffer, 0, bytes).ok()?;
     Some(buffer)
 }

@@ -1400,6 +1400,13 @@ fn template_settings_are_saved() {
         audio.contains("snd.cook_opus") && audio.contains("false"),
         "{audio}"
     );
+    // Its pixel art cooks with exact texels (APIPE-35).
+    let cook =
+        fs::read_to_string(root.join(&plan.folder).join("config/asset-pipeline.ron")).unwrap();
+    assert!(
+        cook.contains("cook.color_images") && cook.contains("exact"),
+        "{cook}"
+    );
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&starter);
 }

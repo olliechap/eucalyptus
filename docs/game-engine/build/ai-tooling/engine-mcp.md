@@ -1097,7 +1097,7 @@ the MCP-17 done ruling (`reviews/done-sweep/batch4-ruling-b.md` B10).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Session access cannot hang or panic on a misuse, and a part's drop on `session_close` has a
 regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
@@ -1112,6 +1112,8 @@ regression test. Off the P3b → P4 gate. Filed by the MCP-15 done ruling
 `session_close`) and `ids_inside_with_session_fails_fast`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (sessions).
+
+**Built (review).** `SessionAccess::ids` asserts it is not called inside `with_session` ("read the ids before the closure"), and a session part fetched read-only panics with a message naming the part if `get_or_insert_with` is asked to insert. Tests: `sessions::tests::a_part_drops_with_its_session`, `ids_inside_with_session_fails_fast`.
 
 ### MCP-27 Token quota use shared across HTTP sessions
 

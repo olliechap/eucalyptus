@@ -504,7 +504,7 @@ required). `Value` stays off the tick (REFL-D4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REFL-02 | todo |
+| P4m | XS | REFL-02 | review |
 
 **Goal.** Two fields, or two variants, with the same reflected name after `rename` are a spanned
 compile error naming both. Today nothing refuses them (`euc_reflect_macros/src/lib.rs`:413, :518):
@@ -515,6 +515,8 @@ done ruling (`reviews/done-sweep/batch4-ruling-a.md` A2).
 **Tests.** A `compile_fail` doctest for a duplicate field name and one for a duplicate variant name.
 
 **Spec.** [reflection.md](../../modules/core/reflection.md) (derive).
+
+**Built (review).** `#[derive(Reflect)]` refuses two reflected fields of one struct, or two variants of one enum, that reflect under the same name (by `rename` or by their own name), naming both: "field `a` reflects as `b`, the same name as field `b`; rename one". Skipped fields do not count. Tests: two `compile_fail` doctests on `euc_reflect` (a rename onto a sibling field, a rename onto a sibling variant).
 
 ### REFL-13 Bounded pre-allocation in `from_binary`
 

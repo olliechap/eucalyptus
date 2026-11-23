@@ -379,3 +379,56 @@ fn a_failed_part_does_not_stop_the_burst() {
     assert_eq!(outcome.scale, 1.5);
     assert_eq!(pool.len(), 1);
 }
+
+#[test]
+fn a_zero_scale_leaves_no_mark_and_fails_nothing() {
+    let Some((_, _, feature)) = common::renderer() else {
+        return;
+    };
+    let vfx = feature.vfx();
+    let system = vfx.load(&effect()).unwrap();
+    // Below 100 J the curve is 0: no mark at that energy.
+    let mut source = example();
+    for entry in &mut source.entries {
+        entry.cue.energy_curve = vec![(100.0, 0.0), (1000.0, 1.0)];
+    }
+    let table = ImpactTable::cook(&source, &[], &[]).unwrap();
+    let mut impacts = Impacts::bind(table, |_| Some(system), |_| Some(marks())).unwrap();
+    let mut pool = DecalPool::new(Decals::new(), 64);
+    let mut hit = ImpactEvent::new(SMALL, HARD, WorldPos::ORIGIN, Vec3::Y, VfxSeed(5));
+    hit.energy_j = 50.0;
+    let outcome = impacts.fire(&hit, &vfx, Some(&mut pool));
+    assert_eq!(outcome.scale, 0.0);
+    assert!(!outcome.placed_decal);
+    assert_eq!(impacts.stats().failed, 0);
+    assert_eq!(pool.len(), 0);
+    hit.energy_j = 1000.0;
+    assert!(impacts.fire(&hit, &vfx, Some(&mut pool)).placed_decal);
+}
+
+#[test]
+fn a_table_over_the_index_limit_is_refused() {
+    use euc_vfx::{ImpactCue, ImpactEntrySource, MAX_IMPACT_TABLE_ENTRIES};
+    let table = |cues: usize| ImpactTableSource {
+        version: example().version,
+        name: "big".into(),
+        surfaces: (0..cues).map(|i| (format!("s{i}"), i as u16)).collect(),
+        kinds: vec!["k".into()],
+        entries: (0..cues)
+            .map(|i| ImpactEntrySource {
+                kind: "k".into(),
+                surface: format!("s{i}"),
+                cue: ImpactCue::default(),
+            })
+            .collect(),
+        ..ImpactTableSource::default()
+    };
+    assert!(ImpactTable::cook(&table(MAX_IMPACT_TABLE_ENTRIES), &[], &[]).is_ok());
+    assert_eq!(
+        issues(&table(MAX_IMPACT_TABLE_ENTRIES + 1), &[]),
+        [ImpactTableIssue::TooLarge {
+            what: "cues".into(),
+            count: MAX_IMPACT_TABLE_ENTRIES + 1
+        }]
+    );
+}
