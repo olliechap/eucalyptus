@@ -12,18 +12,32 @@
 //! [`CapacityCellKind`]), which fill the world's [`DistrictMap`] and [`CapacityMap`] as cells
 //! activate and empty them as cells go.
 //!
+//! POP-03 keeps the population that has no entity: the [`VirtualAgentStore`] holds every
+//! member as a [`VirtualAgent`] record (stable [`AgentId`], seed, tier, activity and motion),
+//! by id and by leaf cell, and the [`VirtualSim`] steps the records on the fixed tick, at 1 Hz
+//! near a source and 0.1 Hz beyond, asking a [`VirtualPlanner`] for errands and a
+//! [`CoarseRouter`] (navigation's lanes through [`LaneRouter`]) for routes.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
+mod agent;
 mod capacity;
 mod density;
 mod district;
 mod ids;
 mod kinds;
+mod lane_router;
 mod map;
 mod payload;
 mod profile;
+mod route;
+mod store;
+mod virtual_sim;
 
+pub use agent::{
+    agent_seed, ActivityRef, AgentId, PopTier, RouteId, VirtualAgent, VirtualFlags, VirtualMotion,
+};
 pub use capacity::{CapacityMap, CellCapacity, SpawnTile, TileCapacity, SPAWN_TILES_PER_CELL_SIDE};
 pub use density::{
     tile_target, DensityField, DensityInputs, DensitySource, DensityStats, TileTarget,
@@ -34,6 +48,7 @@ pub use district::{
 };
 pub use ids::{AgentKind, ArchetypeId, ArchetypeRole, DensityKind, DistrictId};
 pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND};
+pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
 pub use payload::{
     CapacityCellData, DistrictCellData, CAPACITY_CELL_MAGIC, CAPACITY_CELL_VERSION,
@@ -42,6 +57,12 @@ pub use payload::{
 pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
     POPULATION_PROFILE_VERSION,
+};
+pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
+pub use store::VirtualAgentStore;
+pub use virtual_sim::{
+    Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
+    MAX_CHANGES_PER_STEP, MAX_DWELL_S,
 };
 
 use euc_world::CellId;
@@ -70,4 +91,7 @@ pub enum PopulationError {
     /// Per-cell data given for a cell that is not a leaf cell of the map's grid.
     #[error("{0:?} is not a leaf cell of the grid")]
     NotALeafCell(CellId),
+    /// Two virtual agents with one id.
+    #[error("agent {0:?} is already in the store")]
+    DuplicateAgent(AgentId),
 }
