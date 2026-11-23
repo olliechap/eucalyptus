@@ -74,6 +74,11 @@ pub const DEBUG_DRAW_BINS: u32 = 2 * DRAW_BINS;
 pub const HZB: &str = "geometry.hzb";
 /// The setting that re-tests occlusion-culled instances against this frame's depth.
 pub const TWO_PASS_OCCLUSION: &str = "geo.two_pass_occlusion";
+/// `geo.imposter_fade_m`'s default.
+pub const DEFAULT_IMPOSTER_FADE_M: f32 = 8.0;
+/// The setting that sets the width of the band past an instance's impostor distance over
+/// which its mesh and its impostor cross-fade, in metres (GEOM-25); 0 switches at once.
+pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
 /// The first pass's occlusion-culled instances, per view: a count, three words of padding,
 /// then one `slot | lod << 28` word each.
 const LATE_CANDIDATES: &str = "geometry.late.candidates";
@@ -98,7 +103,8 @@ struct CullParams {
     // Records each group of `vis_clusters` holds.
     vis_capacity: u32,
     // With `FLAG_IMPOSTORS`: the point impostor distances are measured from (this view's
-    // camera, or a shadow view's frame's first main perspective view), from the scene origin.
+    // camera, or a shadow view's frame's first main perspective view), from the scene origin,
+    // and in `w` the cross-fade band in metres (GEOM-25; 0 in shadow views and with records).
     eye: vec4<f32>,
 };
 struct DrawArgs {
@@ -159,6 +165,17 @@ fn hand_over(slot: u32, kind: u32) {
     let n = atomicAdd(&handover[kind * 4u], 6u) / 6u;
     let first = atomicLoad(&handover[kind * 4u + 2u]) / 6u;
     atomicStore(&handover[first + n], slot);
+}
+
+// The impostor's share, in sixteenths, of an instance `past` metres beyond its impostor
+// distance, while that is inside the cross-fade band (`crate::InstanceCullData::fade`); 0 past
+// the band, without one, or for a slot a fading draw entry cannot hold.
+fn band_fade(past: f32, slot: u32) -> u32 {
+    let band = params.eye.w;
+    if (band <= 0.0 || past >= band || slot > 0x00ffffffu) {
+        return 0u;
+    }
+    return min(1u + u32(past / band * 15.0), 15u);
 }
 
 "#;
@@ -339,6 +356,9 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     var threshold = params.threshold_px;
+    // A fading instance's draw entry bits, and whether it has passed the HZB test already.
+    var fade_word = 0u;
+    var tested = false;
     if ((params.flags & FLAG_CULL_DATA) != 0u) {
         let data = cull_data[slot];
         // Main perspective views only: a shadow or orthographic view's camera is not the
@@ -351,24 +371,32 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
         // Past its impostor distance an instance whose geometry has an impostor is drawn as it
-        // (GEOM-24): tested against last frame's HZB, then handed over, never drawn as a mesh.
-        if ((params.flags & FLAG_IMPOSTORS) != 0u && data.w > 0.0
-            && length(c - params.eye.xyz) >= data.w) {
+        // (GEOM-24): tested against last frame's HZB, then handed over. Inside the cross-fade
+        // band (GEOM-25) its mesh is drawn too, both with the impostor's share in their words,
+        // so each keeps the pixels the other drops; past it, never as a mesh.
+        let eye_distance = length(c - params.eye.xyz);
+        if ((params.flags & FLAG_IMPOSTORS) != 0u && data.w > 0.0 && eye_distance >= data.w) {
             let kind = impostor_kind(info.x);
             if (kind != 0u) {
                 if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
                     atomicAdd(&stats[2], 1u);
                     return;
                 }
-                hand_over(slot, kind - 1u);
-                return;
+                let fade = band_fade(eye_distance - data.w, slot);
+                if (fade == 0u) {
+                    hand_over(slot, kind - 1u);
+                    return;
+                }
+                fade_word = DRAW_FADE | (fade << 24u);
+                hand_over(slot | fade_word, kind - 1u);
+                tested = true;
             }
         }
         threshold = threshold * exp2(data.x);
     }
     let lod = pick_lod(c, r, info.x, threshold);
     var bin = draw_bin(info);
-    if ((params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
+    if (!tested && (params.flags & FLAG_HZB) != 0u && occluded(c, r)) {
         atomicAdd(&stats[2], 1u);
         if ((params.flags & FLAG_TWO_PASS) != 0u) {
             let n = atomicAdd(&candidates[0], 1u);
@@ -391,7 +419,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     let at = bin * params.capacity + index;
     let range = geometries[info.x].lods[lod];
     args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
-    visible_out[at] = slot | (lod << 28u);
+    visible_out[at] = slot | (lod << 28u) | fade_word;
     write_clusters(slot, info, lod, false);
 }
 
@@ -758,6 +786,8 @@ pub struct CullingFeature {
     /// This frame's first main perspective view's position: where shadow views measure
     /// impostor distances from.
     lod_eye: Option<WorldPos>,
+    /// The cross-fade band past an impostor distance, in metres (`geo.imposter_fade_m`).
+    pub imposter_fade_m: f32,
 }
 
 impl Default for CullingFeature {
@@ -785,6 +815,7 @@ impl Default for CullingFeature {
             batch_params: HashMap::new(),
             impostors: None,
             lod_eye: None,
+            imposter_fade_m: DEFAULT_IMPOSTER_FADE_M,
         }
     }
 }
@@ -1212,6 +1243,7 @@ impl RenderFeature for CullingFeature {
             (bytes, eye)
         });
         let handing_over = handover_args.is_some();
+        let fade_m = self.imposter_fade_m;
         if two_pass {
             let late = DRAW_BINS as u64 * capacity as u64;
             let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
@@ -1407,7 +1439,10 @@ impl RenderFeature for CullingFeature {
                     }
                     bytes.extend(vis_capacity.to_le_bytes());
                     let eye = handover.map_or(Vec3::ZERO, |(_, (_, eye))| *eye);
-                    for value in [eye.x, eye.y, eye.z, 0.0] {
+                    // The cross-fade band (GEOM-25): main views drawing the G-buffer path only;
+                    // shadow views and the visibility buffer's records switch at once.
+                    let band = if shadow || vis.is_some() { 0.0 } else { fade_m };
+                    for value in [eye.x, eye.y, eye.z, band] {
                         bytes.extend(value.to_le_bytes());
                     }
                     ctx.encoder.update_buffer(params_buffer, 0, &bytes);
@@ -1731,7 +1766,12 @@ impl RenderFeature for CullingFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[ERROR_THRESHOLD_PX, FREEZE_CULLING, TWO_PASS_OCCLUSION]
+        &[
+            ERROR_THRESHOLD_PX,
+            FREEZE_CULLING,
+            TWO_PASS_OCCLUSION,
+            IMPOSTER_FADE_M,
+        ]
     }
 
     /// How often the per-instance CPU work ran: the visibility buffer's record capacity and the
@@ -1774,6 +1814,13 @@ impl RenderFeature for CullingFeature {
             TWO_PASS_OCCLUSION => {
                 if let Some(on) = value.as_bool() {
                     self.two_pass = on;
+                    return true;
+                }
+            }
+            IMPOSTER_FADE_M => {
+                if let Some(m) = value.as_f64() {
+                    let m = m as f32;
+                    self.imposter_fade_m = if m.is_finite() { m.max(0.0) } else { 0.0 };
                     return true;
                 }
             }
