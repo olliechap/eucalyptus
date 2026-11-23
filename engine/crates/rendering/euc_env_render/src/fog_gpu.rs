@@ -21,13 +21,14 @@
 
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
-use euc_renderer::{forward_light_layout_entries, PrepareContext, RenderError};
+use euc_renderer::shaders::{FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
+use euc_renderer::{
+    forward_fog_layout_entries, forward_light_layout_entries, PrepareContext, RenderError,
+};
 use euc_rhi::{
-    AddressMode, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType,
-    BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePipelineDesc, Device,
-    FilterMode, Format, GraphicsPipelineDesc, PipelineDesc, PipelineHandle, Sampler, SamplerDesc,
-    ShaderStages, StorageAccess, Texture, TextureDesc, TextureDimension, TextureUsage,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, BlendMode, Buffer,
+    BufferDesc, BufferUsage, ColorTarget, ComputePipelineDesc, Device, Format,
+    GraphicsPipelineDesc, PipelineDesc, PipelineHandle, ShaderStages, StorageAccess, Texture, TextureDesc, TextureDimension, TextureUsage,
     ViewDimension,
 };
 
@@ -606,22 +607,11 @@ fn cs_fog_integrate(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+// The integrated volume is read through the renderer's forward fog (group 2 bindings 10..=12,
+// ENV-19), the one lookup translucent surfaces and particles make too.
 const FOG_APPLY_WGSL: &str = r#"
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(1) @binding(1) var<uniform> fog: FogUniform;
-@group(1) @binding(2) var integrated_tex: texture_3d<f32>;
-@group(1) @binding(3) var fog_samp: sampler;
-
-// In-scattered light (rgb) and transmittance (a) from the eye to a view depth.
-fn fog_at(px: vec2<f32>, view_depth: f32) -> vec4<f32> {
-    let s = fog_slice_of(min(view_depth, fog.frame.x));
-    let n = f32(fog.grid.z);
-    let u = px / (vec2<f32>(fog.grid.xy) * fog.frame.y);
-    let v = textureSampleLevel(integrated_tex, fog_samp, vec3<f32>(u, max(s - 0.5, 0.5) / n), 0.0);
-    // Inside the first slice the fog fades to nothing at the eye.
-    let k = clamp(s, 0.0, 1.0);
-    return vec4<f32>(v.rgb * k, 1.0 - k * (1.0 - v.a));
-}
 
 @fragment
 fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -633,7 +623,7 @@ fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let w = u_view.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
         view_depth = -(u_view.view_m * vec4<f32>(w.xyz / w.w, 1.0)).z;
     }
-    let f = fog_at(pos.xy, view_depth);
+    let f = fwd_fog_at(pos.xy, view_depth);
     if (fog.frame.w > 1.5) {
         return vec4<f32>(f.rgb, 1.0);
     }
@@ -667,9 +657,10 @@ pub(crate) struct FogGpu {
     pub integrate_layout: BindGroupLayout,
     pub apply_pipeline: PipelineHandle,
     pub apply_layout: BindGroupLayout,
+    /// The apply pass's group 2: the renderer's forward fog (ENV-19).
+    pub apply_fog_layout: BindGroupLayout,
     /// [`MAX_FOG_VOLUMES`] records, relative to the scene origin.
     pub volumes: Buffer,
-    pub sampler: Sampler,
 }
 
 impl FogGpu {
@@ -760,14 +751,15 @@ impl FogGpu {
         let apply_layout = layout(
             "env.fog_apply",
             ShaderStages::FRAGMENT,
-            &[
-                BindingType::DEPTH_2D,
-                BindingType::UniformBuffer,
-                TEXTURE_3D,
-                BindingType::Sampler(euc_rhi::SamplerKind::Filtering),
-            ],
+            &[BindingType::DEPTH_2D, BindingType::UniformBuffer],
         )?;
-        let source = format!("{VIEW_WGSL}{FULLSCREEN_WGSL}{FOG_COMMON_WGSL}{FOG_APPLY_WGSL}");
+        let apply_fog_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "env.fog_apply.forward",
+            forward_fog_layout_entries(ShaderStages::FRAGMENT),
+        ))?;
+        let source = format!(
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{FOG_COMMON_WGSL}{FORWARD_FOG_WGSL}{FOG_APPLY_WGSL}"
+        );
         let mut desc =
             GraphicsPipelineDesc::new("env.fog_apply", ctx.shaders.stage(&source, "vs_fullscreen"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_fog_apply"));
@@ -775,22 +767,13 @@ impl FogGpu {
             Format::Rgba16Float,
             BlendMode::Premultiplied,
         )];
-        desc.layouts = vec![ctx.view_layout, apply_layout];
+        desc.layouts = vec![ctx.view_layout, apply_layout, apply_fog_layout];
         let apply_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         let volumes = device.create_buffer(&BufferDesc::new(
             "env.fog_volumes",
             VOLUME_BYTES * MAX_FOG_VOLUMES as u64,
             BufferUsage::STORAGE | BufferUsage::COPY_DST,
         ))?;
-        let sampler = device.create_sampler(&SamplerDesc {
-            label: "env.fog".into(),
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            mip_filter: FilterMode::Nearest,
-            address: AddressMode::ClampToEdge,
-            anisotropy: 1,
-            compare: None,
-        })?;
         let no_occlusion = device.create_texture(&euc_rhi::TextureDesc::d2(
             "env.fog_no_cloud_shadow",
             1,
@@ -836,8 +819,8 @@ impl FogGpu {
             integrate_layout,
             apply_pipeline,
             apply_layout,
+            apply_fog_layout,
             volumes,
-            sampler,
         })
     }
 

@@ -656,7 +656,8 @@ fn mat_forward(px: MatPixel, s: SurfaceContext, m: MaterialOutput, n: vec3<f32>,
         t.emissive = vec3<f32>(0.0);
         options = options & ~TRANSLUCENT_LIT;
     }
-    return translucent_shade(t, options);
+    // The fog between the eye and the surface (ENV-19).
+    return fwd_fog_apply(translucent_shade(t, options), s.world_position, pixel);
 }
 "#;
 
@@ -721,13 +722,14 @@ fn fs_material_particle(in: ParticleVarying) -> @location(0) vec4<f32> {
     let rgb = base * select(vec3<f32>(1.0), max(in.lighting, vec3<f32>(0.0)), lit) + emissive;
     let a = clamp(m.opacity, 0.0, 1.0) * fade;
     let blend = (u_mat.header.y >> PARTICLE_BLEND_SHIFT) & 3u;
+    var out = vec4<f32>(rgb * a, a);
     if (blend == 1u) {
-        return vec4<f32>(rgb * a, 0.0);
+        out = vec4<f32>(rgb * a, 0.0);
+    } else if (blend == 2u) {
+        out = vec4<f32>(rgb * fade, a);
     }
-    if (blend == 2u) {
-        return vec4<f32>(rgb * fade, a);
-    }
-    return vec4<f32>(rgb * a, a);
+    // The fog between the eye and the sprite (ENV-19); additive sprites only dim (a = 0).
+    return fwd_fog_apply(out, in.world, in.clip.xy);
 }
 "#;
 

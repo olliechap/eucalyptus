@@ -60,7 +60,8 @@ pub use feature::{
     ResourceUse, UseKind,
 };
 pub use forward_light::{
-    forward_light_layout_entries, ForwardBindings, ForwardCascade, ForwardDirectional,
+    forward_fog_layout_entries, forward_light_layout_entries, ForwardBindings, ForwardFog,
+    ForwardFogReads, FORWARD_FOG, FORWARD_FOG_VOLUME, ForwardCascade, ForwardDirectional,
     ForwardFroxels, ForwardLight, ForwardLightReads, ForwardLocalLight, ForwardProbeGrid,
     ForwardShadowFilter, ForwardViewLight, FORWARD_AREA_TWO_SIDED, FORWARD_CASCADES,
     FORWARD_FLAG_LOCAL_LIGHTS, FORWARD_FLAG_PROBES, FORWARD_FLAG_SUN_SHADOW, FORWARD_FROXEL_GRID,

@@ -30,7 +30,9 @@ use crate::deferred::{
     vertex_layout, BinPipelines, GBUFFER_DEPTH, SCENE_HDR, WINDING_BINS,
 };
 use crate::feature::{BuildContext, PrepareContext, RenderFeature, ResourceUse, UseKind};
-use crate::forward_light::{forward_light_layout_entries, ForwardLightReads};
+use crate::forward_light::{
+    forward_fog_layout_entries, forward_light_layout_entries, ForwardFogReads, ForwardLightReads,
+};
 use crate::graph::{BufferRead, InsertionPoint, PassBuilder, PassContext, PassKind, RenderGraph};
 use crate::math::Mat4Ext;
 use crate::scene::{
@@ -38,7 +40,7 @@ use crate::scene::{
     MATERIAL_FLAG_TWO_SIDED,
 };
 use crate::shaders::{
-    FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_DEFAULT_WGSL, TRANSLUCENT_WGSL,
+    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, GBUFFER_WGSL, SCENE_WGSL, TRANSLUCENT_DEFAULT_WGSL, TRANSLUCENT_WGSL,
     VIEW_WGSL,
 };
 use crate::view::{Projection, View, ViewId, ViewKind};
@@ -60,10 +62,11 @@ pub const DEFAULT_OPTIONS: u32 = OPTION_LIT | OPTION_PRESERVE_SPECULAR;
 pub const TRANSLUCENT_LIST: &str = "renderer.translucent_list";
 
 /// Group 2 of every translucent pipeline: binding 0 the sorted visible list (storage, vertex),
-/// bindings 2..=9 forward lighting ([`forward_light_layout_entries`] for the fragment stage).
+/// bindings 2..=9 forward lighting ([`forward_light_layout_entries`] for the fragment stage)
+/// and 10..=12 the fog ([`forward_fog_layout_entries`], ENV-19).
 /// Binding 1 stays reserved for the opaque scene depth (materials' `FORWARD_WGSL` convention,
 /// MAT-07), which the pass does not bind: it uses `gbuffer.depth` as its read-only depth
-/// attachment. Bindings 10 and up are reserved for later forward lighting.
+/// attachment. Bindings 13 and up are reserved for later forward lighting.
 pub fn translucent_layout_desc() -> BindGroupLayoutDesc {
     let mut entries = vec![BindGroupLayoutEntry::new(
         0,
@@ -71,6 +74,7 @@ pub fn translucent_layout_desc() -> BindGroupLayoutDesc {
         BindingType::STORAGE_READ,
     )];
     entries.extend(forward_light_layout_entries(ShaderStages::FRAGMENT));
+    entries.extend(forward_fog_layout_entries(ShaderStages::FRAGMENT));
     BindGroupLayoutDesc::new("renderer.translucent", entries)
 }
 
@@ -628,6 +632,7 @@ impl TranslucencyFeature {
                 .buffer(TRANSLUCENT_LIST)
                 .map(|b| pass.read_buffer(b, BufferRead::Storage));
             let reads = ForwardLightReads::declare(pass);
+            let fog = ForwardFogReads::declare(pass);
             if reads.published() {
                 forward_lit.fetch_add(1, Ordering::Relaxed);
             }
@@ -645,6 +650,7 @@ impl TranslucencyFeature {
                         resource: BindingResource::buffer(list),
                     }];
                     e.extend(reads.entries(ctx, &bindings));
+                    e.extend(fog.entries(ctx, &bindings));
                     entries = Some(e);
                 }
                 let Some(entries) = &entries else { return };
@@ -737,7 +743,7 @@ impl RenderFeature for TranslucencyFeature {
         let device = ctx.device;
         let layout = device.create_bind_group_layout(&translucent_layout_desc())?;
         let source = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{TRANSLUCENT_WGSL}{TRANSLUCENT_DEFAULT_WGSL}"
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_WGSL}{FORWARD_LIGHT_WGSL}{FORWARD_FOG_WGSL}{TRANSLUCENT_WGSL}{TRANSLUCENT_DEFAULT_WGSL}"
         );
         let layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
         let make = |bin: u32, cull: CullMode| {

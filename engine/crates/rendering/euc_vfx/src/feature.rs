@@ -46,7 +46,7 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, ForwardLightReads, GraphTextureDesc, InsertionPoint, Mat4Ext, PassKind,
+    BuildContext, ForwardFogReads, ForwardLightReads, GraphTextureDesc, InsertionPoint, Mat4Ext, PassKind,
     PrepareContext, QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, SortView,
     TextureRead, TranslucentItem, TranslucentLayer, TranslucentOrdered, TranslucentSetup, UseKind,
     View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
@@ -1381,6 +1381,7 @@ impl VfxFeature {
             (gpu.view_layout, gpu.sprite_layout, gpu.inputs_layout);
         let (smoke_layout, composite, dummy_depth) =
             (gpu.smoke_layout, gpu.smoke_composite, gpu.dummy_depth);
+        let fog_bindings = build.scene.forward_bindings();
         let paint = graph.create_texture(
             SMOKE_PAINT,
             GraphTextureDesc::new(size.width, size.height, Format::Rgba16Float),
@@ -1429,8 +1430,11 @@ impl VfxFeature {
                             ),
                         );
                         // Occluding paint is unlit (VFX-11 rule 4): the depth-only group 2.
+                        // The composite uses the paint as the smoke's tint, under its own
+                        // alpha, so the paint takes no fog: the fallback's (ENV-19).
+                        let fog = ForwardFogReads::default().entries(ctx, &fog_bindings);
                         ctx.encoder
-                            .bind_transient(2, &particle_inputs_group(inputs_layout, depth));
+                            .bind_transient(2, &particle_inputs_group(inputs_layout, depth, fog));
                         for (i, pipeline, group3) in d.runs {
                             ctx.encoder.set_pipeline(pipeline);
                             ctx.encoder.set_bind_group(3, group3);
@@ -2615,6 +2619,8 @@ impl RenderFeature for VfxFeature {
                 } else {
                     ForwardLightReads::default()
                 };
+                // Every sprite takes the fog in front of it (ENV-19).
+                let fog = ForwardFogReads::declare(pass);
                 // This frame's group 2s, made on the first span.
                 let mut groups: Option<(BindGroup, Option<BindGroup>)> = None;
                 Box::new(move |ctx, span| {
@@ -2639,9 +2645,12 @@ impl RenderFeature for VfxFeature {
                     let (entries, args, uniforms, lit) = (d.entries, d.args, d.uniforms, d.lit);
                     if groups.is_none() {
                         let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
-                        let Ok(depth_group) = device
-                            .create_bind_group(&particle_inputs_group(inputs_layout, depth_tex))
-                        else {
+                        let fog = fog.entries(ctx, &bindings);
+                        let Ok(depth_group) = device.create_bind_group(&particle_inputs_group(
+                            inputs_layout,
+                            depth_tex,
+                            fog.clone(),
+                        )) else {
                             return;
                         };
                         let lit_group = if lit {
@@ -2649,6 +2658,7 @@ impl RenderFeature for VfxFeature {
                                 lit_inputs_layout,
                                 depth_tex,
                                 reads.entries(ctx, &bindings),
+                                fog,
                             );
                             // A lit run never draws with the depth-only group.
                             let Ok(group) = device.create_bind_group(&desc) else {
