@@ -109,8 +109,8 @@ pub use net_session::{
 };
 pub use net_udp::EXIT_WALL;
 pub use process::{
-    replay_calls, replay_grants, resident_mb, serve_session_child, ProcessConfig, EXIT_MEMORY,
-    MAX_POOL_KEYS, MAX_UDP_SESSIONS,
+    replay_calls, replay_grants, resident_mb, serve_session_child, ChildBudget, ProcessConfig,
+    EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use sessions::{
@@ -292,7 +292,18 @@ pub fn export_catalogue(root: &Path) -> Result<serde_json::Value, RegistryError>
 /// that reach a person's running studio. The studio's own playground uses [`engine_registry`], so the studio
 /// never calls itself through its mailbox.
 pub fn serve_registry(root: &Path, grants: Grants) -> Result<Registry, RegistryError> {
-    let mut registry = match ProcessConfig::for_server(root) {
+    serve_registry_with(root, grants, ProcessConfig::for_server(root))
+}
+
+/// [`serve_registry`] with process sessions from `processes`, when there are any. Every
+/// registry made from one config (or its clones) shares its [`ChildBudget`], so `serve --http`
+/// passes the same one to each MCP session's registry (MCP-30).
+pub fn serve_registry_with(
+    root: &Path,
+    grants: Grants,
+    processes: Option<ProcessConfig>,
+) -> Result<Registry, RegistryError> {
+    let mut registry = match processes {
         Some(processes) => process_registry(root, grants.clone(), processes)?,
         None => engine_registry(root, grants.clone())?,
     };
