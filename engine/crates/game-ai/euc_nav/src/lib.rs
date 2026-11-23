@@ -16,6 +16,9 @@ mod debug;
 mod format;
 mod geom;
 mod grid;
+mod lane;
+mod lane_follow;
+mod lane_format;
 mod mesh;
 mod path;
 mod profile;
@@ -34,6 +37,16 @@ pub use crowd::{
 pub use debug::{debug_lines, DebugExtras, NavDebugFlags, NavDebugLine, QueryHeat};
 pub use format::{decode_tiles, encode_tiles, MNAV_EXTENSION, MNAV_VERSION};
 pub use grid::{find_grid_path, smooth_grid_path, GridCell, GridPath, GridPathQuery};
+pub use lane::{
+    ChunkConnector, ChunkJunction, ChunkLane, ConnectorKind, JunctionId, Lane, LaneChunk,
+    LaneChunkKey, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKey, LaneKind, LaneKindMask,
+    SignalSlotId, SignalState, MAX_LOADED_LANES,
+};
+pub use lane_follow::{
+    lane_follow_target, LaneFollowTarget, LaneFollower, LaneRoute, LaneRouteStep, RoutePoint,
+    RouteSignal, RouteVia,
+};
+pub use lane_format::{MLANE_EXTENSION, MLANE_MAGIC, MLANE_VERSION};
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{
     CorridorEvent, CorridorStep, PathCorridor, PathCost, PathCostLimits, PathCostQuery,
@@ -45,7 +58,7 @@ pub use requests::{
     PathBudget, PathGoal, PathPoll, PathPriority, PathQuery, PathRequests, PathResult, PathStatus,
     PathTickStats, PathTicket,
 };
-pub use settings::{NavSettings, RegionPartition};
+pub use settings::{LaneSettings, NavSettings, RegionPartition};
 pub use tile::{
     BvNode, DetailMesh, EdgeNeighbour, NavLink, NavLinkKind, NavPoly, NavTile, TileParts,
     MAX_VERTS_PER_POLY,
@@ -405,6 +418,12 @@ pub enum NavError {
     Io(String),
     #[error("bad asset: {0}")]
     BadAsset(String),
+    #[error("no lane route")]
+    NoLaneRoute,
+    #[error("stale lane id {0:?}")]
+    StaleLane(LaneId),
+    #[error("bad lane chunk: {0}")]
+    BadLaneChunk(&'static str),
 }
 
 /// Why a path query found nothing.

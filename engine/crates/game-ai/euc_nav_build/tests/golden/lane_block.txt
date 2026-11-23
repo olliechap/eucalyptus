@@ -1,0 +1,65 @@
+chunk 0xa origin (64, 0, 64)
+  lane 0 r1.0b Car w 3.50 v 13.9 s 50.00 -> 0.00 len 50.00 points 8 left 2 right -
+  lane 1 r1.0b Car w 3.50 v 13.9 s 128.00 -> 78.00 len 50.00 points 8 left 3 right -
+  lane 2 r1.1b Car w 3.50 v 13.9 s 50.00 -> 0.00 len 50.00 points 8 left - right 0
+  lane 3 r1.1b Car w 3.50 v 13.9 s 128.00 -> 78.00 len 50.00 points 8 left - right 1
+  lane 4 r1.2f Car w 3.50 v 13.9 s 0.00 -> 50.00 len 50.00 points 8 left - right 6
+  lane 5 r1.2f Car w 3.50 v 13.9 s 78.00 -> 128.00 len 50.00 points 8 left - right 7
+  lane 6 r1.3f Car w 3.50 v 13.9 s 0.00 -> 50.00 len 50.00 points 8 left 4 right 8
+  lane 7 r1.3f Car w 3.50 v 13.9 s 78.00 -> 128.00 len 50.00 points 8 left 5 right 9
+  lane 8 r1.4f Bus w 3.50 v 11.0 s 0.00 -> 50.00 len 50.00 points 8 left 6 right -
+  lane 9 r1.4f Bus w 3.50 v 11.0 s 78.00 -> 128.00 len 50.00 points 8 left 7 right -
+  lane 10 r1.5f Sidewalk w 2.00 v 0.0 s 0.00 -> 50.00 len 50.00 points 8 left - right -
+  lane 11 r1.5f Sidewalk w 2.00 v 0.0 s 78.00 -> 128.00 len 50.00 points 8 left - right -
+  lane 12 r1.5b Sidewalk w 2.00 v 0.0 s 50.00 -> 0.00 len 50.00 points 8 left - right -
+  lane 13 r1.5b Sidewalk w 2.00 v 0.0 s 128.00 -> 78.00 len 50.00 points 8 left - right -
+  lane 14 r2.0b Car w 3.50 v 13.9 s 50.00 -> 0.00 len 50.00 points 8 left - right -
+  lane 15 r2.0b Car w 3.50 v 13.9 s 128.00 -> 78.00 len 50.00 points 8 left - right -
+  lane 16 r2.1f Car w 3.50 v 13.9 s 0.00 -> 50.00 len 50.00 points 8 left - right -
+  lane 17 r2.1f Car w 3.50 v 13.9 s 78.00 -> 128.00 len 50.00 points 8 left - right -
+  connector j0 arm 0 r1.2f @ 50.00 -> r2.0b @ 50.00 radius 15.19 len 24.83 points 26
+  connector j0 arm 0 r1.4f @ 50.00 -> r2.0b @ 50.00 radius 12.48 len 30.88 points 32
+  connector j0 arm 0 r1.2f @ 50.00 -> r1.2f @ 78.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 0 r1.3f @ 50.00 -> r1.3f @ 78.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 0 r1.4f @ 50.00 -> r1.4f @ 78.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 0 r1.3f @ 50.00 -> r2.1f @ 78.00 radius 7.03 len 16.79 points 18
+  connector j0 arm 0 r1.4f @ 50.00 -> r2.1f @ 78.00 radius 3.82 len 14.92 points 16
+  connector j0 arm 1 r2.1f @ 50.00 -> r1.0b @ 50.00 radius 7.03 len 16.79 points 18
+  connector j0 arm 1 r2.1f @ 50.00 -> r1.2f @ 78.00 radius 15.19 len 24.83 points 26
+  connector j0 arm 1 r2.1f @ 50.00 -> r2.1f @ 78.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 2 r1.1b @ 78.00 -> r1.1b @ 50.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 2 r1.0b @ 78.00 -> r1.0b @ 50.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 2 r1.0b @ 78.00 -> r2.0b @ 50.00 radius 7.03 len 16.79 points 18
+  connector j0 arm 2 r1.1b @ 78.00 -> r2.1f @ 78.00 radius 15.19 len 24.83 points 26
+  connector j0 arm 3 r2.0b @ 78.00 -> r1.1b @ 50.00 radius 15.19 len 24.83 points 26
+  connector j0 arm 3 r2.0b @ 78.00 -> r2.0b @ 50.00 radius 10000.00 len 28.00 points 29
+  connector j0 arm 3 r2.0b @ 78.00 -> r1.3f @ 78.00 radius 7.03 len 16.79 points 18
+  junction 0 at (0.00, 0.00, 0.00) radius 14.00 signals [0, 1, 2, 3]
+chunk 0xb origin (192, 0, 64)
+  lane 0 r1.0b Car w 3.50 v 13.9 s 178.00 -> 128.00 len 50.00 points 8 left 2 right -
+  lane 1 r1.0b Car w 3.50 v 13.9 s 256.00 -> 206.00 len 50.00 points 8 left 3 right -
+  lane 2 r1.1b Car w 3.50 v 13.9 s 178.00 -> 128.00 len 50.00 points 8 left - right 0
+  lane 3 r1.1b Car w 3.50 v 13.9 s 256.00 -> 206.00 len 50.00 points 8 left - right 1
+  lane 4 r1.2f Car w 3.50 v 13.9 s 128.00 -> 178.00 len 50.00 points 8 left - right 6
+  lane 5 r1.2f Car w 3.50 v 13.9 s 206.00 -> 256.00 len 50.00 points 8 left - right 7
+  lane 6 r1.3f Car w 3.50 v 13.9 s 128.00 -> 178.00 len 50.00 points 8 left 4 right 8
+  lane 7 r1.3f Car w 3.50 v 13.9 s 206.00 -> 256.00 len 50.00 points 8 left 5 right 9
+  lane 8 r1.4f Bus w 3.50 v 11.0 s 128.00 -> 178.00 len 50.00 points 8 left 6 right -
+  lane 9 r1.4f Bus w 3.50 v 11.0 s 206.00 -> 256.00 len 50.00 points 8 left 7 right -
+  lane 10 r1.5f Sidewalk w 2.00 v 0.0 s 128.00 -> 178.00 len 50.00 points 8 left - right -
+  lane 11 r1.5f Sidewalk w 2.00 v 0.0 s 206.00 -> 256.00 len 50.00 points 8 left - right -
+  lane 12 r1.5b Sidewalk w 2.00 v 0.0 s 178.00 -> 128.00 len 50.00 points 8 left - right -
+  lane 13 r1.5b Sidewalk w 2.00 v 0.0 s 256.00 -> 206.00 len 50.00 points 8 left - right -
+  lane 14 r3.0b Car w 3.50 v 13.9 s 64.00 -> 14.00 len 50.00 points 8 left - right -
+  lane 15 r3.1f Car w 3.50 v 13.9 s 14.00 -> 64.00 len 50.00 points 8 left - right -
+  connector j1 arm 0 r1.2f @ 178.00 -> r1.2f @ 206.00 radius 10000.00 len 28.00 points 29
+  connector j1 arm 0 r1.3f @ 178.00 -> r1.3f @ 206.00 radius 10000.00 len 28.00 points 29
+  connector j1 arm 0 r1.4f @ 178.00 -> r1.4f @ 206.00 radius 10000.00 len 28.00 points 29
+  connector j1 arm 0 r1.3f @ 178.00 -> r3.1f @ 14.00 radius 7.03 len 16.79 points 18
+  connector j1 arm 0 r1.4f @ 178.00 -> r3.1f @ 14.00 radius 3.82 len 14.92 points 16
+  connector j1 arm 1 r1.1b @ 206.00 -> r1.1b @ 178.00 radius 10000.00 len 28.00 points 29
+  connector j1 arm 1 r1.0b @ 206.00 -> r1.0b @ 178.00 radius 10000.00 len 28.00 points 29
+  connector j1 arm 1 r1.1b @ 206.00 -> r3.1f @ 14.00 radius 15.19 len 24.83 points 26
+  connector j1 arm 2 r3.0b @ 14.00 -> r1.1b @ 178.00 radius 15.19 len 24.83 points 26
+  connector j1 arm 2 r3.0b @ 14.00 -> r1.3f @ 206.00 radius 7.03 len 16.79 points 18
+  junction 1 at (0.00, 0.00, 0.00) radius 14.00 signals [0, 1, 2]

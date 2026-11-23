@@ -3,14 +3,16 @@
 | | |
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
-| Crates | `euc_population` (L3); not built |
-| Level now | not started |
+| Crates | `euc_population` (L3) |
+| Level now | profiles, districts and density (POP-01, review) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-Nothing is built. All WPs are outlines. Settings: 18 keys, none live.
+`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the
+district map over world partition's leaf cells, spawn-tile capacity and the density field.
+Nothing spawns or simulates yet. The other WPs are outlines. Settings: 18 keys, none live.
 
 ## Work packages
 
@@ -18,12 +20,260 @@ Nothing is built. All WPs are outlines. Settings: 18 keys, none live.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | WPART-01 | todo |
+| P4 | M | WPART-01 | review |
 
-**Scope.** Population profiles, districts and the density field, without spawning. Gate: density
-unit tests.
+**Goal.** The crate exists. A game describes who lives where as data: population profiles
+(archetype mixes, densities over the day, weekday and weather modifiers), district rules (which
+profile, a density scale, driver parameters, police presence, a response ETA floor), and a
+district map over world partition's leaf cells (a 16 m raster per cell plus polygon overrides).
+A density field turns those, the world clock and the weather into a target count of pedestrians
+and vehicles for every 32 m spawn tile within range of a set of sources, in a fixed order and
+without allocating once warm. Nothing spawns: spawning is POP-04, traffic POP-02.
 
-**Spec.** Task slicing step 1.
+**Read first.** Module spec: What to build items 1 to 3, "Density and spawning" (first bullet),
+the API sketch (Profiles and districts), Data formats (profile asset, district map, spawn
+capacity), invariants 4 and 5, POP-D1 and POP-D7. `CellId` and `GridDesc` in
+`euc_world/src/grid.rs`; `WorldClock` in `euc_weather/src/clock.rs`, `WeatherKind` and
+`WeatherState` in `euc_weather/src/state.rs`, `Curve24h` in `euc_weather/src/climate.rs` (the
+time-weather spec keeps it there for population); `engine/layers.ron`; `euc_weather/Cargo.toml`
+for a shared crate's manifest.
+
+**Change.**
+- New crate `crates/game-ai/euc_population` (`side = "shared"`, `ships = true`,
+  `unsafe_code = "forbid"`, the shared-crate clippy bans; dependencies `euc_math`, `euc_ecs`,
+  `euc_reflect`, `euc_world`, `euc_weather`, `serde`, `thiserror`): `src/lib.rs`, `src/ids.rs`,
+  `src/profile.rs`, `src/district.rs`, `src/map.rs`, `src/capacity.rs`, `src/density.rs`,
+  `tests/density.rs`, `tests/density_alloc.rs` (no harness), `AGENT.md`.
+- Workspace member and `[workspace.dependencies]` entry; `layers.ron`: the crate at L3 and the
+  peer edges `("euc_population", "euc_world")` and `("euc_population", "euc_weather")`, which
+  both specs name (world partition: Used by and Integration points; time-weather: Used by,
+  "direct crate edges").
+- `verify/baselines/reference/euc_population.json` from `budgets-sync --write`.
+- Module spec Implementation status, this WP, `progress.md` row 31 and section 31.
+
+**API.**
+
+```rust
+// ids
+pub struct ArchetypeId(pub u32);          // an entry of a game's archetype tables
+pub struct DistrictId(pub u16);
+pub enum AgentKind { Pedestrian, Vehicle, Wildlife, ServiceUnit }
+pub enum ArchetypeRole { Pedestrian, Driver, Vehicle, Wildlife }   // the profile's four tables
+pub enum DensityKind { Pedestrians, Vehicles }                     // the field's two channels
+
+// profile
+pub const POPULATION_PROFILE_VERSION: u16 = 1;
+pub const MAX_CURVE_SCALE: f32 = 4.0;     // hourly, weekday and weather multipliers: 0..=4
+pub struct WeightedArchetype { pub archetype: ArchetypeId, pub role: ArchetypeRole, pub weight: f32 }
+pub struct WeatherModifier { pub kind: WeatherKind, pub scale: f32 }
+pub struct DensityCurve { pub base: f32, pub hourly: Curve24h } // base per unit, hourly multiplier
+pub struct PopulationProfile {
+    pub version: u16, pub name: String,
+    pub archetypes: Vec<WeightedArchetype>,
+    pub pedestrians: DensityCurve,         // per 1,000 m² of sidewalk
+    pub vehicles: DensityCurve,            // per km of lane
+    pub weather: Vec<WeatherModifier>,     // a kind not listed scales by 1
+    pub weekday: [f32; 7],
+}
+impl PopulationProfile {
+    pub fn from_ron(text: &str) -> Result<Self, PopulationError>;
+    pub fn to_ron(&self) -> Result<String, PopulationError>;
+    pub fn validate(&self) -> Result<(), PopulationError>;
+    pub fn weather_scale(&self, kind: WeatherKind) -> f32;
+    pub fn weekday_scale(&self, weekday: u8) -> f32;
+    /// Agents per unit (1,000 m² of sidewalk or km of lane) at these inputs, before scales.
+    pub fn density(&self, kind: DensityKind, inputs: &DensityInputs) -> f32;
+    /// The archetype of `role` a uniform draw `unit` in [0, 1) picks, by weight.
+    pub fn pick(&self, role: ArchetypeRole, unit: f32) -> Option<ArchetypeId>;
+}
+
+// district
+pub struct DriverParams { /* IDM: desired_speed_factor, time_headway_s, min_gap_m,
+    max_accel_m_s2, comfort_decel_m_s2; MOBIL: politeness, change_threshold_m_s2;
+    aggression, honk_per_min */ }
+pub struct DistrictRules {
+    pub id: DistrictId, pub name: String, pub profile: String, // a profile's name
+    pub density_scale: f32, pub driver: DriverParams,
+    pub police_presence: f32, pub response_eta_floor_s: f32,
+}
+pub struct DistrictTable { pub version: u16, pub districts: Vec<DistrictRules> } // RON
+pub struct PopulationTables { /* profiles by name, districts by id, each district's profile */ }
+impl PopulationTables {
+    pub fn new(profiles: Vec<PopulationProfile>, districts: Vec<DistrictRules>)
+        -> Result<Self, PopulationError>;
+    pub fn rules(&self, id: DistrictId) -> Option<&DistrictRules>;
+    pub fn profile_of(&self, id: DistrictId) -> Option<&PopulationProfile>;
+    pub fn profile(&self, name: &str) -> Option<&PopulationProfile>;
+    pub fn districts(&self) -> &[DistrictRules];   // ascending id
+}
+
+// map
+pub const DISTRICT_RASTER_SIDE: usize = 8;  // texels per leaf cell side: 16 m on the default grid
+pub struct DistrictRaster { pub texels: [DistrictId; 64] }  // row-major, rows along +Z
+pub struct DistrictPolygon { pub district: DistrictId, pub priority: i32, pub points: Vec<[f64; 2]> } // (x, z)
+pub struct PolygonId(pub u32);
+pub struct DistrictMap { /* grid, fallback, rasters by leaf cell, polygons bucketed by cell */ }
+impl DistrictMap {
+    pub fn new(grid: GridDesc, fallback: DistrictId) -> Self;
+    pub fn set_raster(&mut self, cell: CellId, raster: DistrictRaster) -> Result<(), PopulationError>;
+    pub fn remove_raster(&mut self, cell: CellId) -> Option<DistrictRaster>;
+    pub fn add_polygon(&mut self, polygon: DistrictPolygon) -> Result<PolygonId, PopulationError>;
+    pub fn remove_polygon(&mut self, id: PolygonId) -> bool;
+    pub fn district_at(&self, pos: WorldPos) -> DistrictId;
+}
+
+// capacity
+pub const SPAWN_TILES_PER_CELL_SIDE: u32 = 4;   // 32 m on the default grid
+pub struct SpawnTile { pub z: u32, pub x: u32 }  // ordered by row, then column
+impl SpawnTile {
+    pub fn from_world(pos: WorldPos, grid: &GridDesc) -> SpawnTile;
+    pub fn cell(self) -> CellId;                  // its leaf cell
+    pub fn index_in_cell(self) -> usize;          // 0..16
+    pub fn center(self, grid: &GridDesc) -> WorldPos;
+    pub fn size_m(grid: &GridDesc) -> f64;
+}
+pub struct TileCapacity { pub sidewalk_m2: f32, pub lane_m: f32 }
+pub struct CellCapacity { pub tiles: [TileCapacity; 16] }
+pub struct CapacityMap { /* grid, default, cells */ }
+impl CapacityMap {
+    pub fn new(grid: GridDesc, default: TileCapacity) -> Result<Self, PopulationError>;
+    pub fn set_cell(&mut self, cell: CellId, capacity: CellCapacity) -> Result<(), PopulationError>;
+    pub fn remove_cell(&mut self, cell: CellId) -> Option<CellCapacity>;
+    pub fn tile(&self, tile: SpawnTile) -> TileCapacity;
+}
+
+// density
+pub struct DensityInputs { pub hour: f32, pub weekday: u8, pub weather: WeatherKind, pub scale: f32 }
+impl DensityInputs { pub fn from_clock(clock: &WorldClock, weather: &WeatherState, scale: f32) -> Self; }
+pub struct DensitySource { pub pos: WorldPos, pub radius_m: f64 }
+pub struct TileTarget { pub tile: SpawnTile, pub pedestrians: f32, pub vehicles: f32 }
+pub struct DensityStats { pub tiles: u32, pub samples: u32, pub unknown_district_samples: u32,
+    pub pedestrians: f32, pub vehicles: f32 }
+pub struct DensityField { /* targets sorted by tile, scratch */ }
+impl DensityField {
+    pub fn new() -> Self;
+    pub fn update(&mut self, sources: &[DensitySource], inputs: &DensityInputs,
+        tables: &PopulationTables, map: &DistrictMap, capacity: &CapacityMap);
+    pub fn targets(&self) -> &[TileTarget];
+    pub fn target(&self, tile: SpawnTile) -> Option<&TileTarget>;
+    pub fn stats(&self) -> DensityStats;
+}
+pub fn tile_target(tile: SpawnTile, inputs: &DensityInputs, tables: &PopulationTables,
+    map: &DistrictMap, capacity: &CapacityMap) -> TileTarget;
+
+pub enum PopulationError { Parse(String), Invalid(String), UnknownProfile { district: DistrictId,
+    profile: String }, DuplicateDistrict(DistrictId), DuplicateProfile(String), NotALeafCell(CellId) }
+```
+
+`DistrictMap`, `CapacityMap`, `PopulationTables` and `DensityField` are ECS resources, for the
+plugin POP-04 adds. The plain-data types derive `Reflect`, and the RON ones serde.
+
+**Steps.**
+1. Crate, ids and errors; layer entry and peer edges.
+2. Profiles: RON round trip and validation (version; a name; weights finite and not negative,
+   with weight for the role a non-zero density needs; no duplicate archetype in a role; bases
+   finite and not negative; hourly, weekday and weather multipliers in `0..=4`; no weather kind
+   twice), and the weighted pick.
+3. District rules and `PopulationTables`: districts sorted by id, profiles by name, every
+   district's profile resolved at build time, so lookups are binary searches and nothing hashes.
+4. `DistrictMap`: rasters by leaf cell (`set_raster` refuses a cell that is not a leaf of the
+   grid); a position with no raster reads the fallback. Polygons go in a bucket for each cell
+   their bounds touch at the lowest level whose cells are at least as wide as the bounds (at most
+   four cells), so a city-wide polygon costs four entries; `district_at` looks in the position's
+   cell at each level that holds a polygon. The highest priority that contains the point wins,
+   then the later polygon. Even-odd point in polygon, in `f64`.
+5. Spawn tiles and capacity: a tile is a quarter of a leaf cell's side; capacity per leaf cell,
+   with a default for cells without data (zero unless a game sets one, until the cooked
+   capacity of POP-10 arrives).
+6. Density: per tile, the mean over its four 16 m sub-samples of
+   `profile.density(kind) × district.density_scale`, times the tile's capacity (sidewalk m² /
+   1,000 or lane m / 1,000), times `inputs.scale`. `inputs.scale` carries `pop.density_scale`,
+   the budget's dynamic scale and, until POP-07 and POP-08 add their per-tile terms, wanted and
+   event scales. Per update the field computes each district's two densities once. A sample in a
+   district the tables do not know adds 0 and is counted.
+7. `DensityField::update`: the tiles whose centres lie within `radius_m` (ground-plane distance,
+   clamped to 4,096 m) of any source, sorted and deduplicated, each with its target. A source
+   with a non-finite position or radius adds nothing. Scratch vectors are kept, so a warm update
+   with no more tiles than before does not allocate.
+
+**Tests.** In `src/profile.rs`: `profile_round_trips_through_ron`,
+`validate_refuses_profiles_out_of_range` (one case per rule),
+`density_follows_hour_weekday_and_weather`, `pick_follows_the_weights`. In `src/district.rs`:
+`tables_resolve_each_district_profile`, `tables_refuse_unknown_and_duplicate_entries`,
+`district_table_round_trips_through_ron`. In `src/map.rs`: `raster_texels_cover_their_16_m_squares`,
+`cells_without_a_raster_read_the_fallback`, `set_raster_refuses_cells_that_are_not_leaves`,
+`polygons_override_the_raster_by_priority_then_order`, `removing_a_polygon_restores_what_was_under_it`,
+`polygon_validation_refuses_degenerate_shapes`. In `src/capacity.rs`:
+`spawn_tiles_split_a_leaf_cell_in_four_by_four`, `capacity_reads_the_cell_or_the_default`,
+`capacity_refuses_values_a_tile_cannot_hold`. In `src/density.rs`:
+`inputs_read_hour_and_weekday_from_the_clock`. In `tests/density.rs`:
+`target_is_density_times_capacity_times_scale` (exact numbers),
+`a_tile_across_districts_averages_its_four_samples`,
+`unknown_districts_and_empty_tiles_give_zero`,
+`field_covers_every_tile_within_range_once` (against a brute-force scan, three overlapping
+sources), `field_order_does_not_depend_on_source_order`, `field_matches_tile_target`,
+`polygon_lookup_matches_a_brute_force_scan` (10,000 seeded points, polygons across cells and
+levels), `density_is_finite_and_never_negative` (1,000 seeded clocks, weathers and scales,
+NaN and infinity included). `tests/density_alloc.rs`: a warm update allocates nothing.
+
+**Settings.** None become live. `pop.density_scale` reaches the field through
+`DensityInputs::scale` once the plugin reads it (POP-04), and the field's radius is
+`pop.tier_distances_m.minimal` there.
+
+**Done when.** `cargo test -p euc_population`, `cargo run -p xtask -- check-deps`,
+`check-server` and `check-settings`, and `cargo run -p xtask -- ci` pass.
+
+**Review.** No `HashMap` or `HashSet`; no wall clock or unseeded RNG. `district_at` and
+`SpawnTile::from_world` cannot panic on any `f64`. The polygon property test fails if lookup
+skips a level or a neighbouring cell. The alloc test fails if an update allocates.
+
+**Built (review).** As above, with every listed test, on branch `claude/p4-population`.
+Provisional on: none (WPART-01 is done; it reads only its grid and cell types).
+
+Choices the module spec leaves open, made here for a person to confirm:
+- Densities are `base × hourly multiplier` (`DensityCurve`), not an absolute `Curve24h` per
+  unit as the API sketch writes it, so the spec's own validation rule ("curves within [0, 4] ×
+  base") has a base to apply to. Hourly, weekday and weather multipliers all share `0..=4`.
+- A weather modifier applies in full whenever its kind is the weather, whatever the intensity:
+  `WeatherState::Clear` has intensity 0, so scaling by intensity would make clear-sky modifiers
+  do nothing. Weather kind only; a game wanting intensity can lift it through `inputs.scale`.
+- The weekday is `WorldClock::day() % 7`: day 0 of the epoch is weekday 0 and a game names the
+  days. Time-weather has no weekday of its own.
+- Archetype tables are one list with an `ArchetypeRole` (pedestrian, driver, vehicle, wildlife),
+  the spec's four tables; `ArchetypeId` is an opaque `u32` into a game's tables. A role whose
+  density can be non-zero must have weight; drivers are not required (Minimal-tier traffic has
+  none).
+- `DistrictMap` (where) and `PopulationTables` (what) are separate, where the sketch put
+  `rules()` on the map: rasters stream with cells, rules load once. A district names its profile
+  by name, resolved at build; `AssetRef` replaces it when profiles cook as assets.
+- The raster is 8 × 8 texels per leaf cell, so 16 m on the default 128 m leaf and proportionally
+  otherwise; spawn tiles are a quarter of a leaf (32 m). Polygon overrides win over the raster,
+  highest priority then latest; they are bucketed at the lowest grid level whose cells are as wide
+  as the polygon (at most four cells), so a city-wide polygon costs four entries and a lookup
+  visits one cell per occupied level.
+- A tile's target is the mean of four district samples (its 16 m sub-squares) times its
+  capacity, so district borders blend at tile resolution. A district without rules adds 0 and
+  is counted in `DensityStats`, not an error, since rasters stream in after the tables load.
+- `DensityInputs::scale` is the one global multiplier for `pop.density_scale`, the budget's
+  dynamic scale and, for now, wanted and event scales; per-tile terms (overrides, wanted area)
+  come with POP-07 and POP-08.
+- `DriverParams` carries IDM and MOBIL textbook defaults (T 1.5 s, s0 2 m, a 1.5 m/s², b 2 m/s²,
+  politeness 0.3, threshold 0.1 m/s²) with range checks; POP-02 is the first reader.
+- Ambient events on `DistrictRules`, `SpawnBudget` and the plugin are left to the packages that
+  read them. The cooked `.mdist` and `.mpopcap` payloads are split out as POP-10.
+
+Still open:
+- `budgets-sync --write` writes no baseline for `euc_population`: the spec's budgets table has
+  "P5 target" and "P7 target" columns and the sync reads only a "Target" column, and no row has a
+  bench yet. POP-02, which adds `bench_signals` and `bench_minimal_traffic`, needs the table in a
+  form the sync reads (or the sync taught two target columns).
+- The `eucalyptus` MCP board was not reachable from the build container, so no board task was
+  updated. cargo-deny and Miri are not installed there; the gate ran with
+  `--allow-missing deny`.
+- Person check: the architect's approval for the `engine/layers.ron` rows (the crate at L3 and
+  the peer edges to `euc_world` and `euc_weather`), a protected area.
+- Person check: the choices above, chiefly densities as base × multiplier and weather by kind
+  only.
 
 ### POP-02 Traffic
 
@@ -105,6 +355,21 @@ unit tests.
 CPU budget.
 
 **Spec.** Task slicing step 8.
+
+### POP-10 District and capacity cell payloads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-01, WPART-06, NAV-06 | todo |
+
+**Scope.** The cooked per-cell district raster and polygons (`.mdist`) and spawn capacity
+(`.mpopcap`: sidewalk area and lane length per 32 m tile, from navigation's lane graph and
+sidewalk data) as world partition cell payload kinds with their cook processors, filling
+`DistrictMap` and `CapacityMap` as cells activate and emptying them as cells deactivate. Split
+from POP-01, which takes the same data from code.
+
+**Spec.** Data formats and schemas (district map, spawn capacity); Interface requests
+(navigation's capacity export).
 
 ## Module rules for implementers
 
