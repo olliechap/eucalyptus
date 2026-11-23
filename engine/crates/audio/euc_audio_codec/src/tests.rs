@@ -742,3 +742,66 @@ fn eam_pcm16_and_adpcm_round_trip() {
         );
     }
 }
+
+/// Mono Opus media of `packets` one-byte packets (a CELT 20 ms TOC with no frame data, which
+/// decodes as concealment): about 3 bytes a packet for 960 frames each.
+fn one_byte_packets(packets: u32) -> Vec<u8> {
+    let pre_skip = 312u16;
+    let frames = u64::from(packets) * FRAME_SAMPLES as u64 - u64::from(pre_skip);
+    let index_count = packets.div_ceil(u32::from(SEEK_INTERVAL));
+    let mut m = header(MediaCodec::Opus, 1, OPUS_RATE, frames);
+    m.extend(pre_skip.to_le_bytes());
+    m.extend((FRAME_SAMPLES as u16).to_le_bytes());
+    m.extend(SEEK_INTERVAL.to_le_bytes());
+    m.extend(0u16.to_le_bytes());
+    m.extend(packets.to_le_bytes());
+    m.extend(index_count.to_le_bytes());
+    m.extend(u64::MAX.to_le_bytes());
+    m.extend(0u64.to_le_bytes());
+    for k in 0..index_count {
+        m.extend((k * u32::from(SEEK_INTERVAL) * 3).to_le_bytes());
+    }
+    for _ in 0..packets {
+        m.extend(1u16.to_le_bytes());
+        m.push(31 << 3);
+    }
+    m
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_whole_decode_of_tiny_opus_packets_is_bounded() {
+    // Past the cap: the header reads, but a whole decode is refused before anything is sized
+    // by the declared length (about 180 KB that once asked for 230 MB and more).
+    let packets = (MAX_WHOLE_DECODE_SAMPLES / FRAME_SAMPLES) as u32 + 2;
+    let long = one_byte_packets(packets);
+    let format = media_format(&long).unwrap();
+    assert!(format.frames as usize > MAX_WHOLE_DECODE_SAMPLES);
+    let err = decode_media(&long).unwrap_err();
+    assert!(
+        err.to_string().contains("too long to decode at once"),
+        "{err}"
+    );
+    // Within the cap it decodes, and the output is the declared length, grown as it decoded.
+    let short = one_byte_packets(120);
+    let (pcm, format) = decode_media(&short).unwrap();
+    assert_eq!(pcm.len(), format.frames as usize);
+    assert!(pcm.capacity() <= 2 * pcm.len(), "{}", pcm.capacity());
+}
+
+#[test]
+fn a_streamed_header_with_an_absurd_rate_is_refused() {
+    let pcm = vec![0.0; 64];
+    let mut media = encode_media(MediaCodec::Pcm16, &pcm, 1, 48_000).unwrap();
+    assert!(media_format(&media).is_ok());
+    for rate in [1u32, 7_999, 192_001, u32::MAX] {
+        media[8..12].copy_from_slice(&rate.to_le_bytes());
+        let err = media_format(&media).unwrap_err();
+        assert!(err.to_string().contains("8 to 192 kHz"), "{rate}: {err}");
+        assert!(encode_media(MediaCodec::ImaAdpcm, &pcm, 1, rate).is_err());
+    }
+    for rate in [MIN_SOURCE_RATE, MAX_SOURCE_RATE] {
+        media[8..12].copy_from_slice(&rate.to_le_bytes());
+        assert!(media_format(&media).is_ok(), "{rate}");
+    }
+}

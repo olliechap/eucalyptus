@@ -344,6 +344,7 @@ Roadmap: P1 **v1** desktop · P2 ↑ gamepads · P3 ↑ raw high-poll input · P
 - Kernel drop counts (TRAN-27, done): `os_dropped` widens `SO_MEMINFO`'s drop count to 64 bits (Linux and Android, None elsewhere), `granted_buffer_sizes` halves Linux's doubled report, and `force_recv_buffer` exists only behind the dev-only `test-net` feature.
 - SDL3 gamepads (PLAT-10, review): SDL's joystick, HIDAPI and sensor subsystems on their own thread, `euc-pad-input`, through a lock-free ring; gyro and accelerometer samples as `PadMotion` with device times mapped onto `now_ns`, pad motion dropped before any press on overflow, trigger rumble, Steam Deck handheld detection, one SDL owner per process, gilrs as the fallback. Linux built and tested headless; Windows reviewed by reading; macOS is PLAT-13.
 - gilrs off Linux and Windows (PLAT-11, review): a macOS-only dependency until PLAT-13, no fallback elsewhere, the five gyro rows live. The manual pad check did not run; Ollie decided on 2026-11-13 to assume it is fine.
+- `load_or_quarantine` sets aside a save over 16 MiB unread (PLAT-23, review).
 
 **To do**
 - **P1 debt:** Windows crash handler, crash hooks for the log tail, clipboard, file dialogs, power events.
@@ -419,6 +420,8 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - HDR sources cook to BC6H unsigned (mode 11) in block cooks, an eighth of RGBA16F; the GPU's decode matches the CPU's, and RGBA16F is the fallback without BC support (APIPE-06, done).
 - Sounds cook to `EAM1` media through `euc_audio_codec`: Opus (libopus 1.6.1, 48 kHz, scalar resampler) for music, dialogue, ambiences and anything past `snd.opus_min_ms`, PCM16 otherwise, per-asset `codec`, `category`, `kbps` and `loop_start`; audio steps keyed `PerHost` with a host math fingerprint; `Content::sounds_media` hands Opus to the audio engine to stream (APIPE-08, done).
 - Mesh colliders: a scene's `collision` setting (`hull`, `decompose`, `trimesh`) cooks each mesh to a `.mphys` sub-asset through `euc_physics_cook` with the `physics.cook_*` budgets; hull and decompose keyed `PerHost`, `host_math_collider` in the report and manifest, the collider cooker in the build id; `Content::collider` (APIPE-15, done).
+- A cooked clip that would expand past 64 Mi values, or whose header the cook could not write, is refused before it allocates (APIPE-29, review).
+- An OBJ import reads at most 1 GiB of `.mtl` files in all (APIPE-32, review).
 
 **To do**
 - **P2–P3 (v1 window):** partitioned BC7 and BC6H modes; glTF morph targets; audio import beyond WAV (symphonia) and loudness normalisation; reports; fuzz jobs; a two-channel normal unpack in the standard material for BC5 normal maps.
@@ -644,6 +647,7 @@ Roadmap: P1 — · P2 S player character · P3 **v1** the mission's cast · P4 �
 - Blendshapes: morph targets per mesh and weights per character (`Characters::set_mesh_morphs`, `set_morph_weights`, `CharacterMorphWeights`), applied in geometry's skinning pass before the joints, free for meshes without them (CHAR-04, done).
 - Eye and teeth shading models (2 and 3): the iris with parallax through the cornea made in the character draw, refracted light on the iris and a wet highlight in lighting, and wrapped translucent teeth (CHAR-03, done); one tear-film Fresnel for the highlight and the iris, and a parallax test against the refracted ray (CHAR-15, done).
 - Review follow-ups for pre-integrated skin: skin table layers made off the render thread and rewritten only when their family changes, the family conflict report, a fixed profile palette, lighting keeping its last good resolve when a model's WGSL fails, and registered shading models reaching validation, the `mat_*` tools and the PSO cook (CHAR-14, done).
+- Skin table jobs run one at a time a family, and NaN paths are refused (CHAR-17, review).
 
 **To do**
 - **P3 (v1):** sparse blendshape deltas shared per mesh; `CharacterLodChain`; occlusion culling and LOD of characters; skipping skinning no view sees; dual-quaternion skinning chosen per mesh; the remaining `r.char.*` settings and the `char.*` surface.
@@ -838,6 +842,8 @@ Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles
 - The chip synth and song sequencer in their own crate, `euc_audio_chip`, loading songs as mixer media (AUD-03, done).
 - `euc_audio_world`: the listener and emitters follow their ECS entities, and occlusion rays go through physics' `SceneQuery` with an audio-owned surface transmission table, batched on kernel jobs outside the mixer; tested on a fake world and the door fixture (AUD-05, done).
 - The cue bar in the slice: a headless bot names 8/8 enemy shot sectors on headphones under its own fire, its own weapon ducks enemy cues by 3 dB in the competitive mix, and threat cues keep their HRTF whatever the voice budget (AUD-06, done).
+- Whole decodes are capped at about two minutes of 48 kHz stereo (largest allocation under 64 MiB), and Opus output grows as it decodes (AUD-17, review).
+- Media rates are 8 to 192 kHz, and stream rings count against the audio memory budget (AUD-15, review).
 
 **To do**
 - **P2 debt (v1.x):** streaming from disk; an Opus fuzz target; libopus allocation accounting; bank import through the asset pipeline; `snd.debug_view`; raised device-thread priority; Miri or loom on the lock-free queue.
@@ -890,6 +896,7 @@ Roadmap: P1 — · P2 S · P3 **v1** combat bots · P4 ↑ · P5 v2 perception, 
 - Server bot fill: bots on the dedicated server's own seats, their controller intent written as the seat's input frame so the one server step moves, fires and records them; findings on them tallied, never cases; 12 bots and 4 clients run 60 s clean (BEH-10, done).
 - Position queries' path cost runs navigation's bounded query and spends its expansions from the evaluation budget (BEH-18, done).
 - The `ai_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (BEH-19, done).
+- A brain's transition log keeps its 16 latest changes (BEH-22, review).
 
 **To do**
 - **P3 (v1):** a faster perceive, the studio's debugger panel, brains that request paths.
@@ -929,6 +936,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 - Haptic assets with a track per motor, adaptive trigger effects and a two-motor fallback, sent per pad by its capabilities (INPUT-07, done).
 - The `input_*` agent surface lives here behind the `tools` feature and reaches sessions through the agent surface's session access; `euc_engine_mcp` registers it (INPUT-14, done).
 - Pad motion from platform's SDL backend (PLAT-10, review): gyro automatic follows each pad's handheld flag, and raw `.mrec` is version 3 with device flags (older versions still read).
+- An input recording keeps at most 216,000 frames and says when it was capped (INPUT-18, review).
 
 **To do**
 - **P1 debt:** the agent surface's rebind, replay, saved `.mrec` and latency tools, and the overlay drawn over a viewport.
@@ -974,6 +982,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Missions in the game: `MissionMode`, fail rules on killed players or a lost escort, and retry from the checkpoint save or the start by the mission's policy, in `euc_narrative::mission` (GAME-11, done).
 - Interaction: focus by view and reach, use on press or hold through the pawn's input, toggles, and pickups into `Carried` that conserve items (GAME-10, done).
 - `euc_gameplay_weapons`: weapon assets, fire modes at the asset's rate, hitscan through the query snapshot into the damage pipeline, ammo and reload, fire events (GAME-07, done); seeded recoil patterns and spread that client and server agree on (GAME-08, done); projectiles under gravity and drag on batched sweeps, and melee swings whose hit window follows animation notifies (GAME-09, done).
+- `gameplay_*` reads only gameplay assets of at most 1 MiB and skips linked folders (GAME-50, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).
@@ -1221,6 +1230,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - Session access for module surfaces: `SessionAccess` and `SessionMut` in `euc_agent_surface`, implemented over the host's sessions, with `physics_*` as the first surface on it (MCP-15, done).
 - `xtask check-deps` refuses agent code in shipping and server builds: below L6, `euc_agent_surface` only as an optional dependency under `tools` (MCP-16, done).
 - Resource store: results over `mcp.inline_result_max_bytes` go to a capped `euc://` store (`mcp.resource_store_max_mb`) with a preview or a thumbnail inline, read through `resources/*` or paged with `resource_read`; `bench_capture_1080p` (MCP-07, done).
+- The typed client caps replies at 64 MiB, times a whole reply and connects with a timeout (MCP-32, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.
@@ -1292,6 +1302,7 @@ Roadmap: P1 S desktop zip · P2 **v1** PC store · P3 ↑ server images · P4 �
 - A link inside a packed folder (runtime, content, PSO, notices) whose target is outside that folder fails the pack, and nothing is copied from it (PKG-21, done).
 - `euc-package package --target linux-server`: the dedicated server's OCI image layout and `images/server.json` with blake3 and sha256 digests, user 65532, the binary as entrypoint, the UDP port, a feature proof from the build's closure, and a static binary required unless `package.server_base_image` names a base (PKG-03, done).
 - Playtest archives with cooked content were built by `playtest.yml`, run by hand; the workflow moved out with the games.
+- A link to a folder inside a packed folder is refused by name, and notices read a dependency's licence file only from its own folder (PKG-22, review).
 
 **To do**
 - **P2:** the first-launch hitch gate on the reference GPU; a warm-up that lasts past the first launch (needs RHI's on-disk cache); signature check during warm-up; loading-screen progress; Epic adapter.

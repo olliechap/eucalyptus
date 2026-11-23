@@ -95,21 +95,55 @@ pub struct CompressedClip {
     pub tracks: Vec<Track>,
 }
 
+/// The highest clip sample rate, in frames a second.
+pub const MAX_CLIP_SAMPLE_RATE: f32 = 1000.0;
+/// The longest clip, in seconds.
+pub const MAX_CLIP_SECONDS: f32 = 3600.0;
+/// The most values (key times plus components, over every track) a clip expands to in
+/// [`CompressedClip::to_ir`]: 64 Mi, 256 MiB of `f32`. The cook refuses a clip over it and
+/// [`CompressedClip::decode`] refuses a header that asks for more before it allocates, so a
+/// crafted clip cannot ask for gigabytes from a few bytes (APIPE-29).
+pub const MAX_CLIP_IR_VALUES: u64 = 1 << 26;
+
+/// The frame count the cook writes for a clip of `duration` seconds at `sample_rate`.
+fn clip_frame_count(duration: f32, sample_rate: f32) -> u32 {
+    (duration * sample_rate).ceil() as u32 + 1
+}
+
+/// The values `to_ir` makes for one track of `components` channels over `frame_count` frames:
+/// one time and `components` values a frame.
+fn track_ir_values(frame_count: u32, components: usize) -> u64 {
+    u64::from(frame_count) * (1 + components as u64)
+}
+
 /// Resamples and quantises a clip.
 pub fn compress_clip(
     clip: &AnimationIr,
     settings: &AnimSettings,
 ) -> Result<CompressedClip, AssetError> {
-    if !(settings.sample_rate > 0.0 && settings.sample_rate <= 1000.0) {
+    if !(settings.sample_rate > 0.0 && settings.sample_rate <= MAX_CLIP_SAMPLE_RATE) {
         return Err(AssetError::Anim("sample rate must be in (0, 1000]".into()));
     }
-    if !clip.duration.is_finite() || clip.duration < 0.0 || clip.duration > 3600.0 {
+    if !clip.duration.is_finite() || clip.duration < 0.0 || clip.duration > MAX_CLIP_SECONDS {
         return Err(AssetError::Anim(format!(
             "{}: duration {} is not between 0 and an hour",
             clip.name, clip.duration
         )));
     }
-    let frame_count = (clip.duration * settings.sample_rate).ceil() as u32 + 1;
+    let frame_count = clip_frame_count(clip.duration, settings.sample_rate);
+    let expanded: u64 = clip
+        .channels
+        .iter()
+        .filter(|c| c.components > 0 && !c.times.is_empty())
+        .map(|c| track_ir_values(frame_count, c.components as usize))
+        .sum();
+    if expanded > MAX_CLIP_IR_VALUES {
+        return Err(AssetError::Anim(format!(
+            "{}: {expanded} sampled values is over the clip budget of {MAX_CLIP_IR_VALUES}; \
+             lower the sample rate or split the clip",
+            clip.name
+        )));
+    }
     let time = |frame: u32| (frame as f32 / settings.sample_rate).min(clip.duration);
     let mut tracks = Vec::new();
     for channel in &clip.channels {
@@ -322,18 +356,25 @@ impl CompressedClip {
         let duration = r.f32()?;
         let sample_rate = r.f32()?;
         let frame_count = r.u32()?;
-        if frame_count == 0
-            || sample_rate.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-            || !duration.is_finite()
+        // The header must be one the cook writes: a rate and duration in range, and the frame
+        // count those give, so a few bytes cannot declare billions of frames (APIPE-29).
+        if !(sample_rate > 0.0 && sample_rate <= MAX_CLIP_SAMPLE_RATE)
+            || !(0.0..=MAX_CLIP_SECONDS).contains(&duration)
+            || frame_count != clip_frame_count(duration, sample_rate)
         {
             return Err(r.err("bad clip header").into());
         }
         let track_count = r.len(9)?;
         let mut tracks = Vec::with_capacity(track_count);
+        let mut expanded = 0u64;
         for _ in 0..track_count {
             let node = r.u32()?;
             let path: AnimPath = r.get()?;
             let n = r.len(13)?;
+            expanded += track_ir_values(frame_count, n);
+            if expanded > MAX_CLIP_IR_VALUES {
+                return Err(r.err("the clip expands past its budget").into());
+            }
             let mut channels = Vec::with_capacity(n);
             for _ in 0..n {
                 let min = r.f32()?;
@@ -508,5 +549,75 @@ mod tests {
         let mut long = clip();
         long.duration = f32::INFINITY;
         assert!(compress_clip(&long, &settings).is_err());
+    }
+
+    /// A header in the old format's shape: magic, name, duration, rate, frame count, then
+    /// tracks of 0-bit channels, which carry no data whatever the frame count.
+    fn crafted(duration: f32, rate: f32, frames: u32, tracks: usize, channels: usize) -> Vec<u8> {
+        let mut w = Writer::with_magic(MANI_MAGIC, MANI_VERSION);
+        w.str("crafted");
+        w.f32(duration);
+        w.f32(rate);
+        w.u32(frames);
+        w.len(tracks);
+        for _ in 0..tracks {
+            w.u32(0);
+            w.put(&AnimPath::Translation);
+            w.len(channels);
+            for _ in 0..channels {
+                w.f32(0.0);
+                w.f32(0.0);
+                w.u8(0);
+                w.blob(&[]);
+            }
+        }
+        w.finish()
+    }
+
+    #[test]
+    fn a_crafted_clip_with_a_huge_frame_count_is_refused_before_it_allocates() {
+        // About 60 bytes that once asked `to_ir` for u32::MAX keys.
+        let huge = crafted(1.0, 30.0, u32::MAX, 1, 3);
+        assert!(huge.len() < 100, "{}", huge.len());
+        let err = CompressedClip::decode(&huge).unwrap_err();
+        assert!(err.to_string().contains("bad clip header"), "{err}");
+        // A frame count that matches an in-range header, but many tracks of 0-bit channels
+        // that expand past the budget, is refused too.
+        let frames = clip_frame_count(MAX_CLIP_SECONDS, MAX_CLIP_SAMPLE_RATE);
+        let wide = crafted(MAX_CLIP_SECONDS, MAX_CLIP_SAMPLE_RATE, frames, 64, 4);
+        let err = CompressedClip::decode(&wide).unwrap_err();
+        assert!(err.to_string().contains("budget"), "{err}");
+        // Out-of-range rates and durations are refused.
+        for (d, r) in [
+            (1.0, 0.0),
+            (1.0, 2000.0),
+            (-1.0, 30.0),
+            (7200.0, 30.0),
+            (f32::NAN, 30.0),
+        ] {
+            assert!(
+                CompressedClip::decode(&crafted(d, r, 31, 1, 3)).is_err(),
+                "{d} {r}"
+            );
+        }
+        // A small clip of the same shape still decodes and expands as before.
+        let ok = CompressedClip::decode(&crafted(1.0, 30.0, 31, 2, 3)).unwrap();
+        assert_eq!(ok.to_ir().channels[0].times.len(), 31);
+    }
+
+    #[test]
+    fn the_cook_refuses_a_clip_over_the_expansion_budget() {
+        let mut long = clip();
+        long.duration = MAX_CLIP_SECONDS;
+        let settings = AnimSettings {
+            sample_rate: MAX_CLIP_SAMPLE_RATE,
+            ..AnimSettings::default()
+        };
+        let channels = long.channels.clone();
+        while long.channels.len() < 32 {
+            long.channels.extend(channels.iter().cloned());
+        }
+        let err = compress_clip(&long, &settings).unwrap_err();
+        assert!(err.to_string().contains("budget"), "{err}");
     }
 }

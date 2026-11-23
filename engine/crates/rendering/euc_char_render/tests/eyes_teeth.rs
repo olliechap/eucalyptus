@@ -749,5 +749,19 @@ fn a_character_has_one_shading_model() {
     assert!(c.teeth(id).is_none() && c.skin(id).is_some());
     c.set_skin(id, None).unwrap();
     assert!(c.skin(id).is_none() && c.eye(id).is_none() && c.teeth(id).is_none());
+    // CHAR-17: a NaN or non-positive mean free path is refused and changes nothing.
+    for path in [
+        [f32::NAN, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [1.0, -2.0, f32::INFINITY],
+    ] {
+        let mut bad = SkinProfile::with_albedo([0.7, 0.5, 0.4]);
+        bad.mean_free_path_mm = path;
+        assert!(matches!(
+            c.set_skin(id, Some(bad)),
+            Err(euc_char_render::CharacterError::InvalidSkin)
+        ));
+        assert!(c.skin(id).is_none());
+    }
     let _ = Surface::Standard.material();
 }
