@@ -527,7 +527,8 @@ pub const WIRE_VERSION: u16 = 1;
 pub struct ReplicationPlugin { pub role: NetRole, pub config: ReplicationConfig, /* host, core */ }
 impl ReplicationPlugin {
     /// `DedicatedServer` and `ListenServer` run the server core, `Client` the client core;
-    /// other roles are `UnsupportedRole` until their WPs. Add it to one `App`.
+    /// `ReplayPlayback` a `ReplayPlayer` (REPL-27); other roles are `UnsupportedRole` until
+    /// their WPs. Add it to one `App`.
     pub fn new(role: NetRole, host: ReplicationHost) -> Result<Self, ReplicationError>;
     pub fn with_config(self, config: ReplicationConfig) -> Self;
     pub fn server(&self) -> Option<Arc<Mutex<ReplicationServer>>>;
