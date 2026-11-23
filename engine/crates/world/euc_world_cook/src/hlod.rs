@@ -349,7 +349,7 @@ pub(crate) fn walk_levels<T: Send>(
             children_shown: Vec::new(),
             children_upward: Vec::new(),
         };
-        for (cell, sources) in by_parent.range(level_range(level)) {
+        for (cell, sources) in at_level(by_parent, level) {
             jobs.entry(*cell).or_insert_with(|| job(*cell)).sources = sources.clone();
         }
         for child in &done[below..] {
@@ -443,7 +443,10 @@ fn check_settings(settings: &HlodSettings) -> Result<(), HlodError> {
 }
 
 /// Every id of `level`, as a range of the id order (level is the id's top field).
-fn level_range(level: u8) -> std::ops::RangeInclusive<CellId> {
+/// The entries of `map` whose cell is at `level`, in cell order. A level no `CellId` can
+/// have gives none: there is no range to ask `BTreeMap::range` for, which panics on an
+/// inverted one.
+fn at_level<T>(map: &BTreeMap<CellId, T>, level: u8) -> impl Iterator<Item = (&CellId, &T)> {
     let low = CellId::new(level, 0, 0, 0);
     let high = CellId::new(
         level,
@@ -451,11 +454,8 @@ fn level_range(level: u8) -> std::ops::RangeInclusive<CellId> {
         CellId::MAX_COORD,
         CellId::MAX_SLAB,
     );
-    match (low, high) {
-        (Some(low), Some(high)) => low..=high,
-        // No such level: an empty range.
-        _ => CellId::from_bits(1)..=CellId::from_bits(0),
-    }
+    let range = low.zip(high).map(|(low, high)| low..=high);
+    range.into_iter().flat_map(|range| map.range(range))
 }
 
 /// Checks the sources and groups them by the parent of their cell, each group in guid order.
@@ -866,4 +866,28 @@ pub(crate) fn build_proxy(
         desc,
         stats,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_no_cell_can_have_gives_no_entries_and_no_panic() {
+        let mut map = BTreeMap::new();
+        for level in [0, 1, 1, 2, CellId::MAX_LEVEL] {
+            for x in 0..3 {
+                map.insert(CellId::new(level, x, 1, 0).unwrap(), level);
+            }
+        }
+        // Past the last level: no range exists, so nothing, where an inverted range would
+        // have panicked.
+        assert_eq!(at_level(&map, CellId::MAX_LEVEL + 1).count(), 0);
+        assert_eq!(at_level(&map, u8::MAX).count(), 0);
+        // A real level gives its own cells and no others.
+        let ones: Vec<u8> = at_level(&map, 1).map(|(_, v)| *v).collect();
+        assert_eq!(ones, vec![1; 3]);
+        assert_eq!(at_level(&map, CellId::MAX_LEVEL).count(), 3);
+        assert_eq!(at_level(&map, 3).count(), 0);
+    }
 }
