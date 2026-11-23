@@ -469,15 +469,152 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** Volume materials: density, albedo and emission functions that environment rendering's
-fog and clouds evaluate at a point in space. A caller's stage, as for the particle and terrain
-domains (MAT-07, MAT-10), with a standard volume material and its own permutation budget. Split
+**Goal.** Fog, smoke and clouds can be authored as materials. A Volume-domain graph says what
+the medium is at one point in space: how dense it is, what colour it scatters, what light it
+gives off. A caller's compute stage (environment's froxel inject and cloud march, ENV-05 and
+later) evaluates it at the points it needs and integrates the answers. Environment's
+volumetric fog is not built yet, so this WP defines the domain, its stage, its template and its
+CPU twin, and tests them on numbers through a stage of its own; the consumer comes later. Split
 from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the [environment](../../modules/rendering/environment.md)
-row of Integration points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for environment, and the Done paragraphs for the
+terrain and post-process domains (the terrain domain is the pattern: a caller's stage, a
+pipeline per module and stage, a standard material while compiling). Environment's module spec:
+Volumetric fog (inject, light, integrate) and Volumetric clouds. `euc_materials/src/terrain.rs`,
+the terrain parts of `runtime.rs`, `compile.rs` (explicit gradients) and `shader.rs`.
+
+**Change.**
+- `euc_materials`: `src/volume.rs` (new: `VolumeStage`, `VolumeStageId`, `VolumeDispatch`,
+  `volume_module`, the CPU twin); `graph.rs` (`Volume` built and staged; the output node gains
+  `density`); `compile.rs` (the module: explicit samples at the finest level, the outputs read);
+  `shader.rs` (`VOLUME_TEMPLATE_WGSL`, `volume_pipeline`, `density` in `MaterialOutput`);
+  `material.rs` (`standard_volume_material`); `runtime.rs` (stages, dispatches, the manifest and
+  `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`, `feature.rs` (budget, report, gate and
+  counters); `tests/volume.rs`.
+- `materials-shaders.settings.ron`: `mat.volume_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+// The output node gains `density` (extinction per metre, Volume only). MaterialDomain::Volume
+// is built and staged.
+pub const STANDARD_VOLUME: &str = "standard.volume";
+pub fn standard_volume_material() -> Material;
+pub const VOLUME_TEMPLATE_WGSL: &str;
+
+pub struct VolumeStage {
+    pub name: String,
+    pub wgsl: String,          // groups 1 and 2 and a @compute entry
+    pub entry: String,
+    pub layout: BindGroupLayoutDesc,         // group 1
+    pub inputs_layout: BindGroupLayoutDesc,  // group 2
+}
+pub struct VolumeStageId(pub u32);
+pub struct VolumeDispatch { pub pipeline: PipelineHandle, pub bind_group: BindGroup, pub fallback: bool }
+pub fn volume_module(compiled: &CompiledGraph, stage: &VolumeStage) -> (String, ContentHash);
+pub fn volume_pipeline(label: &str, compiled: &CompiledGraph, stage: &VolumeStage,
+    scene: &SceneLayouts) -> PsoRecord;
+pub mod volume::twin { Medium, sample, transmittance, Integration }
+
+impl MaterialRuntime {
+    pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<VolumeStageId, MaterialError>;
+    pub fn volume_stage(&self, name: &str) -> Option<VolumeStageId>;
+    pub fn volume_dispatch(&mut self, material: Option<MaterialId>, stage: VolumeStageId)
+        -> Option<VolumeDispatch>;
+}
+impl PsoCook { pub fn add_volume_stage(&mut self, stage: VolumeStage) -> Result<(), MaterialError>; }
+// MaterialCounters gains volume_stages, volume_fallback; settings and the report gain the
+// volume budget.
+```
+
+**Steps.**
+1. **What a Volume graph is.** It says what the medium is at one point:
+   `mat_volume_medium(world, time)` fills the surface (`material.world_position` the point in
+   the view's world space, `material.time`, `material.tex_coord` the point's x and z) and calls
+   the material. The outputs read are `density` (extinction per metre), `base_color` (the
+   single-scattering albedo) and `emissive` (radiance given off per metre). `density` is a new
+   output pin; other domains warn when it is connected.
+2. **No derivatives.** A stage is a compute shader: every sample is at the finest level
+   (`textureSampleLevel(.., 0.0)`), as no screen difference exists.
+3. **The template and its twin.** `mat_volume_medium` (the material's answer, clamped:
+   density at least 0, albedo 0 to 1, emission at least 0), `mat_volume_transmittance(density,
+   step)` = `exp(-density × step)`, and `mat_volume_add` / `MatVolumeIntegration`: a front-to-back
+   march that adds each step's in-scattered and emitted light, integrated exactly over the step
+   (`(S - S × T) / density`), and multiplies the transmittance. `volume::twin` is the same sums.
+4. **The stage.** As for terrain: a caller registers WGSL that owns groups 1 and 2 and a
+   `@compute` entry; every Volume module gets one compute pipeline for each stage;
+   `standard.volume` (a uniform grey medium from its parameters) is compiled for the stage when
+   it is registered, blocking, and dispatches while a material's own pipeline compiles. The
+   manifest and `PsoCook` hold the same records.
+5. **Budget and counters.** `mat.volume_permutation_budget` (permutations times stages, Int 4
+   to 64, default 32), the report, the prewarm gate and the feature's counters.
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_volume_material_compiles_to_a_medium`,
+`volume_reads_density_albedo_and_emission_and_other_domains_warn_on_density`,
+`volume_modules_take_no_derivative`. In `volume.rs`: `a_stage_is_checked_before_anything_compiles`,
+`the_twin_constants_match_the_template`, `a_medium_is_clamped_into_range`,
+`transmittance_falls_off_with_density_and_distance`,
+`a_march_matches_the_closed_form_of_a_uniform_medium`. In `runtime.rs`:
+`volume_permutations_count_once_a_stage_against_their_budget`. In `pso.rs`:
+`the_prewarm_gate_counts_a_volume_fallback`. In `tests/volume.rs` (on an adapter, with a test
+stage that evaluates a material at a row of points and marches a ray):
+`a_volume_material_matches_the_twin_at_points_and_along_a_march` and
+`standard_volume_dispatches_for_no_material_and_for_one_that_fails`.
+
+**Settings.** `mat.volume_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials` and `cargo run -p xtask -- ci` pass, with the GPU
+tests run on an adapter.
+
+**Review.** The WGSL template and `volume::twin` are the same sums. A Volume module holds no
+derivative. The cook's manifest equals the runtime's with a stage registered.
+`MaterialOutput` gains `density`, so every material module's text and hash change: a PSO payload
+cooked before this WP is cooked again.
+
+**Built (review).** As above. Provisional on: MAT-17 and MAT-18 (review), whose changes this
+extends. Choices the module specs leave open or that differ from their text, made here and for a
+person to confirm:
+- **A Volume graph is one point of a medium; the caller owns the march.** Environment's froxel
+  inject, its cloud march and a smoke volume each walk space differently, so the domain gives
+  them the medium (`mat_volume_medium`) and the integration step (`mat_volume_add`), not a
+  march. The stage is a compute shader the caller registers, as terrain's stage is a raster one.
+- **`density` is a new output pin**, extinction per metre, rather than `opacity` read as a
+  density: the name says what it is to authors and agents. `base_color` is the
+  single-scattering albedo and `emissive` the light given off per metre, as other engines read
+  them. `MaterialOutput` gained `density`, so **every material module's text and hash changed:
+  a PSO payload cooked before this WP must be cooked again.**
+- **One extinction for all channels.** Coloured extinction (a `vec3` density) is not built; the
+  albedo colours the scattered light.
+- **The integration is exact for a medium constant over a step**: the source
+  `albedo × density × light + emission` integrated against the step's transmittance,
+  `(S − S × T) / density`, and `S × step` where the medium is thinner than 1e-6 per metre. A
+  uniform medium marched in any number of steps gives the closed form.
+- **Samples take the finest level** (`textureSampleLevel(.., 0.0)`): a compute stage has no
+  screen differences. The surface's differences are zero. Textures are 2D only; a 3D noise
+  texture parameter waits for 3D texture parameters.
+- **`material.tex_coord` is the point's x and z** in the view's world space, so a 2D noise or
+  coverage map can be laid over the ground without a node of its own.
+- **A volume module's group 3 is visible to every stage** (`volume_material_layout_desc`), so
+  the compute stage can read it; no other domain's layouts or records changed.
+- **`standard.volume` dispatches while a material compiles or after it failed**, as
+  `standard.terrain` draws (MAT-D3), and for no material at all: a uniform grey medium, density
+  0.02 per metre.
+- **Not checked against the surface cost limits**, as terrain and post materials are not.
+
+Still open:
+- The consumer: environment's volumetric fog (ENV-05) and clouds register stages and dispatch
+  volume materials; nothing in the engine does yet. Its froxel layout, lighting and temporal
+  blend are environment's.
+- Person check: run `cargo test -p euc_materials --test volume` on real GPU hardware; here it ran
+  on lavapipe only.
+- Coloured extinction; 3D texture parameters for noise; a phase function in the domain (the
+  caller's light term carries it now); `mat_permutation_report`'s volume count.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-17 Post-process domain
 

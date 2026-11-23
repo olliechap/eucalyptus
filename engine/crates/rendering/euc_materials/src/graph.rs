@@ -34,6 +34,8 @@ pub enum MaterialDomain {
     /// One layer of the ground at one point: the caller's terrain stage blends a point's layers
     /// by weight and `height` and writes the G-buffer (MAT-10).
     Terrain,
+    /// What a participating medium (fog, smoke, cloud) is at one point in space: the caller's
+    /// compute stage evaluates it where it needs and integrates the answers (MAT-16).
     Volume,
     /// What one pixel of a view becomes, from the scene's colour and depth: post draws it over
     /// the view's HDR before the grade (MAT-17).
@@ -50,7 +52,7 @@ pub enum MaterialDomain {
 
 impl MaterialDomain {
     /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain,
-    /// PostProcess, Ui.
+    /// PostProcess, Ui, Volume.
     pub fn is_built(self) -> bool {
         matches!(
             self,
@@ -62,6 +64,7 @@ impl MaterialDomain {
                 | MaterialDomain::Terrain
                 | MaterialDomain::PostProcess
                 | MaterialDomain::Ui
+                | MaterialDomain::Volume
         )
     }
 
@@ -71,7 +74,7 @@ impl MaterialDomain {
     }
 
     /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle,
-    /// Terrain, PostProcess, Ui.
+    /// Terrain, PostProcess, Ui, Volume (dispatched by its caller's compute stage).
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
@@ -83,13 +86,17 @@ impl MaterialDomain {
                 | MaterialDomain::Terrain
                 | MaterialDomain::PostProcess
                 | MaterialDomain::Ui
+                | MaterialDomain::Volume
         )
     }
 
-    /// Drawn by a caller over a stage it registers, not by `MaterialFeature`: Particle and
-    /// Terrain.
+    /// Drawn by a caller over a stage it registers, not by `MaterialFeature`: Particle,
+    /// Terrain and Volume.
     pub fn is_staged(self) -> bool {
-        matches!(self, MaterialDomain::Particle | MaterialDomain::Terrain)
+        matches!(
+            self,
+            MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Volume
+        )
     }
 
     /// Drawn in another module's pass, which binds groups 1 and 2 and may still hold this
@@ -298,8 +305,9 @@ pub enum NodeOp {
         output: ValueType,
     },
     /// The surface: `base_color`, `normal` (tangent space), `roughness`, `metallic`,
-    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`, `occlusion`, and `height` (the
-    /// Terrain domain's blend height, 0 to 1).
+    /// `emissive`, `opacity`, `opacity_mask`, `alpha_cutoff`, `occlusion`, `height` (the
+    /// Terrain domain's blend height, 0 to 1) and `density` (the Volume domain's extinction
+    /// per metre).
     Output,
 }
 
@@ -348,7 +356,7 @@ const fn exact(t: ValueType) -> PinKind {
 }
 
 /// Output pins of the [`NodeOp::Output`] node with their types and defaults.
-pub const SURFACE_OUTPUTS: [InputPin; 10] = [
+pub const SURFACE_OUTPUTS: [InputPin; 11] = [
     pin(
         "base_color",
         exact(ValueType::Vec3),
@@ -397,6 +405,12 @@ pub const SURFACE_OUTPUTS: [InputPin; 10] = [
     // Terrain domain: how high the layer stands at the point, which decides who wins a blend
     // between layers with blend contrast. 0.5 leaves the blend to the weights.
     pin("height", exact(ValueType::Float), PinDefault::Value(&[0.5])),
+    // Volume domain: the medium's extinction per metre (MAT-16).
+    pin(
+        "density",
+        exact(ValueType::Float),
+        PinDefault::Value(&[0.0]),
+    ),
 ];
 
 impl NodeOp {
