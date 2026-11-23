@@ -104,6 +104,7 @@
             restart: true,
             phase: 4,
             spec: "Cell arenas",
+            live: true,
         ),
         (
             key: "mem.cell_arena_commit_kb",
@@ -117,6 +118,7 @@
             restart: true,
             phase: 4,
             spec: "Cell arenas",
+            live: true,
         ),
         (
             key: "mem.frame_arena_reserve_mb",
