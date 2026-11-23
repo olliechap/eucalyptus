@@ -5,6 +5,11 @@
 //! ([`sky_capture_direction`]) and projects them onto the nine real SH basis functions
 //! ([`SkySh::basis`]). [`capture_sky`] is its CPU reference: the same directions, marched.
 //! [`SkySh::hemispheres`] gives the two radiances lighting's `SkyLight` holds.
+//!
+//! The sky cubemap (ENV-14): `env.sky_cubemap` draws the same sky into a
+//! [`SKY_CUBEMAP_SIZE`]² cube a face a frame, every mip prefiltered for GGX roughness
+//! ([`cube_mip_roughness`]) as lighting's split-sum specular expects. [`cube_face_direction`]
+//! is the GPU's face convention and [`prefilter_sky`] the CPU twin of a prefiltered texel.
 
 use std::f32::consts::PI;
 
@@ -158,6 +163,120 @@ pub fn capture_sky(
     }))
 }
 
+/// Texels across a face of the sky cubemap's sharpest mip.
+pub const SKY_CUBEMAP_SIZE: u32 = 128;
+/// Mips of the sky cubemap: 128² down to 1².
+pub const SKY_CUBEMAP_MIPS: u32 = 8;
+/// GGX samples per prefiltered texel.
+pub const SKY_PREFILTER_SAMPLES: u32 = 64;
+
+/// The unit direction through `(u, v)` (each 0 to 1, `v` down the face's rows) of cube face
+/// `face`: 0 to 5 are +X, −X, +Y, −Y, +Z and −Z, laid out as Vulkan, D3D and so wgpu sample a
+/// cube texture.
+pub fn cube_face_direction(face: u32, u: f32, v: f32) -> Vec3 {
+    let s = 2.0 * u - 1.0;
+    let t = 2.0 * v - 1.0;
+    let d = match face {
+        0 => Vec3::new(1.0, -t, -s),
+        1 => Vec3::new(-1.0, -t, s),
+        2 => Vec3::new(s, 1.0, t),
+        3 => Vec3::new(s, -1.0, -t),
+        4 => Vec3::new(s, -t, 1.0),
+        _ => Vec3::new(-s, -t, -1.0),
+    };
+    d.normalize_or_zero()
+}
+
+/// Texels across a face of mip `mip` of the sky cubemap.
+pub fn cube_mip_size(mip: u32) -> u32 {
+    (SKY_CUBEMAP_SIZE >> mip.min(31)).max(1)
+}
+
+/// The direction through the centre of texel `(x, y)` of mip `mip` of face `face`.
+pub fn cube_texel_direction(face: u32, mip: u32, x: u32, y: u32) -> Vec3 {
+    let n = cube_mip_size(mip) as f32;
+    cube_face_direction(face, (x as f32 + 0.5) / n, (y as f32 + 0.5) / n)
+}
+
+/// The GGX roughness mip `mip` is prefiltered for: `mip / (mips − 1)`, so mip 0 is a mirror
+/// and the last mip roughness 1. Lighting reads mip `roughness × (mips − 1)`.
+pub fn cube_mip_roughness(mip: u32) -> f32 {
+    mip.min(SKY_CUBEMAP_MIPS - 1) as f32 / (SKY_CUBEMAP_MIPS - 1) as f32
+}
+
+/// The `i`th of `n` points of the Hammersley set: `(i / n, radical inverse of i)`.
+fn hammersley(i: u32, n: u32) -> (f32, f32) {
+    (
+        i as f32 / n as f32,
+        i.reverse_bits() as f32 * 2.328_306_4e-10,
+    )
+}
+
+/// The `i`th GGX half-vector about `n` for `roughness` (α = roughness²), from the Hammersley
+/// set, as the shader draws it.
+fn ggx_half_vector(i: u32, n: Vec3, roughness: f32) -> Vec3 {
+    let (xi_x, xi_y) = hammersley(i, SKY_PREFILTER_SAMPLES);
+    let a = roughness * roughness;
+    let phi = 2.0 * PI * xi_x;
+    let cos_t = ((1.0 - xi_y) / (1.0 + (a * a - 1.0) * xi_y))
+        .max(0.0)
+        .sqrt();
+    let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+    let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
+    let tx = up.cross(n).normalize_or_zero();
+    let ty = n.cross(tx);
+    (tx * (sin_t * phi.cos()) + ty * (sin_t * phi.sin()) + n * cos_t).normalize_or_zero()
+}
+
+/// The CPU twin of a prefiltered texel of the sky cubemap: [`SKY_PREFILTER_SAMPLES`] GGX
+/// importance samples about `n` (taking the view and the reflection along `n`, as the
+/// split-sum approximation does) of `radiance`, each weighted by n·l. Roughness 0 is
+/// `radiance(n)`.
+pub fn prefilter_sky(radiance: impl Fn(Vec3) -> [f32; 3], n: Vec3, roughness: f32) -> [f32; 3] {
+    if roughness <= 0.0 {
+        return radiance(n);
+    }
+    let mut sum = [0.0f64; 3];
+    let mut weight = 0.0f64;
+    for i in 0..SKY_PREFILTER_SAMPLES {
+        let h = ggx_half_vector(i, n, roughness);
+        let l = h * (2.0 * n.dot(h)) - n;
+        let nl = n.dot(l);
+        if nl > 0.0 {
+            let c = radiance(l.normalize_or_zero());
+            for k in 0..3 {
+                sum[k] += f64::from(c[k] * nl);
+            }
+            weight += f64::from(nl);
+        }
+    }
+    if weight <= 0.0 {
+        return radiance(n);
+    }
+    sum.map(|c| (c / weight) as f32)
+}
+
+/// CPU reference of a texel of the sky cubemap: the sky without the discs, marched with
+/// `steps` samples, prefiltered for the mip's roughness.
+#[allow(clippy::too_many_arguments)]
+pub fn sky_cube_texel(
+    sky: &AtmosphereSky,
+    inputs: &SkyInputs,
+    luts: &AtmosphereLuts,
+    altitude_km: f32,
+    steps: u32,
+    face: u32,
+    mip: u32,
+    (x, y): (u32, u32),
+) -> [f32; 3] {
+    let lights = sky.lights(inputs);
+    prefilter_sky(
+        |d| atmosphere_sky_light(luts, &lights, altitude_km, d, steps),
+        cube_texel_direction(face, mip, x, y),
+        cube_mip_roughness(mip),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +377,61 @@ mod tests {
             close(day_down[1], ground[1], 0.1),
             "{day_down:?} {ground:?}"
         );
+    }
+
+    #[test]
+    fn the_cube_faces_cover_the_sphere_once() {
+        let axes = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
+        for (face, axis) in axes.iter().enumerate() {
+            let centre = cube_face_direction(face as u32, 0.5, 0.5);
+            assert!((centre - *axis).length() < 1e-6, "face {face}: {centre:?}");
+            // Every texel's direction has this face's axis as its major axis.
+            for (x, y) in [(0, 0), (127, 0), (0, 127), (127, 127), (64, 3)] {
+                let d = cube_texel_direction(face as u32, 0, x, y);
+                assert!((d.length() - 1.0).abs() < 1e-5);
+                assert!(d.dot(*axis) >= d.x.abs().max(d.y.abs()).max(d.z.abs()) - 1e-6);
+            }
+        }
+        // Faces meet at their edges: a corner or an edge shared by faces is one direction.
+        let c = |f, u, v| cube_face_direction(f, u, v);
+        assert!((c(0, 0.0, 0.0) - c(2, 1.0, 1.0)).length() < 1e-6);
+        assert!((c(0, 0.0, 0.0) - c(4, 1.0, 0.0)).length() < 1e-6);
+        assert!((c(5, 0.0, 1.0) - c(0, 1.0, 1.0)).length() < 1e-6);
+        assert!((c(1, 1.0, 0.5) - c(4, 0.0, 0.5)).length() < 1e-6);
+        assert_eq!(cube_mip_size(0), 128);
+        assert_eq!(cube_mip_size(SKY_CUBEMAP_MIPS - 1), 1);
+        assert_eq!(cube_mip_roughness(0), 0.0);
+        assert_eq!(cube_mip_roughness(SKY_CUBEMAP_MIPS - 1), 1.0);
+    }
+
+    #[test]
+    fn the_prefilter_keeps_a_constant_and_blurs_a_step_more_when_rougher() {
+        let constant = |_: Vec3| [3.0, 2.0, 1.0];
+        let n = Vec3::new(0.3, 0.8, -0.2).normalize_or_zero();
+        for mip in 0..SKY_CUBEMAP_MIPS {
+            let got = prefilter_sky(constant, n, cube_mip_roughness(mip));
+            for (g, w) in got.iter().zip([3.0, 2.0, 1.0]) {
+                assert!(close(*g, w, 1e-5), "mip {mip}: {got:?}");
+            }
+        }
+        let linear = |d: Vec3| [d.y + 2.0; 3];
+        assert_eq!(prefilter_sky(linear, n, 0.0), [n.y + 2.0; 3]);
+        // A sky bright above the horizon and dark below, seen just above it: the rougher the
+        // lobe, the more of the dark ground it takes in.
+        let step = |d: Vec3| if d.y >= 0.0 { [1.0; 3] } else { [0.0; 3] };
+        let low = Vec3::new(1.0, 0.1, 0.0).normalize_or_zero();
+        let at = |mip: u32| prefilter_sky(step, low, cube_mip_roughness(mip))[0];
+        assert_eq!(at(0), 1.0);
+        // 64 samples are not exact at every roughness, so the trend is checked, not each step.
+        assert!(
+            at(1) > 0.95 && at(3) < at(1) && at(7) < at(3) && at(7) < 0.7,
+            "{:?}",
+            (0..SKY_CUBEMAP_MIPS).map(at).collect::<Vec<_>>()
+        );
+        // Every sample lies in the hemisphere about n, and the mirror is n itself.
+        for i in 0..SKY_PREFILTER_SAMPLES {
+            let h = ggx_half_vector(i, n, 0.5);
+            assert!(h.dot(n) > 0.0 && (h.length() - 1.0).abs() < 1e-5);
+        }
     }
 }

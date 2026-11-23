@@ -35,7 +35,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_lighting::{LightingHandle, SkyLight, SunOcclusion, SunState, SUN};
+use euc_lighting::{LightingHandle, ShL2, SkyCubemap, SkyLight, SunOcclusion, SunState, SUN};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
@@ -54,10 +54,10 @@ use euc_rhi::{
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
 use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
 use crate::atmosphere_gpu::{
-    capture_from_sums, view_textures, AtmosphereGpu, FrameValues, CAPTURE_SUMS_BYTES, ENV_FOG_WGSL,
-    ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+    capture_from_sums, cube_target_bytes, view_textures, AtmosphereGpu, FrameValues,
+    CAPTURE_SUMS_BYTES, CUBE_TARGET_STRIDE, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
 };
-use crate::capture::{SkySh, SKY_CAPTURE_GROUPS};
+use crate::capture::{cube_mip_size, SkySh, SKY_CAPTURE_GROUPS, SKY_CUBEMAP_MIPS};
 use crate::clouds::{CloudCoverage, CloudLighting, CloudShadowFrame, Clouds};
 use crate::clouds_gpu::{target, CloudFrame, CloudGpu, CLOUD_FORMAT};
 use crate::fog::{FogMedia, FogVolume, FroxelGrid};
@@ -82,6 +82,10 @@ pub const ATMOSPHERE_PASS: &str = "env.atmosphere";
 pub const STARS_PASS: &str = "env.stars";
 /// The pass that projects the main view's sky onto SH for lighting (ENV-04).
 pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
+/// Draws one face of the sky cubemap, every mip (ENV-14).
+pub const SKY_CUBEMAP_PASS: &str = "env.sky_cubemap";
+/// All six faces of the sky cubemap, one bit each.
+const ALL_FACES: u8 = 0b11_1111;
 /// The pass that lights the fog's medium at every froxel (ENV-05).
 pub const FOG_LIGHT_PASS: &str = "env.fog_light";
 /// The pass that integrates the lit froxels front to back.
@@ -300,6 +304,15 @@ struct Shared {
     capture_written: bool,
     sky_sh: Option<SkySh>,
     sky_captures: u64,
+    /// Faces of the sky cubemap due to be drawn, one bit each.
+    cube_due: u8,
+    /// The face drawn after the last one.
+    cube_next: u32,
+    /// Faces drawn at least once since the feature began.
+    cube_drawn: u8,
+    /// The sky cubemap's texture, once a face has been drawn.
+    cube_texture: Option<Texture>,
+    sky_cube_faces: u64,
     /// Volumetric fog's medium; `None` is the analytic height fog.
     fog_media: Option<FogMedia>,
     fog_volumes: Vec<FogVolume>,
@@ -449,6 +462,7 @@ impl EnvironmentHandle {
         let mut s = self.lock();
         if on && !s.sky_capture {
             s.capture_need = true;
+            s.cube_due = ALL_FACES;
         }
         s.sky_capture = on;
     }
@@ -466,6 +480,27 @@ impl EnvironmentHandle {
     /// Sky captures read back so far.
     pub fn sky_captures(&self) -> u64 {
         self.lock().sky_captures
+    }
+
+    /// The sky cubemap (ENV-14), once all six faces have been drawn: with sky capture on,
+    /// `env.sky_cubemap` draws the sky the capture sees into a 128² cube, every mip
+    /// prefiltered for GGX roughness (`capture::cube_mip_roughness`), a face a frame after
+    /// each sky-view bake and none while the sky holds still. With a lighting handle the
+    /// feature hands it to lighting ([`LightingHandle::set_sky_cubemap`]) with the SH
+    /// ([`LightingHandle::set_sky_sh`]), for the sky in reflections.
+    pub fn sky_cubemap(&self) -> Option<SkyCubemap> {
+        let s = self.lock();
+        s.cube_texture
+            .filter(|_| s.cube_drawn == ALL_FACES)
+            .map(|texture| SkyCubemap {
+                texture,
+                mips: SKY_CUBEMAP_MIPS,
+            })
+    }
+
+    /// Faces of the sky cubemap drawn so far.
+    pub fn sky_cube_faces(&self) -> u64 {
+        self.lock().sky_cube_faces
     }
 
     /// Fog is volumetric with this medium (ENV-05); `None` (the default) is the analytic
@@ -732,6 +767,10 @@ pub struct EnvironmentFeature {
     capture_readback: Option<Readback>,
     /// A capture pass was added this frame (one view captures).
     captured_this_frame: bool,
+    /// A cubemap face was added this frame.
+    cubed_this_frame: bool,
+    /// The sky cubemap this feature gave lighting.
+    cube_given: Option<SkyCubemap>,
     fog_gpu: Option<FogGpu>,
     fog_views: HashMap<ViewId, FogView>,
     frame_fog: Option<FrameFog>,
@@ -787,6 +826,8 @@ impl EnvironmentFeature {
             view_luts: HashMap::new(),
             capture_readback: None,
             captured_this_frame: false,
+            cubed_this_frame: false,
+            cube_given: None,
             fog_gpu: None,
             fog_views: HashMap::new(),
             frame_fog: None,
@@ -836,9 +877,28 @@ impl EnvironmentFeature {
                     upper_hemisphere_color: upper,
                     lower_hemisphere_color: lower,
                 });
+                lighting.set_sky_sh(Some(ShL2 {
+                    coeffs: sh.coefficients,
+                }));
                 // The analytic sky feeds lighting again when it comes back.
                 self.fed = None;
             }
+        }
+        // The cubemap, once whole, goes to lighting with the capture.
+        let cube = {
+            let s = self.shared.lock();
+            if s.sky_capture {
+                drop(s);
+                self.shared.sky_cubemap()
+            } else {
+                None
+            }
+        };
+        if let (Some(cube), Some(lighting)) = (cube, &self.lighting)
+            && self.cube_given != Some(cube)
+        {
+            lighting.set_sky_cubemap(Some(cube));
+            self.cube_given = Some(cube);
         }
         let written = std::mem::take(&mut self.shared.lock().capture_written);
         if written && self.capture_readback.is_none() {
@@ -930,6 +990,26 @@ impl EnvironmentFeature {
             go
         };
         self.captured_this_frame |= capture;
+        // The cubemap: a bake marks every face due; one due face a frame is drawn.
+        let cube_face = if view.kind == ViewKind::Main && !frame.debug && !self.cubed_this_frame {
+            let mut s = self.shared.lock();
+            if rebake {
+                s.cube_due = ALL_FACES;
+            }
+            let next = s.cube_next;
+            let face = (0..6)
+                .map(|k| (next + k) % 6)
+                .find(|f| s.cube_due & (1 << f) != 0)
+                .filter(|_| s.sky_capture);
+            if let Some(f) = face {
+                s.cube_due &= !(1u8 << f);
+                s.cube_next = (f + 1) % 6;
+            }
+            face
+        } else {
+            None
+        };
+        self.cubed_this_frame |= cube_face.is_some();
         // The table is read with what it was baked for.
         let baked = luts.baked.unwrap_or(now);
         let axes = SkyViewFrame::toward(baked.to_sun);
@@ -1111,6 +1191,73 @@ impl EnvironmentFeature {
                         ctx.encoder.dispatch(SKY_CAPTURE_GROUPS, 1, 1);
                         ctx.encoder.end_compute_pass();
                         shared.lock().capture_written = true;
+                    })
+                },
+            );
+        }
+
+        if let Some(face) = cube_face {
+            let (pipeline, layout, targets, cubemap) = (
+                gpu.cubemap_pipeline,
+                gpu.cubemap_layout,
+                gpu.cube_targets,
+                gpu.cubemap,
+            );
+            let mips = SKY_CUBEMAP_MIPS as usize;
+            let views = gpu.cube_views[face as usize * mips..(face as usize + 1) * mips].to_vec();
+            let target_bytes = cube_target_bytes(face);
+            let shared = self.shared.clone();
+            let bytes = view_bytes.clone();
+            graph.add_pass(
+                SKY_CUBEMAP_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    // It writes a texture the graph does not hold, read by lighting next frame.
+                    pass.side_effect();
+                    let sky_lut = pass
+                        .texture(SKY_VIEW_LUT)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    Box::new(move |ctx| {
+                        let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
+                            shared.lock().cube_due |= 1 << face;
+                            return;
+                        };
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        ctx.encoder.update_buffer(targets, 0, &target_bytes);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(SKY_CUBEMAP_PASS));
+                        ctx.encoder.set_pipeline(pipeline);
+                        for (mip, view) in views.iter().enumerate() {
+                            ctx.encoder.bind_transient(
+                                0,
+                                &BindGroupDesc::sequential(
+                                    SKY_CUBEMAP_PASS,
+                                    layout,
+                                    vec![
+                                        BindingResource::buffer(uniform),
+                                        BindingResource::buffer(view_buffer),
+                                        BindingResource::Texture(transmittance),
+                                        BindingResource::Texture(multi),
+                                        BindingResource::Texture(sky_lut),
+                                        BindingResource::Sampler(sampler),
+                                        BindingResource::Buffer {
+                                            buffer: targets,
+                                            offset: CUBE_TARGET_STRIDE * mip as u64,
+                                            size: Some(16),
+                                        },
+                                        BindingResource::View(*view),
+                                    ],
+                                ),
+                            );
+                            let n = cube_mip_size(mip as u32).div_ceil(8);
+                            ctx.encoder.dispatch(n, n, 1);
+                        }
+                        ctx.encoder.end_compute_pass();
+                        let mut s = shared.lock();
+                        s.cube_drawn |= 1 << face;
+                        s.cube_texture = Some(cubemap);
+                        s.sky_cube_faces += 1;
                     })
                 },
             );
@@ -2126,6 +2273,7 @@ impl RenderFeature for EnvironmentFeature {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.captured_this_frame = false;
+        self.cubed_this_frame = false;
         self.poll_capture(ctx.device);
         let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
@@ -2471,6 +2619,7 @@ impl RenderFeature for EnvironmentFeature {
             ("env.sky_view_bakes", s.sky_view_bakes),
             ("env.star_draws", s.star_draws),
             ("env.sky_captures", s.sky_captures),
+            ("env.sky_cube_faces", s.sky_cube_faces),
             ("env.fog_frames", s.fog_frames),
             ("env.cloud_frames", s.cloud_frames),
         ]
