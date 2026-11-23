@@ -73,7 +73,7 @@ pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
-pub use roads::{RoadCurve, Station, STATION_SPACING_M};
+pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.
 pub const MAX_SOURCE_HEIGHT_M: f32 = GridDesc::VERTICAL_HALF_EXTENT_M as f32;

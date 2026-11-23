@@ -1,4 +1,4 @@
-//! ONLN-16: per-account read limits on `Parties`, `Social`, `Sessions` and `Regions`, and the
+//! ONLN-16 and ONLN-17: per-account read, write and export budgets, and the
 //! gRPC server's connection limits (ONLN-02 review, N9), which are settings.
 #![allow(clippy::disallowed_methods)]
 
@@ -11,16 +11,20 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use common::{as_caller, START_MS};
-use euc_online::social::{READ_BURST, READ_REFILL_S};
+use euc_online::social::{
+    EXPORT_BURST, EXPORT_REFILL_S, READ_BURST, READ_REFILL_S, WRITE_BURST, WRITE_REFILL_S,
+};
 use euc_online::{
-    wire, AccountId, Method, INVITES_POLL_INTERVAL, PARTY_POLL_INTERVAL, PRESENCE_POLL_INTERVAL,
+    wire, AccountId, Budget, Method, INVITES_POLL_INTERVAL, PARTY_POLL_INTERVAL,
+    PRESENCE_POLL_INTERVAL, PRESENCE_REFRESH_INTERVAL,
 };
 use euc_online_svc::wire::parties_server::Parties;
 use euc_online_svc::wire::social_server::Social;
 use euc_online_svc::{
-    serve_grpc_with, AccountStore, ManualClock, MemoryStore, PlatformIdentity, Platforms,
-    ServeLimits, SocialService,
+    serve_grpc_with, AccountStore, Authenticator, Clock, ManualClock, MemoryStore,
+    PlatformIdentity, Platforms, ServeLimits, SocialService, CHARGED_IN_HANDLER,
 };
+use tonic::codegen::http;
 use tonic::Code;
 
 fn account(store: &MemoryStore, name: &str) -> AccountId {
@@ -161,22 +165,24 @@ fn list_regions_shares_the_read_bucket() {
     });
 }
 
-/// Which calls the read bucket charges: every `Method` is in exactly one class, and a new
-/// one does not compile until someone puts it in one.
-#[derive(Debug, PartialEq)]
+/// Which bucket charges each call (ONLN-16, ONLN-17): every `Method` is in exactly one class,
+/// and a new one does not compile until someone puts it in one. The class names the bucket and,
+/// for a read, where it is charged.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Class {
-    /// Charged to the caller's read bucket (ONLN-16).
+    /// Charged to the read bucket by its handler, under the read's lock (ONLN-16).
+    ReadInHandler,
+    /// Charged to the read bucket by the authenticator (ONLN-17).
     Read,
-    /// Not charged here, and why.
-    NotCharged(&'static str),
-    /// Reached without an auth token.
+    /// Charged to the write bucket by the authenticator (ONLN-17).
+    Write,
+    /// Charged to the export bucket by the authenticator (ONLN-17).
+    Export,
+    /// Reached without an auth token, and charged to no account.
     Open,
 }
 
 fn class(method: Method) -> Class {
-    const BUDGET: &str = "an Accounts read: the per-account call budget, ONLN-17";
-    const WRITE: &str = "a write: the per-account call budget, ONLN-17";
-    const NOT_SERVED: &str = "not served yet";
     match method {
         Method::Login => Class::Open,
         Method::GetParty
@@ -184,10 +190,10 @@ fn class(method: Method) -> Class {
         | Method::GetPresence
         | Method::ListBlocked
         | Method::ListRegions
-        | Method::GetSession => Class::Read,
-        Method::GetProfile | Method::GetProfileBytes | Method::ExportAccount => {
-            Class::NotCharged(BUDGET)
-        }
+        | Method::GetSession => Class::ReadInHandler,
+        Method::GetProfile | Method::GetProfileBytes => Class::Read,
+        Method::ExportAccount => Class::Export,
+        // `Queue` and `Accept` are not served yet; the authenticator charges them as writes.
         Method::PutProfileBytes
         | Method::DeleteAccount
         | Method::CreateParty
@@ -199,11 +205,259 @@ fn class(method: Method) -> Class {
         | Method::SetPresence
         | Method::Block
         | Method::Unblock
+        | Method::Queue
+        | Method::Accept
         | Method::CreatePrivateSession
         | Method::JoinSession
-        | Method::EndSession => Class::NotCharged(WRITE),
-        Method::Queue | Method::Accept => Class::NotCharged(NOT_SERVED),
+        | Method::EndSession => Class::Write,
     }
+}
+
+/// The closed list agrees with the engine's: each method's `budget()` names the list's bucket,
+/// and the authenticator leaves exactly the handler-charged reads to their handlers.
+#[test]
+fn the_closed_list_names_every_methods_bucket() {
+    for method in Method::ALL {
+        let budget = match class(method) {
+            Class::ReadInHandler | Class::Read => Budget::Read,
+            Class::Write => Budget::Write,
+            Class::Export => Budget::Export,
+            Class::Open => Budget::Open,
+        };
+        assert_eq!(method.budget(), budget, "{method:?}");
+        assert_eq!(
+            CHARGED_IN_HANDLER.contains(&method),
+            class(method) == Class::ReadInHandler,
+            "{method:?}"
+        );
+        assert_eq!(Method::from_path(method.path()), Some(method));
+    }
+    assert_eq!(Method::from_path("/euc.online.v1.Nothing/Here"), None);
+}
+
+/// A signed-in account and the `authorization` value for it.
+fn signed_in(store: &MemoryStore, name: &str, now_s: u64) -> (AccountId, String) {
+    let login = store
+        .login(
+            &PlatformIdentity {
+                platform: "dev".into(),
+                platform_account: name.into(),
+            },
+            now_s,
+        )
+        .unwrap();
+    let hex: String = login
+        .auth_token
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    (login.profile.account, format!("Bearer {hex}"))
+}
+
+/// One call to `path` through the authenticator, as the server would make it.
+fn admit(auth: &Authenticator, bearer: &str, path: &str) -> Result<(), tonic::Status> {
+    let mut request = http::Request::builder()
+        .uri(path)
+        .header(http::header::AUTHORIZATION, bearer)
+        .body(())
+        .unwrap();
+    auth.check(&mut request, &[Method::Login.path()])
+}
+
+/// ONLN-17: a caller over its budget gets `ResourceExhausted` on each class, with the class's
+/// one message, while another account is served; each class runs dry on its own; the
+/// handler-charged reads are charged there as reads, and `Login` is not charged.
+#[test]
+fn a_caller_over_each_budget_is_refused_while_another_is_served() {
+    let store = Arc::new(session_store());
+    let clock = ManualClock::at_ms(START_MS);
+    let auth = Authenticator::new(store.clone(), Arc::new(clock.clone()));
+    let (_, mut greedy) = signed_in(&store, "greedy", clock.now_s());
+    let (_, mut other) = signed_in(&store, "other", clock.now_s());
+    for (method, burst, refill_s, message) in [
+        (
+            Method::GetProfile,
+            READ_BURST,
+            READ_REFILL_S,
+            "too many reads",
+        ),
+        (
+            Method::PutProfileBytes,
+            WRITE_BURST,
+            WRITE_REFILL_S,
+            "too many writes",
+        ),
+        (
+            Method::ExportAccount,
+            EXPORT_BURST,
+            EXPORT_REFILL_S,
+            "too many exports",
+        ),
+    ] {
+        // Every method of the class shares the bucket.
+        let members: Vec<Method> = Method::ALL
+            .into_iter()
+            .filter(|m| class(*m) == class(method))
+            .collect();
+        for i in 0..burst {
+            let m = members[i as usize % members.len()];
+            admit(&auth, &greedy, m.path()).unwrap_or_else(|s| panic!("{m:?}: {s:?}"));
+        }
+        for m in &members {
+            let refused = admit(&auth, &greedy, m.path()).unwrap_err();
+            assert_eq!(refused.code(), Code::ResourceExhausted, "{m:?}");
+            assert_eq!(refused.message(), message, "{m:?}");
+        }
+        // Another account has its own bucket.
+        admit(&auth, &other, method.path()).unwrap();
+        // One comes back after the refill.
+        clock.advance_s(refill_s);
+        // Sign in again, in case the wait outlived the token: the bucket is the account's.
+        (_, greedy) = signed_in(&store, "greedy", clock.now_s());
+        (_, other) = signed_in(&store, "other", clock.now_s());
+        admit(&auth, &greedy, method.path()).unwrap();
+        assert_eq!(
+            admit(&auth, &greedy, method.path()).unwrap_err().code(),
+            Code::ResourceExhausted
+        );
+    }
+    // The clock has moved on, so start a fresh account: the classes are separate buckets.
+    let (_, fresh) = signed_in(&store, "fresh", clock.now_s());
+    for _ in 0..WRITE_BURST {
+        admit(&auth, &fresh, Method::SetPresence.path()).unwrap();
+    }
+    admit(&auth, &fresh, Method::GetProfile.path()).unwrap();
+    admit(&auth, &fresh, Method::ExportAccount.path()).unwrap();
+    // A path that names no method is charged as a write: it fails closed.
+    assert_eq!(
+        admit(&auth, &fresh, "/euc.online.v1.Nothing/Here")
+            .unwrap_err()
+            .code(),
+        Code::ResourceExhausted
+    );
+    // The handler-charged reads are charged at the authenticator too, before their bodies are
+    // decoded (review S1): with one read spent above, the bucket holds READ_BURST - 1 more.
+    for i in 1..READ_BURST {
+        let m = CHARGED_IN_HANDLER[i as usize % CHARGED_IN_HANDLER.len()];
+        admit(&auth, &fresh, m.path()).unwrap_or_else(|s| panic!("{m:?}: {s:?}"));
+    }
+    for m in CHARGED_IN_HANDLER {
+        assert_eq!(
+            admit(&auth, &fresh, m.path()).unwrap_err().code(),
+            Code::ResourceExhausted,
+            "{m:?}"
+        );
+    }
+    // `Login` is open: no account, no bucket.
+    for _ in 0..WRITE_BURST * 2 {
+        admit(&auth, "", Method::Login.path()).unwrap();
+    }
+}
+
+/// PR #630 review S1: a call that its handler refuses before charging (a bad id, here) is
+/// still charged, because the authenticator charges it before the body is read. The review's
+/// probe: 300 `GetPresence` calls with a 3-byte id each, through the authenticator and the
+/// handler. Before the fix all 300 were `InvalidArgument` and the bucket stayed full.
+#[test]
+fn a_call_refused_in_its_handler_is_still_charged() {
+    let store = Arc::new(session_store());
+    let clock = ManualClock::at_ms(START_MS);
+    let auth = Authenticator::new(store.clone(), Arc::new(clock.clone()));
+    let social = SocialService::new(store.clone(), Arc::new(clock.clone()));
+    let (_, bearer) = signed_in(&store, "probe", clock.now_s());
+    let call = |accounts: Vec<Vec<u8>>| {
+        let mut request = http::Request::builder()
+            .uri(Method::GetPresence.path())
+            .header(http::header::AUTHORIZATION, &bearer)
+            .body(wire::GetPresenceRequest { accounts })
+            .unwrap();
+        auth.check(&mut request, &[Method::Login.path()])?;
+        common::runtime()
+            .block_on(social.get_presence(tonic::Request::from_http(request)))
+            .map(drop)
+    };
+    let codes: Vec<Code> = (0..300)
+        .map(|_| call(vec![vec![1, 2, 3]]).unwrap_err().code())
+        .collect();
+    let bad = codes
+        .iter()
+        .filter(|c| **c == Code::InvalidArgument)
+        .count();
+    assert_eq!(bad, READ_BURST as usize, "{codes:?}");
+    assert!(codes[bad..].iter().all(|c| *c == Code::ResourceExhausted));
+    // The bucket is empty: a good read is refused as well, not served.
+    assert_eq!(call(vec![]).unwrap_err().code(), Code::ResourceExhausted);
+    // A good read through both is charged once, not twice.
+    clock.advance_s(READ_REFILL_S * u64::from(READ_BURST));
+    let (_, again) = signed_in(&store, "probe", clock.now_s());
+    let mut served = 0;
+    while {
+        let mut request = http::Request::builder()
+            .uri(Method::GetPresence.path())
+            .header(http::header::AUTHORIZATION, &again)
+            .body(wire::GetPresenceRequest { accounts: vec![] })
+            .unwrap();
+        auth.check(&mut request, &[Method::Login.path()]).is_ok()
+            && common::runtime()
+                .block_on(social.get_presence(tonic::Request::from_http(request)))
+                .is_ok()
+    } {
+        served += 1;
+    }
+    assert_eq!(served, READ_BURST);
+}
+
+/// PR #630 review S1, through the served stack: a `GetPresence` whose body fails to decode
+/// is charged at the authenticator before tonic decodes it, so the bucket runs dry.
+#[test]
+fn a_body_that_fails_to_decode_is_still_charged() {
+    use tonic::codegen::Service;
+    let store = Arc::new(session_store());
+    let clock = ManualClock::at_ms(START_MS);
+    let (_, bearer) = signed_in(&store, "garbage", clock.now_s());
+    let mut social = euc_online_svc::social(store.clone(), Arc::new(clock.clone()));
+    // One gRPC frame whose 3 bytes are not a protobuf message (field 31, wire type 7).
+    let frame = vec![0, 0, 0, 0, 3, 0xff, 0xff, 0xff];
+    let codes: Vec<String> = common::runtime().block_on(async {
+        let mut codes = Vec::new();
+        for _ in 0..READ_BURST + 5 {
+            let request = http::Request::builder()
+                .method("POST")
+                .uri(Method::GetPresence.path())
+                .header(http::header::AUTHORIZATION, &bearer)
+                .header(http::header::CONTENT_TYPE, "application/grpc")
+                .body(tonic::body::Body::new(axum::body::Body::from(
+                    frame.clone(),
+                )))
+                .unwrap();
+            let response = social.call(request).await.unwrap();
+            // A refusal before the handler is a trailers-only response: the status is a header.
+            let code = response
+                .headers()
+                .get("grpc-status")
+                .map(|v| v.to_str().unwrap().to_string());
+            codes.push(code.unwrap_or_default());
+        }
+        codes
+    });
+    let exhausted = (Code::ResourceExhausted as i32).to_string();
+    let refused = codes.iter().filter(|c| **c != exhausted).count();
+    assert_eq!(refused, READ_BURST as usize, "{codes:?}");
+    assert!(
+        codes[..refused].iter().all(|c| !c.is_empty() && *c != "0"),
+        "{codes:?}"
+    );
+}
+
+/// The SDK's only steady write, its presence refresh, sits far under the write refill.
+#[test]
+fn the_sdk_presence_refresh_fits_the_write_bucket() {
+    let per_s = 1.0 / PRESENCE_REFRESH_INTERVAL.as_secs_f64();
+    let refill_per_s = 1.0 / WRITE_REFILL_S as f64;
+    assert!(
+        per_s * 10.0 < refill_per_s,
+        "{per_s} writes/s against {refill_per_s}"
+    );
 }
 
 fn session_store() -> MemoryStore {
@@ -222,7 +476,7 @@ fn session_store() -> MemoryStore {
 }
 
 #[test]
-fn every_read_is_charged_and_every_method_is_classed() {
+fn every_handler_read_is_charged_in_its_handler() {
     use euc_online_svc::wire::regions_server::Regions;
     use euc_online_svc::wire::sessions_server::Sessions;
     use euc_online_svc::{RegionsService, SessionsService};
@@ -235,7 +489,7 @@ fn every_read_is_charged_and_every_method_is_classed() {
     let caller = account(&store, "closed-list");
     let reads: Vec<Method> = Method::ALL
         .into_iter()
-        .filter(|m| class(*m) == Class::Read)
+        .filter(|m| class(*m) == Class::ReadInHandler)
         .collect();
     assert_eq!(reads.len(), 6, "{reads:?}");
     assert_eq!(class(Method::Login), Class::Open);

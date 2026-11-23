@@ -677,7 +677,16 @@ pub fn decline_is_invisible_and_quiets_the_inviter<H: Harness>(h: &mut H) {
         code(call!(h, t, accept_invite(party))),
         StatusCode::FailedPrecondition
     );
-    // A repeat invite answers Ok and refreshes the inviter's record, but t sees nothing.
+    call!(h, lead, leave_party()).unwrap();
+    // A repeat invite answers Ok and refreshes the inviter's record, but the decliner sees
+    // nothing. A second inviter reads its export here: an account gets EXPORT_BURST exports
+    // an hour (ONLN-17), fewer than this test's reads, and an hour outlives the invite.
+    let (mut lead, _) = signed_in(h, "decline-lead2");
+    let (mut t, tid) = signed_in(h, "decline-t2");
+    let party = call!(h, lead, create_party()).unwrap();
+    call!(h, lead, invite(tid)).unwrap();
+    let before = sent(h, &mut lead);
+    call!(h, t, decline_invite(party)).unwrap();
     pass(h, INVITE_REFILL_S, &mut [&mut lead, &mut t, &mut u]);
     call!(h, lead, invite(tid)).unwrap();
     let after = sent(h, &mut lead);
@@ -1185,9 +1194,20 @@ pub fn deleting_an_invitee_changes_nothing_the_inviter_sees<H: Harness>(h: &mut 
         code(call!(h, lead, invite(AccountId(0x60e_2000)))),
         StatusCode::ResourceExhausted
     );
-    // Each leaves at its own expiry.
+    // Each leaves at its own expiry: the party takes all MAX_PARTY_INVITES new invites, which
+    // it can only if every old slot, the three deleted invitees' included, is free. This reads
+    // the slots, not the export record: the account has used its EXPORT_BURST exports, one
+    // comes back each EXPORT_REFILL_S (ONLN-17), and a sign-in does not last that long, so
+    // the export record's expiry is not read here.
     pass(h, INVITE_LIFE_S, &mut [&mut lead]);
-    assert!(sent(h, &mut lead).is_empty());
+    for i in 0..INVITE_BURST as u128 {
+        call!(h, lead, invite(AccountId(0x60e_3000 + i))).unwrap();
+    }
+    let rest = MAX_PARTY_INVITES as u128 - INVITE_BURST as u128;
+    pass(h, INVITE_REFILL_S * rest as u64, &mut [&mut lead]);
+    for i in 0..rest {
+        call!(h, lead, invite(AccountId(0x60e_4000 + i))).unwrap();
+    }
     call!(h, lead, leave_party()).unwrap();
 }
 

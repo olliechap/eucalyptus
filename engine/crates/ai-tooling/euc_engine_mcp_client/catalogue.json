@@ -6358,7 +6358,7 @@
           },
           "name": "repl_bandwidth",
           "permission": "world.read",
-          "summary": "Snapshot bytes a second by class and by component, largest first, for one connection or summed over every client.",
+          "summary": "Snapshot bytes a second by class and by component, largest first, and the 20 entities with the most bytes (`net_entity` as bits), for one connection or summed over every client.",
           "title": "Replication bandwidth",
           "version": 1
         },
@@ -6462,6 +6462,46 @@
           "permission": "world.read",
           "summary": "Why one entity is or is not relevant to one client as of the last send: the mode, its class and radii, the distance from the client's view, ownership, forcing, grace, its priority weight, the policies that judge it, and the reasons in words. `net_entity` is the entity's bits (generation << 22 | index).",
           "title": "Explain relevancy",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "connection": 16384,
+                "net_entity": 3
+              },
+              "title": "Entity 3 for the first client"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "connection": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "net_entity": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "server": {
+                "description": "The server's name; optional when the host attached one.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "connection",
+              "net_entity"
+            ],
+            "type": "object"
+          },
+          "name": "repl_last_verdict",
+          "permission": "world.read",
+          "summary": "The last verdict a relevancy policy gave one entity for one client: keep, drop or a priority scale, the policy that gave it and the tick of that pass. `net_entity` is the entity's bits (generation << 22 | index). An entity no policy has judged for the client is not found.",
+          "title": "Last relevancy verdict",
           "version": 1
         },
         {

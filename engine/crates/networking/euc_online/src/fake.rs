@@ -97,6 +97,10 @@ impl FakeConfig {
 /// and allocations with real connect tokens that a loopback `euc_transport` server accepts. It
 /// reads and writes the same wire messages a service does, so the client's encoding is tested
 /// against an independent decoder.
+///
+/// It enforces none of the service's per-account budgets (ONLN-16's reads, ONLN-17's writes
+/// and exports): a test against it can make calls the service would refuse with
+/// `ResourceExhausted`, such as a third `ExportAccount` within the hour.
 pub struct FakeOnline {
     config: FakeConfig,
     calls: BTreeMap<CallId, FakeCall>,

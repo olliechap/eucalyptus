@@ -53,6 +53,7 @@ use crate::deferred::DebugView;
 use crate::graph::{InsertionPoint, RenderGraph};
 use crate::render_world::RenderWorld;
 use crate::scene::GpuScene;
+use crate::translucency::TranslucentQueue;
 use crate::view::View;
 use crate::RenderError;
 
@@ -124,6 +125,11 @@ pub struct BuildContext<'a> {
     pub features: &'a [&'static str],
     /// Resources the enabled features declare [`UseKind::Create`] on ([`RenderFeature::uses`]).
     pub created: &'a [&'static str],
+    /// This view's translucency queue (REND-14). A feature that submits to it declares
+    /// [`UseKind::Modify`] on [`crate::translucency::TRANSLUCENT_QUEUE`] at
+    /// [`InsertionPoint::Translucency`], so it builds before the renderer's translucency feature
+    /// draws the queue.
+    pub translucent: &'a TranslucentQueue,
 }
 
 impl BuildContext<'_> {

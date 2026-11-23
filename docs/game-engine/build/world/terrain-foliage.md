@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), the editor data model, debug views and agent surface (TERR-12, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), the editor data model, debug views and agent surface (TERR-12, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1333,7 +1333,7 @@ row), and a CPU twin computes the same set bit for bit.
 This WP was "GPU ground cover" (M). It is the scatter, its cache and a procedural tuft drawn by
 the feature. Mesh ground cover (flowers and stones through geometry), a grass material in the
 materials crate, shadows, the spline-distance factor, the competitive clamps and
-the budget run are TERR-19 (outline, below); bending by the interaction field is TERR-10.
+the budget run are TERR-19 (meshes, material and shadows since split to TERR-21); bending by the interaction field is TERR-10.
 
 **Read first.** Module spec: What to build 8 to 10 and 18, "Foliage and scatter" (the ground
 cover paragraph), the CVars `foliage.groundcover_distance_m` and
@@ -1489,7 +1489,8 @@ set equals the CPU's bit for bit. Provisional on: TERR-08 (review). Choices the 
 leaves open, made here for a person to confirm:
 - **Split.** The scatter, its ring cache and a procedural tuft are this WP; meshes, a material,
   shadows, spline distance, the competitive clamps, the budget run and the second vendor are
-  TERR-19 (outline). Bending by the interaction field stays TERR-10.
+  TERR-19 (meshes, material and shadows since split to TERR-21). Bending by the interaction
+  field stays TERR-10.
 - **Determinism by integers, not by care with floats.** Positions and heights are in 1/1024 m,
   weights, slopes and curves in fixed point, hashes are MurmurHash3's 32-bit finaliser; the WGSL
   scatter has no float type at all (a unit test holds that). Slopes are the one value from a
@@ -2293,18 +2294,141 @@ Still open:
 2. GPU scatter uses deterministic hashing; the same seed gives the same instances on every vendor.
 3. Terrain never blocks on IO; it arrives as world partition payloads.
 
-### TERR-19 Ground cover meshes, material, shadows and clamps
+### TERR-19 Ground cover by splines, competitive clamps, the determinism and budget runs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-09 | todo |
+| P4 | M | TERR-09 | review |
 
-**Scope.** The rest of ground cover after TERR-09's scatter and procedural tufts: ground-cover
-types drawn as meshes (flowers, small stones) from the GPU instance lists through geometry; the
-tuft shading as a material (a foliage domain or grass card material in `euc_materials`);
-shadows from near ground cover; the spline-distance factor for ground-cover rules; the
-competitive clamps of `foliage.groundcover_*` (invariant 6); a `foliage.scatter` and
-`foliage.draw` budget bench on reference hardware; and the cross-vendor determinism run on two
-GPU vendors.
+**Goal.** Ground-cover rules can keep grass off roads, rivers, paths and rails (or grow stones
+along them) by their spline-distance curve, decided in integers like the rest of the scatter so
+every GPU grows the same set; competitive modes hold the ground-cover distance and density
+whatever a machine's settings say (module invariant 6); the cross-vendor determinism run is a
+test that compares with a fixed checksum, so running it on two vendors is the gate; and the
+ground-cover budget has a bench for reference hardware.
+
+This WP was the outline "Ground cover meshes, material, shadows and clamps". It is split (expanded
+at P4 against the code after TERR-09 and TERR-12):
+- **TERR-19** (this): the spline-distance factor, the competitive clamps, the determinism gate
+  with its checksum, and the budget bench. The runs on reference hardware and a second vendor
+  are Person checks.
+- **TERR-21**: ground-cover types drawn as meshes (flowers, stones) through geometry, the tuft
+  shading as a material in `euc_materials`, and shadows from near ground cover. Shadows wait on
+  the lavapipe shadow crash over foliage (investigated with REND-14) to be testable here; the material changes
+  materials' domains, which needs its own review.
+
+**Read first.** Module spec: What to build 10 and 18, "Foliage and scatter" (ground cover),
+invariants 2 and 6, the Testing determinism row, the ground-cover budget row, the CVars
+`foliage.groundcover_*`, and the competitive rules in `terrain-foliage.settings.ron`. TERR-09
+above (the integer scatter, the tile view and rule words, the WGSL twin); TERR-08 (how a
+persistent rule measures spline distance); `euc_terrain_cook`'s `RoadCurve` and its stations;
+`bench_forest_dense` (TERR-18) for the form of a GPU bench.
+
+**Change.**
+- `euc_terrain` (`src/ground_cover.rs`): `GroundCoverSpline`, `GroundCoverSplines`,
+  `MAX_GROUND_COVER_SPLINE_M`; the tile view's distance plane (`SPLINES_AT`, a word a sample, a
+  byte a spline kind) and `GroundCoverTile::with_splines`; rules take a spline-distance curve
+  that ends by 63.75 m (the eighth curve; a rule is 272 words); the CPU scatter reads it.
+- `euc_terrain_cook` (`src/roads.rs`): `ground_cover_splines(&[RoadCurve])`.
+- `euc_terrain_render` (`src/ground_cover.rs`): the WGSL scatter reads the distances;
+  `GroundCoverHandle::set_splines`; the feature reads `gameplay.competitive` and clamps;
+  `COMPETITIVE`, `COMPETITIVE_MIN_GROUND_COVER_M`, `GroundCoverFeature::density_scale` and
+  `competitive`. `tests/ground_cover.rs`: the gate, the splines test and the bench.
+- No settings file changes: the feature reads `gameplay.competitive` by key, but the settings
+  check counts a reader only in the owning module's crates, so the key stays without `live`.
+
+**API.**
+
+```rust
+// euc_terrain
+pub const MAX_GROUND_COVER_SPLINE_M: f32 = 63.75;
+pub struct GroundCoverSpline { pub kind: SplineKind, pub points: Vec<[f64; 2]>,
+                               pub half_widths_m: Vec<f32> }
+pub struct GroundCoverSplines { /* splines and their boxes */ }
+impl GroundCoverSplines { pub fn new(splines: Vec<GroundCoverSpline>) -> Result<Self, TerrainError>; }
+impl GroundCoverTile {
+    pub const SPLINES_AT: usize;
+    pub fn with_splines(self, splines: &GroundCoverSplines, grid: &GridDesc) -> GroundCoverTile;
+}
+// euc_terrain_cook
+pub fn ground_cover_splines(roads: &[RoadCurve]) -> GroundCoverSplines;
+// euc_terrain_render
+pub const COMPETITIVE: &str = "gameplay.competitive";
+pub const COMPETITIVE_MIN_GROUND_COVER_M: f32 = 80.0;
+impl GroundCoverHandle { pub fn set_splines(&self, splines: GroundCoverSplines); }
+impl GroundCoverFeature { pub fn density_scale(&self) -> f32; pub fn competitive(&self) -> bool; }
+```
+
+**Steps.**
+1. Distances on the CPU: for each sample of a tile and each spline kind, the distance to the
+   nearest edge (the centre line's segments, less the half width blended along each), in
+   quarter metres, 255 at 63.75 m or more, in `f64` add, multiply, divide, round and square
+   root only, so every machine uploads the same words.
+2. The rule's eighth curve, in 1/4096 m, and its flag and kind in the rule's info word; both
+   scatters blend the kind's byte bilinearly across the quad, as they blend layer weights.
+3. The handle's splines; the feature views every near tile again when they change.
+4. The clamps: the feature keeps what each setting asks and puts it through
+   `gameplay.competitive`: at least 80 m and a density of 1 while it is on.
+5. The determinism gate: a scene built from integers only (no `sin`) with a road, a path and
+   every kind of rule; its 100 chunks' CPU sets checksummed against a constant; the GPU's
+   equal to the CPU's.
+6. `bench_ground_cover`: a dense meadow at 80 m, 1440p, the camera moving at 300 km/h.
+
+**Tests.** `euc_terrain` (`ground_cover.rs`): `spline_distance_keeps_plants_off_a_road_measured_from_its_edge`
+(the distance words, nothing grows within the curve's zero, a rule of another kind and a view
+without splines grow as if there were none, bad splines refused), and the refused-rules test now
+refuses a curve past 63.75 m and takes one within it. `euc_terrain_render`: unit test
+`competitive_modes_clamp_the_distance_and_the_density`; GPU tests (any adapter)
+`the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` (its CPU half runs without an
+adapter) and `setting_splines_scatters_the_chunks_again`; `bench_ground_cover` (ignored).
+
+**Settings.** None new. The two `foliage.groundcover_*` keys stay live and are now clamped by
+`gameplay.competitive` in the feature as well as by the settings' rules. `gameplay.competitive`
+stays without `live` (see Change).
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook -p euc_terrain_render`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No float decides what grows: the distances are computed once on the CPU from `f64`
+add, multiply, divide and square root and uploaded as integers, and the WGSL still has no float
+type. The GPU set equals the CPU's; the checksum holds the CPU's. The clamps hold in both
+directions only while `gameplay.competitive` is on.
 
 **Spec.** Task slicing step 10; What to build 8, 10 and 18; Performance budgets.
+
+**Built (review).** As in Change and Tests. Provisional on: the spline distance being measured
+from road stations on the CPU (every fourth station and the last) and uploaded as one byte a
+kind a sample, quarter metres up to 63.75 m, so a rule cannot see a spline further than that;
+the eighth rule curve (272 words a rule) holding it; `gameplay.competitive` holding the
+ground-cover distance at 80 m or more and the density at 1, in the feature as well as in the
+settings' rules; and the gate checksum `(34_471_878_904_926_925, 158_098)` as the CPU set of the
+gate scene. Choices: distances are `f64` on the CPU and integers from there on, so the WGSL still
+has no float type; a spline kind's byte blends bilinearly across the quad like a layer weight;
+the feature views every near tile again when its splines change, not only the tiles they touch.
+On lavapipe (llvmpipe) the gate's GPU set equals the CPU's; `bench_ground_cover` declines a
+software rasteriser and measures nothing here.
+- Person check: run `the_determinism_gate_scatters_to_a_fixed_set_on_this_adapter` on two GPU
+  vendors and wgpu backends (Testing determinism row).
+- Person check: run `bench_ground_cover` on reference hardware against the ground-cover budget
+  and add its baseline (`budgets-sync`).
+- Person check: review the gate scene and its checksum, and the competitive clamps (80 m,
+  density 1).
+- Person check: `gameplay.competitive` is read by `euc_rhi` and now ground cover, but the settings
+  check counts readers only in the gameplay framework's crates, so it is not `live`; decide
+  whether the check should accept readers in other modules or a gameplay crate should read it.
+- Still open: meshes, the grass material and shadows (TERR-21).
+
+### TERR-21 Ground cover meshes, a grass material and shadows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-19 | todo |
+
+**Scope.** Split from TERR-19. Ground-cover types drawn as meshes (flowers, small stones) from
+the GPU instance lists through geometry; the tuft shading as a material (a foliage domain or a
+grass card material in `euc_materials`; say loudly if every material module's hash changes);
+shadows from near ground cover (types with `ShadowMode::Near` or `All`), once a shadow view over
+foliage no longer crashes lavapipe (being investigated with REND-14), so it can be tested here.
+
+**Spec.** Task slicing step 10; What to build 8, 10 and 18; Everything needed (grass card
+shaders).

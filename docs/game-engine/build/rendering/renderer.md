@@ -43,7 +43,9 @@
   32-byte `StaticInstance` and `STATIC_EXPAND_WGSL`; `GpuScene` static cells, `spawn_static`,
   a per-cell offset table, `origin_revision` and `last_rebase`. A move of the origin rewrites
   one entry per cell and expands on the GPU.
-- **Missing:** `forward3d`, a translucency queue across features, async compute, shaders
+- Translucency queue (REND-14, review): features submit per-object items to a per-view queue
+  that `renderer.translucency` orders and records in one pass; glass is its first source.
+- **Missing:** `forward3d`, particles in the translucency queue (VFX-26), async compute, shaders
   reading compact instances in place, virtual texturing,
   remaining debug views, the `render.*` agent surface, tangents on skinned vertices, the game
   client handing the renderer the kernel's job pool and world partition's origin. Settings: 13 keys, 6 live.
@@ -536,13 +538,174 @@ of the determinant.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-07 | todo |
+| P4 | M | REND-07 | review |
 
-**Scope.** `renderer.translucency` becomes a queue that orders translucent work across features per
-object: modules submit sortable items with sort keys (VFX per emitter, water, hair), with fixed
-layers around it (water and refraction before, the low-resolution composite after). OIT and
-low-resolution translucency (VFX-13) plug into the queue. Fixes glass always drawing before
-particles. Decided in `reviews/rend07-scope-decisions.md` item 4.
+**Goal.** Translucent work from every feature is ordered per object in one place. Today each
+feature draws its own translucent pass at `Translucency`, so the order between features is the
+feature order: glass (`renderer.translucency`) always draws before particles, and a particle
+behind a window draws over it. After this WP the renderer owns a per-view translucency queue: a
+feature submits items, each with a sort key measured one way for everyone, and the renderer
+sorts them and records them back to front in one pass, merging neighbours a feature says can
+share a draw. Glass is the first source. Fixed layers sit around the sorted items: a `Before`
+layer (water surfaces and similar, which a distance key cannot order) and an `After` layer (a
+low-resolution or order-independent composite, VFX-13). Decided in
+`reviews/rend07-scope-decisions.md` item 4.
+
+**Split.** The outline was L: the queue, glass on it, and every other translucent feature moved
+onto it. This WP is the queue and glass (M). Particles submitting one item per emitter is
+**VFX-26** (outline, in the VFX build spec): its draws, gather and sort live in `euc_vfx`, and
+its soft-particle depth read has to work inside the queue's pass. Water and hair submit when they
+exist. Until VFX-26, particles draw after the queue's pass by feature order, as they do now.
+
+**Read first.** Renderer module spec: Visibility buffer and deferred hybrid pipeline, the
+translucency and forward lighting Implementation status (REND-07, LGT-14). REND-07 and REND-16
+above. `euc_renderer/src/translucency.rs` (`order`, `runs`, `TranslucencyFeature::build`),
+`feature.rs` (`BuildContext`, `ResourceUse`, `UseKind`, `order_features`), `graph.rs`
+(`add_pass` runs `setup` at compile time; `PassBuilder`, `PassContext`), `renderer.rs` (the
+per-view build loop), `tests/translucency.rs`. VFX's `feature.rs` (how particles sort and draw
+today) and the VFX build spec's VFX-13, for what must plug in later. Environment's ENV-15 (fog on
+translucent surfaces is a call in each source's shader, `env_fog_apply`, not the queue's).
+
+**Change.** `euc_renderer`: `src/translucency.rs` (the queue, its order and merge rules, glass
+moved onto it), `src/feature.rs` (`BuildContext::translucent`), `src/renderer.rs` (one queue per
+view, cleared before the view's features build, late items counted), `src/lib.rs` (exports),
+`tests/translucency.rs`. Docs: this WP, the renderer module spec's Implementation status,
+`progress.md`, the VFX build spec (VFX-26). No shader, material, VFX or setting change.
+
+**API.**
+
+```rust
+// euc_renderer::translucency
+/// Features that submit declare `UseKind::Modify` on it at `Translucency`; the renderer's
+/// translucency feature declares `Read`, so every submitter builds first.
+pub const TRANSLUCENT_QUEUE: &str = "renderer.translucent_queue";
+
+pub enum TranslucentLayer { Before, Sorted, After }
+
+/// How the queue measures depth, the same for every source: squared distance from the eye in a
+/// perspective view, view depth in an orthographic one (REND-07's `order` key).
+pub struct SortView { pub eye: Vec3, pub forward: Vec3, pub orthographic: bool }
+impl SortView {
+    pub fn new(view: &View, scene: &GpuScene) -> Self;
+    pub fn depth(&self, centre: Vec3) -> f32; // larger draws first
+}
+
+pub struct TranslucentItem {
+    pub layer: TranslucentLayer,
+    /// `SortView::depth` of the object's centre; ignored in `Before` and `After`.
+    pub depth: f32,
+    /// Ties, lower first: an `InstanceId`, an emitter id, or a fixed layer's order.
+    pub tie: u64,
+    /// Adjacent items of one source with the same batch are recorded as one span.
+    pub batch: Option<u64>,
+    /// Handed back to the source's recorder.
+    pub payload: u32,
+}
+
+/// Records one span: the payloads of adjacent items, in queue order.
+pub type TranslucentRecorder = Box<dyn FnMut(&mut PassContext<'_>, &[u32]) + Send>;
+/// Declares the source's reads in the queue's pass and returns its recorder.
+pub type TranslucentSetup = Box<dyn FnOnce(&mut PassBuilder<'_>) -> TranslucentRecorder + Send>;
+
+pub struct TranslucentQueue { /* per view, interior mutability */ }
+impl TranslucentQueue {
+    pub fn submit(&self, name: &'static str, setup: TranslucentSetup,
+                  items: Vec<TranslucentItem>);
+    pub fn len(&self) -> usize;
+}
+
+/// The queue's order and spans as pure functions, the CPU reference the tests use.
+pub fn queue_order(items: &[(usize, TranslucentItem)]) -> Vec<usize>;
+pub fn queue_spans(items: &[(usize, TranslucentItem)], order: &[usize]) -> Vec<(usize, usize)>;
+
+// euc_renderer::feature
+pub struct BuildContext<'a> { /* .. */ pub translucent: &'a TranslucentQueue }
+```
+
+**Steps.**
+1. `queue_order`: layer, then (in `Sorted`) depth largest first by `total_cmp`, then `tie`, then
+   the source's submission index, then the item's index. `queue_spans`: runs of adjacent items
+   from one source with equal `Some` batch. Both pure and unit tested.
+2. `TranslucentQueue`: a `Mutex` of sources (name, setup, items). The renderer holds one, empties
+   it before each view's features build and, after they have, counts what is left as
+   `translucent.queue_late` (a feature that submits without declaring `TRANSLUCENT_QUEUE`, or
+   in a view the queue does not draw, such as a shadow view) and drops it.
+3. `TranslucencyFeature` declares `Read` on `TRANSLUCENT_QUEUE`. In `build` it culls and sorts
+   glass as before, submits one item per instance (depth from `SortView`, tie the `InstanceId`,
+   batch the index of its `DrawKey` among one-sided keys, none for two-sided), takes every
+   source's items, orders them and computes the spans. With no item at all it adds no pass, as
+   before. Otherwise it adds one pass, `renderer.translucency`, with `scene.hdr` loaded and
+   `gbuffer.depth` as the read-only depth: each source's setup declares its reads, then the
+   executor begins the render pass once and calls each span's recorder in order.
+4. Glass's recorder draws a span as REND-07 drew a run: its items are adjacent in glass's own
+   sorted list, because the queue's order restricted to glass is REND-07's order (same key, same
+   tie), so a span is `first..first + count` of the list. A two-sided instance still draws its
+   back faces, then its front.
+5. Counters: `translucent.queue_items`, `translucent.queue_sources`, `translucent.queue_spans`,
+   `translucent.queue_late`; REND-07's counters keep their meaning.
+
+**Tests.**
+- Unit (`translucency.rs`): `queue_order` sorts by layer, depth and tie whatever the submission
+  order; `Before` and `After` ignore depth; equal keys fall back to source then item index; spans
+  never cross sources, never merge `None` batches, and for one source equal REND-07's `runs` on
+  the same keys.
+- `tests/translucency.rs` (lavapipe; numbers):
+  `a_source_between_two_panes_blends_between_them`: two glass panes at 5 m and 15 m and a test
+  source's quad at 10 m over one pixel, each a flat colour: the pixel equals the CPU `over` chain
+  far pane, quad, near pane (within 1/255), and differs from the old order's chain.
+  `queue_records_sources_back_to_front`: three sources' items interleaved by depth are recorded
+  in that order with the expected spans (the recorders log their payloads).
+  `layers_draw_before_and_after_the_sorted_items`. `glass_alone_draws_as_before`: with no other
+  source, the image is bit-identical to REND-07's path on the shared glass scene, and the draw
+  counters are the same. `items_from_a_feature_that_builds_late_are_dropped_and_counted`.
+  The existing REND-07 tests pass unchanged.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer`, `cargo test -p euc_vfx -p euc_materials` (the other
+translucent features, unchanged), `cargo run -p xtask -- ci`.
+
+**Review.** The order restricted to glass is REND-07's, so glass's image does not change. No
+feature names another: sources reach the queue through `BuildContext` and `uses`. The queue adds
+no pass when it is empty. A late item is counted, never drawn out of order.
+
+**Built (review).** As the Steps above. On lavapipe: a source's screen-covering quad sorted
+halfway between two glass panes lands between them: every pixel matches the CPU twin's chain far
+pane, quad, near pane (REND-07's tolerance), and at least 90% of the pixels both panes cover
+differ by more than 0.01 from the old chain (quad after both). The glass scenes of
+`glass_over_a_lit_scene_matches_the_cpu_twin` and
+`two_sided_default_translucent_boxes_draw_their_far_faces_first` hash to the same `scene.hdr`
+bytes on this branch and on `main` before it, and another source's items between the panes
+change no pixel and no glass draw count.
+- Provisional on: nothing (REND-07 is done).
+- **Split.** The outline (L) is two pieces: the queue with glass on it here (M), and particles
+  submitting per emitter as **VFX-26** (outline, VFX build spec), since that work is in
+  `euc_vfx` (its run table, gather and soft-particle depth read). Until then particles draw
+  after the queue's pass by feature order, as before.
+- **Submitters build first, through `uses`.** A source declares `Modify` on the
+  `TRANSLUCENT_QUEUE` name and the translucency feature `Read`, so `order_features` builds every
+  source before the queue is drawn and no feature names another. The alternative, a pass whose
+  setup reads the queue at compile time, would let late features submit but would version a
+  source's own buffers wrongly (its producer passes would be declared after the queue's pass).
+- **One pass, sources record spans.** A source gets the payloads of each span and sets its own
+  pipelines and groups; the queue only orders. Every source's pipelines must match the pass's
+  attachments (`Rgba16Float` blended, `Depth32Float` read-only, reverse Z).
+- **One depth for everyone** (`SortView::depth`): REND-07's key, the squared distance in a
+  perspective view (turning in place never reorders) and the view depth in an orthographic one.
+- **Batches, not runs, cross the API.** Glass's merge rule is now a batch per distinct one-sided
+  draw key, and the queue's spans equal REND-07's runs when glass is alone (unit tested); another
+  source's item between two glass instances splits the run.
+- **Late items are counted, not drawn.** `FrameReport::translucent_late` counts what was
+  submitted after the queue was drawn or in a view without a queue pass (shadow views).
+- No shader, material or setting change: no material module's hash changes.
+
+Still open:
+- VFX-26 (particles), water and hair as sources; VFX-13's low-resolution and OIT composites as
+  `After` items.
+- Items are per object, so two intersecting translucent objects still sort as wholes; per-pixel
+  order is OIT's (VFX-13).
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `tests/translucency.rs` on real GPU hardware. No golden is added.
 
 **Spec.** Renderer spec, translucency; `reviews/rend07-translucency-forward.md` planning note 4.
 

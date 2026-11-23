@@ -25,7 +25,7 @@ use crate::math::Mat4;
 use crate::render_world::RenderWorld;
 use crate::scene::{GpuScene, SceneStats};
 use crate::settings::{self, RendererSettings};
-use crate::translucency::TranslucencyFeature;
+use crate::translucency::{TranslucencyFeature, TranslucentQueue};
 use crate::view::{scaled_size, Projection, View, ViewId, ViewKind, ViewTarget, ViewUniforms};
 use crate::visbuffer::VisBufferFeature;
 use crate::{FrameContext, RenderError};
@@ -116,6 +116,9 @@ pub struct FrameReport {
     pub serial: u64,
     /// Command lists the frame was recorded into: more than one with `r.graph.parallel_record`.
     pub command_lists: usize,
+    /// Translucency queue items no pass drew (REND-14): submitted by a feature that builds after
+    /// the queue is drawn, or in a view that draws no queue, such as a shadow view.
+    pub translucent_late: u64,
     /// The RHI staging ring after the frame ended: what it uploaded and holds (RHI-06).
     pub staging: euc_rhi::StagingStats,
 }
@@ -143,6 +146,8 @@ pub struct Renderer {
     external_origin: Option<WorldPos>,
     render_world: RenderWorld,
     features: Vec<FeatureSlot>,
+    /// The view being built's translucency queue, emptied before each view (REND-14).
+    translucent: TranslucentQueue,
     pool: ResourcePool,
     view_layout: BindGroupLayout,
     view_buffers: HashMap<ViewId, Buffer>,
@@ -205,6 +210,7 @@ impl Renderer {
             external_origin: None,
             render_world: RenderWorld::new(),
             features: Vec::new(),
+            translucent: TranslucentQueue::new(),
             pool: ResourcePool::new(),
             view_layout,
             view_buffers: HashMap::new(),
@@ -742,6 +748,7 @@ impl Renderer {
         created.sort_unstable();
         created.dedup();
         let mut graph = RenderGraph::new();
+        let mut translucent_late = 0;
         for view in &views {
             graph.begin_view(view.id);
             if view.kind != ViewKind::Shadow {
@@ -782,12 +789,15 @@ impl Renderer {
                 frame: self.frame,
                 features: &names,
                 created: &created,
+                translucent: &self.translucent,
             };
+            self.translucent.clear();
             for slot in &mut self.features {
                 if slot.enabled {
                     slot.feature.build(view, &mut graph, &ctx);
                 }
             }
+            translucent_late += self.translucent.clear() as u64;
             graph.end_view();
         }
         let options = CompileOptions {
@@ -811,6 +821,7 @@ impl Renderer {
             serial: 0,
             command_lists: 0,
             staging: euc_rhi::StagingStats::default(),
+            translucent_late,
         };
         let mut frame_ctx = FrameContext::new(views.clone(), self.frame, view_buffers);
         frame_ctx.time = input.time;

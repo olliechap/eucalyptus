@@ -1230,6 +1230,29 @@ draw.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (Smoke grenades and competitive fairness),
 [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
+### VFX-26 Particles in the translucency queue
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-14 | todo |
+
+**Scope.** Split from REND-14. `vfx.draw` submits its sprites to the renderer's translucency
+queue (`TRANSLUCENT_QUEUE`) instead of drawing its own pass, so a particle behind a window draws
+before it and one in front after it. One item per visible emitter at its bounds' centre
+(`SortView::depth`), its tie the emitter's id; neighbouring emitters with the same draw share a
+batch, so the queue merges them as `crate::draw` merges runs today, but only where no other
+source's item falls between (the runs are then decided from the queue's order, so the gather's
+run table is written after the queue is ordered, or VFX keys per emitter and the indirect draw
+covers a span). The gather and sort must be declared before the queue's pass (VFX declares
+`Modify` on `TRANSLUCENT_QUEUE`, so it builds first). The soft-particle depth read samples
+`gbuffer.depth` while the queue's pass holds it as a read-only depth attachment: check the RHI
+and the graph allow that, or read a copy. Occluding smoke (VFX-11) and the low-resolution
+composite (VFX-13) stay outside the sorted items: the smoke composite as a `Before` or `After`
+item or its own pass, as the WP decides. Test: a pane between two emitters blends between them
+(numbers, as REND-14's), and every existing VFX test unchanged.
+
+**Spec.** [vfx.md](../../modules/rendering/vfx.md); renderer build spec REND-14.
+
 ## Module rules for implementers
 
 1. Cosmetic randomness is seeded; the same seed gives the same particles at any frame rate.
