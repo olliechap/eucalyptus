@@ -991,7 +991,11 @@ mod tests {
             return text.to_string();
         };
         let close = a + text[a..].find(')').expect("a closing bracket");
-        let end = close + 1 + text[close + 1..].find(|c: char| c != ',' && c != ' ').unwrap_or(0);
+        let end = close
+            + 1
+            + text[close + 1..]
+                .find(|c: char| c != ',' && c != ' ')
+                .unwrap_or(0);
         format!("{}{}", &text[..a], &text[end..])
     }
 
