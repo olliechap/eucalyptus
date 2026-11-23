@@ -223,6 +223,13 @@ impl GroundCoverChunk {
         ))
     }
 
+    /// The chunk's minimum corner in its cell, in 1/1024 m along X and Z; `None` when the
+    /// grid's leaf is not a whole number of chunks.
+    pub fn offset_in_cell(self, grid: &GridDesc) -> Option<[u32; 2]> {
+        let n = chunks_per_cell(grid)?;
+        Some([(self.x % n) * CHUNK_Q, (self.z % n) * CHUNK_Q])
+    }
+
     /// The chunk that holds `pos` (clamped into the world).
     pub fn containing(pos: WorldPos, grid: &GridDesc) -> GroundCoverChunk {
         let last = (grid.world_half_extent_m * 2.0 / GROUND_COVER_CHUNK_M) as i64 - 1;
@@ -355,7 +362,7 @@ impl GroundCoverTile {
     fn height(&self, i: usize, j: usize) -> i32 {
         let k = j * SAMPLES + i;
         let word = self.words[k / 2];
-        (if k % 2 == 0 {
+        (if k.is_multiple_of(2) {
             word & 0xffff
         } else {
             word >> 16
@@ -392,9 +399,11 @@ const CURVE_WORDS: usize = 1 + 2 * MAX_CURVE_POINTS;
 const RULE_CURVES: usize = MAX_GROUND_COVER_RULE_LAYERS + 3;
 const RULE_HEADER: usize = 8;
 /// Words a rule takes in [`GroundCoverRules::rule_words`].
-pub(crate) const RULE_WORDS: usize = 240;
-/// Words before the first rule.
-pub(crate) const RULES_HEADER: usize = 4;
+pub const GROUND_COVER_RULE_WORDS: usize = 240;
+/// Words before the first rule in [`GroundCoverRules::rule_words`].
+pub const GROUND_COVER_RULES_HEADER: usize = 4;
+const RULE_WORDS: usize = GROUND_COVER_RULE_WORDS;
+const RULES_HEADER: usize = GROUND_COVER_RULES_HEADER;
 
 const _: () = assert!(RULE_HEADER + RULE_CURVES * CURVE_WORDS <= RULE_WORDS);
 
@@ -539,6 +548,11 @@ impl GroundCoverRules {
         self.words.clone()
     }
 
+    /// The hash every point of `chunk` draws from (the GPU is given it per chunk).
+    pub fn chunk_hash(&self, chunk: GroundCoverChunk) -> u32 {
+        hash2(hash2(self.world, chunk.x), chunk.z)
+    }
+
     fn bake(&mut self) {
         let per_m2 = GroundCoverPoints::get().per_m2();
         let mut words = vec![0u32; RULES_HEADER + self.rules.len() * RULE_WORDS];
@@ -666,7 +680,7 @@ fn value_noise(seed: u32, period_q: u32, wx: u32, wz: u32) -> i32 {
         }
         let f = (rem << 10) / span;
         // Smoothstep in 1/1024.
-        let s = ((f * f) >> 10) * (3072 - 2 * f) >> 10;
+        let s = (((f * f) >> 10) * (3072 - 2 * f)) >> 10;
         (cell, s as i32)
     };
     let (cx, sx) = axis(wx);
@@ -701,7 +715,7 @@ pub fn scatter_ground_cover(
         return;
     }
     let words = &rules.words;
-    let chunk_base = hash2(hash2(words[1], chunk.x), chunk.z);
+    let chunk_base = rules.chunk_hash(chunk);
     let local = [
         (chunk.x % per_cell) * CHUNK_Q,
         (chunk.z % per_cell) * CHUNK_Q,
