@@ -345,12 +345,15 @@ impl Widget for TextField {
     }
 }
 
-/// Turns a frame's raw keyboard and IME events into text edits, keeping Shift and Ctrl state
-/// between frames. Ctrl with A, C, X and V selects all, copies, cuts and pastes.
+/// Turns a frame's raw keyboard and IME events into text edits, keeping Shift, Ctrl and Alt
+/// state between frames. Ctrl with A, C, X and V selects all, copies, cuts and pastes. Ctrl and
+/// Alt held together is AltGr on Windows (UI-15): its characters are text and it makes no
+/// shortcut.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextInput {
     shift: bool,
     ctrl: bool,
+    alt: bool,
 }
 
 impl TextInput {
@@ -367,12 +370,13 @@ impl TextInput {
                     match key {
                         KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = pressed,
                         KeyCode::ControlLeft | KeyCode::ControlRight => self.ctrl = pressed,
+                        KeyCode::AltLeft | KeyCode::AltRight => self.alt = pressed,
                         _ => {}
                     }
                     if !pressed {
                         continue;
                     }
-                    let edit = match (key, self.ctrl) {
+                    let edit = match (key, self.ctrl && !self.alt) {
                         (KeyCode::Backspace, _) => EditKey::Backspace,
                         (KeyCode::Delete, _) => EditKey::Delete,
                         (KeyCode::Left, _) => EditKey::Left,
@@ -390,8 +394,8 @@ impl TextInput {
                         select: self.shift,
                     });
                 }
-                // With Ctrl held a letter is a shortcut, not text.
-                RawInputKind::Char(c) if !self.ctrl => match out.last_mut() {
+                // With Ctrl held a letter is a shortcut, not text; with Alt too it is AltGr.
+                RawInputKind::Char(c) if !self.ctrl || self.alt => match out.last_mut() {
                     Some(TextEdit::Insert(s)) => s.push(c),
                     _ => out.push(TextEdit::Insert(c.to_string())),
                 },

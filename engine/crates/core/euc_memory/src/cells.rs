@@ -15,10 +15,19 @@
 
 use std::alloc::Layout;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::r#virtual::VirtualRange;
 use crate::{MemTag, MemoryError};
+
+/// The setting a cell arena's reserve is read from, in MB ([`CellArenaConfig::reserve_bytes`]).
+/// World partition reads it for its arenas (WPART-22).
+pub const CELL_ARENA_RESERVE_SETTING: &str = "mem.cell_arena_reserve_mb";
+/// The setting a cell arena's commit step is read from, in KB
+/// ([`CellArenaConfig::commit_step_bytes`]).
+pub const CELL_ARENA_COMMIT_SETTING: &str = "mem.cell_arena_commit_kb";
 
 /// How a subsystem's cell arenas are made. The defaults are those of
 /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`, under [`MemTag::World`].
@@ -56,6 +65,58 @@ pub struct CellMemory {
     pub reserved_bytes: u64,
 }
 
+/// Every arena's serial, so a handle reads only from the arena that made it.
+static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// A slice stored in a [`CellArena`] with [`CellArena::store_slice`], kept by its offset
+/// instead of a borrow, so its owner can keep it beside the arena set from one call to the
+/// next and read it with [`CellArena::slice`]. It reads only from the arena that made it, and
+/// only while that arena lives: a handle kept past [`CellArenas::release`] reads nothing from
+/// any arena made since.
+pub struct ArenaSlice<T> {
+    arena: u64,
+    offset: usize,
+    len: usize,
+    _values: PhantomData<fn() -> T>,
+}
+
+impl<T> ArenaSlice<T> {
+    /// The number of values.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl<T> Clone for ArenaSlice<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for ArenaSlice<T> {}
+
+impl<T> PartialEq for ArenaSlice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.arena, self.offset, self.len) == (other.arena, other.offset, other.len)
+    }
+}
+
+impl<T> Eq for ArenaSlice<T> {}
+
+impl<T> std::fmt::Debug for ArenaSlice<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArenaSlice")
+            .field("arena", &self.arena)
+            .field("offset", &self.offset)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
 /// A bump allocator for one cell's data, freed as a whole when it drops.
 ///
 /// [`alloc`](Self::alloc) takes `&self`, so many allocations can be live at once, and each
@@ -65,6 +126,8 @@ pub struct CellMemory {
 pub struct CellArena {
     cell: u64,
     tag: MemTag,
+    /// Unique in the process: what an [`ArenaSlice`] checks it reads from.
+    serial: u64,
     range: VirtualRange,
 }
 
@@ -74,6 +137,7 @@ impl CellArena {
         Ok(Self {
             cell,
             tag: config.tag,
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
             range: VirtualRange::reserve_tagged(config.reserve_bytes, config.tag)?
                 .with_commit_step(config.commit_step_bytes),
         })
@@ -122,6 +186,56 @@ impl CellArena {
             std::ptr::copy_nonoverlapping(values.as_ptr(), ptr.as_ptr(), values.len());
             Ok(std::slice::from_raw_parts_mut(ptr.as_ptr(), values.len()))
         }
+    }
+
+    /// Copies `values` into the arena and gives a handle to them that does not borrow the
+    /// arena: read them back with [`Self::slice`]. Refused as [`Self::alloc_slice_copy`] is.
+    pub fn store_slice<T: Copy>(&self, values: &[T]) -> Result<ArenaSlice<T>, MemoryError> {
+        let offset = if std::mem::size_of_val(values) == 0 {
+            // Nothing to store; `slice` gives a slice of no bytes for it.
+            0
+        } else {
+            let stored = self.alloc_slice_copy(values)?;
+            stored.as_ptr() as usize - self.range.base().as_ptr() as usize
+        };
+        Ok(ArenaSlice {
+            arena: self.serial,
+            offset,
+            len: values.len(),
+            _values: PhantomData,
+        })
+    }
+
+    /// The values `at` was stored from, or `None` when `at` was made by another arena.
+    pub fn slice<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&[T]> {
+        if at.arena != self.serial {
+            return None;
+        }
+        let bytes = at.len.checked_mul(std::mem::size_of::<T>())?;
+        if bytes == 0 {
+            // SAFETY: a slice of no bytes is valid at any aligned non-null address, and a
+            // dangling pointer is one.
+            return Some(unsafe {
+                std::slice::from_raw_parts(NonNull::<T>::dangling().as_ptr(), at.len)
+            });
+        }
+        // Always true for a handle this arena made; checked so a bug cannot read past it.
+        if at.offset.checked_add(bytes)? > self.range.used() {
+            return None;
+        }
+        // SAFETY: the serials match, so `store_slice::<T>` on this arena made `at`: it copied
+        // `at.len` valid `T`s to `base + at.offset` with `alloc_slice_copy`, which aligned the
+        // region for `T`. The region is committed until the arena drops, which cannot happen
+        // while the returned borrow of `self` lives, and the arena never hands it out again
+        // (its cursor only moves forward and it has no reset). The `&mut` that
+        // `alloc_slice_copy` returned ended inside `store_slice`, so only shared borrows of
+        // the region exist. `T: Copy`, so the bits copied in are a valid `T` to read.
+        Some(unsafe {
+            std::slice::from_raw_parts(
+                self.range.base().as_ptr().add(at.offset).cast::<T>(),
+                at.len,
+            )
+        })
     }
 
     /// `layout.size()` bytes at `layout.align()`, for a caller that writes them itself. The
@@ -244,6 +358,14 @@ impl CellArenas {
             .sum()
     }
 
+    /// Bytes handed out across every cell, padding included.
+    pub fn used_bytes(&self) -> u64 {
+        self.cells
+            .values()
+            .map(|arena| arena.range.used() as u64)
+            .sum()
+    }
+
     /// Appends a row for every cell to `out`, ascending by cell id. The caller keeps and
     /// clears `out`, so a view that asks every tick does not allocate once it has grown.
     pub fn report(&self, out: &mut Vec<CellMemory>) {
@@ -315,6 +437,49 @@ mod tests {
         // no other borrow of it is live.
         assert!(unsafe { &*kept }.iter().all(|x| *x == 2));
         assert_eq!(cells.len(), 1);
+    }
+
+    #[test]
+    fn a_stored_slice_reads_back_from_its_own_arena_only() {
+        let _budgets = budgets();
+        let mut cells = CellArenas::new(config(MemTag(233)));
+        let a = cells.open(1).unwrap();
+        let offsets = a.store_slice(&[3u32, 1, 4, 1, 5]).unwrap();
+        let pairs = a.store_slice(&[(7u32, 2u16), (9, 4)]).unwrap();
+        let nothing = a.store_slice::<u64>(&[]).unwrap();
+        let units = a.store_slice(&[(), (), ()]).unwrap();
+        assert_eq!(
+            (offsets.len(), nothing.is_empty(), units.len()),
+            (5, true, 3)
+        );
+        let a = cells.get(1).unwrap();
+        assert_eq!(a.slice(offsets), Some(&[3u32, 1, 4, 1, 5][..]));
+        assert_eq!(a.slice(pairs), Some(&[(7u32, 2u16), (9, 4)][..]));
+        assert_eq!(a.slice(nothing), Some(&[][..]));
+        assert_eq!(a.slice(units).map(<[()]>::len), Some(3));
+        // Another cell's arena, and the same cell's arena made again, read nothing.
+        let b = cells.open(2).unwrap();
+        assert_eq!(b.slice(offsets), None);
+        cells.release(1);
+        let again = cells.open(1).unwrap();
+        assert_eq!(again.store_slice(&[0u32; 5]).unwrap().len(), 5);
+        assert_eq!(again.slice(offsets), None);
+        // A handle is plain data: copied, compared, kept anywhere.
+        let copy = offsets;
+        assert_eq!(copy, offsets);
+    }
+
+    #[test]
+    fn a_store_past_the_reserve_is_refused() {
+        let _budgets = budgets();
+        let arena = CellArena::new(5, &config(MemTag(234))).unwrap();
+        let big = vec![1u8; 300 << 10];
+        assert!(matches!(
+            arena.store_slice(&big),
+            Err(MemoryError::OutOfMemory { .. })
+        ));
+        let fits = arena.store_slice(&big[..100 << 10]).unwrap();
+        assert_eq!(arena.slice(fits).map(<[u8]>::len), Some(100 << 10));
     }
 
     #[test]

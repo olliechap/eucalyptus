@@ -56,18 +56,22 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 #[derive(Clone, Debug)]
 pub struct EntityPayload<'a> {
     bytes: &'a [u8],
-    layout: Cow<'a, EntityLayout>,
+    /// Byte offset and length of each type path, already checked to be UTF-8.
+    types: Cow<'a, [(u32, u16)]>,
+    /// Byte offset of each entity record.
+    entities: Cow<'a, [u32]>,
 }
 
 /// What [`EntityPayload::parse`] found in a payload, kept without its bytes: where each type
 /// path and each entity record is. The activation pipeline keeps one per payload while it
-/// spawns the payload over several ticks, so the bytes are checked once (WPART-24).
+/// spawns the payload over several ticks, so the bytes are checked once (WPART-24), in the
+/// cell's arena when it can (WPART-22).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EntityLayout {
     /// Byte offset and length of each type path, already checked to be UTF-8.
-    types: Vec<(u32, u16)>,
+    pub(crate) types: Vec<(u32, u16)>,
     /// Byte offset of each entity record.
-    entities: Vec<u32>,
+    pub(crate) entities: Vec<u32>,
 }
 
 /// One component of a payload entity.
@@ -171,17 +175,23 @@ impl<'a> EntityPayload<'a> {
         }
         Ok(Self {
             bytes,
-            layout: Cow::Owned(EntityLayout { types, entities }),
+            types: Cow::Owned(types),
+            entities: Cow::Owned(entities),
         })
     }
 
     /// The payload over `bytes` again from the layout [`Self::parse`] found in those same
     /// bytes, without checking them a second time. A layout of other bytes cannot make an
     /// accessor panic, only return nothing or nonsense, since every read is bounded.
-    pub(crate) fn with_layout(bytes: &'a [u8], layout: &'a EntityLayout) -> Self {
+    pub(crate) fn with_layout(
+        bytes: &'a [u8],
+        types: &'a [(u32, u16)],
+        entities: &'a [u32],
+    ) -> Self {
         Self {
             bytes,
-            layout: Cow::Borrowed(layout),
+            types: Cow::Borrowed(types),
+            entities: Cow::Borrowed(entities),
         }
     }
 
@@ -192,23 +202,25 @@ impl<'a> EntityPayload<'a> {
 
     /// The layout, to keep while the bytes are borrowed elsewhere.
     pub(crate) fn into_layout(self) -> EntityLayout {
-        self.layout.into_owned()
+        EntityLayout {
+            types: self.types.into_owned(),
+            entities: self.entities.into_owned(),
+        }
     }
 
     /// Number of entities.
     pub fn len(&self) -> usize {
-        self.layout.entities.len()
+        self.entities.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layout.entities.is_empty()
+        self.entities.is_empty()
     }
 
     /// The component paths the payload uses, ascending.
     pub fn types(&self) -> impl ExactSizeIterator<Item = &'a str> + '_ {
         let bytes = self.bytes;
-        self.layout
-            .types
+        self.types
             .iter()
             .map(move |&(at, len)| type_path(bytes, at, len).unwrap_or_default())
     }
@@ -217,7 +229,7 @@ impl<'a> EntityPayload<'a> {
     /// ([`component_layout_hash`], or [`LAYOUT_UNRECORDED`]), ascending by path.
     pub fn type_layouts(&self) -> impl ExactSizeIterator<Item = (&'a str, u64)> + '_ {
         let bytes = self.bytes;
-        self.layout.types.iter().map(move |&(at, len)| {
+        self.types.iter().map(move |&(at, len)| {
             let path = type_path(bytes, at, len).unwrap_or_default();
             let layout = u64_at(bytes, at as usize + usize::from(len)).unwrap_or_default();
             (path, layout)
@@ -226,16 +238,16 @@ impl<'a> EntityPayload<'a> {
 
     /// The guid of entity `index`. Entities ascend by guid.
     pub fn guid(&self, index: usize) -> Option<u64> {
-        u64_at(self.bytes, *self.layout.entities.get(index)? as usize)
+        u64_at(self.bytes, *self.entities.get(index)? as usize)
     }
 
     /// The components of entity `index`, ascending by type path. Empty for an index past the
     /// end.
     pub fn components(&self, index: usize) -> impl Iterator<Item = PayloadComponent<'a>> + '_ {
         let bytes = self.bytes;
-        let types = &self.layout.types;
-        let start = self.layout.entities.get(index).map_or(0, |at| *at as usize);
-        let count = if index < self.layout.entities.len() {
+        let types = &self.types;
+        let start = self.entities.get(index).map_or(0, |at| *at as usize);
+        let count = if index < self.entities.len() {
             u16_at(self.bytes, start + 8).unwrap_or(0)
         } else {
             0

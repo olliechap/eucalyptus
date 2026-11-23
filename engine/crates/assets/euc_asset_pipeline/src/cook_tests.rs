@@ -2988,3 +2988,103 @@ fn a_nondeterministic_processor_is_caught() {
     assert!(cooker.ddc().contains(&out.key));
     assert!(runner.run(&Honest, &inputs).unwrap().cache_hit);
 }
+
+#[test]
+fn an_unknown_texture_usage_is_refused() {
+    let project = Project::new("usage-typo");
+    project.write(
+        "sprites/hero.png",
+        &encode_png(1, 1, &[1, 2, 3, 255]).unwrap(),
+    );
+    mark_usage(&project, "sprites/hero.png", "pixle");
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Development,
+            None,
+        )
+        .unwrap();
+    let errors = report.errors();
+    assert!(errors.iter().any(|e| e.contains("pixle")), "{errors:?}");
+    // A folder read refuses it too.
+    use crate::content::{Content, ContentSource};
+    let mut folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    folder.set_placeholders(false);
+    let refused = folder.texture("sprites/hero.png").unwrap_err();
+    assert!(refused.to_string().contains("pixle"), "{refused}");
+}
+
+/// The keys a cook gives a PNG, a scene and a sound with fixed ids (APIPE-35): a change to any
+/// key input shows here. A KTX2's key is the same whatever `cook.color_images` says, as its
+/// levels are made already.
+#[cfg(feature = "mesh")]
+#[test]
+fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
+    let project = Project::new("pinned-keys-35");
+    fill(&project);
+    let normal = crate::cook_texture(
+        &crate::TextureIr {
+            name: "bump_n".into(),
+            width: 4,
+            height: 4,
+            pixels: crate::Pixels::Rgba8(vec![128; 64]),
+            srgb: false,
+        },
+        crate::TextureUsage::Color,
+        crate::Compression::Uncompressed,
+        false,
+    )
+    .unwrap();
+    project.write(
+        "textures/bump_n.ktx2",
+        &crate::encode_ktx2(&normal).unwrap(),
+    );
+    let cooker = project.cooker();
+    dev_cook(&project, &cooker);
+    let paths = [
+        (
+            "textures/wall.png",
+            0x0190_0000_0000_7000_8000_0000_0000_0011u128,
+        ),
+        ("props/tri.gltf", 0x0190_0000_0000_7000_8000_0000_0000_0012),
+        ("sounds/blip.wav", 0x0190_0000_0000_7000_8000_0000_0000_0013),
+        (
+            "textures/bump_n.ktx2",
+            0x0190_0000_0000_7000_8000_0000_0000_0014,
+        ),
+    ];
+    for (path, id) in paths {
+        let meta_path = project.content().join(format!("{path}.meta"));
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        let mut meta = euc_asset_db::MetaFile::parse(&text, path).unwrap();
+        meta.id = AssetId(id);
+        meta.write(&meta_path).unwrap();
+    }
+    let db = project.db();
+    let target = CookTarget::editor();
+    let keys: Vec<String> = paths[..3]
+        .iter()
+        .map(|(path, _)| cooker.source_key_hex(&db, &target, path))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "a5cf589ff671daaed73e5fb1da630033255af5bfbba56087ccb2baba73facd6a",
+            "67e64bea06e4ae390477b972513efc680d10a29607d2470160f8f4cb0d93b7ed",
+            "0d9ffbdfa77c8c29e7f0364be6b20f3594ab52a2e59f4d25ff526cd767ce2e66",
+        ]
+    );
+    let exact = cooker_with(&project, crate::ColorImages::Exact);
+    let filtered = cooker_with(&project, crate::ColorImages::Filtered);
+    assert_eq!(
+        exact.source_key_hex(&db, &target, "textures/bump_n.ktx2"),
+        filtered.source_key_hex(&db, &target, "textures/bump_n.ktx2"),
+    );
+    // A name-rule normal map that is not a KTX2 does change key under exact.
+    assert_ne!(
+        exact.source_key_hex(&db, &target, "textures/wall_n.png"),
+        filtered.source_key_hex(&db, &target, "textures/wall_n.png"),
+    );
+}

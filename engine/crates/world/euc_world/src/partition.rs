@@ -102,7 +102,15 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         let mut partition = Self::new(manifest, settings.role, settings.planner, settings.stream)
             .with_hlod(settings.hlod);
         partition.origin = OriginPolicy::new(settings.origin)?;
+        partition.activation =
+            std::mem::take(&mut partition.activation).with_cell_arenas(settings.cell_arenas);
         Ok(partition)
+    }
+
+    /// Appends what each live cell's arena holds to `out`, ascending by cell id: memory by
+    /// cell, for a streaming view (WPART-22).
+    pub fn cell_memory(&self, out: &mut Vec<euc_memory::CellMemory>) {
+        self.activation.cell_memory(out);
     }
 
     /// The same partition with these HLOD ranges and timings. Call it before the first
@@ -345,6 +353,10 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         stats.proxies_resident = self.hlod.resident_count() as u32;
         stats.proxies_shown = self.hlod.shown().len() as u32;
         stats.live_entities = self.activation.live_entities() as u32;
+        let arenas = self.activation.cell_arenas();
+        stats.cell_arenas = arenas.len() as u32;
+        stats.cell_arena_committed_bytes = arenas.committed_bytes();
+        stats.cell_arena_used_bytes = arenas.used_bytes();
         stats.pop_ins_now = self.missing.len() as u32;
         stats.holes_now = holes;
         stats.pop_in_cell_ticks += self.missing.len() as u64;

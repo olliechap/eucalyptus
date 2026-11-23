@@ -293,7 +293,7 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | UI-02 | todo |
+| P4m | XS | UI-02 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the UI-02 done ruling (`reviews/done-sweep/batch17-ruling-b.md` B5). `TextInput::edits`
 treats any held Ctrl as a shortcut, and Windows reports AltGr as Ctrl+Alt, so AltGr characters (`@`,
@@ -304,11 +304,13 @@ are held.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text fields).
 
+**Built (review).** `TextInput` tracks Alt as well as Ctrl. Ctrl and Alt held together (AltGr on Windows) pass characters through as text and make no shortcut. Test: `tests/text_field.rs::altgr_characters_are_text_not_shortcuts`.
+
 ### UI-16 Session browser: party cue and leader label
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | UI-09 | todo |
+| P4m | XS | UI-09 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the UI-09 done ruling (`reviews/done-sweep/batch23-ruling-b.md` B4), from the two nits in
 `reviews/ui09-pr410-review.md`, unfixed on main.
@@ -319,6 +321,25 @@ are held.
 **Tests.** The party row carries its text cue; a ready leader still shows "Leader".
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (session browser).
+
+**Built (review).** A session row holding the player's party uses `sessions.row.party` (or `sessions.row.unmeasured.party`), which say "Your party" in text as well as by colour. The leader's line is `sessions.member.leading` ("{name}  Leader  {state}"), so a ready leader still shows "Leader". The `session_browser` golden is re-blessed. Tests: `tests/session_browser.rs::the_screen_lists_sessions_and_the_party`, `tests/goldens.rs::session_browser_matches_its_golden`.
+
+### UI-17 Modifiers clear when focus is lost
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | UI-15 | todo |
+
+**Scope.** No modifier is reset when the window loses focus. After Alt-Tab the Alt release is
+often never delivered, so `alt` sticks and Ctrl+A, C, X and V stop working in text fields until
+Alt is pressed again; Ctrl and Shift have the same weakness. Clear Ctrl, Alt and Shift on focus
+loss, or on a frame with no key events where the platform sends no focus event. Filed by the
+review of #589 (`reviews/p4m-b2-pr589-review.md` S6).
+
+**Tests.** Alt pressed, focus lost with no release, focus back: Ctrl+A selects all in a text
+field.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (text input), UI-15.
 
 ## Module rules for implementers
 

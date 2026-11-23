@@ -46,7 +46,10 @@ into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m
 `Terrain::instance_id` (a number no other `Terrain` value in the process has, a clone included)
 and the revision, so a replaced `Terrain` resource is mirrored afresh whatever its revision, and it
 holds the pool to 2..=`MAX_POOL_SLOTS` (65535) slots, starting the mirror again if a sync before
-the pool was made handed out slots it lacks (TERR-16, review).
+the pool was made handed out slots it lacks (TERR-16, review). Lit golden views (TERR-15, review): `tests/lit.rs` draws the CDLOD hills
+across levels, painted layers and textured layers (colour, normal and surface maps) under
+lighting's sun and sky light, checks each on numbers, and holds each with a golden PNG on a
+software driver.
 
 Streaming (TERR-02, done): the cell payload kinds `"terrain"`, `"terrain_hlod"` and `"foliage"`
 (`register_payload_kinds`), which decode a payload when it is loaded and put it into the world's

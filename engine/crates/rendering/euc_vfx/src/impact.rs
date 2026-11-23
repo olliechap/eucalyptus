@@ -160,7 +160,16 @@ pub enum ImpactTableIssue {
     /// A name [`Impacts::bind`] could not resolve.
     UnboundEffect(String),
     UnboundDecals(String),
+    /// More than [`MAX_IMPACT_TABLE_ENTRIES`] cues, effect names or decal names: their cooked
+    /// indices are `u16`, and 65,535 is [`NONE`] (VFX-24).
+    TooLarge {
+        what: String,
+        count: usize,
+    },
 }
+
+/// The most cues, effect names or decal names one impact table holds.
+pub const MAX_IMPACT_TABLE_ENTRIES: usize = 65_534;
 
 impl std::fmt::Display for ImpactTableIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -198,6 +207,9 @@ impl std::fmt::Display for ImpactTableIssue {
             }
             Self::UnboundEffect(n) => write!(f, "no loaded effect is named {n:?}"),
             Self::UnboundDecals(n) => write!(f, "no decal set is named {n:?}"),
+            Self::TooLarge { what, count } => {
+                write!(f, "{count} {what} is more than {MAX_IMPACT_TABLE_ENTRIES}")
+            }
         }
     }
 }
@@ -462,6 +474,18 @@ impl ImpactTable {
             }
         }
 
+        for (what, count) in [
+            ("cues", cues.len()),
+            ("effect names", effect_names.len()),
+            ("decal names", decal_names.len()),
+        ] {
+            if count > MAX_IMPACT_TABLE_ENTRIES {
+                issues.insert(ImpactTableIssue::TooLarge {
+                    what: what.into(),
+                    count,
+                });
+            }
+        }
         if !issues.is_empty() {
             return Err(ImpactTableError::Invalid(issues.into_iter().collect()));
         }
@@ -781,7 +805,11 @@ impl Impacts {
                 Err(_) => self.stats.failed += 1,
             }
         }
-        if let (Some(set), Some(pool)) = (cue.decals, decals) {
+        // An energy curve at 0 means no mark at this energy: nothing is placed and nothing
+        // fails (VFX-24).
+        if let (Some(set), Some(pool)) = (cue.decals, decals)
+            && scale > 0.0
+        {
             let set = &self.decals[set as usize];
             match pool.spawn_scaled(set, event.position, event.normal, event.seed, scale) {
                 Ok(_) => {

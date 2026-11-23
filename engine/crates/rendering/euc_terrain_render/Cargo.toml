@@ -20,6 +20,11 @@ euc_rhi = { workspace = true }
 euc_terrain = { workspace = true }
 euc_world = { workspace = true }
 
+[dev-dependencies]
+# The lit golden views (TERR-15): lighting's sun and sky light, and PNG goldens with FLIP.
+euc_lighting = { workspace = true }
+euc_verify = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use euc_ecs::{Entity, Event, Resource, SystemDesc, World};
 use euc_gameplay::{
-    revive, ActiveGameMode, AttributeSet, DamageTaker, GameMode, Killed, MatchState,
+    restore_save, revive, ActiveGameMode, AttributeSet, DamageTaker, GameMode, Killed, MatchState,
     PlayerController, RespawnRequest, Saves,
 };
 
@@ -28,7 +28,7 @@ use crate::quest::{
     invalid, CheckpointId, FailurePolicy, MissionJournal, MissionState, QuestEffect, QuestEvent,
     QuestGraph,
 };
-use crate::save::request_checkpoint_save;
+use crate::save::{request_checkpoint_save, JOURNAL_SAVE_KEY};
 use crate::NarrativeError;
 
 /// The mission system's name in the schedule.
@@ -216,7 +216,7 @@ pub fn retry_mission(world: &mut World) -> Result<MissionRetried, NarrativeError
     // The checkpoint save holds the world and the journal as they were together after the
     // checkpoint's tick, every effect up to then applied once. Loaded, it is the retry: only
     // the mission's layer is asked for again.
-    if let Some(from) = load_checkpoint_save(world, &graph) {
+    if let Some(from) = load_checkpoint_save(world, &graph, c) {
         let effects: Vec<QuestEffect> = graph
             .layer()
             .map(|layer| QuestEffect::SetLayer {
@@ -242,19 +242,46 @@ pub fn retry_mission(world: &mut World) -> Result<MissionRetried, NarrativeError
     resume(world, &effects, checkpoint)
 }
 
-/// Loads the checkpoint save when there is one and it holds this mission under way. Returns
-/// the checkpoint its journal stands at.
-fn load_checkpoint_save(world: &mut World, graph: &QuestGraph) -> Option<Option<CheckpointId>> {
-    let slot = world.resource::<Saves>()?.checkpoint_slot.clone();
-    let before = world.resource::<MissionJournal>()?.clone();
-    if Saves::load_now(world, &slot).is_err() {
+/// Loads the checkpoint save when there is one and it holds this mission under way at `at`,
+/// the checkpoint the failed journal last reached. Returns the checkpoint its journal stands
+/// at. The save is decoded and its journal checked before anything is restored (GAME-49): the
+/// slot is written a tick after the checkpoint and can be turned off, so it can hold another
+/// mission or an earlier checkpoint of this one, and then the world is left as it is.
+fn load_checkpoint_save(
+    world: &mut World,
+    graph: &QuestGraph,
+    at: CheckpointId,
+) -> Option<Option<CheckpointId>> {
+    let (game, participants) = {
+        let saves = world.resource::<Saves>()?;
+        let bytes = saves.storage.read(&saves.checkpoint_slot).ok()?;
+        (saves.codec.decode(&bytes).ok()?, saves.participants.clone())
+    };
+    let blob = game
+        .subsystems
+        .iter()
+        .find(|blob| blob.key == JOURNAL_SAVE_KEY)?;
+    if MissionJournal::saved_mission(&blob.data).ok()? != graph.mission() {
         return None;
+    }
+    let saved = MissionJournal::from_save_bytes(graph, &blob.data)
+        .ok()?
+        .journal;
+    if saved.state != MissionState::Active || saved.checkpoint != Some(at) {
+        return None;
+    }
+    let before = world.resource::<MissionJournal>()?.clone();
+    if restore_save(world, &game, &participants).is_err() {
+        world.insert_resource(before);
+        return None;
+    }
+    if let Some(saves) = world.resource_mut::<Saves>() {
+        saves.playtime_secs = game.header.playtime_secs;
     }
     match world.resource::<MissionJournal>() {
         Some(j) if j.mission == graph.mission() && j.state == MissionState::Active => {
             Some(j.checkpoint)
         }
-        // A save from before the mission or of another one: keep the failed journal.
         _ => {
             world.insert_resource(before);
             None

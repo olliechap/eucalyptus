@@ -7,6 +7,10 @@ use euc_math::SightVolume;
 use crate::world::{VfxInstanceId, VfxWorld};
 use crate::VfxError;
 
+/// The most occluding effects that may run at once (VFX-22): the composite's per-pixel loop
+/// reads at most this many, so a spawn past it is refused rather than drawn in part.
+pub const MAX_OCCLUDERS: usize = 64;
+
 /// The gameplay volume an occluding effect draws, and the colour it has where no particle is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Occluder {
@@ -15,9 +19,22 @@ pub struct Occluder {
     pub colour: [f32; 3],
 }
 
+impl Occluder {
+    /// Whether the volume passes `SightVolume::is_valid`, the rule gameplay applies (GAME-47),
+    /// and the colour is finite and non-negative. A NaN reaching the composite would blend NaN
+    /// into the scene, so an invalid occluder is refused on spawn and `set_occluder` (VFX-22).
+    pub fn is_valid(&self) -> bool {
+        self.volume.is_valid() && self.colour.iter().all(|c| c.is_finite() && *c >= 0.0)
+    }
+}
+
 impl VfxWorld {
     /// Replaces a running occluding effect's volume; drawn from the next frame.
+    /// An invalid occluder is refused and the running volume kept.
     pub fn set_occluder(&mut self, id: VfxInstanceId, occluder: Occluder) -> Result<(), VfxError> {
+        if !occluder.is_valid() {
+            return Err(VfxError::InvalidOccluder);
+        }
         let index = self.live_index(id).ok_or(VfxError::UnknownInstance(id))?;
         let instance = self.slots[index].live.as_mut().expect("live");
         if !instance.occluding() {

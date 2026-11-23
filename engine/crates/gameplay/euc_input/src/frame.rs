@@ -99,6 +99,11 @@ impl InputSchema {
                 axes.len()
             )));
         }
+        // Names are hashed with a NUL after each, so a NUL inside one could make two schemas
+        // with different meanings hash alike; empty and repeated names are refused too
+        // (INPUT-16).
+        check_names("button", buttons.iter().copied())?;
+        check_names("axis", axes.iter().map(|(name, _)| *name))?;
         if let Some((name, bits)) = axes.iter().find(|(_, b)| !(2..=16).contains(b)) {
             return Err(InputError::Encode(format!(
                 "axis {name} has {bits} bits; use 2 to 16"
@@ -868,5 +873,54 @@ mod tests {
         assert_eq!(SubTick::from_times(1_500, 1_000, 1_000), SubTick(128));
         assert_eq!(SubTick::from_times(9_000, 1_000, 1_000), SubTick(255));
         assert_eq!(SubTick::from_times(500, 1_000, 1_000), SubTick(0));
+    }
+}
+
+/// Refuses an empty name, a name holding NUL, and a name given twice.
+fn check_names<'a>(kind: &str, names: impl Iterator<Item = &'a str>) -> Result<(), InputError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for name in names {
+        if name.is_empty() {
+            return Err(InputError::Encode(format!(
+                "a net {kind} has an empty name"
+            )));
+        }
+        if name.contains('\0') {
+            return Err(InputError::Encode(format!(
+                "net {kind} {name:?} holds a NUL character"
+            )));
+        }
+        if !seen.insert(name) {
+            return Err(InputError::Encode(format!(
+                "net {kind} {name} is named twice"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::InputSchema;
+
+    #[test]
+    fn empty_duplicate_and_nul_names_are_refused() {
+        for (buttons, axes) in [
+            (vec![""], vec![]),
+            (vec!["fire", "fire"], vec![]),
+            (vec!["a\0", "b"], vec![]),
+            (vec!["fire"], vec![("", 8u8)]),
+            (vec!["fire"], vec![("move", 8), ("move", 8)]),
+            (vec!["fire"], vec![("mo\0ve", 8)]),
+        ] {
+            assert!(
+                InputSchema::new(&buttons, &axes).is_err(),
+                "{buttons:?} {axes:?}"
+            );
+        }
+        // The two NUL schemas that once hashed alike are both refused; a button and an axis
+        // may still share a name.
+        assert!(InputSchema::new(&["a", "\0b"], &[]).is_err());
+        assert!(InputSchema::new(&["move"], &[("move", 8)]).is_ok());
     }
 }

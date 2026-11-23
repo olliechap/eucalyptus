@@ -6760,7 +6760,7 @@
           },
           "name": "settings_locks",
           "permission": "world.write",
-          "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all.",
+          "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all. Refused over a running game's store, whose locks are the game's.",
           "title": "Set session locks",
           "version": 1
         },
@@ -7873,7 +7873,7 @@
           },
           "name": "world_cells",
           "permission": "world.read",
-          "summary": "Lists every cell the partition is doing anything with (requested, loaded, activating, active, deactivating, unloading, or wanted), ascending by id, with its state, bytes and bounds. Cells that are unloaded and not wanted are not listed. Filter by a box on the ground, a state or a level.",
+          "summary": "Lists every cell the partition is doing anything with (requested, loaded, activating, active, deactivating, unloading, or wanted), ascending by id, with its state, bytes, bounds and what its arena holds (`memory`, used and committed bytes; null for a cell with none). Cells that are unloaded and not wanted are not listed. Filter by a box on the ground, a state or a level.",
           "title": "List the cells being streamed",
           "version": 1
         },

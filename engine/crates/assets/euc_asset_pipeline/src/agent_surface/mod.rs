@@ -363,10 +363,13 @@ impl AssetSurface {
                 })
             })
             .collect();
+        // What the open could not index: unreadable, orphaned or newer sidecars and
+        // duplicate ids (APIPE-28).
         Ok(json!({
             "assets": db.records().count(),
             "blocks": report.blocks(),
             "results": results,
+            "problems": db.problems(),
         }))
     }
 
@@ -767,9 +770,18 @@ mod tests {
             .unwrap();
             meta.write(&content.join(format!("{name}.meta"))).unwrap();
         }
-        let metas =
-            || ["one.png.meta", "two.png.meta"].map(|name| fs::read(content.join(name)).unwrap());
-        let before = metas();
+        // A sidecar from a newer build: not indexed, and reported.
+        fs::write(
+            content.join("three.png"),
+            encode_png(1, 1, &[1, 2, 3, 255]).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            content.join("three.png.meta"),
+            "(format: 99, id: \"0190f3a2-7c41-7b9e-9d1a-5c2e8f0b4d11\", type: \"euc.texture\", importer: (name: \"png\", version: 1))",
+        )
+        .unwrap();
+        let before = tree(&root);
         let mut readers = Registry::new(Grants::only([Permission::AssetRead]));
         readers.register(AssetSurface::new(&root)).unwrap();
         let checked = readers
@@ -779,10 +791,33 @@ mod tests {
         // It saw both files, and settled their clash in memory only: both sidecars are as
         // they were, and no index cache or `.eucalyptus` folder appeared.
         assert_eq!(checked["assets"], 2, "{checked}");
-        assert_eq!(metas(), before);
+        let problems = checked["problems"].to_string();
+        assert!(
+            problems.contains("three.png.meta") && problems.contains("newer"),
+            "{checked}"
+        );
+        // Not a file under the project root is new, gone or touched.
+        assert_eq!(tree(&root), before);
         assert!(!content.join(CACHE_PATH).exists());
-        assert!(!content.join(".eucalyptus").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Every file under `root` with its size and modified time.
+    fn tree(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+        let mut out = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let meta = entry.metadata().unwrap();
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                }
+                out.push((entry.path(), meta.len(), meta.modified().unwrap()));
+            }
+        }
+        out.sort();
+        out
     }
 
     fn wav_bytes(rate: u32, samples: &[i16]) -> Vec<u8> {
