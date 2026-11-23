@@ -700,8 +700,8 @@ change no pixel and no glass draw count.
 - No shader, material or setting change: no material module's hash changes.
 
 Still open:
-- VFX-26 (particles), water and hair as sources; VFX-13's low-resolution and OIT composites as
-  `After` items.
+- Water and hair as sources; VFX-13's low-resolution and OIT composites as `After` items.
+  Particles are a source since VFX-26 (review), which added `submit_ordered`.
 - Items are per object, so two intersecting translucent objects still sort as wholes; per-pixel
   order is OIT's (VFX-13).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
