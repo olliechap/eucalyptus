@@ -1036,7 +1036,8 @@ fn refracted(direction: Vec3) -> Vec3 {
 
 impl SkyInputs {
     /// The sky for a celestial state and the weather over the camera. The sun and moon are
-    /// lifted by refraction; humidity above 60%, fog and dust thicken the haze. `snow_cover` is
+    /// lifted by refraction; humidity above 60% thickens the haze. Fog and dust are not haze:
+    /// they are the volumetric fog's medium (`FogMedia::from_weather`, ENV-05). `snow_cover` is
     /// the share of the ground under snow (from `SurfaceSample::snow_m`, as the game judges it).
     pub fn from_weather(
         celestial: &CelestialState,
@@ -1052,7 +1053,7 @@ impl SkyInputs {
             moon_phase: celestial.moon_phase,
             celestial_pole: Vec3::new(pole[0], pole[1], pole[2]),
             sidereal_angle_rad: celestial.sidereal_angle_rad,
-            haze: 1.0 + 2.0 * damp + 30.0 * weather.fog_density.clamp(0.0, 1.0),
+            haze: 1.0 + 2.0 * damp,
             cloud_cover: weather.cloud_cover.clamp(0.0, 1.0),
             snow_cover: clean(snow_cover, 0.0, 1.0, 0.0),
         }
@@ -1680,10 +1681,14 @@ mod tests {
         assert_eq!(clear.moon_phase, celestial.moon_phase);
         let fog = WeatherState::of_kind(WeatherKind::Fog, 1.0, 8.0, 0.95);
         let foggy = SkyInputs::from_weather(&celestial, &fog, 1.0);
-        assert!(foggy.haze > 5.0 && foggy.cloud_cover >= clear.cloud_cover);
+        assert!(foggy.haze > 2.5 && foggy.cloud_cover >= clear.cloud_cover);
+        // Fog itself is the volumetric fog's medium, not haze (ENV-05).
+        let mut dry_fog = fog;
+        dry_fog.humidity = 0.5;
+        assert_eq!(SkyInputs::from_weather(&celestial, &dry_fog, 0.0).haze, 1.0);
         let sky = AtmosphereSky::default();
         let hazy = sky.params_for(&foggy);
-        assert!(hazy.mie_scattering > sky.params.mie_scattering * 5.0);
+        assert!(hazy.mie_scattering > sky.params.mie_scattering * 2.5);
         assert_eq!(hazy.ground_albedo, sky.snow_albedo);
         assert_eq!(sky.params_for(&clear), sky.params);
         // Haze dims and reddens the sun.
@@ -1691,7 +1696,7 @@ mod tests {
             ground_light(&sky, &clear, 0.0),
             ground_light(&sky, &foggy, 0.0),
         );
-        assert!(b.illuminance_lux < a.illuminance_lux * 0.9);
+        assert!(b.illuminance_lux < a.illuminance_lux * 0.99);
         // Broken values are cleaned, not passed on.
         let broken = SkyInputs {
             haze: f32::NAN,
