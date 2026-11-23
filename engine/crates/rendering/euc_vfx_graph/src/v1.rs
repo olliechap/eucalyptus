@@ -189,6 +189,16 @@ pub enum EmitterModule {
     Drag { per_second: f32 },
     /// Bounce off the main view's depth buffer. Off-screen particles do not collide.
     CollideDepth { bounce: f32, friction: f32 },
+    /// Collides with the runtime's scene field (VFX-20): the highest surface physics reports
+    /// below each spot around the camera, on screen or off it. A particle that crosses it this
+    /// step lands on it, or dies when `kill`. One that starts under it (indoors) is left alone.
+    /// With `CollideDepth` in the same emitter, both take the same bounce and friction.
+    CollideScene {
+        bounce: f32,
+        friction: f32,
+        #[serde(default)]
+        kill: bool,
+    },
     /// Pulls the velocity toward the wind where the particle is (VFX-12): after a time `t`
     /// the difference is `exp(-response_per_s * t)` of what it was. With gravity `g` the
     /// particle settles at `wind + g / response_per_s`. The wind is the runtime's: one
@@ -328,6 +338,7 @@ impl EmitterModule {
             EmitterModule::Gravity { .. } => "Gravity",
             EmitterModule::Drag { .. } => "Drag",
             EmitterModule::CollideDepth { .. } => "CollideDepth",
+            EmitterModule::CollideScene { .. } => "CollideScene",
             EmitterModule::Wind { .. } => "Wind",
             EmitterModule::WrapVolume { .. } => "WrapVolume",
             EmitterModule::ColorOverLife { .. } => "ColorOverLife",
@@ -458,6 +469,11 @@ pub struct CompiledEmitter {
 }
 
 impl CompiledEmitter {
+    /// Whether it collides with the runtime's scene field (`CollideScene`, VFX-20).
+    pub fn collides_with_scene(&self) -> bool {
+        (self.params[COLLIDE] as u32) & (COLLIDE_SCENE as u32) != 0
+    }
+
     /// A box around the effect origin, in world axes, that holds every particle of this
     /// emitter: the spawn shape, the fastest start speed over the longest life, gravity, and
     /// the largest sprite. Drag and collision only shrink what it holds. Returns `(min, max)`.
@@ -571,7 +587,12 @@ const VELOCITY: usize = 4;
 const DIRECTION: usize = 8;
 const LIFE: usize = 12;
 const FORCES: usize = 16;
+/// x: flags ([`COLLIDE_DEPTH`], [`COLLIDE_SCENE`]), y: bounce, z: friction, w: 1 when the
+/// scene field kills (VFX-20).
 const COLLIDE: usize = 20;
+/// Collide-slot flags: the depth buffer, and the scene field (VFX-20).
+const COLLIDE_DEPTH: f32 = 1.0;
+const COLLIDE_SCENE: f32 = 2.0;
 const COLORS: usize = 24;
 const COLOR_T: usize = 40;
 const SIZES: usize = 44;
@@ -586,6 +607,34 @@ const RENDERER: usize = 64;
 const WIND: usize = 68;
 /// xyz: the wrap box's half-extents, w: 1 when the emitter wraps.
 const WRAP: usize = 72;
+
+/// Adds a collision module's flag and its bounce and friction, which every collision module of
+/// one emitter shares (the parameter block holds one pair).
+fn collide_pair(
+    e: &EmitterDesc,
+    m: &EmitterModule,
+    p: &mut [f32],
+    flag: f32,
+    bounce: f32,
+    friction: f32,
+) -> Result<(), VfxAssetError> {
+    range(e, m, 0.0, bounce)?;
+    range(e, m, 0.0, friction)?;
+    if bounce > 1.0 || friction > 1.0 {
+        return Err(bad(e, m, "bounce and friction must be 0 to 1"));
+    }
+    if p[COLLIDE] != 0.0 && (p[COLLIDE + 1], p[COLLIDE + 2]) != (bounce, friction) {
+        return Err(bad(
+            e,
+            m,
+            "CollideDepth and CollideScene share one bounce and friction",
+        ));
+    }
+    p[COLLIDE] += flag;
+    p[COLLIDE + 1] = bounce;
+    p[COLLIDE + 2] = friction;
+    Ok(())
+}
 
 fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
     if e.name.trim().is_empty() {
@@ -703,12 +752,15 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                 p[FORCES + 3] = *per_second;
             }
             EmitterModule::CollideDepth { bounce, friction } => {
-                range(e, m, 0.0, *bounce)?;
-                range(e, m, 0.0, *friction)?;
-                if *bounce > 1.0 || *friction > 1.0 {
-                    return Err(bad(e, m, "bounce and friction must be 0 to 1"));
-                }
-                p[COLLIDE..COLLIDE + 3].copy_from_slice(&[1.0, *bounce, *friction]);
+                collide_pair(e, m, &mut p, COLLIDE_DEPTH, *bounce, *friction)?;
+            }
+            EmitterModule::CollideScene {
+                bounce,
+                friction,
+                kill,
+            } => {
+                collide_pair(e, m, &mut p, COLLIDE_SCENE, *bounce, *friction)?;
+                p[COLLIDE + 3] = if *kill { 1.0 } else { 0.0 };
             }
             EmitterModule::Wind { response_per_s } => {
                 range(e, m, 0.0, *response_per_s)?;
@@ -931,6 +983,59 @@ mod tests {
         assert_eq!(total, 64 + 120);
         let half: u32 = (0..200).map(|s| dots.spawn_count(s, 0.5)).sum();
         assert_eq!(half, 32 + 60);
+    }
+
+    /// `text` without the module call that starts with `start` and the comma after it.
+    fn regex_free_strip(text: &str, start: &str) -> String {
+        let Some(a) = text.find(start) else {
+            return text.to_string();
+        };
+        let close = a + text[a..].find(')').expect("a closing bracket");
+        let end = close + 1 + text[close + 1..].find(|c: char| c != ',' && c != ' ').unwrap_or(0);
+        format!("{}{}", &text[..a], &text[end..])
+    }
+
+    #[test]
+    fn scene_collision_packs_flags_and_shares_its_pair() {
+        // The fountain's own `CollideDepth` goes, so each case sets its own pair.
+        let bare = regex_free_strip(EXAMPLE_EFFECT, "CollideDepth(");
+        let with = |modules: &str| {
+            let text = bare.replace(
+                "Lifetime(min_s: 0.8, max_s: 1.2),",
+                &format!("Lifetime(min_s: 0.8, max_s: 1.2), {modules}"),
+            );
+            VfxSystem::from_ron(&text).and_then(|s| s.compile())
+        };
+        let scene = with("CollideScene(bounce: 0.3, friction: 0.5, kill: true),").unwrap();
+        let e = &scene.emitters[0];
+        assert_eq!(e.params[COLLIDE..COLLIDE + 4], [2.0, 0.3, 0.5, 1.0]);
+        assert!(e.collides_with_scene());
+        // `kill` defaults to false.
+        let rest = with("CollideScene(bounce: 0.0, friction: 1.0),").unwrap();
+        assert_eq!(
+            rest.emitters[0].params[COLLIDE..COLLIDE + 4],
+            [2.0, 0.0, 1.0, 0.0]
+        );
+        let both = with(
+            "CollideDepth(bounce: 0.3, friction: 0.5), CollideScene(bounce: 0.3, friction: 0.5),",
+        )
+        .unwrap();
+        assert_eq!(
+            both.emitters[0].params[COLLIDE..COLLIDE + 3],
+            [3.0, 0.3, 0.5]
+        );
+        let depth = with("CollideDepth(bounce: 0.3, friction: 0.5),").unwrap();
+        assert!(!depth.emitters[0].collides_with_scene());
+        assert_eq!(depth.emitters[0].params[COLLIDE], 1.0);
+        // One pair per emitter, and each in 0..=1.
+        assert!(matches!(
+            with("CollideDepth(bounce: 0.3, friction: 0.5), CollideScene(bounce: 0.2, friction: 0.5),"),
+            Err(VfxAssetError::BadValue { .. })
+        ));
+        assert!(matches!(
+            with("CollideScene(bounce: 1.5, friction: 0.5),"),
+            Err(VfxAssetError::BadValue { .. })
+        ));
     }
 
     #[test]

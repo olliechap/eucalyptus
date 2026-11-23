@@ -656,7 +656,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VFX-12 | todo |
+| P4 | M | VFX-12 | review |
 
 **Goal.** Rain, snow and dust stop on the surfaces physics knows about, on screen and off it.
 Today particles collide only with the main view's depth buffer (`CollideDepth`), so rain falls
@@ -772,6 +772,51 @@ impl Vfx {
 query count is bounded per frame. A field that is not set casts nothing. No particle is moved up
 through a surface it was under. The sim kernel's shared text changes, so every effect's
 simulation pipeline is new: cooked PSOs are cooked again.
+
+**Built (review).** As the Steps above. On lavapipe, with the camera looking away from a 12 m
+physics roof: 200 particles falling with `CollideScene(kill: true)` are all gone by step 58 and
+were all above the roof at step 20, while without a query all 200 fall below it; with
+`kill: false, bounce: 0, friction: 1` every particle rests within 2 cm of the roof's top and stays;
+particles spawned under the roof fall past it untouched; the fused and shared kernels give the
+same positions within 1e-4 with bounce; with no query, or no colliding effect, no ray is cast.
+- Provisional on: VFX-12 (done).
+- **The CPU scene as a top-down height field.** The spec's CPU path was per-particle
+  `SceneQuery` rays for flagged emitters, but GPU particle positions never come back to the CPU
+  (module rule 2), so rays cannot follow particles. The field turns the same budget of rays into
+  something the GPU samples for every particle at once, on screen and off it, at the cost of
+  seeing only the first surface of each column. That is what weather needs (roofs, ground,
+  awnings); sideways collision off screen is the global distance field's job.
+- **Crossing, not inside.** A particle collides only when it crosses its cell's surface in a step,
+  so effects spawned indoors or under a bridge are never lifted onto the roof above them.
+- **Shared bounce and friction.** The parameter block keeps its 304 bytes: the collide slot's `x`
+  is now flags (1 depth, 2 scene) and `w` the kill; an emitter with both modules must give one
+  pair. Existing effects' blocks are byte-identical.
+- **Kill without a signature change.** `collide_scene` sets a private flag the update reads, so
+  fused update functions keep their arguments; the field's uniforms are copied to private
+  variables before any thread returns (GEOM-27's lavapipe fault).
+- **Field constants**: 64 × 64 cells of 1 m (64 m about the camera, wider than the examples'
+  24 m boxes), rays from 60 m above the camera reaching 200 m down; 4,096 cells refresh in 16
+  frames at the default 256 rays. These were chosen here and are constants, not settings, until
+  a game needs them changed.
+- **Wiring.** A game hands `Vfx::set_collision_query` a `PhysicsCollision` over the frame's
+  `PhysicsWorld::query()` snapshot; VFX does not reach into the ECS for physics. With no query
+  nothing is cast and `CollideScene` does nothing.
+- The examples collide: rain and dust die where they land, snow rests.
+- The simulation kernel's shared text changed (the step uniform, binding 10, `collide_scene`), so
+  every effect's simulation pipeline is new: cooked PSOs are cooked again.
+
+Still open:
+- **Global distance field collision** (the spec's GPU path off screen): lighting has no global SDF
+  yet and physics offers none, so sideways collision off screen waits for lighting's distance
+  fields. Not filed as a WP: its shape depends on lighting's.
+- Splashes where rain dies (collision events that spawn child effects) stay VFX-23's.
+- The field holds one surface per column: particles under a roof that is in the field fall through
+  the floor beneath it off screen.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: run `tests/collision.rs` and the `euc_vfx` suite on real GPU hardware, and look at
+  the rain example under a roof in a game. No golden is added.
+- Person check: confirm the height-field reading of the spec's CPU collision (above), and the
+  field's size, cell and ray reach.
 
 **Spec.** What to build 16; the `VfxCollisionQuery` sketch; task slicing step 12.
 

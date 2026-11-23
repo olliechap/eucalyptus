@@ -100,6 +100,10 @@ fn every_builtin_module_compiles() {
             "collide(x, v, 0.5f, 0.0f, dt);",
         ),
         (
+            r#"(module: "CollideScene", stage: Update, inputs: {"bounce": Value(Float(0.25)), "kill": Value(Bool(true))})"#,
+            "collide_scene(x, v, 0.25f, 0.0f, true, dt);",
+        ),
+        (
             r#"(module: "Wind", stage: Update, inputs: {"response_per_s": Value(Float(1.2))})"#,
             "*v = *v + (vfx_wind(*x) - *v) * (1.0 - exp(-1.2f * dt));",
         ),
