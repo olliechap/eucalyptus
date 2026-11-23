@@ -1,0 +1,1347 @@
+//! Volumetric clouds on the CPU (ENV-06): the layers, the weather's cover about the eye, the
+//! noise the GPU bakes, the density of a layer, the view march and the shadow march. These are
+//! the twins of `env.clouds` and `env.cloud_shadow` in [`crate::clouds_gpu`].
+//!
+//! A layer is a shell between two altitudes above the atmosphere's sea level. A column of it
+//! is cloudy where an equalised 2D coverage noise exceeds `1 − cover`, so the cloudy share of
+//! the ground is the weather's cover; within a column the density follows a height profile per
+//! kind, modulated by a periodic Perlin-Worley shape noise and a Worley detail noise
+//! (Schneider's Nubis, simplified). Rays bend over the planet by the parabolic approximation
+//! of its curvature, `h(t) = h0 + t·μ + t²(1 − μ²) / 2R`. Light is the atmosphere's sun or
+//! moon through its transmittance table, marched toward the light for self-shadowing, with
+//! three Wrenninge octaves of a two-lobe Henyey-Greenstein phase, plus the sky's two
+//! hemispheres; each step is Hillaire's energy-conserving integral.
+
+use std::collections::HashMap;
+
+use euc_math::{Vec3, WorldPos};
+use euc_weather::{WeatherGrid, WeatherState};
+
+use crate::atmosphere::{
+    ground_light, transmittance_to_top, AtmosphereLuts, AtmosphereSky, SkyInputs,
+};
+use crate::sky::DEFAULT_NITS_PER_LUX;
+
+/// The kind of a cloud layer, which sets its height profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CloudKind {
+    /// Heaped clouds whose tops rise with the column's strength.
+    Cumulus,
+    /// A flat, even sheet.
+    Stratus,
+    /// A thin, high band of ice cloud.
+    Cirrus,
+}
+
+impl CloudKind {
+    pub(crate) fn code(self) -> f32 {
+        match self {
+            CloudKind::Cumulus => 0.0,
+            CloudKind::Stratus => 1.0,
+            CloudKind::Cirrus => 2.0,
+        }
+    }
+}
+
+/// Where a layer's cover comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CloudCover {
+    /// The weather's cover about the eye times `scale`.
+    Weather { scale: f32 },
+    /// This cover everywhere, `0..=1`, whatever the weather.
+    Fixed(f32),
+}
+
+/// One cloud layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudLayer {
+    pub kind: CloudKind,
+    /// Altitude of the base above the atmosphere's sea level, in metres.
+    pub base_m: f32,
+    /// Depth of the layer, in metres.
+    pub thickness_m: f32,
+    /// Extinction per metre at full density.
+    pub extinction_per_m: f32,
+    pub cover: CloudCover,
+    /// Size of one cloud cell in metres: the coverage noise repeats every eight cells, the
+    /// shape noise every two, the detail noise four times a cell.
+    pub cell_m: f32,
+}
+
+impl CloudLayer {
+    /// Fair-weather cumulus from 1.5 to 3 km, about 100 m visibility inside.
+    pub fn cumulus() -> Self {
+        Self {
+            kind: CloudKind::Cumulus,
+            base_m: 1_500.0,
+            thickness_m: 1_500.0,
+            extinction_per_m: 0.04,
+            cover: CloudCover::Weather { scale: 1.0 },
+            cell_m: 2_000.0,
+        }
+    }
+
+    /// A low, even sheet from 800 m to 1.4 km.
+    pub fn stratus() -> Self {
+        Self {
+            kind: CloudKind::Stratus,
+            base_m: 800.0,
+            thickness_m: 600.0,
+            extinction_per_m: 0.03,
+            cover: CloudCover::Weather { scale: 1.0 },
+            cell_m: 4_000.0,
+        }
+    }
+
+    /// Thin cirrus at 8 km over half the weather's cover.
+    pub fn cirrus() -> Self {
+        Self {
+            kind: CloudKind::Cirrus,
+            base_m: 8_000.0,
+            thickness_m: 500.0,
+            extinction_per_m: 0.002,
+            cover: CloudCover::Weather { scale: 0.5 },
+            cell_m: 6_000.0,
+        }
+    }
+
+    /// The layer with every value in range.
+    pub fn cleaned(&self) -> Self {
+        let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
+        Self {
+            kind: self.kind,
+            base_m: finite(self.base_m, 1_500.0).max(0.0),
+            thickness_m: finite(self.thickness_m, 1_000.0).max(1.0),
+            extinction_per_m: finite(self.extinction_per_m, 0.0).max(0.0),
+            cover: match self.cover {
+                CloudCover::Weather { scale } => CloudCover::Weather {
+                    scale: finite(scale, 1.0).max(0.0),
+                },
+                CloudCover::Fixed(c) => CloudCover::Fixed(finite(c, 0.0).clamp(0.0, 1.0)),
+            },
+            cell_m: finite(self.cell_m, 2_000.0).max(10.0),
+        }
+    }
+
+    pub fn top_m(&self) -> f32 {
+        self.base_m + self.thickness_m
+    }
+
+    /// The period of the coverage noise in metres.
+    pub fn cover_period_m(&self) -> f32 {
+        self.cell_m * COVER_NOISE_CELLS as f32
+    }
+
+    /// The period of the shape noise in metres.
+    pub fn shape_period_m(&self) -> f32 {
+        self.cell_m * 2.0
+    }
+
+    /// The period of the detail noise in metres.
+    pub fn detail_period_m(&self) -> f32 {
+        self.cell_m * 0.25
+    }
+
+    /// The layer's cover at a place where the weather's cover is `weather`.
+    pub fn cover_at(&self, weather: f32) -> f32 {
+        match self.cover {
+            CloudCover::Weather { scale } => (weather * scale).clamp(0.0, 1.0),
+            CloudCover::Fixed(c) => c.clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// At most this many layers are drawn.
+pub const MAX_CLOUD_LAYERS: usize = 2;
+
+/// The clouds a game draws over the atmosphere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clouds {
+    /// The layers, at most [`MAX_CLOUD_LAYERS`]; more are ignored.
+    pub layers: Vec<CloudLayer>,
+    /// `None`: the clouds drift on the world's `WindField` at each layer's altitude.
+    /// `Some`: on this wind, in metres a second.
+    pub wind_m_s: Option<Vec3>,
+}
+
+impl Default for Clouds {
+    /// Cumulus under cirrus, on the world's wind.
+    fn default() -> Self {
+        Self {
+            layers: vec![CloudLayer::cumulus(), CloudLayer::cirrus()],
+            wind_m_s: None,
+        }
+    }
+}
+
+impl Clouds {
+    /// The layers drawn, cleaned.
+    pub fn used(&self) -> Vec<CloudLayer> {
+        self.layers
+            .iter()
+            .take(MAX_CLOUD_LAYERS)
+            .map(CloudLayer::cleaned)
+            .collect()
+    }
+
+    /// The lowest base and the highest top of the layers drawn, in metres.
+    pub fn shell_m(&self) -> Option<(f32, f32)> {
+        let used = self.used();
+        let low = used.iter().map(|l| l.base_m).reduce(f32::min)?;
+        let high = used.iter().map(CloudLayer::top_m).reduce(f32::max)?;
+        Some((low, high))
+    }
+}
+
+/// The weather's cloud cover and rain about the eye: a square grid of texels on the ground,
+/// read bilinearly between texel centres and held at its edge beyond them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloudCoverage {
+    size: u32,
+    texel_m: f32,
+    /// The grid's corner with the least x and z, in world metres.
+    corner_x_m: f64,
+    corner_z_m: f64,
+    /// Per texel, x fastest: the cover `0..=1` and the rain in millimetres an hour.
+    texels: Vec<[f32; 2]>,
+}
+
+impl CloudCoverage {
+    /// Texels a side of a map made from a weather grid.
+    pub const SIZE: u32 = 64;
+    /// A texel's edge in metres: the map spans 64 km.
+    pub const TEXEL_M: f32 = 1_000.0;
+
+    /// One cover and rain everywhere.
+    pub fn uniform(cover: f32, rain_mm_per_h: f32) -> Self {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+        Self {
+            size: 1,
+            texel_m: Self::TEXEL_M,
+            corner_x_m: 0.0,
+            corner_z_m: 0.0,
+            texels: vec![[
+                clean(cover).clamp(0.0, 1.0),
+                clean(rain_mm_per_h).max(0.0),
+            ]],
+        }
+    }
+
+    /// The cover and rain of one weather state, everywhere.
+    pub fn from_weather(state: &WeatherState) -> Self {
+        Self::uniform(state.cloud_cover, state.precip_mm_per_h)
+    }
+
+    /// The grid's weather on [`Self::SIZE`]² texels of [`Self::TEXEL_M`] about `centre`,
+    /// snapped to whole texels so the map does not crawl as the eye moves.
+    pub fn from_grid(grid: &WeatherGrid, centre: WorldPos) -> Self {
+        let texel = f64::from(Self::TEXEL_M);
+        let half = f64::from(Self::SIZE) * 0.5;
+        let snap = |v: f64| if v.is_finite() { (v / texel).round() - half } else { -half };
+        let (cx, cz) = (snap(centre.0.x) * texel, snap(centre.0.z) * texel);
+        let mut texels = Vec::with_capacity((Self::SIZE * Self::SIZE) as usize);
+        for z in 0..Self::SIZE {
+            for x in 0..Self::SIZE {
+                let p = WorldPos(euc_math::DVec3::new(
+                    cx + (f64::from(x) + 0.5) * texel,
+                    0.0,
+                    cz + (f64::from(z) + 0.5) * texel,
+                ));
+                let w = grid.sample(p);
+                texels.push([
+                    w.cloud_cover.clamp(0.0, 1.0),
+                    w.precip_mm_per_h.max(0.0),
+                ]);
+            }
+        }
+        Self {
+            size: Self::SIZE,
+            texel_m: Self::TEXEL_M,
+            corner_x_m: cx,
+            corner_z_m: cz,
+            texels,
+        }
+    }
+
+    /// A map of `size`² texels of `texel_m` with its least corner at `(x, z)`, from a
+    /// function of the texel's centre.
+    pub fn from_fn(
+        size: u32,
+        texel_m: f32,
+        corner: (f64, f64),
+        mut f: impl FnMut(f64, f64) -> (f32, f32),
+    ) -> Self {
+        let size = size.max(1);
+        let texel_m = if texel_m.is_finite() { texel_m.max(1.0) } else { 1_000.0 };
+        let mut texels = Vec::with_capacity((size * size) as usize);
+        for z in 0..size {
+            for x in 0..size {
+                let (c, r) = f(
+                    corner.0 + (f64::from(x) + 0.5) * f64::from(texel_m),
+                    corner.1 + (f64::from(z) + 0.5) * f64::from(texel_m),
+                );
+                texels.push([c.clamp(0.0, 1.0), r.max(0.0)]);
+            }
+        }
+        Self {
+            size,
+            texel_m,
+            corner_x_m: corner.0,
+            corner_z_m: corner.1,
+            texels,
+        }
+    }
+
+    pub fn size(&self) -> u32 {
+        self.size
+    }
+
+    pub fn texel_m(&self) -> f32 {
+        self.texel_m
+    }
+
+    /// The least corner, world metres.
+    pub fn corner(&self) -> (f64, f64) {
+        (self.corner_x_m, self.corner_z_m)
+    }
+
+    pub fn texels(&self) -> &[[f32; 2]] {
+        &self.texels
+    }
+
+    /// The cover and rain at world `(x, z)`, as the shader reads them: bilinear between
+    /// texel centres, held at the edge.
+    pub fn sample(&self, x_m: f64, z_m: f64) -> (f32, f32) {
+        let fx = ((x_m - self.corner_x_m) / f64::from(self.texel_m)) as f32 - 0.5;
+        let fz = ((z_m - self.corner_z_m) / f64::from(self.texel_m)) as f32 - 0.5;
+        self.sample_texels(fx, fz)
+    }
+
+    /// The bilinear read at texel coordinates (centres at whole numbers).
+    pub(crate) fn sample_texels(&self, fx: f32, fz: f32) -> (f32, f32) {
+        let n = self.size as i32;
+        let top = (n - 1) as f32;
+        let (fx, fz) = (fx.clamp(0.0, top), fz.clamp(0.0, top));
+        let (x0, z0) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - x0, fz - z0);
+        let (x0, z0) = (x0 as i32, z0 as i32);
+        let at = |x: i32, z: i32| self.texels[(z.min(n - 1) * n + x.min(n - 1)) as usize];
+        let (a, b, c, d) = (at(x0, z0), at(x0 + 1, z0), at(x0, z0 + 1), at(x0 + 1, z0 + 1));
+        let mix = |i: usize| {
+            let top = a[i] + (b[i] - a[i]) * tx;
+            let bottom = c[i] + (d[i] - c[i]) * tx;
+            top + (bottom - top) * tz
+        };
+        (mix(0), mix(1))
+    }
+}
+
+// ---------------------------------------------------------------- noise
+
+/// Texels a side of the shape noise.
+pub const SHAPE_NOISE_SIZE: u32 = 128;
+/// Texels a side of the detail noise.
+pub const DETAIL_NOISE_SIZE: u32 = 32;
+/// Texels a side of the coverage noise.
+pub const COVER_NOISE_SIZE: u32 = 128;
+/// Cloud cells across one period of the coverage noise.
+pub const COVER_NOISE_CELLS: u32 = 8;
+
+const SALT_PERLIN: u32 = 0x00c1_0d00;
+const SALT_WORLEY: u32 = 0x00c1_0d10;
+const SALT_DETAIL: u32 = 0x00c1_0d20;
+const SALT_COVER_PERLIN: u32 = 0x00c1_0d30;
+const SALT_COVER_WORLEY: u32 = 0x00c1_0d40;
+
+/// The PCG hash (Jarzynski and Olano), as the bake shader has it.
+pub(crate) fn pcg(v: u32) -> u32 {
+    let state = v.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    (word >> 22) ^ word
+}
+
+fn hash3(x: u32, y: u32, z: u32, salt: u32) -> u32 {
+    pcg(x ^ pcg(y ^ pcg(z ^ pcg(salt))))
+}
+
+fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+fn wrap(i: i32, period: u32) -> u32 {
+    i.rem_euclid(period as i32) as u32
+}
+
+/// Periodic Worley noise (one minus the distance to the nearest feature point) at `q`, in
+/// cells, with `period` cells.
+fn worley(q: [f32; 3], period: u32, salt: u32) -> f32 {
+    let c = q.map(f32::floor);
+    let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+    let ci = c.map(|v| v as i32);
+    let mut best = 9.0f32;
+    for oz in -1..=1 {
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let h = hash3(
+                    wrap(ci[0] + ox, period),
+                    wrap(ci[1] + oy, period),
+                    wrap(ci[2] + oz, period),
+                    salt,
+                );
+                let h2 = pcg(h);
+                let h3 = pcg(h2);
+                let dx = ox as f32 + unit(h) - f[0];
+                let dy = oy as f32 + unit(h2) - f[1];
+                let dz = oz as f32 + unit(h3) - f[2];
+                best = best.min(dx * dx + dy * dy + dz * dz);
+            }
+        }
+    }
+    1.0 - best.sqrt().clamp(0.0, 1.0)
+}
+
+fn grad(h: u32, x: f32, y: f32, z: f32) -> f32 {
+    let h = h & 15;
+    let u = if h < 8 { x } else { y };
+    let v = if h < 4 {
+        y
+    } else if h == 12 || h == 14 {
+        x
+    } else {
+        z
+    };
+    (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+}
+
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// Periodic Perlin gradient noise at `q`, in cells, with `period` cells; about `-1..1`.
+fn perlin(q: [f32; 3], period: u32, salt: u32) -> f32 {
+    let c = q.map(f32::floor);
+    let f = [q[0] - c[0], q[1] - c[1], q[2] - c[2]];
+    let ci = c.map(|v| v as i32);
+    let g = |ox: i32, oy: i32, oz: i32| {
+        let h = hash3(
+            wrap(ci[0] + ox, period),
+            wrap(ci[1] + oy, period),
+            wrap(ci[2] + oz, period),
+            salt,
+        );
+        grad(h, f[0] - ox as f32, f[1] - oy as f32, f[2] - oz as f32)
+    };
+    let (u, v, w) = (fade(f[0]), fade(f[1]), fade(f[2]));
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = lerp(g(0, 0, 0), g(1, 0, 0), u);
+    let x10 = lerp(g(0, 1, 0), g(1, 1, 0), u);
+    let x01 = lerp(g(0, 0, 1), g(1, 0, 1), u);
+    let x11 = lerp(g(0, 1, 1), g(1, 1, 1), u);
+    lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
+}
+
+fn scaled(u: [f32; 3], freq: u32) -> [f32; 3] {
+    u.map(|v| v * freq as f32)
+}
+
+/// Three octaves of Perlin from `freq` cells a period, mapped to `0..1`.
+fn perlin_fbm(u: [f32; 3], freq: u32, salt: u32) -> f32 {
+    let p = perlin(scaled(u, freq), freq, salt)
+        + 0.5 * perlin(scaled(u, freq * 2), freq * 2, salt)
+        + 0.25 * perlin(scaled(u, freq * 4), freq * 4, salt);
+    (p / 1.75 + 0.5).clamp(0.0, 1.0)
+}
+
+fn remap(v: f32, lo: f32, hi: f32) -> f32 {
+    ((v - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0)
+}
+
+/// One shape-noise texel before it is stored: the Perlin-Worley mix (r) and a Worley fbm an
+/// octave up (g). `u` is in periods, `0..1`.
+pub fn shape_noise(u: [f32; 3]) -> [f32; 2] {
+    let w4 = worley(scaled(u, 4), 4, SALT_WORLEY);
+    let w8 = worley(scaled(u, 8), 8, SALT_WORLEY);
+    let w16 = worley(scaled(u, 16), 16, SALT_WORLEY);
+    let w32 = worley(scaled(u, 32), 32, SALT_WORLEY);
+    let low = w4 * 0.625 + w8 * 0.25 + w16 * 0.125;
+    let high = w8 * 0.625 + w16 * 0.25 + w32 * 0.125;
+    let p = perlin_fbm(u, 4, SALT_PERLIN);
+    [remap(p, low - 1.0, 1.0), high]
+}
+
+/// One detail-noise texel before it is stored: a Worley fbm.
+pub fn detail_noise(u: [f32; 3]) -> f32 {
+    worley(scaled(u, 2), 2, SALT_DETAIL) * 0.625
+        + worley(scaled(u, 4), 4, SALT_DETAIL) * 0.25
+        + worley(scaled(u, 8), 8, SALT_DETAIL) * 0.125
+}
+
+/// The coverage noise before it is equalised: Perlin-Worley in the plane `z = 0`.
+fn cover_noise_raw(u: [f32; 2]) -> f32 {
+    let q = [u[0], u[1], 0.0];
+    let c = COVER_NOISE_CELLS;
+    let w = worley(scaled(q, c), c, SALT_COVER_WORLEY) * 0.625
+        + worley(scaled(q, c * 2), c * 2, SALT_COVER_WORLEY) * 0.25
+        + worley(scaled(q, c * 4), c * 4, SALT_COVER_WORLEY) * 0.125;
+    let p = perlin_fbm(q, c, SALT_COVER_PERLIN);
+    remap(p, w - 1.0, 1.0)
+}
+
+/// The coverage noise, equalised: each texel holds its rank among all of them, `(rank + ½) / n`,
+/// so its values are uniform on `0..1` and the share of texels over `1 − c` is `c`. Row-major,
+/// x fastest.
+pub fn cover_noise() -> Vec<f32> {
+    let n = COVER_NOISE_SIZE;
+    let raw: Vec<f32> = (0..n * n)
+        .map(|i| {
+            let (x, z) = (i % n, i / n);
+            cover_noise_raw([
+                (x as f32 + 0.5) / n as f32,
+                (z as f32 + 0.5) / n as f32,
+            ])
+        })
+        .collect();
+    let mut order: Vec<u32> = (0..n * n).collect();
+    order.sort_by(|a, b| {
+        raw[*a as usize]
+            .total_cmp(&raw[*b as usize])
+            .then(a.cmp(b))
+    });
+    let mut out = vec![0.0; (n * n) as usize];
+    let count = (n * n) as f32;
+    for (rank, i) in order.iter().enumerate() {
+        out[*i as usize] = (rank as f32 + 0.5) / count;
+    }
+    out
+}
+
+/// What an 8-bit unorm texel stores for `v`.
+pub(crate) fn unorm8(v: f32) -> f32 {
+    (v.clamp(0.0, 1.0) * 255.0).round() / 255.0
+}
+
+/// The fixed jitter of the view march at a low-resolution texel: interleaved gradient noise,
+/// the same in every frame so the image does not shimmer without a temporal pass.
+pub fn cloud_jitter(x: u32, y: u32) -> f32 {
+    let v = 0.067_110_56 * x as f32 + 0.005_837_15 * y as f32;
+    let v = 52.982_918 * (v - v.floor());
+    v - v.floor()
+}
+
+// ---------------------------------------------------------------- lighting
+
+/// The single-scattering albedo of cloud droplets.
+pub const CLOUD_ALBEDO: f32 = 0.99;
+/// The light march toward the light reaches at most this far, in metres.
+pub const CLOUD_LIGHT_MARCH_M: f32 = 3_000.0;
+/// Shadow-map march steps through a volumetric layer (a cirrus layer takes a quarter).
+pub const CLOUD_SHADOW_STEPS: u32 = 16;
+/// The view march stops this far from the eye, in metres.
+pub const CLOUD_MAX_DISTANCE_M: f32 = 250_000.0;
+/// The shadow map spans this many metres a side.
+pub const CLOUD_SHADOW_EXTENT_M: f32 = 32_000.0;
+/// The light is held at least this high (its direction's y) for the shadow map, about 3°.
+pub const CLOUD_MIN_LIGHT_Y: f32 = 0.05;
+/// Forward and back lobes of the phase function and the back lobe's weight.
+const PHASE_FORWARD: f32 = 0.8;
+const PHASE_BACK: f32 = -0.3;
+const PHASE_BACK_WEIGHT: f32 = 0.3;
+/// The density's share left where the shape noise is lowest.
+const SHAPE_FLOOR: f32 = 0.4;
+/// How much the detail noise thins the clouds where they are thin.
+const DETAIL_EROSION: f32 = 0.35;
+/// The coverage noise's band, above `1 − cover`, over which a column rises to full strength.
+const COVER_EDGE: f32 = 0.1;
+/// The span of the combined shape noise (about its 3rd and 97th percentiles) and of the
+/// detail noise that is stretched to `0..1`.
+const BASE_RANGE: (f32, f32) = (0.6, 0.95);
+const DETAIL_RANGE: (f32, f32) = (0.25, 0.75);
+/// Rain thickens the clouds up to this many times.
+const RAIN_THICKENS: f32 = 2.0;
+/// Rain at which the thickening is full, in millimetres an hour.
+const RAIN_FULL_MM_H: f32 = 5.0;
+
+/// The light the clouds take: the atmosphere's brighter body as it arrives at the top of the
+/// atmosphere (the march dims it by the air at each sample), and the sky's light from above
+/// and below as two radiances.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudLighting {
+    pub to_light: Vec3,
+    /// Illuminance outside the atmosphere, in lux (rgb).
+    pub illuminance: [f32; 3],
+    /// Mean radiance of the sky above and of the ground below, in nits.
+    pub ambient_up: [f32; 3],
+    pub ambient_down: [f32; 3],
+}
+
+impl CloudLighting {
+    /// The sun, or the moon when more of its light reaches the clouds at 2 km, and the sky
+    /// light `sky_light` (the sky capture's hemispheres, or lighting's sky). Without one, the
+    /// sky is the analytic sky's rule: [`DEFAULT_NITS_PER_LUX`] of the ground light, a quarter
+    /// of that from below.
+    pub fn new(
+        sky: &AtmosphereSky,
+        inputs: &SkyInputs,
+        sky_light: Option<([f32; 3], [f32; 3])>,
+    ) -> Self {
+        let params = sky.params_for(inputs);
+        let lights = sky.lights(inputs);
+        let r = params.bottom_km() + 2.0;
+        let at = |i: usize| {
+            let t = transmittance_to_top(&params, r, lights[i].to_light.y);
+            luma([0, 1, 2].map(|c| lights[i].illuminance[c] * t[c]))
+        };
+        let pick = if at(1) > at(0) { 1 } else { 0 };
+        let (up, down) = sky_light.unwrap_or_else(|| {
+            let lux = ground_light(sky, inputs, 0.0).illuminance_lux * DEFAULT_NITS_PER_LUX;
+            ([lux; 3], [lux * 0.25; 3])
+        });
+        let clean = |c: [f32; 3]| c.map(|v| if v.is_finite() { v.max(0.0) } else { 0.0 });
+        Self {
+            to_light: lights[pick].to_light,
+            illuminance: clean(lights[pick].illuminance),
+            ambient_up: clean(up),
+            ambient_down: clean(down),
+        }
+    }
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// Henyey-Greenstein's phase function.
+fn hg(cos_theta: f32, g: f32) -> f32 {
+    let d = (1.0 + g * g - 2.0 * g * cos_theta).max(1e-6);
+    (1.0 - g * g) / (4.0 * std::f32::consts::PI * d * d.sqrt())
+}
+
+/// The light a sample passes on toward the eye per lux, through optical depth `od` toward the
+/// light, at cosine `cos_theta` between the view ray and the light: three octaves of the
+/// two-lobe phase, each with half the last's extinction, weight and anisotropy.
+pub fn cloud_light_energy(od: f32, cos_theta: f32) -> f32 {
+    let mut e = 0.0;
+    let mut k = 1.0;
+    for _ in 0..3 {
+        let phase = (1.0 - PHASE_BACK_WEIGHT) * hg(cos_theta, PHASE_FORWARD * k)
+            + PHASE_BACK_WEIGHT * hg(cos_theta, PHASE_BACK * k);
+        e += k * (-od * k).exp() * phase;
+        k *= 0.5;
+    }
+    e
+}
+
+/// The span `(t0, t1)` of the first stretch of a ray inside altitudes `base..top`, `t ≥ 0`,
+/// where the altitude along the ray is `h0 + t·mu + t²·k` (`k = (1 − mu²) / 2R`). Empty
+/// (`t1 ≤ t0`) when the ray misses.
+pub fn layer_span(h0: f32, mu: f32, k: f32, base: f32, top: f32) -> (f32, f32) {
+    // Where the altitude is at most `h`: an interval of t (k > 0), or a half line for a
+    // straight ray. `None` when it is nowhere.
+    let under = |h: f32| -> Option<(f32, f32)> {
+        let c = h0 - h;
+        if k <= 1e-12 {
+            if mu.abs() < 1e-9 {
+                return (c <= 0.0).then_some((f32::NEG_INFINITY, f32::INFINITY));
+            }
+            let t = -c / mu;
+            return Some(if mu > 0.0 {
+                (f32::NEG_INFINITY, t)
+            } else {
+                (t, f32::INFINITY)
+            });
+        }
+        let disc = mu * mu - 4.0 * k * c;
+        if disc < 0.0 {
+            return None;
+        }
+        // The stable pair of roots of k t² + mu t + c = 0.
+        let sign = if mu >= 0.0 { 1.0 } else { -1.0 };
+        let q = -0.5 * (mu + sign * disc.sqrt());
+        let (a, b) = if q.abs() < 1e-30 {
+            (-mu / (2.0 * k), -mu / (2.0 * k))
+        } else {
+            (q / k, c / q)
+        };
+        Some((a.min(b), a.max(b)))
+    };
+    let Some((a0, mut a1)) = under(top) else {
+        return (0.0, 0.0);
+    };
+    // A ray stops where it reaches the ground (sea level) from above.
+    if h0 >= 0.0
+        && mu < 0.0
+        && let Some((g0, _)) = under(0.0)
+        && g0 >= 0.0
+    {
+        a1 = a1.min(g0);
+    }
+    let start = a0.max(0.0);
+    if a1 <= start {
+        return (0.0, 0.0);
+    }
+    // Inside is "under the top" less "under the base": the first stretch from `start`.
+    let Some((b0, b1)) = under(base) else {
+        return (start, a1);
+    };
+    if b1 <= start || b0 >= a1 {
+        return (start, a1);
+    }
+    if b0 > start {
+        // In the layer first, then under the base.
+        return (start, b0);
+    }
+    // Under the base first, then into the layer.
+    (b1.max(start), a1)
+}
+
+/// One view march's result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudSample {
+    /// Light scattered toward the eye by the clouds, before the air in front of them, in nits.
+    pub scattered: [f32; 3],
+    pub transmittance: f32,
+    /// Mean distance of the light scattered, weighted by what reaches the eye; the march's
+    /// end when nothing was hit.
+    pub distance_m: f32,
+}
+
+/// The CPU twin of the cloud passes: a layer set, the cover about the eye and the drift, with
+/// the noise read as the GPU stores it (8-bit texels, trilinear, repeating; the coverage noise
+/// and the cover map bilinear in `f32`).
+pub struct CloudTwin {
+    layers: Vec<CloudLayer>,
+    coverage: CloudCoverage,
+    drift: [f64; 2],
+    planet_radius_m: f32,
+    cover_noise: Vec<f32>,
+    shape: HashMap<u32, [f32; 2]>,
+    detail: HashMap<u32, f32>,
+}
+
+impl CloudTwin {
+    pub fn new(
+        clouds: &Clouds,
+        coverage: CloudCoverage,
+        drift_m: [f64; 2],
+        planet_radius_m: f32,
+    ) -> Self {
+        Self {
+            layers: clouds.used(),
+            coverage,
+            drift: drift_m,
+            planet_radius_m: planet_radius_m.max(1.0),
+            cover_noise: cover_noise(),
+            shape: HashMap::new(),
+            detail: HashMap::new(),
+        }
+    }
+
+    pub fn layers(&self) -> &[CloudLayer] {
+        &self.layers
+    }
+
+    fn shape_texel(&mut self, x: u32, y: u32, z: u32) -> [f32; 2] {
+        let n = SHAPE_NOISE_SIZE;
+        let key = (z * n + y) * n + x;
+        *self.shape.entry(key).or_insert_with(|| {
+            let u = [x, y, z].map(|i| (i as f32 + 0.5) / n as f32);
+            shape_noise(u).map(unorm8)
+        })
+    }
+
+    fn detail_texel(&mut self, x: u32, y: u32, z: u32) -> f32 {
+        let n = DETAIL_NOISE_SIZE;
+        let key = (z * n + y) * n + x;
+        *self.detail.entry(key).or_insert_with(|| {
+            let u = [x, y, z].map(|i| (i as f32 + 0.5) / n as f32);
+            unorm8(detail_noise(u))
+        })
+    }
+
+    /// Trilinear, repeating, at `u` in periods, as a sampler reads a texture.
+    fn trilinear<const C: usize>(
+        &mut self,
+        u: [f32; 3],
+        n: u32,
+        mut texel: impl FnMut(&mut Self, u32, u32, u32) -> [f32; C],
+    ) -> [f32; C] {
+        let f = u.map(|v| v * n as f32 - 0.5);
+        let i = f.map(f32::floor);
+        let t = [f[0] - i[0], f[1] - i[1], f[2] - i[2]];
+        let i = i.map(|v| v as i32);
+        let mut out = [0.0; C];
+        for corner in 0..8 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let w = (0..3)
+                .map(|a| if o[a] == 1 { t[a] } else { 1.0 - t[a] })
+                .product::<f32>();
+            let v = texel(
+                self,
+                wrap(i[0] + o[0], n),
+                wrap(i[1] + o[1], n),
+                wrap(i[2] + o[2], n),
+            );
+            for c in 0..C {
+                out[c] += w * v[c];
+            }
+        }
+        out
+    }
+
+    /// The coverage noise at `(u, v)` in periods: bilinear between texel centres, repeating.
+    fn cover_noise_at(&self, u: f32, v: f32) -> f32 {
+        let n = COVER_NOISE_SIZE;
+        let fx = u * n as f32 - 0.5;
+        let fz = v * n as f32 - 0.5;
+        let (x0, z0) = (fx.floor(), fz.floor());
+        let (tx, tz) = (fx - x0, fz - z0);
+        let (x0, z0) = (x0 as i32, z0 as i32);
+        let at = |x: i32, z: i32| self.cover_noise[(wrap(z, n) * n + wrap(x, n)) as usize];
+        let top = at(x0, z0) + (at(x0 + 1, z0) - at(x0, z0)) * tx;
+        let bottom = at(x0, z0 + 1) + (at(x0 + 1, z0 + 1) - at(x0, z0 + 1)) * tx;
+        top + (bottom - top) * tz
+    }
+
+    /// The world position `(x, z)` and the drift in periods of `period_m`, reduced to one
+    /// period in `f64` as the shaders receive it.
+    fn periods(&self, x_m: f64, z_m: f64, period_m: f32) -> (f32, f32) {
+        let p = f64::from(period_m);
+        (
+            ((x_m + self.drift[0]) / p).rem_euclid(1.0) as f32,
+            ((z_m + self.drift[1]) / p).rem_euclid(1.0) as f32,
+        )
+    }
+
+    /// A column's strength in layer `layer` at world `(x, z)`: 0 where it is clear, rising to
+    /// 1 over the coverage noise's edge band. Cloudy (above 0) on the layer's cover share of
+    /// the ground.
+    pub fn column_cover(&self, layer: usize, x_m: f64, z_m: f64) -> f32 {
+        let Some(l) = self.layers.get(layer) else {
+            return 0.0;
+        };
+        let (weather, _) = self.coverage.sample(x_m, z_m);
+        let cover = l.cover_at(weather);
+        let (u, v) = self.periods(x_m, z_m, l.cover_period_m());
+        column_strength(self.cover_noise_at(u, v), cover)
+    }
+
+    /// The density, `0..` (times the rain's thickening), of layer `layer` at world `(x, z)`
+    /// and `altitude_m` above sea level.
+    pub fn density(&mut self, layer: usize, x_m: f64, z_m: f64, altitude_m: f32) -> f32 {
+        let Some(l) = self.layers.get(layer).copied() else {
+            return 0.0;
+        };
+        let hf = (altitude_m - l.base_m) / l.thickness_m;
+        if !(0.0..=1.0).contains(&hf) {
+            return 0.0;
+        }
+        let (weather, rain) = self.coverage.sample(x_m, z_m);
+        let cover = l.cover_at(weather);
+        let (u, v) = self.periods(x_m, z_m, l.cover_period_m());
+        let s = column_strength(self.cover_noise_at(u, v), cover);
+        if s <= 0.0 {
+            return 0.0;
+        }
+        let d0 = s * height_profile(l.kind, hf, s);
+        if d0 <= 0.0 {
+            return 0.0;
+        }
+        let (sx, sz) = self.periods(x_m, z_m, l.shape_period_m());
+        let sy = (altitude_m / l.shape_period_m()).rem_euclid(1.0);
+        let shape = self.trilinear([sx, sy, sz], SHAPE_NOISE_SIZE, |t, x, y, z| {
+            t.shape_texel(x, y, z)
+        });
+        let (dx, dz) = self.periods(x_m, z_m, l.detail_period_m());
+        let dy = (altitude_m / l.detail_period_m()).rem_euclid(1.0);
+        let detail = self.trilinear([dx, dy, dz], DETAIL_NOISE_SIZE, |t, x, y, z| {
+            [t.detail_texel(x, y, z)]
+        })[0];
+        density_from(d0, shape, detail, rain)
+    }
+
+    /// The view march from `eye` (world, with its altitude above sea level) along unit `dir`,
+    /// out to `max_m`: `steps` samples through each volumetric layer (a cirrus layer takes an
+    /// eighth, at least four), each lit by `light_steps` toward the light, placed at `jitter`
+    /// within its step.
+    #[allow(clippy::too_many_arguments)]
+    pub fn march(
+        &mut self,
+        luts: &AtmosphereLuts,
+        light: &CloudLighting,
+        eye: WorldPos,
+        eye_altitude_m: f32,
+        dir: Vec3,
+        max_m: f32,
+        steps: u32,
+        light_steps: u32,
+        jitter: f32,
+    ) -> CloudSample {
+        let mu = dir.y;
+        let k = (1.0 - mu * mu).max(0.0) / (2.0 * self.planet_radius_m);
+        let max_m = max_m.min(CLOUD_MAX_DISTANCE_M);
+        let mut spans: Vec<(f32, f32, usize)> = self
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let (t0, t1) = layer_span(eye_altitude_m, mu, k, l.base_m, l.top_m());
+                (t0, t1.min(max_m), i)
+            })
+            .filter(|(t0, t1, _)| t1 > t0)
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let cos_theta = dir.dot(light.to_light);
+        let r_bottom_km = self.planet_radius_m * 0.001;
+        let mut scattered = [0.0f32; 3];
+        let mut transmittance = 1.0f32;
+        let (mut dist_sum, mut dist_weight) = (0.0f32, 0.0f32);
+        'layers: for (t0, t1, layer) in spans {
+            let l = self.layers[layer];
+            let n = layer_steps(l.kind, steps);
+            let ds = (t1 - t0) / n as f32;
+            for i in 0..n {
+                let t = t0 + (i as f32 + jitter) * ds;
+                let alt = eye_altitude_m + t * mu + t * t * k;
+                let x = eye.0.x + f64::from(dir.x * t);
+                let z = eye.0.z + f64::from(dir.z * t);
+                let d = self.density(layer, x, z, alt);
+                if d <= 0.0 {
+                    continue;
+                }
+                let sigma = l.extinction_per_m * d;
+                let od = self.light_depth(layer, x, z, alt, light.to_light, light_steps);
+                let air = luts.transmittance(r_bottom_km + alt * 0.001, light.to_light.y);
+                let e = cloud_light_energy(od, cos_theta);
+                let hf = ((alt - l.base_m) / l.thickness_m).clamp(0.0, 1.0);
+                let step_t = (-sigma * ds).exp();
+                let share = transmittance * CLOUD_ALBEDO * (1.0 - step_t);
+                for c in 0..3 {
+                    let ambient =
+                        light.ambient_down[c] + (light.ambient_up[c] - light.ambient_down[c]) * hf;
+                    scattered[c] += share * (light.illuminance[c] * air[c] * e + ambient);
+                }
+                let w = transmittance * (1.0 - step_t);
+                dist_sum += w * t;
+                dist_weight += w;
+                transmittance *= step_t;
+                if transmittance < CLOUD_MIN_TRANSMITTANCE {
+                    break 'layers;
+                }
+            }
+        }
+        CloudSample {
+            scattered,
+            transmittance,
+            distance_m: if dist_weight > 0.0 {
+                dist_sum / dist_weight
+            } else {
+                max_m
+            },
+        }
+    }
+
+    /// Optical depth toward the light from a sample in `layer`, over [`CLOUD_LIGHT_MARCH_M`]
+    /// in `steps` steps that lengthen with the square of their index.
+    fn light_depth(
+        &mut self,
+        layer: usize,
+        x: f64,
+        z: f64,
+        alt: f32,
+        to_light: Vec3,
+        steps: u32,
+    ) -> f32 {
+        let l = self.layers[layer];
+        let n = steps.max(1);
+        let reach = CLOUD_LIGHT_MARCH_M;
+        let mut od = 0.0;
+        for i in 0..n {
+            let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            let (e0, e1) = (reach * a * a, reach * b * b);
+            let mid = 0.5 * (e0 + e1);
+            let d = self.density(
+                layer,
+                x + f64::from(to_light.x * mid),
+                z + f64::from(to_light.z * mid),
+                alt + to_light.y * mid,
+            );
+            od += l.extinction_per_m * d * (e1 - e0);
+        }
+        od
+    }
+
+    /// The share of the light that gets through every layer along `to_light` from world
+    /// `(x, z)` on the plane at `plane_m` above sea level: the shadow map's texel there.
+    pub fn shadow(&mut self, x_m: f64, z_m: f64, plane_m: f32, to_light: Vec3) -> f32 {
+        let l_y = to_light.y.max(CLOUD_MIN_LIGHT_Y);
+        let mut od = 0.0;
+        for layer in 0..self.layers.len() {
+            let l = self.layers[layer];
+            let t0 = ((l.base_m - plane_m) / l_y).max(0.0);
+            let t1 = ((l.top_m() - plane_m) / l_y).max(0.0);
+            if t1 <= t0 {
+                continue;
+            }
+            let n = shadow_steps(l.kind);
+            let ds = (t1 - t0) / n as f32;
+            for i in 0..n {
+                let t = t0 + (i as f32 + 0.5) * ds;
+                let d = self.density(
+                    layer,
+                    x_m + f64::from(to_light.x * t),
+                    z_m + f64::from(to_light.z * t),
+                    plane_m + l_y * t,
+                );
+                od += l.extinction_per_m * d * ds;
+            }
+        }
+        (-od).exp()
+    }
+}
+
+/// The march stops once this little of the light behind gets through.
+pub const CLOUD_MIN_TRANSMITTANCE: f32 = 0.005;
+
+pub(crate) fn layer_steps(kind: CloudKind, steps: u32) -> u32 {
+    match kind {
+        CloudKind::Cirrus => (steps / 8).max(4),
+        _ => steps.max(1),
+    }
+}
+
+pub(crate) fn shadow_steps(kind: CloudKind) -> u32 {
+    match kind {
+        CloudKind::Cirrus => CLOUD_SHADOW_STEPS / 4,
+        _ => CLOUD_SHADOW_STEPS,
+    }
+}
+
+/// A column's strength from the coverage noise `m` and the cover: 0 below `1 − cover`, 1 at
+/// the band's top; a full cover (from 0.95) fills every column.
+pub fn column_strength(m: f32, cover: f32) -> f32 {
+    if cover <= 0.0 {
+        return 0.0;
+    }
+    let s = ((m - (1.0 - cover)) / COVER_EDGE).clamp(0.0, 1.0);
+    s.max(((cover - 0.95) / 0.05).clamp(0.0, 1.0))
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The height profile of a kind at height fraction `hf` in a column of strength `s`.
+pub fn height_profile(kind: CloudKind, hf: f32, s: f32) -> f32 {
+    match kind {
+        CloudKind::Cumulus => {
+            let top = 0.25 + 0.75 * s;
+            smoothstep(0.0, 0.1, hf) * (1.0 - smoothstep(top * 0.7, top, hf))
+        }
+        CloudKind::Stratus => smoothstep(0.0, 0.15, hf) * (1.0 - smoothstep(0.5, 0.9, hf)),
+        CloudKind::Cirrus => 1.0 - (2.0 * hf - 1.0).abs(),
+    }
+}
+
+/// The shape noise's two channels as one value: Schneider's Perlin-Worley eroded by the
+/// Worley octave above it, stretched over the values it mostly takes so it spans `0..1`.
+pub fn shape_base(shape: [f32; 2]) -> f32 {
+    remap(remap(shape[0], shape[1] - 1.0, 1.0), BASE_RANGE.0, BASE_RANGE.1)
+}
+
+/// The density from the column's profiled strength `d0`, the shape noise's two channels, the
+/// detail noise and the rain.
+pub fn density_from(d0: f32, shape: [f32; 2], detail: f32, rain_mm_per_h: f32) -> f32 {
+    let base = shape_base(shape);
+    let d = d0 * (SHAPE_FLOOR + (1.0 - SHAPE_FLOOR) * base);
+    let detail = remap(detail, DETAIL_RANGE.0, DETAIL_RANGE.1);
+    let d = d * (1.0 - DETAIL_EROSION * detail * (1.0 - d).max(0.0));
+    let rain = (rain_mm_per_h / RAIN_FULL_MM_H).clamp(0.0, 1.0);
+    d * (1.0 + RAIN_THICKENS * rain)
+}
+
+/// Where the shadow map lies: a square of `extent_m` on the plane at the lowest base, centred
+/// where the light's ray through the eye crosses that plane, snapped to whole texels so it does
+/// not crawl; made along `to_light` (its y at least [`CLOUD_MIN_LIGHT_Y`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudShadowFrame {
+    /// The square's centre; its y is the plane's world height.
+    pub centre: WorldPos,
+    pub extent_m: f32,
+    pub size: u32,
+    pub to_light: Vec3,
+    /// The plane's altitude above sea level, and the shell's depth above it.
+    pub plane_m: f32,
+    pub depth_m: f32,
+}
+
+impl CloudShadowFrame {
+    /// The frame for an eye at `eye`, clouds whose lowest base and highest top are `shell`
+    /// above `sea_level_m`, a light along `to_light`, `size` texels a side.
+    pub fn new(
+        eye: WorldPos,
+        sea_level_m: f64,
+        shell: (f32, f32),
+        to_light: Vec3,
+        size: u32,
+    ) -> Self {
+        let l = Vec3::new(to_light.x, to_light.y.max(CLOUD_MIN_LIGHT_Y), to_light.z)
+            .normalize_or_zero();
+        let plane_y = sea_level_m + f64::from(shell.0);
+        let t = (plane_y - eye.0.y) / f64::from(l.y);
+        let size = size.max(1);
+        let texel = f64::from(CLOUD_SHADOW_EXTENT_M) / f64::from(size);
+        let snap = |v: f64| if v.is_finite() { (v / texel).round() * texel } else { 0.0 };
+        Self {
+            centre: WorldPos(euc_math::DVec3::new(
+                snap(eye.0.x + f64::from(l.x) * t),
+                plane_y,
+                snap(eye.0.z + f64::from(l.z) * t),
+            )),
+            extent_m: CLOUD_SHADOW_EXTENT_M,
+            size,
+            to_light: l,
+            plane_m: shell.0,
+            depth_m: (shell.1 - shell.0).max(1.0),
+        }
+    }
+
+    /// The world `(x, z)` of texel `(i, j)`'s centre.
+    pub fn texel_xz(&self, i: u32, j: u32) -> (f64, f64) {
+        let texel = f64::from(self.extent_m) / f64::from(self.size);
+        let half = f64::from(self.extent_m) * 0.5;
+        (
+            self.centre.0.x - half + (f64::from(i) + 0.5) * texel,
+            self.centre.0.z - half + (f64::from(j) + 0.5) * texel,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atmosphere::AtmosphereParams;
+
+    #[test]
+    fn the_noise_repeats_and_stays_in_range() {
+        for u in [[0.1, 0.2, 0.3], [0.7, 0.05, 0.9], [0.33, 0.66, 0.99]] {
+            let a = shape_noise(u);
+            let b = shape_noise([u[0] + 1.0, u[1] - 1.0, u[2] + 2.0]);
+            for c in 0..2 {
+                assert!((0.0..=1.0).contains(&a[c]), "{a:?}");
+                assert!((a[c] - b[c]).abs() < 1e-4, "{a:?} {b:?}");
+            }
+            let d = detail_noise(u);
+            assert!((0.0..=1.0).contains(&d));
+            assert!((d - detail_noise([u[0] - 1.0, u[1], u[2] + 1.0])).abs() < 1e-4);
+        }
+        // The combined noise spans most of its range.
+        let values: Vec<f32> = (0..256)
+            .map(|i| shape_base(shape_noise([i as f32 / 256.0, 0.3, 0.6])))
+            .collect();
+        let (lo, hi) = values
+            .iter()
+            .fold((1.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        assert!(hi - lo > 0.6, "{lo} {hi}");
+        assert_eq!(unorm8(0.5), 128.0 / 255.0);
+    }
+
+    #[test]
+    fn the_cloudy_share_of_the_ground_is_the_cover() {
+        let noise = cover_noise();
+        for cover in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let cloudy = noise
+                .iter()
+                .filter(|m| column_strength(**m, cover) > 0.0)
+                .count() as f32
+                / noise.len() as f32;
+            assert!((cloudy - cover).abs() < 0.02, "{cover}: {cloudy}");
+        }
+        // Read bilinearly over the ground, as the shaders do.
+        let clouds = Clouds {
+            layers: vec![CloudLayer {
+                cover: CloudCover::Fixed(0.4),
+                ..CloudLayer::cumulus()
+            }],
+            wind_m_s: None,
+        };
+        let twin = CloudTwin::new(&clouds, CloudCoverage::uniform(0.0, 0.0), [0.0; 2], 6.36e6);
+        let period = f64::from(CloudLayer::cumulus().cover_period_m());
+        let n = 200;
+        let mut cloudy = 0;
+        for j in 0..n {
+            for i in 0..n {
+                let x = (f64::from(i) + 0.37) / f64::from(n) * period;
+                let z = (f64::from(j) + 0.61) / f64::from(n) * period;
+                cloudy += usize::from(twin.column_cover(0, x, z) > 0.0);
+            }
+        }
+        let share = cloudy as f32 / (n * n) as f32;
+        assert!((share - 0.4).abs() < 0.03, "{share}");
+    }
+
+    #[test]
+    fn clear_weather_has_no_cloud_and_overcast_covers_everything() {
+        let clouds = Clouds {
+            layers: vec![CloudLayer::cumulus()],
+            wind_m_s: None,
+        };
+        let mut clear = CloudTwin::new(&clouds, CloudCoverage::uniform(0.0, 0.0), [0.0; 2], 6.36e6);
+        let mut overcast =
+            CloudTwin::new(&clouds, CloudCoverage::uniform(1.0, 0.0), [0.0; 2], 6.36e6);
+        for i in 0..50 {
+            let (x, z) = (f64::from(i) * 377.0, f64::from(i) * -611.0);
+            assert_eq!(clear.column_cover(0, x, z), 0.0);
+            assert_eq!(clear.density(0, x, z, 1_900.0), 0.0);
+            assert_eq!(overcast.column_cover(0, x, z), 1.0);
+            assert!(overcast.density(0, x, z, 1_900.0) > 0.0);
+        }
+    }
+
+    #[test]
+    fn coverage_follows_a_weather_grid() {
+        use euc_weather::{ClimateProfile, WeatherGridDesc, WeatherKind};
+        let desc = WeatherGridDesc::centred(2, 1, 8_192, 7);
+        let mut grid = WeatherGrid::new(desc, ClimateProfile::temperate()).expect("grid");
+        let mut state = WeatherState {
+            kind: WeatherKind::Clear,
+            cloud_cover: 0.0,
+            ..WeatherState::default()
+        };
+        grid.set_region(euc_weather::RegionId(0), state);
+        state.kind = WeatherKind::Overcast;
+        state.cloud_cover = 1.0;
+        state.precip_mm_per_h = 2.0;
+        grid.set_region(euc_weather::RegionId(1), state);
+        let map = CloudCoverage::from_grid(&grid, WorldPos(euc_math::DVec3::new(0.0, 0.0, 0.0)));
+        assert_eq!(map.size(), CloudCoverage::SIZE);
+        // West is clear, east overcast, a blend between the region centres.
+        assert!(map.sample(-12_000.0, 0.0).0 < 0.01);
+        assert!(map.sample(12_000.0, 0.0).0 > 0.99);
+        assert!((map.sample(12_000.0, 0.0).1 - 2.0).abs() < 1e-3);
+        let mid = map.sample(0.0, 0.0).0;
+        assert!(mid > 0.3 && mid < 0.7, "{mid}");
+        // A uniform map is one value.
+        let u = CloudCoverage::from_weather(&state);
+        assert_eq!(u.sample(1e6, -1e6), (1.0, 2.0));
+    }
+
+    #[test]
+    fn a_layer_span_bends_over_the_planet() {
+        let r = 6.36e6;
+        let k = |mu: f32| (1.0 - mu * mu) / (2.0 * r);
+        // Looking straight up from the ground: base to top.
+        let (a, b) = layer_span(0.0, 1.0, k(1.0), 1_500.0, 3_000.0);
+        assert!((a - 1_500.0).abs() < 0.01 && (b - 3_000.0).abs() < 0.01, "{a} {b}");
+        // Inside, looking up: from the eye.
+        let (a, b) = layer_span(2_000.0, 1.0, k(1.0), 1_500.0, 3_000.0);
+        assert!(a == 0.0 && (b - 1_000.0).abs() < 0.01);
+        // Above, looking down: top to base.
+        let (a, b) = layer_span(5_000.0, -1.0, k(-1.0), 1_500.0, 3_000.0);
+        assert!((a - 2_000.0).abs() < 0.01 && (b - 3_500.0).abs() < 0.01, "{a} {b}");
+        // Below, looking down: nothing.
+        let (a, b) = layer_span(100.0, -0.5, k(-0.5), 1_500.0, 3_000.0);
+        assert!(b <= a);
+        // At the horizon the layer is reached where the planet has curved away beneath it.
+        let (a, b) = layer_span(0.0, 0.0, k(0.0), 1_500.0, 3_000.0);
+        let expect = (2.0 * r * 1_500.0f32).sqrt();
+        assert!((a - expect).abs() / expect < 1e-3, "{a} {expect}");
+        assert!(b > a);
+        // Slightly down from above the layer, the first stretch ends under the base.
+        let (a, b) = layer_span(4_000.0, -0.2, k(-0.2), 1_500.0, 3_000.0);
+        assert!(a > 0.0 && b > a);
+        let h = |t: f32| 4_000.0 - 0.2 * t + t * t * k(-0.2);
+        assert!((h(a) - 3_000.0).abs() < 1.0 && (h(b) - 1_500.0).abs() < 1.0);
+    }
+
+    fn slab(extinction: f32) -> Clouds {
+        Clouds {
+            layers: vec![CloudLayer {
+                kind: CloudKind::Stratus,
+                base_m: 1_000.0,
+                thickness_m: 1_000.0,
+                extinction_per_m: extinction,
+                cover: CloudCover::Fixed(1.0),
+                cell_m: 2_000.0,
+            }],
+            wind_m_s: None,
+        }
+    }
+
+    #[test]
+    fn no_cloud_lets_everything_through() {
+        let luts = AtmosphereLuts::build(&AtmosphereParams::default());
+        let light = CloudLighting {
+            to_light: Vec3::Y,
+            illuminance: [1.0e5; 3],
+            ambient_up: [1.0e3; 3],
+            ambient_down: [2.0e2; 3],
+        };
+        let mut twin = CloudTwin::new(
+            &Clouds::default(),
+            CloudCoverage::uniform(0.0, 0.0),
+            [0.0; 2],
+            6.36e6,
+        );
+        let s = twin.march(
+            &luts,
+            &light,
+            WorldPos::default(),
+            10.0,
+            Vec3::new(0.3, 0.8, 0.1).normalize_or_zero(),
+            1e6,
+            32,
+            4,
+            0.5,
+        );
+        assert_eq!(s.transmittance, 1.0);
+        assert_eq!(s.scattered, [0.0; 3]);
+        assert_eq!(twin.shadow(0.0, 0.0, 1_500.0, Vec3::Y), 1.0);
+    }
+
+    #[test]
+    fn a_thick_overcast_casts_a_deep_shadow_and_dims_the_sky() {
+        let luts = AtmosphereLuts::build(&AtmosphereParams::default());
+        let light = CloudLighting {
+            to_light: Vec3::new(0.2, 0.9, 0.1).normalize_or_zero(),
+            illuminance: [1.0e5; 3],
+            ambient_up: [1.0e3; 3],
+            ambient_down: [2.0e2; 3],
+        };
+        let mut twin = CloudTwin::new(&slab(0.05), CloudCoverage::uniform(1.0, 0.0), [0.0; 2], 6.36e6);
+        assert!(twin.shadow(10.0, 20.0, 1_000.0, light.to_light) < 1e-3);
+        let s = twin.march(&luts, &light, WorldPos::default(), 0.0, Vec3::Y, 1e6, 64, 6, 0.5);
+        assert!(s.transmittance < 0.01, "{}", s.transmittance);
+        assert!(s.scattered[1] > 0.0);
+        // Its light comes from within the cloud's first hundred metres or so.
+        assert!(s.distance_m > 1_000.0 && s.distance_m < 1_300.0, "{}", s.distance_m);
+    }
+
+    #[test]
+    fn the_light_energy_is_the_phase_with_no_cloud_in_the_way() {
+        // One octave's phase integrates to one; with three octaves and no optical depth the
+        // energy is their weights' sum times the mean phase.
+        let n = 20_000;
+        let mut sum = 0.0;
+        for i in 0..n {
+            let c = -1.0 + 2.0 * (i as f32 + 0.5) / n as f32;
+            sum += cloud_light_energy(0.0, c) * 2.0 * std::f32::consts::PI * (2.0 / n as f32);
+        }
+        assert!((sum - 1.75).abs() < 0.01, "{sum}");
+        // Optical depth dims it.
+        assert!(cloud_light_energy(5.0, 0.5) < cloud_light_energy(0.0, 0.5) * 0.2);
+    }
+
+    #[test]
+    fn the_shadow_frame_follows_the_eye_along_the_light() {
+        let l = Vec3::new(0.6, 0.6, 0.0).normalize_or_zero();
+        let eye = WorldPos(euc_math::DVec3::new(10_000.0, 100.0, -3_000.0));
+        let f = CloudShadowFrame::new(eye, 0.0, (1_500.0, 3_000.0), l, 512);
+        // The light's ray through the eye crosses the plane 1400 m further along x.
+        assert!((f.centre.0.x - 11_400.0).abs() <= 32.0, "{:?}", f.centre);
+        assert!((f.centre.0.z + 3_000.0).abs() <= 32.0);
+        assert_eq!(f.centre.0.y, 1_500.0);
+        let (x, z) = f.texel_xz(256, 256);
+        assert!((x - f.centre.0.x - 31.25).abs() < 1e-6 && (z - f.centre.0.z - 31.25).abs() < 1e-6);
+    }
+}

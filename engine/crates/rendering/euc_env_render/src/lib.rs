@@ -11,6 +11,7 @@
 pub mod atmosphere;
 mod atmosphere_gpu;
 mod capture;
+pub mod clouds;
 mod feature;
 pub mod fog;
 mod fog_gpu;
@@ -28,6 +29,10 @@ pub use atmosphere::{
     AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
 pub use atmosphere_gpu::LUT_FORMAT;
+pub use clouds::{
+    cloud_jitter, cloud_light_energy, layer_span, CloudCover, CloudCoverage, CloudKind, CloudLayer,
+    CloudLighting, CloudSample, CloudShadowFrame, CloudTwin, Clouds, MAX_CLOUD_LAYERS,
+};
 pub use capture::{capture_sky, sky_capture_direction, SkySh, SKY_CAPTURE_DIRECTIONS};
 pub use feature::{
     AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, FogOutputs, ATMOSPHERE_PASS,
