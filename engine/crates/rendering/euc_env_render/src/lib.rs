@@ -18,6 +18,7 @@ pub mod settings;
 pub mod sky;
 pub mod stars;
 mod wind;
+mod wind_gpu;
 
 pub use atmosphere::{
     aerial_perspective, aerial_slice_km, atmosphere_radiance, atmosphere_sky_light, ground_light,
@@ -47,6 +48,7 @@ pub use stars::{
     star_basis, star_color, star_direction, star_illuminance_lux, Star, StarCatalogue, StarError,
 };
 pub use wind::WindTexture;
+pub use wind_gpu::WIND_PASS;
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::{WindField, WindQuery, WindSample};

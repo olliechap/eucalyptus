@@ -579,6 +579,169 @@ impl WindField {
             *slot = self.sample(query.pos, query.altitude_m, query.t_game_s);
         }
     }
+
+    /// What [`Self::sample`] reads at game time `t_game_s`, as plain data: the prevailing
+    /// flows (this epoch's and, in a turn, the next one's), the gust and turbulence keys, the
+    /// boost and the regions' factors. For evaluators elsewhere, such as environment's GPU
+    /// wind pass; [`Self::sample_in`] evaluates a frame on the CPU, bit for bit as `sample`.
+    pub fn frame(&self, t_game_s: f64) -> WindFrame {
+        let p = &self.profile;
+        let t = if t_game_s.is_finite() { t_game_s } else { 0.0 };
+        let steady = WindFlow {
+            direction: self.direction,
+            speed_m_s: p.speed_m_s,
+            salt: 0,
+            travel_s: t,
+        };
+        let mut frame = WindFrame {
+            t_game_s: t,
+            flows: [steady, steady],
+            turn: 0.0,
+            gust_key: self.gust_key,
+            turbulence_key: self.turbulence_key,
+            gust_boost: self.gust_boost,
+            regions: None,
+        };
+        let Some(weather) = &self.weather else {
+            return frame;
+        };
+        let epoch = (t / WIND_EPOCH_S).floor();
+        let share = t / WIND_EPOCH_S - epoch;
+        let flow = |epoch: f64| {
+            let index = epoch as i64;
+            let (direction, speed_m_s) = weather.draw(index);
+            WindFlow {
+                direction,
+                speed_m_s,
+                salt: index as u64,
+                travel_s: t - epoch * WIND_EPOCH_S,
+            }
+        };
+        frame.flows = [flow(epoch), flow(epoch + 1.0)];
+        frame.turn = ((share - (1.0 - WIND_TURN_SHARE)) / WIND_TURN_SHARE) as f32;
+        frame.regions = Some(WindRegions {
+            origin_x_m: weather.origin_x_m,
+            origin_z_m: weather.origin_z_m,
+            cell_m: weather.cell_m,
+            width: weather.width,
+            height: weather.height,
+            factors: weather.cells.clone(),
+        });
+        frame
+    }
+
+    /// [`Self::sample`] evaluated from a [`WindFrame`] this field made: the same bits.
+    pub fn sample_in(&self, frame: &WindFrame, pos: WorldPos, altitude_m: f32) -> WindSample {
+        let t = frame.t_game_s;
+        let (x, z) = (finite_or_zero(pos.0.x), finite_or_zero(pos.0.z));
+        let (speed_factor, gust_factor) = match &frame.regions {
+            Some(regions) => regions.factors_at(x, z),
+            None => {
+                let f = frame.flows[0];
+                return self.flow(
+                    f.direction,
+                    f.speed_m_s,
+                    f.salt,
+                    f.travel_s,
+                    t,
+                    (x, z),
+                    altitude_m,
+                    1.0,
+                );
+            }
+        };
+        let at = |f: WindFlow| {
+            self.flow(
+                f.direction,
+                f.speed_m_s * speed_factor,
+                f.salt,
+                f.travel_s,
+                t,
+                (x, z),
+                altitude_m,
+                gust_factor,
+            )
+        };
+        let now = at(frame.flows[0]);
+        let turn = frame.turn;
+        if turn <= 0.0 {
+            return now;
+        }
+        let next = at(frame.flows[1]);
+        let w = turn * turn * (3.0 - 2.0 * turn);
+        WindSample {
+            velocity_m_s: now.velocity_m_s + (next.velocity_m_s - now.velocity_m_s) * w,
+            gust: now.gust + (next.gust - now.gust) * w,
+            turbulence: now.turbulence + (next.turbulence - now.turbulence) * w,
+        }
+    }
+}
+
+/// One steady flow of a [`WindFrame`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindFlow {
+    /// Unit direction the wind blows toward.
+    pub direction: Vec3,
+    /// Speed at the reference height, before a region's factor.
+    pub speed_m_s: f32,
+    /// Keys the gust and turbulence patterns (the epoch's index; 0 for a steady field).
+    pub salt: u64,
+    /// How long the gust pattern has travelled with this flow, in seconds.
+    pub travel_s: f64,
+}
+
+/// The regions' `(speed factor, gust factor)` grid of a following field, blended between
+/// region centres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindRegions {
+    pub origin_x_m: f64,
+    pub origin_z_m: f64,
+    pub cell_m: f64,
+    pub width: u32,
+    pub height: u32,
+    /// Row-major, `width × height`.
+    pub factors: Vec<(f32, f32)>,
+}
+
+impl WindRegions {
+    /// The blended factors at a point, as [`WindField::sample`] has them.
+    pub fn factors_at(&self, x: f64, z: f64) -> (f32, f32) {
+        if self.factors.is_empty() {
+            return (1.0, 1.0);
+        }
+        let axis = |value: f64, origin: f64, count: u32| {
+            let c = ((value - origin) / self.cell_m - 0.5).clamp(0.0, f64::from(count - 1));
+            let lo = (c.floor() as u32).min(count - 1);
+            let hi = (lo + 1).min(count - 1);
+            (lo, hi, (c - f64::from(lo)) as f32)
+        };
+        let (x0, x1, tx) = axis(x, self.origin_x_m, self.width);
+        let (z0, z1, tz) = axis(z, self.origin_z_m, self.height);
+        let cell = |x: u32, z: u32| self.factors[(z * self.width + x) as usize];
+        let (a, b, c, d) = (cell(x0, z0), cell(x1, z0), cell(x0, z1), cell(x1, z1));
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        (
+            mix(mix(a.0, b.0, tx), mix(c.0, d.0, tx), tz),
+            mix(mix(a.1, b.1, tx), mix(c.1, d.1, tx), tz),
+        )
+    }
+}
+
+/// What [`WindField::sample`] reads at one game time ([`WindField::frame`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindFrame {
+    pub t_game_s: f64,
+    /// This epoch's flow and the next one's (the same steady flow twice for a field that
+    /// follows no weather).
+    pub flows: [WindFlow; 2],
+    /// Progress through the turn to the next epoch's flow, `(0, 1]` inside it; at or below 0
+    /// the next flow is not used. Its weight is `turn² (3 − 2 turn)`.
+    pub turn: f32,
+    pub gust_key: u64,
+    pub turbulence_key: u64,
+    pub gust_boost: f32,
+    /// The regions' factors of a field that follows a weather grid.
+    pub regions: Option<WindRegions>,
 }
 
 impl WindWeather {

@@ -66,6 +66,7 @@ use crate::sky::{
 };
 use crate::stars::StarCatalogue;
 use crate::wind::WindTexture;
+use crate::wind_gpu::WindGpu;
 use crate::{WindVolume, WorldWind};
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{ForwardLightReads, Projection, RenderWorld};
@@ -250,6 +251,10 @@ struct Shared {
     wind_bounds: Option<(WorldPos, Vec3)>,
     /// Build the wind volume from the world's wind each frame.
     world_wind: Option<WorldWind>,
+    /// Evaluate the followed wind volume on the CPU instead of the GPU.
+    wind_on_cpu: bool,
+    /// Followed volumes evaluated on the GPU so far.
+    gpu_wind_frames: u64,
     pool: Option<TimestampPool>,
     stamps: u32,
     spans: Vec<(String, u32)>,
@@ -383,6 +388,23 @@ impl EnvironmentHandle {
     /// See [`Self::follow_world_wind`].
     pub fn world_wind(&self) -> Option<WorldWind> {
         self.lock().world_wind
+    }
+
+    /// Whether the followed wind volume is evaluated on the GPU (the default, ENV-13) or
+    /// rebuilt on the CPU with [`WindVolume::rebuild`], its reference. Both give the same
+    /// texture within float rounding.
+    pub fn set_wind_on_gpu(&self, on: bool) {
+        self.lock().wind_on_cpu = !on;
+    }
+
+    /// See [`Self::set_wind_on_gpu`].
+    pub fn wind_on_gpu(&self) -> bool {
+        !self.lock().wind_on_cpu
+    }
+
+    /// Followed wind volumes evaluated on the GPU so far.
+    pub fn gpu_wind_frames(&self) -> u64 {
+        self.lock().gpu_wind_frames
     }
 
     /// With the atmosphere on, captures its sky for lighting (off by default): whenever the
@@ -610,6 +632,8 @@ pub struct EnvironmentFeature {
     world_wind: Option<(WindField, f64)>,
     /// The volume built from it, kept so its buffers are reused.
     world_volume: Option<WindVolume>,
+    /// The followed volume's GPU evaluator (ENV-13).
+    wind_gpu: Option<WindGpu>,
     atmosphere: Option<AtmosphereGpu>,
     frame_atmosphere: Option<FrameAtmosphere>,
     view_luts: HashMap<ViewId, ViewLuts>,
@@ -654,6 +678,7 @@ impl EnvironmentFeature {
             wind: None,
             world_wind: None,
             world_volume: None,
+            wind_gpu: None,
             atmosphere: None,
             frame_atmosphere: None,
             view_luts: HashMap::new(),
@@ -1405,6 +1430,64 @@ fn upload_wind(
     Ok(())
 }
 
+impl EnvironmentFeature {
+    /// Evaluates the world's wind (from the last extract) around the main view on the GPU,
+    /// straight into the wind texture (ENV-13).
+    fn follow_wind_gpu(
+        &mut self,
+        ctx: &PrepareContext<'_>,
+        follow: WorldWind,
+    ) -> Result<(), RenderError> {
+        let eye = ctx
+            .views
+            .iter()
+            .find(|view| view.kind == ViewKind::Main)
+            .or(ctx.views.first())
+            .map(|view| view.position);
+        let (Some((field, t)), Some(eye)) = (self.world_wind.as_ref(), eye) else {
+            return Ok(());
+        };
+        self.world_volume = None;
+        let size = follow.size.map(|s| s.max(1));
+        let extent = follow.extent_m;
+        let corner = WorldPos(euc_math::DVec3::new(
+            eye.0.x - f64::from(extent.x) * 0.5,
+            follow.ground_y_m,
+            eye.0.z - f64::from(extent.z) * 0.5,
+        ));
+        let reuse = self
+            .wind
+            .as_ref()
+            .is_some_and(|w| w.is_storage() && w.size() == size);
+        if !reuse {
+            if let Some(old) = self.wind.take() {
+                ctx.device.destroy_texture(old.texture());
+            }
+            self.wind = Some(WindTexture::storage(ctx.device, size)?);
+        }
+        if self.wind_gpu.is_none() {
+            self.wind_gpu = Some(WindGpu::new(ctx)?);
+        }
+        let (Some(gpu), Some(texture)) = (self.wind_gpu.as_mut(), self.wind.as_ref()) else {
+            return Ok(());
+        };
+        gpu.run(
+            ctx.device,
+            field,
+            *t,
+            corner,
+            size,
+            extent,
+            texture.texture(),
+        )?;
+        let mut s = self.shared.lock();
+        s.wind = Some(texture.texture());
+        s.wind_bounds = Some((corner, extent));
+        s.gpu_wind_frames += 1;
+        Ok(())
+    }
+}
+
 /// Samples the world's wind (`world_wind`, from the last extract) around the main view into
 /// the followed volume `kept`, reused while its size holds, and uploads it.
 fn follow_wind(
@@ -1517,7 +1600,7 @@ impl RenderFeature for EnvironmentFeature {
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.captured_this_frame = false;
         self.poll_capture(ctx.device);
-        let Some(gpu) = &self.gpu else {
+        let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
         let lit_sun = self
@@ -1525,6 +1608,7 @@ impl RenderFeature for EnvironmentFeature {
             .as_ref()
             .and_then(|l| l.sun())
             .map(sun_from_lighting);
+        let wind_on_cpu = self.shared.lock().wind_on_cpu;
         let (sky, sky_on, own_sun, mut fog, settings, competitive, wind, world_wind) = {
             let mut s = self.shared.lock();
             s.stamps = 0;
@@ -1594,6 +1678,7 @@ impl RenderFeature for EnvironmentFeature {
             upload_wind(&mut self.wind, &self.shared, ctx.device, &volume)?;
         }
         match world_wind {
+            Some(follow) if !wind_on_cpu => self.follow_wind_gpu(ctx, follow)?,
             Some(follow) => follow_wind(
                 ctx,
                 follow,
@@ -1714,8 +1799,9 @@ impl RenderFeature for EnvironmentFeature {
             0.0,
         ];
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        ctx.device.write_buffer(gpu.params, 0, &bytes)?;
-        ctx.device.write_buffer(gpu.sun, 0, &own_sun.to_bytes())?;
+        ctx.device.write_buffer(params_buffer, 0, &bytes)?;
+        ctx.device
+            .write_buffer(sun_buffer, 0, &own_sun.to_bytes())?;
         if let Some(lighting) = &self.lighting
             && sky_on
             && !in_atmosphere

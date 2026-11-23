@@ -648,6 +648,9 @@ fn the_wind_texture_follows_the_worlds_weather_wind() {
     };
     rig.env.follow_world_wind(Some(follow));
     assert_eq!(rig.env.world_wind(), Some(follow));
+    // The CPU path is bit for bit; the GPU path (the default) is tested below.
+    assert!(rig.env.wind_on_gpu());
+    rig.env.set_wind_on_gpu(false);
     let eye = at(120.0, 30.0, -60.0);
     rig.r.extract(&world);
     rig.render(&camera(eye, at(120.0, 30.0, -61.0)));
@@ -709,4 +712,100 @@ fn the_wind_texture_follows_the_worlds_weather_wind() {
     rig.r.extract(&world);
     rig.render(&camera(at(0.0, 0.0, 0.0), at(0.0, 0.0, -1.0)));
     assert_eq!(rig.env.wind_bounds().unwrap().0, expect.min_corner());
+}
+
+/// ENV-13: the followed volume evaluated on the GPU is the CPU's `WindVolume::rebuild`, for a
+/// field following a storm front far from the origin in the turn between two epochs, and for
+/// a steady field after years of game time.
+#[test]
+fn the_gpu_wind_matches_the_cpu_volume() {
+    use euc_ecs::{World, WorldDesc};
+    use euc_env_render::{WindVolume, WorldWind};
+    use euc_weather::{
+        ClimateProfile, FrontKind, SeasonCalendar, WeatherFront, WeatherGrid, WeatherGridDesc,
+        WindField, WorldClock, WIND_EPOCH_S, WIND_TURN_SHARE,
+    };
+    let Some(mut rig) = Rig::new(false, None) else {
+        return;
+    };
+    let eye = at(91_234.5, 30.0, -47_321.25);
+    let mut grid = WeatherGrid::new(
+        WeatherGridDesc::covering(
+            at(80_000.0, 0.0, -60_000.0),
+            at(100_000.0, 0.0, -40_000.0),
+            2048,
+            3,
+        ),
+        ClimateProfile::temperate(),
+    )
+    .unwrap();
+    let mut clock = WorldClock::at(0, 120, 9.0);
+    grid.update(&clock, &SeasonCalendar::default());
+    grid.spawn_front(WeatherFront::new(
+        FrontKind::StormCell,
+        at(91_000.0, 0.0, -47_000.0),
+        Vec3::ZERO,
+        5_000.0,
+    ))
+    .unwrap();
+    let epoch = (clock.seconds() / WIND_EPOCH_S).floor() + 1.0;
+    clock.set_seconds((epoch + 1.0 - WIND_TURN_SHARE * 0.4) * WIND_EPOCH_S + 0.37);
+    grid.update(&clock, &SeasonCalendar::default());
+    let mut field = WindField::default();
+    field.follow(&grid);
+    assert!(field.frame(clock.seconds()).turn > 0.0);
+    let follow = WorldWind {
+        size: [32, 8, 24],
+        extent_m: Vec3::new(640.0, 128.0, 480.0),
+        ground_y_m: 12.0,
+    };
+    rig.env.follow_world_wind(Some(follow));
+    let check = |rig: &mut Rig, field: &WindField, t: f64| {
+        let mut world = World::new(WorldDesc::default());
+        world.insert_resource(field.clone());
+        let mut at_t = WorldClock::at(0, 1, 0.0);
+        at_t.set_seconds(t);
+        world.insert_resource(at_t);
+        rig.r.extract(&world);
+        let before = rig.env.gpu_wind_frames();
+        rig.render(&camera(eye, at(91_234.5, 30.0, -47_322.25)));
+        assert_eq!(rig.env.gpu_wind_frames(), before + 1);
+        let mut want = WindVolume::new(follow.size, follow.extent_m);
+        want.rebuild(field, eye, follow.ground_y_m, t);
+        assert_eq!(
+            rig.env.wind_bounds(),
+            Some((want.min_corner(), follow.extent_m))
+        );
+        let texture = rig.env.wind_texture().expect("texture");
+        let mut got = Vec::new();
+        for z in 0..follow.size[2] {
+            got.extend(
+                rig.r
+                    .device()
+                    .read_texture(texture, 0, z)
+                    .unwrap()
+                    .to_f32()
+                    .unwrap(),
+            );
+        }
+        let mut worst = 0.0f32;
+        for (g, w) in got.iter().zip(want.texels()) {
+            for c in 0..4 {
+                let err = (g[c] - w[c]).abs() / (1.0 + w[c].abs());
+                worst = worst.max(err);
+            }
+        }
+        assert!(worst <= 1e-3, "t {t}: worst {worst}");
+        // Not a uniform wind: gusts and turbulence vary over the volume.
+        let spread = want
+            .texels()
+            .iter()
+            .map(|w| w[3])
+            .fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g), hi.max(g)));
+        assert!(spread.1 - spread.0 > 0.05, "{spread:?}");
+    };
+    check(&mut rig, &field, clock.seconds());
+    // A steady field years in.
+    let steady = WindField::default();
+    check(&mut rig, &steady, 3.0 * 365.0 * 86_400.0 + 1_234.5);
 }
