@@ -1368,7 +1368,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-04 | todo |
+| P4 | XS | TERR-04 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-04 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B2). `TerrainFeature::sync`
 skips when `seen_revision == terrain.revision()`, and `revision` is a counter per `Terrain`
@@ -1382,11 +1382,35 @@ new one.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (rendering).
 
+**Built (review).** `Terrain::instance_id()` (`euc_terrain/src/terrain.rs`) and
+`TerrainFeature::sync` keyed on `(instance_id, revision)` (`euc_terrain_render/src/feature.rs`).
+Provisional on: nothing (TERR-04 is done). Choices made here:
+- **The id comes from a process-wide counter**, taken by `Terrain::new` and by every clone
+  (a private `Instance` newtype whose `Clone` takes a fresh number, so `Terrain` keeps
+  `derive(Clone)`). A clone is another terrain: its edits move its own revision, so sharing the
+  id would bring the bug back. Nothing simulated reads the id, so its process-dependence does
+  not touch determinism; it is only compared for equality.
+- **A different instance clears the pool** before mirroring. Tile revisions are counted per
+  terrain, so a kept tile whose stamp happened to match would show the old terrain's heights.
+- **`pool_slots` is held to 2..=`MAX_POOL_SLOTS`** (65535, the texture array's 16-bit layer
+  count; now public) when the feature is made, not only at `register`. A sync before `register`
+  that handed out slots the settled pool lacks (`terrain.tile_pool_slots` lowered in between)
+  starts the mirror again (`settle_pool_slots`), so `place_window` never indexes past the slot
+  table.
+
+Tests: `a_replaced_terrain_of_equal_revision_is_mirrored_afresh` (two terrains of equal
+revision sharing a cell and that cell's tile revision, then a clone),
+`the_pool_never_has_more_slots_than_its_array_layers`, and
+`every_terrain_and_clone_has_its_own_instance_id` in `euc_terrain`.
+
+Still open:
+- None.
+
 ### TERR-17 MTRD decode refuses non-finite floats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-07 | todo |
+| P4 | XS | TERR-07 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the TERR-07 done ruling (`reviews/done-sweep/batch10-ruling-b.md` B8). `RoadCellData::decode`
 lets a NaN `radius_m`, `s_m` or point through its `<= 0.0` and `< 0.0` checks, and `s_end` may be
@@ -1395,6 +1419,20 @@ infinite. Refuse non-finite floats.
 **Tests.** A road payload with each float set to NaN or infinity in turn is refused.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (roads).
+
+**Built (review).** The decoder already refused them: `Reader::f32` in `euc_terrain/src/road.rs`
+returns `PayloadDecode("a number is not finite")` for any non-finite value, and every float of
+the payload is read through it, so the `<= 0.0` and `< 0.0` checks never see a NaN and `s_end`
+cannot be infinite. The ruling read the range checks without that reader. What was missing is
+the test the WP names: `decode_refuses_every_non_finite_float` walks the encoded test payload
+(two lanes, five points, a junction of two arms: 29 floats), finds each float by the layout
+`encode` documents (and checks the walk ends at the payload's length), writes NaN, −NaN, +∞ and
+−∞ there in turn and expects `PayloadDecode`, and writes a finite change there and expects
+success, so the refusal is the value's and not the offset's. Provisional on: nothing (TERR-07
+is done). No code change.
+
+Still open:
+- None.
 
 ## Module rules for implementers
 
