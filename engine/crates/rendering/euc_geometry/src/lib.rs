@@ -27,8 +27,7 @@ pub use culling::{
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use impostor::{
     placement_frames, ImpostorCounters, ImpostorFeature, ImpostorId, ImpostorPlacement,
-    ImpostorRange, Impostors,
-    IMPOSTERS, IMPOSTER_SHADOWS, IMPOSTOR_FRAMES_WGSL, IMPOSTOR_PASS,
+    ImpostorRange, Impostors, IMPOSTERS, IMPOSTER_SHADOWS, IMPOSTOR_FRAMES_WGSL, IMPOSTOR_PASS,
     IMPOSTOR_SHADOW_CONSTANT_TEXELS, IMPOSTOR_SHADOW_PASS,
 };
 pub use instancing::{

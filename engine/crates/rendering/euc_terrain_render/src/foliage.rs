@@ -488,8 +488,7 @@ impl FoliageFeature {
         let eyes: Vec<DVec3> = views
             .iter()
             .filter(|v| {
-                v.kind != ViewKind::Shadow
-                    && matches!(v.projection, Projection::Perspective { .. })
+                v.kind != ViewKind::Shadow && matches!(v.projection, Projection::Perspective { .. })
             })
             .map(|v| v.position.0)
             .collect();

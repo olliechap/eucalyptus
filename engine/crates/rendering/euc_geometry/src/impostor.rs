@@ -42,8 +42,8 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
-    Projection, RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
+    BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, Projection, RenderError,
+    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
     GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
@@ -1040,7 +1040,13 @@ impl RenderFeature for ImpostorFeature {
                 continue;
             }
             let ranged = group.range.limited();
-            if ranged && (if shadow { !group.range.shadows } else { !perspective }) {
+            if ranged
+                && (if shadow {
+                    !group.range.shadows
+                } else {
+                    !perspective
+                })
+            {
                 continue;
             }
             let test_distance = ranged && !shadow;

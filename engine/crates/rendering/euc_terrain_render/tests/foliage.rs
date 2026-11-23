@@ -84,11 +84,31 @@ fn boxed(min: [f32; 3], max: [f32; 3]) -> MeshData {
 /// above it), whether it has an impostor and its cull distance.
 fn kinds() -> [(u16, MeshData, bool, f32); 5] {
     [
-        (CONIFER, boxed([-1.5, 0.0, -1.5], [1.5, 12.0, 1.5]), true, 0.0),
-        (BROADLEAF, boxed([-3.0, 0.0, -3.0], [3.0, 9.0, 3.0]), true, 0.0),
-        (BUSH, boxed([-1.0, 0.0, -1.0], [1.0, 1.5, 1.0]), false, 150.0),
+        (
+            CONIFER,
+            boxed([-1.5, 0.0, -1.5], [1.5, 12.0, 1.5]),
+            true,
+            0.0,
+        ),
+        (
+            BROADLEAF,
+            boxed([-3.0, 0.0, -3.0], [3.0, 9.0, 3.0]),
+            true,
+            0.0,
+        ),
+        (
+            BUSH,
+            boxed([-1.0, 0.0, -1.0], [1.0, 1.5, 1.0]),
+            false,
+            150.0,
+        ),
         (FERN, boxed([-0.5, 0.0, -0.5], [0.5, 0.6, 0.5]), false, 60.0),
-        (ROCK, boxed([-0.8, -0.2, -0.6], [0.8, 0.7, 0.6]), true, 900.0),
+        (
+            ROCK,
+            boxed([-0.8, -0.2, -0.6], [0.8, 0.7, 0.6]),
+            true,
+            900.0,
+        ),
     ]
 }
 
@@ -296,7 +316,13 @@ struct Expected {
     both: u64,
 }
 
-fn expected(rig: &Rig, forest: &ForestDense, cells: &[&FoliageCellData], view: &View, d: f32) -> Expected {
+fn expected(
+    rig: &Rig,
+    forest: &ForestDense,
+    cells: &[&FoliageCellData],
+    view: &View,
+    d: f32,
+) -> Expected {
     let origin = WorldPos::ORIGIN;
     let planes = view.view_proj(origin).frustum_planes();
     let inside = |c: Vec3, r: f32| {
@@ -319,7 +345,10 @@ fn expected(rig: &Rig, forest: &ForestDense, cells: &[&FoliageCellData], view: &
             (b.min.0.z + b.max.0.z) * 0.5,
         ));
         for i in &data.instances {
-            let Some(kind) = rig.kinds.get(usize::from(i.type_index)).and_then(Option::as_ref)
+            let Some(kind) = rig
+                .kinds
+                .get(usize::from(i.type_index))
+                .and_then(Option::as_ref)
             else {
                 continue;
             };
@@ -340,7 +369,11 @@ fn expected(rig: &Rig, forest: &ForestDense, cells: &[&FoliageCellData], view: &
             // at a frustum plane one can be in and the other out.
             let mut impostor_inside = false;
             if let (Some(imp), Some(range)) = (&kind.impostor, impostor_range) {
-                let c = Vec3::new(imp.bounds.center[0], imp.bounds.center[1], imp.bounds.center[2]);
+                let c = Vec3::new(
+                    imp.bounds.center[0],
+                    imp.bounds.center[1],
+                    imp.bounds.center[2],
+                );
                 let ic = position + rotation.rotate(c * s);
                 impostor_inside = inside(ic, imp.bounds.radius * s);
                 impostor = impostor_inside && range.in_range((ic - eye).length());
@@ -409,7 +442,11 @@ fn each_cell_spawns_one_batch_a_type_and_despawns_when_it_leaves() {
     assert_eq!(c.undrawn, 0);
     assert_eq!(c.spawn_failures, 0);
     assert_eq!(rig.r.scene().len() as usize, total);
-    assert_eq!(rig.culling.len(), total, "every instance has a draw distance");
+    assert_eq!(
+        rig.culling.len(),
+        total,
+        "every instance has a draw distance"
+    );
     assert_eq!(c.impostor_groups, groups as u64);
     let tree_count: usize = cells
         .iter()
@@ -476,7 +513,13 @@ fn a_replaced_list_is_drawn_afresh() {
 
 /// Draws the block from a corner looking across it with the impostor distance at `d`, and
 /// checks the frame against the CPU twin. Returns the twin's numbers.
-fn check_view(rig: &mut Rig, forest: &ForestDense, cells: &[FoliageCellData], view: &View, d: f32) -> Expected {
+fn check_view(
+    rig: &mut Rig,
+    forest: &ForestDense,
+    cells: &[FoliageCellData],
+    view: &View,
+    d: f32,
+) -> Expected {
     let refs: Vec<&FoliageCellData> = cells.iter().collect();
     let want = expected(rig, forest, &refs, view, d);
     let before = rig.impostors_drawn();
@@ -559,7 +602,13 @@ fn groups_wholly_inside_the_distance_are_skipped() {
     // In the middle of the block: the middle cell's groups are wholly inside 250 m.
     let [x0, z0] = forest.origin();
     let mid = forest.side_m() * 0.5;
-    let view = standing(forest, x0 + mid, z0 + mid, x0 + mid + 100.0, z0 + mid + 100.0);
+    let view = standing(
+        forest,
+        x0 + mid,
+        z0 + mid,
+        x0 + mid + 100.0,
+        z0 + mid + 100.0,
+    );
     rig.frame(&view);
     let c = rig.counters();
     assert!(c.groups_skipped > 0, "{c:?}");
@@ -597,24 +646,38 @@ fn forest_dense_whole_world() {
         rig.foliage().insert(data.clone());
     }
     let view = worst_view(&forest, SIZE, SIZE);
+    // The GPU scene grows in powers of two, 48 bytes a slot in its largest buffer: an adapter
+    // whose storage bindings are smaller (lavapipe's 128 MiB) spawns the world but cannot draw
+    // it (a renderer limit: Still open in TERR-18).
+    let binding = u64::from((total as u32).next_power_of_two()) * 48;
+    let limit = rig.r.device().caps().max_storage_buffer_binding_size;
     let started = std::time::Instant::now();
-    let s = rig.frame(&view);
+    rig.r.extract(&rig.world);
+    let frame = rig.r.render(&FrameInput {
+        views: std::slice::from_ref(&view),
+        time: 0.0,
+    });
     let spawned = started.elapsed();
     let c = rig.counters();
     println!(
         "forest_dense({FOREST_DENSE_CELLS_PER_SIDE}): {total} instances in {} cells, {} batches, \
-         {} impostor groups ({} placements, {} skipped); first frame {spawned:?}; cull {s:?}; \
-         impostors drawn {}",
-        c.cells,
-        c.batches,
-        c.impostor_groups,
-        c.impostor_placements,
-        c.groups_skipped,
-        rig.impostors_drawn()
+         {} impostor groups ({} placements, {} skipped); first frame {spawned:?}",
+        c.cells, c.batches, c.impostor_groups, c.impostor_placements, c.groups_skipped,
     );
     assert!(total >= 2_000_000, "{total}");
     assert_eq!(c.instances as usize, total);
+    assert_eq!(rig.r.scene().len() as usize, total);
     assert_eq!(c.spawn_failures, 0);
+    if binding > limit {
+        println!(
+            "not drawn: the scene needs a {binding}-byte storage binding, the adapter allows {limit}"
+        );
+        assert!(frame.is_err());
+        return;
+    }
+    frame.expect("frame");
+    let s = rig.stats.read(rig.r.device(), view.id).expect("stats");
+    println!("cull {s:?}; impostors drawn {}", rig.impostors_drawn());
     assert!(s.visible > 0 && s.draws <= 5 * 3, "{s:?}");
 }
 
@@ -630,7 +693,10 @@ fn bench_forest_dense() {
     };
     let info = device.info();
     if info.is_software() {
-        println!("{NAME}: not measured: {} is a software rasteriser", info.name);
+        println!(
+            "{NAME}: not measured: {} is a software rasteriser",
+            info.name
+        );
         return;
     }
     if device.caps().timestamp_period_ns <= 0.0 || !device.caps().timestamps_in_encoders {

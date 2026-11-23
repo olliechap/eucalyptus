@@ -241,10 +241,8 @@ impl FoliageInstances {
     /// Makes a cell's instances resident and returns the list they replaced, if any.
     pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData> {
         self.total += data.instances.len();
-        self.generations.insert(
-            data.cell,
-            NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
-        );
+        self.generations
+            .insert(data.cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
         let replaced = self.cells.insert(data.cell, data);
         if let Some(old) = &replaced {
             self.total -= old.instances.len();

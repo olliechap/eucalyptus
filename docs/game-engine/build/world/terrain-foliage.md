@@ -1678,7 +1678,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | doing |
+| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | review |
 
 **Goal.** The trees, bushes and rocks TERR-08 cooks are drawn. While a leaf cell is active,
 each of its foliage types is one `InstanceBatch` in the GPU scene (GEOM-15: one instanced draw
@@ -1851,6 +1851,54 @@ the impostors on hardware; nothing recorded on a software rasteriser).
 costs CPU per instance per frame except the impostor feature's placement cull, which the
 group skip bounds. No new crate or third-party dependency; one protected layer edge. The
 shared crate `euc_terrain` gains no renderer type.
+
+**Built (review).** As above. On lavapipe the 3 × 3 block from its corner, with the impostor
+distance at 100 m, draws 1,400 instances as meshes and 510 as impostors, the GPU's counts equal
+to the CPU twin's, none drawn as both and none in range left out; at 200 m and 4,000 m the switch
+moves as the setting says. `forest_dense(16)` spawns 2,138,724 instances in 256 cells as 1,262
+batches and 750 impostor groups (27,350 tree and rock placements; ferns and bushes have no
+impostor in the test table) in 2.4 s of the first frame in release; lavapipe cannot then draw
+it (see Still open).
+Provisional on: TERR-08, GEOM-16 and GEOM-22 (review). Choices the specs leave open, made here
+for a person to confirm:
+- **Per-instance switch, not per cell.** The outline's per-cell switch leaves a gap in cells that
+  straddle the distance; the batch's `max_distance` (GPU) and an `ImpostorRange` on the group
+  (CPU, per placement, from the same bounds' centre) hand each instance over at one distance with
+  no per-frame CPU work on the mesh side and no rewrite of the cull table. It needs an impostor
+  baked from the type's LOD-0 mesh, so both centres are that mesh's box centre.
+- **Shadows.** Shadow views test no distance (GEOM-15), so a casting type's mesh casts at every
+  distance and its impostor groups cast nothing (`ImpostorRange::shadows` off); `ShadowMode::Near`
+  casts as `All` until shadow views can test a distance.
+- **Geometry additions** are small and generic: `ImpostorRange` and `Impostors::set_range`, and
+  `Impostors::scoped` so foliage's group keys (`type << 54 | cell`, at most 1,024 drawn types)
+  never meet world partition's HLOD keys in the one table an `ImpostorFeature` draws.
+- **The mirror** compares cells and `FoliageInstances::generation` (new, a process-wide
+  counter), so a replaced list (TERR-10's felled trees later) is respawned whole.
+- **The feature adds no pass**: geometry's cull and impostor features draw what it places, so
+  the budget's cost is theirs. `bench_forest_dense` sums the GPU time of `geometry.cull`,
+  `geometry.cull_late`, `renderer.gbuffer`, `renderer.gbuffer_late` and `geometry.impostors` at
+  2560 × 1440 from the middle of the world looking along its diagonal; the budget row now names
+  it and its baseline is in `verify/baselines/reference/euc_terrain.json`.
+
+Still open:
+- Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
+  (protected; both module specs name it).
+- Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
+  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing.
+- The GPU scene cannot hold 2.1M instances on an adapter whose storage bindings stop at 128 MiB
+  (lavapipe): it grows in powers of two to 4M slots, 192 MiB in its 48-byte buffer. Rendering's
+  to decide (bindings split, or capacity not rounded to a power of two); reference GPUs allow
+  more.
+- The impostor placements are culled on the CPU each view (GEOM-23), and a change to the cull
+  table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a cell streaming in costs a
+  full rewrite of a 2M-slot table. GEOM-24 replaces the CPU range with the GPU switch and a
+  cross-fade.
+- `foliage.instances_visible` (the budget's visible-instance metric) is the cull's
+  `CullStats::visible`, read back by tests and tools; no counter of the feature's carries it.
+- Not built: wind, interaction and removal (TERR-09, TERR-10), the asset processors that would
+  bind a type's mesh and impostor from files, and handing far trees on to the cell HLOD.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not
+  updated. cargo-deny and Miri are not installed here.
 
 ## Module rules for implementers
 

@@ -161,6 +161,7 @@
             cost: [Gpu],
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "foliage.interaction_window_m",
