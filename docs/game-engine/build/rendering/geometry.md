@@ -915,7 +915,7 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-14 | todo |
+| P4 | M | GEOM-14 | review |
 
 **Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
 ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
@@ -928,6 +928,45 @@ the 0.02 branch in `cluster_quality.rs`.
 distance.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (quality gate).
+
+**Built (review).** The cause is the gate's test mesh, not the builder or the cut rule: the
+rock was a `SourceMesh` with positions and uvs and no normals, so the builder's normal-aware
+error (`ClusterBuildSettings::normal_weight`, 0.5 by default, which the cook step uses with
+every cooked mesh's normals) was off, and the gate measured a hierarchy simplified by position
+alone. A one-pixel geometric error does not bound shading: the rock's finest lumps (5 mm high,
+about 5 cm across) are under a pixel of position at 2.5 m but tilt the normal by up to 0.6 rad,
+so a position-only cut flattens what the light shows. `tests/cluster_quality.rs` now gives the
+rock smooth normals (area-weighted over each position, so the uv seam's two copies share one, as
+an importer computes them) and draws both meshes with the cluster mesh's normals; the 0.02 branch
+is gone and 0.01 holds at every distance. Measured on lavapipe (FLIP mean; triangles of the
+cut):
+
+| | 2.5 m | 6 m | 15 m |
+|---|---|---|---|
+| before: no normals, one-pixel cut | 0.0169 (10,179) | 0.0041 (2,388) | 0.0008 (596) |
+| no normals, half-pixel cut | 0.0133 (18,855) | 0.0037 (4,783) | 0.0008 (1,194) |
+| no normals, cut's own normals | 0.0168 | 0.0040 | 0.0008 |
+| no normals, the rock without its finest lumps | 0.0068 | 0.0027 | 0.0008 |
+| **normals, weight 0.5 (the default), one-pixel cut** | **0.0089 (19,178)** | **0.0023 (9,579)** | **0.0006 (2,389)** |
+| normals, weight 1 | 0.0067 (30,354) | 0.0018 | 0.0005 |
+| normals, weight 2 | 0.0048 (38,372) | 0.0012 | 0.0003 |
+
+So "normals per cluster level" (recomputing each cut's normals) changes nothing, the threshold is
+not the lever (a half-pixel cut keeps as many triangles as the normal-aware cut and is still over),
+and the finest lumps alone are most of the gap. The normal-aware cut spends about twice the
+triangles at 2.5 m, and four times at 15 m, which is the cost of keeping what shading shows. Two
+facts the measurement corrected: the renders are deterministic frame to frame (the same mesh
+drawn three times gives FLIP 0 at every distance), and at 2.5 m the rock covers 12% of the view,
+not all of it; the mean is over the whole frame, so per covered pixel the error is larger, and
+more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
+- Provisional on: GEOM-14 (done).
+- Choices: the gate's mesh carries normals because the cook gives the builder normals for every
+  mesh; the bound, the distances, the framing and the builder's default weight are unchanged
+  (the default already passes, by 11% at 2.5 m on lavapipe).
+- Still open: whether the gate should count covered pixels only (a framing change, for a
+  person): by that measure no cut here is within 0.01 at any distance. A mesh imported without
+  normals is built by position alone and its cuts are worse; the importers compute normals.
+- Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
 
 ## Module rules for implementers
 
