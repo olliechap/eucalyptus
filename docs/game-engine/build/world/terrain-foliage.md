@@ -2418,17 +2418,177 @@ software rasteriser and measures nothing here.
   whether the check should accept readers in other modules or a gameplay crate should read it.
 - Still open: meshes, the grass material and shadows (TERR-21).
 
-### TERR-21 Ground cover meshes, a grass material and shadows
+### TERR-21 Ground cover drawn by a foliage material, with shadows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-19 | todo |
+| P4 | M | TERR-19, MAT-10 | in_progress |
 
-**Scope.** Split from TERR-19. Ground-cover types drawn as meshes (flowers, small stones) from
-the GPU instance lists through geometry; the tuft shading as a material (a foliage domain or a
-grass card material in `euc_materials`; say loudly if every material module's hash changes);
-shadows from near ground cover (types with `ShadowMode::Near` or `All`), once a shadow view over
-foliage no longer crashes lavapipe (being investigated with REND-14), so it can be tested here.
+**Goal.** Ground cover is shaded by a material, and near ground cover casts shadows. The tufts
+TERR-09 draws are no longer shaded by a fixed fragment of the feature's own: a new staged material
+domain, **Foliage**, shades one point of a blade, card or leaf whose vertices a caller's stage
+makes, writes the G-buffer, cuts by an alpha mask and draws the same cut into shadow depth. The
+ground-cover feature registers its tuft stage with the material runtime and draws with a
+Foliage-domain material (`standard.foliage`, the tufts' look of TERR-09, by default). Types whose
+`ShadowMode` is `Near` cast within `foliage.groundcover_shadow_distance_m` of the camera, `All`
+out to their cull distance, `None` never; shadow views draw exactly the tufts the main view draws
+there (the same fade, measured from the main view). What grows stays TERR-09's integer scatter:
+the determinism gate's checksum does not change.
 
-**Spec.** Task slicing step 10; What to build 8, 10 and 18; Everything needed (grass card
-shaders).
+This WP was the outline "Ground cover meshes, a grass material and shadows" (split from
+TERR-19). It is split again (expanded at P4 against the code after TERR-19, GEOM-27 and MAT-16):
+- **TERR-21** (this): the Foliage domain in `euc_materials`, the tufts drawn through it, and
+  ground-cover shadows.
+- **TERR-22**: ground-cover types drawn as meshes (flowers, small stones). It needs the
+  scatter's instances sorted by type (compaction into per-type indirect draws) and a mesh stage
+  of the Foliage domain; it is its own reviewable piece.
+
+**Read first.** Module spec: What to build 8, 10 and 18, "Foliage and scatter" (ground cover),
+`ShadowMode`, the shadow budget row ("Shadow passes share (terrain + foliage)"), "Everything
+needed" (grass card shaders). TERR-09 and TERR-19 above (the scatter, the tuft draw, the
+determinism gate). Materials module spec: "Material domains", the terrain domain (MAT-10) and
+volume domain (MAT-16) implementation status, the shading-model registry. Materials build spec:
+MAT-10 and MAT-16 (the staged-domain pattern: a caller's stage, one pipeline a module and stage,
+a standard material while a pipeline compiles, the cook's records). `euc_materials`:
+`terrain.rs`, `volume.rs`, `runtime.rs` (`add_terrain_stage`, `terrain_draw`, `manifest_for`,
+`PsoCook`), `compile.rs` (`domain_reads`, `fragment_entry`), `shader.rs`
+(`TERRAIN_TEMPLATE_WGSL`, `terrain_pipeline`). `euc_terrain_render`'s `ground_cover.rs` and
+`feature.rs` (the terrain's shadow pass). GEOM-27 (a lavapipe JIT fault on uniform loads in a
+branch no lane takes): new shaders read their uniforms before any branch or early return.
+
+**Change.**
+- `euc_materials`: `MaterialDomain::Foliage` (`graph.rs`: built, drawn, deferred-like, staged);
+  `src/foliage.rs` (new: `FoliageStage`, `FoliageStageId`, `FoliagePass`, `FoliageDraw`,
+  `foliage_module`); `FOLIAGE_TEMPLATE_WGSL` and `foliage_pipeline` (`shader.rs`); the Foliage
+  fragment entries and the outputs it reads (`compile.rs`); `standard.foliage` (`material.rs`);
+  `add_foliage_stage`, `foliage_stage`, `foliage_draw`, the counters and the PSO manifest
+  (`runtime.rs`), `PsoCook::add_foliage_stage`; the library's standard set and labels
+  (`library.rs`); the prewarm gate counts foliage fallbacks (`pso.rs`); `lib.rs` exports.
+  Foliage permutations count against `mat.surface_permutation_budget`, as translucent ones do:
+  no new materials setting. No other domain's template changes, so **no other module's hash
+  changes** (a test holds the standard opaque module's text as it was).
+- `euc_terrain_render` (`src/ground_cover.rs`): the tuft stage (`ground_cover_stage`, the
+  feature's vertex WGSL rewritten as the stage's two vertex entries), the feature takes the
+  material runtime, `GroundCoverHandle::set_material`, the shadow pass, the shadow distance
+  setting, `GroundCoverTypeDraw::shadows`, counters `ground_cover.shadow_drawn` and
+  `ground_cover.fallback`; `tests/ground_cover.rs`.
+- `terrain-foliage.settings.ron`: `foliage.groundcover_shadow_distance_m` (new, live).
+- No new crate, no crate edge (`euc_terrain_render` already depends on `euc_materials`), no
+  `layers.ron` change. Nothing in `euc_terrain` changes, so the scatter and its checksum stay.
+
+**API.**
+
+```rust
+// euc_materials
+pub enum MaterialDomain { /* … */ Foliage /* , Custom(u8) */ }
+pub const STANDARD_FOLIAGE: &str = "standard.foliage";
+pub fn standard_foliage_material() -> Material;      // base colour = vertex colour × factor
+pub const FOLIAGE_TEMPLATE_WGSL: &str;               // FoliageVarying, the G-buffer write
+pub struct FoliageStage {
+    pub name: String,                // [a-z0-9_]{1,32}
+    pub wgsl: String,                // groups 1 and 2 only; vertex entries return FoliageVarying
+    pub vertex_entry: String,
+    pub shadow_vertex_entry: Option<String>,   // None: `vertex_entry` in shadow views too
+    pub layout: BindGroupLayoutDesc,           // group 1: the stage's data
+    pub inputs_layout: BindGroupLayoutDesc,    // group 2: what it reads besides (wind, …)
+    pub topology: PrimitiveTopology,
+    pub vertex_buffers: Vec<VertexBufferLayout>,
+}
+pub struct FoliageStageId(pub u32);
+pub enum FoliagePass { GBuffer, Shadow }
+pub struct FoliageDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup, pub fallback: bool }
+pub fn foliage_module(compiled: &CompiledGraph, stage: &FoliageStage) -> (String, ContentHash);
+pub fn foliage_pipeline(label: &str, compiled: &CompiledGraph, stage: &FoliageStage,
+                        pass: FoliagePass, scene: &SceneLayouts) -> PsoRecord;
+impl MaterialRuntime {
+    pub fn add_foliage_stage(&mut self, stage: FoliageStage) -> Result<FoliageStageId, MaterialError>;
+    pub fn foliage_stage(&self, name: &str) -> Option<FoliageStageId>;
+    pub fn foliage_draw(&mut self, material: Option<MaterialId>, stage: FoliageStageId,
+                        pass: FoliagePass) -> Option<FoliageDraw>;
+}
+impl PsoCook { pub fn add_foliage_stage(&mut self, stage: FoliageStage) -> Result<(), MaterialError>; }
+// MaterialCounters gains foliage_stages and foliage_fallback.
+
+// euc_terrain_render
+pub const GROUND_COVER_STAGE: &str = "ground_cover";
+pub const GROUND_COVER_SHADOW_PASS: &str = "foliage.ground_cover_shadow";
+pub const GROUND_COVER_SHADOW_DISTANCE: &str = "foliage.groundcover_shadow_distance_m";
+pub const DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M: f32 = 30.0;
+pub fn ground_cover_stage() -> FoliageStage;
+pub struct GroundCoverTypeDraw { /* … */ pub shadows: ShadowMode }
+impl GroundCoverFeature {
+    pub fn new(runtime: SharedRuntime, grid: GridDesc, rules: GroundCoverRules,
+               draw: Vec<Option<GroundCoverTypeDraw>>) -> Result<Self, TerrainError>;
+    pub fn shadow_distance_m(&self) -> f32;
+}
+impl GroundCoverHandle { pub fn set_material(&self, material: Option<MaterialId>);
+                         pub fn material(&self) -> Option<MaterialId>; }
+pub fn ground_cover_shadow_reach(draw: &GroundCoverTypeDraw, distance_m: f32,
+                                 shadow_distance_m: f32) -> f32;   // 0: casts nothing
+```
+
+**Steps.**
+1. **The domain.** A Foliage material's `evaluate_material(s)` sees the stage's varyings: `s.uv`
+   (across the blade 0 to 1, tip at v 0), `s.color` (`material.vertex_color`: the plant's colour
+   from its stage), `s.normal`, `s.world_position`, `s.time`. It reads base colour, normal,
+   roughness, metallic, emissive, occlusion, `opacity_mask` and `alpha_cutoff`. The module's
+   `fs_material_foliage` builds the surface with screen differences taken before any branch,
+   cuts where the mask is below the cutoff and writes the G-buffer (no GPU-scene instance: ids 0,
+   the graph's shading model in the model word, so a registered foliage model can come later);
+   `fs_material_foliage_depth` cuts the same way and writes only depth. Both are drawn with no
+   culling; a back face mirrors the normal across the vertical, as the tufts did.
+2. **Pipelines.** Each Foliage module gets two pipelines a stage: `materials.<m>.foliage.<stage>`
+   (G-buffer targets, reverse-Z depth) and `materials.<m>.foliage_shadow.<stage>` (depth only,
+   the stage's shadow entry). `standard.foliage` is compiled with each stage, blocking, and draws
+   while a module compiles (`mat.uber_fallback`); the cook writes the same records.
+3. **The tuft stage.** The feature's vertex shader becomes the stage: group 1 the instances,
+   chunk origins, type table and draw uniform; group 2 the wind volume. It reads every uniform
+   before its first branch (GEOM-27). The fade and drop-out are measured from the main view's eye
+   (in the draw uniform), so a shadow view draws exactly the tufts the camera sees; the shadow
+   entry also hides a tuft past its type's shadow reach.
+4. **Shadows.** A type's reach is 0 for `ShadowMode::None`, `min(cull, shadow distance)` for
+   `Near` and its cull distance for `All`. In each shadow view the feature draws the chunks within
+   the largest reach of the main eye that the view's frustum touches, one `draw_indirect` each,
+   into `shadow.depth` after the terrain. `foliage.groundcover_shadow_distance_m` (0 to 250,
+   default 30) sets `Near`'s distance.
+5. **The material.** `GroundCoverHandle::set_material` picks a Foliage-domain instance for all
+   ground cover; `None` is `standard.foliage`. A material in another domain is not drawn
+   (counted as a fallback-less miss, nothing drawn).
+
+**Tests.** `euc_materials` unit: `the_standard_foliage_material_compiles_to_gbuffer_and_depth_entries`,
+`foliage_reads_the_surface_outputs_and_the_mask`, `vertex_colour_reads_the_stage_in_foliage`,
+`a_foliage_stage_is_checked`, `foliage_permutations_count_twice_a_stage_against_the_surface_budget`,
+`the_prewarm_gate_counts_a_foliage_fallback`, `the_cook_holds_foliage_records_for_each_stage`, and
+`other_modules_hash_as_before` (the standard opaque module's hash held as a constant).
+`euc_terrain_render` unit: `the_shadow_reach_follows_the_mode_the_cull_and_the_setting`,
+`the_stage_reads_its_uniforms_before_branching`. GPU (any adapter, numbers):
+`the_grass_material_shades_the_ground_cover` (a red Foliage material turns the grass red; the
+standard one draws the TERR-09 colours), `an_alpha_cut_material_draws_and_casts_nothing`,
+`ground_cover_casts_shadows_where_its_tufts_stand` (a shadow view from above: covered texels
+against the CPU scatter's tuft roots), `near_shadows_end_at_the_shadow_distance` (and `None`
+casts nothing). The existing ground-cover tests pass unchanged in what they assert, and the
+determinism gate's checksum is unchanged.
+
+**Settings.** `foliage.groundcover_shadow_distance_m` (new, live). No materials setting.
+
+**Done when.** `cargo test -p euc_materials -p euc_terrain -p euc_terrain_render`;
+`cargo run -p xtask -- ci`.
+
+**Review.** No other material module's hash changes (cooked PSO payloads stay valid); if one did,
+this would say so loudly. Shaders read uniforms before branching. What grows is unchanged (the
+checksum). Shadows are drawing only: they never change the set.
+
+**Spec.** Task slicing step 10; What to build 8, 10 and 18; Everything needed (grass card shaders).
+
+### TERR-22 Ground cover drawn as meshes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-21 | todo |
+
+**Scope.** Split from TERR-21. Ground-cover types drawn as meshes (flowers, small stones): the
+scatter's instances compacted by type into per-type indirect draws, a mesh vertex stage of the
+Foliage domain reading a type's mesh (one LOD, from geometry or a mesh handed in as data), and a
+material per type. The tufts and the integer scatter stay as they are.
+
+**Spec.** Task slicing step 10; What to build 8 and 10.
