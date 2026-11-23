@@ -5,7 +5,7 @@ use euc_diagnostics::DebugDraw;
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_terrain::{
     draw_tiles, DebugGrid, FoliageInstances, FoliagePlacement, SplineRoad, Terrain,
-    TerrainDebugView, TerrainLayerId,
+    TerrainDataView, TerrainLayerId,
 };
 use euc_terrain_cook::forest::{forest_document, FOREST_MEADOW, FOREST_ROAD, FOREST_ROCK};
 use euc_terrain_cook::{
@@ -364,7 +364,7 @@ fn holes_are_cut_and_filled() {
     assert!(terrain.sample(WorldPos(DVec3::new(x, 0.0, z))).hole);
     let grid = DebugGrid::over([x - 8.0, z - 8.0], [x + 8.0, z + 8.0], 1.0).unwrap();
     let mut values = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Holes, &grid, None, &mut values);
+    terrain.debug_grid(TerrainDataView::Holes, &grid, None, &mut values);
     let holes = values.iter().filter(|v| **v == 1.0).count();
     // A 3 m brush cuts about π·3² ≈ 28 quads of 1 m².
     assert!((20..=40).contains(&holes), "{holes}");
@@ -504,7 +504,7 @@ fn foliage_edits_cook_the_same_as_a_whole_world_cook_and_undo() {
     let grid = DebugGrid::over(zone.min, zone.max, 10.0).unwrap();
     let mut values = Vec::new();
     terrain.debug_grid(
-        TerrainDebugView::Density(None),
+        TerrainDataView::Density(None),
         &grid,
         Some(&foliage),
         &mut values,
@@ -537,7 +537,7 @@ fn debug_views_read_the_cooked_ground() {
     let grid = DebugGrid::over([-64.0, 0.0], [256.0, 256.0], 8.0).unwrap();
     assert_eq!((grid.columns, grid.rows), (40, 32));
     let mut heights = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Height, &grid, None, &mut heights);
+    terrain.debug_grid(TerrainDataView::Height, &grid, None, &mut heights);
     assert_eq!(heights.len(), grid.len());
     for row in 0..grid.rows {
         for column in 0..grid.columns {
@@ -554,7 +554,7 @@ fn debug_views_read_the_cooked_ground() {
     // Weights: where the road runs, the road layer is heavy; layers read 0 to 1.
     let mut weights = Vec::new();
     terrain.debug_grid(
-        TerrainDebugView::Weight(FOREST_ROAD),
+        TerrainDataView::Weight(FOREST_ROAD),
         &grid,
         None,
         &mut weights,
@@ -565,10 +565,10 @@ fn debug_views_read_the_cooked_ground() {
         .all(|v| (0.0..=1.0).contains(v)));
     assert!(weights.iter().any(|v| *v > 0.9));
     let mut layers = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Layer, &grid, None, &mut layers);
+    terrain.debug_grid(TerrainDataView::Layer, &grid, None, &mut layers);
     assert!(layers.contains(&f32::from(FOREST_ROAD.0)));
     let mut slopes = Vec::new();
-    terrain.debug_grid(TerrainDebugView::Slope, &grid, None, &mut slopes);
+    terrain.debug_grid(TerrainDataView::Slope, &grid, None, &mut slopes);
     assert!(slopes
         .iter()
         .filter(|v| !v.is_nan())
@@ -577,7 +577,7 @@ fn debug_views_read_the_cooked_ground() {
     let whole = DebugGrid::over([0.0, 0.0], [256.0, 256.0], 64.0).unwrap();
     let mut density = Vec::new();
     terrain.debug_grid(
-        TerrainDebugView::Density(None),
+        TerrainDataView::Density(None),
         &whole,
         Some(&foliage),
         &mut density,

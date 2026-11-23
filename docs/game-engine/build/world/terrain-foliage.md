@@ -1768,7 +1768,7 @@ debug views as data plus `DebugDraw` lines.
   `forest_dense` is that document cooked), `src/lib.rs` (`TerrainCookError::BadEdit` and
   `EditLogDecode`), `Cargo.toml` (the `tools` feature, `euc_diagnostics`),
   `tests/edit.rs` and `tests/agent_surface.rs` (new).
-- `euc_terrain`: `src/debug.rs` (new: `TerrainDebugView`, `DebugGrid`,
+- `euc_terrain`: `src/debug.rs` (new: `TerrainDataView`, `DebugGrid`,
   `Terrain::debug_grid`, `draw_tiles`), `Cargo.toml` (`euc_diagnostics`).
 - `euc_engine_mcp`: the registration and `tests/terrain.rs` (new); `euc_engine_mcp_client`:
   `catalogue.json`. `docs/agents.md`.
@@ -1809,7 +1809,7 @@ pub fn install_document(world: &mut World, document: TerrainDocument) -> Result<
 pub const TERRAIN_INVARIANTS: [&str; 7];
 
 // euc_terrain
-pub enum TerrainDebugView { Height, Slope, Layer, Weight(TerrainLayerId), Surface, Holes,
+pub enum TerrainDataView { Height, Slope, Layer, Weight(TerrainLayerId), Surface, Holes,
                             Density(Option<u16>) }
 pub struct DebugGrid { pub min: [f64; 2], pub spacing_m: f64, pub columns: u32, pub rows: u32 }
 impl Terrain { pub fn debug_grid(&self, view, grid: &DebugGrid,
@@ -1883,7 +1883,8 @@ Choices made here:
   Nothing touches project files until source tiles live on disk (TERR-20). Foliage tools are
   `terrain_foliage_*` in one namespace: they share the document's history.
 - **Debug views read cooked data**, so a server or a headless session has them; the level view
-  of the drawn terrain stays the render feature's. Values come on a grid of up to 65,536 points
+  of the drawn terrain stays the render feature's (its `TerrainDebugView`; these are
+  `TerrainDataView`). Values come on a grid of up to 65,536 points
   (4,096 through the tool); lines are `DebugDraw` lines in metres from an origin.
 - **The region cook takes the sources within two cells**, applies every road to that copy and
   cooks the stale cells: the same bytes as the whole cook, which a test holds through strokes

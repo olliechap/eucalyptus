@@ -48,7 +48,7 @@ mod terrain;
 mod tile;
 mod types;
 
-pub use debug::{draw_tiles, DebugGrid, TerrainDebugView, MAX_DEBUG_GRID_POINTS};
+pub use debug::{draw_tiles, DebugGrid, TerrainDataView, MAX_DEBUG_GRID_POINTS};
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,

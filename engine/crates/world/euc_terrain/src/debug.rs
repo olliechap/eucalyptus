@@ -14,7 +14,7 @@ pub const MAX_DEBUG_GRID_POINTS: usize = 65_536;
 
 /// What a debug grid shows at each point.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TerrainDebugView {
+pub enum TerrainDataView {
     /// The ground's height in metres.
     Height,
     /// The slope of the triangle under the point, in degrees from flat.
@@ -87,13 +87,13 @@ impl Terrain {
     /// none). `Density` reads `foliage` and is 0 without it.
     pub fn debug_grid(
         &self,
-        view: TerrainDebugView,
+        view: TerrainDataView,
         grid: &DebugGrid,
         foliage: Option<&FoliageInstances>,
         out: &mut Vec<f32>,
     ) {
         out.clear();
-        if let TerrainDebugView::Density(type_index) = view {
+        if let TerrainDataView::Density(type_index) = view {
             self.density(grid, foliage, type_index, out);
             return;
         }
@@ -107,19 +107,17 @@ impl Terrain {
                     f32::NAN
                 } else {
                     match view {
-                        TerrainDebugView::Height => sample.height_m as f32,
-                        TerrainDebugView::Slope => {
+                        TerrainDataView::Height => sample.height_m as f32,
+                        TerrainDataView::Slope => {
                             sample.normal.y.clamp(-1.0, 1.0).acos().to_degrees()
                         }
-                        TerrainDebugView::Layer => {
-                            sample.layer.map_or(f32::NAN, |l| f32::from(l.0))
-                        }
-                        TerrainDebugView::Weight(layer) => self.weight_at(pos, layer),
-                        TerrainDebugView::Surface => {
+                        TerrainDataView::Layer => sample.layer.map_or(f32::NAN, |l| f32::from(l.0)),
+                        TerrainDataView::Weight(layer) => self.weight_at(pos, layer),
+                        TerrainDataView::Surface => {
                             self.surface_at(pos).map_or(f32::NAN, f32::from)
                         }
-                        TerrainDebugView::Holes => f32::from(u8::from(sample.hole)),
-                        TerrainDebugView::Density(_) => 0.0,
+                        TerrainDataView::Holes => f32::from(u8::from(sample.hole)),
+                        TerrainDataView::Density(_) => 0.0,
                     }
                 };
                 out.push(value);

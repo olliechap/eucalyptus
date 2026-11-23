@@ -21,7 +21,7 @@ use euc_ecs::{Resource, World};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_terrain::{
     draw_tiles, DebugGrid, FoliageInstances, FoliagePlacement, LaneDesc, LaneDirection, LaneKind,
-    RoadProfile, SamplePrecision, SplineKind, SplinePoint, SplineRoad, Terrain, TerrainDebugView,
+    RoadProfile, SamplePrecision, SplineKind, SplinePoint, SplineRoad, Terrain, TerrainDataView,
     TerrainLayerId,
 };
 use euc_world::CellId;
@@ -706,13 +706,13 @@ fn debug_view(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolErro
             .ok_or_else(|| ToolError::invalid("/spacing_m", "expected 0.25 to 1024"))?,
     };
     let view = match args.required_str("view")? {
-        "height" => TerrainDebugView::Height,
-        "slope" => TerrainDebugView::Slope,
-        "layer" => TerrainDebugView::Layer,
-        "weight" => TerrainDebugView::Weight(layer_id(args.get("layer"), "/layer")?),
-        "surface" => TerrainDebugView::Surface,
-        "holes" => TerrainDebugView::Holes,
-        "density" => TerrainDebugView::Density(match args.get("type") {
+        "height" => TerrainDataView::Height,
+        "slope" => TerrainDataView::Slope,
+        "layer" => TerrainDataView::Layer,
+        "weight" => TerrainDataView::Weight(layer_id(args.get("layer"), "/layer")?),
+        "surface" => TerrainDataView::Surface,
+        "holes" => TerrainDataView::Holes,
+        "density" => TerrainDataView::Density(match args.get("type") {
             None => None,
             Some(v) => Some(
                 v.as_u64()
