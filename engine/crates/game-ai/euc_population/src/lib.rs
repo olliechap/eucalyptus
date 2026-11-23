@@ -23,10 +23,15 @@
 //! and [`population_tick`] (run by the [`PopulationPlugin`]) applies it, spawning entities with
 //! a [`PopulationMember`] through the game's [`MemberHooks`].
 //!
+//! POP-05 is the `pop_*` agent surface ([`PopSurface`], feature `tools`): a generated city in
+//! a headless session, density per spawn tile and as heatmaps, the store and its tiers.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
 mod agent;
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod capacity;
 mod density;
 mod district;
@@ -45,6 +50,10 @@ mod virtual_sim;
 
 pub use agent::{
     agent_seed, ActivityRef, AgentId, PopTier, RouteId, VirtualAgent, VirtualFlags, VirtualMotion,
+};
+#[cfg(feature = "tools")]
+pub use agent_surface::{
+    PopSurface, MAX_CITY_CELLS, MAX_HEATMAP_TILES, MAX_SETUP_AGENTS, POP_INVARIANTS,
 };
 pub use capacity::{CapacityMap, CellCapacity, SpawnTile, TileCapacity, SPAWN_TILES_PER_CELL_SIDE};
 pub use density::{

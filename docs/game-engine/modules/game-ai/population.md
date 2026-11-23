@@ -94,7 +94,23 @@ across tiers; zero flips inside the band; spawns out of view and past the minimu
 view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
 density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
 
-**Still to do.** Everything that spawns or simulates: traffic (POP-02), density spawning (POP-11), the agent surface (POP-05), pedestrians, dispatch,
+**Built, in review (agent surface, POP-05).** `PopSurface` (feature `tools`, registered by
+`euc_engine_mcp`) puts population behind `pop_*` tools over a host's headless sessions.
+`pop_setup` generates a city in a session: 128 m leaf cells around the origin painted with
+districts in square rings (the engine's four test profiles, or a game's profiles and district
+table as RON), spawn capacity per district, virtual agents spread over it that wander from
+errand to errand, and a `population.tick` system that runs `population_tick` on the session's
+ticks; a host that installed population itself takes the same tools. Reads (`world.read`):
+`pop_stats` (agents by tier and kind, the last tick's numbers, rules, sources, the density
+targets around them), `pop_density` (one spawn tile's district, capacity, target, actual and
+error), `pop_heatmap` (one value per tile over up to 128 × 128 tiles for eleven layers:
+targets, counts, live members, error, district, capacity; a grey PNG on request), `pop_agent`
+and `pop_agents`. Writes (`world.write`): `pop_set_sources`, `pop_spawn`, and `pop_set_clock`,
+the spec's test-only density clock. Density reads use the pinned clock, else the session's
+`WorldClock` and the weather at the point. Not built: `pop.budget` (no `SpawnBudget` or CPU
+timing yet), `pop.override` and `pop.clear_override` (POP-08), `pop.incident` (POP-07).
+
+**Still to do.** Everything that spawns or simulates: traffic (POP-02), density spawning (POP-11), pedestrians, dispatch,
 schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.

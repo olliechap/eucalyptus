@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review); tiers (POP-04, review) |
+| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, review); tiers (POP-04, review); agent surface (POP-05, review) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,7 +18,8 @@ partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload 
 (review): records for every member without an entity, stepped at 1 Hz near a source and
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (review): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. The other
+dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. The `pop_*` agent surface is POP-05 (review): a generated city in a
+headless session, density per tile and heatmaps. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
 ## Work packages
@@ -778,11 +779,133 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-04 | todo |
+| P4 | S | POP-04 | review |
 
-**Scope.** `population.*` tools and density heatmaps.
+**Goal.** An agent can put population in a headless session, drive it and read it, with no
+renderer and no game: a generated city of districts and virtual agents, sources that bring
+agents alive and send them back, and the density field's targets against what is actually
+there, per spawn tile and as a heatmap (a grid of values per tile, a PNG on request). The
+tools follow the `env_*` (WTHR-08) and `world_*` (WPART-21) surfaces: a module-owned surface
+over a host's sessions behind a `tools` feature, registered by `euc_engine_mcp`.
 
-**Spec.** Task slicing step 9.
+**Read first.** Module spec: "Agent surface", What to build items 3 and 22, "Density and
+spawning", "Fidelity tiers", Invariants. This build spec's POP-01, POP-03, POP-04 and POP-10
+(what exists). `euc_weather/src/agent_surface.rs` and its tests (the pattern for a surface
+over sessions), `euc_world_cook/src/agent_surface.rs` (a generated world in a session),
+`euc_agent_surface` (`AgentSurface`, `ToolDesc`, `session`, `Image`, `check_contract`),
+`euc_population`'s `plugin.rs`, `density.rs`, `store.rs` and `tiers.rs`, and the catalogue
+command in `euc_engine_mcp_client`.
+
+**Change.**
+- `euc_population`: `src/agent_surface.rs` (new, feature `tools`), `src/lib.rs`, `Cargo.toml`
+  (the `tools` feature with optional `euc_agent_surface` and `serde_json`; both as dev
+  dependencies; the `agent_surface` test needs the feature), `tests/agent_surface.rs` (new),
+  `AGENT.md`.
+- `euc_engine_mcp`: `Cargo.toml`, the registration in `src/lib.rs`, `tests/pop.rs` (new).
+  `euc_engine_mcp_client`: `catalogue.json`. `docs/agents.md`: the `pop` rows.
+- Module spec Implementation status, this WP, `progress.md` row and section 31.
+- No new crate, no new layer edge (`euc_agent_surface` is L0), no setting.
+
+**API.**
+
+```rust
+// euc_population, feature `tools`
+pub struct PopSurface { /* a host's sessions */ }
+impl PopSurface { pub fn new(sessions: Arc<dyn SessionAccess>) -> Self; }
+pub const POP_INVARIANTS: [&str; 6];
+pub const MAX_CITY_CELLS: u64;     // 64 leaf cells a side
+pub const MAX_SETUP_AGENTS: u64;   // 100,000
+pub const MAX_HEATMAP_TILES: u64;  // 16,384 (128 × 128)
+```
+
+Tools, all taking `session`:
+
+| Tool | Input | Output | Permission |
+|---|---|---|---|
+| `pop_setup` | `cells_per_side?`, `agents?`, `vehicle_share?`, `seed?`, `profiles?` + `districts?` (RON) | Bounds, tile size, districts with ring and capacity, agents made by kind, rules | `world.write` |
+| `pop_stats` | — | Agents by tier and kind, spawned, notable, travelling, live entities, the last tick's numbers, rules, sources, density targets around them | `world.read` |
+| `pop_density` | `pos` | `{tile, cell, centre, district, capacity, inputs, target, actual, error}` | `world.read` |
+| `pop_heatmap` | `layer`, `centre?`, `radius_m?`, `png?` | `{layer, tile_m, origin, first_tile, width, height, values, min, max, sum, nonzero, inputs}`, and a PNG | `world.read` |
+| `pop_agent` | `id`, `at_tick?` | Kind, archetype, seed, tier and since, flags, place, record place, activity, errands, motion, band, entity, district | `world.read` |
+| `pop_agents` | `centre?`, `radius_m?`, `tier?`, `kind?`, `limit?` | `{agents: [{id, kind, tier, pos}], total, truncated}` | `world.read` |
+| `pop_set_sources` | `sources: [{pos, forward?, fov_deg?, range_m?}]` | The sources | `world.write` |
+| `pop_spawn` | `pos`, `count?`, `radius_m?`, `kind?`, `archetype?`, `notable?`, `dwell_s?` | `{first_id, last_id, count, agents}` | `world.write` |
+| `pop_set_clock` | `hour?`, `weekday?`, `weather?`, `scale?`, `clear?` | The density inputs now and what is pinned | `world.write` |
+
+Heatmap layers: `target_pedestrians`, `target_vehicles`, `pedestrians`, `vehicles`,
+`agents`, `live`, `error_pedestrians`, `error_vehicles` (actual minus target), `district`,
+`sidewalk_m2`, `lane_m`.
+
+**Steps.**
+1. `pop_setup`: the tables (the engine's four test profiles in rings, or a game's RON), a
+   `DistrictMap` raster and a `CapacityMap` cell per leaf cell of the city, `install_population`
+   with a wandering planner and no hooks, agents spread over the city from the seed, and a
+   `population.tick` system that runs `population_tick` with the session's tick numbers.
+2. Density reads: `tile_target` at inputs from the pinned clock, else the world's `WorldClock`
+   and the weather grid at the point, else noon on weekday 0, clear. Actual counts place a live
+   member at its `MemberPose` and a virtual one at `position_at(now)`.
+3. The heatmap: tiles over a square around a centre, row-major from the least x and z, values
+   per layer; with `png`, an 8-bit grey PNG (stored deflate, no new crate).
+4. The other read and write tools over the store, the live set and `PopulationSources`.
+5. Register in `euc_engine_mcp`; regenerate the client's catalogue; `docs/agents.md`.
+
+**Tests.** `euc_population/tests/agent_surface.rs`, on a host that is not the MCP server: no
+population until setup; setup paints rings and every agent is on the agents layer; a tile's
+target, actual and error, following the pinned hour, weekday and weather, and a heatmap's
+target and error equal to the tile's; a source brings agents alive out of view, within the
+Minimal distance and past the minimum spawn distance, and they go back when it leaves, keeping
+their ids; the same calls give the same population at different step splits; spawned agents
+take ids after the last; a game's tables paint the city and bad tables name their field; a
+host's own population takes the same tools; the PNG's header and size; bad arguments name their
+field; reads need `world.read` and writes `world.write`. `euc_engine_mcp/tests/pop.rs`:
+`session_step` runs population on the server's own sessions, two sessions agree, and density
+follows `env_setup`'s clock. `every_tool_keeps_its_contract` and
+`the_committed_catalogue_matches_the_server` cover the new tools.
+
+**Settings.** None. `pop.debug_heatmap` (the in-game overlay) stays not live: the heatmap tool
+is not that overlay.
+
+**Done when.** `cargo test -p euc_population --features tools`, `cargo test -p euc_engine_mcp`,
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The tools change only the session's world. No tool steps the session: stepping is
+`session_step` (`session.manage`). The generated city and its profiles are engine test data.
+
+**Built (review).** As above. Provisional on: POP-04 (review), POP-01, POP-03 and POP-10
+(review). Choices made here:
+- **The surface is in `euc_population`, behind `tools`,** like `env_*` in `euc_weather`: the
+  module owns its tools, and a game or dedicated server build does not link them.
+- **A generated city, not a cooked one.** Nothing yet cooks a game's districts to a folder a
+  session could open, so `pop_setup` paints rings of districts with the engine's own four test
+  profiles, or a game's profiles and district table passed as RON. Agents wander (an errand
+  within 400 m, 30 s to 10 min); a game's own planner comes with its own host.
+- **Tools read whatever population a world holds.** A host that installed population itself
+  (resources from `install_population`, plus `PopulationTables`, `DistrictMap` and
+  `CapacityMap` for density) gets the same tools without `pop_setup`.
+- **Heatmaps are data first.** A heatmap is the values per spawn tile, row-major, with its
+  origin; `png: true` adds a grey picture (black at the least value, white at the most), written
+  as a stored-deflate PNG in the crate, so no image crate is added. The tool is `world.read`, not
+  the spec's `capture`, because it returns data and the PNG is a view of the same data.
+- **Density reads are computed on demand** with `tile_target`, not from a field updated every
+  tick, so the tools add no work to the session's tick. They share one set of inputs per call
+  (the weather at the centre), as `DensityField::update` does.
+- **Names are `pop_*`,** the registry's rule, where the spec writes `pop.*`. `pop.density`
+  takes a position, not a cell, and reports one spawn tile. `pop.budget` became `pop_stats`:
+  there is no `SpawnBudget` preset or CPU timing yet (and no wall clock in a shared crate), so
+  it reports counts and the last tick's work. `pop.set_clock` (`pop_set_clock`) also pins the
+  weekday, weather and scale, and changes no agent.
+- **Added beyond the spec's table:** `pop_setup`, `pop_agents`, `pop_set_sources` and
+  `pop_spawn`, which the spec's "spawn scenarios" item needs for a session with no game.
+- Not built: `pop.override` and `pop.clear_override` (POP-08), `pop.incident` (POP-07),
+  `pop.budget`'s preset and `cpu_ms` (with the spawn budget), `surface.invariants` (no such
+  tool in the registry yet; `POP_INVARIANTS` is the list, as `ENV_INVARIANTS` is).
+
+Still open:
+- Person check: the tool descriptions, read as an agent would.
+- Person check: `catalogue.json` grew by nine tools; the typed client is generated from it.
+- Person check: `pop_heatmap` is `world.read` where the module spec's table says `capture`.
+- Person check: the generated city's four test profiles (`test_core`, `test_mixed`,
+  `test_residential`, `test_parkland`) are engine test data and carry no game's content.
 
 ### POP-06 Pedestrians
 
