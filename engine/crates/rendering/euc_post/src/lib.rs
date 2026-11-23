@@ -3,6 +3,8 @@
 //! colour-vision filters and the flash limiter, with CPU references of each step. Profile rules ([`PostProfileRules`]) refuse the
 //! settings a mode forbids, such as the competitive profile's. The CPU `glow`, `tonemap`, `grade` and
 //! `taa_blend` below are the original 8-bit references and stay as they were.
+//! Post-process materials (MAT-17) run before the grade when the feature is made with
+//! [`PostFeature::with_materials`]: [`PostStack::materials`] names them.
 //! This crate does not draw coins or a ring.
 
 #![forbid(unsafe_code)]
@@ -46,7 +48,8 @@ pub use profile::{
     Forbid, PostProfileRules, ProfileViolation, Range, COMPETITIVE_RULES, REDUCED_MOTION_RULES,
 };
 pub use stack::{
-    halton, jitter, BloomSettings, PostDebug, PostProfile, PostStack, TaaSettings, REDUCED_MOTION,
+    halton, jitter, BloomSettings, PostDebug, PostMaterial, PostProfile, PostStack, TaaSettings,
+    MAX_POST_MATERIALS, REDUCED_MOTION,
 };
 pub use volume::{blend_volumes, PostOverrides, PostVolume, VolumeShape};
 

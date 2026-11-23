@@ -2,7 +2,7 @@
 //! this crate reads.
 
 use euc_reflect::settings::SettingValue;
-use euc_renderer::QualityTier;
+use euc_renderer::{MaterialId, QualityTier};
 
 use crate::access::{
     AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_STRENGTH, FLASH_LIMITER,
@@ -188,6 +188,32 @@ pub struct PostStack {
     /// The profile's rules, with reduced motion's when it is on, when there are any: settings
     /// outside them are refused.
     pub rules: Option<PostProfileRules>,
+    /// Post-process materials (MAT-17), drawn in this order over the HDR image after the lens
+    /// effects and before the exposure and the grade, by a feature made with
+    /// `PostFeature::with_materials`. Those after the first [`MAX_POST_MATERIALS`] with weight
+    /// are not drawn.
+    pub materials: Vec<PostMaterial>,
+}
+
+/// Most post-process materials one view draws in a frame.
+pub const MAX_POST_MATERIALS: usize = 8;
+
+/// One post-process material on a stack: a `MaterialId` the material runtime gave a
+/// PostProcess-domain instance, and how much of its effect is drawn (0 to 1; 0 draws nothing).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PostMaterial {
+    pub material: MaterialId,
+    pub weight: f32,
+}
+
+impl PostMaterial {
+    /// `material` at full weight.
+    pub fn new(material: MaterialId) -> Self {
+        Self {
+            material,
+            weight: 1.0,
+        }
+    }
 }
 
 impl Default for PostStack {
@@ -208,6 +234,7 @@ impl Default for PostStack {
             access: AccessSettings::default(),
             reduced_motion: false,
             rules: None,
+            materials: Vec::new(),
         }
     }
 }
