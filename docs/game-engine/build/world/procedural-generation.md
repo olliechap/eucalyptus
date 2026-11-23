@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -14,13 +14,14 @@
 content hash and hand-written `Reflect`), the node contract (`ProcNode`, `NodeDesc`, `NodeRegistry`),
 parameters (`Params`, `ParamValue`), the context (`GenContext` with its random streams) and the
 sample lattice (`GridRect`, `TileKey`), and the compiler (`compile`, `diagnose`, `CompiledGraph` with
-halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`).
+halo propagation and node keys), and the tiled evaluator (`Evaluator`, `Field`, `ProcCache`), with the derived-data cache behind
+its memory cache for offline runs (`ProcDdc`, PROC-04).
 The node library has its first batch, noise and masks (`euc_procgen::nodes`), and the tiling gate is
 a public function (`euc_procgen::gate`). Climate and biome nodes are in `nodes::climate`, scatter
 nodes in `nodes::scatter`, with point sets and placements in `points.rs`.
 `euc_procgen_nodes_offline` holds thermal and hydraulic erosion, the CPU reference, and hydrology. The graph editor UI is a graph-tools concern
 (`euc_editor_graph` already exists and has domains); this module owns the graph runtime, the node
-library and the bake. WPs from PROC-04 on are outlines until the session that builds each expands
+library and the bake. WPs from PROC-09 on are outlines until the session that builds each expands
 it. Settings: 6 keys, `procgen.tile_size_m` live.
 
 ## Work packages
@@ -486,12 +487,137 @@ the API block says. Choices and differences from the module spec's sketch:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-03, APIPE-09 | todo |
+| P4 | S | PROC-03, APIPE-09 | review |
 
-**Scope.** Node outputs cached in the asset pipeline's DDC, keyed by node version, inputs and seed.
-Gate: hit and invalidation tests.
+**Goal.** An offline run reads node results another process, machine or cook-farm job already
+computed from the asset pipeline's derived-data cache instead of computing them, and writes
+every piece it computes there. A warm run reads only the pieces of the requested outputs: a node
+whose readers found everything they need in a cache is neither run nor loaded. A change to a
+node's version, parameters or anything upstream, to the seed, the tile, the rectangle or a
+global node's domain is a miss for that node and what reads it, and for nothing else.
 
-**Spec.** Task slicing step 4.
+**Read first.** Module spec: Evaluation model, "Data formats and schemas" (Proc DDC entries),
+Known traps (output change without a version bump), invariants 1 to 4. PROC-03 above (the memo
+key and why it holds what it holds). `euc_ddc`: `cache.rs` (`DerivedDataCache::get`, `put`,
+the shared cache behind it), `key.rs` (`CacheKey::builder`); WPART-19 in
+[world-partition.md](world-partition.md) as a worked cached step. `euc_compress`
+(`compress_zstd`, `BlockDecoder`, the 128 KiB decode window). `euc_procgen` `evaluator.rs`,
+`compile.rs` (`node_key`), `points.rs`.
+
+**Change.** `euc_procgen`: `src/ddc.rs` (new: `ProcDdc`, the entry format), `src/evaluator.rs`
+(a look-up pass before the run, the DDC behind the memory cache, `NodeStats::ddc_hits`),
+`src/lib.rs`, `Cargo.toml` (`euc_ddc` and `euc_compress`, both L0 and shipping),
+`tests/ddc.rs` (new), `tests/eval.rs` (one assertion: a warm run now lists only the output
+node).
+
+**API.**
+
+```rust
+// ddc.rs
+pub const PROC_DDC_STEP: &str = "euc.procgen.piece";
+pub const PROC_DDC_VERSION: u32 = 1;      // entry format and key recipe
+pub struct ProcDdcStats { pub hits, pub misses, pub puts, pub rejected, pub put_errors, pub bytes_read, pub bytes_written: u64 }
+pub struct ProcDdc { /* Arc<DerivedDataCache>, counters */ }
+impl ProcDdc {
+    pub fn new(ddc: Arc<DerivedDataCache>) -> Self;
+    pub fn ddc(&self) -> &Arc<DerivedDataCache>;
+    pub fn stats(&self) -> ProcDdcStats;
+    pub fn key(piece: &[u8; 32]) -> CacheKey; // the piece's memo key under the step name and version
+}
+
+// evaluator.rs
+impl Evaluator<'_> {
+    pub fn with_ddc(self, ddc: Arc<ProcDdc>) -> Self;
+    pub fn ddc(&self) -> Option<&Arc<ProcDdc>>;
+}
+pub struct NodeStats { /* node, pieces, cache_hits, */ pub ddc_hits: u32 }
+impl GenStats { pub fn ddc_hits(&self) -> u64; }
+```
+
+**Steps.**
+1. Key: a piece's DDC key is `CacheKey::builder("euc.procgen.piece", PROC_DDC_VERSION)` over
+   its PROC-03 memo key, which already holds the node key (type and `@version`, stable id,
+   resolved parameters, the keys and pins it reads), the domains of global nodes upstream, the
+   seed, the resolution, the mode, the tile and the rectangle. Inputs are named by the keys that
+   made them, not by their bytes, so a key is known before anything upstream runs.
+2. Entry: the piece's outputs pin by pin (scalars, seeds, fields with their bytes split into four
+   planes, point sets and placement sets with every bit), cut into 64 KiB blocks, each zstd
+   level 3 through `euc_compress` when that is smaller and raw otherwise. Blocks keep each frame
+   inside `euc_compress`'s decode window.
+3. Look-up pass: after planning, walk the needed nodes from the requested outputs upstream. A
+   wanted node looks every piece up, memory first, then (offline only) the DDC; a DDC hit is
+   checked against the node's declared pins and rectangle and kept in memory. A wanted node with
+   any piece missing makes every node it reads wanted. Requested nodes are wanted.
+4. Run pass: sources first, wanted nodes only, the missing pieces in parallel as before. Each
+   computed piece goes into memory and, offline, into the DDC. Results are taken in piece order,
+   so the first error is still the first piece's.
+5. A cache never fails a run: an entry that does not decode is a miss (`rejected`), a refused
+   write is counted (`put_errors`) and skipped. Runtime runs never read or write the DDC.
+
+**Tests.** `tests/ddc.rs`, on the PROC-03 toy stack in a scratch cache:
+`a_new_process_reads_the_requested_pieces_from_the_ddc_and_runs_nothing` (the hit gate: a
+reopened cache and an empty memory cache compute nothing, list only the output node, and give
+the bits a run without a cache gives; a cold run with the cache is identical to one without,
+stats included), `a_parameter_change_recomputes_only_what_reads_it` (the invalidation gate:
+the changed node and its reader miss, the nodes upstream hit, undoing the change is all hits),
+`a_node_version_bump_misses_for_that_node_and_everything_downstream` (an `@2` of a node that
+gives the same values still misses; the unrelated source hits),
+`the_seed_and_a_global_nodes_domain_are_in_the_key`, `runtime_runs_never_touch_the_ddc`,
+`a_damaged_cache_is_a_miss_and_changes_no_output` (every entry on disk damaged: same output,
+then healed), `a_shared_cache_serves_another_machine`. Unit tests in `ddc.rs`:
+`every_value_kind_round_trips_to_the_bit`, `a_damaged_entry_is_refused_not_misread`,
+`keys_are_pinned`. `tests/eval.rs`'s second run now asserts that only the output node is
+touched.
+
+**Settings.** None live. The cache, its size and its shared address are the asset pipeline's
+(`ddc.*`), carried by the `DerivedDataCache` the caller hands over. `procgen.cache_remote`
+stays without `live: true` (below).
+
+**Done when.** `cargo test -p euc_procgen`, `cargo run -p xtask -- check-deps` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** A piece's key holds everything its value depends on and nothing else (no path,
+clock or machine). No output depends on what a cache holds: the gate tests compare every warm
+run with a run without a cache. A damaged or foreign entry is a miss, never a wrong value.
+
+**Built (review).** As above. Provisional on: APIPE-09's `DerivedDataCache` (done) and
+PROC-03's memo key. Choices made here, for a person to confirm:
+- **Keyed by recipe, not by input bytes.** The module spec's key names "input content hashes".
+  Hashing each input's bytes would mean computing or loading every input before asking the
+  cache, which is what the cache is meant to save. The node key chain names each input by the
+  key of what made it, so a change upstream changes every key downstream (the PROC-02 design),
+  and a warm run can skip whole subgraphs. The cost is that an upstream change which happens to
+  give the same bytes still misses downstream; WPART-19's early stop on equal bytes is not
+  available here.
+- **Upstream pruning applies to the memory cache too.** A run now leaves out of its stats the
+  nodes no computed piece reads; PROC-03's test asserted that a warm run listed every node as a
+  hit, and now asserts that it touches only the output node. Output is unchanged.
+- **Every offline piece is written**, cheap nodes included, at node-piece granularity. A
+  per-node opt-out (or a cost hint on `NodeDesc`) can come when cook-farm metrics show what is
+  worth storing.
+- **A hand-written entry format, not `euc_reflect` binary.** Pin values are not `Reflect` types,
+  and the format must hold every float bit; the byte planes make smooth fields compress.
+- **Not a `CookStep`.** `StepRunner` keys on input bytes and double-cooks by running the step
+  again, which here would need the inputs the pruning avoided loading. The evaluator's own
+  tiling and worker-count gates (PROC-03) are the determinism check; a sampled re-run of DDC
+  hits is not built.
+- **Writes are best effort.** A full disk slows a cook; it does not fail it.
+
+Still open:
+- `procgen.cache_remote` (default true, "reads and writes node results in the shared cache as
+  well as on local disk") is not read: the shared cache is the `DerivedDataCache`'s, configured
+  by `ddc.shared_url` and `ddc.shared_write`. Whether procgen needs its own switch, or the
+  setting should go, is a person's call.
+- A node that reads a source asset (a hand-painted mask, a stamp) must put the asset's content
+  hash in its parameters so it reaches the key; there is no such node yet (PROC-10).
+- Sampled re-cooks of DDC hits (`cook.verify_sample_pct`) for procgen pieces.
+
+Person check:
+- The entry format and `PROC_DDC_VERSION = 1` are a cache format: a change empties every proc
+  entry, local and shared.
+- Agree that a warm run's stats list only the nodes it touched.
+- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+  connect, so the task board was not updated.
 
 ### PROC-05 Noise and mask nodes
 
