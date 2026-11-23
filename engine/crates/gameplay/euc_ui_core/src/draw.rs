@@ -99,6 +99,17 @@ pub enum DrawCmd {
         tint: Color,
         mask: Option<((f32, f32), f32)>,
     },
+    /// A quad drawn by a material (MAT-18): `material` is the number of a `MaterialId` a
+    /// material runtime gave a Ui-domain instance, `uv` the rect of its uv laid over `rect`
+    /// (0..1 on each axis for the whole material), and `tint` the colour its graph reads as
+    /// the vertex colour. A renderer without materials, and the CPU rasteriser, draw `tint`
+    /// over `rect`.
+    Material {
+        rect: Rect,
+        material: u32,
+        uv: Rect,
+        tint: Color,
+    },
     /// Intersects the clip rectangle with `rect` until the matching [`DrawCmd::PopClip`].
     PushClip(Rect),
     PopClip,
@@ -244,6 +255,7 @@ impl DrawCmd {
         match &mut cmd {
             DrawCmd::Rect { rect, .. }
             | DrawCmd::Image { rect, .. }
+            | DrawCmd::Material { rect, .. }
             | DrawCmd::Glyph { rect, .. }
             | DrawCmd::PushClip(rect) => *rect = p.rect(*rect),
             DrawCmd::RoundedRect {
@@ -377,7 +389,8 @@ impl DrawList {
                 | DrawCmd::BoxShadow { .. }
                 | DrawCmd::Circle { .. }
                 | DrawCmd::Arc { .. }
-                | DrawCmd::Line { .. } => out.0 += 1,
+                | DrawCmd::Line { .. }
+                | DrawCmd::Material { .. } => out.0 += 1,
                 DrawCmd::Glyph { .. } | DrawCmd::GlyphShadow { .. } => out.1 += 1,
                 DrawCmd::Image { .. } | DrawCmd::TurnedImage { .. } => out.2 += 1,
                 DrawCmd::PushClip(_) => out.3 += 1,

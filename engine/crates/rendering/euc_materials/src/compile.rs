@@ -37,8 +37,16 @@ use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
     DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
     MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
+    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
 };
+
+/// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
+/// variable instead of group 0's uniform, which a UI pipeline gives to the UI's globals.
+fn ui_view_wgsl() -> String {
+    let binding = "@group(0) @binding(0) var<uniform> u_view: ViewUniforms;";
+    debug_assert!(VIEW_WGSL.contains(binding));
+    VIEW_WGSL.replace(binding, "var<private> u_view: ViewUniforms;")
+}
 
 /// WGSL includes by name, for [`NodeOp::Custom`] nodes. Editing one and recompiling is the
 /// WGSL side of hot reload.
@@ -264,6 +272,9 @@ pub const FS_PARTICLE: &str = "fs_material_particle";
 /// that blends the material over the scene.
 pub const VS_POST: &str = "vs_material_post";
 pub const FS_POST: &str = "fs_material_post";
+/// The UI domain's entries (MAT-18): a quad from the UI's instance, and its pixels.
+pub const VS_UI: &str = "vs_material_ui";
+pub const FS_UI: &str = "fs_material_ui";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Expr {
@@ -663,7 +674,10 @@ impl<'a> Emitter<'a> {
             NodeOp::ViewDirection => Ok(Self::single(Val::code("s.view_dir", ValueType::Vec3))),
             NodeOp::Time => Ok(Self::single(Val::code("s.time", ValueType::Float))),
             NodeOp::VertexColor => {
-                if self.graph.domain != MaterialDomain::Particle {
+                if !matches!(
+                    self.graph.domain,
+                    MaterialDomain::Particle | MaterialDomain::Ui
+                ) {
                     // White, so it folds away outside particles.
                     return Ok(vec![
                         ("rgba".into(), Val::constant(vec![1.0; 4]).ok_or(())?),
@@ -1585,6 +1599,8 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
         }
         // The new colour and how much of it replaces the scene.
         MaterialDomain::PostProcess => return matches!(pin, "emissive" | "opacity"),
+        // Unlit: a colour and its coverage.
+        MaterialDomain::Ui => return matches!(pin, "base_color" | "opacity"),
         _ => {}
     }
     match pin {
@@ -1605,7 +1621,7 @@ fn check_structure(
 ) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain and post-process are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain, post-process and ui are)",
             graph.domain.name()
         )));
     }
@@ -1838,7 +1854,13 @@ pub fn compile(
         ),
         LineOrigin::Generated,
     );
-    module.push_text(VIEW_WGSL, LineOrigin::Generated);
+    if graph.domain == MaterialDomain::Ui {
+        // A UI pipeline binds the UI's own groups 0 to 2, and no view: `u_view` is private and
+        // zero, so helpers that name it still compile.
+        module.push_text(&ui_view_wgsl(), LineOrigin::Generated);
+    } else {
+        module.push_text(VIEW_WGSL, LineOrigin::Generated);
+    }
     // Group 1 of a particle or terrain module belongs to the caller's stage, and a post
     // module's to its inputs.
     if !graph.domain.is_caller_drawn() {
@@ -1864,6 +1886,7 @@ pub fn compile(
             module.push_text(TERRAIN_TEMPLATE_WGSL, LineOrigin::Generated);
         }
         MaterialDomain::PostProcess => module.push_text(POST_TEMPLATE_WGSL, LineOrigin::Generated),
+        MaterialDomain::Ui => module.push_text(UI_TEMPLATE_WGSL, LineOrigin::Generated),
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
             // Standard modules stay as they were: only another model writes the model word.
@@ -2030,7 +2053,8 @@ fn fragment_entry(
         MaterialDomain::Decal
         | MaterialDomain::Particle
         | MaterialDomain::Terrain
-        | MaterialDomain::PostProcess => String::new(),
+        | MaterialDomain::PostProcess
+        | MaterialDomain::Ui => String::new(),
         MaterialDomain::Translucent => {
             let normal = if uses_normal {
                 "mat_perturb_normal(s, px.tangent, px.front, m.normal)"
@@ -2968,9 +2992,7 @@ mod tests {
         assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
         assert!(MaterialDomain::Terrain.is_built() && MaterialDomain::Terrain.is_drawn());
         assert!(MaterialDomain::Terrain.is_staged() && !MaterialDomain::Terrain.is_deferred());
-        for domain in [MaterialDomain::Volume, MaterialDomain::Ui] {
-            assert!(!domain.is_built());
-        }
+        assert!(!MaterialDomain::Volume.is_built());
     }
 
     // ---------- Post-process domain (MAT-17) ----------
@@ -3129,5 +3151,107 @@ mod tests {
         assert!(!domain.is_staged() && !domain.is_deferred());
         let text = graph.to_ron().unwrap();
         assert_eq!(MaterialGraph::from_ron(&text).unwrap(), graph);
+    }
+
+    // ---------- UI domain (MAT-18) ----------
+
+    #[test]
+    fn the_standard_ui_material_reads_its_image_and_tint() {
+        let compiled = crate::standard_ui_material()
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::Ui);
+        let function = material_fn(&compiled.wgsl);
+        assert!(
+            function.contains("textureSample(mat_tex_0, mat_sampler, s.uv)"),
+            "{function}"
+        );
+        // The tint is the quad's colour here, not white.
+        assert!(function.contains("s.color"), "{function}");
+        assert!(function.contains("out.base_color = ") && function.contains("out.opacity = "));
+        assert_eq!(compiled.cost.texture_samples, 1);
+        for entry in [VS_UI, FS_UI] {
+            assert!(compiled.wgsl.contains(&format!("fn {entry}(")), "{entry}");
+        }
+        // Outside the particle and UI domains the vertex colour is still white.
+        let surface = compile(
+            &to_output(
+                MaterialDomain::Surface,
+                NodeOp::VertexColor,
+                "rgb",
+                "base_color",
+            ),
+            &options(ShaderVariant::Raster),
+        )
+        .unwrap();
+        assert!(!material_fn(&surface.wgsl).contains("s.color"));
+    }
+
+    #[test]
+    fn ui_reads_base_color_and_opacity_and_warns_on_the_rest() {
+        for pin in [
+            "emissive",
+            "roughness",
+            "metallic",
+            "occlusion",
+            "height",
+            "normal",
+        ] {
+            let graph = to_output(
+                MaterialDomain::Ui,
+                NodeOp::Constant { value: vec![0.5] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(
+                compiled
+                    .warnings
+                    .iter()
+                    .any(|w| w.message == format!("the ui domain does not use {pin}")),
+                "{pin}: {:?}",
+                compiled.warnings
+            );
+        }
+        for pin in ["base_color", "opacity"] {
+            let graph = to_output(
+                MaterialDomain::Ui,
+                NodeOp::Constant { value: vec![0.25] },
+                "out",
+                pin,
+            );
+            let compiled = compile(&graph, &options(ShaderVariant::Raster)).unwrap();
+            assert!(compiled.warnings.is_empty(), "{pin}");
+        }
+    }
+
+    #[test]
+    fn ui_modules_bind_no_view() {
+        let graph = crate::standard_ui_material().graph;
+        let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
+        let wgsl = &compiled.wgsl;
+        // Group 0 is the UI's globals; the view is private, so helpers that name it compile.
+        assert!(wgsl.contains("var<private> u_view: ViewUniforms;"));
+        assert!(!wgsl.contains("var<uniform> u_view"));
+        assert!(wgsl.contains("@group(0) @binding(0) var<uniform> u_ui: MatUiGlobals;"));
+        assert!(!wgsl.contains("var<storage, read> transforms"));
+        assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
+        assert!(matches!(
+            graph.compile(&options(ShaderVariant::Resolve)),
+            Err(crate::MaterialError::DomainNotBuilt(_))
+        ));
+        let domain = MaterialDomain::Ui;
+        assert!(domain.is_built() && domain.is_drawn() && domain.is_caller_drawn());
+        assert!(!domain.is_staged() && !domain.is_deferred());
+        // Other domains keep the view's uniform.
+        let surface = crate::standard_material(MaterialDomain::Surface)
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(surface
+            .wgsl
+            .contains("@group(0) @binding(0) var<uniform> u_view: ViewUniforms;"));
     }
 }

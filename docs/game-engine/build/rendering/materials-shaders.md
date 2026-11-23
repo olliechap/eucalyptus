@@ -657,13 +657,154 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | todo |
+| P4 | M | MAT-07 | review |
 
-**Scope.** UI materials: a fragment over the UI's quads (uv, vertex colour, clip rectangle) that
-[ui-runtime](../../modules/gameplay/ui-runtime.md) draws at the `Ui` insertion point, unlit and
-blended, with a standard UI material and its own permutation budget. Split from MAT-10.
+**Goal.** A UI quad can be drawn by a material: an animated button, a dissolving icon, a
+gradient panel, a scan-line overlay. A Ui-domain graph says what one pixel of a quad looks
+like from its uv, its tint and the material's parameters; the UI renderer draws a material
+quad in its place in the draw list, clipped like any other, unlit and blended like any other.
+Split from MAT-10.
 
-**Spec.** Task slicing step 8; What to build item 15; the ui-runtime row of Integration points.
+**Read first.** Module spec: What to build items 15 and 18, "Permutations", the PSO section,
+Standard materials, the Integration points row for ui-runtime, and the Done paragraphs for the
+particle and post-process domains. UI's module spec: the renderer integration and the colour
+rules (draw-list colours are straight-alpha sRGB; linear on sRGB and float targets; white at
+the paper white on scRGB). `euc_ui/src/gpu.rs` (instances, batches, `UiDraw::record`) and
+`ui.wgsl`; `euc_ui_core/src/draw.rs` and `raster.rs`.
+
+**Change.**
+- `euc_materials`: `src/ui.rs` (new: the UI domain's contract with the UI renderer: its three
+  layouts, the instance layout, `UiMaterialDraw`, the CPU twin); `graph.rs` (`Ui` built and
+  caller-drawn; `material.vertex_color` reads the quad's tint); `compile.rs` (the module: a
+  private `u_view`, the outputs read); `shader.rs` (`UI_TEMPLATE_WGSL`, `ui_pipeline`);
+  `material.rs` (`standard_ui_material`); `runtime.rs` (UI targets, one pipeline a module and
+  target, `ui_draw`, the manifest and `PsoCook`); `settings.rs`, `library.rs`, `pso.rs`,
+  `feature.rs` (budget, report, gate and counters).
+- `euc_ui_core`: `DrawCmd::Material`; the CPU rasteriser draws its tint.
+- `euc_ui`: depends on `euc_materials` (layer 4 on layer 3, no peer edge); `gpu.rs` takes its
+  layouts and instance layout from `euc_materials::ui`, gives material quads their own batches
+  and draws them with the material's pipeline; `UiRenderer::set_materials`,
+  `UiFeature::with_materials`.
+- `materials-shaders.settings.ron`: `mat.ui_permutation_budget`.
+
+**API.**
+
+```rust
+// euc_materials
+pub const STANDARD_UI: &str = "standard.ui";
+pub fn standard_ui_material() -> Material;
+pub const UI_TEMPLATE_WGSL: &str;
+pub const VS_UI: &str = "vs_material_ui";
+pub const FS_UI: &str = "fs_material_ui";
+pub mod ui {
+    pub const UI_INSTANCE_BYTES: u64 = 112;
+    pub fn ui_instance_layout() -> VertexBufferLayout;
+    pub fn ui_globals_layout_desc() -> BindGroupLayoutDesc;   // group 0
+    pub fn ui_textures_layout_desc() -> BindGroupLayoutDesc;  // group 1 (the UI's own)
+    pub fn ui_depth_layout_desc() -> BindGroupLayoutDesc;     // group 2 (the UI's own)
+    pub struct UiMaterialDraw { pub pipeline: PipelineHandle, pub bind_group: BindGroup }
+    pub mod twin { srgb_decode, srgb_encode, shade }
+}
+pub fn ui_pipeline(label: &str, compiled: &CompiledGraph, format: Format) -> PsoRecord;
+impl MaterialRuntime {
+    pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError>;
+    pub fn ui_draw(&mut self, material: MaterialId, format: Format) -> Option<UiMaterialDraw>;
+}
+impl PsoCook { pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError>; }
+// MaterialCounters gains ui_targets, ui_drawn, ui_pending; settings and the report gain the
+// UI budget.
+
+// euc_ui_core
+DrawCmd::Material { rect: Rect, material: u32, uv: Rect, tint: Color }
+// euc_ui
+impl UiRenderer { pub fn set_materials(&mut self, runtime: SharedRuntime) -> Result<(), UiRenderError>; }
+impl UiFeature { pub fn with_materials(self, runtime: SharedRuntime) -> UiFeature; }
+```
+
+**Steps.**
+1. **What a Ui graph is.** It shades one pixel of a quad. `material.tex_coord` is the quad's
+   uv (its `uv` rect laid over it), `material.vertex_color` its tint (linear, straight alpha),
+   `material.world_position` the pixel in target pixels. The outputs read are `base_color`
+   (linear) and `opacity`. UI is unlit: no normal, no light, no time from the UI.
+2. **The contract with the UI renderer.** A material quad is an instance in the UI's own
+   format (seven `vec4`s: rect, uv rect, the region inside the clip, tint, unused, kind,
+   occluder), and its pipeline has the UI's groups 0 to 2, so the UI's bound groups stay bound
+   when it switches to a material pipeline and only group 3 changes. The materials crate owns
+   these layouts; the UI renderer takes them from it.
+3. **The template and its twin.** `vs_material_ui` covers the quad's region;
+   `fs_material_ui` fills the surface, calls the material and writes `base_color` and
+   `opacity` as the UI writes a colour: linear (times the white) on sRGB and float targets,
+   sRGB-encoded on plain `Unorm` ones, straight alpha, alpha-blended. `ui::twin::shade` is the
+   same sums.
+4. **Targets.** A UI renderer registers its target's format (`add_ui_target`); each Ui module
+   gets one pipeline for each format, `materials.<m>.ui.<format>`. The cook takes the same
+   formats.
+5. **Drawing.** `ui_draw(material, format)` gives the pipeline and group 3 once the pipeline
+   is ready; while it compiles, the quad draws nothing and `ui_pending` counts it (as post
+   materials, MAT-17). A material quad batches only with quads of the same material.
+6. **Budget and counters.** `mat.ui_permutation_budget` (permutations times targets, Int 4 to
+   64, default 32), the report, the gate and the feature's counters.
+
+**Tests.** `euc_materials`, in `compile.rs`: `the_standard_ui_material_reads_its_image_and_tint`,
+`ui_reads_base_color_and_opacity_and_warns_on_the_rest`, `ui_modules_bind_no_view`. In `ui.rs`:
+`the_twin_matches_the_template`, `shade_writes_linear_or_srgb_as_the_ui_does`. In
+`runtime.rs`: `ui_permutations_count_once_a_target_against_their_budget`. In `pso.rs`:
+`the_prewarm_gate_counts_a_pending_ui_material`. `euc_ui_core`, in `raster.rs`:
+`a_material_quad_rasterises_as_its_tint`. `euc_ui`, in `tests/materials.rs` (on an adapter):
+`a_ui_material_matches_the_twin_on_srgb_and_unorm_targets`,
+`a_material_quad_is_clipped_and_drawn_in_list_order`,
+`a_ui_material_that_fails_draws_nothing_and_is_counted`, and
+`the_ui_and_materials_share_the_ui_layouts`.
+
+**Settings.** `mat.ui_permutation_budget` (Int 4 to 64, default 32, Project, live).
+
+**Done when.** `cargo test -p euc_materials -p euc_ui -p euc_ui_core` and `cargo run -p xtask --
+ci` pass, with the GPU tests run on an adapter.
+
+**Review.** The WGSL template and `ui::twin` are the same sums, and the UI's own colour rules.
+A UI without material quads draws exactly as before. No other module's text or hash changes.
+
+**Built (review).** As above. Provisional on: MAT-17 (review), whose post-process domain this
+extends (`is_caller_drawn`, the counters' pattern). Choices the module specs leave open or that
+differ from their text, made here and for a person to confirm:
+- **The UI renderer owns the pass; the materials crate owns the shader and the contract.** A
+  material quad is an instance in the UI's own format and its pipeline has the UI's groups 0 to
+  2, so a run of material quads switches only the pipeline and group 3. `euc_materials::ui`
+  defines those layouts; `euc_ui` builds the same ones (`layout_descs`, `instance_layout`), and
+  `the_ui_and_materials_share_the_ui_layouts` holds the two together.
+- **Behind `euc_ui`'s `materials` feature, off by default.** A 2D client must link no material
+  system (KERN-16, `xtask check-server`'s lean rows), so `euc_ui` depends on `euc_materials`
+  only with the feature (layer 4 on layer 3: no peer edge). Without it, or without
+  `set_materials`, a material quad draws its tint, as the CPU rasteriser does. Two CI steps
+  build and test the feature (`clippy ui materials`, `test ui materials` in
+  `engine/ci/pre-merge.ron`), since no workspace crate turns it on.
+- **A UI module binds no view.** UI pipelines draw outside the 3D renderer too (straight into a
+  swapchain), and group 0 is the UI's globals: a UI module's `u_view` is a private, zero
+  variable, so the shared helpers compile. `material.time` reads 0 in the UI domain; a material
+  animates through its parameters (`set_parameter`) until the UI has a clock to hand over.
+- **The outputs read are `base_color` and `opacity`**, written as the UI writes a colour: linear
+  times the white on sRGB and float targets, sRGB-encoded on plain `Unorm` ones, straight alpha,
+  alpha-blended. `material.vertex_color` is the quad's tint, linear. `MaterialOutput` is
+  unchanged, so no other module's hash changed.
+- **One pipeline a module and target format**, registered by each UI renderer
+  (`add_ui_target`); `mat.ui_permutation_budget` counts permutations times formats.
+- **Skipped while compiling**, as post materials are: a material quad whose pipeline is not
+  ready draws nothing and counts `ui_pending`, which the prewarm gate counts as a fallback.
+  `standard.ui` (an image times the tint) is the domain's standard material and starting graph.
+- **Material quads do not hide behind the scene.** A world-layer run's `DrawCmd::Occlude` test
+  is the UI's own shader's; material quads in it draw in front.
+
+Still open:
+- Person check: run `cargo test -p euc_ui --features materials --test materials` on real GPU
+  hardware; here it ran on lavapipe only. The tests compare bytes with the twin; no golden
+  image was added.
+- Person check: the two new CI steps in `engine/ci/pre-merge.ron`.
+- The game client does not turn the feature on or hand its runtime to `UiFeature`; a 3D game
+  that wants UI materials does both. A UI clock for `material.time`; occlusion for material
+  quads; `mat_permutation_report`'s UI count; material quads from `.mui` templates and style
+  sheets.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+  container.
 
 ### MAT-11 Layered BSDF and character shading models
 

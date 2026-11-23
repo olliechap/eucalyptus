@@ -54,6 +54,9 @@ const KIND_ARC: f32 = 6.0;
 const KIND_LINE: f32 = 7.0;
 const KIND_TURNED_IMAGE: f32 = 8.0;
 const KIND_BOX_SHADOW: f32 = 9.0;
+/// A material quad (MAT-18): drawn by its material's pipeline, never by the UI's own shader.
+/// `euc_materials::UI_KIND_MATERIAL`.
+const KIND_MATERIAL: f32 = 10.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -266,13 +269,69 @@ impl UiFrameHandle {
     }
 }
 
-/// One draw call: a run of one layer's instances that share a glyph page and an image.
+/// The UI pipeline's groups: the globals, the glyph page and image, the scene depth. A UI
+/// material's pipeline has the same three (`euc_materials::ui`, MAT-18), so they stay bound when
+/// a run switches to it.
+pub fn layout_descs() -> [BindGroupLayoutDesc; 3] {
+    [
+        BindGroupLayoutDesc::new(
+            "euc_ui.globals",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX_FRAGMENT,
+                BindingType::UniformBuffer,
+            )],
+        ),
+        BindGroupLayoutDesc::new(
+            "euc_ui.textures",
+            vec![
+                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
+            ],
+        ),
+        BindGroupLayoutDesc::new(
+            "euc_ui.scene_depth",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::VERTEX,
+                BindingType::DEPTH_2D,
+            )],
+        ),
+    ]
+}
+
+/// The instance buffer: one [`INSTANCE_BYTES`] instance a quad, seven `Float32x4`.
+pub fn instance_layout() -> VertexBufferLayout {
+    VertexBufferLayout {
+        stride: INSTANCE_BYTES,
+        step: VertexStepMode::Instance,
+        attributes: (0..7)
+            .map(|i| VertexAttribute {
+                location: i,
+                format: VertexFormat::Float32x4,
+                offset: u64::from(i) * 16,
+            })
+            .collect(),
+    }
+}
+
+/// One draw call: a run of one layer's instances that share a glyph page and an image, or a
+/// run of one material's quads.
 #[derive(Clone, Copy, Debug)]
 struct DrawBatch {
     instances: Buffer,
     first: u32,
     count: u32,
     group: BindGroup,
+    /// The material that draws this run ([`DrawCmd::Material`], MAT-18).
+    material: Option<u32>,
+}
+
+/// A batch as recorded: a material run carries its pipeline and group 3 for this frame.
+#[derive(Clone, Copy, Debug)]
+struct RecordBatch {
+    batch: DrawBatch,
+    material: Option<(PipelineHandle, BindGroup)>,
 }
 
 /// A batch while the instance list is built.
@@ -282,6 +341,7 @@ struct OpenBatch {
     count: u32,
     page: Option<u16>,
     image: Option<u32>,
+    material: Option<u32>,
 }
 
 /// Everything needed to record one frame's UI into an open render pass. Cheap to clone and
@@ -290,7 +350,7 @@ struct OpenBatch {
 pub struct UiDraw {
     pipeline: PipelineHandle,
     globals: BindGroup,
-    batches: Arc<[DrawBatch]>,
+    batches: Arc<[RecordBatch]>,
     timing: Option<TimestampPool>,
     /// Group 2 with no scene depth: nothing is hidden.
     no_depth: BindGroup,
@@ -329,7 +389,21 @@ impl UiDraw {
 
     fn record_batches(&self, encoder: &mut CommandEncoder) {
         encoder.set_bind_group(0, self.globals);
-        for batch in self.batches.iter() {
+        // A material's pipeline has the UI's groups 0 to 2, so they stay bound across it.
+        let mut on_material = false;
+        for RecordBatch { batch, material } in self.batches.iter() {
+            match material {
+                Some((pipeline, group)) => {
+                    encoder.set_pipeline(*pipeline);
+                    encoder.set_bind_group(3, *group);
+                    on_material = true;
+                }
+                None if on_material => {
+                    encoder.set_pipeline(self.pipeline);
+                    on_material = false;
+                }
+                None => {}
+            }
             encoder.set_bind_group(1, batch.group);
             encoder.set_vertex_buffer(0, batch.instances, u64::from(batch.first) * INSTANCE_BYTES);
             encoder.draw(6, batch.count, 0, 0);
@@ -407,48 +481,22 @@ pub struct UiRenderer {
     timing_handed_out: bool,
     timing_pending: bool,
     stats: UiRenderStats,
+    /// The material runtime material quads come from (MAT-18).
+    #[cfg(feature = "materials")]
+    materials: Option<euc_materials::SharedRuntime>,
 }
 
 impl UiRenderer {
     /// A renderer for targets of `format`.
     pub fn new(device: &Device, format: Format) -> Result<Self, UiRenderError> {
-        let globals_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "euc_ui.globals",
-            vec![BindGroupLayoutEntry::new(
-                0,
-                ShaderStages::VERTEX_FRAGMENT,
-                BindingType::UniformBuffer,
-            )],
-        ))?;
-        let textures_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "euc_ui.textures",
-            vec![
-                BindGroupLayoutEntry::new(0, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
-                BindGroupLayoutEntry::new(1, ShaderStages::FRAGMENT, BindingType::TEXTURE_2D),
-            ],
-        ))?;
-        let depth_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "euc_ui.scene_depth",
-            vec![BindGroupLayoutEntry::new(
-                0,
-                ShaderStages::VERTEX,
-                BindingType::DEPTH_2D,
-            )],
-        ))?;
+        let [globals_desc, textures_desc, depth_desc] = layout_descs();
+        let globals_layout = device.create_bind_group_layout(&globals_desc)?;
+        let textures_layout = device.create_bind_group_layout(&textures_desc)?;
+        let depth_layout = device.create_bind_group_layout(&depth_desc)?;
         let library = ShaderLibrary::new();
         let mut desc = GraphicsPipelineDesc::new("euc_ui.quads", library.stage(SHADER, "vs"));
         desc.fragment = Some(library.stage(SHADER, "fs"));
-        desc.vertex_buffers = vec![VertexBufferLayout {
-            stride: INSTANCE_BYTES,
-            step: VertexStepMode::Instance,
-            attributes: (0..7)
-                .map(|i| VertexAttribute {
-                    location: i,
-                    format: VertexFormat::Float32x4,
-                    offset: u64::from(i) * 16,
-                })
-                .collect(),
-        }];
+        desc.vertex_buffers = vec![instance_layout()];
         desc.color_targets = vec![ColorTarget::blended(format, BlendMode::Alpha)];
         desc.layouts = vec![globals_layout, textures_layout, depth_layout];
         let cache = device.pipeline_cache();
@@ -517,7 +565,70 @@ impl UiRenderer {
             timing_handed_out: false,
             timing_pending: false,
             stats: UiRenderStats::default(),
+            #[cfg(feature = "materials")]
+            materials: None,
         })
+    }
+
+    /// Draws [`DrawCmd::Material`] quads with their materials from `runtime` (MAT-18), and
+    /// registers this renderer's target format with it. Without it, a material quad draws
+    /// its tint.
+    #[cfg(feature = "materials")]
+    pub fn set_materials(
+        &mut self,
+        runtime: euc_materials::SharedRuntime,
+    ) -> Result<(), UiRenderError> {
+        if let Ok(mut rt) = runtime.lock() {
+            rt.add_ui_target(self.format)
+                .map_err(|e| UiRenderError::Rhi(RhiError::Pipeline(e.to_string())))?;
+        }
+        self.materials = Some(runtime);
+        for layer in &mut self.layers {
+            layer.drawn = None;
+        }
+        Ok(())
+    }
+
+    /// Whether material quads are drawn with their materials.
+    fn draws_materials(&self) -> bool {
+        #[cfg(feature = "materials")]
+        {
+            self.materials.is_some()
+        }
+        #[cfg(not(feature = "materials"))]
+        {
+            false
+        }
+    }
+
+    /// This frame's pipeline and group 3 for each batch's material; a material batch whose
+    /// pipeline is not ready draws nothing.
+    fn resolve_materials(&self, batches: Vec<DrawBatch>) -> Vec<RecordBatch> {
+        #[cfg(feature = "materials")]
+        let mut runtime = self.materials.as_ref().and_then(|r| r.lock().ok());
+        batches
+            .into_iter()
+            .filter_map(|batch| {
+                let Some(_id) = batch.material else {
+                    return Some(RecordBatch {
+                        batch,
+                        material: None,
+                    });
+                };
+                #[cfg(feature = "materials")]
+                {
+                    let draw = runtime
+                        .as_mut()
+                        .and_then(|rt| rt.ui_draw(euc_renderer::MaterialId(_id), self.format))?;
+                    Some(RecordBatch {
+                        batch,
+                        material: Some((draw.pipeline, draw.bind_group)),
+                    })
+                }
+                #[cfg(not(feature = "materials"))]
+                None
+            })
+            .collect()
     }
 
     pub fn format(&self) -> Format {
@@ -739,6 +850,7 @@ impl UiRenderer {
             .iter()
             .flat_map(|&l| self.layers[l as usize].batches.iter().copied())
             .collect();
+        let batches = self.resolve_materials(batches);
         let timing = if self.timing_handed_out {
             None
         } else {
@@ -948,6 +1060,7 @@ impl UiRenderer {
             let fits = self.open.last().is_some_and(|b| {
                 (quad.page.is_none() || b.page.is_none() || b.page == quad.page)
                     && (quad.image.is_none() || b.image.is_none() || b.image == quad.image)
+                    && b.material == quad.material
             });
             if !fits {
                 self.open.push(OpenBatch {
@@ -955,6 +1068,7 @@ impl UiRenderer {
                     count: 0,
                     page: None,
                     image: None,
+                    material: quad.material,
                 });
             }
             if let Some(batch) = self.open.last_mut() {
@@ -1014,6 +1128,7 @@ impl UiRenderer {
                 first: open.first,
                 count: open.count,
                 group,
+                material: open.material,
             });
         }
         self.layers[layer].batches = batches;
@@ -1057,6 +1172,7 @@ impl UiRenderer {
                 params: [KIND_RECT, 0.0, 0.0, 0.0],
                 page: None,
                 image: None,
+                material: None,
             },
             DrawCmd::RoundedRect {
                 rect,
@@ -1077,6 +1193,7 @@ impl UiRenderer {
                     params: [KIND_ROUNDED, radius, inner_radius, *border_width],
                     page: None,
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::BoxShadow {
@@ -1098,6 +1215,7 @@ impl UiRenderer {
                 ],
                 page: None,
                 image: None,
+                material: None,
             },
             DrawCmd::Circle {
                 center,
@@ -1115,6 +1233,7 @@ impl UiRenderer {
                     params: [KIND_CIRCLE, 0.0, 0.0, 0.0],
                     page: None,
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::Glyph {
@@ -1136,6 +1255,7 @@ impl UiRenderer {
                     params: [KIND_GLYPH, 0.0, 0.0, 0.0],
                     page: Some(*page),
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::GlyphShadow {
@@ -1158,6 +1278,7 @@ impl UiRenderer {
                     params: [KIND_GLYPH_SHADOW, blur.max(0.0), 0.0, 0.0],
                     page: Some(*page),
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::Arc {
@@ -1182,6 +1303,7 @@ impl UiRenderer {
                     params: [KIND_ARC, f32::from(u8::from(full)), 0.0, 0.0],
                     page: None,
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::Image {
@@ -1202,6 +1324,7 @@ impl UiRenderer {
                     params: [KIND_IMAGE, 0.0, 0.0, 0.0],
                     page: None,
                     image: Some(image.0),
+                    material: None,
                 }
             }
             DrawCmd::Line {
@@ -1222,6 +1345,7 @@ impl UiRenderer {
                     params: [KIND_LINE, *width, 0.0, 0.0],
                     page: None,
                     image: None,
+                    material: None,
                 }
             }
             DrawCmd::TurnedImage {
@@ -1250,6 +1374,43 @@ impl UiRenderer {
                     params: [KIND_TURNED_IMAGE, *angle, pivot.0, pivot.1],
                     page: None,
                     image: Some(image.0),
+                    material: None,
+                }
+            }
+            // With materials, the quad its material draws; without, its tint.
+            DrawCmd::Material {
+                rect,
+                material,
+                uv,
+                tint,
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                if self.draws_materials() {
+                    Quad {
+                        area: *rect,
+                        a: rect4(rect),
+                        b: rect4(uv),
+                        color: *tint,
+                        color2: Color::TRANSPARENT,
+                        params: [KIND_MATERIAL, 0.0, 0.0, 0.0],
+                        page: None,
+                        image: None,
+                        material: Some(*material),
+                    }
+                } else {
+                    Quad {
+                        area: *rect,
+                        a: rect4(rect),
+                        b: [0.0; 4],
+                        color: *tint,
+                        color2: Color::TRANSPARENT,
+                        params: [KIND_RECT, 0.0, 0.0, 0.0],
+                        page: None,
+                        image: None,
+                        material: None,
+                    }
                 }
             }
             DrawCmd::PushClip(_) | DrawCmd::PopClip | DrawCmd::Occlude(_) => return None,
@@ -1297,6 +1458,8 @@ struct Quad {
     params: [f32; 4],
     page: Option<u16>,
     image: Option<u32>,
+    /// A material quad's material.
+    material: Option<u32>,
 }
 
 fn linear(c: f32) -> f32 {
