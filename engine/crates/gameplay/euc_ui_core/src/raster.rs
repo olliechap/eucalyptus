@@ -59,6 +59,8 @@ impl Canvas {
             let clip = clips.last().copied().unwrap_or_else(|| self.full());
             match cmd {
                 DrawCmd::Rect { rect, color } => self.fill(*rect, clip, |_, _| (*color, 1.0)),
+                // No materials here: the quad is its tint.
+                DrawCmd::Material { rect, tint, .. } => self.fill(*rect, clip, |_, _| (*tint, 1.0)),
                 DrawCmd::RoundedRect {
                     rect,
                     radius,
@@ -366,5 +368,24 @@ mod tests {
         assert_eq!(canvas.pixel(21, 6), [0, 0, 0, 255], "clipped away");
         assert_eq!(canvas.pixel(1, 25), [0, 0, 255, 255], "image");
         assert!(canvas.count_not(Rect::new(0.0, 0.0, 32.0, 32.0), Color::BLACK, 0) > 0);
+    }
+
+    #[test]
+    fn a_material_quad_rasterises_as_its_tint() {
+        let mut list = DrawList::new();
+        let green = Color::rgba(0.0, 1.0, 0.0, 1.0);
+        list.push(DrawCmd::PushClip(Rect::new(0.0, 0.0, 6.0, 32.0)));
+        list.push(DrawCmd::Material {
+            rect: Rect::new(2.0, 2.0, 8.0, 8.0),
+            material: 7,
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            tint: green,
+        });
+        list.push(DrawCmd::PopClip);
+        let mut canvas = Canvas::new(16, 16, Color::BLACK);
+        canvas.draw(&list, &GlyphAtlas::default(), &ImageStore::new());
+        assert_eq!(canvas.pixel(3, 3), [0, 255, 0, 255], "tint");
+        assert_eq!(canvas.pixel(7, 3), [0, 0, 0, 255], "clipped");
+        assert_eq!(canvas.pixel(1, 1), [0, 0, 0, 255], "outside");
     }
 }

@@ -67,10 +67,11 @@ use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
     decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, post_pipeline,
-    resolve_pipeline, terrain_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    resolve_pipeline, terrain_pipeline, ui_pipeline, MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
+use crate::ui::UiMaterialDraw;
 use crate::MaterialError;
 
 /// The runtime as render features and tools share it.
@@ -136,6 +137,13 @@ pub struct MaterialCounters {
     /// Post materials skipped since the last `begin_frame` because their pipeline is
     /// compiling ([`MaterialRuntime::post_draw`]).
     pub post_pending: u32,
+    /// UI target formats registered ([`MaterialRuntime::add_ui_target`]).
+    pub ui_targets: u32,
+    /// [`UiMaterialDraw`]s handed out since the last `begin_frame`.
+    pub ui_drawn: u32,
+    /// UI material draws refused since the last `begin_frame` because the pipeline for the
+    /// target is compiling or failed ([`MaterialRuntime::ui_draw`]).
+    pub ui_pending: u32,
 }
 
 /// Consecutive entries of this frame's decal draw order with the same ready instance: one
@@ -281,6 +289,8 @@ struct Module {
     terrain: BTreeMap<TerrainStageId, StagePipe>,
     /// PostProcess domain.
     post: Option<PipelineHandle>,
+    /// Ui domain: one pipeline per registered target format.
+    ui: Vec<(Format, PipelineHandle)>,
 }
 
 impl Module {
@@ -293,6 +303,7 @@ impl Module {
             .copied()
             .chain(self.decal)
             .chain(self.post)
+            .chain(self.ui.iter().map(|(_, p)| *p))
             .chain(self.particle.values().map(|p| p.pipeline))
             .chain(self.terrain.values().map(|p| p.pipeline))
     }
@@ -605,6 +616,10 @@ pub struct MaterialRuntime {
     terrain_fallbacks: u32,
     /// Post draws handed out and post materials skipped while compiling, this frame.
     post_counts: [u32; 2],
+    /// The UI target formats every Ui module has a pipeline for.
+    ui_targets: Vec<Format>,
+    /// UI draws handed out and refused while compiling, this frame.
+    ui_counts: [u32; 2],
     /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
     /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
@@ -659,6 +674,8 @@ impl MaterialRuntime {
             terrain_standard: None,
             terrain_fallbacks: 0,
             post_counts: [0; 2],
+            ui_targets: Vec::new(),
+            ui_counts: [0; 2],
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
         };
@@ -954,12 +971,19 @@ impl MaterialRuntime {
             particle: BTreeMap::new(),
             terrain: BTreeMap::new(),
             post: None,
+            ui: Vec::new(),
         };
         let blocking = !self.settings.uber_fallback;
         match module.compiled.domain {
             MaterialDomain::Decal => {
                 let record = decal_pipeline(material, &module.compiled, channels, &self.layouts);
                 module.decal = Some(self.pso.get(&self.device, &self.store, &record, blocking)?);
+                return Ok(module);
+            }
+            MaterialDomain::Ui => {
+                for format in self.ui_targets.clone() {
+                    self.add_ui_pipe(material, &mut module, format)?;
+                }
                 return Ok(module);
             }
             MaterialDomain::PostProcess => {
@@ -1058,6 +1082,23 @@ impl MaterialRuntime {
         let blocking = !self.settings.uber_fallback;
         let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
         module.particle.insert(id, StagePipe { compiled, pipeline });
+        Ok(())
+    }
+
+    /// Requests a Ui module's pipeline for one target format.
+    fn add_ui_pipe(
+        &mut self,
+        material: &str,
+        module: &mut Module,
+        format: Format,
+    ) -> Result<(), MaterialError> {
+        if module.ui.iter().any(|(f, _)| *f == format) {
+            return Ok(());
+        }
+        let record = ui_pipeline(material, &module.compiled, format);
+        let blocking = !self.settings.uber_fallback;
+        let pipeline = self.pso.get(&self.device, &self.store, &record, blocking)?;
+        module.ui.push((format, pipeline));
         Ok(())
     }
 
@@ -1525,11 +1566,12 @@ impl MaterialRuntime {
         if !domain.is_drawn()
             || (domain == MaterialDomain::Particle && self.stages.is_empty())
             || (domain == MaterialDomain::Terrain && self.terrain_stages.is_empty())
+            || (domain == MaterialDomain::Ui && self.ui_targets.is_empty())
         {
             return Some(InstanceStatus::NoPass);
         }
         if entry.bound.is_some() {
-            if domain.is_staged()
+            if (domain.is_staged() || domain == MaterialDomain::Ui)
                 && let Some(module) = self.instance_module(entry)
             {
                 let pipes: Vec<PipelineHandle> = module
@@ -1537,6 +1579,7 @@ impl MaterialRuntime {
                     .values()
                     .chain(module.terrain.values())
                     .map(|p| p.pipeline)
+                    .chain(module.ui.iter().map(|(_, p)| *p))
                     .collect();
                 return Some(match self.pipes_state(&pipes) {
                     Ok(true) => InstanceStatus::Ready,
@@ -1746,6 +1789,7 @@ impl MaterialRuntime {
         self.particle_fallbacks = 0;
         self.terrain_fallbacks = 0;
         self.post_counts = [0; 2];
+        self.ui_counts = [0; 2];
         if self.settings.hot_reload {
             self.poll_files();
         }
@@ -2120,6 +2164,82 @@ impl MaterialRuntime {
         };
         self.post_counts[0] += 1;
         Some(draw)
+    }
+
+    // ---------- UI ----------
+
+    /// Registers a UI renderer's target format: every Ui module gets a pipeline for it, now
+    /// and when it compiles. Registering a format again does nothing.
+    pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError> {
+        if self.ui_targets.contains(&format) {
+            return Ok(());
+        }
+        self.ui_targets.push(format);
+        let slots: Vec<(String, BTreeMap<String, bool>)> = self
+            .materials
+            .iter()
+            .filter(|(_, m)| m.material.graph.domain == MaterialDomain::Ui)
+            .flat_map(|(name, m)| m.slots.keys().map(move |k| (name.clone(), k.clone())))
+            .collect();
+        for (material, switches) in slots {
+            for pending in [false, true] {
+                let Some(mut module) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                    .and_then(|s| {
+                        if pending {
+                            s.pending.take()
+                        } else {
+                            s.active.take()
+                        }
+                    })
+                else {
+                    continue;
+                };
+                let result = self.add_ui_pipe(&material, &mut module, format);
+                if let Some(slot) = self
+                    .materials
+                    .get_mut(&material)
+                    .and_then(|m| m.slots.get_mut(&switches))
+                {
+                    if pending {
+                        slot.pending = Some(module);
+                    } else {
+                        slot.active = Some(module);
+                    }
+                }
+                result?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The pipeline for targets of `format` and group 3 to draw the Ui instance `material`'s
+    /// quads with this frame, valid until the next `begin_frame`. `None` while that pipeline
+    /// compiles or after it failed (counted in `ui_pending`; the quads draw nothing), when the
+    /// format is not registered, and when the id names no Ui instance.
+    pub fn ui_draw(&mut self, material: MaterialId, format: Format) -> Option<UiMaterialDraw> {
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::Ui || !self.ui_targets.contains(&format) {
+            return None;
+        }
+        if let Some(bound) = &entry.bound
+            && let Some(module) = self.instance_module(entry)
+            && module.serial == bound.serial
+            && let Some((_, pipeline)) = module.ui.iter().find(|(f, _)| *f == format)
+            && self.device.pipeline_cache().status(*pipeline) == PipelineStatus::Ready
+        {
+            let draw = UiMaterialDraw {
+                pipeline: *pipeline,
+                bind_group: bound.bind_group,
+            };
+            self.ui_counts[0] += 1;
+            return Some(draw);
+        }
+        self.ui_counts[1] += 1;
+        None
     }
 
     // ---------- Terrain ----------
@@ -2598,7 +2718,9 @@ impl MaterialRuntime {
                 let pipes = match m.compiled.domain {
                     MaterialDomain::Decal => Some(m.decal.map(|p| [p; DRAW_BINS as usize])),
                     MaterialDomain::PostProcess => Some(m.post.map(|p| [p; DRAW_BINS as usize])),
-                    MaterialDomain::Particle | MaterialDomain::Terrain => Some(None),
+                    MaterialDomain::Particle | MaterialDomain::Terrain | MaterialDomain::Ui => {
+                        Some(None)
+                    }
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
                 let back = m.back.filter(|_| entry.two_sided);
@@ -3004,6 +3126,7 @@ impl MaterialRuntime {
             self.resolve,
             &stages,
             &terrain_stages,
+            &self.ui_targets,
             materials,
             &mut self.store,
         )
@@ -3047,6 +3170,9 @@ impl MaterialRuntime {
             terrain_fallback: self.terrain_fallbacks,
             post_drawn: self.post_counts[0],
             post_pending: self.post_counts[1],
+            ui_targets: self.ui_targets.len() as u32,
+            ui_drawn: self.ui_counts[0],
+            ui_pending: self.ui_counts[1],
         }
     }
 
@@ -3076,6 +3202,7 @@ pub struct PsoCook {
     resolve: bool,
     stages: Vec<ParticleVertexStage>,
     terrain_stages: Vec<TerrainStage>,
+    ui_targets: Vec<Format>,
     /// The shading models the runtime registers, which graphs may name.
     shading_models: BTreeSet<ShadingModelId>,
 }
@@ -3148,6 +3275,15 @@ impl PsoCook {
         Ok(())
     }
 
+    /// A UI target format the runtime registers ([`MaterialRuntime::add_ui_target`]): every Ui
+    /// material is cooked for it. Registering a format again does nothing.
+    pub fn add_ui_target(&mut self, format: Format) -> Result<(), MaterialError> {
+        if !self.ui_targets.contains(&format) {
+            self.ui_targets.push(format);
+        }
+        Ok(())
+    }
+
     /// A cull state an instance of `material` uses: its `two_sided`.
     pub fn add_cull(&mut self, material: &str, two_sided: bool) -> Result<(), MaterialError> {
         let (_, culls) = self
@@ -3196,6 +3332,7 @@ impl PsoCook {
             self.resolve,
             &self.stages,
             &self.terrain_stages,
+            &self.ui_targets,
             materials,
             &mut store,
         )?;
@@ -3327,12 +3464,13 @@ fn manifest_for<'a>(
     resolve: bool,
     stages: &[ParticleVertexStage],
     terrain_stages: &[TerrainStage],
+    ui_targets: &[Format],
     materials: impl IntoIterator<Item = (&'a Material, BTreeSet<bool>)>,
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
     let mut manifest = PsoManifest::default();
-    let (mut surface, mut decal, mut particle, mut terrain, mut post) =
-        (0u32, 0u32, 0u32, 0u32, 0u32);
+    let (mut surface, mut decal, mut particle, mut terrain, mut post, mut ui) =
+        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
     for (material, culls) in materials {
         let domain = material.graph.domain;
         if !domain.is_drawn() {
@@ -3352,6 +3490,7 @@ fn manifest_for<'a>(
             MaterialDomain::Particle => particle += count * stages.len() as u32,
             MaterialDomain::Terrain => terrain += count * terrain_stages.len() as u32,
             MaterialDomain::PostProcess => post += count,
+            MaterialDomain::Ui => ui += count * ui_targets.len() as u32,
             _ => surface += count,
         }
         for switches in permutations {
@@ -3374,6 +3513,12 @@ fn manifest_for<'a>(
                 }
                 MaterialDomain::PostProcess => {
                     manifest.add(post_pipeline(&material.name, &compiled, layouts));
+                    continue;
+                }
+                MaterialDomain::Ui => {
+                    for format in ui_targets {
+                        manifest.add(ui_pipeline(&material.name, &compiled, *format));
+                    }
                     continue;
                 }
                 MaterialDomain::Particle => {
@@ -3481,6 +3626,7 @@ fn manifest_for<'a>(
             post,
             settings.post_permutation_budget,
         ),
+        ("the Ui domain", ui, settings.ui_permutation_budget),
     ] {
         if count > budget {
             return Err(MaterialError::PermutationBudget {
@@ -3759,6 +3905,68 @@ mod tests {
             layers_layout: euc_rhi::BindGroupLayoutDesc::new("unit.layers", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ui_permutations_count_once_a_target_against_their_budget() {
+        use euc_rhi::Format;
+        let cook = |targets: &[Format], materials: usize| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                ui_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            for i in 0..materials {
+                cook.add_material(switched(&format!("u{i}"), MaterialDomain::Ui, 2))
+                    .unwrap();
+            }
+            for format in targets {
+                cook.add_ui_target(*format).unwrap();
+                // A second registration of the same format adds nothing.
+                cook.add_ui_target(*format).unwrap();
+            }
+            cook
+        };
+        // Two materials of four permutations on one target fit; on two targets they do not.
+        let fits = cook(&[Format::Rgba8UnormSrgb], 2).manifest().unwrap();
+        let labels: Vec<&str> = fits.records.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|l| **l == "materials.u0.ui.rgba8unormsrgb")
+                .count(),
+            3
+        );
+        assert_eq!(
+            budget_error(&cook(&[Format::Rgba8UnormSrgb, Format::Rgba16Float], 2)),
+            ("the Ui domain".into(), 16, 8)
+        );
+        // With no target there is no UI pipeline to count or cook.
+        assert!(cook(&[], 3).manifest().unwrap().records.is_empty());
+        // The pipeline: the UI's instance, its groups 0 to 2, one alpha-blended target.
+        match &fits.records[0].spec {
+            crate::PipelineSpec::Graphics {
+                vertex,
+                fragment,
+                depth,
+                color_targets,
+                layouts,
+                vertex_buffers,
+                ..
+            } => {
+                assert_eq!(vertex.entry, crate::VS_UI);
+                assert_eq!(fragment.as_ref().unwrap().entry, crate::FS_UI);
+                assert!(depth.is_none());
+                assert_eq!(vertex_buffers, &vec![crate::ui_instance_layout()]);
+                assert_eq!(color_targets.len(), 1);
+                assert_eq!(color_targets[0].format, Format::Rgba8UnormSrgb);
+                assert_eq!(color_targets[0].blend, Some(euc_rhi::BlendMode::Alpha));
+                assert_eq!(layouts[0], crate::ui_globals_layout_desc());
+                assert_eq!(layouts[1], crate::ui_textures_layout_desc());
+                assert_eq!(layouts[2], crate::ui_depth_layout_desc());
+            }
+            other => panic!("{other:?}"),
         }
     }
 

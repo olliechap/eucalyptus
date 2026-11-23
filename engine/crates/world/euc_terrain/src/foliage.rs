@@ -1,8 +1,9 @@
 //! Persistent foliage as data: the instances of one cell, their payload, and the resource
 //! that holds the instances of active cells (TERR-02). What scatters them is the cook
-//! (TERR-08); what draws them is geometry's instancing.
+//! (TERR-08); what draws them is geometry's instancing (TERR-18).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use euc_ecs::Resource;
 use euc_math::{QuantizedQuat, Quat, QuatBits, Vec3};
@@ -226,8 +227,13 @@ impl FoliageCellData {
 #[derive(Clone, Debug, Default)]
 pub struct FoliageInstances {
     cells: BTreeMap<CellId, FoliageCellData>,
+    /// Each resident cell's generation ([`FoliageInstances::generation`]).
+    generations: BTreeMap<CellId, u64>,
     total: usize,
 }
+
+/// The next generation: one counter for the process, so no two lists ever share one.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 impl Resource for FoliageInstances {}
 
@@ -235,6 +241,8 @@ impl FoliageInstances {
     /// Makes a cell's instances resident and returns the list they replaced, if any.
     pub fn insert(&mut self, data: FoliageCellData) -> Option<FoliageCellData> {
         self.total += data.instances.len();
+        self.generations
+            .insert(data.cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
         let replaced = self.cells.insert(data.cell, data);
         if let Some(old) = &replaced {
             self.total -= old.instances.len();
@@ -245,6 +253,7 @@ impl FoliageInstances {
     /// Takes a cell's instances out.
     pub fn remove(&mut self, cell: CellId) -> Option<FoliageCellData> {
         let removed = self.cells.remove(&cell)?;
+        self.generations.remove(&cell);
         self.total -= removed.instances.len();
         Some(removed)
     }
@@ -256,6 +265,14 @@ impl FoliageInstances {
 
     pub fn instance(&self, id: FoliageInstanceId) -> Option<&FoliageInstance> {
         self.cell(id.cell).get(id.index as usize)
+    }
+
+    /// A number that changes whenever `cell`'s list is put in, and that no other list put in
+    /// anywhere in the process has had: a mirror of the instances, such as the foliage render
+    /// feature (TERR-18), compares it to see a list that was replaced. `None` for a cell that is
+    /// not resident.
+    pub fn generation(&self, cell: CellId) -> Option<u64> {
+        self.generations.get(&cell).copied()
     }
 
     /// The cells with resident instances, ascending.
@@ -405,5 +422,25 @@ mod tests {
         assert_eq!(instances.remove(cell()).unwrap().instances.len(), 1);
         assert_eq!(instances.remove(cell()), None);
         assert!(instances.is_empty());
+    }
+
+    #[test]
+    fn a_cell_gets_a_new_generation_each_time_its_list_is_put_in() {
+        let mut instances = FoliageInstances::default();
+        assert_eq!(instances.generation(cell()), None);
+        instances.insert(data());
+        let first = instances.generation(cell()).unwrap();
+        // The same list again is a new generation; a clone keeps the one it had.
+        let copy = instances.clone();
+        instances.insert(data());
+        let second = instances.generation(cell()).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(copy.generation(cell()), Some(first));
+        // Another resource never hands out a generation this one has had.
+        let mut other = FoliageInstances::default();
+        other.insert(data());
+        assert!(![first, second].contains(&other.generation(cell()).unwrap()));
+        instances.remove(cell());
+        assert_eq!(instances.generation(cell()), None);
     }
 }

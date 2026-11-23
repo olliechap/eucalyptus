@@ -11,11 +11,14 @@
 //! shader is the stage that domain draws with ([`terrain_stage`]), a world layer can have
 //! maps ([`TerrainFeature::set_layer_maps`]), and the ground is drawn with the material
 //! instance the feature is given, or with `standard.terrain`. Far heightfields are not drawn
-//! yet.
+//! yet. Persistent foliage (TERR-18): [`FoliageFeature`] draws each active cell's
+//! `FoliageInstances` as one geometry instance batch a type, switching each type that has an
+//! impostor to it past `foliage.impostor_distance_m` ([`foliage_ranges`]).
 
 #![forbid(unsafe_code)]
 
 mod feature;
+mod foliage;
 mod layers;
 mod maps;
 mod select;
@@ -24,6 +27,11 @@ mod shader;
 pub use feature::{
     terrain_stage, TerrainDebugView, TerrainFeature, TerrainRenderConfig, TerrainSurface,
     GROUND_WRAP_M, KEYS, MAX_POOL_SLOTS, TERRAIN_PASS, TERRAIN_SHADOW_PASS, TERRAIN_STAGE,
+};
+pub use foliage::{
+    foliage_ranges, impostor_group_key, FoliageCounters, FoliageDraw, FoliageFeature,
+    FoliageTypeDraw, DEFAULT_IMPOSTOR_DISTANCE_M, FOLIAGE_IMPOSTOR_SCOPE, IMPOSTOR_DISTANCE,
+    MAX_FOLIAGE_DRAW_TYPES,
 };
 pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
 pub use maps::{TerrainLayerMaps, TerrainMapError};

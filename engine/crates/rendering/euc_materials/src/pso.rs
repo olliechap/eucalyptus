@@ -444,8 +444,9 @@ pub struct PrewarmGate {
     pub drawn: u64,
     /// Frames with at least one fallback draw.
     pub fallback_frames: u32,
-    /// Draws by the default material or the particle or terrain fallback, and decals and post
-    /// materials left out while their pipeline compiled, over every frame.
+    /// Draws by the default material or the particle or terrain fallback, and decals, post
+    /// materials and UI material quads left out while their pipeline compiled, over every
+    /// frame.
     pub fallback_draws: u64,
     /// Pipelines compiled since the gate started ([`MaterialCounters::pso_compiles`]).
     pub compiles: u64,
@@ -469,11 +470,13 @@ impl PrewarmGate {
             + u64::from(counters.particle_fallback)
             + u64::from(counters.terrain_fallback)
             + u64::from(counters.decals_pending)
-            + u64::from(counters.post_pending);
+            + u64::from(counters.post_pending)
+            + u64::from(counters.ui_pending);
         let compiles = counters.pso_compiles - self.compiles_at_start;
         self.drawn += u64::from(counters.drawn)
             + u64::from(counters.decals_drawn)
-            + u64::from(counters.post_drawn);
+            + u64::from(counters.post_drawn)
+            + u64::from(counters.ui_drawn);
         if fallback > 0 {
             self.fallback_frames += 1;
             self.fallback_draws += fallback;
@@ -1163,5 +1166,22 @@ mod tests {
             ),
             (1, 1, Some(1))
         );
+    }
+
+    #[test]
+    fn the_prewarm_gate_counts_a_pending_ui_material() {
+        let mut gate = PrewarmGate::start(&MaterialCounters::default());
+        gate.frame(&MaterialCounters {
+            ui_drawn: 3,
+            ..MaterialCounters::default()
+        });
+        assert!(gate.passed());
+        assert_eq!(gate.drawn, 3);
+        gate.frame(&MaterialCounters {
+            ui_pending: 2,
+            ..MaterialCounters::default()
+        });
+        assert!(!gate.passed());
+        assert_eq!((gate.fallback_frames, gate.fallback_draws), (1, 2));
     }
 }

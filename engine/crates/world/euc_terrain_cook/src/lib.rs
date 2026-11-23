@@ -7,9 +7,10 @@
 //! (TERR-07): a [`RoadCurve`] sampled from a `SplineRoad`, [`SourceSet::apply_roads`], which
 //! flattens and paints the source tiles under them, [`find_junctions`], [`extrude_roads`]
 //! for the road and junction meshes, and [`cook_road_data`] for each cell's lane records.
-//! Far heightfields (TERR-02): [`SourceSet::cook_far`]. The foliage bake and the exports are
-//! later work packages, as are the
-//! source files on disk and the asset-pipeline processors that wrap this.
+//! Far heightfields (TERR-02): [`SourceSet::cook_far`]. Persistent foliage (TERR-08):
+//! [`FoliageScatter`] turns foliage types, scatter rules and hand placements into each cell's
+//! instance list, and [`forest::forest_dense`] is the dense-forest test world. The source files
+//! on disk and the asset-pipeline processors that wrap this are later work packages.
 //!
 //! # Shared edges
 //!
@@ -34,6 +35,8 @@
 #![forbid(unsafe_code)]
 
 mod far;
+mod foliage;
+pub mod forest;
 mod junctions;
 mod road_mesh;
 mod roads;
@@ -47,6 +50,7 @@ use euc_terrain::{
 };
 use euc_world::{CellId, GridDesc};
 
+pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
 };
@@ -122,6 +126,10 @@ pub enum TerrainCookError {
     /// A spline the cook cannot use.
     #[error(transparent)]
     Spline(TerrainError),
+    /// A foliage type, scatter rule or placement the cook cannot use, or a rule too fine to
+    /// scatter (TERR-08).
+    #[error(transparent)]
+    Foliage(TerrainError),
     #[error("cooked tile for cell {cell} is not valid: {source}")]
     Tile { cell: CellId, source: TerrainError },
 }
