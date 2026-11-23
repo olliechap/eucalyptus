@@ -18,6 +18,11 @@
 //! near a source and 0.1 Hz beyond, asking a [`VirtualPlanner`] for errands and a
 //! [`CoarseRouter`] (navigation's lanes through [`LaneRouter`]) for routes.
 //!
+//! POP-04 moves members between tiers: the [`TierPlanner`] decides, with a 20 % band and a
+//! 2 s dwell, which virtual agents come alive (out of every view) and which live ones go back,
+//! and [`population_tick`] (run by the [`PopulationPlugin`]) applies it, spawning entities with
+//! a [`PopulationMember`] through the game's [`MemberHooks`].
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
@@ -29,10 +34,13 @@ mod ids;
 mod kinds;
 mod lane_router;
 mod map;
+mod member;
 mod payload;
+mod plugin;
 mod profile;
 mod route;
 mod store;
+mod tiers;
 mod virtual_sim;
 
 pub use agent::{
@@ -50,9 +58,14 @@ pub use ids::{AgentKind, ArchetypeId, ArchetypeRole, DensityKind, DistrictId};
 pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND};
 pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
+pub use member::{LiveMembers, MemberHooks, MemberPose, NoHooks, PopulationMember};
 pub use payload::{
     CapacityCellData, DistrictCellData, CAPACITY_CELL_MAGIC, CAPACITY_CELL_VERSION,
     DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,
+};
+pub use plugin::{
+    install_population, population_tick, PopulationConfig, PopulationDriver, PopulationPlugin,
+    PopulationSources, PopulationStats, PopulationTiers, POPULATION_PLUGIN, POPULATION_TICK_ORDER,
 };
 pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
@@ -60,6 +73,10 @@ pub use profile::{
 };
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
 pub use store::VirtualAgentStore;
+pub use tiers::{
+    tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,
+    ViewCone, VIEW_MARGIN_RAD,
+};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
     MAX_CHANGES_PER_STEP, MAX_DWELL_S,
