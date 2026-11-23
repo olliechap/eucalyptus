@@ -2636,7 +2636,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-21 | todo |
+| P4 | M | TERR-21 | review |
 
 **Goal.** Ground-cover types can be drawn as small meshes (flowers, pebbles, stones, leaf
 litter) as well as TERR-09's tufts, through the same integer scatter and the Foliage domain, each
@@ -2752,3 +2752,55 @@ compaction is drawing only: the list's order within a type is the GPU's, never r
 result.
 
 **Spec.** Task slicing step 10; What to build 8 and 10; "Foliage and scatter" (ground cover).
+
+**Built (review).** As in Change, API and Tests. Provisional on: TERR-09, TERR-19 and TERR-21
+(review). On lavapipe every chunk's compacted list for a mesh type equals the CPU scatter's
+instances of that type bit for bit (sorted), the tufts' scatter still equals the CPU's, every
+existing ground-cover test passes unchanged in what it asserts, and nothing in `euc_terrain`
+changed, so the determinism gate's checksum `(34_471_878_904_926_925, 158_098)` holds. **No
+material module's hash changes**: nothing in `euc_materials` changed, and the tuft stage's text
+is byte for byte TERR-21's (the mesh stage takes its shared functions out of that text rather
+than the two being split). A cooked PSO payload gains two records,
+`materials.<m>.foliage.ground_cover_mesh` and `materials.<m>.foliage_shadow.ground_cover_mesh`,
+for each Foliage material, only when a game registers the mesh stage. Choices the specs leave
+open, made here for a person to confirm:
+- **Meshes as data, not assets.** `GroundCoverMesh` is one LOD (positions, normals, uvs, vertex
+  colours, a triangle list) handed to `GroundCoverFeature::with_meshes`; a cooked `FallbackMesh`
+  maps onto it field for field. Reading geometry's cooked meshes as assets would add an edge from
+  `euc_terrain_render` to `euc_geometry_format` (a dev-dependency today) and belongs with the
+  plugin that loads ground-cover types from files. At most 16 meshes and mesh types, 4,096
+  vertices and 12,288 indices a mesh, type indices below 256.
+- **Compaction, not a second scatter.** The scatter is untouched; a compaction pass in the same
+  submission (`foliage.ground_cover_compact`, one 256-thread workgroup a chunk scattered that
+  frame, counts in workgroup memory) writes each mesh type's list and `draw_indirect` arguments.
+  It costs a list of a slot's capacity (61 KB a chunk slot) and 256 bytes of arguments a slot,
+  allocated only when a feature has mesh types; with none, nothing is compacted or allocated and
+  the feature behaves as TERR-21's.
+- **Vertex pulling.** The mesh stage reads the instance through the list and the vertex through
+  the pooled index buffer from storage buffers, the draw's first vertex being the mesh's first
+  index, so one pipeline a material draws every mesh and `draw_indirect` suffices (no indexed
+  indirect draw, no vertex buffers).
+- **Tufts unchanged.** Tufts still draw a chunk's whole slot and hide what is not a tuft (a mesh
+  type has tuft height 0), so their pixels are TERR-21's; mesh instances cost the tuft draw a
+  hidden vertex shader run of 45 vertices each. Moving tufts onto the compacted lists too (and
+  with that per-type tuft materials) is left for when the budget run asks for it.
+- **Materials per mesh type**: `set_type_material`, else the handle's ground-cover material,
+  else `standard.foliage`. A material of another domain draws nothing for that type
+  (`ground_cover.unshaded`).
+- **How a mesh is placed and moves**: upright at the instance (no alignment to the ground), turned
+  by its yaw, scaled by the type's scale range and the fade; bent by the wind by its height over
+  the mesh's top squared, so the ground stays put; an infinite stiffness holds a stone still.
+  Colour is vertex colour × base-to-tip colour × the instance's tint. Fade, drop-out and shadow
+  reach are the tufts'. Chunk boxes grow by the widest mesh.
+
+Still open:
+- Person check: the mesh path as an interface: `GroundCoverMesh`'s limits, the data-not-asset
+  choice, per-type materials for meshes only, tufts left on the whole slot.
+- Person check: the ground-cover budget with mesh types (the compaction counts under
+  `foliage.scatter`, the mesh draws under `foliage.ground_cover`) on reference hardware: not
+  measured; `bench_ground_cover` has no mesh type yet.
+- Person check: a look at lit, shadowed mesh ground cover in wind on real hardware (no golden
+  added).
+- Not built: mesh LODs, meshes from cooked geometry assets, alignment to the ground's normal.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+  cargo-deny and Miri are not installed here.
