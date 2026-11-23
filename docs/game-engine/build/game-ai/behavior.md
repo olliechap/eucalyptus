@@ -481,7 +481,7 @@ gate in release.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | todo |
+| P4m | S | — | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the batch 18 done ruling (`reviews/done-sweep/batch18-ruling-b.md` B3), from the BEH-09 read.
 `BrainRuntime::transitions` (`runtime.rs`:154) pushes every state change for every brain, traced or
@@ -491,6 +491,8 @@ think, with the trace taking what it needs first.
 **Tests.** Memory does not grow over 10,000 state changes.
 
 **Spec.** [behavior.md](../../modules/game-ai/behavior.md) (runtime).
+
+**Built (review).** `BrainRuntime::transitions` keeps the latest `MAX_KEPT_TRANSITIONS` (16), dropping the oldest before a push; a think makes at most one, so `record_trace` still finds this tick's. Test: `the_transition_log_stays_bounded_over_10000_state_changes` (`tests/brain.rs`; length and capacity stop growing).
 
 ## Module rules for implementers
 

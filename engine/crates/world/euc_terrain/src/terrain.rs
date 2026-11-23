@@ -1,6 +1,7 @@
 //! The `Terrain` resource: resident tiles and height sampling.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use euc_ecs::Resource;
 use euc_math::{mix64, WorldPos};
@@ -29,9 +30,30 @@ pub struct Terrain {
     far: BTreeMap<CellId, HeightfieldTile>,
     layers: Vec<TerrainLayer>,
     revision: u64,
+    instance: Instance,
 }
 
 impl Resource for Terrain {}
+
+/// Which `Terrain` value this is, for readers that mirror one. Every new terrain, and every
+/// clone, takes the next number from a process-wide counter, so two terrains never share an
+/// id even when their revisions are equal. Nothing simulated reads it.
+#[derive(Debug)]
+struct Instance(u64);
+
+impl Instance {
+    fn next() -> Instance {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Instance(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for Instance {
+    /// A clone is another terrain: its edits move its own revision, so it gets its own id.
+    fn clone(&self) -> Instance {
+        Instance::next()
+    }
+}
 
 impl Terrain {
     /// An empty terrain on `grid`.
@@ -47,6 +69,7 @@ impl Terrain {
             far: BTreeMap::new(),
             layers: Vec::new(),
             revision: 0,
+            instance: Instance::next(),
         }
     }
 
@@ -199,6 +222,13 @@ impl Terrain {
     /// anything changed.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// An id no other `Terrain` value in this process has, a clone included. A reader that
+    /// mirrors the tiles keys on it with [`Terrain::revision`], so a replaced terrain whose
+    /// revision happens to equal the old one's is still seen as new.
+    pub fn instance_id(&self) -> u64 {
+        self.instance.0
     }
 
     /// The value [`Terrain::revision`] had just after the cell's resident tile was put in.
@@ -475,6 +505,17 @@ mod tests {
             .unwrap();
         // 0.25 m spacing: 3.125 m is halfway between samples 12 and 13.
         assert_eq!(terrain.sample(at(3.125, 9.0)).height_m, -10.0 + 12.5 / 16.0);
+    }
+
+    #[test]
+    fn every_terrain_and_clone_has_its_own_instance_id() {
+        let a = Terrain::new(grid());
+        let b = Terrain::new(grid());
+        let c = a.clone();
+        assert_ne!(a.instance_id(), b.instance_id());
+        assert_ne!(a.instance_id(), c.instance_id());
+        assert_ne!(b.instance_id(), c.instance_id());
+        assert_eq!(a.revision(), c.revision());
     }
 
     #[test]

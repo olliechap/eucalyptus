@@ -436,7 +436,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | INPUT-03 | todo |
+| P4m | S | INPUT-03 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-03 done ruling (`reviews/done-sweep/batch16-ruling-b.md` B6).
 `InputFrameRecorder::record` appends without a limit (`frame_record.rs`:83), so an agent with
@@ -448,6 +448,8 @@ the `input_diff_recordings` example (`agent_surface.rs`:527), which names files 
 **Tests.** A recording past the cap stops and reports it; memory stays bounded.
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (agent surface).
+
+**Built (review).** `InputFrameRecorder` keeps at most `max_frames` frames a recording (`DEFAULT_MAX_RECORDED_FRAMES`, 216,000, an hour of one player at 60 Hz; `with_max_frames` sets another), `record` returns whether it kept the frame, and `is_capped` says the limit was hit. `input_inject` reports `recording_capped` when a frame was dropped, `input_record_stop` reports `capped`, and `SessionInput::set_recording_limit` sets the limit. New setting `input.record.max_frames` (Session, not live). The `input_diff_recordings` example now names `r1` and `r2`. Test: `frame_record::tests::a_recording_past_the_cap_stops_and_reports_it`.
 
 ## Module rules for implementers
 

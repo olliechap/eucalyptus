@@ -48,15 +48,50 @@ pub struct RecordingDiff {
     pub field: &'static str,
 }
 
-/// Records frames as the input pipeline produces them.
-#[derive(Clone, Debug, Default)]
+/// The most frames one recording keeps by default, over all its players: an hour of one
+/// player at 60 Hz. `input.record.max_frames` names the same number (INPUT-18).
+pub const DEFAULT_MAX_RECORDED_FRAMES: usize = 216_000;
+
+/// Records frames as the input pipeline produces them, up to a frame limit: a recording that
+/// reaches it stops taking frames and reports [`InputFrameRecorder::is_capped`] (INPUT-18).
+#[derive(Clone, Debug)]
 pub struct InputFrameRecorder {
     current: Option<InputFrameRecording>,
+    max_frames: usize,
+    frames: usize,
+    capped: bool,
+}
+
+impl Default for InputFrameRecorder {
+    fn default() -> Self {
+        Self::with_max_frames(DEFAULT_MAX_RECORDED_FRAMES)
+    }
 }
 
 impl InputFrameRecorder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A recorder whose recordings keep at most `max_frames` frames in all.
+    pub fn with_max_frames(max_frames: usize) -> Self {
+        Self {
+            current: None,
+            max_frames,
+            frames: 0,
+            capped: false,
+        }
+    }
+
+    /// The frame limit of each recording.
+    pub fn max_frames(&self) -> usize {
+        self.max_frames
+    }
+
+    /// The last recording reached its frame limit and took no more frames: set while it runs,
+    /// and kept after [`Self::stop`] until the next [`Self::start`].
+    pub fn is_capped(&self) -> bool {
+        self.capped
     }
 
     /// Starts recording `players`. A running recording is discarded.
@@ -73,24 +108,36 @@ impl InputFrameRecorder {
             start_tick,
             players: players.iter().map(|p| (*p, Vec::new())).collect(),
         });
+        self.frames = 0;
+        self.capped = false;
     }
 
     pub fn is_recording(&self) -> bool {
         self.current.is_some()
     }
 
-    /// Adds a frame for a recorded player; frames for other players are ignored.
-    pub fn record(&mut self, player: PlayerSlot, frame: &InputFrame) {
-        if let Some(frames) = self
+    /// Adds a frame for a recorded player; frames for other players are ignored, and so is
+    /// every frame once the recording holds [`InputFrameRecorder::max_frames`]. Returns whether
+    /// the frame was kept.
+    pub fn record(&mut self, player: PlayerSlot, frame: &InputFrame) -> bool {
+        let Some(frames) = self
             .current
             .as_mut()
             .and_then(|rec| rec.players.get_mut(&player))
-        {
-            frames.push(frame.clone());
+        else {
+            return false;
+        };
+        if self.frames >= self.max_frames {
+            self.capped = true;
+            return false;
         }
+        frames.push(frame.clone());
+        self.frames += 1;
+        true
     }
 
     pub fn stop(&mut self) -> Option<InputFrameRecording> {
+        self.frames = 0;
         self.current.take()
     }
 }
@@ -380,5 +427,30 @@ mod tests {
             bad[i] ^= 1 << rng.range_u32(0..8);
             let _ = InputFrameRecording::decode(&bad, &schema);
         }
+    }
+
+    #[test]
+    fn a_recording_past_the_cap_stops_and_reports_it() {
+        let schema = InputSchema::new(&["fire"], &[("move_x", 8)]).unwrap();
+        let mut recorder = InputFrameRecorder::with_max_frames(10);
+        recorder.start(&[PlayerSlot(0), PlayerSlot(1)], &schema, 0, 0);
+        let frame = InputFrame::new(0, 1);
+        let mut kept = 0;
+        for _ in 0..1_000 {
+            kept += usize::from(recorder.record(PlayerSlot(0), &frame));
+            kept += usize::from(recorder.record(PlayerSlot(1), &frame));
+        }
+        assert_eq!(kept, 10);
+        assert!(recorder.is_capped());
+        let recording = recorder.stop().unwrap();
+        assert_eq!(recording.players.values().map(Vec::len).sum::<usize>(), 10);
+        // A new recording starts uncapped.
+        recorder.start(&[PlayerSlot(0)], &schema, 0, 0);
+        assert!(!recorder.is_capped());
+        assert!(recorder.record(PlayerSlot(0), &frame));
+        assert_eq!(
+            InputFrameRecorder::new().max_frames(),
+            DEFAULT_MAX_RECORDED_FRAMES
+        );
     }
 }

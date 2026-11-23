@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 
 use euc_ecs::{EntityGuid, World};
 
+use super::parsed::{Parsed, ParsedEntities};
 use super::persist::PersistShared;
 use super::{ActivationCounters, LiveCell};
 use crate::instance::{
-    expand_instances, InstanceExpansion, InstanceList, InstancePlacer, LevelInstance, LevelPayload,
+    expand_instances, InstanceExpansion, InstanceList, InstancePlacer, LevelInstance,
     INSTANCES_KIND, LEVEL_KIND,
 };
 use crate::{
@@ -31,6 +32,10 @@ pub(super) struct InstanceRun {
     expansion: InstanceExpansion,
     /// For each expanded instance, where its level's bytes are among the payloads.
     level_payload: Vec<usize>,
+    /// The entities of each level the instances place, by position among the payloads, as
+    /// parsed when the cell was staged (WPART-24): every instance of a level, on every tick,
+    /// reads them without parsing the level again.
+    levels: BTreeMap<usize, ParsedEntities>,
     /// The instance being spawned and the next entity of its level.
     next: (usize, usize),
     /// Whether the current instance's own entity is spawned.
@@ -46,12 +51,14 @@ fn decode(cell: CellId, reason: String) -> WorldError {
     }
 }
 
-/// Expands the instance list at `index` of `payloads` against the levels among them. Nothing
-/// is spawned: a list that does not expand fails the cell with nothing to undo.
+/// Expands the instance list at `index` of `payloads` against the levels among them, whose
+/// entities `parsed` holds. Nothing is spawned: a list that does not expand fails the cell
+/// with nothing to undo.
 pub(super) fn plan_run(
     cell: CellId,
     payloads: &[LoadedPayload],
     index: usize,
+    parsed: &Parsed,
 ) -> Result<InstanceRun, WorldError> {
     let level_hash = payload_kind_hash(LEVEL_KIND);
     let payload = &payloads[index];
@@ -63,15 +70,20 @@ pub(super) fn plan_run(
     };
     let lookup = |asset| find(asset).map(|at| payloads[at].bytes.as_slice());
     let expansion = expand_instances(&list, &lookup)?;
-    let level_payload = expansion
+    let level_payload: Vec<usize> = expansion
         .instances
         .iter()
         .map(|instance| find(instance.level).unwrap_or(usize::MAX))
+        .collect();
+    let levels = level_payload
+        .iter()
+        .filter_map(|at| Some((*at, parsed.get(at)?.clone())))
         .collect();
     Ok(InstanceRun {
         layer: payload.record.layer,
         expansion,
         level_payload,
+        levels,
         next: (0, 0),
         root_done: false,
         done: false,
@@ -98,19 +110,17 @@ pub(super) fn step_runs(
         }
         while run.next.0 < run.expansion.instances.len() {
             let instance = run.expansion.instances[run.next.0];
-            let bytes = run
+            let entities = run
                 .level_payload
                 .get(run.next.0)
-                .and_then(|at| payloads.get(*at))
-                .map(|payload| payload.bytes.as_slice())
+                .and_then(|at| Some((payloads.get(*at)?, run.levels.get(at)?)))
+                .map(|(payload, level)| level.payload(&payload.bytes))
                 .ok_or_else(|| {
                     decode(
                         cell,
                         format!("level {} is not among the payloads", instance.level),
                     )
                 })?;
-            let level = LevelPayload::parse(bytes)
-                .map_err(|why| decode(cell, format!("level {}: {why}", instance.level)))?;
             if !run.root_done {
                 if budget.entities_left == 0 {
                     return Ok(StepProgress::Working);
@@ -150,7 +160,6 @@ pub(super) fn step_runs(
                     );
                 }
             }
-            let entities = level.entities();
             while run.next.1 < entities.len() {
                 if budget.entities_left == 0 {
                     return Ok(StepProgress::Working);

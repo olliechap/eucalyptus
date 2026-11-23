@@ -73,6 +73,9 @@ pub struct AudioStats {
     /// Last callback time over the time its frames last.
     pub rt_load: f32,
     pub media_bytes: u64,
+    /// Bytes held by open streams' rings, charged to the same budget as `media_bytes`
+    /// (AUD-15).
+    pub stream_bytes: u64,
     pub posts_refused: u64,
     pub voices_stolen: u64,
     pub voices_dropped: u64,
@@ -728,7 +731,8 @@ impl AudioEngine {
         media: Media,
         transient: bool,
     ) -> Result<MediaId, AudioError> {
-        if self.media_bytes + media.bytes() > self.config.memory_budget_bytes {
+        if self.media_bytes + self.stream_bytes() + media.bytes() > self.config.memory_budget_bytes
+        {
             return Err(AudioError::BudgetExceeded);
         }
         let slot = self
@@ -2151,6 +2155,7 @@ impl AudioEngine {
         }
         // Promote in rank order while slots are free.
         let mut streams = self.voices.iter().filter(|v| v.stream.is_some()).count();
+        let mut stream_bytes = self.stream_bytes();
         for &i in &order {
             if !selected[i] || self.voices[i].rt.is_some() {
                 continue;
@@ -2164,12 +2169,20 @@ impl AudioEngine {
             // A streamed voice opens its decoder where the voice is and fills its ring first.
             let mut origin = 0.0;
             let mut stream = None;
+            let buffer_ms = self.config.stream_buffer_ms;
             let streamed = self.media_ref(self.voices[i].media).and_then(|m| {
-                m.streamed()
-                    .map(|bytes| (Arc::clone(bytes), m.loop_start() as u64))
+                m.streamed().map(|bytes| {
+                    let ring = StreamFeed::bytes_for(m.channels(), m.sample_rate(), buffer_ms);
+                    (Arc::clone(bytes), m.loop_start() as u64, ring)
+                })
             });
-            if let Some((bytes, loop_start)) = streamed {
+            if let Some((bytes, loop_start, ring)) = streamed {
                 if streams >= usize::from(self.config.max_streams) {
+                    continue;
+                }
+                // A ring is charged to the audio budget while it is open; one that does not fit
+                // leaves the voice virtual until memory is freed (AUD-15).
+                if self.media_bytes + stream_bytes + ring > self.config.memory_budget_bytes {
                     continue;
                 }
                 let v = &self.voices[i];
@@ -2183,6 +2196,7 @@ impl AudioEngine {
                 ) {
                     Ok(opened) => {
                         origin = start;
+                        stream_bytes += opened.0.bytes();
                         stream = Some(opened);
                         streams += 1;
                     }
@@ -2229,6 +2243,15 @@ impl AudioEngine {
         for command in commands {
             self.send(command);
         }
+    }
+
+    /// Bytes held by every open stream's ring.
+    fn stream_bytes(&self) -> u64 {
+        self.voices
+            .iter()
+            .filter_map(|v| v.stream.as_ref())
+            .map(|feed| feed.bytes())
+            .sum()
     }
 
     fn collect_finished(&mut self) {
@@ -2301,6 +2324,7 @@ impl AudioEngine {
         let buffer_s = self.config.buffer_frames.max(1) as f32 / self.config.sample_rate as f32;
         stats.rt_load = last_ns / 1e9 / buffer_s;
         stats.media_bytes = self.media_bytes;
+        stats.stream_bytes = self.stream_bytes();
         stats.streams = self.voices.iter().filter(|v| v.stream.is_some()).count() as u32;
         stats.stream_underruns = self.shared.stream_underruns.load(Ordering::Relaxed);
         stats.stream_min_lead_ms = match self.shared.stream_lead_us.load(Ordering::Relaxed) {
