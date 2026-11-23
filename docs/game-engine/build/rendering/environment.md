@@ -21,13 +21,15 @@
   fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
 - Sky light capture (ENV-04): `env.sky_capture` projects the main view's sky onto L2 SH
   (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
+- The sky cubemap (ENV-14): `env.sky_cubemap` draws the captured sky into a prefiltered 128²
+  cube a face a frame; lighting takes the cube for reflections and the SH for ambient.
 - Volumetric fog and dust (ENV-05): `env.fog_light`, `env.fog_integrate` and `env.fog_apply` over
   a per-view froxel volume, lit by the forward-lighting contract; `fog.rs` is the twin.
 - Clouds and cloud shadows (ENV-06): a cumulus or stratus layer and a cirrus layer over the
   atmosphere, covered by the weather and drifting on the wind; `env.cloud_shadow` (in prepare),
   `env.clouds` and `env.clouds_apply`; the shadow map reaches lighting's resolve as a
   `SunOcclusion` and the fog's sun directly; `clouds.rs` is the twin.
-- **Missing:** the sky cubemap, light pollution, temporal clouds and the flat cloud layer
+- **Missing:** clouds in the sky capture, light pollution, temporal clouds and the flat cloud layer
   (ENV-16), fog materials, temporal fog and fog on translucents (ENV-15), water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 18 keys, 10 live.
@@ -385,7 +387,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-04 | doing |
+| P4 | M | ENV-04 | review |
 
 **Goal.** With sky capture on, lighting is lit by the sky the atmosphere draws, not by two flat
 hemispheres: diffuse ambient from the captured L2 SH (so a low sun lights the side of a wall
@@ -475,15 +477,17 @@ impl LightingHandle {
 centre of its face, neighbouring faces meet at their edges); the prefilter of a constant sky is
 that constant at every roughness, of a linear sky at roughness 0 the sky itself, and it blurs a
 step more at higher roughness. GPU (lavapipe, `tests/atmosphere.rs`):
-`the_sky_cubemap_matches_the_cpu_reference` (mip 0 texels on every face against
-`atmosphere_sky_light`, and prefiltered texels against `prefilter_sky` over the CPU sky, each
-within 5% of the face's brightest texel; sampled as a cube through a test pipeline at the axes, so
-the face convention is the GPU's); `the_cubemap_is_drawn_a_face_a_frame_and_not_while_still`;
-`lighting_takes_the_sky_sh_and_cubemap` (with capture on, lighting holds the capture's SH and the
-cube; a lit wall facing a low sun is brighter than one facing away under the SH, where the
-hemispheres give both the same; a mirror floor with no probes reflects the cube's mip 0 at the
-reflected direction within 5%; off, lighting's resolve image is bit for bit what it was before the
-change). Lighting's own tests pass unchanged.
+`the_sky_cubemap_matches_the_cpu_reference` (texels of every mip of every face against
+`sky_cube_texel`, the CPU march prefiltered by `prefilter_sky`, within 6% with a floor of a tenth
+of the texel's luminance, the bound the sky-pixel test uses);
+`the_cubemap_is_drawn_a_face_a_frame_and_not_while_still`; `lighting_takes_the_sky_sh_and_cubemap`
+(with capture on, lighting holds the capture's SH and the whole cube). In `euc_lighting`'s
+`tests/gpu.rs`: `the_sky_sh_lights_surfaces_by_direction` (a box's front under a sky brighter
+toward +Z is lit 1.4 times its top, as the SH irradiance says, where the hemispheres light both
+alike; unset, the image is the hemispheres' bit for bit) and `the_sky_cubemap_is_the_specular_sky`
+(a mirror floor under a cube whose colour encodes its direction, laid out by the face table, shows
+the reflected direction's colour, so the table is the GPU sampler's; unset, bit for bit).
+Lighting's own tests pass unchanged.
 
 **Settings.** None: the cubemap follows `EnvironmentHandle::set_sky_capture`.
 
@@ -495,6 +499,62 @@ while the sky holds still. The sky the cube and the SH see is the sky the pass d
 discs. Lighting knows nothing of the atmosphere: it takes an SH and a cube texture.
 
 **Spec.** What to build 3; Integration contracts (lighting-gi).
+
+**Built (review).** As above: in `euc_env_render`, `capture.rs` (`cube_face_direction`,
+`cube_texel_direction`, `cube_mip_size`, `cube_mip_roughness`, `prefilter_sky`,
+`sky_cube_texel`), the `env.sky_cubemap` shader, pipeline and texture in `atmosphere_gpu.rs`, and
+the schedule, pass and hand-off in `feature.rs` (`EnvironmentHandle::sky_cubemap`,
+`sky_cube_faces`; the `env.sky_cube_faces` counter); in `euc_lighting`, `SkyCubemap`,
+`LightingHandle::set_sky_sh`, `sky_sh`, `set_sky_cubemap`, `sky_cubemap`,
+`SPECULAR_AMBIENT_WGSL` (`sky_specular`, `ambient_specular`), 144 bytes more uniform (the SH, with
+the cube's last mip in the first coefficient's `w`) and two flags. Provisional on: ENV-04
+(review). Choices made here, for a person to confirm:
+- **Lighting takes an SH and a cube, not the atmosphere.** `set_sky_sh` takes lighting's own
+  `ShL2` (the same real basis and order as `SkySh`), and `SkyCubemap` is a texture and a mip
+  count, set on the handle like `SunOcclusion`: lighting knows nothing of the environment, and a
+  game can hand it a baked sky the same way. `SkyLight` (a reflected component) is unchanged.
+- **The SH replaces the hemispheres everywhere lighting reads the sky** (`sky_radiance`,
+  `sky_irradiance` in `AMBIENT_WGSL`: the resolve's diffuse ambient, SSGI's misses, the specular
+  sky without a cube), through the probes' own `sh_radiance` and `sh_irradiance`. The
+  hemispheres are still set, because the forward-lighting contract (translucent surfaces, the
+  fog's ambient, the clouds' ambient) carries only them; moving that contract to SH is the
+  renderer owner's call.
+- **The cube is for reflections only**, where no probe covers the point: the resolve's indirect
+  specular reads mip `roughness × (mips − 1)`, an SSR ray that leaves the screen mip 0 (the ray
+  already follows the lobe). Diffuse light stays on the SH, which is what an L2 projection is
+  good for and costs one uniform read.
+- **Prefiltered from the sky-view table, not from mip 0.** Every texel of every mip evaluates
+  `atmo_sky_light` at its 64 GGX samples (Hammersley, the split-sum n = v = r), so a face never
+  reads the other faces and there is no ordering between faces drawn on different frames. The
+  sky without discs is smooth, so 64 fixed samples suffice; the cost is about 1.4 M sky-table
+  reads for a whole cube, an eighth of it a frame.
+- **Mip m is roughness m / 7**, linear, 128² to 1², `Rgba16Float`, the hardware face convention
+  (Vulkan and D3D, as wgpu samples). About 0.8 MB, made with the atmosphere's GPU state.
+- **A face a frame after each sky-view bake** (the sun or the moon moved 0.1°, the eye's altitude
+  or the medium changed), round robin, so a moving sun redraws each face every six frames and a
+  still sky draws nothing; turning capture on marks all six due. Lighting gets the cube once all
+  six faces have been drawn, so it never reads an empty face; before that it reads the SH.
+- **Off keeps the last sky**, as ENV-04 does: turning capture off stops the passes and leaves
+  lighting's SH, hemispheres and cube as they were.
+- **`MODEL_RESOURCE_BINDING` moves from 7 to 8** (the cube sits in the resolve's group 3 after
+  the sun occlusion map; it shares the LTC table's linear sampler), and lighting's SSGI and SSR
+  group gains the cube and a sampler at bindings 3 and 4. Without a cube a 1² black cube is bound
+  and the flag skips it. No material module's hash changes: shading models take the constant.
+
+Tests: as above; `the_cube_faces_cover_the_sphere_once` and
+`the_prefilter_keeps_a_constant_and_blurs_a_step_more_when_rougher` in `capture.rs`. The GPU cube
+matched the CPU twin within 1.9% at worst over 1,748 texels on lavapipe.
+
+Still open:
+- ENV-16: clouds in the sky capture (an overcast sky still lights and reflects the clear sky).
+- The forward-lighting contract (translucent surfaces, the fog's and clouds' ambient) still
+  reads the two hemispheres; it could take the SH with the renderer owner.
+- Person check: the lighting hook (`set_sky_sh`, `SkyCubemap`, `set_sky_cubemap`; 144 bytes of
+  uniform, two flags, the cube in the resolve's group 3 moving `MODEL_RESOURCE_BINDING` from 7 to
+  8, and the cube and a sampler in the SSGI and SSR group) with the lighting owner.
+- Person check: a run on real GPU hardware and the pass's cost (not measured: lavapipe only). No
+  golden was added.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ### ENV-05 Volumetric fog and dust
 

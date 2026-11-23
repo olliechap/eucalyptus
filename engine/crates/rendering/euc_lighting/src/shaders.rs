@@ -52,6 +52,9 @@ struct Lighting {
     // extent in metres; the direction it was made along and its fade height.
     occlusion_map: vec4<f32>,
     occlusion_dir: vec4<f32>,
+    // The sky's radiance as L2 SH when FLAG_SKY_SH is set; .w of the first is the sky
+    // cubemap's last mip.
+    sky_sh: array<vec4<f32>, 9>,
 };
 
 const FLAG_AO: u32 = 1u;
@@ -68,6 +71,10 @@ const FLAG_AREA_POINT: u32 = 256u;
 const FLAG_NO_DRAWN_EMISSION: u32 = 512u;
 // The first directional light is multiplied by the sun occlusion map (clouds).
 const FLAG_SUN_OCCLUSION: u32 = 1024u;
+// The sky is `sky_sh`, not the two hemispheres.
+const FLAG_SKY_SH: u32 = 2048u;
+// The specular sky is the sky cubemap.
+const FLAG_SKY_CUBE: u32 = 4096u;
 
 // Light kinds (`dir_kind.w`) and area light flags (`color.w`), as `lights.rs` packs them.
 const KIND_SPOT: u32 = 1u;
@@ -327,10 +334,16 @@ fn brdf_cos(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness
 /// Sky and probe lookups. Shaders that include it declare `lighting` and `probes`.
 pub const AMBIENT_WGSL: &str = r#"
 fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    if ((lighting.counts.w & FLAG_SKY_SH) != 0u) {
+        return sh_radiance(lighting.sky_sh, d);
+    }
     return select(lighting.sky_down.rgb, lighting.sky_up.rgb, d.y >= 0.0);
 }
 
 fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+    if ((lighting.counts.w & FLAG_SKY_SH) != 0u) {
+        return sh_irradiance(lighting.sky_sh, n);
+    }
     let t = 0.5 + 0.5 * clamp(n.y, -1.0, 1.0);
     return PI * (lighting.sky_up.rgb * t + lighting.sky_down.rgb * (1.0 - t));
 }
@@ -431,6 +444,31 @@ fn ambient_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return sky_irradiance(n);
 }
 
+"#;
+
+/// The sky and the probes in reflections, for the resolve and SSR. Shaders that include it
+/// also include [`AMBIENT_WGSL`] and define `sky_cube_at(d, lod)`, a read of the sky cubemap.
+pub const SPECULAR_AMBIENT_WGSL: &str = r#"
+// The sky in direction `d` for a GGX lobe of `roughness`: the sky cubemap's mip for that
+// roughness where one is set, else the sky's SH or hemispheres.
+fn sky_specular(d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if ((lighting.counts.w & FLAG_SKY_CUBE) != 0u) {
+        return sky_cube_at(d, clamp(roughness, 0.0, 1.0) * lighting.sky_sh[0].w);
+    }
+    return sky_radiance(d);
+}
+
+// `ambient_radiance` for a reflection: the probes where they cover `p`, else the sky as
+// `sky_specular` gives it.
+fn ambient_specular(p: vec3<f32>, d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if ((lighting.counts.w & FLAG_PROBES) != 0u) {
+        let sh = probe_sh(p);
+        if (sh[0].w > 0.0) {
+            return sh_radiance(sh, d);
+        }
+    }
+    return sky_specular(d, roughness);
+}
 "#;
 
 /// Area lights by linearly transformed cosines, for the resolve: the table lookup, the polygon
@@ -1140,6 +1178,12 @@ pub const SSR_WGSL: &str = r#"
 @group(2) @binding(1) var<storage, read> probes: array<vec4<f32>>;
 // History valid, 0, 0, 0.
 @group(2) @binding(2) var<uniform> pass_params: vec4<f32>;
+@group(2) @binding(3) var sky_cube: texture_cube<f32>;
+@group(2) @binding(4) var sky_cube_samp: sampler;
+
+fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
+    return textureSampleLevel(sky_cube, sky_cube_samp, d, lod).rgb;
+}
 
 // The ray starts off its own surface: a floor, plus a share of view depth as precision falls.
 const SSR_START_OFFSET_M: f32 = 0.01;
@@ -1188,7 +1232,7 @@ fn fs_ssr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let mirror = reflect(-v, n);
     if (roughness >= max_roughness) {
-        return vec4<f32>(ambient_radiance(pw, mirror), 0.0);
+        return vec4<f32>(ambient_specular(pw, mirror, roughness), 0.0);
     }
 
     // Direction: a visible normal of the same lobe the resolve's BRDF uses.
@@ -1201,7 +1245,8 @@ fn fs_ssr(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (dot(n, r) <= 0.0) {
         r = mirror;
     }
-    let fallback = ambient_radiance(pw, r);
+    // The ray already follows the lobe: the sharpest sky.
+    let fallback = ambient_specular(pw, r, 0.0);
 
     // The ray in view space, kept in front of the near plane.
     let rv = dir_to_view(r);
@@ -1452,6 +1497,11 @@ pub const RESOLVE_WGSL: &str = r#"
 @group(3) @binding(2) var shadow_sampler: sampler_comparison;
 // Bindings 3 to 5 of group 3 are the LTC table, declared in `LTC_WGSL`.
 @group(3) @binding(6) var occlusion_tex: texture_2d<f32>;
+@group(3) @binding(7) var sky_cube: texture_cube<f32>;
+
+fn sky_cube_at(d: vec3<f32>, lod: f32) -> vec3<f32> {
+    return textureSampleLevel(sky_cube, ltc_sampler, d, lod).rgb;
+}
 
 // `SunOcclusion::at`: the occlusion map where the light's ray through p crosses its plane,
 // bilinear and held at the edge, faded out above the plane.
@@ -1840,7 +1890,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     let diffuse_indirect = irradiance * base * (1.0 - metallic) / PI * ao;
     let r = reflect(-v, n);
     let spec_occlusion = clamp(pow(nv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    var spec_radiance = ambient_radiance(p, r);
+    var spec_radiance = ambient_specular(p, r, roughness);
     if ((flags & FLAG_SSR) != 0u && roughness < lighting.frame.z) {
         spec_radiance = textureLoad(reflections_tex, pixel, 0).rgb;
     }
@@ -1877,8 +1927,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
 "#;
 
 /// The first binding of group 3 that holds shading-model resources in the resolve; the shadow
-/// maps, the LTC table and the sun occlusion map come before it.
-pub const MODEL_RESOURCE_BINDING: u32 = 7;
+/// maps, the LTC table, the sun occlusion map and the sky cubemap come before it.
+pub const MODEL_RESOURCE_BINDING: u32 = 8;
 
 /// The resolve's shading-model part for `models`: their `gb_metallic` mask, resources (group 3
 /// from [`MODEL_RESOURCE_BINDING`]) and evaluation WGSL, and `model_cos`, the direct light of a
