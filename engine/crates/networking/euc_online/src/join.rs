@@ -463,6 +463,19 @@ fn read_key_file_with(
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x0020_0000);
     }
+    // O_NONBLOCK | O_NOFOLLOW: a FIFO swapped in after the first look opens without waiting
+    // for a writer, and a symlink fails to open; the dev and inode check below refuses the FIFO
+    // (ONLN-25 review). The values are the platforms' own; other Unixes rely on that check.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o4000 | 0o400000);
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0x0004 | 0x0100);
+    }
     let file = options.open(path).map_err(|err| fail(&err.to_string()))?;
     let meta = file.metadata().map_err(|err| fail(&err.to_string()))?;
     if meta.file_type().is_symlink() {
@@ -796,6 +809,38 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("reading a FIFO key path blocked");
         assert!(got.unwrap_err().0.contains("not a regular file"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ONLN-25 review: a FIFO swapped in after the first look does not block the open, and is
+    /// refused.
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    #[test]
+    fn a_fifo_swapped_in_after_the_check_is_refused_without_blocking() {
+        let dir = temp("fifo_swap");
+        let key = dir.join("join.key");
+        write_mode(&key, &[9; 32], 0o600);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = key.clone();
+        std::thread::spawn(move || {
+            let mut made = true;
+            let got = read_key_file_with(&path, || {
+                std::fs::remove_file(&path).unwrap();
+                made = std::process::Command::new("mkfifo")
+                    .arg(&path)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            });
+            let _ = tx.send((made, got));
+        });
+        let (made, got) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("opening a FIFO swapped in blocked");
+        if made {
+            assert!(got.unwrap_err().0.contains("changed while it was opened"));
+        } else {
+            eprintln!("mkfifo is not available; skipped");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

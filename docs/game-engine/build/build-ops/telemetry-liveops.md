@@ -796,6 +796,24 @@ spool), TELE-09.
 
 **Built (review).** A batch the ingest refuses with 400 or 413 is dropped and counted in `UploadReport::rejected`, never held or spooled; send of held and spooled batches does the same, and a refused spool file is removed. Other failures are kept as before. Test: `tests/telemetry.rs::a_batch_ingest_refuses_is_dropped_not_spooled`.
 
+### TELE-22 A wrong 400 does not drain the spool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | TELE-21 | todo |
+
+**Scope.** Since TELE-21 every batch an ingest refuses with 400 is deleted, the spool included.
+A proxy or an ingest in the middle of a deploy that wrongly answers 400 would then drain the whole
+spool for good. Stop sending spooled batches after the first refusal in a flush (the rest wait
+for the next one), or cap how many refusals one flush acts on, and say which in the module spec.
+Filed by the review of #589 (`reviews/p4m-b2-pr589-review.md` S5).
+
+**Tests.** An ingest that answers 400 to every request removes at most the bound from a spool of
+many batches in one flush; the rest are sent once it accepts again.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
+spool), TELE-21.
+
 ## Module rules for implementers
 
 1. Nothing is sent without consent, and `telemetry.upload` off sends nothing at all.

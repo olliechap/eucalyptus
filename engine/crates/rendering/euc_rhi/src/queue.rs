@@ -501,28 +501,30 @@ impl Queue {
         }
         let mut passes = Vec::new();
         let mut buffers = Vec::with_capacity(lists.len());
+        // Held until wgpu has the submit, so no in-place read can start on another thread
+        // between the check and the submit (RHI-27 review). Starting a read takes this lock,
+        // and nothing wgpu runs inside a submit does.
+        let reading = self
+            .timeline
+            .in_place
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for list in lists {
             // A list that writes a buffer read in place since it was recorded would fail the
             // whole submit in wgpu: it alone is refused, and the rest runs (RHI-27).
-            if !list.mapped_writes.is_empty() {
-                let reading = self
-                    .timeline
-                    .in_place
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if list.mapped_writes.iter().any(|b| reading.contains(b)) {
-                    self.errors.report(
-                        ValidationKind::EncoderState,
-                        "command list writes a buffer with an in-place read outstanding; it was \
-                         not submitted",
-                    );
-                    continue;
-                }
+            if list.mapped_writes.iter().any(|b| reading.contains(b)) {
+                self.errors.report(
+                    ValidationKind::EncoderState,
+                    "command list writes a buffer with an in-place read outstanding; it was not \
+                     submitted",
+                );
+                continue;
             }
             passes.extend(list.passes);
             buffers.push(list.raw);
         }
         let serial = self.timeline.submit_marked(buffers, passes);
+        drop(reading);
         for (fence, value) in signals {
             if let Err(error) = fence.signal(*value, serial) {
                 self.errors.push(error.clone());

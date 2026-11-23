@@ -191,6 +191,9 @@
             live: true,
             spec: "Data formats and schemas",
         ),
+        // VFX-22 chose the default and range; the spec gives neither. 200,000 is about 97
+        // SMOKE-sized effects of 2,048 particles, more than the 64 occluding effects that may
+        // run at once. The 4,000,000 ceiling is a sanity bound well under the High heap.
         (
             key: "vfx.occluding_particles",
             name: "Occluding smoke particle cap",

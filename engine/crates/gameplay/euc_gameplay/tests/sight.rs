@@ -273,7 +273,16 @@ fn an_invalid_spawn_blocks_nothing_and_draws_nothing() {
         },
         ..smoke()
     };
-    for bad in [infinite, skewed] {
+    // Finite, but its square would overflow: past `SIGHT_MAX_SIZE` (GAME-47 review).
+    let huge = SmokeSpawn {
+        shape: SmokeShape::Sphere { radius: 2.0e19 },
+        ..smoke()
+    };
+    let deep = SmokeSpawn {
+        core_depth: euc_math::SIGHT_MAX_SIZE * 2.0,
+        ..smoke()
+    };
+    for bad in [infinite, skewed, huge, deep] {
         assert!(!bad.is_valid());
         assert_eq!(smoke_volume(&bad, 10), None);
         let (mut w, bot, target) = arena();

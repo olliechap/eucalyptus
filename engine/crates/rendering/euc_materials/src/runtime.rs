@@ -449,6 +449,24 @@ fn upload_decal_records<E>(
     Ok(())
 }
 
+/// Uploads the records the GPU copy needs: every one while `needs_full` is set (a new buffer, a
+/// moved origin, or a full upload that failed), else the marked ones. `needs_full` clears only
+/// once a full upload succeeds, so a buffer that starts at zeros is never left with zero
+/// records after a failure (MAT-19).
+fn sync_decal_records<E>(
+    table: &mut DecalTable,
+    needs_full: &mut bool,
+    origin: WorldPos,
+    write: impl FnMut(u64, &[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let full = *needs_full;
+    upload_decal_records(table, full, origin, write)?;
+    if full {
+        *needs_full = false;
+    }
+    Ok(())
+}
+
 struct DecalGpu {
     records: Buffer,
     order: Buffer,
@@ -1748,10 +1766,6 @@ impl MaterialRuntime {
         let decals = self.decals.clone();
         let mut table = decals.lock();
         let slots = table.slot_count() as u32;
-        let mut full = self
-            .decal_gpu
-            .as_ref()
-            .is_none_or(|g| g.needs_full || g.origin != origin);
         if self.decal_gpu.as_ref().is_none_or(|g| g.capacity < slots) {
             let mut capacity = self
                 .decal_gpu
@@ -1782,7 +1796,6 @@ impl MaterialRuntime {
                 needs_full: true,
                 order_slots: Vec::new(),
             });
-            full = true;
             table.order_dirty = true;
         }
         let Some(gpu) = self.decal_gpu.as_mut() else {
@@ -1790,15 +1803,12 @@ impl MaterialRuntime {
         };
         let records = gpu.records;
         let device = &self.device;
-        if full {
+        if gpu.origin != origin {
             gpu.needs_full = true;
         }
-        upload_decal_records(&mut table, full, origin, |offset, bytes| {
+        sync_decal_records(&mut table, &mut gpu.needs_full, origin, |offset, bytes| {
             device.write_buffer(records, offset, bytes)
         })?;
-        if full {
-            gpu.needs_full = false;
-        }
         if table.order_dirty {
             gpu.order_slots = table.order();
             if !gpu.order_slots.is_empty() {
@@ -3523,12 +3533,44 @@ mod tests {
         let mut table = decals.lock();
         let mut memory = vec![0u8; 10 * DECAL_RECORD_BYTES as usize];
 
-        // The growth path: a new buffer is all zeros and a full upload fails, so the next
-        // upload is full again and leaves no slot zero.
-        assert_eq!(upload(&mut table, true, &mut memory, Some(0)).0, Err(()));
+        // The growth path, through the flag `update_decals` keeps: a new buffer is all zeros
+        // and needs a full upload. The first fails after one write, so the flag stays set and
+        // the next upload, which nothing marked, is full again and leaves no slot zero.
+        let mut needs_full = true;
+        let mut writes = 0;
+        let failed = sync_decal_records(&mut table, &mut needs_full, WorldPos::ORIGIN, |_, _| {
+            writes += 1;
+            Err(())
+        });
+        assert_eq!((failed, writes), (Err(()), 1));
+        assert!(needs_full, "a failed full upload keeps the flag");
         assert!(memory.iter().all(|b| *b == 0));
-        assert_eq!(upload(&mut table, true, &mut memory, None).0, Ok(()));
+        // The failure marks the unwritten slots again too. Drop those marks, so only the flag
+        // can make the retry cover every slot.
+        assert_eq!(table.dirty_len(), 10);
+        table.take_dirty();
+        let mut writes = 0;
+        sync_decal_records(
+            &mut table,
+            &mut needs_full,
+            WorldPos::ORIGIN,
+            |offset, bytes| {
+                writes += 1;
+                let at = offset as usize;
+                memory[at..at + bytes.len()].copy_from_slice(bytes);
+                Ok::<(), ()>(())
+            },
+        )
+        .unwrap();
+        assert!(!needs_full);
+        assert_eq!(writes, 1, "one write covers every slot");
         assert_eq!(memory, expected(&table));
+        assert!(
+            memory
+                .chunks(DECAL_RECORD_BYTES as usize)
+                .all(|record| record.iter().any(|b| *b != 0)),
+            "no slot is left at zero"
+        );
         assert_eq!(table.dirty_len(), 0);
         drop(table);
 

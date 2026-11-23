@@ -1026,6 +1026,62 @@ fn occluders_past_the_composite_bound_are_refused() {
 }
 
 #[test]
+fn a_refused_emitter_is_counted_once_and_spawns_when_a_slot_frees() {
+    let (mut vfx, system) = world_with(SMOKE);
+    for k in 0..MAX_OCCLUDERS {
+        vfx.spawn(occluding(system, k as u64)).unwrap();
+    }
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let mut emitter = Emitter::new(system, VfxSeed(4));
+    emitter.importance = VfxImportance::Occluding;
+    emitter.occluder = Some(sphere(WorldPos::ORIGIN, 1.0, 0.9));
+    world.insert(entity, emitter).unwrap();
+    for _ in 0..10 {
+        assert_eq!(vfx.sync_ecs(&world).spawned, 0);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(
+        vfx.stats().occluder_errors,
+        1,
+        "ten frames of one refusal count one"
+    );
+
+    // A changed emitter is a new refusal, told again once.
+    world.get_mut::<Emitter>(entity).unwrap().occluder = Some(sphere(WorldPos::ORIGIN, 2.0, 0.9));
+    for _ in 0..3 {
+        vfx.sync_ecs(&world);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(vfx.stats().occluder_errors, 2);
+
+    // A freed slot lets the retry spawn.
+    let (first, _) = vfx.occluders()[0];
+    vfx.stop(first, StopMode::Immediate);
+    assert_eq!(vfx.sync_ecs(&world).spawned, 1);
+    assert!(vfx.emitter_instance(entity).is_some());
+    assert_eq!(vfx.stats().occluder_errors, 2);
+
+    // An invalid occluder on a new emitter is told once as well.
+    let other = world.spawn();
+    world
+        .insert(other, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    let mut bad = Emitter::new(system, VfxSeed(5));
+    bad.importance = VfxImportance::Occluding;
+    bad.occluder = Some(sphere(WorldPos::ORIGIN, f32::NAN, 0.9));
+    world.insert(other, bad).unwrap();
+    for _ in 0..5 {
+        vfx.sync_ecs(&world);
+        world.run_label(ScheduleLabel::Frame);
+    }
+    assert_eq!(vfx.stats().occluder_errors, 3);
+}
+
+#[test]
 fn occluding_paint_over_its_cap_drops_and_the_volume_stays() {
     let mut settings = VfxSettings::default();
     // Room for one SMOKE's 2,048 particles, not two.

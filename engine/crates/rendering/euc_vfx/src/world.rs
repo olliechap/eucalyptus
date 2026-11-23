@@ -206,7 +206,8 @@ pub struct VfxStats {
     /// logged and drew nothing. A changed `Emitter::occluder` that no longer matches its
     /// importance ends its effect and is counted here too, as is an occluding event at a world
     /// position with no owner, which nothing could stop. So are an invalid occluder and one
-    /// past [`crate::MAX_OCCLUDERS`] (VFX-22).
+    /// past [`crate::MAX_OCCLUDERS`] (VFX-22). A refused `Emitter` is tried again every frame
+    /// but logged and counted once, until it spawns or changes.
     pub occluder_errors: u64,
     /// `SpawnVfx` events dropped since start because their effect is not loaded. Each was
     /// logged; the other events of the run still spawned.
@@ -422,6 +423,10 @@ pub struct VfxWorld {
     page_limit: u32,
     /// The instance of each `Emitter` entity, by `Entity::to_bits`.
     pub(crate) emitters: std::collections::BTreeMap<u64, crate::attach::EmitterLink>,
+    /// Emitters whose occluding spawn was refused, with the change tick of the refusal: each is
+    /// retried every frame, but logged and counted once until it spawns or its `Emitter`
+    /// changes (VFX-22).
+    pub(crate) refused_emitters: std::collections::BTreeMap<u64, u64>,
     /// `sync_ecs`'s query and scratch lists, kept between calls so a frame with no new
     /// `Emitter` allocates nothing (VFX invariant 6).
     pub(crate) sync_scratch: crate::attach::SyncScratch,
@@ -471,6 +476,7 @@ impl VfxWorld {
             heap_generation: 0,
             page_limit: u32::MAX,
             emitters: std::collections::BTreeMap::new(),
+            refused_emitters: std::collections::BTreeMap::new(),
             sync_scratch: Default::default(),
             orphaned_stopped: 0,
             missing_transform: 0,

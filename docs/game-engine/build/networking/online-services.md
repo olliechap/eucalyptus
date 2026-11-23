@@ -1250,7 +1250,7 @@ is refused without blocking.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys).
 
-**Built (review).** The join key load refuses a path that is not a regular file before it opens it, so a FIFO cannot block the server's start, and on Windows opens with `FILE_FLAG_OPEN_REPARSE_POINT` and refuses what the open reports as a link, so a link swapped in after the check is not followed. Tests: `join::tests::a_fifo_at_the_key_path_is_refused_without_blocking` (Unix) and `a_symlink_swapped_in_after_the_check_is_refused_on_windows` (Windows only, not run in this container).
+**Built (review).** The join key load refuses a path that is not a regular file before it opens it, so a FIFO cannot block the server's start, and on Windows opens with `FILE_FLAG_OPEN_REPARSE_POINT` and refuses what the open reports as a link, so a link swapped in after the check is not followed. On Linux, Android and Apple platforms the open adds `O_NONBLOCK | O_NOFOLLOW` (review S4), so a FIFO swapped in after the check opens without waiting and is refused by the dev and inode check, and a symlink fails to open. Tests: `join::tests::a_fifo_swapped_in_after_the_check_is_refused_without_blocking`, `join::tests::a_fifo_at_the_key_path_is_refused_without_blocking` (Unix) and `a_symlink_swapped_in_after_the_check_is_refused_on_windows` (Windows only, not run in this container).
 
 ## Module rules for implementers
 

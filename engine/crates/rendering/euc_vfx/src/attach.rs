@@ -390,6 +390,11 @@ impl VfxWorld {
                 .binary_search_by_key(key, |(entity, _)| entity.to_bits())
                 .is_err()
         }));
+        self.refused_emitters.retain(|key, _| {
+            found
+                .binary_search_by_key(key, |(entity, _)| entity.to_bits())
+                .is_ok()
+        });
         for &key in &gone {
             if let Some(link) = self.emitters.remove(&key)
                 && self.detach(link.instance)
@@ -482,10 +487,19 @@ impl VfxWorld {
                 | VfxError::TooManyOccluders { .. }),
             ) = &spawned
             {
-                tracing::warn!("vfx: emitter effect {} refused: {e}", emitter.system.0);
-                self.occluder_errors += 1;
+                // Tried again next frame (a slot may free), but told once.
+                let told = self
+                    .refused_emitters
+                    .get(&key)
+                    .is_some_and(|&at| !world.changed::<Emitter>(entity, at));
+                if !told {
+                    tracing::warn!("vfx: emitter effect {} refused: {e}", emitter.system.0);
+                    self.occluder_errors += 1;
+                    self.refused_emitters.insert(key, tick);
+                }
             }
             if let Ok(instance) = spawned {
+                self.refused_emitters.remove(&key);
                 self.emitters.insert(
                     key,
                     EmitterLink {

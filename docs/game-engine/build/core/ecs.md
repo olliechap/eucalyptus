@@ -1851,7 +1851,7 @@ when all of them decode.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (snapshots).
 
-**Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
+**Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Rows for entities the snapshot marks dead are decoded too, so a damaged row there now fails the restore, which the old code skipped: stricter, on purpose. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
 
 ## Module rules for implementers
 

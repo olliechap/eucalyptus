@@ -43,14 +43,20 @@ impl SightShape {
 /// a valid [`SightVolume`].
 pub const SIGHT_ROTATION_TOLERANCE: f32 = 1e-3;
 
+/// The largest size or `core_depth` a valid [`SightVolume`] may have: 100 km. Far past any
+/// smoke, and far below where a size squared overflows `f32` (about 1.8e19), so the
+/// intersection maths of a valid volume never meets an infinity or NaN.
+pub const SIGHT_MAX_SIZE: f32 = 1.0e5;
+
 impl SightVolume {
     /// The one validity rule for a sight-blocking volume, shared by gameplay's spawns, their
-    /// replication and VFX (GAME-47): a finite centre, a finite and non-negative size and
-    /// `core_depth`, and a box rotation of unit length within [`SIGHT_ROTATION_TOLERANCE`]. A
-    /// volume that fails it neither blocks sight nor draws.
+    /// replication and VFX (GAME-47): a finite centre, a size and `core_depth` from 0 to
+    /// [`SIGHT_MAX_SIZE`], and a box rotation of unit length within
+    /// [`SIGHT_ROTATION_TOLERANCE`]. A volume that fails it neither blocks sight nor draws.
     pub fn is_valid(&self) -> bool {
         let c = self.centre.0;
-        let size_ok = |v: f32| v.is_finite() && v >= 0.0;
+        // NaN fails both comparisons.
+        let size_ok = |v: f32| (0.0..=SIGHT_MAX_SIZE).contains(&v);
         let shape_ok = match self.shape {
             SightShape::Sphere { radius } => size_ok(radius),
             SightShape::Box {

@@ -2185,7 +2185,7 @@ in `perceive`, the EQS test or `sight_blocked`, and `smoke_volumes_at` gives it 
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (sight blockers).
 
-**Built (review).** `euc_math::SightVolume::is_valid` (finite centre, finite non-negative size and `core_depth`, unit rotation within `SIGHT_ROTATION_TOLERANCE` 1e-3) is the one rule. `smoke_volume` returns `None` for a spawn that fails it (`SmokeSpawn::is_valid`), and `NetSightBlocker::spawn` too. `blocking_depth` uses `det::ln`. VFX-22 is to use the same predicate. Tests: `tests/sight.rs::an_invalid_spawn_blocks_nothing_and_draws_nothing`, `tests/sight_strict.rs::the_blocking_depth_goes_through_det_ln` (fails on the old code), and the net round trip.
+**Built (review).** `euc_math::SightVolume::is_valid` (finite centre, size and `core_depth` from 0 to `SIGHT_MAX_SIZE` (100 km, added in review so no size squared overflows to infinity or NaN), unit rotation within `SIGHT_ROTATION_TOLERANCE` 1e-3) is the one rule. `smoke_volume` returns `None` for a spawn that fails it (`SmokeSpawn::is_valid`), and `NetSightBlocker::spawn` too. `blocking_depth` uses `det::ln`. VFX-22 uses the same predicate. Tests: `tests/sight.rs::an_invalid_spawn_blocks_nothing_and_draws_nothing` (an infinite depth, a skewed box, a radius of 2e19 and a depth past the bound), `tests/sight_strict.rs::the_blocking_depth_goes_through_det_ln` (fails on the old code), and the net round trip.
 
 ### GAME-48 Movement on the tick through `euc_math::det`
 
