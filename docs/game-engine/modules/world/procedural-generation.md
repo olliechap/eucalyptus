@@ -92,17 +92,29 @@ two sets and `scatter.place@1` turns points into named placements on the ground.
 laid out on the node's own lattice in world metres, so it is the same for any tile size and lattice
 resolution.
 
+Highways (PROC-09, review). `SplineSet` holds generated splines (`GenSpline`: control
+points with width and bank, a class matching terrain's spline kinds, a tag, lanes and speed),
+whole and in id order; any node reading them sees every spline that reaches its piece, uncut.
+`road.highway@1` (offline crate, global) joins anchor points by a minimum spanning tree, routes
+each link by A* over a `step_m` lattice costed by grade and an avoid mask, simplifies, resamples
+and relaxes the route to a minimum turning radius, and sets heights to a balanced cut-and-fill
+profile no steeper than `max_grade`. `points.anchors@1` places a designer's anchor list;
+`mask.splines@1` draws splines into a mask with a falloff. Converting generated splines into
+terrain `SplineRoad`s is PROC-20.
+
 **Differs from the sketch below.** Parameters are `Params`, not a `ReflectValue`; the context carries
 a lattice `GridRect` (`region`) in place of `bounds: DAabb`, names the node being run (`rng()` takes
 no argument), and has no `layer`, `cells` or `terrain()` yet; `ProcNode` has `halo_samples` beside
 `halo_m`; `Evaluator::evaluate` is synchronous with a cancel token, and `GenOutput` holds the
 requested pins. Proc DDC keys name inputs by the keys of the nodes that made them, not by their
-content hashes, and entries are a small binary format rather than `euc_reflect` binary (PROC-04). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
+content hashes, and entries are a small binary format rather than `euc_reflect` binary (PROC-04).
+Generated roads are `GenSpline`s in a `SplineSet`, not `SplineRoad` assets; the bake converts them
+(PROC-09, PROC-20). `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, roads), the bake,
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), generated splines into terrain roads (PROC-20), the bake,
 overrides, runtime generation and the agent surface: the rest of this module, as specified below.
 
 ## Purpose and scope
