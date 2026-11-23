@@ -734,12 +734,77 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-12 | todo |
+| P4 | M | ENV-12 | doing |
 
-**Scope.** Filed by ENV-12: the specified 128 × 16 × 128 wind volume rebuilt each frame on the
-CPU costs about 40 ms. Evaluate `WindField::sample` (prevailing wind, region factors, gusts and
-turbulence) in a compute pass into the wind texture, with the CPU `WindVolume` as its reference
-(module rule 3), or rebuild on the CPU in slices; then `env_wind()` for shaders.
+**Goal.** A game that follows the world's wind gets the specified 128 × 16 × 128 volume every
+frame without the CPU paying for it: a compute pass evaluates `WindField::sample` (the
+prevailing wind and its turn between epochs, the regions' speed and gust factors, gusts and
+turbulence) at every texel into the wind texture, and the CPU `WindVolume` stays its reference.
+ENV-12 measured about 40 ms a frame on the CPU for that volume.
+
+**Read first.** The ENV-12 Built paragraph above; `euc_env_render/src/lib.rs` (`WindVolume`,
+`WorldWind`), `wind.rs`, `feature.rs` (`follow_wind`, `upload_wind`). `euc_weather/src/lib.rs`
+(`WindField::sample`, `flow`, `value_noise`, `hash`, `WindWeather::draw` and `factors_at`).
+Time-weather's module rules (wind sampling stays pure) and WTHR-13 (which keeps `sample`'s bits).
+
+**Change.** `euc_weather`: `WindField::frame` and the plain-data `WindFrame`, `WindFlow`,
+`WindRegions` (no render types; `sample` is unchanged). `euc_env_render`: `src/wind_gpu.rs`
+(new: the shader, its pipeline and buffers), `src/wind.rs` (the texture gains storage use),
+`src/feature.rs` (the followed volume on the GPU), `src/lib.rs`; `tests/gpu.rs`. No setting.
+
+**API.**
+
+```rust
+// euc_weather
+/// What `WindField::sample` reads at one game time, as plain data, for evaluators elsewhere
+/// (environment's GPU wind pass).
+pub struct WindFrame {
+    pub t_game_s: f64,
+    /// This epoch's flow and the next one's; `turn` is the next one's weight (0 outside the
+    /// turn). A field that follows no weather has one steady flow.
+    pub flows: [WindFlow; 2], pub turn: f32,
+    pub gust_key: u64, pub turbulence_key: u64, pub gust_boost: f32,
+    pub regions: Option<WindRegions>,
+}
+pub struct WindFlow { pub direction: Vec3, pub speed_m_s: f32, pub salt: u64, pub travel_s: f64 }
+pub struct WindRegions { pub origin_x_m: f64, pub origin_z_m: f64, pub cell_m: f64,
+    pub width: u32, pub height: u32, pub factors: Vec<(f32, f32)> }
+impl WindField { pub fn frame(&self, t_game_s: f64) -> WindFrame; }
+
+// euc_env_render
+pub const WIND_PASS: &str = "env.wind";
+impl EnvironmentHandle {
+    /// The followed volume is evaluated on the GPU (the default) or on the CPU.
+    pub fn set_wind_on_gpu(&self, on: bool);
+    pub fn wind_on_gpu(&self) -> bool;
+}
+```
+
+**Steps.**
+1. `WindField::frame`: the epoch draws, the turn's smoothstep weight, the keys, the boost and
+   the region factors `sample` uses, read once a frame.
+2. The shader, one invocation a texel: the region factors by the same bilinear blend, the
+   height profile from a storage buffer, and both flows' gusts and turbulence by the same
+   SplitMix64 lattice hash with 64-bit arithmetic on pairs of `u32`. Lattice coordinates are
+   split on the CPU in `f64` into an integer base (for the volume's corner) and a fraction, so
+   a world far from the origin and a wind that has travelled hundreds of kilometres keep their
+   precision.
+3. The feature: while following the world's wind on the GPU, prepare writes the frame's
+   uniform and buffers and `env.wind` writes the texture before anything reads it; the CPU
+   rebuild no longer runs. `wind_bounds` is unchanged.
+
+**Tests.** `euc_weather`: the frame's flows and keys reproduce `sample` (a CPU evaluation of a
+frame equals `sample` bit for bit for a steady and a following field, in and out of a turn).
+`tests/gpu.rs` (lavapipe): `the_gpu_wind_matches_the_cpu_volume` (a following field with a front,
+far from the origin, at a time in a turn: every texel within 1e-3 m/s plus 1e-3 relative of
+`WindVolume::rebuild`, and the gust within 1e-3); the ENV-12 test still passes on the CPU path.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_env_render -p euc_weather`; `cargo run -p xtask -- ci`.
+
+**Review.** `sample` keeps its bits; `euc_weather` gains no render type. The GPU volume is the
+CPU volume within the stated bound (module rule 3).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (What to build 16).
 
