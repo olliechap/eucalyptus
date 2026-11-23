@@ -459,9 +459,13 @@ impl Session {
         }
     }
 
-    /// Steps until every client's `Hello` has passed both ways.
+    /// Steps until every client's `Hello` has passed both ways, for at most the connection
+    /// timeout (10 s). At 30% loss each way a lost handshake response makes the client's
+    /// handshake seed an upper bound (TRAN-24, J7), up to a 1 s RTO, so the first lost `Hello`
+    /// can take over a second to be resent: up to 216 ticks in `heavy_loss`, past the 200 this
+    /// allowed before.
     pub fn connect_all(&mut self) {
-        for _ in 0..200 {
+        for _ in 0..600 {
             if self.clients.iter().all(|c| c.core.server_tick().is_some())
                 && self.server.core.clients().count() == self.clients.len()
             {
