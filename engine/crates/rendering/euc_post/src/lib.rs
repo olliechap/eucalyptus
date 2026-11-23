@@ -13,6 +13,7 @@ pub mod access;
 #[cfg(feature = "tools")]
 mod agent_surface;
 pub mod color;
+pub mod drs;
 pub mod effects;
 pub mod exposure;
 mod feature;
@@ -33,6 +34,9 @@ pub use agent_surface::{PostSurface, MAX_POST_FRAMES};
 pub use color::{
     aces_fitted, agx, bake_lut, fit_rec709, grade_color, pbr_neutral, ColorGrade, CubeLut, Lut3d,
     LutSpace, Tonemapper, WorkingSpace,
+};
+pub use drs::{
+    DrsReport, DrsSample, DrsSettings, DynamicResolution, FrameCostHint, GpuFrameSample,
 };
 pub use effects::{
     apply_grain, default_lens_dirt, grain_noise, DofQuality, DofSettings, LensSettings,

@@ -597,6 +597,91 @@ fn pass_timing_does_not_block_and_lands_later() {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
+/// Records the whole-frame GPU time post's dynamic resolution reads (POST-05).
+struct FrameTimeReader {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(u64, euc_renderer::GpuFrameTime)>>>,
+}
+
+impl euc_renderer::RenderFeature for FrameTimeReader {
+    fn name(&self) -> &'static str {
+        "test.frame_time"
+    }
+
+    fn wants_gpu_frame_time(&self) -> bool {
+        true
+    }
+
+    fn prepare(
+        &mut self,
+        ctx: &mut euc_renderer::PrepareContext<'_>,
+    ) -> Result<(), euc_renderer::RenderError> {
+        if let Some(t) = ctx.gpu_frame {
+            self.seen.lock().unwrap().push((ctx.frame, t));
+        }
+        Ok(())
+    }
+
+    fn build(
+        &mut self,
+        _view: &View,
+        _graph: &mut euc_renderer::RenderGraph,
+        _ctx: &euc_renderer::BuildContext<'_>,
+    ) {
+    }
+}
+
+#[test]
+fn frame_timing_measures_the_whole_frame_a_feature_asks_for() {
+    let Some(mut r) = renderer() else { return };
+    add_cube(&mut r, MaterialParams::default(), WorldPos::ORIGIN);
+    let views = [camera(at(0.0, 0.0, 4.0), WorldPos::ORIGIN)];
+    let frame = |r: &mut Renderer| {
+        r.render(&FrameInput {
+            views: &views,
+            time: 0.0,
+        })
+        .unwrap()
+    };
+    // Off unless asked for, and nothing lands.
+    assert!(!r.timing_frames());
+    let plain = frame(&mut r);
+    assert!(r.wait_gpu_frame_time().is_none());
+    let seen = std::sync::Arc::default();
+    r.add_feature(Box::new(FrameTimeReader {
+        seen: std::sync::Arc::clone(&seen),
+    }))
+    .unwrap();
+    if !r.device().caps().timestamps_in_encoders {
+        assert!(!r.timing_frames(), "no stamps without encoder timestamps");
+        return;
+    }
+    assert!(r.timing_frames());
+    r.set_pass_timing(true);
+    for _ in 0..6 {
+        frame(&mut r);
+    }
+    // The stamps add lists of their own: the frame's own count is unchanged.
+    assert_eq!(r.last_report().command_lists, plain.command_lists);
+    let whole = r.wait_gpu_frame_time().expect("a frame time");
+    let current = r.last_report().frame;
+    assert!(whole.frame <= current && whole.gpu_ms > 0.0, "{whole:?}");
+    // The whole frame spans every timed pass of its frame.
+    if let Some((f, passes)) = r.wait_pass_timings()
+        && f == whole.frame
+    {
+        let sum: f64 = passes.iter().map(|(_, ms)| ms).sum();
+        assert!(whole.gpu_ms >= sum * 0.99, "{} vs {sum}", whole.gpu_ms);
+    }
+    // The feature saw earlier frames' times, never its own frame's.
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|(now, t)| t.frame < *now && t.gpu_ms > 0.0),
+        "{seen:?}"
+    );
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
 #[test]
 fn two_sided_default_materials_draw_their_back_faces() {
     let Some(mut r) = renderer() else { return };

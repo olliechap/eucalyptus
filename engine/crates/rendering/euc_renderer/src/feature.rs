@@ -67,6 +67,15 @@ pub enum QualityTier {
     Cinematic,
 }
 
+/// One finished frame's GPU time: from the first command of the frame's submission to the
+/// last ([`crate::Renderer::gpu_frame_time`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuFrameTime {
+    /// The frame measured, as in [`PrepareContext::frame`].
+    pub frame: u64,
+    pub gpu_ms: f64,
+}
+
 /// What a feature sees when it is registered and before each frame's graph is built.
 pub struct PrepareContext<'a> {
     pub device: &'a Device,
@@ -85,6 +94,11 @@ pub struct PrepareContext<'a> {
     /// such as skipping what no view sees.
     pub views: &'a [View],
     pub frame: u64,
+    /// The newest finished frame's whole-frame GPU time, while some enabled feature asks for
+    /// it ([`RenderFeature::wants_gpu_frame_time`]) or [`crate::Renderer::set_frame_timing`]
+    /// is on, on an adapter with timestamps inside encoders. It is a few frames old: never
+    /// this frame's. `None` in [`RenderFeature::register`].
+    pub gpu_frame: Option<GpuFrameTime>,
 }
 
 /// What a feature sees while it adds passes for one view.
@@ -248,6 +262,12 @@ pub trait RenderFeature: Send {
     /// native. Never asked for shadow views.
     fn render_scale(&mut self, _view: &View, _frame: u64) -> Option<f32> {
         None
+    }
+
+    /// True while the feature reads [`PrepareContext::gpu_frame`] (dynamic resolution): the
+    /// renderer then stamps the start and end of every frame's submission. Asked once a frame.
+    fn wants_gpu_frame_time(&self) -> bool {
+        false
     }
 
     /// Once, when added: create pipelines and persistent resources.
