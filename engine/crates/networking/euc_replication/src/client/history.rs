@@ -10,7 +10,7 @@
 //! decodes into a reused scratch ([`Decoded`]) before anything is applied or held. Once every
 //! arena, deque and kept slot has reached its peak, a steady receive allocates nothing.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::{ComponentNetId, NetEntity};
 
@@ -83,8 +83,8 @@ pub(crate) struct Decoded {
     pub entities: Vec<Staged>,
     pub comps: Vec<Comp>,
     pub bytes: Vec<u8>,
-    /// The entities listed so far, for the duplicate check.
-    pub seen: HashSet<NetEntity>,
+    /// The entities listed, sorted for the duplicate check once the message is read.
+    pub nets: Vec<NetEntity>,
     /// A delta's changed flags, read before its bodies.
     pub flags: Vec<bool>,
 }
@@ -94,7 +94,7 @@ impl Decoded {
         self.entities.clear();
         self.comps.clear();
         self.bytes.clear();
-        self.seen.clear();
+        self.nets.clear();
         self.flags.clear();
     }
 
@@ -262,7 +262,7 @@ impl History {
         };
         if !present {
             let place = if tick >= self.keep_from {
-                Some(self.into_arena(net, tick, state))
+                Some(self.place_in_arena(net, tick, state))
             } else if newest.is_none_or(|at| at < tick) {
                 Some(Place::Kept(self.keep(state)))
             } else {
@@ -376,7 +376,7 @@ impl History {
 
     /// Appends `state` to the arena of `tick`, which is in the ring, reclaiming the arena from
     /// a tick that left it.
-    fn into_arena(&mut self, net: NetEntity, tick: u64, state: StateRef<'_>) -> Place {
+    fn place_in_arena(&mut self, net: NetEntity, tick: u64, state: StateRef<'_>) -> Place {
         let slot = (tick % self.ring) as usize;
         if self.arenas[slot].tick != Some(tick) {
             self.reclaim(slot);

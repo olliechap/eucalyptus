@@ -1751,10 +1751,7 @@ impl ReplicationClient {
         out: &mut Decoded,
     ) -> Result<u64, ReplicationError> {
         out.clear();
-        wire::read_snapshot(bytes, self.ring_ticks, slot, |tick, e, r| {
-            if !out.seen.insert(e.net) {
-                return Err(protocol("an entity listed twice in a `SnapshotMsg`"));
-            }
+        let tick = wire::read_snapshot(bytes, self.ring_ticks, slot, |tick, e, r| {
             if e.net.index() >= DYNAMIC_INDEX_LIMIT {
                 return Err(protocol("a snapshot entity index at or above 2^21"));
             }
@@ -1780,7 +1777,15 @@ impl ReplicationClient {
                 state: held.then(|| (first, out.comps.len() as u32 - first)),
             });
             Ok(())
-        })
+        })?;
+        // Every listed entity once: checked on the sorted list, which allocates nothing once
+        // warm, where a set would.
+        out.nets.extend(out.entities.iter().map(|s| s.net));
+        out.nets.sort_unstable();
+        if out.nets.windows(2).any(|w| w[0] == w[1]) {
+            return Err(protocol("an entity listed twice in a `SnapshotMsg`"));
+        }
+        Ok(tick)
     }
 
     fn snapshot_component(
