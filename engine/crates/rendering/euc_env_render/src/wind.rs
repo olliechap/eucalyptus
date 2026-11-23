@@ -12,6 +12,8 @@ use crate::WindVolume;
 pub struct WindTexture {
     texture: Texture,
     size: [u32; 3],
+    /// Made with [`Self::storage`]: a compute pass may write it.
+    storage: bool,
 }
 
 impl WindTexture {
@@ -30,9 +32,36 @@ impl WindTexture {
         desc.dimension = TextureDimension::D3;
         desc.extent[2] = size[2];
         let texture = device.create_texture(&desc)?;
-        let wind = Self { texture, size };
+        let wind = Self {
+            texture,
+            size,
+            storage: false,
+        };
         wind.upload(device, volume)?;
         Ok(wind)
+    }
+
+    /// An empty texture of `size` texels that a compute pass also writes (ENV-13).
+    pub fn storage(device: &Device, size: [u32; 3]) -> Result<Self, RhiError> {
+        let size = size.map(|s| s.max(1));
+        let mut desc = TextureDesc::d2(
+            "env.wind_volume",
+            size[0],
+            size[1],
+            Self::FORMAT,
+            TextureUsage::SAMPLED
+                | TextureUsage::STORAGE
+                | TextureUsage::COPY_DST
+                | TextureUsage::COPY_SRC,
+        );
+        desc.dimension = TextureDimension::D3;
+        desc.extent[2] = size[2];
+        let texture = device.create_texture(&desc)?;
+        Ok(Self {
+            texture,
+            size,
+            storage: true,
+        })
     }
 
     /// Writes `volume`'s texels. A volume of another size is refused; make a new texture.
@@ -58,6 +87,11 @@ impl WindTexture {
 
     pub fn size(&self) -> [u32; 3] {
         self.size
+    }
+
+    /// Whether a compute pass may write it ([`Self::storage`]).
+    pub fn is_storage(&self) -> bool {
+        self.storage
     }
 
     /// Reads every texel back, x fastest, then y, then z. Blocks.
