@@ -435,3 +435,39 @@ fn the_plugin_makes_a_wind_field_follow_the_grid() {
     let world = handle.lock().unwrap();
     assert!(!world.resource::<WindField>().unwrap().follows_weather());
 }
+
+/// ENV-13: a frame of the field evaluated on the CPU is `sample`, bit for bit, steady or
+/// following, in an epoch and in the turn to the next, near and far from the origin.
+#[test]
+fn a_frame_evaluates_to_the_same_bits_as_sample() {
+    let (_, following, clock) = build(7, ClimateProfile::temperate(), 2.0);
+    let mut steady = WindField::default();
+    steady.set_gust_boost(0.2);
+    let epoch_start = (clock.seconds() / WIND_EPOCH_S).floor() * WIND_EPOCH_S;
+    let in_turn = epoch_start + WIND_EPOCH_S * (1.0 - WIND_TURN_SHARE * 0.5);
+    let times = [clock.seconds(), in_turn, epoch_start + 1.0, 0.0];
+    for field in [&steady, &following] {
+        for &t in &times {
+            let frame = field.frame(t);
+            assert_eq!(frame.regions.is_some(), field.follows_weather());
+            for i in 0..200 {
+                let p = WorldPos(DVec3::new(
+                    -9_000.0 + i as f64 * 97.3,
+                    3.0,
+                    6_000.0 - i as f64 * 61.7 + if i % 2 == 0 { 90_000.0 } else { 0.0 },
+                ));
+                let altitude = (i % 13) as f32 * 7.5;
+                let want = field.sample(p, altitude, t);
+                let got = field.sample_in(&frame, p, altitude);
+                assert_eq!(bits(&got), bits(&want), "t {t} point {i}");
+            }
+        }
+    }
+    let turning = following.frame(in_turn);
+    assert!(
+        turning.turn > 0.0 && turning.turn <= 1.0,
+        "{}",
+        turning.turn
+    );
+    assert_ne!(turning.flows[0].salt, turning.flows[1].salt);
+}

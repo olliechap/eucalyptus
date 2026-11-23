@@ -734,7 +734,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-12 | doing |
+| P4 | M | ENV-12 | review |
 
 **Goal.** A game that follows the world's wind gets the specified 128 × 16 × 128 volume every
 frame without the CPU paying for it: a compute pass evaluates `WindField::sample` (the
@@ -807,6 +807,38 @@ far from the origin, at a time in a turn: every texel within 1e-3 m/s plus 1e-3 
 CPU volume within the stated bound (module rule 3).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md) (What to build 16).
+
+**Built (review).** As above: `WindField::frame`, `sample_in`, `WindFrame`, `WindFlow` and
+`WindRegions` in `euc_weather`; `src/wind_gpu.rs` (`env.wind`, `WIND_PASS`),
+`WindTexture::storage`, and `EnvironmentHandle::set_wind_on_gpu`, `wind_on_gpu` and
+`gpu_wind_frames` in `euc_env_render`. Provisional on: ENV-12 (review). Choices made here:
+- **On the GPU by default** while following the world's wind; `set_wind_on_gpu(false)` keeps
+  ENV-12's CPU rebuild, bit for bit. A volume given to `set_wind` is still uploaded as before.
+- **`euc_weather` hands over plain data**, not shader code: `frame` reads the epoch draws, the
+  turn, the keys, the boost and the region factors once; `sample` is unchanged, and
+  `sample_in` (which evaluates a frame on the CPU with the same `flow`) is held equal to it bit
+  for bit. That also gives WTHR-13 a way to share the draws across a batch. No render type
+  entered `euc_weather`.
+- **64-bit hashing on pairs of `u32`**, the same SplitMix64 finaliser and constants.
+- **Exact integer parts for the lattice**: the volume corner's gust lattice coordinate is split
+  in `f64` on the CPU; the travelled part (`direction · speed · travel_s / scale`, up to about
+  10⁵ cells after an epoch) by an exact two-product (`fma`) and a split on the GPU; turbulence
+  scales that again the same way. Only small fractions are ever rounded to `f32`.
+- **Dispatched in prepare** on its own submission, before the frame's graph, since the wind
+  texture is not per view and its readers (VFX, foliage) read it like an uploaded texture.
+
+Tests: `euc_weather` `a_frame_evaluates_to_the_same_bits_as_sample` (steady and following,
+inside and outside the turn, near and 90 km from the origin); `euc_env_render`
+`the_gpu_wind_matches_the_cpu_volume` (lavapipe: a field following a storm front 90 km from the
+origin in the turn between epochs, worst texel 4.6e-4 relative to `1 + |v|`, and a steady
+field three game years in, 1e-6; the bound is 1e-3); ENV-12's test runs on the CPU path, still
+bit for bit.
+
+Still open:
+- `env_wind()` for shaders (foliage reads the texture) waits for its readers.
+- Person check: a run on real GPU hardware, and the pass's GPU time at 128 × 16 × 128 (not
+  measured: lavapipe only). The CPU frame cost is now `frame` plus three small buffer writes.
+- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
 ## Module rules for implementers
 
