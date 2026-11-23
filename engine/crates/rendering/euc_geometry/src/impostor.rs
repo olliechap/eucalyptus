@@ -54,10 +54,10 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{gbuffer_uses, ready_pipeline};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BufferRead, BufferWrite, BuildContext, GraphBufferDesc, InsertionPoint, Mat4Ext, PassKind,
-    PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
-    UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
-    SHADOW_SLOPE_BIAS,
+    BufferRead, BufferWrite, BuildContext, GeometryId, GraphBufferDesc, InsertionPoint, Mat4Ext,
+    PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph, ResourceUse,
+    TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH,
+    SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -91,6 +91,10 @@ pub const GPU_CULL_MIN_PLACEMENTS: u32 = 256;
 pub const IMPOSTOR_CULL_PASS: &str = "geometry.impostors.cull";
 /// Per view: one non-indexed indirect draw per impostor with pooled placements.
 const IMPOSTOR_ARGS: &str = "geometry.impostors.args";
+/// Per view: the GPU scene instances the instance cull handed to the impostor path (GEOM-24):
+/// one non-indexed indirect draw per impostor, then each impostor's run of slots. The culling
+/// feature creates and writes it; this feature draws it.
+pub(crate) const IMPOSTOR_HANDOVER: &str = "geometry.impostors.handover";
 /// Per view: the pool entries each draw draws, a region per impostor.
 const IMPOSTOR_VISIBLE: &str = "geometry.impostors.visible";
 /// Bytes of one pool entry: centre from the group's origin and radius, rotation, scale and
@@ -258,11 +262,31 @@ impl Group {
     }
 }
 
+/// Where the instance cull puts the GPU scene instances it hands to the impostor path
+/// (GEOM-24), as the culling feature last laid it out: per impostor, the word its run of slots
+/// starts at in the view's hand-over buffer (after one indirect draw of four words per
+/// impostor) and the most instances it can hold.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Handover {
+    pub kinds: Vec<(ImpostorId, u32, u32)>,
+    /// Words of the buffer: the draws and every run.
+    pub words: u32,
+}
+
 #[derive(Default)]
 struct Table {
     next: u32,
     /// The last group version handed out.
     versions: u64,
+    /// GPU scene geometries drawn as an impostor past an instance's impostor distance.
+    geometry_impostors: BTreeMap<GeometryId, ImpostorId>,
+    /// Bumped whenever `geometry_impostors` changes.
+    geometry_revision: u64,
+    /// The instance cull's hand-over layout, written by the culling feature.
+    handover: Handover,
+    /// `geo.imposters` off, as the impostor feature last applied it: the cull hands nothing
+    /// over, since nothing would draw it.
+    off: bool,
     impostors: BTreeMap<ImpostorId, Arc<Impostor>>,
     /// Keyed by scope ([`Impostors::scoped`]) and the caller's key.
     groups: BTreeMap<(u32, u64), Group>,
@@ -311,9 +335,68 @@ impl Impostors {
         Ok(id)
     }
 
-    /// Forgets `impostor` and every placement of it.
+    /// Draws every GPU scene instance of `geometry` whose cull data has an impostor distance
+    /// ([`crate::InstanceCullData::imposter_distance`]) as `impostor` from that distance on;
+    /// `None` stops it (GEOM-24). The culling feature must have this table
+    /// ([`crate::CullingFeature::with_impostors`]). The impostor should be baked from the
+    /// geometry's finest LOD, so both measure distance from the same bounds' centre.
+    pub fn set_geometry_impostor(
+        &self,
+        geometry: GeometryId,
+        impostor: Option<ImpostorId>,
+    ) -> Result<(), String> {
+        let mut table = self.lock();
+        let changed = match impostor {
+            Some(id) => {
+                if !table.impostors.contains_key(&id) {
+                    return Err(format!("impostor {} is not registered", id.0));
+                }
+                table.geometry_impostors.insert(geometry, id) != Some(id)
+            }
+            None => table.geometry_impostors.remove(&geometry).is_some(),
+        };
+        if changed {
+            table.geometry_revision += 1;
+        }
+        Ok(())
+    }
+
+    /// The impostor `geometry`'s instances are drawn as past their impostor distance.
+    pub fn geometry_impostor(&self, geometry: GeometryId) -> Option<ImpostorId> {
+        self.lock().geometry_impostors.get(&geometry).copied()
+    }
+
+    /// The geometry map and its revision, for the culling feature.
+    pub(crate) fn geometry_map(&self) -> (u64, BTreeMap<GeometryId, ImpostorId>) {
+        let table = self.lock();
+        (table.geometry_revision, table.geometry_impostors.clone())
+    }
+
+    pub(crate) fn geometry_revision(&self) -> u64 {
+        self.lock().geometry_revision
+    }
+
+    pub(crate) fn set_handover(&self, handover: Handover) {
+        self.lock().handover = handover;
+    }
+
+    pub(crate) fn handover(&self) -> Handover {
+        self.lock().handover.clone()
+    }
+
+    /// Whether impostors are drawn at all (`geo.imposters`).
+    pub(crate) fn drawing(&self) -> bool {
+        !self.lock().off
+    }
+
+    /// Forgets `impostor`, every placement of it and every geometry drawn as it.
     pub fn remove(&self, impostor: ImpostorId) {
         let mut table = self.lock();
+        let before = table.geometry_impostors.len();
+        table.geometry_impostors.retain(|_, i| *i != impostor);
+        if table.geometry_impostors.len() != before {
+            table.geometry_revision += 1;
+        }
         if table.impostors.remove(&impostor).is_some() {
             let mut versions = table.versions;
             for group in table.groups.values_mut() {
@@ -607,7 +690,51 @@ fn fetch_placement(i: u32) -> Placement {
 }
 "#;
 
-/// The draw's vertex and fragment stages, shared by both fetches.
+/// The instances the instance cull handed over (GEOM-24): the view's hand-over buffer names
+/// GPU scene slots, whose transforms give the placement (rotation and scale taken apart from
+/// the affine rows; a mirroring transform flips the scale's x).
+const IMPOSTOR_FETCH_SCENE_WGSL: &str = r#"
+@group(2) @binding(5) var<storage, read> handover: array<u32>;
+
+// The rotation of an orthonormal, right-handed basis `m`.
+fn quat_from_basis(m: mat3x3<f32>) -> vec4<f32> {
+    let t = m[0].x + m[1].y + m[2].z;
+    if (t > 0.0) {
+        let s = sqrt(t + 1.0) * 2.0;
+        return vec4<f32>((m[1].z - m[2].y) / s, (m[2].x - m[0].z) / s, (m[0].y - m[1].x) / s, 0.25 * s);
+    }
+    if (m[0].x > m[1].y && m[0].x > m[2].z) {
+        let s = sqrt(1.0 + m[0].x - m[1].y - m[2].z) * 2.0;
+        return vec4<f32>(0.25 * s, (m[1].x + m[0].y) / s, (m[2].x + m[0].z) / s, (m[1].z - m[2].y) / s);
+    }
+    if (m[1].y > m[2].z) {
+        let s = sqrt(1.0 + m[1].y - m[0].x - m[2].z) * 2.0;
+        return vec4<f32>((m[1].x + m[0].y) / s, 0.25 * s, (m[2].y + m[1].z) / s, (m[2].x - m[0].z) / s);
+    }
+    let s = sqrt(1.0 + m[2].z - m[0].x - m[1].y) * 2.0;
+    return vec4<f32>((m[2].x + m[0].z) / s, (m[2].y + m[1].z) / s, 0.25 * s, (m[0].y - m[1].x) / s);
+}
+
+fn fetch_placement(i: u32) -> Placement {
+    let slot = handover[i];
+    let r0 = transforms[slot * 3u];
+    let r1 = transforms[slot * 3u + 1u];
+    let r2 = transforms[slot * 3u + 2u];
+    let c0 = vec3<f32>(r0.x, r1.x, r2.x);
+    let c1 = vec3<f32>(r0.y, r1.y, r2.y);
+    let c2 = vec3<f32>(r0.z, r1.z, r2.z);
+    var s = vec3<f32>(length(c0), length(c1), length(c2));
+    if (dot(cross(c0, c1), c2) < 0.0) {
+        s.x = -s.x;
+    }
+    let q = quat_from_basis(mat3x3<f32>(c0 / s.x, c1 / s.y, c2 / s.z));
+    let centre = affine_point(r0, r1, r2, imp.bounds.xyz);
+    let radius = imp.bounds.w * max(abs(s.x), max(s.y, s.z));
+    return Placement(centre, radius, q, s, 1.0);
+}
+"#;
+
+/// The draw's vertex and fragment stages, shared by every fetch.
 const IMPOSTOR_WGSL: &str = r#"
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -969,6 +1096,10 @@ struct Gpu {
     pool_pipeline: PipelineHandle,
     pool_shadow_pipeline: PipelineHandle,
     pool_layout: BindGroupLayout,
+    /// The same stages over handed-over GPU scene instances ([`IMPOSTOR_FETCH_SCENE_WGSL`]),
+    /// with the CPU path's layout.
+    scene_pipeline: PipelineHandle,
+    scene_shadow_pipeline: PipelineHandle,
     cull: PipelineHandle,
     cull_layout: BindGroupLayout,
     /// Bound in place of the HZB where there is none.
@@ -1794,6 +1925,35 @@ impl ImpostorFeature {
         true
     }
 
+    /// The instances the culling feature's cull handed to the impostor path in this view
+    /// (GEOM-24): one indirect draw per impostor from the view's hand-over buffer. False when
+    /// the view has none.
+    fn handover_draws(&mut self, graph: &RenderGraph, draws: &mut Vec<Draw>) -> bool {
+        let Some(gpu) = &self.gpu else {
+            return false;
+        };
+        if graph.buffer(IMPOSTOR_HANDOVER).is_none() {
+            return false;
+        }
+        let handover = self.impostors.handover();
+        for (index, (id, _, _)) in handover.kinds.iter().enumerate() {
+            let Some(g) = gpu.impostors.get(id) else {
+                continue;
+            };
+            draws.push(Draw::Scene {
+                resources: vec![
+                    BindingResource::buffer(g.params),
+                    BindingResource::Texture(g.textures[0]),
+                    BindingResource::Texture(g.textures[1]),
+                    BindingResource::Texture(g.textures[2]),
+                    BindingResource::Sampler(gpu.sampler),
+                ],
+                index: index as u32,
+            });
+        }
+        !handover.kinds.is_empty()
+    }
+
     fn upload(device: &Device, impostor: &Impostor) -> Result<GpuImpostor, String> {
         let bc = device.caps().texture_compression_bc;
         let format = |plane: PlaneFormat, srgb: bool| match plane {
@@ -1871,6 +2031,12 @@ enum Draw {
         resources: Vec<BindingResource>,
         index: u32,
     },
+    /// Handed-over GPU scene instances: the indirect draw at `index` of the view's hand-over
+    /// buffer, which also holds the slots.
+    Scene {
+        resources: Vec<BindingResource>,
+        index: u32,
+    },
 }
 
 impl RenderFeature for ImpostorFeature {
@@ -1885,10 +2051,16 @@ impl RenderFeature for ImpostorFeature {
             SHADOW_DEPTH,
             UseKind::Modify,
         ));
-        // The GPU cull reads the culling feature's HZB, so it builds after that feature.
+        // The GPU cull reads the culling feature's HZB, and the draw the instances its cull
+        // hands over, so this feature builds after that one.
         uses.push(ResourceUse::new(
             InsertionPoint::PreDepth,
             HZB,
+            UseKind::Read,
+        ));
+        uses.push(ResourceUse::new(
+            InsertionPoint::VisibilityBuffer,
+            IMPOSTOR_HANDOVER,
             UseKind::Read,
         ));
         uses
@@ -1962,6 +2134,9 @@ impl RenderFeature for ImpostorFeature {
         let (pipeline, shadow_pipeline) = pipelines(&cpu_source, layout, IMPOSTOR_PASS)?;
         let (pool_pipeline, pool_shadow_pipeline) =
             pipelines(&pool_source, pool_layout, "geometry.impostors.pool")?;
+        let scene_source = format!("{prelude}{IMPOSTOR_FETCH_SCENE_WGSL}{IMPOSTOR_WGSL}");
+        let (scene_pipeline, scene_shadow_pipeline) =
+            pipelines(&scene_source, layout, "geometry.impostors.scene")?;
         let cull_layout = crate::culling::layout(
             device,
             IMPOSTOR_CULL_PASS,
@@ -2002,6 +2177,8 @@ impl RenderFeature for ImpostorFeature {
             pool_pipeline,
             pool_shadow_pipeline,
             pool_layout,
+            scene_pipeline,
+            scene_shadow_pipeline,
             cull,
             cull_layout,
             dummy_hzb,
@@ -2086,16 +2263,21 @@ impl RenderFeature for ImpostorFeature {
         }
         let mut draws = self.cpu_draws(view, ctx);
         let pooled = self.pool_cull(view, graph, ctx, &mut draws);
+        let handed = self.handover_draws(graph, &mut draws);
         if draws.is_empty() {
             return;
         }
         let Some(gpu) = &self.gpu else {
             return;
         };
-        let (pipeline, pool_pipeline) = if shadow {
-            (gpu.shadow_pipeline, gpu.pool_shadow_pipeline)
+        let (pipeline, pool_pipeline, scene_pipeline) = if shadow {
+            (
+                gpu.shadow_pipeline,
+                gpu.pool_shadow_pipeline,
+                gpu.scene_shadow_pipeline,
+            )
         } else {
-            (gpu.pipeline, gpu.pool_pipeline)
+            (gpu.pipeline, gpu.pool_pipeline, gpu.scene_pipeline)
         };
         let (layout, pool_layout) = (gpu.layout, gpu.pool_layout);
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
@@ -2133,12 +2315,22 @@ impl RenderFeature for ImpostorFeature {
                 } else {
                     (None, None)
                 };
+                // The hand-over buffer holds both the draws and the slots.
+                let handover = if handed {
+                    pass.buffer(IMPOSTOR_HANDOVER).map(|b| {
+                        pass.read_buffer(b, BufferRead::Indirect);
+                        pass.read_buffer(b, BufferRead::Storage)
+                    })
+                } else {
+                    None
+                };
                 Box::new(move |ctx| {
                     let Some(view) = ctx.view_uniforms() else {
                         return;
                     };
                     let args = lists.0.and_then(|b| ctx.buffer(b));
                     let visible = lists.1.and_then(|b| ctx.buffer(b));
+                    let handover = handover.and_then(|b| ctx.buffer(b));
                     if !ctx.begin_render_pass() {
                         return;
                     }
@@ -2149,13 +2341,16 @@ impl RenderFeature for ImpostorFeature {
                     );
                     let mut bound = None;
                     for draw in draws {
-                        let pool = matches!(draw, Draw::Pool { .. });
-                        if bound != Some(pool) {
-                            ctx.encoder
-                                .set_pipeline(if pool { pool_pipeline } else { pipeline });
+                        let variant = match draw {
+                            Draw::Cpu { .. } => pipeline,
+                            Draw::Pool { .. } => pool_pipeline,
+                            Draw::Scene { .. } => scene_pipeline,
+                        };
+                        if bound != Some(variant) {
+                            ctx.encoder.set_pipeline(variant);
                             ctx.encoder.bind_transient(0, &view_group);
                             ctx.encoder.set_bind_group(1, scene_group);
-                            bound = Some(pool);
+                            bound = Some(variant);
                         }
                         match draw {
                             Draw::Cpu {
@@ -2188,6 +2383,21 @@ impl RenderFeature for ImpostorFeature {
                                 ctx.encoder
                                     .draw_indirect(args, u64::from(index) * ARGS_BYTES);
                             }
+                            Draw::Scene {
+                                mut resources,
+                                index,
+                            } => {
+                                let Some(handover) = handover else {
+                                    continue;
+                                };
+                                resources.push(BindingResource::buffer(handover));
+                                ctx.encoder.bind_transient(
+                                    2,
+                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
+                                );
+                                ctx.encoder
+                                    .draw_indirect(handover, u64::from(index) * ARGS_BYTES);
+                            }
                         }
                     }
                     ctx.end_render_pass();
@@ -2205,7 +2415,10 @@ impl RenderFeature for ImpostorFeature {
             return false;
         };
         match key {
-            IMPOSTERS => self.enabled = on,
+            IMPOSTERS => {
+                self.enabled = on;
+                self.impostors.lock().off = !on;
+            }
             IMPOSTER_SHADOWS => self.shadows = on,
             _ => return false,
         }

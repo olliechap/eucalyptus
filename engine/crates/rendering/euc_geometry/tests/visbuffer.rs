@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 
 use common::{neighbourhood_edge, Capture, Frame};
 use euc_geometry::{
-    build_meshlets, CullStats, CullingFeature, InstanceCullData, InstanceCulling, Meshlets,
-    VisFrame, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
+    build_meshlets, CullStats, CullingFeature, Impostors, InstanceCullData, InstanceCulling,
+    Meshlets, VisFrame, VIS_RASTER_LATE_PASS, VIS_RASTER_PASS,
 };
 use euc_math::{DVec3, WorldPos};
 use euc_renderer::test_scene::{uv_sphere, SharedScene};
@@ -908,5 +908,79 @@ fn meshlet_instances_keep_their_distance_range_and_lod_bias() {
             "slot {slot}"
         );
     }
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// GEOM-24: a meshlet instance past its impostor distance is handed to the impostor path by the
+/// instance cull, so the meshlet cull tests none of its meshlets and it has no records.
+#[test]
+fn a_meshlet_instance_past_its_impostor_distance_is_handed_over() {
+    use euc_geometry_build::impostor::{
+        BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
+    };
+    let Some(device) = gpu_driven() else {
+        return;
+    };
+    let meshlets = Meshlets::new();
+    let instance_culling = InstanceCulling::new();
+    let impostors = Impostors::new();
+    let culling = CullingFeature::new()
+        .with_meshlets(meshlets.clone())
+        .with_instance_culling(instance_culling.clone())
+        .with_impostors(impostors.clone());
+    let reader = culling.meshlet_reader().unwrap();
+    let stats = culling.stats();
+    let mut rig = Rig::new(&device, PipelineKind::VisBuffer, culling);
+    let sphere = meshlet_sphere(&mut rig, &meshlets, 1);
+    // A small bake of the sphere: what is drawn does not matter here, only who draws it.
+    let mesh = uv_sphere(0.5, 8, 8);
+    let sections = [BakeSection {
+        first_index: 0,
+        index_count: mesh.indices.len() as u32,
+        material: 0,
+    }];
+    let bake_mesh = BakeMesh {
+        positions: &mesh.positions,
+        normals: &mesh.normals,
+        indices: &mesh.indices,
+        sections: &sections,
+        ..BakeMesh::default()
+    };
+    let settings = ImpostorSettings {
+        frames: 4,
+        atlas_px: 128,
+        ..ImpostorSettings::default()
+    };
+    let bake = ImpostorBake::new(&bake_mesh, &[BakeMaterial::default()], &settings).unwrap();
+    let frames = (0..bake.frame_count())
+        .map(|i| bake.render_frame(i))
+        .collect();
+    let kind = impostors
+        .register(bake.assemble(frames).unwrap().0)
+        .unwrap();
+    impostors.set_geometry_impostor(sphere, Some(kind)).unwrap();
+    let scene = rig.r.scene_mut();
+    let near = scene
+        .spawn(InstanceDesc::new(sphere, at(-0.6, 0.0, -2.0)))
+        .unwrap();
+    let far = scene
+        .spawn(InstanceDesc::new(sphere, at(0.6, 0.0, -2.0)))
+        .unwrap();
+    let (near_slot, far_slot) = (scene.slot(near).unwrap(), scene.slot(far).unwrap());
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, SIZE, SIZE);
+    rig.frame(&view);
+    let both = reader.read(&device, ViewId(0)).unwrap().stats.tested;
+    // The second switches 1 m out: it is 2.1 m away.
+    instance_culling
+        .set(far, InstanceCullData::NONE.with_impostor(1.0))
+        .unwrap();
+    rig.frame(&view);
+    let by = by_slot(&rig.records());
+    assert!(!by.contains_key(&far_slot), "{by:?}");
+    assert!(by[&near_slot].iter().all(|r| r.lod == 0));
+    let m = reader.read(&device, ViewId(0)).unwrap();
+    assert_eq!(m.stats.tested * 2, both, "{:?}", m.stats);
+    let s: CullStats = stats.read(&device, ViewId(0)).unwrap();
+    assert_eq!(s.impostors, 1, "{s:?}");
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
