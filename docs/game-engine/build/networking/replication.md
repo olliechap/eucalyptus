@@ -3037,7 +3037,7 @@ and nothing is applied.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | todo |
+| P4m | S | REPL-09 | review |
 
 **Goal.** A `cargo fuzz` target in `engine/fuzz` that calls `euc_replication::fuzz::replay_file`,
 with seeds from `tests/replay.rs`'s short recording, for the spec's fuzz row (zero crashes, no
@@ -3055,6 +3055,8 @@ decompressed bytes per compressed byte across the file would bound it
 **Done when.** `cargo fuzz run replay_file -- -runs=10000` from `engine/fuzz`; `cargo run -p xtask -- ci`.
 
 **Review.** The target links no feature a shipped build lacks.
+
+**Built (review).** `engine/fuzz/fuzz_targets/replay_file.rs` opens each input with `fuzz::replay_file` and plays it to its end into a client of its own, with `euc_replication`'s test registry (`tests/common`, included by path from `engine/fuzz/src/lib.rs`, one world kept across inputs and its schedule run after each). The registry's names carry their crate's module path, so this copy hashes differently from the tests'; the target writes its own `schema_hash` and `class_table_hash` into bytes 8 to 24 of each input before reading, so seeds and mutations reach the chunks, blocks and records (the hash check itself is `a_header_of_another_format_version_or_registry_is_refused`). Seeds, written and checked by `tests/replay.rs` `the_replay_fuzz_seeds_are_current`: `short`, 60 ticks of the seeded recording, and `index_near_u64_max`, a file whose chunk header and matched index entry sit at `u64::MAX - 1` (A4 H3). A stale seed fails the test; `EUC_FUZZ_BLESS=1` rewrites it. Time per input (N2): 10,000 runs with `-timeout=5 -report_slow_units=1` pass with no slow unit; cargo-fuzz's `-malloc_limit_mb=64` and `-rss_limit_mb=2048` hold. Coverage 3,025 to 3,097 edges. Log: `ci-logs/p4m/repl28-34-fuzz.log`. The fuzz crate is its own workspace on its nightly toolchain, outside `xtask ci`; its `deny.toml` now carries the engine's `webpki-root-certs` exception, which `euc_online` already reached through `euc_tls`. Scheduling the nightly hour is not part of this WP.
 
 ### REPL-29 Field names in the replay privacy check
 
@@ -3120,7 +3122,7 @@ still goes on `events` with no ack round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-10, REPL-28 | todo |
+| P4m | S | REPL-10, REPL-28 | review |
 
 **Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
 `client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a
@@ -3134,6 +3136,8 @@ then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
 `cargo run -p xtask -- ci`.
 
 **Review.** The targets link no feature a shipped build lacks.
+
+**Built (review).** `server_rpc`, `client_rpc` and `client_batch` targets beside `replay_file`, each calling its `euc_replication::fuzz` entry with the same shared registry and world. An RPC input is a flags byte, bit 0 meaning the message came on `events` (a reliable RPC is refused anywhere else), then the message. Seeds come from `tests/fuzz_seeds.rs` rather than `rpc.rs` and `join.rs`, so each is built with the registry the target uses and checked against its entry: `server_rpc` chat, aim, a reload the validator refuses, spray and upload (accepted, accepted, refused, accepted, accepted); `client_rpc` hint, ping, a wave about an entity and download; `client_batch` three entities, one, and a count its entries do not fill (3, 1, refused). 10,000 runs of each pass with no crash or artifact (`ci-logs/p4m/repl28-34-fuzz.log`). Every target uses `euc_replication`'s default features only.
 
 ### REPL-35 The replay recorder's shared costs: `value_at` and the plan sort
 

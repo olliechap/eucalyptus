@@ -17,6 +17,18 @@ libfuzzer-sys = "0.4"
 euc_rhi = { path = "../crates/rendering/euc_rhi", features = ["fuzzing"] }
 euc_online = { path = "../crates/networking/euc_online", features = ["fuzzing"] }
 euc_world = { path = "../crates/world/euc_world" }
+# The replication targets (REPL-28, REPL-34) and the fixtures they share with
+# euc_replication's tests (src/lib.rs): default features only.
+euc_replication = { path = "../crates/networking/euc_replication" }
+euc_transport = { path = "../crates/networking/euc_transport" }
+euc_ecs = { path = "../crates/core/euc_ecs" }
+euc_reflect = { path = "../crates/core/euc_reflect" }
+euc_asset_db = { path = "../crates/assets/euc_asset_db" }
+
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
 
 [[bin]]
 name = "pso_decode"
@@ -41,3 +53,31 @@ bench = false
 
 # Its own workspace, so the engine's never sees it.
 [workspace]
+
+[[bin]]
+name = "replay_file"
+path = "fuzz_targets/replay_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_rpc"
+path = "fuzz_targets/server_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_rpc"
+path = "fuzz_targets/client_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_batch"
+path = "fuzz_targets/client_batch.rs"
+test = false
+doc = false
+bench = false
