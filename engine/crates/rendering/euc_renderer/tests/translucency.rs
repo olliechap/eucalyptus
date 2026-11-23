@@ -870,6 +870,8 @@ struct LogSource {
     items: Vec<TranslucentItem>,
     log: Log,
     declare: bool,
+    /// Submits with `submit_ordered` and logs the spans it is told here (VFX-26).
+    ordered: Option<Log>,
 }
 
 impl RenderFeature for LogSource {
@@ -898,15 +900,23 @@ impl RenderFeature for LogSource {
             return;
         }
         let (name, log) = (self.name, self.log.clone());
-        ctx.translucent.submit(
-            name,
-            Box::new(move |_pass| {
-                Box::new(move |_ctx, span| {
-                    log.lock().unwrap().push((name, span.to_vec()));
-                })
-            }),
-            self.items.clone(),
-        );
+        let setup: euc_renderer::TranslucentSetup = Box::new(move |_pass| {
+            Box::new(move |_ctx, span| {
+                log.lock().unwrap().push((name, span.to_vec()));
+            })
+        });
+        match self.ordered.clone() {
+            None => ctx.translucent.submit(name, setup, self.items.clone()),
+            Some(told) => ctx.translucent.submit_ordered(
+                name,
+                setup,
+                self.items.clone(),
+                Box::new(move |spans| {
+                    let mut told = told.lock().unwrap();
+                    told.extend(spans.iter().map(|s| (name, s.clone())));
+                }),
+            ),
+        }
     }
 }
 
@@ -926,11 +936,13 @@ fn queue_records_sources_back_to_front_between_its_layers() {
     let Some(mut rig) = Rig::new() else { return };
     opaque_scene(&mut rig, false);
     let log: Log = Arc::default();
+    let told: Log = Arc::default();
     let source = |name, items| LogSource {
         name,
         items,
         log: log.clone(),
         declare: true,
+        ordered: (name == "test.x").then(|| told.clone()),
     };
     rig.r
         .add_feature(Box::new(source(
@@ -967,6 +979,15 @@ fn queue_records_sources_back_to_front_between_its_layers() {
             ("test.x", vec![2]),
         ]
     );
+    // A source that asks is told its own spans, in draw order, before they are recorded.
+    assert_eq!(
+        told.lock().unwrap().clone(),
+        vec![
+            ("test.x", vec![0, 1]),
+            ("test.x", vec![3]),
+            ("test.x", vec![2]),
+        ]
+    );
     assert_eq!(
         (
             rig.counter("translucent.queue_items"),
@@ -994,6 +1015,7 @@ fn items_from_a_feature_that_builds_late_are_dropped_and_counted() {
             items: vec![item(TranslucentLayer::Sorted, 1.0, None, 0); 3],
             log: log.clone(),
             declare: false,
+            ordered: None,
         }))
         .unwrap();
     rig.frame(&[glass_view()]);
@@ -1033,6 +1055,7 @@ fn another_source_between_glass_items_changes_no_glass_pixel() {
             ],
             log: log.clone(),
             declare: true,
+            ordered: None,
         }))
         .unwrap();
     rig.frame(std::slice::from_ref(&view));

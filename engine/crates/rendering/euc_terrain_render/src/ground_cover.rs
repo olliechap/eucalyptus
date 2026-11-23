@@ -28,6 +28,19 @@
 //! Drawing needs `indirect_first_instance` (as geometry's meshlets do); without it nothing is
 //! drawn and `ground_cover.unsupported` counts the frames.
 //!
+//! **The material** (TERR-21): the tufts are a stage of `euc_materials`' Foliage domain
+//! ([`ground_cover_stage`]): the feature's vertex entries make the blades and a Foliage-domain
+//! material shades them, `standard.foliage` (TERR-09's look) unless the handle names another
+//! ([`GroundCoverHandle::set_material`]). The material's alpha mask cuts in the G-buffer and in
+//! shadows alike.
+//!
+//! **Shadows** (TERR-21): a type casts within its shadow reach of the main view
+//! ([`ground_cover_shadow_reach`]: never for `ShadowMode::None`, within
+//! `foliage.groundcover_shadow_distance_m` for `Near`, to its cull distance for `All`). Each
+//! shadow view draws the chunks within the largest reach that its frustum touches into
+//! `shadow.depth`. The fade is measured from the main view in every view, so a shadow view draws
+//! exactly the tufts the camera sees.
+//!
 //! **Splines** (TERR-19): rules can measure distance from roads, rivers, paths and rails. The
 //! splines reach the feature as data through [`GroundCoverHandle::set_splines`] (the cook's
 //! `euc_terrain_cook::ground_cover_splines` makes them from a world's roads); each tile's view
@@ -42,25 +55,24 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
+use euc_materials::{FoliagePass, FoliageStage, FoliageStageId, MaterialRuntime, SharedRuntime};
 use euc_math::{Vec2, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::VIEW_WGSL;
 use euc_renderer::{
-    gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO,
-    GBUFFER_COLORS, GBUFFER_DEPTH,
+    gbuffer_uses, BuildContext, InsertionPoint, Mat4Ext, MaterialId, PassKind, PrepareContext,
+    RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind,
+    GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
-    ComputePipelineDesc, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, LoadOp,
-    PipelineDesc, PipelineHandle, RasterState, SampleKind, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureDimension, TextureUsage, ViewDimension,
+    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
+    Format, LoadOp, PipelineDesc, PipelineHandle, PrimitiveTopology, RhiError, SampleKind,
+    ShaderStages, StoreOp, Texture, TextureDesc, TextureDimension, TextureUsage, ViewDimension,
 };
 use euc_terrain::{
     FoliageType, GroundCoverChunk, GroundCoverInstance, GroundCoverPoints, GroundCoverRules,
-    GroundCoverSplines, GroundCoverTile, Terrain, TerrainError, GROUND_COVER_CHUNK_M,
+    GroundCoverSplines, GroundCoverTile, ShadowMode, Terrain, TerrainError, GROUND_COVER_CHUNK_M,
     GROUND_COVER_RULES_HEADER, GROUND_COVER_RULE_WORDS,
 };
 use euc_world::{CellId, GridDesc};
@@ -69,6 +81,16 @@ use euc_world::{CellId, GridDesc};
 pub const SCATTER_PASS: &str = "foliage.scatter";
 /// The G-buffer pass: the budget's `foliage.draw`.
 pub const GROUND_COVER_PASS: &str = "foliage.ground_cover";
+/// The pass on shadow views (TERR-21).
+pub const GROUND_COVER_SHADOW_PASS: &str = "foliage.ground_cover_shadow";
+/// The Foliage-domain stage the feature registers with the material runtime
+/// (`materials.<material>.foliage.ground_cover`).
+pub const GROUND_COVER_STAGE: &str = "ground_cover";
+/// `foliage.groundcover_shadow_distance_m` (live): how far from the camera ground cover of
+/// `ShadowMode::Near` casts shadows.
+pub const GROUND_COVER_SHADOW_DISTANCE: &str = "foliage.groundcover_shadow_distance_m";
+/// `foliage.groundcover_shadow_distance_m`'s default, in metres.
+pub const DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M: f32 = 30.0;
 /// `foliage.groundcover_distance_m` (live): how far ground cover grows around the camera.
 pub const GROUND_COVER_DISTANCE: &str = "foliage.groundcover_distance_m";
 /// `foliage.groundcover_density_scale` (live): multiplies every ground-cover rule's density.
@@ -94,7 +116,7 @@ const BLADE_VERTICES: u32 = 15;
 /// Tiles are kept this much past the chunks, so a camera that moved since the last extract
 /// still finds its tiles.
 const TILE_MARGIN_M: f64 = 64.0;
-const TYPE_ROWS: usize = 3;
+const TYPE_ROWS: usize = 4;
 
 /// How one ground-cover type is drawn: a tuft of three blades.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,11 +134,13 @@ pub struct GroundCoverTypeDraw {
     /// Not drawn from this distance on; 0 is `foliage.groundcover_distance_m`. Never further
     /// than that distance.
     pub cull_distance_m: f32,
+    /// Whether the type casts shadows ([`ground_cover_shadow_reach`]).
+    pub shadows: ShadowMode,
 }
 
 impl GroundCoverTypeDraw {
-    /// Grass of `ty`'s scale range and cull distance: blades 0.45 m tall and 5 cm wide, dark
-    /// green at the root and yellow-green at the tip, half over in a 6 m/s wind.
+    /// Grass of `ty`'s scale range, cull distance and shadows: blades 0.45 m tall and 5 cm
+    /// wide, dark green at the root and yellow-green at the tip, half over in a 6 m/s wind.
     pub fn new(ty: &FoliageType) -> GroundCoverTypeDraw {
         GroundCoverTypeDraw {
             height_m: 0.45,
@@ -126,6 +150,7 @@ impl GroundCoverTypeDraw {
             tip_colour: [0.28, 0.42, 0.10],
             stiffness_m_s: 6.0,
             cull_distance_m: ty.cull_distance_m,
+            shadows: ty.shadows,
         }
     }
 }
@@ -154,6 +179,8 @@ pub struct GroundCoverWind {
 #[derive(Default)]
 struct Shared {
     wind: GroundCoverWind,
+    /// The Foliage-domain instance ground cover is drawn with; `None` is `standard.foliage`.
+    material: Option<MaterialId>,
     /// The splines rules measure distance from, and a count of times they were set.
     splines: Arc<GroundCoverSplines>,
     splines_set: u64,
@@ -183,6 +210,17 @@ impl GroundCoverHandle {
 
     pub fn wind(&self) -> GroundCoverWind {
         self.state().wind
+    }
+
+    /// The Foliage-domain material instance all ground cover is drawn with, from the next frame
+    /// on; `None` is `standard.foliage`. An id that names no Foliage-domain instance draws
+    /// nothing (`ground_cover.unshaded`).
+    pub fn set_material(&self, material: Option<MaterialId>) {
+        self.state().material = material;
+    }
+
+    pub fn material(&self) -> Option<MaterialId> {
+        self.state().material
     }
 
     /// The splines ground-cover rules measure distance from, from the next frame on. Every
@@ -254,6 +292,14 @@ pub struct GroundCoverCounters {
     pub drawn: u64,
     /// Frames not drawn for want of `indirect_first_instance`.
     pub unsupported: u64,
+    /// Chunks drawn into shadow views in the last frame, over every shadow view.
+    pub shadow_drawn: u64,
+    /// Draws with `standard.foliage` while the material's own pipeline compiled, since the
+    /// start.
+    pub fallback: u64,
+    /// Views not drawn because the material names no Foliage-domain instance (or its pipeline
+    /// is not ready with the fallback off), since the start.
+    pub unshaded: u64,
 }
 
 /// The fraction of its height a tuft's tip is pushed sideways along world X and Z by `wind`
@@ -296,6 +342,27 @@ pub fn ground_cover_fade(distance_m: f32, cull_m: f32, threshold: f32) -> Option
     }
     let fade = ((distance_m / cull_m - 0.6) / 0.4).clamp(0.0, 1.0);
     (threshold >= fade).then_some(1.0 - 0.5 * fade)
+}
+
+/// How far from the main view a tuft of `draw` casts a shadow, in metres, with ground cover
+/// drawn to `distance_m` and `foliage.groundcover_shadow_distance_m` at `shadow_distance_m`:
+/// 0 (never) for `ShadowMode::None`, the shadow distance for `Near`, the type's cull distance
+/// for `All`, never further than the type is drawn.
+pub fn ground_cover_shadow_reach(
+    draw: &GroundCoverTypeDraw,
+    distance_m: f32,
+    shadow_distance_m: f32,
+) -> f32 {
+    let cull = if draw.cull_distance_m > 0.0 {
+        draw.cull_distance_m.min(distance_m)
+    } else {
+        distance_m
+    };
+    match draw.shadows {
+        ShadowMode::None => 0.0,
+        ShadowMode::Near => shadow_distance_m.clamp(0.0, cull),
+        ShadowMode::All => cull,
+    }
 }
 
 /// Horizontal distance from `(x, z)` to the square of `chunk`.
@@ -354,8 +421,10 @@ struct ChunkSlot {
 struct Gpu {
     scatter: PipelineHandle,
     scatter_layout: BindGroupLayout,
-    draw: PipelineHandle,
-    draw_layout: BindGroupLayout,
+    /// The Foliage-domain stage, and its groups 1 and 2.
+    stage: FoliageStageId,
+    data_layout: BindGroupLayout,
+    inputs_layout: BindGroupLayout,
     no_wind: Texture,
     rules: Buffer,
     points: Buffer,
@@ -378,15 +447,21 @@ struct Pools {
 
 /// The ground-cover render feature: see the module documentation.
 pub struct GroundCoverFeature {
+    /// The material runtime; `None` only in unit tests, which never draw.
+    runtime: Option<SharedRuntime>,
     grid: GridDesc,
     rules: GroundCoverRules,
     rules_dirty: bool,
+    /// The type table needs writing (without scattering again).
+    types_dirty: bool,
     draw: Vec<Option<GroundCoverTypeDraw>>,
     distance_m: f32,
     /// What the two settings ask for, before the competitive clamps.
     asked_distance_m: f32,
     asked_density: f32,
     competitive: bool,
+    /// `foliage.groundcover_shadow_distance_m`.
+    shadow_distance_m: f32,
     splines: Arc<GroundCoverSplines>,
     splines_set: u64,
     handle: GroundCoverHandle,
@@ -408,9 +483,19 @@ impl GroundCoverFeature {
     pub const NAME: &'static str = "terrain.ground_cover";
 
     /// Ground cover of `grid`'s terrain by `rules`, drawn with `draw` (by foliage type index; a
-    /// type with no entry is scattered but not drawn). Refuses a grid whose leaf is not a whole
-    /// number of 64 m chunks.
+    /// type with no entry is scattered but not drawn) and shaded by `runtime`'s Foliage-domain
+    /// materials. Refuses a grid whose leaf is not a whole number of 64 m chunks.
     pub fn new(
+        runtime: SharedRuntime,
+        grid: GridDesc,
+        rules: GroundCoverRules,
+        draw: Vec<Option<GroundCoverTypeDraw>>,
+    ) -> Result<GroundCoverFeature, TerrainError> {
+        Self::with_runtime(Some(runtime), grid, rules, draw)
+    }
+
+    fn with_runtime(
+        runtime: Option<SharedRuntime>,
         grid: GridDesc,
         rules: GroundCoverRules,
         draw: Vec<Option<GroundCoverTypeDraw>>,
@@ -424,14 +509,17 @@ impl GroundCoverFeature {
             ));
         }
         Ok(GroundCoverFeature {
+            runtime,
             grid,
             rules,
             rules_dirty: true,
+            types_dirty: true,
             draw,
             distance_m: DEFAULT_GROUND_COVER_DISTANCE_M,
             asked_distance_m: DEFAULT_GROUND_COVER_DISTANCE_M,
             asked_density: 1.0,
             competitive: false,
+            shadow_distance_m: DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M,
             splines: Arc::default(),
             splines_set: 0,
             handle: GroundCoverHandle::default(),
@@ -466,6 +554,29 @@ impl GroundCoverFeature {
     /// Whether `gameplay.competitive` is on.
     pub fn competitive(&self) -> bool {
         self.competitive
+    }
+
+    /// `foliage.groundcover_shadow_distance_m`: how far `ShadowMode::Near` types cast.
+    pub fn shadow_distance_m(&self) -> f32 {
+        self.shadow_distance_m
+    }
+
+    fn runtime(&self) -> Option<MutexGuard<'_, MaterialRuntime>> {
+        let runtime = self.runtime.as_ref()?;
+        Some(
+            runtime
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    /// The largest shadow reach of any drawn type.
+    fn shadow_reach_m(&self) -> f32 {
+        self.draw
+            .iter()
+            .flatten()
+            .map(|d| ground_cover_shadow_reach(d, self.distance_m, self.shadow_distance_m))
+            .fold(0.0, f32::max)
     }
 
     /// Puts the asked distance and density through the competitive clamps.
@@ -700,7 +811,7 @@ impl GroundCoverFeature {
     }
 
     /// The type table's rows: `[height, width, stiffness, cull]`, `[base, scale low]`, `[tip,
-    /// scale high]`.
+    /// scale high]`, `[shadow reach, 0, 0, 0]`.
     fn type_bytes(&self) -> Vec<u8> {
         let max_type = (0..self.rules.len())
             .map(|r| usize::from(self.rules.type_index(r)) + 1)
@@ -723,6 +834,8 @@ impl GroundCoverFeature {
             rows[k * TYPE_ROWS + 1] = [r, g, b, d.scale_range.0];
             let [r, g, b] = d.tip_colour;
             rows[k * TYPE_ROWS + 2] = [r, g, b, d.scale_range.1];
+            let reach = ground_cover_shadow_reach(d, self.distance_m, self.shadow_distance_m);
+            rows[k * TYPE_ROWS + 3] = [reach, 0.0, 0.0, 0.0];
         }
         rows.iter()
             .flatten()
@@ -846,41 +959,23 @@ impl RenderFeature for GroundCoverFeature {
                 push_constant_bytes: 0,
             }),
         )?;
-        let draw_layout = device.create_bind_group_layout(&storage_layout(
-            GROUND_COVER_PASS,
-            ShaderStages::VERTEX | ShaderStages::FRAGMENT,
-            &[
-                read,
-                read,
-                read,
-                BindingType::UniformBuffer,
-                BindingType::SampledTexture {
-                    sample: SampleKind::Float { filterable: false },
-                    dimension: ViewDimension::D3,
-                    multisampled: false,
-                },
-            ],
-        ))?;
-        let source = format!("{VIEW_WGSL}{DRAW_WGSL}");
-        let mut desc = GraphicsPipelineDesc::new(
-            GROUND_COVER_PASS,
-            ctx.shaders.stage(&source, "vs_ground_cover"),
-        );
-        desc.layouts = vec![ctx.view_layout, draw_layout];
-        desc.fragment = Some(ctx.shaders.stage(&source, "fs_ground_cover"));
-        desc.color_targets = vec![
-            ColorTarget::new(Format::Rgba8UnormSrgb),
-            ColorTarget::new(Format::Rgba16Float),
-            ColorTarget::new(Format::Rgba16Float),
-            ColorTarget::new(Format::Rg16Float),
-            ColorTarget::new(Format::R32Uint),
-        ];
-        desc.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
-        desc.raster = RasterState {
-            cull: CullMode::None,
-            ..RasterState::default()
+        let stage = {
+            let Some(mut runtime) = self.runtime() else {
+                return Err(RenderError::Rhi(RhiError::Device(
+                    "ground cover: no material runtime".into(),
+                )));
+            };
+            match runtime.foliage_stage(GROUND_COVER_STAGE) {
+                Some(stage) => stage,
+                None => runtime
+                    .add_foliage_stage(ground_cover_stage())
+                    .map_err(|err| {
+                        RenderError::Rhi(RhiError::Device(format!("ground cover: {err}")))
+                    })?,
+            }
         };
-        let draw = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+        let data_layout = device.create_bind_group_layout(&data_layout_desc())?;
+        let inputs_layout = device.create_bind_group_layout(&inputs_layout_desc())?;
         let mut wind = TextureDesc::d2(
             "ground_cover.no_wind",
             1,
@@ -907,8 +1002,9 @@ impl RenderFeature for GroundCoverFeature {
         self.gpu = Some(Gpu {
             scatter,
             scatter_layout,
-            draw,
-            draw_layout,
+            stage,
+            data_layout,
+            inputs_layout,
             no_wind: device.create_texture(&wind)?,
             rules: buffer("ground_cover.rules", rule_bytes, store)?,
             points: points_buffer,
@@ -937,6 +1033,7 @@ impl RenderFeature for GroundCoverFeature {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.visible.clear();
+        self.counters.shadow_drawn = 0;
         if self.gpu.is_none() {
             return Ok(());
         }
@@ -963,10 +1060,13 @@ impl RenderFeature for GroundCoverFeature {
         let (rules_buf, types_buf, uniform_buf) = (gpu.rules, gpu.types, gpu.uniform);
         if std::mem::take(&mut self.rules_dirty) {
             device.write_buffer(rules_buf, 0, &words_bytes(&self.rules.rule_words()))?;
-            device.write_buffer(types_buf, 0, &self.type_bytes())?;
+            self.types_dirty = true;
             for chunk in self.chunks.values_mut() {
                 chunk.fresh = false;
             }
+        }
+        if std::mem::take(&mut self.types_dirty) {
+            device.write_buffer(types_buf, 0, &self.type_bytes())?;
         }
         for (slot, tile) in std::mem::take(&mut self.uploads) {
             let at = u64::from(slot) * GroundCoverTile::WORDS as u64 * 4;
@@ -1056,6 +1156,9 @@ impl RenderFeature for GroundCoverFeature {
         }
         u[12] = self.distance_m;
         u[13] = f32::from_bits(self.capacity);
+        // The main view's eye: every view fades the tufts as the camera sees them.
+        let eye_rel = eye.relative_to(origin);
+        u[16..20].copy_from_slice(&[eye_rel.x, eye_rel.y, eye_rel.z, 0.0]);
         device.write_buffer(
             uniform_buf,
             0,
@@ -1065,27 +1168,41 @@ impl RenderFeature for GroundCoverFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let shadow = view.kind == ViewKind::Shadow;
+        if !shadow && (view.kind != ViewKind::Main || graph.texture(GBUFFER_ALBEDO).is_none()) {
+            return;
+        }
         let Some(gpu) = &self.gpu else {
             return;
         };
         let Some(pools) = &gpu.pools else {
             return;
         };
-        if view.kind != ViewKind::Main || graph.texture(GBUFFER_ALBEDO).is_none() {
+        if !ctx.device.caps().indirect_first_instance {
+            if !shadow {
+                self.counters.unsupported += 1;
+            }
             return;
         }
-        if !ctx.device.caps().indirect_first_instance {
-            self.counters.unsupported += 1;
+        // Main views draw what is within the distance of their eye; shadow views what casts,
+        // within the largest shadow reach of the main view's eye.
+        let (reach, centre) = if shadow {
+            let Some(eye) = self.eye else {
+                return;
+            };
+            (f64::from(self.shadow_reach_m()), eye.0)
+        } else {
+            (f64::from(self.distance_m), view.position.0)
+        };
+        if reach <= 0.0 {
             return;
         }
         let origin = ctx.scene.origin();
         let planes = (view.jitter_matrix() * view.view_proj(origin)).frustum_planes();
         let tall = self.tallest_m() + 1.0;
-        let reach = f64::from(self.distance_m);
-        let eye = view.position.0;
         let mut slots = Vec::new();
         for (chunk, c) in &self.chunks {
-            if chunk_distance(*chunk, &self.grid, eye.x, eye.z) > reach {
+            if chunk_distance(*chunk, &self.grid, centre.x, centre.z) > reach {
                 continue;
             }
             let Some(tile) = self.tiles.get(&chunk.cell(&self.grid)) else {
@@ -1112,33 +1229,64 @@ impl RenderFeature for GroundCoverFeature {
                 slots.push(c.slot);
             }
         }
-        self.counters.drawn = slots.len() as u64;
+        if shadow {
+            self.counters.shadow_drawn += slots.len() as u64;
+        } else {
+            self.counters.drawn = slots.len() as u64;
+        }
         if slots.is_empty() {
             return;
         }
-        let pipeline = gpu.draw;
-        let (layout, view_layout) = (gpu.draw_layout, ctx.view_layout);
+        // The material's pipeline and instance for this view's pass, valid for this frame.
+        let pass_kind = if shadow {
+            FoliagePass::Shadow
+        } else {
+            FoliagePass::GBuffer
+        };
+        let material = self.handle.material();
+        let stage = gpu.stage;
+        let draw = self
+            .runtime()
+            .and_then(|mut runtime| runtime.foliage_draw(material, stage, pass_kind));
+        let Some(draw) = draw else {
+            self.counters.unshaded += 1;
+            return;
+        };
+        self.counters.fallback += u64::from(draw.fallback);
+        let (data_layout, inputs_layout, view_layout) =
+            (gpu.data_layout, gpu.inputs_layout, ctx.view_layout);
         let wind_texture = self.handle.wind().volume.map_or(gpu.no_wind, |v| v.texture);
-        let resources = vec![
+        let data = vec![
             BindingResource::buffer(pools.instances),
             BindingResource::buffer(pools.origins),
             BindingResource::buffer(gpu.types),
             BindingResource::buffer(gpu.uniform),
-            BindingResource::Texture(wind_texture),
         ];
+        let inputs = vec![BindingResource::Texture(wind_texture)];
         let args = pools.args;
+        let name = if shadow {
+            GROUND_COVER_SHADOW_PASS
+        } else {
+            GROUND_COVER_PASS
+        };
         graph.add_pass(
-            GROUND_COVER_PASS,
+            name,
             InsertionPoint::VisibilityBuffer,
             PassKind::Raster,
             move |pass| {
-                for (slot, name) in GBUFFER_COLORS.iter().enumerate() {
-                    if let Some(target) = pass.texture(name) {
-                        pass.color_target(slot as u8, target, LoadOp::Load, StoreOp::Store);
+                if shadow {
+                    if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
                     }
-                }
-                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
-                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                } else {
+                    for (slot, name) in GBUFFER_COLORS.iter().enumerate() {
+                        if let Some(target) = pass.texture(name) {
+                            pass.color_target(slot as u8, target, LoadOp::Load, StoreOp::Store);
+                        }
+                    }
+                    if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                    }
                 }
                 Box::new(move |ctx| {
                     let Some(view) = ctx.view_uniforms() else {
@@ -1147,7 +1295,7 @@ impl RenderFeature for GroundCoverFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.set_pipeline(draw.pipeline);
                     ctx.encoder.bind_transient(
                         0,
                         &BindGroupDesc::sequential(
@@ -1158,8 +1306,13 @@ impl RenderFeature for GroundCoverFeature {
                     );
                     ctx.encoder.bind_transient(
                         1,
-                        &BindGroupDesc::sequential(GROUND_COVER_PASS, layout, resources),
+                        &BindGroupDesc::sequential(GROUND_COVER_PASS, data_layout, data),
                     );
+                    ctx.encoder.bind_transient(
+                        2,
+                        &BindGroupDesc::sequential("ground_cover.inputs", inputs_layout, inputs),
+                    );
+                    ctx.encoder.set_bind_group(3, draw.bind_group);
                     for slot in slots {
                         ctx.encoder.draw_indirect(args, u64::from(slot) * 16);
                     }
@@ -1170,7 +1323,12 @@ impl RenderFeature for GroundCoverFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[GROUND_COVER_DISTANCE, GROUND_COVER_DENSITY, COMPETITIVE]
+        &[
+            GROUND_COVER_DISTANCE,
+            GROUND_COVER_DENSITY,
+            COMPETITIVE,
+            GROUND_COVER_SHADOW_DISTANCE,
+        ]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
@@ -1197,6 +1355,22 @@ impl RenderFeature for GroundCoverFeature {
                 };
                 self.competitive = on;
             }
+            GROUND_COVER_SHADOW_DISTANCE => {
+                let Some(v) = value.as_f64() else {
+                    return false;
+                };
+                let v = if v.is_nan() {
+                    0.0
+                } else {
+                    v.clamp(0.0, 250.0) as f32
+                };
+                if v != self.shadow_distance_m {
+                    self.shadow_distance_m = v;
+                    // The type table holds the reaches; what grows is unchanged.
+                    self.types_dirty = true;
+                }
+                return true;
+            }
             _ => return false,
         }
         self.clamp_settings();
@@ -1212,11 +1386,14 @@ impl RenderFeature for GroundCoverFeature {
             ("ground_cover.scatters", c.scatters),
             ("ground_cover.drawn", c.drawn),
             ("ground_cover.unsupported", c.unsupported),
+            ("ground_cover.shadow_drawn", c.shadow_drawn),
+            ("ground_cover.fallback", c.fallback),
+            ("ground_cover.unshaded", c.unshaded),
         ]
     }
 }
 
-const DRAW_UNIFORM_BYTES: u64 = 4 * 16;
+const DRAW_UNIFORM_BYTES: u64 = 5 * 16;
 
 /// The scatter: `euc_terrain::scatter_ground_cover` in WGSL, integers only. Group 0: the rules,
 /// the tile pool's words and parameters, the point tile, the frame's jobs (two `vec4<u32>` a
@@ -1453,7 +1630,51 @@ fn cs_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
 /// The tuft: group 1 holds the instances, each slot's chunk corner relative to the scene
 /// origin, the type table, the draw uniform and the wind volume. Instance `i` of the draw is in
 /// slot `i / capacity` (the draw's first instance is the slot's start).
-const DRAW_WGSL: &str = r#"
+/// Group 1 of the tuft stage: the instances, the chunk origins, the type table and the draw
+/// uniform, read by the vertex entries.
+fn data_layout_desc() -> BindGroupLayoutDesc {
+    let read = BindingType::STORAGE_READ;
+    storage_layout(
+        GROUND_COVER_PASS,
+        ShaderStages::VERTEX,
+        &[read, read, read, BindingType::UniformBuffer],
+    )
+}
+
+/// Group 2 of the tuft stage: the wind volume.
+fn inputs_layout_desc() -> BindGroupLayoutDesc {
+    storage_layout(
+        "ground_cover.inputs",
+        ShaderStages::VERTEX,
+        &[BindingType::SampledTexture {
+            sample: SampleKind::Float { filterable: false },
+            dimension: ViewDimension::D3,
+            multisampled: false,
+        }],
+    )
+}
+
+/// The Foliage-domain stage the feature registers: tufts of [`TUFT_VERTICES`] vertices made in
+/// the vertex shader from the scatter's instances, one `draw_indirect` a chunk. A cook that has
+/// no device gives it to `PsoCook::add_foliage_stage`, so the ground-cover pipelines are in the
+/// payload.
+pub fn ground_cover_stage() -> FoliageStage {
+    FoliageStage {
+        name: GROUND_COVER_STAGE.into(),
+        wgsl: STAGE_WGSL.into(),
+        vertex_entry: "vs_ground_cover".into(),
+        shadow_vertex_entry: Some("vs_ground_cover_shadow".into()),
+        layout: data_layout_desc(),
+        inputs_layout: inputs_layout_desc(),
+        topology: PrimitiveTopology::TriangleList,
+        vertex_buffers: Vec::new(),
+    }
+}
+
+/// The tuft stage's WGSL. It follows a Foliage module (which declares `u_view` and
+/// `FoliageVarying`). Every uniform and the wind volume's size are read before the first branch
+/// or early return: llvmpipe faults on a uniform load in a branch no lane takes (GEOM-27).
+const STAGE_WGSL: &str = r#"
 struct GcDraw {
     // xyz: the one wind in m/s; w: 1 when the volume is read.
     wind: vec4<f32>,
@@ -1463,33 +1684,30 @@ struct GcDraw {
     wind_scale: vec4<f32>,
     // x: distance in metres; y: a slot's capacity, as bits.
     info: vec4<f32>,
+    // The main view's eye relative to the scene origin: tufts fade by their distance from it in
+    // every view, so shadows fall from the tufts the camera sees.
+    eye: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> gc_instances: array<vec4<u32>>;
 @group(1) @binding(1) var<storage, read> gc_origins: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read> gc_types: array<vec4<f32>>;
 @group(1) @binding(3) var<uniform> u_gc: GcDraw;
-@group(1) @binding(4) var gc_wind_tex: texture_3d<f32>;
+@group(2) @binding(0) var gc_wind_tex: texture_3d<f32>;
 
 const GC_TAU: f32 = 6.2831853;
+const GC_TYPE_ROWS: u32 = 4u;
 
-struct GcOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-    @location(1) colour: vec3<f32>,
-    @location(2) cur_clip: vec4<f32>,
-    @location(3) prev_clip: vec4<f32>,
-};
-
-// The wind and gust at `x` (relative to the scene origin), as euc_vfx reads the volume.
-fn gc_wind(x: vec3<f32>) -> vec4<f32> {
-    if (u_gc.wind.w == 0.0) {
-        return vec4<f32>(u_gc.wind.xyz, 0.0);
+// The wind and gust at `x` (relative to the scene origin), as euc_vfx reads the volume. `g` is
+// the draw uniform and `size` the volume's texels, both read before any branch.
+fn gc_wind(g: GcDraw, size: vec3<u32>, x: vec3<f32>) -> vec4<f32> {
+    if (g.wind.w == 0.0) {
+        return vec4<f32>(g.wind.xyz, 0.0);
     }
-    let top = vec3<f32>(textureDimensions(gc_wind_tex)) - vec3<f32>(1.0);
-    let g = clamp((x - u_gc.wind_min.xyz) * u_gc.wind_scale.xyz - vec3<f32>(0.5), vec3<f32>(0.0), top);
-    let i0 = vec3<i32>(floor(g));
+    let top = vec3<f32>(size) - vec3<f32>(1.0);
+    let p = clamp((x - g.wind_min.xyz) * g.wind_scale.xyz - vec3<f32>(0.5), vec3<f32>(0.0), top);
+    let i0 = vec3<i32>(floor(p));
     let i1 = min(i0 + vec3<i32>(1), vec3<i32>(top));
-    let f = g - floor(g);
+    let f = p - floor(p);
     let c000 = textureLoad(gc_wind_tex, vec3<i32>(i0.x, i0.y, i0.z), 0);
     let c100 = textureLoad(gc_wind_tex, vec3<i32>(i1.x, i0.y, i0.z), 0);
     let c010 = textureLoad(gc_wind_tex, vec3<i32>(i0.x, i1.y, i0.z), 0);
@@ -1512,42 +1730,56 @@ fn gc_sway(wind: vec3<f32>, gust: f32, stiffness: f32, t: f32, phase: f32) -> ve
     }
     let s = max(stiffness, 0.1);
     let lean = speed / (speed + s);
-    let g = abs(gust);
-    let flutter = g / (g + s);
+    let gu = abs(gust);
+    let flutter = gu / (gu + s);
     let a = sin(GC_TAU * (0.7 * t + phase));
     let b = sin(GC_TAU * (1.9 * t + 1.7 * phase));
     return flat / speed * (lean * (1.0 + a / 6.0) + flutter * b / 3.0);
 }
 
-fn gc_hidden() -> GcOut {
-    var out: GcOut;
+fn gc_hidden() -> FoliageVarying {
+    var out: FoliageVarying;
     out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     out.cur_clip = out.clip;
     out.prev_clip = out.clip;
+    out.uv = vec2<f32>(0.0);
+    out.world = vec3<f32>(0.0);
     out.normal = vec3<f32>(0.0, 1.0, 0.0);
-    out.colour = vec3<f32>(0.0);
+    out.color = vec4<f32>(0.0);
     return out;
 }
 
-@vertex
-fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> GcOut {
-    let capacity = max(bitcast<u32>(u_gc.info.y), 1u);
+// One vertex of a tuft: blade `vertex / 15`, triangle `vertex % 15 / 3`. In shadow views a tuft
+// past its type's shadow reach is hidden too.
+fn gc_vertex(vertex: u32, instance: u32, shadow: bool) -> FoliageVarying {
+    // Uniforms and the volume's size first, before any branch (GEOM-27).
+    let g = u_gc;
+    let view_proj = u_view.view_proj;
+    let prev_view_proj = u_view.prev_view_proj;
+    let time = u_view.params.z;
+    let wind_size = textureDimensions(gc_wind_tex);
+
+    let capacity = max(bitcast<u32>(g.info.y), 1u);
     let slot = instance / capacity;
     let p = gc_instances[instance];
     let kind = p.z & 0xffffu;
-    let t0 = gc_types[kind * 3u];
-    let t1 = gc_types[kind * 3u + 1u];
-    let t2 = gc_types[kind * 3u + 2u];
+    let t0 = gc_types[kind * GC_TYPE_ROWS];
+    let t1 = gc_types[kind * GC_TYPE_ROWS + 1u];
+    let t2 = gc_types[kind * GC_TYPE_ROWS + 2u];
+    let t3 = gc_types[kind * GC_TYPE_ROWS + 3u];
     let corner = gc_origins[slot].xyz;
     let base = vec3<f32>(
         corner.x + f32(p.x & 0xffffu) / 1024.0,
         corner.y + f32(bitcast<i32>(p.y)) / 1024.0,
         corner.z + f32(p.x >> 16u) / 1024.0,
     );
-    let distance = length((base - u_view.camera_pos.xyz).xz);
+    let distance = length((base - g.eye.xyz).xz);
     let cull = t0.w;
     let threshold = f32(p.w & 0xffffu) / 65536.0;
     if (!(cull > 0.0) || !(distance < cull) || t0.x <= 0.0) {
+        return gc_hidden();
+    }
+    if (shadow && !(distance < t3.x)) {
         return gc_hidden();
     }
     let fade = clamp((distance / cull - 0.6) / 0.4, 0.0, 1.0);
@@ -1586,56 +1818,34 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     let facing = vec3<f32>(-sin(yaw), 0.0, cos(yaw));
     let spread = f32(blade) * 2.1 + f32((p.w >> 24u) & 255u) / 40.0;
     let root = base + vec3<f32>(cos(spread), 0.0, sin(spread)) * width * 1.5;
-    let wind = gc_wind(base + vec3<f32>(0.0, height * 0.5, 0.0));
+    let wind = gc_wind(g, wind_size, base + vec3<f32>(0.0, height * 0.5, 0.0));
     let phase = f32((p.w >> 16u) & 255u) / 256.0;
-    let sway = gc_sway(wind.xyz, wind.w, t0.z, u_view.params.z, phase);
+    let sway = gc_sway(wind.xyz, wind.w, t0.z, time, phase);
     let bend = sway * h * h * height;
     let rise = height * h / sqrt(1.0 + dot(sway, sway));
     let world = root + across * side * 0.5 * width * (1.0 - h) + vec3<f32>(bend.x, rise, bend.y);
 
-    var out: GcOut;
-    out.clip = u_view.view_proj * vec4<f32>(world, 1.0);
+    var out: FoliageVarying;
+    out.clip = view_proj * vec4<f32>(world, 1.0);
     out.cur_clip = out.clip;
-    out.prev_clip = u_view.prev_view_proj * vec4<f32>(world, 1.0);
+    out.prev_clip = prev_view_proj * vec4<f32>(world, 1.0);
+    out.world = world;
+    // Across the blade 0 to 1, and from the tip (0) to the root (1).
+    out.uv = vec2<f32>(0.5 + 0.5 * side, 1.0 - h);
     out.normal = normalize(mix(facing, vec3<f32>(0.0, 1.0, 0.0), 0.6));
     let tint = 0.85 + 0.3 * f32((p.w >> 8u) & 255u) / 255.0;
-    out.colour = mix(t1.xyz, t2.xyz, h) * tint;
+    out.color = vec4<f32>(mix(t1.xyz, t2.xyz, h) * tint, 1.0);
     return out;
 }
 
-struct GcGBuffer {
-    @location(0) albedo: vec4<f32>,
-    @location(1) normal_material: vec4<f32>,
-    @location(2) emissive: vec4<f32>,
-    @location(3) motion: vec2<f32>,
-    @location(4) ids: u32,
-};
-
-fn gc_oct_wrap(v: vec2<f32>) -> vec2<f32> {
-    return (1.0 - abs(v.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+@vertex
+fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FoliageVarying {
+    return gc_vertex(vertex, instance, false);
 }
 
-fn gc_oct_encode(n: vec3<f32>) -> vec2<f32> {
-    let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
-    return select(gc_oct_wrap(p), p, n.z >= 0.0);
-}
-
-@fragment
-fn fs_ground_cover(in: GcOut, @builtin(front_facing) front: bool) -> GcGBuffer {
-    var n = normalize(in.normal);
-    if (!front) {
-        n = vec3<f32>(-n.x, n.y, -n.z);
-    }
-    var out: GcGBuffer;
-    out.albedo = vec4<f32>(in.colour, 1.0);
-    // Rough, not metallic; the standard model (word 0); no instance of the GPU scene.
-    out.normal_material = vec4<f32>(gc_oct_encode(n), 0.85, 0.0);
-    out.emissive = vec4<f32>(0.0);
-    let cur = in.cur_clip.xy / in.cur_clip.w;
-    let prev = in.prev_clip.xy / in.prev_clip.w;
-    out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
-    out.ids = 0u;
-    return out;
+@vertex
+fn vs_ground_cover_shadow(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> FoliageVarying {
+    return gc_vertex(vertex, instance, true);
 }
 "#;
 
@@ -1719,20 +1929,24 @@ mod tests {
         assert_eq!(n, r.len());
 
         let rules = GroundCoverRules::new(1, &[], &[]).unwrap();
-        let f = GroundCoverFeature::new(g, rules, Vec::new()).unwrap();
+        let f = GroundCoverFeature::with_runtime(None, g, rules, Vec::new()).unwrap();
         assert_eq!(f.keep_radius(), 80.0 + RING_MARGIN_M + RING_KEEP_M);
         // A grid whose leaf is not whole chunks is refused.
         let odd = GridDesc::new(96.0, 3, 4, 64.0).unwrap();
         let rules = GroundCoverRules::new(1, &[], &[]).unwrap();
-        assert!(GroundCoverFeature::new(odd, rules, Vec::new()).is_err());
+        assert!(GroundCoverFeature::with_runtime(None, odd, rules, Vec::new()).is_err());
     }
 
     #[test]
     fn competitive_modes_clamp_the_distance_and_the_density() {
         let rules = GroundCoverRules::new(1, &[], &[]).unwrap();
-        let mut f =
-            GroundCoverFeature::new(GridDesc::new(128.0, 3, 4, 64.0).unwrap(), rules, Vec::new())
-                .unwrap();
+        let mut f = GroundCoverFeature::with_runtime(
+            None,
+            GridDesc::new(128.0, 3, 4, 64.0).unwrap(),
+            rules,
+            Vec::new(),
+        )
+        .unwrap();
         assert!(f.settings().contains(&COMPETITIVE));
         assert!(f.apply_setting(GROUND_COVER_DISTANCE, &SettingValue::Int(40)));
         assert!(f.apply_setting(GROUND_COVER_DENSITY, &SettingValue::Float(0.25)));
@@ -1770,7 +1984,97 @@ mod tests {
         // No float type in the scatter: every decision is in integers.
         assert!(!s.contains("f32"), "the scatter must not use floats");
         assert!(
-            DRAW_WGSL.contains("fn vs_ground_cover(") && DRAW_WGSL.contains("fn fs_ground_cover(")
+            STAGE_WGSL.contains("fn vs_ground_cover(")
+                && STAGE_WGSL.contains("fn vs_ground_cover_shadow(")
+        );
+    }
+
+    #[test]
+    fn the_shadow_reach_follows_the_mode_the_cull_and_the_setting() {
+        let mut ty = FoliageType::new("grass", euc_terrain::FoliageTier::GroundCover, 0.25);
+        ty.shadows = ShadowMode::Near;
+        let mut d = GroundCoverTypeDraw::new(&ty);
+        assert_eq!(d.shadows, ShadowMode::Near);
+        // Near: the setting, within what is drawn.
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 30.0), 30.0);
+        assert_eq!(ground_cover_shadow_reach(&d, 20.0, 30.0), 20.0);
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 0.0), 0.0);
+        d.cull_distance_m = 12.0;
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 30.0), 12.0);
+        // All: as far as the type is drawn.
+        d.shadows = ShadowMode::All;
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 0.0), 12.0);
+        d.cull_distance_m = 0.0;
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 5.0), 80.0);
+        // None: never.
+        d.shadows = ShadowMode::None;
+        assert_eq!(ground_cover_shadow_reach(&d, 80.0, 30.0), 0.0);
+    }
+
+    #[test]
+    fn the_shadow_distance_is_a_setting_that_does_not_scatter_again() {
+        let ty = FoliageType::new("grass", euc_terrain::FoliageTier::GroundCover, 0.25);
+        let rules = GroundCoverRules::new(1, std::slice::from_ref(&ty), &[]).unwrap();
+        let mut f = GroundCoverFeature::with_runtime(
+            None,
+            grid(),
+            rules,
+            vec![Some(GroundCoverTypeDraw::new(&ty))],
+        )
+        .unwrap();
+        assert!(RenderFeature::settings(&f).contains(&GROUND_COVER_SHADOW_DISTANCE));
+        assert_eq!(
+            f.shadow_distance_m(),
+            DEFAULT_GROUND_COVER_SHADOW_DISTANCE_M
+        );
+        f.rules_dirty = false;
+        f.types_dirty = false;
+        assert!(f.apply_setting(GROUND_COVER_SHADOW_DISTANCE, &SettingValue::Float(400.0)));
+        assert_eq!(f.shadow_distance_m(), 250.0);
+        assert!(f.types_dirty && !f.rules_dirty);
+        assert!(f.apply_setting(GROUND_COVER_SHADOW_DISTANCE, &SettingValue::Int(-3)));
+        assert_eq!(f.shadow_distance_m(), 0.0);
+        // `All` by default: the type casts to the distance whatever the setting.
+        assert_eq!(f.shadow_reach_m(), DEFAULT_GROUND_COVER_DISTANCE_M);
+    }
+
+    #[test]
+    fn the_stage_reads_its_uniforms_before_branching() {
+        // GEOM-27: llvmpipe faults on a uniform load in a branch no lane of a group takes, so
+        // the tuft vertex reads `u_gc`, `u_view` and the volume's size before any branch.
+        let body = &STAGE_WGSL[STAGE_WGSL.find("fn gc_vertex(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        let first_branch = ["if (", "return ", "select("]
+            .iter()
+            .filter_map(|k| body.find(k))
+            .min()
+            .unwrap();
+        for read in ["u_gc", "u_view", "textureDimensions("] {
+            let last = body.rfind(read).expect(read);
+            assert!(last < first_branch, "{read} is read after a branch");
+        }
+        // gc_wind takes the uniform as a value, never reading it itself.
+        let wind = &STAGE_WGSL[STAGE_WGSL.find("fn gc_wind(").unwrap()..];
+        let wind = &wind[..wind.find("\n}\n").unwrap()];
+        assert!(!wind.contains("u_gc") && !wind.contains("u_view"));
+        // The stage passes the material runtime's checks.
+        let stage = ground_cover_stage();
+        assert_eq!(stage.name, GROUND_COVER_STAGE);
+        let mut cook = euc_materials::PsoCook::new(euc_materials::MaterialSettings::default());
+        cook.add_foliage_stage(stage).unwrap();
+        let labels: Vec<String> = cook
+            .manifest()
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "materials.fallback.foliage.ground_cover",
+                "materials.fallback.foliage_shadow.ground_cover"
+            ]
         );
     }
 }

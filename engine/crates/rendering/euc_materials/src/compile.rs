@@ -29,16 +29,17 @@ use euc_renderer::shaders::{
 use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
 
+use crate::foliage::{FS_FOLIAGE, FS_FOLIAGE_DEPTH};
 use crate::graph::{
     InputPin, MaterialDomain, MaterialGraph, MaterialNode, NodeId, NodeOp, PinDefault, PinKind,
     ShadingModelId, ValueType,
 };
 use crate::params::{ParamSlot, ParamType, ParameterLayout};
 use crate::shader::{
-    DECAL_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL, MATERIAL_FORWARD_WGSL,
-    MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL, PARTICLE_TEMPLATE_WGSL,
-    PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL, UI_TEMPLATE_WGSL,
-    VOLUME_TEMPLATE_WGSL,
+    DECAL_TEMPLATE_WGSL, FOLIAGE_TEMPLATE_WGSL, FORWARD_WGSL, MATERIAL_COMMON_WGSL,
+    MATERIAL_FORWARD_WGSL, MATERIAL_GBUFFER_WGSL, MATERIAL_RASTER_WGSL, MATERIAL_RESOLVE_WGSL,
+    PARTICLE_TEMPLATE_WGSL, PARTICLE_VARYING_WGSL, POST_TEMPLATE_WGSL, TERRAIN_TEMPLATE_WGSL,
+    UI_TEMPLATE_WGSL, VOLUME_TEMPLATE_WGSL,
 };
 
 /// The view prelude of a UI module: the renderer's `ViewUniforms` with `u_view` a private
@@ -677,9 +678,9 @@ impl<'a> Emitter<'a> {
             NodeOp::VertexColor => {
                 if !matches!(
                     self.graph.domain,
-                    MaterialDomain::Particle | MaterialDomain::Ui
+                    MaterialDomain::Particle | MaterialDomain::Ui | MaterialDomain::Foliage
                 ) {
-                    // White, so it folds away outside particles.
+                    // White, so it folds away outside particles, UI and foliage.
                     return Ok(vec![
                         ("rgba".into(), Val::constant(vec![1.0; 4]).ok_or(())?),
                         ("rgb".into(), Val::constant(vec![1.0; 3]).ok_or(())?),
@@ -1612,6 +1613,20 @@ fn domain_reads(domain: MaterialDomain, pin: &str) -> bool {
         MaterialDomain::Ui => return matches!(pin, "base_color" | "opacity"),
         // A medium: how dense, what it scatters, what it gives off.
         MaterialDomain::Volume => return matches!(pin, "density" | "base_color" | "emissive"),
+        // A G-buffer surface cut by its alpha mask, in the G-buffer and in shadows.
+        MaterialDomain::Foliage => {
+            return matches!(
+                pin,
+                "base_color"
+                    | "normal"
+                    | "roughness"
+                    | "metallic"
+                    | "emissive"
+                    | "occlusion"
+                    | "opacity_mask"
+                    | "alpha_cutoff"
+            );
+        }
         _ => {}
     }
     match pin {
@@ -1632,7 +1647,7 @@ fn check_structure(
 ) {
     if !graph.domain.is_built() {
         diagnostics.push(ShaderDiagnostic::error(format!(
-            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain, post-process, ui and volume are)",
+            "the {} domain is not built yet (surface, masked, translucent, decal, particle, terrain, post-process, ui, volume and foliage are)",
             graph.domain.name()
         )));
     }
@@ -1648,7 +1663,7 @@ fn check_structure(
                 model.0,
                 registered.join(", ")
             )));
-        } else if !graph.domain.is_deferred() {
+        } else if !graph.domain.is_deferred() && graph.domain != MaterialDomain::Foliage {
             diagnostics.push(ShaderDiagnostic::error(format!(
                 "shading model {} needs the G-buffer; the {} domain uses the standard model",
                 model.0,
@@ -1899,6 +1914,10 @@ pub fn compile(
         MaterialDomain::PostProcess => module.push_text(POST_TEMPLATE_WGSL, LineOrigin::Generated),
         MaterialDomain::Ui => module.push_text(UI_TEMPLATE_WGSL, LineOrigin::Generated),
         MaterialDomain::Volume => module.push_text(VOLUME_TEMPLATE_WGSL, LineOrigin::Generated),
+        MaterialDomain::Foliage => {
+            module.push_text(GBUFFER_MODEL_WGSL, LineOrigin::Generated);
+            module.push_text(FOLIAGE_TEMPLATE_WGSL, LineOrigin::Generated);
+        }
         _ => {
             module.push_text(MATERIAL_GBUFFER_WGSL, LineOrigin::Generated);
             // Standard modules stay as they were: only another model writes the model word.
@@ -2061,6 +2080,18 @@ fn fragment_entry(
         );
     }
     match domain {
+        MaterialDomain::Foliage => {
+            let normal = if uses_normal {
+                "mat_perturb_normal(s, vec4<f32>(0.0), front, m.normal)"
+            } else {
+                "s.normal"
+            };
+            let cut = "    if (m.opacity_mask < m.alpha_cutoff) {\n        discard;\n    }\n";
+            format!(
+                "\n@fragment\nfn {FS_FOLIAGE}(in: FoliageVarying, @builtin(front_facing) front: bool) -> MatFoliageOut {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n    let n = {normal};\n{cut}    return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word({}u, 0u));\n}}\n\n@fragment\nfn {FS_FOLIAGE_DEPTH}(in: FoliageVarying, @builtin(front_facing) front: bool) {{\n    let s = mat_foliage_surface(in, front);\n    let m = evaluate_material(s);\n{cut}}}\n",
+                model.0
+            )
+        }
         // Their templates hold the entries; a terrain stage holds both of its own.
         MaterialDomain::Decal
         | MaterialDomain::Particle
@@ -2218,6 +2249,9 @@ pub fn param_value_type(ty: ParamType) -> ValueType {
 mod tests {
     use super::*;
     use crate::params::{BuiltinTexture, ParameterDecl, TextureRef};
+
+    /// The standard opaque module's hash before TERR-21 (see `other_modules_hash_as_before`).
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(4357457279617358560)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
@@ -2848,6 +2882,120 @@ mod tests {
         assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
         assert!(!wgsl.contains("@fragment") && !wgsl.contains("@vertex"));
         assert!(wgsl.contains("@group(3) @binding(0) var<uniform> u_mat: MaterialParams;"));
+    }
+
+    // ---------- Foliage domain (TERR-21) ----------
+
+    #[test]
+    fn the_standard_foliage_material_compiles_to_gbuffer_and_depth_entries() {
+        let material = crate::standard_foliage_material();
+        let compiled = material
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+        assert_eq!(compiled.domain, MaterialDomain::Foliage);
+        let function = material_fn(&compiled.wgsl);
+        // The plant's colour from the stage, the card map's alpha as the mask.
+        assert!(function.contains("s.color"), "{function}");
+        for pin in ["base_color", "opacity_mask", "alpha_cutoff", "roughness"] {
+            assert!(function.contains(&format!("out.{pin} = ")), "{pin}");
+        }
+        let wgsl = &compiled.wgsl;
+        assert!(wgsl.contains("struct FoliageVarying {") && wgsl.contains("fn gb_model_word("));
+        // No scene group: group 1 and 2 are the stage's.
+        assert!(!wgsl.contains("@group(1)") && !wgsl.contains("@group(2)"));
+        assert!(!wgsl.contains("@vertex"));
+        for entry in [FS_FOLIAGE, FS_FOLIAGE_DEPTH] {
+            let at = wgsl.find(&format!("fn {entry}(")).expect(entry);
+            let body = &wgsl[at..at + wgsl[at..].find("\n}\n").unwrap()];
+            // The surface (and its screen differences) first, then the cut.
+            let surface = body.find("mat_foliage_surface(in, front)").unwrap();
+            let cut = body.find("if (m.opacity_mask < m.alpha_cutoff)").unwrap();
+            assert!(surface < cut, "{body}");
+        }
+        assert!(wgsl.contains(
+            "return mat_foliage_gbuffer(m, n, in.cur_clip, in.prev_clip, gb_model_word(0u, 0u));"
+        ));
+    }
+
+    #[test]
+    fn foliage_reads_the_surface_outputs_and_the_mask() {
+        for pin in [
+            "base_color",
+            "normal",
+            "roughness",
+            "metallic",
+            "emissive",
+            "occlusion",
+            "opacity_mask",
+            "alpha_cutoff",
+        ] {
+            assert!(domain_reads(MaterialDomain::Foliage, pin), "{pin}");
+        }
+        for pin in ["opacity", "height", "density"] {
+            assert!(!domain_reads(MaterialDomain::Foliage, pin), "{pin}");
+        }
+        // A connected pin foliage does not read warns.
+        let mut graph = MaterialGraph::new(MaterialDomain::Foliage);
+        let half = graph.add(NodeOp::Constant { value: vec![0.5] });
+        graph.connect_output(half, "out", "opacity");
+        let compiled = graph.compile(&options(ShaderVariant::Raster)).unwrap();
+        assert!(compiled
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("does not use opacity")));
+        // A normal map perturbs the stage's normal by screen differences (no stored tangent).
+        let mut graph = MaterialGraph::new(MaterialDomain::Foliage);
+        let n = graph.add(NodeOp::Constant {
+            value: vec![0.0, 0.3, 0.9],
+        });
+        graph.connect_output(n, "out", "normal");
+        let wgsl = graph.compile(&options(ShaderVariant::Raster)).unwrap().wgsl;
+        assert!(wgsl.contains("let n = mat_perturb_normal(s, vec4<f32>(0.0), front, m.normal);"));
+    }
+
+    #[test]
+    fn vertex_colour_reads_the_stage_in_foliage() {
+        let graph = |domain| {
+            let mut g = MaterialGraph::new(domain);
+            let colour = g.add(NodeOp::VertexColor);
+            g.connect_output(colour, "rgb", "base_color");
+            g
+        };
+        let foliage = graph(MaterialDomain::Foliage)
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(material_fn(&foliage.wgsl).contains("out.base_color = s.color.rgb;"));
+        // Elsewhere outside particles and UI it is white.
+        let surface = graph(MaterialDomain::Surface)
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        assert!(!material_fn(&surface.wgsl).contains("s.color"));
+    }
+
+    #[test]
+    fn foliage_takes_a_registered_shading_model() {
+        let mut graph = crate::standard_foliage_material().graph;
+        graph.shading_model = ShadingModelId(3);
+        let mut opts = options(ShaderVariant::Raster);
+        opts.shading_models = BTreeSet::from([ShadingModelId(3)]);
+        let wgsl = graph.compile(&opts).unwrap().wgsl;
+        assert!(wgsl.contains("gb_model_word(3u, 0u)"));
+    }
+
+    /// No other domain's module changed when the foliage domain was added: the standard opaque
+    /// module hashes as it did before (cooked PSO payloads stay valid). If this fails, every
+    /// material module's hash changed: say so loudly in the PR, since payloads must be cooked
+    /// again.
+    #[test]
+    fn other_modules_hash_as_before() {
+        let compiled = crate::standard_material(MaterialDomain::Surface)
+            .graph
+            .compile(&options(ShaderVariant::Raster))
+            .unwrap();
+        println!("standard opaque module: {:?}", compiled.hash);
+        assert_eq!(format!("{:?}", compiled.hash), STANDARD_OPAQUE_HASH);
     }
 
     #[test]

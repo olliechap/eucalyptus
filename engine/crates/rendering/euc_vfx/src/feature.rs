@@ -8,15 +8,19 @@
 //! collision, free dead slots), reserve free slots, and spawn. Every particle takes its random
 //! values from the effect seed and its spawn number, not from its slot.
 //!
-//! Each view then runs `vfx.draw` at [`InsertionPoint::Translucency`]. Every sprite draws
-//! through the material system's particle domain: VFX registers its sprite stage
-//! ([`crate::sprite`]) and each emitter draws its `Sprite` material, or VFX's soft dot in its
-//! blend. The view orders its visible emitters back to front by their bounds' centres and
-//! merges neighbours with the same draw into runs ([`crate::draw`]). It gathers live particles
-//! keyed by run and distance, sorts them with a bitonic sort, and draws each run with one
-//! indirect draw into `scene.hdr` with premultiplied blending. Lit materials light each sprite
-//! corner from the renderer's forward lighting; a view with no lit run reads none of it.
-//! Sprites fade near opaque depth (soft particles) and hide behind it.
+//! Each view's sprites draw in the renderer's translucency queue (VFX-26), ordered with glass
+//! and every other translucent source. Every sprite draws through the material system's
+//! particle domain: VFX registers its sprite stage ([`crate::sprite`]) and each emitter draws
+//! its `Sprite` material, or VFX's soft dot in its blend. At build the view submits one queue
+//! item per visible emitter at its bounds' centre, batched by its draw ([`crate::draw`]); the
+//! queue orders the items with every other source's and merges neighbours with the same draw
+//! where nothing falls between, and each of VFX's spans is one run. `vfx.draw`, a compute pass
+//! before the queue's, gathers live particles keyed by run and distance, sorts them with a
+//! bitonic sort and writes each run's indirect draw; the queue's pass then draws each span with
+//! one indirect draw into `scene.hdr` with premultiplied blending. Lit materials light each
+//! sprite corner from the renderer's forward lighting; a view with no lit run reads none of it.
+//! Sprites fade near opaque depth (soft particles) and hide behind it: they sample the scene
+//! depth, which the queue's pass also holds as its read-only depth attachment.
 //!
 //! Between steps a sprite draws where its particle will be by the next step, `since` seconds
 //! along ([`interpolated_position`]), so motion is smooth at any frame rate while the steps
@@ -35,7 +39,7 @@ use euc_materials::{
     particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
     particle_lit_inputs_layout_desc, MaterialDomain, MaterialInstance, MaterialRuntime,
     ParticleInputs, ParticleStageId, SharedRuntime, FORWARD_WGSL, MAX_INSTANCE_DEPTH,
-    PARTICLE_VARYING_WGSL,
+    PARTICLE_DEPTH, PARTICLE_VARYING_WGSL,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -43,8 +47,9 @@ use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BuildContext, ForwardLightReads, GraphTextureDesc, InsertionPoint, Mat4Ext, PassKind,
-    PrepareContext, QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
-    UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR,
+    PrepareContext, QualityTier, RenderError, RenderFeature, RenderGraph, ResourceUse, SortView,
+    TextureRead, TranslucentItem, TranslucentLayer, TranslucentOrdered, TranslucentSetup, UseKind,
+    View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -60,7 +65,10 @@ use crate::debug::{
     VERTEX_FLOATS,
 };
 use crate::draw::RIBBON_SLOT;
-use crate::draw::{plan_runs, DrawKey, RunInput, MAX_DRAW_RUNS, NO_SLOT};
+use crate::draw::{
+    plan_groups, plan_runs, runs_from_spans, DrawKey, QueueGroups, RunInput, SpanRuns,
+    MAX_DRAW_RUNS, NO_SLOT,
+};
 use crate::renderers::{
     default_instance_name, default_materials, mesh_tables_wgsl, renderer_stage, unlit_entry,
     BEAM_STAGE_WGSL, MESH_STAGE_WGSL, RIBBON_STAGE_WGSL, VERTICES,
@@ -101,8 +109,14 @@ const SIM_PASS: &str = "vfx.simulate";
 const DRAW_PASS: &str = "vfx.draw";
 /// Occluding effects' particles paint their own target (VFX-11 rule 3).
 const SMOKE_PAINT_PASS: &str = "vfx.smoke_paint";
-/// The smoke composite over the scene, after every other VFX draw (VFX-11 rules 2 and 3).
-const SMOKE_COMPOSITE_PASS: &str = "vfx.smoke_composite";
+/// The smoke composite over the scene, an `After` item of the translucency queue, so after every
+/// translucent object (VFX-11 rules 2 and 3, VFX-26).
+const SMOKE_COMPOSITE_SOURCE: &str = "vfx.smoke_composite";
+/// The debug overlay's queue source, after the smoke.
+const DEBUG_SOURCE: &str = "vfx.debug";
+/// Ties of VFX's `After` items: the smoke composite, then the debug overlay.
+const AFTER_SMOKE: u64 = 0;
+const AFTER_DEBUG: u64 = 1;
 /// The transient target occluding effects' particles paint.
 const SMOKE_PAINT: &str = "vfx.smoke_paint";
 const JOB_STRIDE: u64 = 80;
@@ -760,8 +774,40 @@ struct SmokeDraw {
     entries: Buffer,
     args: Buffer,
     uniforms: Buffer,
-    /// Each occluding run's index in the view's runs, pipeline, group 2 and group 3.
-    runs: Vec<(u32, PipelineHandle, BindGroup, BindGroup)>,
+    /// Each occluding run's index in the view's runs, pipeline and group 3.
+    runs: Vec<(u32, PipelineHandle, BindGroup)>,
+}
+
+/// A view's queue items this frame (VFX-26), made at build; `runs` once the queue is ordered.
+struct Queued {
+    frame: u64,
+    plan: QueueGroups,
+    runs: Option<SpanRuns>,
+}
+
+/// What a view's queue recorder draws this frame, from its `vfx.draw` pass.
+struct QueuedDraw {
+    frame: u64,
+    entries: Buffer,
+    args: Buffer,
+    uniforms: Buffer,
+    /// The view's runs: the queue's spans, then the smoke paint's.
+    runs: Vec<DrawKey>,
+    /// Each queue group's run slot.
+    group_slots: Vec<u32>,
+    /// Whether a run binds the lit group 2.
+    lit: bool,
+}
+
+/// An item of the queue's `After` layer: `tie` orders VFX's composites.
+fn after_item(tie: u64) -> TranslucentItem {
+    TranslucentItem {
+        layer: TranslucentLayer::After,
+        depth: 0.0,
+        tie,
+        batch: None,
+        payload: 0,
+    }
 }
 
 struct Heap {
@@ -831,6 +877,10 @@ struct Shared {
     kernel_stats: VfxKernelStats,
     /// Each view's occluding runs this frame, from its draw pass for its smoke paint pass.
     smoke_draws: HashMap<ViewId, SmokeDraw>,
+    /// Each view's translucency-queue items this frame and, once ordered, their runs (VFX-26).
+    queued: HashMap<ViewId, Queued>,
+    /// Each view's sorted particles this frame, from `vfx.draw` for its queue recorder.
+    view_draws: HashMap<ViewId, QueuedDraw>,
     /// Each view's smoke composite buffer, its size in bytes and the frame it last drew;
     /// freed a few frames after its view goes away (VFX-22).
     smoke_buffers: HashMap<ViewId, (Buffer, u64, u64)>,
@@ -1198,6 +1248,8 @@ impl VfxFeature {
                 dirty_rows: Vec::new(),
                 dirty_user: Vec::new(),
                 smoke_draws: HashMap::new(),
+                queued: HashMap::new(),
+                view_draws: HashMap::new(),
                 smoke_buffers: HashMap::new(),
                 smoke_lit_logged: Default::default(),
             })),
@@ -1305,12 +1357,14 @@ impl VfxFeature {
 
     /// Each live emitter's draw for this frame, from the material runtime. Takes the `Shared`
     /// lock and the runtime lock in turn, never both.
-    /// The smoke paint and composite passes (VFX-11), after `vfx.draw` in the translucent slot:
-    /// occluding runs paint a transient target at render resolution, then the composite writes
-    /// the smoke's analytic opacity over the scene. `smoke` is the composite buffer's bytes.
+    /// The smoke paint pass and composite (VFX-11). Occluding runs paint a transient target at
+    /// render resolution after `vfx.draw` sorts them; the composite writes the smoke's analytic
+    /// opacity over the scene as an `After` item of the translucency queue, so it still draws
+    /// after every translucent object (VFX-26). `smoke` is the composite buffer's bytes.
     fn build_smoke(
         &self,
         graph: &mut RenderGraph,
+        build: &BuildContext<'_>,
         smoke: Vec<u8>,
         view_id: ViewId,
         frame: u64,
@@ -1323,7 +1377,8 @@ impl VfxFeature {
         let Some(size) = graph.texture_desc(hdr) else {
             return;
         };
-        let (view_layout, sprite_layout) = (gpu.view_layout, gpu.sprite_layout);
+        let (view_layout, sprite_layout, inputs_layout) =
+            (gpu.view_layout, gpu.sprite_layout, gpu.inputs_layout);
         let (smoke_layout, composite, dummy_depth) =
             (gpu.smoke_layout, gpu.smoke_composite, gpu.dummy_depth);
         let paint = graph.create_texture(
@@ -1337,7 +1392,10 @@ impl VfxFeature {
             PassKind::Raster,
             move |pass| {
                 pass.color_target(0, paint, LoadOp::Clear([0.0; 4]), StoreOp::Store);
-                if let Some(t) = pass.texture(GBUFFER_DEPTH) {
+                // Particle pipelines hold the scene depth read-only, as in the queue's pass.
+                let depth = pass.texture(GBUFFER_DEPTH);
+                if let Some(t) = depth {
+                    pass.depth_test(t);
                     pass.read_texture(t, TextureRead::Sampled);
                 }
                 Box::new(move |ctx| {
@@ -1353,6 +1411,7 @@ impl VfxFeature {
                         return;
                     }
                     if let Some(d) = draw {
+                        let depth = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
                         ctx.encoder
                             .bind_transient(0, &view_group(view_layout, view_buffer));
                         ctx.encoder.bind_transient(
@@ -1369,9 +1428,11 @@ impl VfxFeature {
                                 ],
                             ),
                         );
-                        for (i, pipeline, group2, group3) in d.runs {
+                        // Occluding paint is unlit (VFX-11 rule 4): the depth-only group 2.
+                        ctx.encoder
+                            .bind_transient(2, &particle_inputs_group(inputs_layout, depth));
+                        for (i, pipeline, group3) in d.runs {
                             ctx.encoder.set_pipeline(pipeline);
-                            ctx.encoder.set_bind_group(2, group2);
                             ctx.encoder.set_bind_group(3, group3);
                             ctx.encoder.draw_indirect(d.args, 16 + 16 * i as u64);
                         }
@@ -1381,56 +1442,47 @@ impl VfxFeature {
             },
         );
         let shared = self.shared.clone();
-        graph.add_pass(
-            SMOKE_COMPOSITE_PASS,
-            InsertionPoint::Translucency,
-            PassKind::Raster,
-            move |pass| {
-                if let Some(hdr) = pass.texture(SCENE_HDR) {
-                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
-                }
-                let paint = pass.read_texture(paint, TextureRead::Sampled);
-                let depth = pass.texture(GBUFFER_DEPTH);
-                if let Some(t) = depth {
-                    pass.read_texture(t, TextureRead::Sampled);
-                }
-                Box::new(move |ctx| {
-                    let Some(view_buffer) = ctx.view_uniforms() else {
-                        return;
-                    };
-                    let Some(paint) = ctx.texture(paint) else {
-                        return;
-                    };
-                    let depth = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
-                    let device = ctx.device;
-                    let buffer = {
-                        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
-                        smoke_buffer(device, &mut state.smoke_buffers, view_id, frame, &smoke)
-                    };
-                    let Some(buffer) = buffer else { return };
-                    if !ctx.begin_render_pass() {
-                        return;
-                    }
-                    ctx.encoder.set_pipeline(composite);
-                    ctx.encoder
-                        .bind_transient(0, &view_group(view_layout, view_buffer));
-                    ctx.encoder.bind_transient(
-                        1,
-                        &BindGroupDesc::sequential(
-                            "vfx.smoke",
-                            smoke_layout,
-                            vec![
-                                BindingResource::buffer(buffer),
-                                BindingResource::Texture(paint),
-                                BindingResource::Texture(depth),
-                            ],
-                        ),
-                    );
-                    ctx.encoder.draw(3, 1, 0, 0);
-                    ctx.end_render_pass();
-                })
-            },
-        );
+        let setup: TranslucentSetup = Box::new(move |pass| {
+            let paint = pass.read_texture(paint, TextureRead::Sampled);
+            let depth = pass.texture(GBUFFER_DEPTH);
+            if let Some(t) = depth {
+                pass.read_texture(t, TextureRead::Sampled);
+            }
+            Box::new(move |ctx, _span| {
+                let Some(view_buffer) = ctx.view_uniforms() else {
+                    return;
+                };
+                let Some(paint) = ctx.texture(paint) else {
+                    return;
+                };
+                let depth = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
+                let device = ctx.device;
+                let buffer = {
+                    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    smoke_buffer(device, &mut state.smoke_buffers, view_id, frame, &smoke)
+                };
+                let Some(buffer) = buffer else { return };
+                ctx.encoder.set_pipeline(composite);
+                ctx.encoder
+                    .bind_transient(0, &view_group(view_layout, view_buffer));
+                ctx.encoder.bind_transient(
+                    1,
+                    &BindGroupDesc::sequential(
+                        "vfx.smoke",
+                        smoke_layout,
+                        vec![
+                            BindingResource::buffer(buffer),
+                            BindingResource::Texture(paint),
+                            BindingResource::Texture(depth),
+                        ],
+                    ),
+                );
+                ctx.encoder.draw(3, 1, 0, 0);
+            })
+        });
+        build
+            .translucent
+            .submit(SMOKE_COMPOSITE_SOURCE, setup, vec![after_item(AFTER_SMOKE)]);
     }
 
     fn resolve_draws(&mut self) {
@@ -1656,13 +1708,17 @@ impl RenderFeature for VfxFeature {
         Self::NAME
     }
 
-    /// Blends particles over the lit HDR.
+    /// Blends particles over the lit HDR, through the renderer's translucency queue (VFX-26),
+    /// so it builds before the queue is drawn.
     fn uses(&self) -> Vec<ResourceUse> {
-        vec![ResourceUse::new(
-            InsertionPoint::Translucency,
-            SCENE_HDR,
-            UseKind::Modify,
-        )]
+        vec![
+            ResourceUse::new(InsertionPoint::Translucency, SCENE_HDR, UseKind::Modify),
+            ResourceUse::new(
+                InsertionPoint::Translucency,
+                TRANSLUCENT_QUEUE,
+                UseKind::Modify,
+            ),
+        ]
     }
 
     /// Moves attached effects and reconciles `Emitter` entities, on the game thread.
@@ -1760,6 +1816,7 @@ impl RenderFeature for VfxFeature {
             let mut target = ColorTarget::new(Format::Rgba16Float);
             target.blend = Some(BlendMode::Premultiplied);
             desc.color_targets = vec![target];
+            desc.depth = Some(PARTICLE_DEPTH);
             desc.raster = RasterState {
                 cull: CullMode::None,
                 ..RasterState::default()
@@ -1782,6 +1839,7 @@ impl RenderFeature for VfxFeature {
             desc.fragment = Some(ctx.shaders.stage(&debug_source, "fs_debug"));
             desc.layouts = vec![view_layout, debug_layout];
             desc.color_targets = vec![ColorTarget::new(Format::Rgba16Float)];
+            desc.depth = Some(PARTICLE_DEPTH);
             desc.raster = RasterState {
                 topology,
                 cull: CullMode::None,
@@ -1811,6 +1869,8 @@ impl RenderFeature for VfxFeature {
             let mut target = ColorTarget::new(Format::Rgba16Float);
             target.blend = Some(BlendMode::Premultiplied);
             desc.color_targets = vec![target];
+            // An `After` item of the translucency queue: its pass holds the depth read-only.
+            desc.depth = Some(PARTICLE_DEPTH);
             desc.raster = RasterState {
                 cull: CullMode::None,
                 ..RasterState::default()
@@ -2349,14 +2409,202 @@ impl RenderFeature for VfxFeature {
             (floor > 0.0 && !seen.is_empty()).then(|| smoke_bytes(&seen, floor, origin))
         };
         let frame = ctx.frame;
+        // The queue's depth, measured from VFX's own origin: the key only depends on positions
+        // relative to the eye, so it is the glass's key (VFX-26).
+        let sort_view = SortView {
+            eye: camera,
+            ..SortView::new(view, ctx.scene)
+        };
+        // One queue item per visible emitter (or per draw past the run limit), far to near.
+        let (items, debug) = {
+            let mut state = self.lock();
+            let debug = state.debug;
+            let inputs = queue_inputs(&state, frustum, debug == VfxDebugView::Overdraw);
+            let plan = plan_groups(&inputs, camera, MAX_DRAW_RUNS);
+            let mut keys: Vec<DrawKey> = Vec::new();
+            let items: Vec<TranslucentItem> = plan
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(g, group)| {
+                    let batch = match keys.iter().position(|k| *k == group.key) {
+                        Some(b) => b,
+                        None => {
+                            keys.push(group.key);
+                            keys.len() - 1
+                        }
+                    };
+                    TranslucentItem {
+                        layer: TranslucentLayer::Sorted,
+                        depth: sort_view.depth(group.centre),
+                        tie: u64::from(group.records.first().copied().unwrap_or(0)),
+                        batch: Some(batch as u64),
+                        payload: g as u32,
+                    }
+                })
+                .collect();
+            state.queued.insert(
+                view_id,
+                Queued {
+                    frame,
+                    plan,
+                    runs: None,
+                },
+            );
+            (items, debug)
+        };
+        // Sorts the view's particles into the queue's runs, before the queue's pass draws them.
         graph.add_pass(
             DRAW_PASS,
             InsertionPoint::Translucency,
-            PassKind::Raster,
+            PassKind::Compute { async_ok: false },
             move |pass| {
-                if let Some(hdr) = pass.texture(SCENE_HDR) {
-                    pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
-                }
+                pass.side_effect();
+                Box::new(move |ctx| {
+                    let Some(view_buffer) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    let device = ctx.device;
+                    let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    let state = &mut *guard;
+                    state.view_draws.remove(&view_id);
+                    let total = state.draw_total;
+                    let since = state.since_step;
+                    let over = debug == VfxDebugView::Overdraw;
+                    let plan = (total > 0).then(|| plan_view(state, view_id, frame, camera));
+                    let Some(plan) = plan.filter(|p| !p.runs.is_empty()) else {
+                        return;
+                    };
+                    let c = &mut state.counters;
+                    c.runs += plan.runs.len() as u64;
+                    c.lit_runs += plan
+                        .runs
+                        .iter()
+                        .filter(|k| !k.occluding && k.inputs == ParticleInputs::ForwardLit)
+                        .count() as u64;
+                    c.dropped += plan.dropped as u64;
+                    c.collapsed += plan.collapsed as u64;
+                    let n = total.next_power_of_two().max(2);
+                    let Some(bufs) = view_buffers(device, &mut state.views, view_id, n) else {
+                        return;
+                    };
+                    let r = plan.runs.len() as u32;
+                    // Each job's run, ribbons marked; then each run's vertices per particle.
+                    let mut slots: Vec<u32> = plan
+                        .job_slots
+                        .iter()
+                        .map(|&slot| match plan.runs.get(slot as usize) {
+                            Some(k) if k.renderer == VfxRenderer::Ribbon => slot | RIBBON_SLOT,
+                            _ => slot,
+                        })
+                        .collect();
+                    slots.extend(plan.runs.iter().map(|k| VERTICES[k.renderer.index()]));
+                    let _ = device.write_buffer(bufs.job_slots, 0, &bytes_of(&slots));
+                    let stages = sort_stages(n);
+                    let count = plan.job_slots.len() as u32;
+                    let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
+                    for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
+                        let mut region = bytes_of(&[count, total, n, r, j, k, 0, 0]);
+                        region.resize(UNIFORM_REGION as usize, 0);
+                        uniform.extend(region);
+                    }
+                    let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
+                    let lerp = float_bytes(&[since, 1.0 / STEP_HZ as f32, 0.0, 0.0]);
+                    let _ = device.write_buffer(bufs.uniforms, DRAW_REGION, &lerp);
+                    // Last frame's group 2s are done with; the recorder makes this frame's.
+                    for group in bufs.groups.drain(..) {
+                        device.destroy_bind_group(group);
+                    }
+                    let (entries, args, uniforms, job_slots) =
+                        (bufs.entries, bufs.args, bufs.uniforms, bufs.job_slots);
+                    // Occluding smoke paints its own target (VFX-11 rule 3).
+                    let smoke_runs: Vec<(u32, PipelineHandle, BindGroup)> = plan
+                        .runs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, k)| k.occluding && !over)
+                        .map(|(i, k)| (i as u32, k.pipeline, k.group))
+                        .collect();
+                    if !smoke_runs.is_empty() {
+                        state.smoke_draws.insert(
+                            view_id,
+                            SmokeDraw {
+                                frame,
+                                entries,
+                                args,
+                                uniforms,
+                                runs: smoke_runs,
+                            },
+                        );
+                    }
+                    state.view_draws.insert(
+                        view_id,
+                        QueuedDraw {
+                            frame,
+                            entries,
+                            args,
+                            uniforms,
+                            lit: plan
+                                .runs
+                                .iter()
+                                .any(|k| k.inputs == ParticleInputs::ForwardLit),
+                            runs: plan.runs,
+                            group_slots: plan.group_slots,
+                        },
+                    );
+                    drop(guard);
+                    let encoder = &mut *ctx.encoder;
+                    let mut desc = ComputePassDesc::new("vfx.sort");
+                    if timed {
+                        desc.timestamps = timings.pass(DRAW_PASS);
+                    }
+                    encoder.begin_compute_pass(&desc);
+                    encoder.bind_transient(0, &view_group(view_layout, view_buffer));
+                    let group = |offset: u64| {
+                        BindGroupDesc::sequential(
+                            "vfx.gather",
+                            gather_layout,
+                            vec![
+                                BindingResource::buffer(draw_jobs),
+                                BindingResource::buffer(particles),
+                                BindingResource::buffer(entries),
+                                BindingResource::buffer(args),
+                                range(uniforms, offset, UNIFORM_REGION),
+                                BindingResource::buffer(job_slots),
+                            ],
+                        )
+                    };
+                    encoder.bind_transient(1, &group(0));
+                    dispatch(encoder, clear, n.max(4 * r).max(4));
+                    dispatch(encoder, gather, total);
+                    for s in 0..stages.len() as u64 {
+                        encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
+                        dispatch(encoder, sort, n);
+                    }
+                    encoder.set_pipeline(runs);
+                    encoder.dispatch(1, 1, 1);
+                    encoder.end_compute_pass();
+                    if timed {
+                        timings.resolve(encoder, DRAW_PASS);
+                    }
+                })
+            },
+        );
+        // The sprites, one span of the queue's order at a time, in the queue's pass.
+        if !items.is_empty() {
+            let shared = self.shared.clone();
+            let ordered: TranslucentOrdered = {
+                let shared = self.shared.clone();
+                Box::new(move |spans: &[Vec<u32>]| {
+                    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(q) = state.queued.get_mut(&view_id)
+                        && q.frame == frame
+                    {
+                        q.runs = Some(runs_from_spans(&q.plan.groups, spans, MAX_DRAW_RUNS));
+                    }
+                })
+            };
+            let setup: TranslucentSetup = Box::new(move |pass| {
                 let depth = pass.texture(GBUFFER_DEPTH);
                 if let Some(t) = depth {
                     pass.read_texture(t, TextureRead::Sampled);
@@ -2367,241 +2615,138 @@ impl RenderFeature for VfxFeature {
                 } else {
                     ForwardLightReads::default()
                 };
-                Box::new(move |ctx| {
+                // This frame's group 2s, made on the first span.
+                let mut groups: Option<(BindGroup, Option<BindGroup>)> = None;
+                Box::new(move |ctx, span| {
+                    let Some(&first) = span.first() else { return };
                     let Some(view_buffer) = ctx.view_uniforms() else {
                         return;
                     };
                     let device = ctx.device;
-                    let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
-                    let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
-                    let state = &mut *guard;
-                    let total = state.draw_total;
-                    let since = state.since_step;
-                    let debug = state.debug;
-                    let overlay = debug_overlay(device, state, debug);
-                    let plan = (total > 0).then(|| plan_view(state, frustum, camera));
-                    let plan = plan.filter(|p| !p.runs.is_empty());
-                    if let Some(plan) = &plan {
-                        let c = &mut state.counters;
-                        c.runs += plan.runs.len() as u64;
-                        c.lit_runs += plan
-                            .runs
-                            .iter()
-                            .filter(|k| k.inputs == ParticleInputs::ForwardLit)
-                            .count() as u64;
-                        c.dropped += plan.dropped as u64;
-                        c.collapsed += plan.collapsed as u64;
-                    }
-                    if plan.is_none() && overlay.is_none() {
+                    let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                    let Some(d) = state.view_draws.get(&view_id).filter(|d| d.frame == frame)
+                    else {
                         return;
-                    }
-                    let sprites = match &plan {
-                        None => None,
-                        Some(plan) => {
-                            let n = total.next_power_of_two().max(2);
-                            let Some(bufs) = view_buffers(device, &mut state.views, view_id, n)
-                            else {
-                                return;
-                            };
-                            let r = plan.runs.len() as u32;
-                            // Each job's run, ribbons marked; then each run's vertices per
-                            // particle.
-                            let mut slots: Vec<u32> = plan
-                                .job_slots
-                                .iter()
-                                .map(|&slot| match plan.runs.get(slot as usize) {
-                                    Some(k) if k.renderer == VfxRenderer::Ribbon => {
-                                        slot | RIBBON_SLOT
-                                    }
-                                    _ => slot,
-                                })
-                                .collect();
-                            slots.extend(plan.runs.iter().map(|k| VERTICES[k.renderer.index()]));
-                            let _ = device.write_buffer(bufs.job_slots, 0, &bytes_of(&slots));
-                            let stages = sort_stages(n);
-                            let count = plan.job_slots.len() as u32;
-                            let mut uniform = Vec::with_capacity((stages.len() + 1) * 256);
-                            for (j, k) in std::iter::once((0, 0)).chain(stages.iter().copied()) {
-                                let mut region = bytes_of(&[count, total, n, r, j, k, 0, 0]);
-                                region.resize(UNIFORM_REGION as usize, 0);
-                                uniform.extend(region);
-                            }
-                            let _ = device.write_buffer(bufs.uniforms, 0, &uniform);
-                            let lerp = float_bytes(&[since, 1.0 / STEP_HZ as f32, 0.0, 0.0]);
-                            let _ = device.write_buffer(bufs.uniforms, DRAW_REGION, &lerp);
-                            // Last frame's group 2s are done with; at most one of each now.
-                            for group in bufs.groups.drain(..) {
-                                device.destroy_bind_group(group);
-                            }
-                            let lit = plan
-                                .runs
-                                .iter()
-                                .any(|k| k.inputs == ParticleInputs::ForwardLit);
-                            let Ok(depth_group) = device.create_bind_group(&particle_inputs_group(
-                                inputs_layout,
-                                depth_tex,
-                            )) else {
-                                return;
-                            };
-                            bufs.groups.push(depth_group);
-                            let lit_group = if lit {
-                                let desc = particle_lit_inputs_group(
-                                    lit_inputs_layout,
-                                    depth_tex,
-                                    reads.entries(ctx, &bindings),
-                                );
-                                let Ok(group) = device.create_bind_group(&desc) else {
-                                    return;
-                                };
-                                bufs.groups.push(group);
-                                Some(group)
-                            } else {
-                                None
-                            };
-                            Some(ViewDraw {
-                                entries: bufs.entries,
-                                args: bufs.args,
-                                uniforms: bufs.uniforms,
-                                job_slots: bufs.job_slots,
-                                n,
-                                stages,
-                                depth_group,
-                                lit_group,
-                            })
-                        }
                     };
-                    drop(guard);
-                    if timed {
-                        timings.begin(ctx.encoder, DRAW_PASS);
-                    }
-                    if let Some(d) = &sprites {
-                        let r = plan.as_ref().map_or(0, |p| p.runs.len() as u32);
-                        let encoder = &mut *ctx.encoder;
-                        encoder.begin_compute_pass(&ComputePassDesc::new("vfx.sort"));
-                        encoder.bind_transient(0, &view_group(view_layout, view_buffer));
-                        let group = |offset: u64| {
-                            BindGroupDesc::sequential(
-                                "vfx.gather",
-                                gather_layout,
-                                vec![
-                                    BindingResource::buffer(draw_jobs),
-                                    BindingResource::buffer(particles),
-                                    BindingResource::buffer(d.entries),
-                                    BindingResource::buffer(d.args),
-                                    range(d.uniforms, offset, UNIFORM_REGION),
-                                    BindingResource::buffer(d.job_slots),
-                                ],
-                            )
-                        };
-                        encoder.bind_transient(1, &group(0));
-                        dispatch(encoder, clear, d.n.max(4 * r).max(4));
-                        dispatch(encoder, gather, total);
-                        for s in 0..d.stages.len() as u64 {
-                            encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
-                            dispatch(encoder, sort, d.n);
-                        }
-                        encoder.set_pipeline(runs);
-                        encoder.dispatch(1, 1, 1);
-                        encoder.end_compute_pass();
-                    }
-                    if !ctx.begin_render_pass() {
+                    let slot = d
+                        .group_slots
+                        .get(first as usize)
+                        .copied()
+                        .unwrap_or(NO_SLOT);
+                    let Some(&key) = d.runs.get(slot as usize) else {
                         return;
-                    }
-                    if let (Some(d), Some(plan)) = (&sprites, &plan) {
-                        ctx.encoder
-                            .bind_transient(0, &view_group(view_layout, view_buffer));
-                        ctx.encoder.bind_transient(
-                            1,
-                            &BindGroupDesc::sequential(
-                                "vfx.sprite",
-                                sprite_layout,
-                                vec![
-                                    BindingResource::buffer(params),
-                                    BindingResource::buffer(particles),
-                                    BindingResource::buffer(d.entries),
-                                    BindingResource::buffer(page_params),
-                                    range(d.uniforms, DRAW_REGION, UNIFORM_REGION),
-                                ],
-                            ),
-                        );
-                        let over = debug == VfxDebugView::Overdraw;
-                        let (mut pipeline, mut group2, mut group3) = (None, None, None);
-                        let mut smoke_runs = Vec::new();
-                        for (i, key) in plan.runs.iter().enumerate() {
-                            let (p, g2) = if over {
-                                (overdraw[key.renderer.index()], d.depth_group)
-                            } else {
-                                let g2 = match key.inputs {
-                                    ParticleInputs::ForwardLit => {
-                                        d.lit_group.unwrap_or(d.depth_group)
-                                    }
-                                    ParticleInputs::Depth => d.depth_group,
-                                };
-                                (key.pipeline, g2)
-                            };
-                            // Occluding smoke paints its own target (VFX-11 rule 3).
-                            if key.occluding && !over {
-                                smoke_runs.push((i as u32, p, g2, key.group));
-                                continue;
-                            }
-                            if pipeline != Some(p) {
-                                ctx.encoder.set_pipeline(p);
-                                pipeline = Some(p);
-                            }
-                            if group2 != Some(g2) {
-                                ctx.encoder.set_bind_group(2, g2);
-                                group2 = Some(g2);
-                            }
-                            if !over && group3 != Some(key.group) {
-                                ctx.encoder.set_bind_group(3, key.group);
-                                group3 = Some(key.group);
-                            }
-                            ctx.encoder.draw_indirect(d.args, 16 + 16 * i as u64);
-                        }
-                        if !smoke_runs.is_empty() {
-                            let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
-                            state.smoke_draws.insert(
-                                view_id,
-                                SmokeDraw {
-                                    frame,
-                                    entries: d.entries,
-                                    args: d.args,
-                                    uniforms: d.uniforms,
-                                    runs: smoke_runs,
-                                },
-                            );
-                        }
-                    }
-                    if let Some((buffer, vertices)) = overlay {
-                        let pipeline = if debug == VfxDebugView::Budgets {
-                            debug_quads
-                        } else {
-                            debug_lines
+                    };
+                    let (entries, args, uniforms, lit) = (d.entries, d.args, d.uniforms, d.lit);
+                    if groups.is_none() {
+                        let depth_tex = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
+                        let Ok(depth_group) = device
+                            .create_bind_group(&particle_inputs_group(inputs_layout, depth_tex))
+                        else {
+                            return;
                         };
-                        ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder
-                            .bind_transient(0, &view_group(view_layout, view_buffer));
-                        ctx.encoder.bind_transient(
-                            1,
-                            &BindGroupDesc::sequential(
-                                "vfx.debug",
-                                debug_layout,
-                                vec![BindingResource::buffer(buffer)],
-                            ),
-                        );
-                        ctx.encoder.draw(vertices, 1, 0, 0);
+                        let lit_group = if lit {
+                            let desc = particle_lit_inputs_group(
+                                lit_inputs_layout,
+                                depth_tex,
+                                reads.entries(ctx, &bindings),
+                            );
+                            // A lit run never draws with the depth-only group.
+                            let Ok(group) = device.create_bind_group(&desc) else {
+                                device.destroy_bind_group(depth_group);
+                                return;
+                            };
+                            Some(group)
+                        } else {
+                            None
+                        };
+                        if let Some(bufs) = state.views.get_mut(&view_id) {
+                            bufs.groups.push(depth_group);
+                            bufs.groups.extend(lit_group);
+                        }
+                        groups = Some((depth_group, lit_group));
                     }
-                    ctx.end_render_pass();
-                    if timed {
-                        timings.end(ctx.encoder, DRAW_PASS);
-                        timings.resolve(ctx.encoder, DRAW_PASS);
+                    drop(state);
+                    let Some((depth_group, lit_group)) = groups else {
+                        return;
+                    };
+                    let over = debug == VfxDebugView::Overdraw;
+                    let (pipeline, group2) = if over {
+                        (overdraw[key.renderer.index()], depth_group)
+                    } else {
+                        let g2 = match key.inputs {
+                            ParticleInputs::ForwardLit => lit_group.unwrap_or(depth_group),
+                            ParticleInputs::Depth => depth_group,
+                        };
+                        (key.pipeline, g2)
+                    };
+                    let encoder = &mut *ctx.encoder;
+                    encoder.bind_transient(0, &view_group(view_layout, view_buffer));
+                    encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "vfx.sprite",
+                            sprite_layout,
+                            vec![
+                                BindingResource::buffer(params),
+                                BindingResource::buffer(particles),
+                                BindingResource::buffer(entries),
+                                BindingResource::buffer(page_params),
+                                range(uniforms, DRAW_REGION, UNIFORM_REGION),
+                            ],
+                        ),
+                    );
+                    encoder.set_pipeline(pipeline);
+                    encoder.set_bind_group(2, group2);
+                    if !over {
+                        encoder.set_bind_group(3, key.group);
                     }
+                    encoder.draw_indirect(args, 16 + 16 * u64::from(slot));
                 })
-            },
-        );
+            });
+            ctx.translucent
+                .submit_ordered(DRAW_PASS, setup, items, ordered);
+        }
+        // The debug overlay draws after every translucent item and the smoke (VFX-26).
+        if matches!(debug, VfxDebugView::EmitterBounds | VfxDebugView::Budgets) {
+            let shared = self.shared.clone();
+            let setup: TranslucentSetup = Box::new(move |_pass| {
+                Box::new(move |ctx, _span| {
+                    let Some(view_buffer) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    let overlay = {
+                        let mut state = shared.lock().unwrap_or_else(|p| p.into_inner());
+                        debug_overlay(ctx.device, &mut state, debug)
+                    };
+                    let Some((buffer, vertices)) = overlay else {
+                        return;
+                    };
+                    let pipeline = if debug == VfxDebugView::Budgets {
+                        debug_quads
+                    } else {
+                        debug_lines
+                    };
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder
+                        .bind_transient(0, &view_group(view_layout, view_buffer));
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "vfx.debug",
+                            debug_layout,
+                            vec![BindingResource::buffer(buffer)],
+                        ),
+                    );
+                    ctx.encoder.draw(vertices, 1, 0, 0);
+                })
+            });
+            ctx.translucent
+                .submit(DEBUG_SOURCE, setup, vec![after_item(AFTER_DEBUG)]);
+        }
         if let Some(smoke) = smoke {
             self.build_smoke(
                 graph,
+                ctx,
                 smoke,
                 view_id,
                 frame,
@@ -2702,69 +2847,140 @@ fn debug_overlay(
     Some((buffer, vertices as u32))
 }
 
-/// What one view's sort and draw bind this frame.
-struct ViewDraw {
-    entries: Buffer,
-    args: Buffer,
-    uniforms: Buffer,
-    job_slots: Buffer,
-    n: u32,
-    stages: Vec<(u32, u32)>,
-    depth_group: BindGroup,
-    lit_group: Option<BindGroup>,
+/// An emitter's bounds about `position` and their centre, relative to `origin`.
+fn emitter_box(state: &Shared, params: u32, position: WorldPos) -> (WorldPos, WorldPos, Vec3) {
+    let (min, max) = state
+        .emitter_local_bounds
+        .get(params as usize)
+        .copied()
+        .unwrap_or(([0.0; 3], [0.0; 3]));
+    let offset = |v: [f32; 3]| position.offset(Vec3::new(v[0], v[1], v[2]));
+    let mid = |i: usize| (min[i] + max[i]) * 0.5;
+    let centre = position.offset(Vec3::new(mid(0), mid(1), mid(2)));
+    (offset(min), offset(max), centre.relative_to(state.origin))
 }
 
-/// The view's runs over this frame's drawn jobs: each job is drawn when its emitter has a draw
-/// and its bounds meet the view's frustum.
-fn plan_view(state: &mut Shared, frustum: ViewFrustum, camera: Vec3) -> crate::draw::RunPlan {
-    let mut keyed = Vec::new();
-    let mut inputs = Vec::new();
+/// The view's queue inputs at build (VFX-26): every emitter the next step may draw that has a
+/// draw and whose bounds meet the view. Occluding effects paint the smoke target instead, so
+/// they are left out, except in the overdraw view, which draws them in the scene.
+fn queue_inputs(state: &Shared, frustum: ViewFrustum, with_occluding: bool) -> Vec<RunInput> {
+    let mut out = Vec::new();
+    for c in state.world.draw_candidates() {
+        if c.occluding && !with_occluding {
+            continue;
+        }
+        let Some(mut key) = state
+            .emitter_draws
+            .get(c.params as usize)
+            .copied()
+            .flatten()
+        else {
+            continue;
+        };
+        if key.renderer == VfxRenderer::Ribbon {
+            // A ribbon joins its own particles only: a run of its own.
+            key.chain = c.record + 1;
+        }
+        key.occluding = c.occluding;
+        let (lo, hi, centre) = emitter_box(state, c.params, c.position);
+        if !c.occluding && !frustum.sees_box(lo, hi) {
+            continue;
+        }
+        out.push(RunInput {
+            record: c.record,
+            centre,
+            key,
+            visible: true,
+        });
+    }
+    out
+}
+
+/// A view's run table this frame: the queue's spans, then the smoke paint's runs.
+struct ViewPlan {
+    /// Each drawn job's run slot, or [`NO_SLOT`].
+    job_slots: Vec<u32>,
+    runs: Vec<DrawKey>,
+    /// Each queue group's run slot.
+    group_slots: Vec<u32>,
+    collapsed: bool,
+    dropped: u32,
+}
+
+/// Lays this frame's drawn jobs out in the view's runs: a job in a queue group takes its span's
+/// run; an occluding job not in the queue takes a smoke paint run, ordered by [`plan_runs`]
+/// after the queue's.
+fn plan_view(state: &mut Shared, view: ViewId, frame: u64, camera: Vec3) -> ViewPlan {
+    let queued = state
+        .queued
+        .get(&view)
+        .filter(|q| q.frame == frame)
+        .and_then(|q| q.runs.as_ref().map(|r| (q, r)));
+    let mut record_slots: HashMap<u32, u32> = HashMap::new();
+    let (mut runs, group_slots, mut dropped, mut collapsed) = match queued {
+        Some((q, r)) => {
+            for (g, group) in q.plan.groups.iter().enumerate() {
+                let slot = r.group_slots.get(g).copied().unwrap_or(NO_SLOT);
+                if slot != NO_SLOT {
+                    for &record in &group.records {
+                        record_slots.insert(record, slot);
+                    }
+                }
+            }
+            (
+                r.runs.clone(),
+                r.group_slots.clone(),
+                q.plan.dropped + r.dropped,
+                q.plan.collapsed,
+            )
+        }
+        None => (Vec::new(), Vec::new(), 0, false),
+    };
+    let mut job_slots = vec![NO_SLOT; state.drawn.len()];
+    let mut smoke_jobs = Vec::new();
+    let mut smoke_inputs = Vec::new();
     // Occluding effects whose lit paint fell back, and whether it found an unlit draw.
     let mut fallbacks: Vec<(u32, bool)> = Vec::new();
     for (j, job) in state.drawn.iter().enumerate() {
+        if let Some(&slot) = record_slots.get(&job.record) {
+            job_slots[j] = slot;
+            continue;
+        }
+        if !job.occluding {
+            continue;
+        }
         let index = job.params as usize;
         let Some(mut key) = state.emitter_draws.get(index).copied().flatten() else {
             continue;
         };
         if key.renderer == VfxRenderer::Ribbon {
-            // A ribbon joins its own particles only: a run of its own.
             key.chain = job.record + 1;
         }
-        if job.occluding {
-            // Occluding paint lights the same way on every tier: unlit (VFX-11 rule 4).
-            if key.inputs == ParticleInputs::ForwardLit {
-                let unlit = state.emitter_unlit_draws.get(index).copied().flatten();
-                if !state.smoke_lit_logged.contains(&job.system) {
-                    fallbacks.push((job.system, unlit.is_some()));
-                }
-                match unlit {
-                    Some(unlit) => {
-                        key = DrawKey {
-                            chain: key.chain,
-                            ..unlit
-                        }
-                    }
-                    None => continue,
-                }
+        // Occluding paint lights the same way on every tier: unlit (VFX-11 rule 4).
+        if key.inputs == ParticleInputs::ForwardLit {
+            let unlit = state.emitter_unlit_draws.get(index).copied().flatten();
+            if !state.smoke_lit_logged.contains(&job.system) {
+                fallbacks.push((job.system, unlit.is_some()));
             }
-            key.occluding = true;
+            match unlit {
+                Some(unlit) => {
+                    key = DrawKey {
+                        chain: key.chain,
+                        ..unlit
+                    }
+                }
+                None => continue,
+            }
         }
-        let (min, max) = state
-            .emitter_local_bounds
-            .get(index)
-            .copied()
-            .unwrap_or(([0.0; 3], [0.0; 3]));
-        let offset = |v: [f32; 3]| job.position.offset(Vec3::new(v[0], v[1], v[2]));
-        let (lo, hi) = (offset(min), offset(max));
-        let mid = |i: usize| (min[i] + max[i]) * 0.5;
-        let centre = job.position.offset(Vec3::new(mid(0), mid(1), mid(2)));
-        keyed.push(j);
-        inputs.push(RunInput {
+        key.occluding = true;
+        let (_, _, centre) = emitter_box(state, job.params, job.position);
+        smoke_jobs.push(j);
+        smoke_inputs.push(RunInput {
             record: job.record,
-            centre: centre.relative_to(frustum.origin),
+            centre,
             key,
             // Occluding smoke is never culled by its particles' bounds (VFX-11 rule 4).
-            visible: job.occluding || frustum.sees_box(lo, hi),
+            visible: true,
         });
     }
     for (system, unlit) in fallbacks {
@@ -2781,12 +2997,28 @@ fn plan_view(state: &mut Shared, frustum: ViewFrustum, camera: Vec3) -> crate::d
             }
         }
     }
-    let plan = plan_runs(&inputs, camera, MAX_DRAW_RUNS);
-    let mut job_slots = vec![NO_SLOT; state.drawn.len()];
-    for (k, j) in keyed.into_iter().enumerate() {
-        job_slots[j] = plan.job_slots[k];
+    if !smoke_inputs.is_empty() {
+        let first = runs.len() as u32;
+        let smoke = plan_runs(&smoke_inputs, camera, MAX_DRAW_RUNS - runs.len());
+        for (k, j) in smoke_jobs.into_iter().enumerate() {
+            let slot = smoke.job_slots[k];
+            job_slots[j] = if slot == NO_SLOT {
+                NO_SLOT
+            } else {
+                first + slot
+            };
+        }
+        runs.extend(smoke.runs);
+        dropped += smoke.dropped;
+        collapsed |= smoke.collapsed;
     }
-    crate::draw::RunPlan { job_slots, ..plan }
+    ViewPlan {
+        job_slots,
+        runs,
+        group_slots,
+        collapsed,
+        dropped,
+    }
 }
 
 /// The view's smoke composite buffer holding `bytes`, grown to fit them.
