@@ -1660,7 +1660,7 @@ frames of the deferred pipeline with translucent instances, and a hard limit of 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-10, WPART-07, WPART-27 | doing |
+| P4 | M | REND-10, WPART-07, WPART-27 | review |
 
 **Goal.** A streamed world's static meshes reach the renderer as compact static instances
 through the engine's own client path, and the renderer's origin follows world partition's. Off
@@ -1767,6 +1767,49 @@ cell and leaves with it); `a_layer_brings_its_statics_and_takes_them_away`.
 
 **Review.** No renderer or shader change. The callbacks never touch the scene. A cell's frame is a
 function of the cell and its payload. Nothing here runs on a server (`server_relevant` false).
+
+**Built (review).** As above. Provisional on: WPART-27 (review), whose crate this adds to.
+Measured on lavapipe: a source walking a row of twelve 128 m cells 100 km from the world origin
+keeps several cells live at once (more than one, never all twelve), loading ahead and unloading
+behind; every streamed mesh is a compact instance within half a
+24-bit step of its `f64` position, and the scene is empty again once the source leaves. Choices
+made here:
+- **The client path lives in `euc_world_render`**, the client crate that already links
+  `euc_world` and `euc_renderer` (WPART-27). `euc_client` links neither world crate, and the
+  renderer has no edge to `euc_world`; no new edge is needed.
+- **A payload kind of its own (`static_meshes`, `MSTM`)**, not entity components. The engine
+  has no ECS mesh component or extraction for static meshes, and an entity per rock costs ECS
+  memory and a spawn for something that never changes. A flat list decodes in one pass, and a
+  server never loads it (`server_relevant` false). The format is in `euc_world`, beside
+  `MHLD`, so the cook can write it without linking a renderer.
+- **Positions as `f64` world metres** in the payload: the cook does not need to know the
+  renderer's cell frame or bit widths, which can change without a re-cook.
+- **One renderer static cell per world cell and data layer.** A layer's meshes come and go
+  with the layer through `remove_static_cell`, without touching the base set.
+- **The frame is the cell's loose bounds**, since an assigned object's pivot may sit up to
+  half a cell outside the cell; its reference height is the middle of the payload's meshes.
+  With 128 m leaves that is 15 µm horizontal steps.
+- **A mesh whose assets are not loaded waits, alone.** The cell shows what is loaded and asks
+  for the rest each tick, like HLOD's impostors. A scene that is full counts `refused` and
+  retries.
+- **The handle mirrors staged state, as `HlodProxies` does.** Partition callbacks see only the
+  ECS world, so the kind stages and `sync` applies once a tick; the scene changes at one point
+  in the tick.
+- **`sync` sets the renderer's origin every tick** from `WorldPartition::local_origin`, so the
+  renderer's own 2,048 m rule is off for a streamed world, as RENDER-D5 wants.
+
+Still open:
+- **Nothing cooks `static_meshes` yet.** There is no cook step that reads a level's placed
+  objects (WPART-08 says the same of HLOD sources); the tests cook payloads by hand. A cook
+  processor that writes them from a level's static mesh objects is world partition's.
+- **No game client calls `sync` yet.** The engine has no streaming client loop; a game wires it
+  as the crate docs show.
+- REND-32 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
+- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+
+Person check:
+- The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
+- A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
 
 **Split.** REND-10 left four things. This WP is the client path. Shaders reading the compact
 records in place (the GPU memory) is REND-32: it changes every feature crate's shaders. The

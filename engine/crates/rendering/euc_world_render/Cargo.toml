@@ -14,6 +14,8 @@ ships = true
 euc_asset_db = { workspace = true }
 # The proxy mesh is a cooked mesh (`MSH2`).
 euc_asset_pipeline = { workspace = true }
+# Payload kinds are called with the ECS world (REND-31).
+euc_ecs = { workspace = true }
 # The descriptor's impostors draw through geometry's `Impostors` (GEOM-16).
 euc_geometry = { workspace = true }
 euc_math = { workspace = true }
