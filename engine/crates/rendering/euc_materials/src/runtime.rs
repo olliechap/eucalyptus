@@ -62,11 +62,12 @@ use crate::particle::{
     option_bits, particle_module, stage_compiled, ParticleDraw, ParticleInputs, ParticleStageId,
     ParticleVertexStage,
 };
+use crate::post::PostDraw;
 use crate::pso::{write_payload, PsoManifest, PsoRecord};
 use crate::settings::MaterialSettings;
 use crate::shader::{
-    decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, resolve_pipeline,
-    terrain_pipeline, MaterialPass, SceneLayouts, VertexPath,
+    decal_pipeline, material_layout_desc, material_pipeline, particle_pipeline, post_pipeline,
+    resolve_pipeline, terrain_pipeline, MaterialPass, SceneLayouts, VertexPath,
 };
 use crate::shading::ShadingModelRegistry;
 use crate::terrain::{self, terrain_module, TerrainDraw, TerrainStage, TerrainStageId};
@@ -130,6 +131,11 @@ pub struct MaterialCounters {
     pub terrain_stages: u32,
     /// [`TerrainDraw`]s handed out with `fallback: true` since the last `begin_frame`.
     pub terrain_fallback: u32,
+    /// [`PostDraw`]s handed out since the last `begin_frame`.
+    pub post_drawn: u32,
+    /// Post materials skipped since the last `begin_frame` because their pipeline is
+    /// compiling ([`MaterialRuntime::post_draw`]).
+    pub post_pending: u32,
 }
 
 /// Consecutive entries of this frame's decal draw order with the same ready instance: one
@@ -273,6 +279,8 @@ struct Module {
     particle: BTreeMap<ParticleStageId, StagePipe>,
     /// Terrain domain: one pipeline per registered stage.
     terrain: BTreeMap<TerrainStageId, StagePipe>,
+    /// PostProcess domain.
+    post: Option<PipelineHandle>,
 }
 
 impl Module {
@@ -284,6 +292,7 @@ impl Module {
             .chain(self.shadow.iter().flatten())
             .copied()
             .chain(self.decal)
+            .chain(self.post)
             .chain(self.particle.values().map(|p| p.pipeline))
             .chain(self.terrain.values().map(|p| p.pipeline))
     }
@@ -526,6 +535,8 @@ pub struct MaterialRuntime {
     terrain_stages: Vec<TerrainStageEntry>,
     terrain_standard: Option<TerrainStandard>,
     terrain_fallbacks: u32,
+    /// Post draws handed out and post materials skipped while compiling, this frame.
+    post_counts: [u32; 2],
     /// Particle and terrain bind groups to free at the next frame boundary: a caller may hold
     /// this frame's [`ParticleDraw`] or [`TerrainDraw`].
     released: Vec<(Block, BindGroup)>,
@@ -579,6 +590,7 @@ impl MaterialRuntime {
             terrain_stages: Vec::new(),
             terrain_standard: None,
             terrain_fallbacks: 0,
+            post_counts: [0; 2],
             released: Vec::new(),
             shading_models: ShadingModelRegistry::new(),
         };
@@ -873,12 +885,18 @@ impl MaterialRuntime {
             decal: None,
             particle: BTreeMap::new(),
             terrain: BTreeMap::new(),
+            post: None,
         };
         let blocking = !self.settings.uber_fallback;
         match module.compiled.domain {
             MaterialDomain::Decal => {
                 let record = decal_pipeline(material, &module.compiled, channels, &self.layouts);
                 module.decal = Some(self.pso.get(&self.device, &self.store, &record, blocking)?);
+                return Ok(module);
+            }
+            MaterialDomain::PostProcess => {
+                let record = post_pipeline(material, &module.compiled, &self.layouts);
+                module.post = Some(self.pso.get(&self.device, &self.store, &record, blocking)?);
                 return Ok(module);
             }
             MaterialDomain::Particle => {
@@ -1267,7 +1285,7 @@ impl MaterialRuntime {
         let particle = self
             .materials
             .get(&entry.material)
-            .is_some_and(|m| m.material.graph.domain.is_staged());
+            .is_some_and(|m| m.material.graph.domain.is_caller_drawn());
         if let Some(id) = entry.id {
             scene
                 .remove_material(id)
@@ -1659,6 +1677,7 @@ impl MaterialRuntime {
         }
         self.particle_fallbacks = 0;
         self.terrain_fallbacks = 0;
+        self.post_counts = [0; 2];
         if self.settings.hot_reload {
             self.poll_files();
         }
@@ -2029,6 +2048,36 @@ impl MaterialRuntime {
             fallback.groups.insert(options, (block, group));
         }
         Ok(group)
+    }
+
+    // ---------- Post-process ----------
+
+    /// The pipeline and group 3 to draw the PostProcess instance `material` with this frame,
+    /// valid until the next `begin_frame`. `None` while its pipeline compiles or after it
+    /// failed (counted in `post_pending`; the caller draws nothing for it, which is the image a
+    /// pass-through would draw), and when the id names no PostProcess instance.
+    pub fn post_draw(&mut self, material: MaterialId) -> Option<PostDraw> {
+        let entry = self.instances.values().find(|i| i.id == Some(material))?;
+        let m = self.materials.get(&entry.material)?;
+        if m.material.graph.domain != MaterialDomain::PostProcess {
+            return None;
+        }
+        // Bound means the module's post pipeline was ready when the instance bound to it.
+        let Some(Bound {
+            pipes: Some(pipes),
+            bind_group,
+            ..
+        }) = &entry.bound
+        else {
+            self.post_counts[1] += 1;
+            return None;
+        };
+        let draw = PostDraw {
+            pipeline: pipes[0],
+            bind_group: *bind_group,
+        };
+        self.post_counts[0] += 1;
+        Some(draw)
     }
 
     // ---------- Terrain ----------
@@ -2506,6 +2555,7 @@ impl MaterialRuntime {
             .and_then(|m| {
                 let pipes = match m.compiled.domain {
                     MaterialDomain::Decal => Some(m.decal.map(|p| [p; DRAW_BINS as usize])),
+                    MaterialDomain::PostProcess => Some(m.post.map(|p| [p; DRAW_BINS as usize])),
                     MaterialDomain::Particle | MaterialDomain::Terrain => Some(None),
                     _ => m.pipes.get(&entry.two_sided).map(|p| Some(*p)),
                 }?;
@@ -2953,6 +3003,8 @@ impl MaterialRuntime {
             particle_fallback: self.particle_fallbacks,
             terrain_stages: self.terrain_stages.len() as u32,
             terrain_fallback: self.terrain_fallbacks,
+            post_drawn: self.post_counts[0],
+            post_pending: self.post_counts[1],
         }
     }
 
@@ -3237,7 +3289,8 @@ fn manifest_for<'a>(
     store: &mut ShaderStore,
 ) -> Result<PsoManifest, MaterialError> {
     let mut manifest = PsoManifest::default();
-    let (mut surface, mut decal, mut particle, mut terrain) = (0u32, 0u32, 0u32, 0u32);
+    let (mut surface, mut decal, mut particle, mut terrain, mut post) =
+        (0u32, 0u32, 0u32, 0u32, 0u32);
     for (material, culls) in materials {
         let domain = material.graph.domain;
         if !domain.is_drawn() {
@@ -3256,6 +3309,7 @@ fn manifest_for<'a>(
             MaterialDomain::Decal => decal += count,
             MaterialDomain::Particle => particle += count * stages.len() as u32,
             MaterialDomain::Terrain => terrain += count * terrain_stages.len() as u32,
+            MaterialDomain::PostProcess => post += count,
             _ => surface += count,
         }
         for switches in permutations {
@@ -3274,6 +3328,10 @@ fn manifest_for<'a>(
                         material.decal.channels,
                         layouts,
                     ));
+                    continue;
+                }
+                MaterialDomain::PostProcess => {
+                    manifest.add(post_pipeline(&material.name, &compiled, layouts));
                     continue;
                 }
                 MaterialDomain::Particle => {
@@ -3376,6 +3434,11 @@ fn manifest_for<'a>(
             particle,
             settings.particle_permutation_budget,
         ),
+        (
+            "the PostProcess domain",
+            post,
+            settings.post_permutation_budget,
+        ),
     ] {
         if count > budget {
             return Err(MaterialError::PermutationBudget {
@@ -3456,7 +3519,13 @@ mod tests {
             g.connect(colour, "out", node, "off");
             colour = node;
         }
-        g.connect_output(colour, "out", "base_color");
+        // A post material reads its colour from emissive.
+        let pin = if domain == MaterialDomain::PostProcess {
+            "emissive"
+        } else {
+            "base_color"
+        };
+        g.connect_output(colour, "out", pin);
         let opacity = g.add(crate::NodeOp::Constant { value: vec![1.0] });
         g.connect_output(opacity, "out", "opacity");
         Material::new(name, g)
@@ -3537,6 +3606,57 @@ mod tests {
             layers_layout: euc_rhi::BindGroupLayoutDesc::new("unit.layers", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn post_permutations_count_against_their_budget() {
+        let cook = |materials: usize| {
+            let mut cook = PsoCook::new(MaterialSettings {
+                post_permutation_budget: 8,
+                ..MaterialSettings::default()
+            });
+            for i in 0..materials {
+                cook.add_material(switched(&format!("p{i}"), MaterialDomain::PostProcess, 2))
+                    .unwrap();
+            }
+            cook
+        };
+        // Two materials of four permutations fit; three do not. The second switch hides the
+        // first when it is on, so the four permutations are three modules, one record each.
+        let fits = cook(2).manifest().unwrap();
+        let labels: Vec<&str> = fits.records.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels.len(), 6, "{labels:?}");
+        assert_eq!(
+            labels.iter().filter(|l| **l == "materials.p0.post").count(),
+            3
+        );
+        assert_eq!(
+            budget_error(&cook(3)),
+            ("the PostProcess domain".into(), 12, 8)
+        );
+        // The pipeline: one triangle into one HDR target, no depth, groups 0 to 3.
+        match &fits.records[0].spec {
+            crate::PipelineSpec::Graphics {
+                vertex,
+                fragment,
+                depth,
+                color_targets,
+                layouts,
+                vertex_buffers,
+                ..
+            } => {
+                assert_eq!(vertex.entry, crate::VS_POST);
+                assert_eq!(fragment.as_ref().unwrap().entry, crate::FS_POST);
+                assert!(depth.is_none() && vertex_buffers.is_empty());
+                assert_eq!(color_targets.len(), 1);
+                assert_eq!(color_targets[0].format, crate::POST_FORMAT);
+                assert_eq!(color_targets[0].blend, None);
+                assert_eq!(layouts.len(), 4);
+                assert_eq!(layouts[1], crate::post_inputs_layout_desc());
+                assert_eq!(layouts[2], crate::post_frame_layout_desc());
+            }
+            other => panic!("{other:?}"),
         }
     }
 

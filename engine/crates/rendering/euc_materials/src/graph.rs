@@ -35,6 +35,8 @@ pub enum MaterialDomain {
     /// by weight and `height` and writes the G-buffer (MAT-10).
     Terrain,
     Volume,
+    /// What one pixel of a view becomes, from the scene's colour and depth: post draws it over
+    /// the view's HDR before the grade (MAT-17).
     PostProcess,
     Ui,
     /// A fragment stage fed by a caller's particle vertex stage, drawn in the caller's pass
@@ -45,7 +47,8 @@ pub enum MaterialDomain {
 }
 
 impl MaterialDomain {
-    /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain.
+    /// Domains the compiler builds: Surface, Masked, Translucent, Decal, Particle, Terrain,
+    /// PostProcess.
     pub fn is_built(self) -> bool {
         matches!(
             self,
@@ -55,6 +58,7 @@ impl MaterialDomain {
                 | MaterialDomain::Decal
                 | MaterialDomain::Particle
                 | MaterialDomain::Terrain
+                | MaterialDomain::PostProcess
         )
     }
 
@@ -64,7 +68,7 @@ impl MaterialDomain {
     }
 
     /// Has a pass in this version: Surface, Masked, Translucent (REND-07), Decal, Particle,
-    /// Terrain.
+    /// Terrain, PostProcess.
     pub fn is_drawn(self) -> bool {
         matches!(
             self,
@@ -74,6 +78,7 @@ impl MaterialDomain {
                 | MaterialDomain::Decal
                 | MaterialDomain::Particle
                 | MaterialDomain::Terrain
+                | MaterialDomain::PostProcess
         )
     }
 
@@ -81,6 +86,13 @@ impl MaterialDomain {
     /// Terrain.
     pub fn is_staged(self) -> bool {
         matches!(self, MaterialDomain::Particle | MaterialDomain::Terrain)
+    }
+
+    /// Drawn in another module's pass, which binds groups 1 and 2 and may still hold this
+    /// frame's bind group when an instance is removed: the staged domains and PostProcess. Its
+    /// modules have no scene group.
+    pub fn is_caller_drawn(self) -> bool {
+        self.is_staged() || self == MaterialDomain::PostProcess
     }
 
     pub fn name(self) -> String {
@@ -219,6 +231,16 @@ pub enum NodeOp {
     TerrainLayerTexture {
         map: TerrainMap,
     },
+    /// PostProcess domain only: the view's HDR colour (linear, before the exposure and the
+    /// grade). Input `uv` (optional, the pixel's own); outputs `rgba`, `rgb`, `r`, `g`, `b`, `a`.
+    SceneColor,
+    /// PostProcess domain only: the opaque scene's depth. Input `uv` (optional, the pixel's
+    /// own); outputs `linear` (metres along the view, `post::twin::SKY_DEPTH_M` for the sky)
+    /// and `raw` (the device's reverse-Z value, 0 for the sky).
+    SceneDepth,
+    /// PostProcess domain only: outputs `size` (the target in pixels) and `texel` (one pixel in
+    /// uv).
+    Screen,
     /// Inputs `texture`, `sampler` (optional), `uv` (optional, UV0); outputs `rgba`, `rgb`,
     /// `r`, `g`, `b`, `a`.
     TextureSample,
@@ -389,6 +411,9 @@ impl NodeOp {
             NodeOp::ParticleData => "material.particle_data",
             NodeOp::TerrainLayer => "material.terrain_layer",
             NodeOp::TerrainLayerTexture { .. } => "material.terrain_layer_texture",
+            NodeOp::SceneColor => "material.scene_color",
+            NodeOp::SceneDepth => "material.scene_depth",
+            NodeOp::Screen => "material.screen",
             NodeOp::TextureSample => "material.texture_sample",
             NodeOp::Add => "material.add",
             NodeOp::Subtract => "material.subtract",
@@ -449,6 +474,11 @@ impl NodeOp {
             NodeOp::TerrainLayerTexture { .. } => {
                 "Reads one of the terrain layer's maps, by default at the layer's UV."
             }
+            NodeOp::SceneColor => "Post only: the view's HDR colour, by default at this pixel.",
+            NodeOp::SceneDepth => {
+                "Post only: the scene's depth in metres along the view, by default at this pixel."
+            }
+            NodeOp::Screen => "Post only: the target's size in pixels and one pixel in UV.",
             NodeOp::TextureSample => "Reads a texture at a UV, by default the mesh's first UVs.",
             NodeOp::Add => "a + b, per component.",
             NodeOp::Subtract => "a - b, per component.",
@@ -499,9 +529,12 @@ impl NodeOp {
             | NodeOp::Time
             | NodeOp::VertexColor
             | NodeOp::ParticleData
-            | NodeOp::TerrainLayer => "Surface",
+            | NodeOp::TerrainLayer
+            | NodeOp::Screen => "Surface",
             NodeOp::TextureSample
             | NodeOp::TerrainLayerTexture { .. }
+            | NodeOp::SceneColor
+            | NodeOp::SceneDepth
             | NodeOp::TilingOffset
             | NodeOp::NormalMapUnpack { .. } => "Textures",
             NodeOp::Fresnel => "Shading",
@@ -526,9 +559,13 @@ impl NodeOp {
             | NodeOp::Time
             | NodeOp::VertexColor
             | NodeOp::ParticleData
-            | NodeOp::TerrainLayer => Vec::new(),
+            | NodeOp::TerrainLayer
+            | NodeOp::Screen => Vec::new(),
             NodeOp::TerrainLayerTexture { .. } => {
                 vec![pin("uv", exact(ValueType::Vec2), PinDefault::LayerUv)]
+            }
+            NodeOp::SceneColor | NodeOp::SceneDepth => {
+                vec![pin("uv", exact(ValueType::Vec2), Surface("uv"))]
             }
             NodeOp::TextureSample => vec![
                 pin("texture", exact(ValueType::Texture2D), REQ),
@@ -599,9 +636,11 @@ impl NodeOp {
     pub fn output_names(&self) -> &'static [&'static str] {
         match self {
             NodeOp::Output => &[],
-            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } => {
+            NodeOp::TextureSample | NodeOp::TerrainLayerTexture { .. } | NodeOp::SceneColor => {
                 &["rgba", "rgb", "r", "g", "b", "a"]
             }
+            NodeOp::SceneDepth => &["linear", "raw"],
+            NodeOp::Screen => &["size", "texel"],
             NodeOp::TerrainLayer => &["color", "roughness", "uv", "weight"],
             NodeOp::VertexColor => &["rgba", "rgb", "a"],
             NodeOp::ParticleData => &["age", "random", "frame_blend", "frame_size"],
@@ -786,6 +825,9 @@ pub fn catalogue() -> Vec<NodeDesc> {
         NodeOp::TerrainLayerTexture {
             map: TerrainMap::BaseColor,
         },
+        NodeOp::SceneColor,
+        NodeOp::SceneDepth,
+        NodeOp::Screen,
         NodeOp::TextureSample,
         NodeOp::Add,
         NodeOp::Subtract,
