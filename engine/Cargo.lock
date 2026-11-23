@@ -2317,6 +2317,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_world_render"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_asset_pipeline",
+ "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
+ "euc_math",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_rhi",
+ "euc_verify",
+ "euc_world",
+ "euc_world_cook",
+]
+
+[[package]]
 name = "exr"
 version = "1.74.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
