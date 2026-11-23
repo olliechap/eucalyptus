@@ -39,6 +39,8 @@ Coarse surface wetness (WTHR-07, done): `SurfaceWetness` keeps one `SurfaceSampl
 
 The agent surface (WTHR-08, done): `EnvSurface`, behind the crate's `tools` feature and registered by `euc_engine_mcp`, gives eleven `env_*` tools over a host's headless sessions. `env_setup` puts a clock, sky, weather grid, wind and wetness in a session's world with a `weather.tick` system, so the session's own stepping moves them; `env_time_get` and `env_time_set`, `env_weather_at` and `env_weather_set`, `env_front_spawn`, `env_override_push` and `env_override_pop`, `env_wind_sample` and `env_wetness_sample` read and change them; `env_fast_forward` steps the session until its clock reaches a game time and lands on the same state, to the bit, as stepping the same ticks by hand. The table under "Agent surface" below is the design; `env.preset` and `env.snapshot` are not built, and tool names use underscores.
 
+Benches (WTHR-12, review): `tests/bench.rs` records `bench_celestial`, `bench_fronts`, `bench_regions`, `bench_wind_one`, `bench_wind_batch` and `bench_wetness` through `euc_verify_harness::bench` on a 16 × 16 grid with 32 fronts; they are ignored in `cargo test` and run by the perf gate. `bench_regions` times the worst tick (all 256 regions deciding at once) and `bench_wetness` the coarse surface's integration, not the P5 clipmap. `bench_snapshot` waits for the snapshot (WTHR-06).
+
 **Still to do.** The wetness clipmap, shelter and seasons, replication (the snapshot), presets as assets, and the other settings. There are no wind settings yet.
 
 ## Purpose and scope
