@@ -94,6 +94,22 @@ that shrink and drop out between 60 % and 100 % of the cull distance and lean wi
 velocity or the environment's wind volume, given through `GroundCoverHandle`). The GPU's instances
 equal the CPU twin's bit for bit on the test adapter.
 
+Editing (TERR-12, review): `euc_terrain_cook::TerrainDocument` holds a world's authored
+inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
+rules, placements and exclusions) and takes `TerrainEdit`s, plain data commands: a
+`BrushStroke` (raise, lower, smooth, flatten, paint, cut or fill holes, dabbed along samples with
+a radius, falloff and strength), a spline placed or removed, foliage placed by hand or erased
+from a rectangle. Each edit keeps what undo needs (the prior source tile of each cell a stroke
+changed, the prior spline, the placements removed), so undo puts the sources back bit for bit
+and redo applies the same command again. An edit marks stale the tiles within two cells and the
+foliage within the scatter's reach; `recook` cooks just those, with the roads applied to a copy
+of the sources, into a `Terrain` and `FoliageInstances` with the same bytes a whole-world cook
+gives. The history serialises as the `MTED` edit log (`encode_edits`, `decode_edits`). Debug
+views: `Terrain::debug_grid` (height, slope, dominant layer, one layer's weight, surface, holes,
+foliage density, on a grid of points) and `draw_tiles` and `draw_splines` as `DebugDraw` lines.
+The `terrain_*` agent surface (`TerrainSurface`, the `tools` feature, registered in
+`euc_engine_mcp`) gives a headless session the forest test world as a document and drives it.
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -141,14 +157,20 @@ around the camera, not per visible tile; every chunk uses one point tile unshift
 their hashes); a point grows at most one rule's plant (rules share points by a running sum of
 chances); a ground-cover rule's spline distance is refused and its noise is integer value noise,
 not `euc_math` noise; the plants are procedural tufts drawn by the feature, not a `GrassCard`
-mesh of the type.
+mesh of the type. For editing (TERR-12): the editor model is
+`TerrainDocument` in `euc_terrain_cook`, not a `TerrainEditor` trait in `euc_terrain` behind an
+`editor` feature (it edits source tiles, which only the cook has); a stroke's samples are
+ground positions with a pressure, not `WorldPos`; undo is a linear history, not a patch by id;
+the stroke log is the binary `MTED` edit log, not RON; `erode` is not built; agent tools are
+`terrain_*` (the registry's rule) with foliage tools under `terrain_foliage_*`, and the edit
+tools need `world.write` because they change the session's document, not project files.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground cover drawn as meshes, with a material and with shadows (TERR-19), the collider export with its
-per-quad physics materials, editing and the agent surface. For drawing: hero-detail tiles at their own density, the debug
+per-quad physics materials, source tiles on disk with the asset-pipeline cook of an edit, captured debug images, `erode`, and the brush and re-cook benches (TERR-20). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.

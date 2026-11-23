@@ -94,6 +94,7 @@ pub use euc_renderer::RenderSurface;
 pub use euc_replication::ReplSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
+pub use euc_terrain_cook::TerrainSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
@@ -247,6 +248,7 @@ fn with_surfaces_at(
     registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(PopSurface::new(sessions.clone()))?;
     registry.register(WorldSurface::new(sessions.clone()))?;
+    registry.register(TerrainSurface::new(sessions.clone()))?;
     registry.register(NavSurface::new(root, sessions.clone()))?;
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
