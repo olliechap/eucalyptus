@@ -21,7 +21,10 @@
 //! volume, `env.sky_fog` reads them (the sky, the sun and moon discs, the lit ground, aerial
 //! perspective and then height fog over geometry) and `env.stars` adds the star field. The sun
 //! and the moon then come from [`EnvironmentHandle::set_sky_inputs`], not from lighting, and
-//! the feature leaves lighting's sky light alone (sky light capture is ENV-04).
+//! the feature leaves lighting's sky light alone unless [`EnvironmentHandle::set_sky_capture`]
+//! is on: then `env.sky_capture` projects the main view's sky onto L2 SH, the feature reads
+//! the sums back a frame or two later without waiting, and hands lighting the matching
+//! `SkyLight` (ENV-04).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -38,15 +41,17 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, Device,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture,
-    TextureState, TimestampPool,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, ShaderStages, StoreOp,
+    Texture, TextureState, TimestampPool,
 };
 
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
 use crate::atmosphere::{AERIAL_VOLUME_SIZE, SKY_VIEW_LUT_SIZE};
 use crate::atmosphere_gpu::{
-    view_textures, AtmosphereGpu, FrameValues, ENV_FOG_WGSL, ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
+    capture_from_sums, view_textures, AtmosphereGpu, FrameValues, CAPTURE_SUMS_BYTES, ENV_FOG_WGSL,
+    ENV_PARAMS_WGSL, VIEW_UNIFORM_BYTES,
 };
+use crate::capture::{SkySh, SKY_CAPTURE_GROUPS};
 use crate::settings::{self, EnvDebugView, EnvSettings};
 use crate::sky::{
     sky_ambient, sky_scale, AnalyticSky, FogSettings, SkyBrightness, Sun, SUN_DISC_MAX_NITS,
@@ -64,6 +69,8 @@ pub const SKY_FOG_PASS: &str = "env.sky_fog";
 pub const ATMOSPHERE_PASS: &str = "env.atmosphere";
 /// The star field's pass.
 pub const STARS_PASS: &str = "env.stars";
+/// The pass that projects the main view's sky onto SH for lighting (ENV-04).
+pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
 /// The view's sky-view table and aerial-perspective volume in the graph.
 const SKY_VIEW_LUT: &str = "env.sky_view";
 const AERIAL_VOLUME: &str = "env.aerial";
@@ -227,6 +234,15 @@ struct Shared {
     lut_bakes: u64,
     sky_view_bakes: u64,
     star_draws: u64,
+    /// Capture the atmosphere's sky for lighting.
+    sky_capture: bool,
+    /// A capture is due: the sky changed, or none has been read back since capture was
+    /// turned on.
+    capture_need: bool,
+    /// A capture pass ran and its sums wait to be read back.
+    capture_written: bool,
+    sky_sh: Option<SkySh>,
+    sky_captures: u64,
 }
 
 impl Shared {
@@ -333,6 +349,35 @@ impl EnvironmentHandle {
     /// See [`Self::follow_world_wind`].
     pub fn world_wind(&self) -> Option<WorldWind> {
         self.lock().world_wind
+    }
+
+    /// With the atmosphere on, captures its sky for lighting (off by default): whenever the
+    /// main view's sky-view table is baked, `env.sky_capture` projects the sky the sky pass
+    /// draws, without the sun and moon discs, onto L2 SH; a frame or two later the feature
+    /// reads it back without waiting, keeps it ([`Self::sky_sh`]) and, with a lighting
+    /// handle, sets lighting's `SkyLight` to its [`SkySh::hemispheres`]. Off leaves lighting's
+    /// sky light as it last was.
+    pub fn set_sky_capture(&self, on: bool) {
+        let mut s = self.lock();
+        if on && !s.sky_capture {
+            s.capture_need = true;
+        }
+        s.sky_capture = on;
+    }
+
+    /// See [`Self::set_sky_capture`].
+    pub fn sky_capture(&self) -> bool {
+        self.lock().sky_capture
+    }
+
+    /// The last sky capture read back.
+    pub fn sky_sh(&self) -> Option<SkySh> {
+        self.lock().sky_sh
+    }
+
+    /// Sky captures read back so far.
+    pub fn sky_captures(&self) -> u64 {
+        self.lock().sky_captures
     }
 
     /// Sky and fog draws so far.
@@ -483,6 +528,10 @@ pub struct EnvironmentFeature {
     atmosphere: Option<AtmosphereGpu>,
     frame_atmosphere: Option<FrameAtmosphere>,
     view_luts: HashMap<ViewId, ViewLuts>,
+    /// The sky capture's sums on their way back.
+    capture_readback: Option<Readback>,
+    /// A capture pass was added this frame (one view captures).
+    captured_this_frame: bool,
 }
 
 impl Default for EnvironmentFeature {
@@ -520,6 +569,8 @@ impl EnvironmentFeature {
             atmosphere: None,
             frame_atmosphere: None,
             view_luts: HashMap::new(),
+            capture_readback: None,
+            captured_this_frame: false,
         }
     }
 
@@ -531,6 +582,49 @@ impl EnvironmentFeature {
 
     pub fn handle(&self) -> EnvironmentHandle {
         self.shared.clone()
+    }
+
+    /// Takes a sky capture that has come back, and starts reading back one the last frame
+    /// wrote. Never waits on the GPU.
+    fn poll_capture(&mut self, device: &Device) {
+        if let Some(readback) = &mut self.capture_readback
+            && let Some(result) = readback.try_take()
+        {
+            self.capture_readback = None;
+            let sh = result.ok().and_then(|bytes| capture_from_sums(&bytes));
+            let feed = {
+                let mut s = self.shared.lock();
+                match sh {
+                    Some(sh) => {
+                        s.sky_sh = Some(sh);
+                        s.sky_captures += 1;
+                    }
+                    None => s.capture_need = true,
+                }
+                sh.filter(|_| s.sky_capture)
+            };
+            if let (Some(sh), Some(lighting)) = (feed, &self.lighting) {
+                let (upper, lower) = sh.hemispheres();
+                lighting.set_sky(SkyLight {
+                    intensity_scale: 1.0,
+                    upper_hemisphere_color: upper,
+                    lower_hemisphere_color: lower,
+                });
+                // The analytic sky feeds lighting again when it comes back.
+                self.fed = None;
+            }
+        }
+        let written = std::mem::take(&mut self.shared.lock().capture_written);
+        if written && self.capture_readback.is_none() {
+            let started = self
+                .atmosphere
+                .as_ref()
+                .map(|gpu| device.read_buffer_async(gpu.capture_sums, 0, CAPTURE_SUMS_BYTES));
+            match started {
+                Some(Ok(readback)) => self.capture_readback = Some(readback),
+                _ => self.shared.lock().capture_need = true,
+            }
+        }
     }
 
     fn view_buffer(&mut self, device: &Device, view: ViewId) -> Option<Buffer> {
@@ -597,6 +691,19 @@ impl EnvironmentFeature {
         if rebake {
             luts.baked = Some(now);
         }
+        let capture = view.kind == ViewKind::Main && !frame.debug && !self.captured_this_frame && {
+            let mut s = self.shared.lock();
+            s.capture_need |= rebake;
+            let go = s.sky_capture
+                && s.capture_need
+                && !s.capture_written
+                && self.capture_readback.is_none();
+            if go {
+                s.capture_need = false;
+            }
+            go
+        };
+        self.captured_this_frame |= capture;
         // The table is read with what it was baked for.
         let baked = luts.baked.unwrap_or(now);
         let axes = SkyViewFrame::toward(baked.to_sun);
@@ -730,6 +837,54 @@ impl EnvironmentFeature {
                             ctx.encoder.write_timestamp(pool.at(slot + 1));
                             ctx.encoder.resolve_timestamps(pool, slot, 2);
                         }
+                    })
+                },
+            );
+        }
+
+        if capture {
+            let (pipeline, layout, sums) =
+                (gpu.capture_pipeline, gpu.capture_layout, gpu.capture_sums);
+            let shared = self.shared.clone();
+            let bytes = view_bytes.clone();
+            graph.add_pass(
+                SKY_CAPTURE_PASS,
+                InsertionPoint::Lighting,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    // Its result leaves the graph by a readback.
+                    pass.side_effect();
+                    let sky_lut = pass
+                        .texture(SKY_VIEW_LUT)
+                        .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                    Box::new(move |ctx| {
+                        let Some(sky_lut) = sky_lut.and_then(|t| ctx.texture(t)) else {
+                            shared.lock().capture_need = true;
+                            return;
+                        };
+                        ctx.encoder.update_buffer(view_buffer, 0, &bytes);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(SKY_CAPTURE_PASS));
+                        ctx.encoder.set_pipeline(pipeline);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                SKY_CAPTURE_PASS,
+                                layout,
+                                vec![
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Texture(sky_lut),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::buffer(sums),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.dispatch(SKY_CAPTURE_GROUPS, 1, 1);
+                        ctx.encoder.end_compute_pass();
+                        shared.lock().capture_written = true;
                     })
                 },
             );
@@ -1006,6 +1161,8 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        self.captured_this_frame = false;
+        self.poll_capture(ctx.device);
         let Some(gpu) = &self.gpu else {
             return Ok(());
         };
@@ -1296,6 +1453,7 @@ impl RenderFeature for EnvironmentFeature {
             ("env.lut_bakes", s.lut_bakes),
             ("env.sky_view_bakes", s.sky_view_bakes),
             ("env.star_draws", s.star_draws),
+            ("env.sky_captures", s.sky_captures),
         ]
     }
 }

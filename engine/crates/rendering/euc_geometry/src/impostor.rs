@@ -16,8 +16,17 @@
 //! against its frustum on the CPU and draws the rest, one instanced draw per impostor.
 //! `geo.imposters` turns the feature on and off.
 //!
-//! Not here yet: switching a GPU scene instance to its impostor past an impostor distance,
-//! shadow casting, and GPU culling of placements at volume (GEOM-22).
+//! Shadows (GEOM-22): every shadow view culls the placements against its own frustum and draws
+//! their depth into `SHADOW_DEPTH` with a depth-only stage of the same shader, so the same
+//! frames, parallax, coverage test and screen-door fade decide what casts. The light's side is
+//! the orthographic view's axis, the level is the one whose texels are about a shadow texel,
+//! and the depth moves away from the light by a bias in shadow texels
+//! ([`IMPOSTOR_SHADOW_CONSTANT_TEXELS`] plus the slope term of a mesh caster's raster bias),
+//! because a fragment that writes its depth gets no raster bias. `geo.imposter_shadows` turns
+//! the shadows off alone.
+//!
+//! Not here yet: GPU culling of placements at volume (GEOM-23) and switching a GPU scene
+//! instance to its impostor past an impostor distance (GEOM-24).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,7 +39,7 @@ use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BuildContext, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError, RenderFeature,
     RenderGraph, ResourceUse, UseKind, View, ViewKind, GBUFFER_ALBEDO, GBUFFER_COLORS,
-    GBUFFER_DEPTH,
+    GBUFFER_DEPTH, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -41,8 +50,16 @@ use euc_rhi::{
 
 /// The setting that turns impostor drawing on (live).
 pub const IMPOSTERS: &str = "geo.imposters";
+/// The setting that turns impostor shadows on (live). Off, shadow views draw no impostor.
+pub const IMPOSTER_SHADOWS: &str = "geo.imposter_shadows";
 /// The impostor pass's name in the frame graph.
 pub const IMPOSTOR_PASS: &str = "geometry.impostors";
+/// The impostor pass of a shadow view.
+pub const IMPOSTOR_SHADOW_PASS: &str = "geometry.impostors.shadow";
+/// The constant part of an impostor's shadow bias, in shadow texels. A mesh caster needs none
+/// (`SHADOW_CONSTANT_BIAS` is 0) because its depth is exact; an impostor's depth is the blend
+/// of three frames' one-step parallax, good to about a texel.
+pub const IMPOSTOR_SHADOW_CONSTANT_TEXELS: f32 = 1.5;
 /// Bytes of one drawn placement: centre and radius, rotation, scale and opacity.
 const INSTANCE_STRIDE: u64 = 48;
 /// Bytes of an impostor's parameters: frames, layout, frame texels, levels; the bounds.
@@ -428,7 +445,11 @@ fn vs_impostor(@builtin(vertex_index) vertex: u32, @builtin(instance_index) plac
     out.frame2 = frames[2];
     // The level whose texels are about a pixel: the sphere's diameter in pixels against a
     // frame's texels.
-    let px = 2.0 * radius * u_view.jitter.z / max(dist - radius, 1e-3);
+    // An orthographic view (a shadow view) has a pixel size of its own, at any distance.
+    var px = 2.0 * radius * u_view.jitter.z;
+    if (u_view.camera_pos.w > 0.0) {
+        px = px / max(dist - radius, 1e-3);
+    }
     out.lod = clamp(log2(f32(imp.info.z) / max(px, 1e-3)), 0.0, f32(imp.info.w) - 1.0);
     return out;
 }
@@ -495,13 +516,21 @@ struct ImpGBuffer {
     @builtin(frag_depth) depth: f32,
 };
 
-@fragment
-fn fs_impostor(in: ImpOut) -> ImpGBuffer {
+// The blended surface a pixel of a placement shows: what the G-buffer and the shadow pass
+// both draw. `covered` is false where the frames hold less than half coverage.
+struct ImpSurface {
+    covered: bool,
+    albedo: vec3<f32>,
+    // World space.
+    normal: vec3<f32>,
+    surface: vec3<f32>,
+    // World space, from the scene origin.
+    world: vec3<f32>,
+};
+
+fn impostor_surface(in: ImpOut) -> ImpSurface {
     let p = in.placement;
-    let opacity = placements[p * 3u + 2u].w;
-    if (opacity < 1.0 && opacity <= door(in.clip.xy)) {
-        discard;
-    }
+    var out: ImpSurface;
     // The view ray through the pixel, in the object's space.
     var origin = u_view.camera_pos.xyz;
     var dir = normalize(in.world - u_view.camera_pos.xyz);
@@ -533,24 +562,38 @@ fn fs_impostor(in: ImpOut) -> ImpGBuffer {
         point = point + hit.point * a;
     }
     coverage = coverage / max(weight, 1e-6);
-    if (coverage < 0.5) {
-        discard;
-    }
+    out.covered = coverage >= 0.5;
     let total = max(coverage * weight, 1e-6);
-    albedo = albedo / total;
-    surface = surface / total;
-    point = point / total;
+    out.albedo = albedo / total;
+    out.surface = surface / total;
     // The normal back into world space: the inverse scale, then the rotation.
     let q = placements[p * 3u + 1u];
     let s = placements[p * 3u + 2u].xyz;
-    var n = quat_rotate(q, normalize(normal / total) / s);
-    n = normalize(n);
-    let world = to_world(p, point);
-    let clip = u_view.view_proj * vec4<f32>(world, 1.0);
-    let prev = u_view.prev_view_proj * vec4<f32>(world, 1.0);
+    out.normal = normalize(quat_rotate(q, normalize(normal / total) / s));
+    out.world = to_world(p, point / total);
+    return out;
+}
+
+// Whether the pixel is dropped by its group's screen-door fade.
+fn faded_out(in: ImpOut) -> bool {
+    let opacity = placements[in.placement * 3u + 2u].w;
+    return opacity < 1.0 && opacity <= door(in.clip.xy);
+}
+
+@fragment
+fn fs_impostor(in: ImpOut) -> ImpGBuffer {
+    if (faded_out(in)) {
+        discard;
+    }
+    let s = impostor_surface(in);
+    if (!s.covered) {
+        discard;
+    }
+    let clip = u_view.view_proj * vec4<f32>(s.world, 1.0);
+    let prev = u_view.prev_view_proj * vec4<f32>(s.world, 1.0);
     var out: ImpGBuffer;
-    out.albedo = vec4<f32>(albedo, 1.0);
-    out.normal_material = vec4<f32>(oct_encode(n), surface.g, surface.b);
+    out.albedo = vec4<f32>(s.albedo, 1.0);
+    out.normal_material = vec4<f32>(oct_encode(s.normal), s.surface.g, s.surface.b);
     // The standard model (word 0), no emission.
     out.emissive = vec4<f32>(0.0);
     out.motion = (clip.xy / clip.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
@@ -558,6 +601,31 @@ fn fs_impostor(in: ImpOut) -> ImpGBuffer {
     out.ids = 0u;
     out.depth = clamp(clip.z / clip.w, 0.0, 1.0);
     return out;
+}
+
+// A shadow view: the same surface's depth, moved away from the light by a bias in the view's
+// texels. A fragment that writes its depth gets no raster bias, so the bias is here: a
+// constant part and a part that grows as the surface turns from the light, as a mesh's
+// slope-scaled raster bias does.
+@fragment
+fn fs_impostor_shadow(in: ImpOut) -> @builtin(frag_depth) f32 {
+    if (faded_out(in)) {
+        discard;
+    }
+    let s = impostor_surface(in);
+    if (!s.covered) {
+        discard;
+    }
+    var travel = -vec3<f32>(u_view.view_m[0].z, u_view.view_m[1].z, u_view.view_m[2].z);
+    if (u_view.camera_pos.w > 0.0) {
+        travel = normalize(s.world - u_view.camera_pos.xyz);
+    }
+    let texel = 1.0 / max(u_view.jitter.z, 1e-6);
+    let facing = clamp(abs(dot(s.normal, travel)), 0.05, 1.0);
+    let slope = min(sqrt(max(1.0 - facing * facing, 0.0)) / facing, 10.0);
+    let bias = texel * (IMP_SHADOW_CONSTANT_TEXELS + IMP_SHADOW_SLOPE_TEXELS * slope);
+    let clip = u_view.view_proj * vec4<f32>(s.world + travel * bias, 1.0);
+    return clamp(clip.z / clip.w, 0.0, 1.0);
 }
 "#;
 
@@ -569,6 +637,8 @@ struct GpuImpostor {
 
 struct Gpu {
     pipeline: PipelineHandle,
+    /// Depth only, for shadow views.
+    shadow_pipeline: PipelineHandle,
     layout: BindGroupLayout,
     sampler: Sampler,
     impostors: BTreeMap<ImpostorId, GpuImpostor>,
@@ -585,12 +655,17 @@ pub struct ImpostorCounters {
     pub culled: u64,
     /// Impostors whose atlases were uploaded.
     pub uploads: u64,
+    /// Placements drawn into shadow views, summed over views and frames.
+    pub shadow_drawn: u64,
+    /// Placements outside a shadow view's frustum, summed over views and frames.
+    pub shadow_culled: u64,
 }
 
 /// Draws [`Impostors`]' placements into each main view's G-buffer.
 pub struct ImpostorFeature {
     impostors: Impostors,
     enabled: bool,
+    shadows: bool,
     gpu: Option<Gpu>,
     /// Placement bytes written this frame, so views share the buffer.
     cursor: u64,
@@ -606,6 +681,7 @@ impl ImpostorFeature {
         Self {
             impostors,
             enabled: true,
+            shadows: true,
             gpu: None,
             cursor: 0,
             wanted: 0,
@@ -687,7 +763,13 @@ impl RenderFeature for ImpostorFeature {
     }
 
     fn uses(&self) -> Vec<ResourceUse> {
-        gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify)
+        let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
+        uses.push(ResourceUse::new(
+            InsertionPoint::VisibilityBuffer,
+            SHADOW_DEPTH,
+            UseKind::Modify,
+        ));
+        uses
     }
 
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
@@ -708,7 +790,24 @@ impl RenderFeature for ImpostorFeature {
         .collect();
         let layout =
             device.create_bind_group_layout(&BindGroupLayoutDesc::new(IMPOSTOR_PASS, entries))?;
-        let source = format!("{VIEW_WGSL}{SCENE_WGSL}{IMPOSTOR_FRAMES_WGSL}{IMPOSTOR_WGSL}");
+        let source = format!(
+            "{VIEW_WGSL}{SCENE_WGSL}{IMPOSTOR_FRAMES_WGSL}\
+             const IMP_SHADOW_CONSTANT_TEXELS: f32 = {IMPOSTOR_SHADOW_CONSTANT_TEXELS:?};\n\
+             const IMP_SHADOW_SLOPE_TEXELS: f32 = {SHADOW_SLOPE_BIAS:?};\n\
+             {IMPOSTOR_WGSL}"
+        );
+        let mut shadow = GraphicsPipelineDesc::new(
+            IMPOSTOR_SHADOW_PASS,
+            ctx.shaders.stage(&source, "vs_impostor"),
+        );
+        shadow.fragment = Some(ctx.shaders.stage(&source, "fs_impostor_shadow"));
+        shadow.depth = Some(DepthState::reverse_z(Format::Depth32Float, true));
+        shadow.raster = RasterState {
+            cull: CullMode::None,
+            ..RasterState::default()
+        };
+        shadow.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+        let shadow_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(shadow))?;
         let mut desc =
             GraphicsPipelineDesc::new(IMPOSTOR_PASS, ctx.shaders.stage(&source, "vs_impostor"));
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_impostor"));
@@ -729,6 +828,7 @@ impl RenderFeature for ImpostorFeature {
         let sampler = device.create_sampler(&SamplerDesc::linear("geometry.impostor"))?;
         self.gpu = Some(Gpu {
             pipeline,
+            shadow_pipeline,
             layout,
             sampler,
             impostors: BTreeMap::new(),
@@ -797,7 +897,8 @@ impl RenderFeature for ImpostorFeature {
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
-        if !self.enabled || view.kind == ViewKind::Shadow {
+        let shadow = view.kind == ViewKind::Shadow;
+        if !self.enabled || (shadow && !self.shadows) {
             return;
         }
         let Some(gpu) = &self.gpu else {
@@ -806,7 +907,8 @@ impl RenderFeature for ImpostorFeature {
         let Some((instances, capacity)) = gpu.instances else {
             return;
         };
-        if graph.texture(GBUFFER_ALBEDO).is_none() {
+        let target = if shadow { SHADOW_DEPTH } else { GBUFFER_ALBEDO };
+        if graph.texture(target).is_none() {
             return;
         }
         let origin = ctx.scene.origin();
@@ -852,7 +954,11 @@ impl RenderFeature for ImpostorFeature {
             }
         }
         drop(table);
-        self.counters.culled += culled;
+        if shadow {
+            self.counters.shadow_culled += culled;
+        } else {
+            self.counters.culled += culled;
+        }
         let total: u64 = by_impostor.values().map(|b| b.len() as u64).sum();
         self.wanted += total;
         if total == 0 || self.cursor + total > capacity {
@@ -873,7 +979,11 @@ impl RenderFeature for ImpostorFeature {
             let first = (self.cursor / INSTANCE_STRIDE) as u32;
             let count = (bytes.len() as u64 / INSTANCE_STRIDE) as u32;
             self.cursor += bytes.len() as u64;
-            self.counters.drawn += u64::from(count);
+            if shadow {
+                self.counters.shadow_drawn += u64::from(count);
+            } else {
+                self.counters.drawn += u64::from(count);
+            }
             draws.push((
                 vec![
                     BindingResource::buffer(g.params),
@@ -890,20 +1000,35 @@ impl RenderFeature for ImpostorFeature {
         if draws.is_empty() {
             return;
         }
-        let (pipeline, layout) = (gpu.pipeline, gpu.layout);
+        let (pipeline, layout) = if shadow {
+            (gpu.shadow_pipeline, gpu.layout)
+        } else {
+            (gpu.pipeline, gpu.layout)
+        };
         let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
+        let name = if shadow {
+            IMPOSTOR_SHADOW_PASS
+        } else {
+            IMPOSTOR_PASS
+        };
         graph.add_pass(
-            IMPOSTOR_PASS,
+            name,
             InsertionPoint::VisibilityBuffer,
             PassKind::Raster,
             move |pass| {
-                for (slot, name) in GBUFFER_COLORS.iter().enumerate() {
-                    if let Some(target) = pass.texture(name) {
-                        pass.color_target(slot as u8, target, LoadOp::Load, StoreOp::Store);
+                if shadow {
+                    if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
                     }
-                }
-                if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
-                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                } else {
+                    for (slot, name) in GBUFFER_COLORS.iter().enumerate() {
+                        if let Some(target) = pass.texture(name) {
+                            pass.color_target(slot as u8, target, LoadOp::Load, StoreOp::Store);
+                        }
+                    }
+                    if let Some(depth) = pass.texture(GBUFFER_DEPTH) {
+                        pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                    }
                 }
                 Box::new(move |ctx| {
                     let Some(view) = ctx.view_uniforms() else {
@@ -936,17 +1061,19 @@ impl RenderFeature for ImpostorFeature {
     }
 
     fn settings(&self) -> &'static [&'static str] {
-        &[IMPOSTERS]
+        &[IMPOSTERS, IMPOSTER_SHADOWS]
     }
 
     fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
-        if key == IMPOSTERS
-            && let Some(on) = value.as_bool()
-        {
-            self.enabled = on;
-            return true;
+        let Some(on) = value.as_bool() else {
+            return false;
+        };
+        match key {
+            IMPOSTERS => self.enabled = on,
+            IMPOSTER_SHADOWS => self.shadows = on,
+            _ => return false,
         }
-        false
+        true
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
@@ -954,6 +1081,8 @@ impl RenderFeature for ImpostorFeature {
             ("impostor.drawn", self.counters.drawn),
             ("impostor.culled", self.counters.culled),
             ("impostor.uploads", self.counters.uploads),
+            ("impostor.shadow_drawn", self.counters.shadow_drawn),
+            ("impostor.shadow_culled", self.counters.shadow_culled),
         ]
     }
 }

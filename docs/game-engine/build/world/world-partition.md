@@ -3335,7 +3335,7 @@ both draw; at opacity 0.5 a proxy and its impostors cover 324 of 655 pixels.
 - New setting `world.hlod_draw` (live), in the HLOD section beside the HLOD keys.
 
 Still open:
-- Shadows from proxy meshes and from impostors (impostor shadows are GEOM-22).
+- Shadows from proxy meshes. A proxy's impostors cast shadows through geometry since GEOM-22.
 - Textured proxies: the cook's baked material atlas (v2), and the night emissive mask.
 - Proxies as GPU scene instances, culled on the GPU, once the scene has a per-instance dither fade.
 - The 20-camera goldens on the P4 game's own dense city, which belong to the game.
