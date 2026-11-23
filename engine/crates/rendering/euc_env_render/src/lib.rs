@@ -10,6 +10,7 @@
 
 pub mod atmosphere;
 mod atmosphere_gpu;
+mod capture;
 mod feature;
 pub mod settings;
 pub mod sky;
@@ -17,16 +18,17 @@ pub mod stars;
 mod wind;
 
 pub use atmosphere::{
-    aerial_perspective, aerial_slice_km, atmosphere_radiance, ground_light, moon_illuminance_lux,
-    refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel, sky_view_uv,
-    transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight, AtmosphereLuts,
-    AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
+    aerial_perspective, aerial_slice_km, atmosphere_radiance, atmosphere_sky_light, ground_light,
+    moon_illuminance_lux, refracted_elevation_deg, sky_luminance, sky_view_dir, sky_view_texel,
+    sky_view_uv, transmittance_r_mu, transmittance_to_top, transmittance_uv, AtmosphereLight,
+    AtmosphereLuts, AtmosphereParams, AtmosphereSky, GroundLight, SkyBody, SkyInputs, SkyViewFrame,
     AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE, SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
 pub use atmosphere_gpu::LUT_FORMAT;
+pub use capture::{capture_sky, sky_capture_direction, SkySh, SKY_CAPTURE_DIRECTIONS};
 pub use feature::{
-    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, ATMOSPHERE_PASS, SKY_FOG_PASS,
-    STARS_PASS,
+    AtmosphereOutputs, EnvironmentFeature, EnvironmentHandle, ATMOSPHERE_PASS, SKY_CAPTURE_PASS,
+    SKY_FOG_PASS, STARS_PASS,
 };
 pub use settings::{EnvDebugView, EnvSettings};
 pub use sky::{

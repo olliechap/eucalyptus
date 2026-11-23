@@ -19,7 +19,9 @@
   multi-scattering and sky-view LUTs and the aerial-perspective volume from compute passes
   (`env.atmosphere`), the sky, discs and aerial perspective in `env.sky_fog`, stars in `env.stars`,
   fed by `SkyInputs::from_weather`; CPU references in `atmosphere.rs` and `stars.rs` (ENV-03).
-- **Missing:** sky capture, light pollution, volumetric clouds and fog, water and `WaterQuery`,
+- Sky light capture (ENV-04): `env.sky_capture` projects the main view's sky onto L2 SH
+  (`SkySh`) and lighting's `SkyLight` takes its hemispheres; `capture_sky` is the reference.
+- **Missing:** the sky cubemap, light pollution, volumetric clouds and fog, water and `WaterQuery`,
   weather surface effects, `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 17 keys, 5 live.
 
@@ -235,11 +237,154 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-03 | todo |
+| P4 | M | ENV-03 | review |
 
-**Scope.** Sky SH and cubemap capture feeding lighting's `SkyLight`. Gate: integration test.
+**Goal.** With the atmosphere on, the sky lights the scene: the feature projects the sky it
+draws (the atmosphere's scattering and the lit ground below the horizon, without the sun and
+moon discs, which lighting's directional light already carries) onto L2 spherical harmonics on
+the GPU, reads them back without stalling, and hands lighting the matching `SkyLight`. Today the
+atmosphere draws a sky that lights nothing: lighting keeps whatever sky light a game set.
+
+This WP was "Sky SH and cubemap capture". It is split: the SH capture and its hand-off to
+lighting's two-hemisphere `SkyLight` are here; the 128² cubemap (amortised over six frames) and
+lighting reading the SH or the cubemap itself (a change to lighting's `SkyLight` and resolve,
+another module) are ENV-14.
+
+**Read first.** Module spec: What to build 3, "Integration contracts" (lighting-gi), task
+slicing step 3, the Implementation status of ENV-03. `euc_env_render/src/atmosphere.rs`
+(`atmosphere_radiance`, `sky_view_*`, `ground_radiance`), `atmosphere_gpu.rs` (the sky-view
+pass, `atmo_sky_pixel`), `feature.rs` (`build_atmosphere`, `ViewLuts`, `SkyViewBake`).
+`euc_lighting`: `SkyLight`, `LightingHandle::set_sky` and `sky_radiance`. `euc_rhi`:
+`Device::read_buffer_async`, `Readback`.
+
+**Change.** `euc_env_render`: `src/capture.rs` (new: `SkySh`, the direction set, the CPU
+reference), `src/atmosphere.rs` (the radiance without discs), `src/atmosphere_gpu.rs` (the
+capture shader and pipeline; `atmo_sky_pixel` split so the capture and the sky share the sky
+and ground part), `src/feature.rs` (the pass, the readback, the hand-off), `src/lib.rs`,
+`tests/gpu.rs`. No new crate edge; no setting.
+
+**API.**
+
+```rust
+/// Radiance as L2 spherical harmonics: nine RGB coefficients, real basis, in nits.
+pub struct SkySh { pub coefficients: [[f32; 3]; 9] }
+impl SkySh {
+    pub const ZERO: SkySh;
+    pub fn basis(dir: Vec3) -> [f32; 9];
+    /// Monte Carlo projection of radiance samples over directions that cover the sphere
+    /// evenly (each sample weighs 4π / n).
+    pub fn project(samples: impl IntoIterator<Item = (Vec3, [f32; 3])>) -> SkySh;
+    pub fn radiance(&self, dir: Vec3) -> [f32; 3];
+    /// Irradiance on a surface facing `normal` (the cosine lobe convolved), in lux.
+    pub fn irradiance(&self, normal: Vec3) -> [f32; 3];
+    /// The cosine-weighted mean radiance over the upper and the lower hemisphere:
+    /// what lighting's `SkyLight` holds.
+    pub fn hemispheres(&self) -> ([f32; 3], [f32; 3]);
+}
+pub const SKY_CAPTURE_DIRECTIONS: u32 = 1_024;
+pub fn sky_capture_direction(index: u32) -> Vec3;      // a spherical Fibonacci set
+/// CPU reference: the sky the capture sees, marched with `steps` samples.
+pub fn capture_sky(sky: &AtmosphereSky, inputs: &SkyInputs, luts: &AtmosphereLuts,
+                   altitude_km: f32, steps: u32) -> SkySh;
+pub const SKY_CAPTURE_PASS: &str = "env.sky_capture";
+
+impl EnvironmentHandle {
+    /// Capture the atmosphere's sky for lighting (off by default).
+    pub fn set_sky_capture(&self, on: bool);
+    pub fn sky_capture(&self) -> bool;
+    /// The last capture read back.
+    pub fn sky_sh(&self) -> Option<SkySh>;
+}
+```
+
+**Steps.**
+1. `SkySh` and the direction set on the CPU, with the cosine convolution (π, 2π/3, π/4) for
+   `irradiance`; `hemispheres` is `irradiance(±Y) / π`.
+2. The CPU reference: `atmosphere_radiance` without the discs, over the direction set.
+3. The GPU pass at the Lighting insertion point, for the main view only, after
+   `env.atmosphere` baked its sky-view table: one invocation a direction, `atmo_sky_light`
+   (the scattering from the sky-view table plus the lit ground), projected and summed per
+   workgroup in shared memory into a small storage buffer of partial sums. It runs when the
+   view's sky-view table was baked this frame or no capture was read back yet, and never while
+   a readback is in flight.
+4. In the next prepare the feature starts an async readback of the partial sums; when it
+   lands, it sums them into a `SkySh`, keeps it on the handle and, with a lighting handle,
+   calls `LightingHandle::set_sky` with the hemispheres (intensity scale 1). The analytic sky
+   keeps its own hand-off; capture only acts with the atmosphere on.
+
+**Tests.** Unit: a constant sky projects to one coefficient and gives back its radiance, `πL`
+irradiance and equal hemispheres; a cosine lobe's irradiance matches the analytic value; the
+direction set is unit and balanced (its mean is near zero). CPU reference: a day sky's upper
+hemisphere is brighter and bluer than a night sky's, and the lower hemisphere is the lit
+ground's. GPU (lavapipe): the captured SH matches `capture_sky` within the tolerance ENV-03's
+sky-view tests use; the gate, with lighting: after frames with capture on, lighting's
+`sky_radiance` is the capture's hemispheres; with capture off, lighting's sky is left alone;
+no capture runs while the sun stands still.
+
+**Settings.** None. `r.env.sky_capture` is not added: the handle turns it on, as it turns the
+atmosphere on.
+
+**Done when.** `cargo test -p euc_env_render`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The capture never stalls the CPU on the GPU (one readback in flight at most);
+it costs nothing while the sun and the eye hold still; the sky the capture sees is the sky
+the pass draws, minus the discs.
 
 **Spec.** Task slicing step 3.
+
+**Built (review).** As above: `src/capture.rs` (`SkySh`, `sky_capture_direction`,
+`capture_sky`), `atmosphere_sky_light` in `atmosphere.rs`, the `env.sky_capture` pass and
+`capture_from_sums` in `atmosphere_gpu.rs`, and the readback and hand-off in `feature.rs`
+(`EnvironmentHandle::set_sky_capture`, `sky_capture`, `sky_sh`, `sky_captures`; the
+`env.sky_captures` counter). Provisional on: nothing (ENV-03 is done). Choices made here:
+- **The sky without the discs.** The sun and the moon reach surfaces as lighting's directional
+  light (`ground_light`); a disc in the capture would light them twice. The lit ground below
+  the horizon is in, as the sky pass draws it, so the lower hemisphere is the ground's bounce.
+- **A spherical Fibonacci set of 1,024 directions, sampled from the sky-view table**, not a
+  cubemap: every direction weighs the same `4π / n`, so the projection needs no texel solid
+  angles, and the table is the one the sky pass reads, so the capture and the drawn sky agree.
+  `atmo_sky_pixel` was split so both call one `atmo_sky_light`; the sky goldens are unchanged.
+- **Per-workgroup sums in shared memory, the last sixteen added on the CPU** (in `f64`): no
+  second dispatch and no float atomics, which WGSL lacks.
+- **The readback starts in the next prepare and is taken when it lands** (`read_buffer_async`),
+  so the sky light trails the sky by two or three frames and the CPU never waits. One capture
+  is in flight at most; a sky-view bake while one is in flight is captured after it lands.
+- **Captured when the main view's sky-view table is baked** (the sun or the moon moved 0.1°,
+  their light changed, the eye's altitude moved, the medium changed) and once after capture is
+  turned on, so a still sky costs nothing.
+- **Off by default, with no setting.** It changes what lights a scene, so a game turns it on
+  with the atmosphere; existing scenes keep their sky light. A setting (`r.env.sky_capture`)
+  can follow once the module spec names one.
+- **Lighting gets two hemispheres**, `SkySh::hemispheres` (the cosine-weighted mean radiance
+  above and below the horizon, `irradiance(±Y) / π`), because that is the `SkyLight` lighting
+  has. Lighting reading the SH itself is ENV-14, with the 128² cubemap.
+
+Tests: in `capture.rs`, the direction set is unit and balanced, a constant sky is its first
+coefficient with `πL` irradiance and equal hemispheres, a clamped cosine's irradiance is
+2π/3 within L2's error and a linear sky's is exact, and the reference tells day from night and
+sees the lit ground. In `tests/atmosphere.rs` (lavapipe): `the_sky_capture_matches_the_cpu_reference`
+(off by default; on, every coefficient within 5% of the sky's mean of `capture_sky`'s 32-step
+march, and the hemispheres within 5%) and `lighting_takes_the_captured_sky` (the gate: the atmosphere
+alone leaves lighting's sky unset; with capture on, `LightingHandle::sky_radiance` is the
+capture's hemispheres; a still sun is not captured again; a setting sun is, and lighting
+follows; off, lighting keeps the last capture).
+
+Still open:
+- ENV-14: the cubemap, and lighting reading the SH instead of two hemispheres.
+- Person check: a run on real GPU hardware (the tests ran on lavapipe); no golden was added.
+
+### ENV-14 Sky cubemap capture and lighting reading the sky's SH
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ENV-04 | todo |
+
+**Scope.** Split from ENV-04. The 128² sky cubemap, amortised over six frames, for reflections;
+and lighting reading the captured L2 SH (or the cubemap) instead of two hemispheres, which
+changes lighting's `SkyLight` and its resolve (with the lighting owner).
+
+**Spec.** What to build 3; Integration contracts (lighting-gi).
 
 ### ENV-05 Volumetric fog and dust
 

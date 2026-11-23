@@ -21,7 +21,13 @@ use crate::atmosphere::{
     AtmosphereParams, AtmosphereSky, SkyInputs, AERIAL_VOLUME_SIZE, MULTI_SCATTER_LUT_SIZE,
     SKY_VIEW_LUT_SIZE, TRANSMITTANCE_LUT_SIZE,
 };
+use crate::capture::{
+    SkySh, GOLDEN_TURN, SKY_CAPTURE_DIRECTIONS, SKY_CAPTURE_GROUP, SKY_CAPTURE_GROUPS,
+};
 use crate::sky::SUN_DISC_MAX_NITS;
+
+// `CAPTURE_MAIN_WGSL` is written for workgroups of 64 (its shared array and first stride).
+const _: () = assert!(SKY_CAPTURE_GROUP == 64);
 use crate::stars::{star_basis, StarCatalogue};
 
 /// The format of every atmosphere table.
@@ -557,7 +563,10 @@ const COMPOSITE_WGSL: &str = r#"
 @group(1) @binding(8) var lut_samp: sampler;
 "#;
 
-const COMPOSITE_MAIN_WGSL: &str = r#"
+/// The sky's light without the discs, which the sky pass and the sky light capture share:
+/// the scattering from the sky-view table and, below the horizon, the lit ground. It needs
+/// `atmo`, `env_view`, `ms_lut`, `sky_lut` and `lut_samp`.
+const SKY_LIGHT_WGSL: &str = r#"
 fn atmo_multi_ground(mu: f32) -> vec3<f32> {
     let uv = vec2<f32>(
         atmo_unit_to_coord(clamp(mu * 0.5 + 0.5, 0.0, 1.0), MULTI_SIZE),
@@ -595,17 +604,27 @@ fn atmo_ground_light(up: vec3<f32>, to_light: vec3<f32>, lux: vec3<f32>) -> vec3
     return lux * atmo.albedo.rgb * (direct + atmo_multi_ground(mu));
 }
 
-fn atmo_sky_pixel(d: vec3<f32>) -> vec3<f32> {
+fn atmo_sky_light(d: vec3<f32>) -> vec3<f32> {
     let r = env_view.eye.y;
     let sky = atmo_sky(d);
-    var out = sky.rgb;
     if (atmo_eye_hits_ground(r, env_view.eye.z, d.y)) {
         let reach = atmo_eye_dist_ground(r, env_view.eye.z, d.y);
         let up = normalize(vec3<f32>(0.0, r, 0.0) + d * reach);
         let lit = atmo_ground_light(up, atmo.sun_dir.xyz, atmo.sun_lux.rgb)
             + atmo_ground_light(up, atmo.moon_dir.xyz, atmo.moon_lux.rgb);
-        return atmo_limit(out + lit * sky.a);
+        return atmo_limit(sky.rgb + lit * sky.a);
     }
+    return sky.rgb;
+}
+"#;
+
+const COMPOSITE_MAIN_WGSL: &str = r#"
+fn atmo_sky_pixel(d: vec3<f32>) -> vec3<f32> {
+    let r = env_view.eye.y;
+    if (atmo_eye_hits_ground(r, env_view.eye.z, d.y)) {
+        return atmo_sky_light(d);
+    }
+    var out = atmo_sky(d).rgb;
     let view_t = atmo_transmittance(r, d.y);
     let s = atmo.sun_dir.xyz;
     let sr = max(atmo.sun_dir.w, 1e-4);
@@ -708,6 +727,71 @@ fn fs_env_atmo(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Premultiplied: the air's light, then the fog's, over what is left of the surface's.
     let keep = ap.a * (1.0 - f);
     return vec4<f32>(ap.rgb * (1.0 - f) + atmo_fog_color(dir) * f, 1.0 - keep);
+}
+"#;
+
+const CAPTURE_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> atmo: Atmosphere;
+@group(0) @binding(1) var<uniform> env_view: EnvView;
+@group(0) @binding(2) var t_lut: texture_2d<f32>;
+@group(0) @binding(3) var ms_lut: texture_2d<f32>;
+@group(0) @binding(4) var sky_lut: texture_2d<f32>;
+@group(0) @binding(5) var lut_samp: sampler;
+@group(0) @binding(6) var<storage, read_write> sums: array<vec4<f32>>;
+"#;
+
+/// One invocation a direction of the capture's set: the sky's light there times the nine SH
+/// basis functions, summed per workgroup in shared memory; each workgroup writes nine RGB
+/// partial sums. The CPU adds the workgroups and weighs by 4π / n.
+const CAPTURE_MAIN_WGSL: &str = r#"
+var<workgroup> part: array<vec4<f32>, 576>;
+
+fn capture_dir(i: u32) -> vec3<f32> {
+    let y = 1.0 - (2.0 * f32(i) + 1.0) / f32(CAPTURE_DIRECTIONS);
+    let ring = sqrt(max(1.0 - y * y, 0.0));
+    let phi = fract(f32(i) * CAPTURE_GOLDEN_TURN) * 2.0 * ATMO_PI;
+    return vec3<f32>(ring * cos(phi), y, ring * sin(phi));
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn cs_sky_capture(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+    @builtin(workgroup_id) group: vec3<u32>,
+) {
+    let d = capture_dir(id.x);
+    let l = atmo_sky_light(d);
+    var y = array<f32, 9>(
+        0.2820948,
+        0.4886025 * d.y,
+        0.4886025 * d.z,
+        0.4886025 * d.x,
+        1.0925484 * d.x * d.y,
+        1.0925484 * d.y * d.z,
+        0.31539157 * (3.0 * d.z * d.z - 1.0),
+        1.0925484 * d.x * d.z,
+        0.5462742 * (d.x * d.x - d.y * d.y),
+    );
+    for (var k = 0u; k < 9u; k = k + 1u) {
+        part[li * 9u + k] = vec4<f32>(l * y[k], 0.0);
+    }
+    workgroupBarrier();
+    var stride = 32u;
+    loop {
+        if (stride == 0u) {
+            break;
+        }
+        if (li < stride) {
+            for (var k = 0u; k < 9u; k = k + 1u) {
+                part[li * 9u + k] = part[li * 9u + k] + part[(li + stride) * 9u + k];
+            }
+        }
+        workgroupBarrier();
+        stride = stride / 2u;
+    }
+    if (li < 9u) {
+        sums[group.x * 9u + li] = part[li];
+    }
 }
 "#;
 
@@ -859,6 +943,37 @@ pub(crate) fn view_textures(device: &Device, view: u32) -> Result<(Texture, Text
     ))
 }
 
+/// Bytes of the capture's partial sums: nine `vec4<f32>` for each workgroup.
+pub(crate) const CAPTURE_SUMS_BYTES: u64 = SKY_CAPTURE_GROUPS as u64 * 9 * 16;
+
+/// The capture's partial sums as read back, added up into SH.
+pub(crate) fn capture_from_sums(bytes: &[u8]) -> Option<SkySh> {
+    if bytes.len() as u64 != CAPTURE_SUMS_BYTES {
+        return None;
+    }
+    let floats: Vec<f32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let mut sums = [[0.0f64; 3]; 9];
+    for group in floats.as_chunks::<36>().0 {
+        for (k, sum) in sums.iter_mut().enumerate() {
+            for c in 0..3 {
+                sum[c] += f64::from(group[k * 4 + c]);
+            }
+        }
+    }
+    let weight = 4.0 * std::f64::consts::PI / f64::from(SKY_CAPTURE_DIRECTIONS);
+    let coefficients = sums.map(|sum| sum.map(|v| (v * weight) as f32));
+    coefficients
+        .iter()
+        .flatten()
+        .all(|v| v.is_finite())
+        .then_some(SkySh { coefficients })
+}
+
 /// What every atmosphere pass shares.
 pub(crate) struct AtmosphereGpu {
     pub uniform: Buffer,
@@ -877,6 +992,10 @@ pub(crate) struct AtmosphereGpu {
     pub composite_layout: BindGroupLayout,
     pub stars_pipeline: PipelineHandle,
     pub stars_layout: BindGroupLayout,
+    pub capture_pipeline: PipelineHandle,
+    pub capture_layout: BindGroupLayout,
+    /// The capture's partial sums: nine `vec4`s a workgroup.
+    pub capture_sums: Buffer,
     /// The star buffer and how many stars it holds.
     pub stars: Option<(Buffer, u32)>,
     /// The medium the two tables hold.
@@ -1001,7 +1120,7 @@ impl AtmosphereGpu {
         )?;
         let source = format!(
             "{VIEW_WGSL}{FULLSCREEN_WGSL}{consts}{ENV_PARAMS_WGSL}{ATMO_CORE_WGSL}{COMPOSITE_WGSL}\
-             {ENV_FOG_WGSL}{ATMO_TRANSMITTANCE_WGSL}{COMPOSITE_MAIN_WGSL}"
+             {ENV_FOG_WGSL}{ATMO_TRANSMITTANCE_WGSL}{SKY_LIGHT_WGSL}{COMPOSITE_MAIN_WGSL}"
         );
         let mut desc = GraphicsPipelineDesc::new(
             "env.sky_atmosphere",
@@ -1014,6 +1133,34 @@ impl AtmosphereGpu {
         )];
         desc.layouts = vec![ctx.view_layout, composite_layout];
         let composite_pipeline = ready_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+
+        let capture_layout = layout(
+            device,
+            "env.sky_capture",
+            comp,
+            &[
+                UNIFORM,
+                UNIFORM,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                BindingType::TEXTURE_2D,
+                LINEAR,
+                BindingType::STORAGE_RW,
+            ],
+        )?;
+        let capture_consts = format!(
+            "const CAPTURE_DIRECTIONS: u32 = {}u;\nconst CAPTURE_GOLDEN_TURN: f32 = {:?};\n",
+            SKY_CAPTURE_DIRECTIONS, GOLDEN_TURN,
+        );
+        let capture_pipeline = compute(
+            "env.sky_capture",
+            &format!(
+                "{consts}{capture_consts}{ATMO_CORE_WGSL}{CAPTURE_WGSL}{ATMO_TRANSMITTANCE_WGSL}\
+                 {SKY_LIGHT_WGSL}{CAPTURE_MAIN_WGSL}"
+            ),
+            "cs_sky_capture",
+            vec![capture_layout],
+        )?;
 
         let stages = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
         let stars_layout = layout(
@@ -1067,6 +1214,13 @@ impl AtmosphereGpu {
             composite_layout,
             stars_pipeline,
             stars_layout,
+            capture_pipeline,
+            capture_layout,
+            capture_sums: device.create_buffer(&BufferDesc::new(
+                "env.sky_capture",
+                CAPTURE_SUMS_BYTES,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+            ))?,
             stars: None,
             baked: None,
             generation: 0,
