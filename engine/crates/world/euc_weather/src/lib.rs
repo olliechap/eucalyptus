@@ -269,7 +269,15 @@ struct WindWeather {
     rose: WindRose,
     /// `(speed factor, gust factor)` per region.
     cells: Vec<(f32, f32)>,
+    /// The prevailing wind of [`DRAWS_CACHED`] epochs from `first_epoch`, drawn when the field
+    /// last followed the grid: the epoch before the grid's time, its own and the next two. A
+    /// sample in another epoch draws its own; either way the bits are the same.
+    first_epoch: i64,
+    draws: [(Vec3, f32); DRAWS_CACHED],
 }
+
+/// Epochs whose prevailing wind a following field keeps drawn.
+const DRAWS_CACHED: usize = 4;
 
 /// Game seconds the prevailing wind holds one draw from the wind rose.
 pub const WIND_EPOCH_S: f64 = 6.0 * 3600.0;
@@ -414,7 +422,7 @@ impl WindField {
         let share = t / WIND_EPOCH_S - epoch;
         let at_epoch = |epoch: f64| {
             let index = epoch as i64;
-            let (direction, speed) = weather.draw(index);
+            let (direction, speed) = weather.drawn(index);
             self.flow(
                 direction,
                 speed * speed_factor,
@@ -500,7 +508,10 @@ impl WindField {
             seed: 0,
             rose: grid.climate().wind_rose.clone(),
             cells: Vec::new(),
+            first_epoch: i64::MIN,
+            draws: [(Vec3::ZERO, 0.0); DRAWS_CACHED],
         });
+        let stale = weather.seed != desc.seed || weather.rose != grid.climate().wind_rose;
         weather.origin_x_m = desc.origin_x_m;
         weather.origin_z_m = desc.origin_z_m;
         weather.cell_m = f64::from(desc.cell_m);
@@ -514,6 +525,20 @@ impl WindField {
         weather.cells.extend(
             (0..grid.region_count()).map(|i| grid.region_wind(RegionId(i)).unwrap_or((1.0, 1.0))),
         );
+        // The draws around the grid's time, redrawn only when the epoch, seed or rose moves:
+        // a draw is a seeded closed form with a software sine, the most a sample spent.
+        let now = grid.now_s();
+        let first = if now.is_finite() {
+            (now / WIND_EPOCH_S).floor() as i64 - 1
+        } else {
+            i64::MIN
+        };
+        if stale || first != weather.first_epoch {
+            weather.first_epoch = first;
+            for k in 0..DRAWS_CACHED {
+                weather.draws[k] = weather.draw(first.wrapping_add(k as i64));
+            }
+        }
         self.weather = Some(weather);
     }
 
@@ -550,12 +575,12 @@ impl WindField {
         let t = if t_game_s.is_finite() { t_game_s } else { 0.0 };
         let epoch = (t / WIND_EPOCH_S).floor();
         let share = t / WIND_EPOCH_S - epoch;
-        let (direction, speed) = weather.draw(epoch as i64);
+        let (direction, speed) = weather.drawn(epoch as i64);
         let turn = ((share - (1.0 - WIND_TURN_SHARE)) / WIND_TURN_SHARE) as f32;
         if turn <= 0.0 {
             return (direction, speed);
         }
-        let (next_direction, next_speed) = weather.draw(epoch as i64 + 1);
+        let (next_direction, next_speed) = weather.drawn(epoch as i64 + 1);
         let w = turn * turn * (3.0 - 2.0 * turn);
         let velocity = direction * speed + (next_direction * next_speed - direction * speed) * w;
         let length = velocity.length();
@@ -609,7 +634,7 @@ impl WindField {
         let share = t / WIND_EPOCH_S - epoch;
         let flow = |epoch: f64| {
             let index = epoch as i64;
-            let (direction, speed_m_s) = weather.draw(index);
+            let (direction, speed_m_s) = weather.drawn(index);
             WindFlow {
                 direction,
                 speed_m_s,
@@ -745,6 +770,14 @@ pub struct WindFrame {
 }
 
 impl WindWeather {
+    /// [`Self::draw`], from the cache when `epoch` is in it.
+    fn drawn(&self, epoch: i64) -> (Vec3, f32) {
+        match epoch.checked_sub(self.first_epoch) {
+            Some(k) if (0..DRAWS_CACHED as i64).contains(&k) => self.draws[k as usize],
+            _ => self.draw(epoch),
+        }
+    }
+
     /// The prevailing wind of one epoch: a compass bin drawn by the rose's weights, a
     /// direction within that bin, and the bin's speed give or take a quarter. Returns the unit
     /// direction the wind blows toward and its speed.
@@ -808,12 +841,23 @@ fn finite_or_zero(v: f64) -> f64 {
     }
 }
 
+const HASH_X: u64 = 0x9e37_79b9_7f4a_7c15;
+const HASH_Z: u64 = 0xc2b2_ae3d_27d4_eb4f;
+const HASH_T: u64 = 0x1656_67b1_9e37_79f9;
+
 /// Mixes a lattice point into 64 well-spread bits (SplitMix64 finaliser).
+#[cfg(test)]
 fn hash(key: u64, x: i64, z: i64, t: i64) -> u64 {
-    let mut h = key
-        ^ (x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ (z as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
-        ^ (t as u64).wrapping_mul(0x1656_67b1_9e37_79f9);
+    finalise(
+        key ^ (x as u64).wrapping_mul(HASH_X)
+            ^ (z as u64).wrapping_mul(HASH_Z)
+            ^ (t as u64).wrapping_mul(HASH_T),
+    )
+}
+
+/// The SplitMix64 finaliser.
+#[inline]
+fn finalise(mut h: u64) -> u64 {
     h ^= h >> 30;
     h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     h ^= h >> 27;
@@ -830,18 +874,18 @@ fn value_noise(key: u64, x: f64, z: f64, t: f64) -> (f32, f32) {
         smooth((t - t0) as f32),
     );
     let (ix, iz, it) = (x0 as i64, z0 as i64, t0 as i64);
+    // `hash` mixes each axis by its own product, so the corners share six of them.
+    let axis = |i: i64, m: u64| {
+        [
+            (i as u64).wrapping_mul(m),
+            (i.wrapping_add(1) as u64).wrapping_mul(m),
+        ]
+    };
+    let (hx, hz, ht) = (axis(ix, HASH_X), axis(iz, HASH_Z), axis(it, HASH_T));
     let mut a = [0.0f32; 8];
     let mut b = [0.0f32; 8];
     for corner in 0..8usize {
-        let dx = (corner & 1) as i64;
-        let dz = ((corner >> 1) & 1) as i64;
-        let dt = ((corner >> 2) & 1) as i64;
-        let h = hash(
-            key,
-            ix.wrapping_add(dx),
-            iz.wrapping_add(dz),
-            it.wrapping_add(dt),
-        );
+        let h = finalise(key ^ hx[corner & 1] ^ hz[(corner >> 1) & 1] ^ ht[(corner >> 2) & 1]);
         a[corner] = unit(h as u32);
         b[corner] = unit((h >> 32) as u32);
     }
@@ -954,6 +998,42 @@ mod tests {
         assert_eq!(field.gust_boost(), 0.0);
         field.set_gust_boost(-2.0);
         assert_eq!(field.sample(at(3.0, 4.0), 50.0, 2.0), calm);
+    }
+
+    #[test]
+    fn noise_corners_are_the_lattice_hash() {
+        // value_noise shares each axis's product between corners; it must be `hash` exactly.
+        for k in 0..500i64 {
+            let (x, z, t) = (
+                k as f64 * 0.37 - 90.0,
+                k as f64 * -1.13 + 7.0,
+                k as f64 * 0.05,
+            );
+            let key = (k as u64).wrapping_mul(0x9e37_79b9);
+            let (x0, z0, t0) = (x.floor(), z.floor(), t.floor());
+            let (fx, fz, ft) = (
+                smooth((x - x0) as f32),
+                smooth((z - z0) as f32),
+                smooth((t - t0) as f32),
+            );
+            let (mut a, mut b) = ([0.0f32; 8], [0.0f32; 8]);
+            for corner in 0..8usize {
+                let h = hash(
+                    key,
+                    x0 as i64 + (corner & 1) as i64,
+                    z0 as i64 + ((corner >> 1) & 1) as i64,
+                    t0 as i64 + ((corner >> 2) & 1) as i64,
+                );
+                a[corner] = unit(h as u32);
+                b[corner] = unit((h >> 32) as u32);
+            }
+            let want = (trilerp(&a, fx, fz, ft), trilerp(&b, fx, fz, ft));
+            let got = value_noise(key, x, z, t);
+            assert_eq!(
+                (got.0.to_bits(), got.1.to_bits()),
+                (want.0.to_bits(), want.1.to_bits())
+            );
+        }
     }
 
     #[test]
