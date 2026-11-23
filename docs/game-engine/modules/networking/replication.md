@@ -481,6 +481,10 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Replay file under loss (J12, REPL-38).** The replay file is the same with no clients and with clients on clean links; with lossy clients it is equal only up to net-id renaming under loss, because the recorder writes the server's net ids and an index is reused only after every client acks its `Despawn`. REPL-38 gives the recorder ids of its own.
 
+**Done (replay playback role, REPL-27, review).** `NetRole::ReplayPlayback` runs a connectionless client that plays a replay file one recorded tick per kernel tick, with open, seek, pause and resume behind `ReplicationPlugin::player()`, and needs no transport.
+
+**Done (replication tooling follow-ups, REPL-37, review).** `client_stats` and `repl_bandwidth` report the top 20 entities by snapshot bytes, and under `tools` `repl_last_verdict` returns the last relevancy policy verdict per client and entity. `bench_repl_16x60` shows no measurable cost from the always-on accounting (REPL-11's N1).
+
 **Still to do.** Everything else in this module: templates as baselines (REPL-19), the event-path rewrite (REPL-20), the client history arenas, change events and allocation gate (REPL-23), the replay playback role (REPL-27), finishing the replay on shutdown (REPL-30), the paced mass enter (REPL-31), the P6 and P7 work, custom conditions (REPL-17), and stable ids for level-placed entities (REPL-18).
 
 ## Purpose and scope
