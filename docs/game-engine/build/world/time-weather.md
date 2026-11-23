@@ -26,6 +26,8 @@
   both inside the grid.
 - Weather-driven `WindField` (WTHR-05, done): a prevailing wind drawn from the climate's wind
   rose each six game hours, scaled per region by the weather, cross-faded between epochs; pure.
+  WTHR-13 (review) caches the epoch draws in `follow` and hoists the noise's hash products: a
+  following query about 108 ns and a batch of 1,024 about 0.11 ms, bit-identical.
 - `SurfaceWetness` (WTHR-07, done): per-region wetness, puddles, snow depth and mud that build
   up under the grid's weather and dry under sun, wind and warmth; a pure `WetnessModel::step`.
 - `EnvSurface` (WTHR-08, done): eleven `env_*` tools over a host's sessions behind the `tools`
@@ -1043,15 +1045,90 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-12 | todo |
+| P4 | S | WTHR-12 | review |
 
-**Scope.** Filed by WTHR-12: a `WindField` that follows the weather samples in about 163 ns a
-query and 0.16 ms for 1,024 on the cloud container, against 80 ns (hard 200 ns) and 0.05 ms
-(hard 0.12 ms). Make `sample_batch` share the epoch draws and region lookups across a batch
-(one draw per epoch, not per query) and trim `sample`, keeping every result bit-identical to
-today's; measure on the reference runner.
+**Goal.** Bring `bench_wind_batch` under its 0.12 ms hard limit, and `bench_wind_one` closer to
+its 80 ns target, for a `WindField` that follows the weather, with every result bit-identical
+to today's. WTHR-12 measured about 163 ns a query and 0.16 ms for 1,024 on the cloud container,
+against 80 ns (hard 200 ns) and 0.05 ms (hard 0.12 ms). If the hard limit cannot be met without
+changing results, restate the budget with the measurements that show why; a bound is never
+loosened only to pass.
+
+**Read first.** [time-weather.md](../../modules/world/time-weather.md) (wind, budgets);
+`euc_weather/src/lib.rs` (`WindField::sample`, `follow`, `WindWeather::draw`, `value_noise`);
+`euc_weather/tests/bench.rs`; ENV-13's `WindField::frame` and `sample_in`, which must stay
+bit for bit with `sample`.
+
+**Change.** Find where a following sample's time goes, then:
+- Draw the wind rose once per epoch, not once per query: `follow` caches the draws of the
+  epochs around the grid's time (the one before, this one and the two after), and `sample`,
+  `prevailing` and `frame` read the cache, drawing only for an epoch outside it. A cached draw
+  is the same `draw(epoch)` call made earlier, so its bits are the same.
+- Hoist the lattice hash's per-axis products out of `value_noise`'s eight corners: each corner
+  shares six of them, and `key ^ x·Kx ^ z·Kz ^ t·Kt` then one SplitMix finaliser is the same
+  hash as before.
+
+**API.** No public change. `WindWeather` (private) gains the cached draws and the epoch they
+start at.
+
+**Steps.** Profile the batch bench (callgrind), write a test that pins today's sample bits
+before changing anything, cache the draws, hoist the hash products, measure before and after.
+
+**Tests.**
+- `wind_samples_keep_their_bits` (`tests/wind.rs`): a digest of a following field's samples
+  from two epochs back to three ahead (turns and epochs outside the cache included), of the
+  plain field, of `sample_batch` and of `prevailing`, pinned to the value the code before this
+  WP computes.
+- `noise_corners_are_the_lattice_hash` (unit): `value_noise`'s corner hashes equal the old
+  per-corner `hash`.
+- ENV-13's `a_frame_evaluates_to_the_same_bits_as_sample` still passes with `frame` on the
+  cache.
+
+**Settings.** None (there are no wind settings).
+
+**Done when.** The digest test passes unchanged; the batch bench is under its hard limit on
+the cloud container; the measurements are recorded here.
+
+**Review.** That results are bit-identical, including for times far from the grid's (the
+cache falls back to drawing); the measurements on the reference runner.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (budgets).
+
+**Built (review).** In `euc_weather/src/lib.rs`, as under **Change**, plus the two tests.
+Provisional on: nothing (WTHR-12's benches are in review; this changes no bench). Choices made
+here:
+- **Where the time went.** Callgrind on the batch bench before the change: most of a following
+  query was the wind rose draw (`HashRng`, soft `sin` and `cos`) made afresh for every query,
+  and the eight corner hashes of each of the two noise lookups. After it: `value_noise` 44 % of
+  instructions, libm `floor` 16 %, `sample` 15 %, `flow` 14 %.
+- **A cache filled by `follow`, not shared inside `sample_batch`.** `follow` already runs once
+  a tick with the grid's time, so the draws are made there and every reader (one query,
+  a batch, `prevailing`, ENV-13's `frame`) gets them; sampling stays pure, with no hidden
+  state that changes as it is read. Four epochs cover the batch's query times and a turn into
+  the next epoch; any other epoch is drawn as before.
+- **Bits kept, not traded.** A cheaper noise (fewer corners or a cheaper hash) would reach the
+  0.05 ms target but changes every wind sample and ENV-13's GPU evaluation with it, so it is
+  not done here.
+- **An inline `floor` was tried and dropped.** Libm's `floor` is a call at x86-64's baseline
+  (no SSE4.1); an exact inline replacement showed no gain the container's noise could
+  separate.
+- **The budget is not restated.** The hard limit is met; the target is not.
+
+Measured on the cloud container (4 cores, release, one test thread, medians of 15, three runs
+each, before → after): wind one 159–163 ns → 108 ns; wind batch 0.162–0.166 ms → 0.109–0.112
+ms. One run during other build activity measured 0.137 ms. These are not the reference runner's
+numbers.
+
+Still open:
+- `bench_wind_batch` (about 0.11 ms) is under its 0.12 ms hard limit with little margin and
+  over its 0.05 ms target; `bench_wind_one` (108 ns) is over its 80 ns target. Reaching the
+  targets needs a cheaper noise, which changes results.
+- Person check: a run on the reference runner to fill `samples` in
+  `verify/baselines/reference/euc_weather.json` (baselines are a protected area; not written).
+- Person check: whether to keep the 0.05 ms and 80 ns targets, or file a WP for a cheaper
+  wind noise (CPU and ENV-13's GPU pass together, with new goldens).
+- Person check: `docs/game-engine/build/rendering/environment.md` still quotes
+  `bench_wind_one`'s 160 ns (environment's doc; not changed here).
 
 ## Module rules for implementers
 
