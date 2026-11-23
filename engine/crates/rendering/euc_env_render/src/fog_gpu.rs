@@ -28,8 +28,8 @@ use euc_renderer::{
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, BlendMode, Buffer,
     BufferDesc, BufferUsage, ColorTarget, ComputePipelineDesc, Device, Format,
-    GraphicsPipelineDesc, PipelineDesc, PipelineHandle, ShaderStages, StorageAccess, Texture, TextureDesc, TextureDimension, TextureUsage,
-    ViewDimension,
+    GraphicsPipelineDesc, PipelineDesc, PipelineHandle, ShaderStages, StorageAccess, Texture,
+    TextureDesc, TextureDimension, TextureUsage, ViewDimension,
 };
 
 use euc_materials::VolumeStage;

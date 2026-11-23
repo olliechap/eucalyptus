@@ -41,15 +41,15 @@ use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, PassKind,
-    PrepareContext, FORWARD_FOG, FORWARD_FOG_VOLUME,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
-    ViewId, ViewKind, GBUFFER_DEPTH, SCENE_HDR,
+    PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    TextureWrite, UseKind, View, ViewId, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH,
+    SCENE_HDR,
 };
 use euc_rhi::{
-    AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, Device,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, ShaderStages, StoreOp,
-    Texture, TextureState, TimestampPool,
+    AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
+    ColorTarget, ComputePassDesc, Device, GraphicsPipelineDesc, LoadOp, PipelineDesc,
+    PipelineHandle, Readback, ShaderStages, StoreOp, Texture, TextureState, TimestampPool,
 };
 
 use crate::atmosphere::{eye_altitude_km, eye_radius_km, AtmosphereSky, SkyInputs, SkyViewFrame};
@@ -1554,8 +1554,7 @@ impl EnvironmentFeature {
                         tile_px: FOG_TILE_PX,
                         far_m: grid.far_m,
                     };
-                    ctx.device
-                        .write_buffer(forward, 0, &published.to_bytes())?;
+                    ctx.device.write_buffer(forward, 0, &published.to_bytes())?;
                     Ok(FogView {
                         forward,
                         grid,

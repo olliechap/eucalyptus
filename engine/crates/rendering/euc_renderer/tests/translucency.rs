@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex};
 use euc_renderer::forward_light::twin::fog_apply;
 use euc_renderer::translucency::{SortItem, DEFAULT_OPTIONS};
 use euc_renderer::{
-    ForwardFog, ForwardLight, FORWARD_FOG, FORWARD_FOG_VOLUME, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams, MeshData,
-    RenderError, RenderFeature, Renderer, RendererDesc, ResourceUse, SortView, TranslucentItem,
-    TranslucentLayer, UseKind, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN, GBUFFER_DEPTH,
-    MATERIAL_FLAG_TRANSLUCENT, MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH, TRANSLUCENT_QUEUE,
+    ForwardFog, ForwardLight, InsertionPoint, InstanceDesc, InstanceId, Mat4, MaterialParams,
+    MeshData, RenderError, RenderFeature, Renderer, RendererDesc, ResourceUse, SortView,
+    TranslucentItem, TranslucentLayer, UseKind, View, ViewId, FLAG_CAST_SHADOW, FLAG_HIDDEN,
+    FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, MATERIAL_FLAG_TRANSLUCENT,
+    MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_DEPTH, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::Device;
 
@@ -1205,7 +1206,10 @@ fn glass_takes_the_fog_in_front_of_it() {
             _ => false,
         })
         .count();
-    assert!(differs >= 300, "{differs} fogged pixels differ from the plain twin");
+    assert!(
+        differs >= 300,
+        "{differs} fogged pixels differ from the plain twin"
+    );
     // A fog that lets everything through and adds nothing draws the image without fog, bit
     // for bit: the fog part bound to nothing is the old shading.
     *fog.lock().unwrap() = Some([0.0, 0.0, 0.0, 1.0]);

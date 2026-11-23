@@ -23,9 +23,9 @@ use euc_materials::{
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::forward_light::twin::fog_apply;
 use euc_renderer::{
-    BuildContext, ForwardFog, ForwardFogReads, ForwardLightReads, InsertionPoint, MaterialId, PassKind, PrepareContext,
-    RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewKind,
-    FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, SCENE_HDR,
+    BuildContext, ForwardFog, ForwardFogReads, ForwardLightReads, InsertionPoint, MaterialId,
+    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
+    UseKind, View, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc,

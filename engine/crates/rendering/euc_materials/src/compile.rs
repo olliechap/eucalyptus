@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use euc_renderer::shaders::{
-    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL, VIS_RESOLVE_WGSL,
+    FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, SCENE_WGSL, TRANSLUCENT_WGSL, VIEW_WGSL, VIS_FETCH_WGSL,
+    VIS_RESOLVE_WGSL,
 };
 use euc_renderer::GBUFFER_MODEL_WGSL;
 use euc_rhi::ContentHash;
