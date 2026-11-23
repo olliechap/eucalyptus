@@ -1396,7 +1396,7 @@ fn a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged() {
     // The last row, `Hit(3)`, no longer decodes.
     let at = good.rfind("Some(").expect("a row");
     let mut bad = good.clone();
-    bad.insert_str(at + "Some(\"".len(), "!");
+    bad.insert(at + "Some(\"".len(), '!');
     assert_ne!(bad, good);
 
     let mut target = World::new(WorldDesc::default());
@@ -1414,7 +1414,7 @@ fn a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged() {
     let column = good_column(&world);
     let at = column.rfind("Some(").unwrap();
     let mut bad_column = column.clone();
-    bad_column.insert_str(at + "Some(\"".len(), "!");
+    bad_column.insert(at + "Some(\"".len(), '!');
     assert!(target.restore_column::<Hit>(&bad_column).is_err());
     assert_eq!(target.snapshot_ron().unwrap(), before, "restore_column");
 
