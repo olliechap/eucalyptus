@@ -1863,19 +1863,153 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-24 | todo |
+| P4 | M | GEOM-24 | review |
 
-**Scope.** Split from GEOM-24. Over a band past an instance's impostor distance both its mesh and
-its impostor are drawn with complementary screen-door thresholds, so the switch does not pop:
-the cull keeps an instance in the band in both paths with its fade (the hand-over run's entry
-and the mesh's draw entry); the impostor fetch takes the fade as the placement's opacity; every
-mesh path (the renderer's G-buffer, depth and shadow pipelines, the materials' generated
-stages, the visibility buffer's id raster) discards by the complementary threshold. Needs a
-per-instance fade word the renderer's draw-list contract can carry (spare bits of
-`slot | lod << 28`, or a per-view fade buffer), the band's width as a setting
-(`geo.imposter_fade_m`), and the same test as GEOM-24 with no gap, no double draw outside the
-band and coverage summing to one inside it.
+**Goal.** An instance that switches to its impostor (GEOM-24) does not pop: over a band of
+`geo.imposter_fade_m` past its impostor distance, a main view draws both its mesh and its
+impostor, each keeping the pixels the other drops, with the impostor's share growing across the
+band. Coverage sums to exactly one on every pixel, nothing is drawn twice, and outside the band
+nothing changes.
 
-**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters);
-[renderer](../../modules/rendering/renderer.md) (the draw lists);
-[materials](../../modules/rendering/materials-shaders.md) (generated stages).
+**Split.** The outline also named the shadow pipelines and the visibility buffer's id raster.
+Both are left out here and filed as **GEOM-26** (outline, below): a fade in shadow views needs a
+fragment stage in the renderer's depth-only shadow pipelines (today they have none, so every
+caster would lose early depth), and the visibility buffer's records and id raster (renderer,
+geometry and materials) are a second set of encodings. In both, the switch stays GEOM-24's hard
+switch at the impostor distance. This WP is the deferred G-buffer path, which is what a player
+sees fade.
+
+**Read first.** Module spec: Imposters. GEOM-24 above (its Steps and Built paragraph).
+`euc_geometry/src/culling.rs` (`CULL_MAIN_WGSL`, `hand_over`, `CullParams.eye`),
+`impostor.rs` (`IMPOSTOR_FETCH_SCENE_WGSL`, `door`, `faded_out`), `instancing.rs` (the batch
+sort's read of the visible list); `euc_renderer/src/shaders.rs` (`SCENE_WGSL`, `GBUFFER_WGSL`:
+the visible list's `slot | lod << 28`); `euc_materials/src/shader.rs` (`MATERIAL_RASTER_WGSL`,
+`MATERIAL_GBUFFER_WGSL`). Materials spec on module hashes and the PSO cache.
+
+**Change.**
+- `euc_renderer/src/shaders.rs`: the draw entry helpers and the screen door in `SCENE_WGSL`;
+  `GBUFFER_WGSL` decodes entries through them and `fs_gbuffer` drops the impostor's pixels.
+- `euc_materials/src/shader.rs`: the generated stages decode entries through the helpers and
+  `mat_pixel` drops the impostor's pixels.
+- `euc_geometry/src/culling.rs`: the band in the cull, `geo.imposter_fade_m`;
+  `impostor.rs`: the fetch reads the share from the hand-over word, `door` is the shared one;
+  `instancing.rs`: the sort reads slots through the helper.
+- `euc_geometry/tests/impostor.rs`: the tests below. `geometry.settings.ron`: the setting.
+
+**API.**
+
+```rust
+// euc_renderer::shaders (WGSL in SCENE_WGSL)
+//   const DRAW_FADE: u32 = 0x80000000u;
+//   fn draw_slot(entry: u32) -> u32;  fn draw_lod(entry: u32) -> u32;
+//   fn draw_fade(entry: u32) -> u32;  // 0, or the impostor's share in sixteenths (1..=15)
+//   fn screen_door(pixel: vec2<f32>) -> f32;
+//   fn mesh_faded_out(pixel: vec2<f32>, fade: u32) -> bool;
+pub const DRAW_FADE: u32 = 0x8000_0000;
+pub const DRAW_FADE_MAX_SLOT: u32 = (1 << 24) - 1;
+pub fn draw_entry(slot: u32, lod: u32, fade: u32) -> u32;
+// euc_geometry::instancing
+impl InstanceCullData { pub fn fade(&self, distance: f32, band_m: f32) -> u32; }
+// euc_geometry::culling
+pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
+```
+
+**Steps.**
+1. A draw entry is `slot | lod << 28`, or, for an instance in its fade band, `slot | fade << 24 |
+   lod << 28 | DRAW_FADE` with a 24-bit slot and `fade` the impostor's share in sixteenths
+   (1 to 15). Bit 31 was never set (LODs and the culled lists' `lod + 4` fit three bits), so
+   every existing entry reads the same. An instance past slot 2^24 - 1 does not fade.
+2. `SCENE_WGSL` gains the helpers and `screen_door` (the impostor's per-pixel threshold, moved
+   here so both sides use one function). A mesh pixel is dropped when `screen_door < fade / 16`;
+   the impostor's is dropped when `screen_door >= fade / 16`, its existing opacity test.
+3. The cull, in a main perspective view without the visibility buffer and with the band above
+   0 (`CullParams.eye.w`): an instance between its impostor distance `d` and `d + band` whose
+   geometry has an impostor is tested against last frame's HZB once, handed over with its
+   share in the hand-over word, and drawn as a mesh with the same share in its draw entry,
+   counted in both `impostors` and `visible`. The share is `1 + floor(15 t)` at `t` of the way
+   across the band. Shadow views and the `visbuffer` variant keep GEOM-24's switch at `d`.
+4. The impostor fetch decodes the slot and turns the share into the placement's opacity
+   (`fade / 16`, 1 for a plain hand-over); `fs_impostor` already drops by it.
+5. The renderer's G-buffer vertex stages and the materials' generated stages read the slot,
+   LOD and share through the helpers and pass the share to the fragment in the flat `ids.y`
+   (`lod | fade << 8`); `fs_gbuffer` and `mat_pixel` drop the impostor's pixels, and the
+   G-buffer id keeps writing `lod` alone. `CpuInstancing`'s sort reads slots with `draw_slot`.
+6. `geo.imposter_fade_m` (new, live, default 8 m): the band's width; 0 is GEOM-24's hard switch.
+
+**Tests** (lavapipe; numbers).
+- `tests/impostor.rs` `instances_cross_fade_over_the_band`: GEOM-24's row of slabs with an 8 m
+  band: the cull draws as meshes exactly the instances the CPU twin says (`draws_mesh`, or in
+  the band) and hands over exactly its impostors, the band's counted in both;
+  `geo.imposter_fade_m` 0 gives GEOM-24's counts. Then one large slab, its mesh red and its
+  impostor grey, 1, 4 and 7 m into the band: every pixel both its mesh alone and its impostor
+  alone cover is covered by the cross-fade (no gap), every red pixel is the mesh's, and the
+  mesh's share of those pixels is `1 - fade / 16` within 0.08, falling across the band.
+- GEOM-24's tests run with the band at 0 and keep their exact counts and images: the hard
+  switch is unchanged. Foliage's twin (`euc_terrain_render`) counts the hard switch, so its
+  test sets the band to 0.
+- Unit: `draw_entry` round-trips through the WGSL helpers' Rust twins; `fade` is 0 outside the
+  band and 1..=15 inside it, rising with distance.
+
+**Settings.** `geo.imposter_fade_m` (new, live, default 8 m).
+
+**Done when.** `cargo test -p euc_geometry -p euc_renderer -p euc_materials`,
+`cargo test -p euc_terrain_render -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** Every existing draw entry reads the same; no pixel of a fading instance is drawn by
+both paths or by neither; no CPU work per instance per frame. `SCENE_WGSL` changes, so every
+material module's hash changes: cooked PSO payloads must be cooked again.
+
+**Built (review).** As the Steps above. Measured on lavapipe: the row with an 8 m band draws 12
+meshes and 15 impostors with 3 in both, exactly the CPU twin. One slab 1, 4 and 7 m into the band
+(fade 2, 8 and 14) leaves no gap on any of the 780 to 1,100 pixels both its mesh alone and its
+impostor alone cover. The mesh keeps 0.875, 0.498 and 0.123 of those pixels, against 0.875, 0.500
+and 0.125 wanted. Provisional on: GEOM-24 (review).
+- **The fade rides in bit 31 of the draw entry**, with a 4-bit share in bits 24 to 27 and a 24-bit
+  slot. No buffer, binding or varying is added: the share reaches the fragment in the flat
+  `ids.y` above the LOD. No existing entry ever set bit 31, so every existing entry decodes the
+  same. An instance past slot 16,777,215 does not fade: it keeps the hard switch.
+- **One screen door for both sides.** The impostor's existing per-pixel threshold moved into
+  `SCENE_WGSL` as `screen_door`. The mesh drops exactly the pixels the impostor keeps at the same
+  share, so the two cover a pixel once between them, not "about once".
+- **Sixteen steps.** Four bits give a share in sixteenths. Over an 8 m band that is a step every
+  half metre, and a step changes only which pixels are kept.
+- **One HZB test for both paths.** A band instance is tested once and handed over before the mesh
+  is drawn, so it never reaches the late pass. The mesh and its impostor are kept or culled
+  together.
+- **Metres, not a share of the distance** (`geo.imposter_fade_m`, default 8 m, 0 for the hard
+  switch), as the outline named it. A proportional band is a possible follow-up if far foliage
+  wants a wider band.
+- **Split: shadows and the visibility buffer keep the hard switch** (GEOM-26). Fading shadows
+  needs a fragment stage in the depth-only shadow pipelines. Fading in `visbuffer` needs a second
+  set of encodings in its records and id raster.
+- **Foliage's test pins the band to 0**: its twin counts each instance exactly once. Its
+  instances fade in play like any other.
+
+Still open:
+- **Every material module's hash changes** (`SCENE_WGSL`, `MATERIAL_RASTER_WGSL` and
+  `MATERIAL_GBUFFER_WGSL` changed), so cooked PSO payloads must be cooked again.
+- GEOM-26 (shadows and the visibility buffer).
+- A shadow view over the foliage block still crashes lavapipe. The cause was not found here, and
+  the ignored test stays ignored.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+
+Person check:
+- Watch the cross-fade on real GPU hardware with TAA on: a fixed screen door can shimmer under
+  TAA jitter. Check whether 8 m suits real content.
+- A run of `tests/impostor.rs` on real GPU hardware. No golden is added.
+
+### GEOM-26 Cross-fade in shadow views and the visibility buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GEOM-25 | todo |
+
+**Scope.** Split from GEOM-25. The mesh and impostor cross-fade where GEOM-25 keeps the hard
+switch: shadow views (a fragment stage with the screen door in the renderer's shadow pipelines,
+used only by the draw bins that hold fading entries so other casters keep early depth, and the
+materials' masked shadow stage) and the `visbuffer` pipeline (the fade in the cull's and the
+meshlet cull's records and a screen door in the id raster). Test: GEOM-25's coverage test in a
+shadow map and under `visbuffer`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
+

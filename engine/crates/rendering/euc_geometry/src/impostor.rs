@@ -716,7 +716,10 @@ fn quat_from_basis(m: mat3x3<f32>) -> vec4<f32> {
 }
 
 fn fetch_placement(i: u32) -> Placement {
-    let slot = handover[i];
+    // A slot, or a fading instance's draw entry with the impostor's share (GEOM-25).
+    let word = handover[i];
+    let slot = draw_slot(word);
+    let fade = draw_fade(word);
     let r0 = transforms[slot * 3u];
     let r1 = transforms[slot * 3u + 1u];
     let r2 = transforms[slot * 3u + 2u];
@@ -730,7 +733,7 @@ fn fetch_placement(i: u32) -> Placement {
     let q = quat_from_basis(mat3x3<f32>(c0 / s.x, c1 / s.y, c2 / s.z));
     let centre = affine_point(r0, r1, r2, imp.bounds.xyz);
     let radius = imp.bounds.w * max(abs(s.x), max(s.y, s.z));
-    return Placement(centre, radius, q, s, 1.0);
+    return Placement(centre, radius, q, s, select(1.0, f32(fade) / 16.0, fade != 0u));
 }
 "#;
 
@@ -875,9 +878,10 @@ fn read_frame(f: vec2<f32>, o: vec3<f32>, r: vec3<f32>, lod: f32) -> FrameHit {
     return hit;
 }
 
-// A screen-door threshold in 0..1 for the pixel.
+// A screen-door threshold in 0..1 for the pixel: the scene's, so a cross-fading mesh keeps
+// exactly the pixels this drops (GEOM-25).
 fn door(pixel: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(floor(pixel), vec2<f32>(0.06711056, 0.00583715))));
+    return screen_door(pixel);
 }
 
 struct ImpGBuffer {

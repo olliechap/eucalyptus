@@ -87,7 +87,7 @@ fn locate(i: u32) -> vec2<u32> {
 }
 
 fn key_of(word: u32) -> u32 {
-    let g = instance_info[word & SLOT_MASK].x;
+    let g = instance_info[draw_slot(word)].x;
     return min(g, bp.keys / 4u - 1u) * 4u + ((word >> 28u) & 3u);
 }
 
@@ -375,6 +375,21 @@ impl InstanceCullData {
         self.in_range(distance)
             && self.imposter_distance > 0.0
             && distance >= self.imposter_distance
+    }
+
+    /// The impostor's share of the instance's pixels, in sixteenths, in a main perspective view
+    /// `distance` metres away with a cross-fade band of `band_m` (GEOM-25): 1..=15 from the
+    /// impostor distance to `band_m` past it, rising with distance, where the mesh is drawn as
+    /// well as the impostor; 0 everywhere else. The CPU twin of the cull's `band_fade`.
+    pub fn fade(&self, distance: f32, band_m: f32) -> u32 {
+        if band_m.is_nan() || band_m <= 0.0 || !self.draws_impostor(distance) {
+            return 0;
+        }
+        let past = distance - self.imposter_distance;
+        if past >= band_m {
+            return 0;
+        }
+        (1 + (past / band_m * 15.0) as u32).min(15)
     }
 
     /// Whether a main perspective view `distance` metres away draws the instance as its mesh:
@@ -779,6 +794,24 @@ mod tests {
         assert!(InstanceCullData::new(-20.0, 0.0).check().is_err());
         assert!(InstanceCullData::new(0.0, f32::NAN).check().is_err());
         assert!(InstanceCullData::new(0.0, -1.0).check().is_err());
+    }
+
+    #[test]
+    fn the_fade_rises_across_the_band_and_is_zero_outside_it() {
+        let data = InstanceCullData::new(0.0, 500.0).with_impostor(100.0);
+        assert_eq!(data.fade(99.9, 8.0), 0);
+        assert_eq!(data.fade(100.0, 8.0), 1);
+        assert_eq!(data.fade(107.99, 8.0), 15);
+        assert_eq!(data.fade(108.0, 8.0), 0);
+        assert_eq!(data.fade(104.0, 0.0), 0);
+        assert_eq!(data.fade(600.0, 8.0), 0);
+        let mut last = 0;
+        for i in 0..80 {
+            let f = data.fade(100.0 + i as f32 * 0.1, 8.0);
+            assert!((1..=15).contains(&f) && f >= last);
+            last = f;
+        }
+        assert_eq!(InstanceCullData::new(0.0, 500.0).fade(104.0, 8.0), 0);
     }
 
     #[test]
