@@ -19,6 +19,7 @@ mod contour;
 mod detail;
 mod heightgrid;
 mod ladders;
+mod lanes;
 mod links;
 #[cfg(feature = "physics")]
 mod physics;
@@ -38,6 +39,9 @@ use euc_nav::{
 pub use agent_surface::NavSurface;
 pub use cache::{AreaMarkId, ObstacleId, RebuildBudget, TileCache, TILE_REBUILD_COST_MS};
 pub use heightgrid::HeightGrid;
+pub use lanes::{
+    cook_lane_chunks, JunctionArmInput, JunctionInput, LaneCellInput, LaneRunInput, LaneTravel,
+};
 #[cfg(feature = "physics")]
 pub use physics::PhysicsSource;
 pub use source::NavGeometrySource;
