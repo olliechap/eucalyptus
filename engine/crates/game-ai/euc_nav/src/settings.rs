@@ -126,3 +126,136 @@ impl NavSettings {
         out
     }
 }
+
+/// The lane graph's settings (NAV-06): routing costs, the lane cook, and the pure-pursuit
+/// follower.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaneSettings {
+    /// `nav.lane_lookahead_s`: the follower looks this many seconds of travel ahead.
+    pub lookahead_s: f32,
+    /// `nav.lane_lookahead_min_m`: and never less than this.
+    pub lookahead_min_m: f32,
+    /// `nav.lane_junction_penalty_s`: seconds a route pays for each junction it crosses.
+    pub junction_penalty_s: f32,
+    /// `nav.lane_change_length_m`: distance a lane change blends over.
+    pub change_length_m: f32,
+    /// `nav.lane_change_penalty_s`: seconds a route pays for each lane change.
+    pub change_penalty_s: f32,
+    /// `nav.lane_stop_decel_mps2`: the deceleration the advised speed plans for.
+    pub stop_decel_mps2: f32,
+    /// `nav.lane_lateral_accel_mps2`: the sideways acceleration the advised speed allows on
+    /// curves.
+    pub lateral_accel_mps2: f32,
+    /// `nav.lane_connector_step_m`: the cook samples junction curves this often.
+    pub connector_step_m: f32,
+    /// `nav.lane_u_turns`: the cook joins an arm's incoming lanes to its own outgoing lanes.
+    pub u_turns: bool,
+}
+
+impl Default for LaneSettings {
+    fn default() -> Self {
+        Self {
+            lookahead_s: 0.8,
+            lookahead_min_m: 4.0,
+            junction_penalty_s: 2.0,
+            change_length_m: 20.0,
+            change_penalty_s: 1.0,
+            stop_decel_mps2: 3.0,
+            lateral_accel_mps2: 3.0,
+            connector_step_m: 1.0,
+            u_turns: false,
+        }
+    }
+}
+
+impl LaneSettings {
+    /// Reads the settings from resolved values, keeping each default where a value is missing
+    /// or out of its declared range.
+    pub fn from_values(values: &Values) -> Self {
+        let num = |key: &str, lo: f64, hi: f64| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|v| v.is_finite() && *v >= lo && *v <= hi)
+                .map(|v| v as f32)
+        };
+        let mut out = Self::default();
+        for (key, lo, hi, slot) in [
+            ("nav.lane_lookahead_s", 0.1, 5.0, &mut out.lookahead_s),
+            (
+                "nav.lane_lookahead_min_m",
+                0.5,
+                50.0,
+                &mut out.lookahead_min_m,
+            ),
+            (
+                "nav.lane_junction_penalty_s",
+                0.0,
+                60.0,
+                &mut out.junction_penalty_s,
+            ),
+            (
+                "nav.lane_change_length_m",
+                5.0,
+                200.0,
+                &mut out.change_length_m,
+            ),
+            (
+                "nav.lane_change_penalty_s",
+                0.0,
+                60.0,
+                &mut out.change_penalty_s,
+            ),
+            (
+                "nav.lane_stop_decel_mps2",
+                0.5,
+                10.0,
+                &mut out.stop_decel_mps2,
+            ),
+            (
+                "nav.lane_lateral_accel_mps2",
+                0.5,
+                10.0,
+                &mut out.lateral_accel_mps2,
+            ),
+            (
+                "nav.lane_connector_step_m",
+                0.25,
+                10.0,
+                &mut out.connector_step_m,
+            ),
+        ] {
+            if let Some(v) = num(key, lo, hi) {
+                *slot = v;
+            }
+        }
+        if let Some(v) = values
+            .get("nav.lane_u_turns")
+            .and_then(SettingValue::as_bool)
+        {
+            out.u_turns = v;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod lane_settings_tests {
+    use super::*;
+
+    #[test]
+    fn lane_settings_read_their_keys_and_keep_defaults_out_of_range() {
+        let mut values = Values::default();
+        values.set("nav.lane_lookahead_s", SettingValue::Float(1.2));
+        values.set("nav.lane_change_length_m", SettingValue::Float(1.0));
+        values.set("nav.lane_u_turns", SettingValue::Bool(true));
+        let s = LaneSettings::from_values(&values);
+        assert_eq!(s.lookahead_s, 1.2);
+        assert_eq!(s.change_length_m, 20.0);
+        assert!(s.u_turns);
+        assert_eq!(
+            LaneSettings::from_values(&Values::default()),
+            LaneSettings::default()
+        );
+    }
+}
