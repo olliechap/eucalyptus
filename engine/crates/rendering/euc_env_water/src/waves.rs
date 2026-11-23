@@ -1,6 +1,7 @@
 //! The ocean's swell: a sum of Gerstner (trochoidal) waves, drawn from a wind-sea spectrum or
-//! given by hand, evaluated in `f64` with the deterministic transcendentals of
-//! [`euc_math::det::soft`], so every machine computes the same surface bit for bit.
+//! given by hand. [`crate::kernel`] evaluates it with IEEE operations only, so every machine
+//! computes the same surface bit for bit; the direct `f64` sum ENV-02 built stays here as the
+//! reference the kernel is tested against.
 //!
 //! A Gerstner wave moves water horizontally as well as up, so the surface point above a given
 //! `(x, z)` is found by inverting the horizontal displacement with a fixed number of Newton

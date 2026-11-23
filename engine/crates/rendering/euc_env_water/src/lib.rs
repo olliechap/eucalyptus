@@ -9,15 +9,17 @@
 //! ([`OceanSettings`], [`OceanWind::from_weather`]) or given by hand, [`WaterWorld`] answering
 //! [`WaterQuery`] (height, normal, flow and depth at a point; a batch; a fast reject), the
 //! ground under the water from [`WaterBed`] (terrain implements it) and the [`Underwater`]
-//! component. Drawing the water is `euc_env_render`'s (ENV-07, ENV-08); the CPU FFT cascade
-//! that matches the drawn ocean is ENV-07's.
+//! component. The ocean is summed in `f32` lanes after an `f64` phase anchor, one point or a
+//! block of points at a time (ENV-20). Drawing the water is `euc_env_render`'s (ENV-07, ENV-08);
+//! the CPU FFT cascade that matches the drawn ocean is ENV-07's.
 //!
 //! Axes are the world's: Y is up; a body's outline and a wave's direction are on the ground
 //! plane, `x` along world X and the second coordinate along world Z.
 //!
 //! Determinism: every answer is a pure function of the world's bodies, its ocean settings and
-//! the tick. Transcendentals come from [`euc_math::det::soft`], not the platform's libm, and
-//! nothing reads a clock, so machines agree bit for bit.
+//! the tick. Nothing on a sampled path calls the platform's libm (transcendentals are the crate's
+//! own polynomials or [`euc_math::det::soft`]) and nothing reads a clock, so machines agree bit
+//! for bit.
 
 #![forbid(unsafe_code)]
 

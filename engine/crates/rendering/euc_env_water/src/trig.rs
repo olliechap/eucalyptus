@@ -1,7 +1,8 @@
 //! Sine and cosine together, from IEEE basic operations only, so they give the same bits on
 //! every platform: one argument reduction for both, and the Taylor polynomials of
-//! `euc_math::det::soft` on `[-pi/4, pi/4]`. The ocean evaluates a sine and a cosine of the
-//! same phase for every wave, which makes the shared reduction worth its own function.
+//! `euc_math::det::soft` on `[-pi/4, pi/4]`. The `f64` reference sum (ENV-02's, kept for the
+//! tests) evaluates a sine and a cosine of the same phase for every wave; the kernel
+//! (ENV-20) has its own `f32` one. `wrap_turns` reduces each wave's phase per tick.
 //!
 //! Rust neither fuses `a * b + c` into an FMA nor reassociates floating point, so the
 //! rounding trick and the Cody-Waite split below compute exactly what they say everywhere.
