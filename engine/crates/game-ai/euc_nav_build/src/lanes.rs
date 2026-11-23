@@ -327,6 +327,31 @@ fn curve(p0: Vec3, d0: Vec3, p3: Vec3, d3: Vec3, step_m: f32) -> (Vec<Vec3>, f32
     (points, min_radius(ctrl))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Turn {
+    Straight,
+    Left,
+    Right,
+}
+
+/// Which way a vehicle turns from heading `d_in` to heading `d_out`: more than 30 degrees
+/// either way is a turn, and a U-turn turns left (from the inside lanes) whichever side the
+/// traffic keeps to.
+fn turn(d_in: Vec3, d_out: Vec3) -> Turn {
+    let flat = |d: Vec3| Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
+    let (a, b) = (flat(d_in), flat(d_out));
+    let side = b.dot(right_of(a));
+    if a.dot(b) < -0.7 {
+        Turn::Left
+    } else if side > 0.5 {
+        Turn::Right
+    } else if side < -0.5 {
+        Turn::Left
+    } else {
+        Turn::Straight
+    }
+}
+
 /// Every lane, world-wide, by `(key, s in cm)` of one of its ends: (cell, lane).
 type EndIndex = BTreeMap<(LaneKey, i64), (usize, usize)>;
 
@@ -435,25 +460,46 @@ pub fn cook_lane_chunks(
                     if ai == bi && !settings.u_turns {
                         continue;
                     }
-                    for group in 0..3u8 {
-                        let of_group = |v: &[(usize, usize)]| -> Vec<(usize, usize)> {
+                    for kind in LaneKind::ALL {
+                        if kind.road_group().is_none() {
+                            continue;
+                        }
+                        let of = |v: &[(usize, usize)], k: LaneKind| -> Vec<(usize, usize)> {
                             v.iter()
                                 .copied()
-                                .filter(|(c, l)| chunks[*c].lanes[*l].kind.road_group() == Some(group))
+                                .filter(|(c, l)| chunks[*c].lanes[*l].kind == k)
                                 .collect()
                         };
-                        let (inc, out) = (of_group(incoming), of_group(outgoing));
+                        // Each kind joins lanes of its own kind; buses and bikes join car lanes
+                        // where the road ahead has none of theirs.
+                        let inc = of(incoming, kind);
+                        let mut out = of(outgoing, kind);
+                        if out.is_empty() && matches!(kind, LaneKind::Bus | LaneKind::Bike) {
+                            out = of(outgoing, LaneKind::Car);
+                        }
                         let (n, m) = (inc.len(), out.len());
                         if n == 0 || m == 0 {
                             continue;
                         }
-                        let mut pairs = BTreeSet::new();
-                        for i in 0..n {
-                            pairs.insert((i, i * m / n));
-                        }
-                        for k in 0..m {
-                            pairs.insert((k * n / m, k));
-                        }
+                        let pairs = match turn(world_end(inc[0], true).1, world_end(out[0], false).1) {
+                            Turn::Straight => {
+                                let mut pairs = BTreeSet::new();
+                                for i in 0..n {
+                                    pairs.insert((i, i * m / n));
+                                }
+                                for k in 0..m {
+                                    pairs.insert((k * n / m, k));
+                                }
+                                pairs
+                            }
+                            // Turns come from the lanes on their own side, leftmost to leftmost
+                            // or rightmost to rightmost, so turning lanes never cross.
+                            Turn::Left => (0..n.min(m)).map(|i| (i, i)).collect(),
+                            Turn::Right => {
+                                let k = n.min(m);
+                                (0..k).map(|i| (n - k + i, m - k + i)).collect()
+                            }
+                        };
                         for (i, k) in pairs {
                             let (from, to) = (inc[i], out[k]);
                             if from == to {
