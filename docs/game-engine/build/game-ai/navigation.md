@@ -154,10 +154,136 @@ time with batched dirty regions and atomic tile swaps, and paths in flight repai
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-07 | todo |
+| P4 | L | TERR-07 | doing |
 
-**Scope.** Lane graphs cooked from terrain's road splines, routing and a pure-pursuit helper. Gate:
-lane golden; P4 traffic with zero lane departures.
+**Goal.** Vehicles have a road network to plan on and follow. Terrain's cooked road data (one
+`RoadCellData` per cell: each lane's run through the cell and the junctions centred in it)
+becomes a lane graph: directed lanes, lane changes between parallel lanes, connectors through
+junctions with their own curves and signal slots, and runs joined across cell edges. A route
+is A* over lanes on time, and a pure-pursuit helper turns a route and a position into a target
+point and speed. The graph is made of per-cell chunks from the start, so streaming it is a thin
+adapter (NAV-16). The traffic half of the old gate (P4 traffic with zero lane departures) needs
+population's traffic (POP-02) and moves to NAV-17; this WP's gate is the lane golden and a
+scripted follower that drives routes through junctions and lane changes with zero departures.
+
+**Read first.** Module spec: What to build item 15, "Lane and sidewalk graphs", the Lanes part of
+the API sketch, "Data formats and schemas" (`.mlane`), Integration points (terrain-foliage,
+behaviour, population, vehicles), invariants 1, 5 and 7, NAV-D7. Terrain:
+`euc_terrain/src/road.rs` (`SplineRoad`, `LaneDesc`, `LaneRecord`, `JunctionRecord`,
+`RoadCellData`) and `euc_terrain_cook/src/road_mesh.rs` (`cook_road_data`: runs split at cell
+edges share their cut `s` exactly; lanes stop at junction arms). TERR-11's
+`euc_terrain_cook/tests/nav_export.rs` for how the two modules meet without a crate edge.
+
+**Change.** `euc_nav`: `src/lane.rs` (new: ids, kinds, chunks, `LaneGraph`, routing),
+`src/lane_follow.rs` (new: routes flattened to paths, pure pursuit), `src/lane_format.rs` (new:
+`.mlane` bytes), `src/settings.rs` (`LaneSettings`), `src/lib.rs`. `euc_nav_build`:
+`src/lanes.rs` (new: the cook from plain lane runs and junctions), `src/lib.rs`,
+`tests/lanes.rs` and `tests/golden/lane_block.txt` (new). `euc_terrain_cook/tests/lane_export.rs`
+(new, dev only, as TERR-11's test: cooked splines through the lane cook). The navigation
+settings file. No new crate, dependency or layer edge.
+
+**API.**
+
+```rust
+// euc_nav
+pub struct LaneId(u32);                 // 20-bit slot, 12-bit generation: stale ids stop resolving
+pub struct LaneKey { pub road: u32, pub lane: u8, pub reverse: bool } // a lane of a road spline, one way
+pub struct LaneChunkKey(pub u64);       // the cell's bits; navigation does not read them
+pub struct JunctionId(pub u32);
+pub struct SignalSlotId { pub junction: JunctionId, pub arm: u8 }
+pub enum SignalState { Off, Green, Amber, Red }
+pub enum LaneKind { Car, Bus, Bike, Tram, Rail, Sidewalk, Parking }
+pub struct LaneKindMask(pub u8);
+pub struct LaneChunk { pub key, pub origin: WorldPos, pub lanes: Vec<ChunkLane>,
+    pub connectors: Vec<ChunkConnector>, pub junctions: Vec<ChunkJunction> }
+impl LaneChunk { pub fn encode(&self) -> Vec<u8>; pub fn decode(&[u8]) -> Result<Self, NavError>; }
+pub struct LaneGraph { /* slots, chunks, entry index, successors, signal and congestion state */ }
+impl LaneGraph {
+    pub fn insert_chunk(&mut self, chunk: LaneChunk) -> Result<(), NavError>; // replaces one with its key
+    pub fn remove_chunk(&mut self, key: LaneChunkKey) -> bool;
+    pub fn lane(&self, id: LaneId) -> Option<&Lane>;
+    pub fn nearest_lane(&self, pos: WorldPos, heading: Vec3, kinds: LaneKindMask) -> Option<(LaneId, f32)>;
+    pub fn route(&self, from: (LaneId, f32), to: (LaneId, f32), cost: &LaneCost) -> Result<LaneRoute, NavError>;
+    pub fn successors(&self, id: LaneId) -> &[LaneConnector];
+    pub fn signal_slot(&self, junction: JunctionId, approach: LaneId) -> Option<SignalSlotId>;
+    pub fn signal_state(&self, slot: SignalSlotId) -> SignalState;
+    pub fn set_signal_state(&mut self, slot: SignalSlotId, state: SignalState);
+    pub fn set_congestion(&mut self, id: LaneId, seconds: f32);
+}
+pub struct LaneCost { pub kinds, pub width_m, pub min_turn_radius_m, pub congestion_weight, pub signal_weight }
+pub struct LaneRoute { pub steps: Vec<LaneRouteStep>, pub length_m: f64, pub eta_s: f32, /* path */ }
+pub struct LaneFollower { /* progress along the route */ }
+impl LaneFollower { pub fn target(&mut self, graph, route, pos, speed_mps) -> LaneFollowTarget; }
+pub fn lane_follow_target(graph: &LaneGraph, route: &LaneRoute, pos: WorldPos, speed_mps: f32) -> LaneFollowTarget;
+pub struct LaneFollowTarget { pub target: WorldPos, pub target_speed_mps: f32, pub lane: LaneId,
+    pub along_m: f64, pub remaining_m: f64, pub cross_track_m: f32,
+    pub next_signal: Option<(SignalSlotId, SignalState, f32)>, pub arrived: bool }
+// NavError gains NoLaneRoute, StaleLane(LaneId) and BadLaneChunk(&'static str).
+
+// euc_nav_build
+pub struct LaneCellInput { pub chunk: LaneChunkKey, pub origin: WorldPos,
+    pub runs: Vec<LaneRunInput>, pub junctions: Vec<JunctionInput> }
+pub fn cook_lane_chunks(cells: &[LaneCellInput], settings: &LaneSettings) -> Result<Vec<LaneChunk>, NavError>;
+```
+
+**Steps.**
+1. Lanes are directed. A run whose direction is `Both` becomes two lanes; a `Backward` run's
+   points are reversed. Each lane keeps its road's `s` where it is entered and left, so a lane is
+   named by `(LaneKey, entry s)` in every cell, and the graph joins a lane to the lane whose
+   entry is its exit (within 5 cm) when both are loaded: no boundary stubs are cooked, and cells
+   join in whichever order they arrive.
+2. Junction connectors are cooked into the chunk of the junction's cell. An arm's incoming lanes
+   are its road's lanes that leave at the arm's `s`, its outgoing lanes those entered there.
+   Each incoming lane of one arm joins the lanes of every other arm (U-turns only with
+   `nav.lane_u_turns`), matched left to right by rank, and only between kinds that share a road
+   (car, bus and bike; tram; rail): sidewalks and parking lanes get no connectors (NAV-09). A
+   connector is a cubic Bezier sampled every `nav.lane_connector_step_m`, and records its tightest
+   radius. Every arm with an incoming lane gets a signal slot; its state is `Off` until population
+   writes it.
+3. Parallel lanes of one run going the same way, side by side (lateral gap within 0.5 m of the
+   half widths), may change into each other: an edge that costs the blend
+   (`nav.lane_change_length_m`) plus `nav.lane_change_penalty_s`. One change per lane run.
+4. A route is A* over (lane, entered by a change) on time: length over speed limit, plus
+   `nav.lane_junction_penalty_s` per junction, `signal_weight` seconds where the approach is red
+   now, and `congestion_weight` × the lane's congestion. The heuristic is distance over the
+   fastest loaded lane, so it never overestimates. Lanes outside `kinds` or narrower than the
+   footprint, and connectors tighter than `min_turn_radius_m`, are skipped. Ties break by slot.
+5. A route is flattened into one path of `WorldPos` points (lanes, connector curves, lane-change
+   blends) with distance and speed limit. The follower projects the position onto it in a window
+   after its last progress, looks ahead `max(nav.lane_lookahead_s × speed, nav.lane_lookahead_min_m)`
+   and gives that point, the lowest speed limit before it, slowed to stop at the route's end at
+   `nav.lane_stop_decel_mps2`, and the next signal on the route. Signal policy stays the driver's.
+6. Lanes are stored in slots reused after their chunk goes, so memory follows the loaded chunks.
+   Chunks keep cell-local `f32`; everything public is `WorldPos`.
+7. `.mlane`: magic `MLNE`, version 1, chunk key, origin, then lanes, connectors and junctions;
+   decode refuses anything that is not exactly one valid chunk, without panicking.
+
+**Tests.** `euc_nav_build/tests/lanes.rs` on a generated two-cell city block (a four-way junction
+of two-lane two-way roads, a T junction, a bus lane and a sidewalk):
+`the_block_matches_its_golden` (the gate: every chunk's lanes, connectors, radii and signals as
+text, `EUC_BLESS=1` rewrites it), `the_cook_is_identical_for_any_input_order`,
+`chunks_round_trip_through_mlane`, `cells_join_in_any_order_and_part_cleanly`,
+`a_route_turns_through_the_junction_and_changes_lane_to_do_it`,
+`routes_respect_kinds_width_and_turn_radius`, `a_red_signal_or_congestion_reroutes`,
+`the_follower_drives_every_route_with_zero_lane_departures` (a kinematic bicycle on pure
+pursuit over every route between the block's entries: never more than half a lane from the
+path, and arrives), `stale_lane_ids_stop_resolving`. Unit tests in `euc_nav` for decode of
+damaged chunks, routing ties and the follower's window. `euc_terrain_cook/tests/lane_export.rs`:
+terrain splines crossing at a junction and over a cell edge cook into a connected graph that
+routes across both.
+
+**Settings.** `nav.lane_lookahead_s` (0.8), `nav.lane_lookahead_min_m` (4),
+`nav.lane_junction_penalty_s` (2), `nav.lane_change_length_m` (20), `nav.lane_change_penalty_s`
+(1), `nav.lane_stop_decel_mps2` (3), `nav.lane_connector_step_m` (1), `nav.lane_u_turns`
+(false), all read by `LaneSettings::from_values` and live.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_build -p euc_terrain_cook`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- check-deps`;
+`cargo run -p xtask -- ci`.
+
+**Review.** `euc_nav` gains no dependency and stays free of the world crates; terrain and
+navigation still have no crate edge. Cook output does not depend on input order. Routes never
+use a lane or connector the cost excludes. No hash-order iteration.
 
 **Spec.** Task slicing step 9.
 
@@ -557,6 +683,36 @@ check in time linear in the tile's bytes.
 a tile with overlapping detail ranges is refused, or checked in time linear in its bytes.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (streaming).
+
+### NAV-16 Lane chunks as a world partition payload
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-06, NAV-07 | todo |
+
+**Scope.** Filed by NAV-06. A `"lane"` cell payload kind in `euc_nav_world` beside `"nav"`: a
+cell's `.mlane` chunk goes into the world's `LaneGraph` resource when the cell activates and out
+when it goes (`insert_chunk`, `remove_chunk`; cells join by lane keys in any order), with data
+layers replacing a cell's chunk by priority (road closures), and the world's lane cook as a
+cook step over the cells' road data. Gate: a route crosses a cell edge on world partition's
+scripted IO, and a layer's chunk swaps in and gives the base back.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Lane and sidewalk graphs;
+Integration points, world-partition).
+
+### NAV-17 Traffic on the lane graph with zero lane departures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-06, NAV-16, POP-02 | todo |
+
+**Scope.** Filed by NAV-06, the half of its old gate that needs population's traffic: P4
+traffic (POP-02's vehicles routed with `LaneGraph::route` and steered with
+`lane_follow_target`) runs on a cooked P4 road network with zero lane departures, measured
+from each vehicle's distance to its route path against its lane's half width. Fix what the run
+finds in the lane graph or the follower.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Task slicing step 9).
 
 ## Module rules for implementers
 
