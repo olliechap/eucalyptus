@@ -8,7 +8,9 @@ fn registry() -> Registry {
     let sessions = Sessions::sandbox();
     let mut registry = Registry::new(Grants::all());
     registry.register(SessionSurface(sessions.clone())).unwrap();
-    registry.register(EnvSurface::new(sessions.clone())).unwrap();
+    registry
+        .register(EnvSurface::new(sessions.clone()))
+        .unwrap();
     registry.register(PopSurface::new(sessions)).unwrap();
     registry
 }
