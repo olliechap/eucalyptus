@@ -212,6 +212,55 @@ fn raycasts_hit_the_nearest_collider_and_respect_filters() {
         .is_none());
 }
 
+/// NETC-46: a shape built once sweeps the static tree only: a kinematic box in the way is
+/// passed through, the static wall behind it is hit, and a sphere resting on the floor slides
+/// along it unblocked.
+#[test]
+fn a_statics_only_sweep_ignores_moving_bodies_and_slides_on_its_floor() {
+    let mut world = PhysicsWorld::new(desc()).unwrap();
+    floor(&mut world, None);
+    add_box(
+        &mut world,
+        BodyKind::Kinematic,
+        wp(2.0, 1.0, 0.0),
+        Vec3::new(0.5, 1.0, 2.0),
+        None,
+    );
+    let (_, wall_c) = add_box(
+        &mut world,
+        BodyKind::Static,
+        wp(5.0, 1.0, 0.0),
+        Vec3::new(0.5, 1.0, 2.0),
+        None,
+    );
+    world.step(&JobSystem::new(0), 1.0 / 60.0);
+    let q = world.query();
+    let shape = SweepShape::new(&ShapeRef::sphere(0.5)).unwrap();
+    let hit = q
+        .sweep_statics(
+            &shape,
+            wp(0.0, 1.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::X,
+            10.0,
+            &QueryFilter::default(),
+        )
+        .unwrap();
+    assert_eq!(hit.collider, wall_c);
+    assert!((hit.distance - 4.0).abs() < 1e-3, "{}", hit.distance);
+    // Resting on the floor (its top at y = 0), moving along it: no hit short of the wall.
+    let along = q.sweep_statics(
+        &shape,
+        wp(0.0, 0.5, 0.0),
+        Quat::IDENTITY,
+        Vec3::X,
+        3.0,
+        &QueryFilter::default(),
+    );
+    assert!(along.is_none(), "{along:?}");
+    assert!(SweepShape::new(&ShapeRef::sphere(0.0)).is_err());
+}
+
 #[test]
 fn sweeps_overlaps_and_closest_points() {
     let mut world = PhysicsWorld::new(desc()).unwrap();

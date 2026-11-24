@@ -488,6 +488,7 @@ impl Ctx<'_> {
             SweepOptions {
                 skin: 0.0,
                 stop_at_penetration: false,
+                statics_only: false,
             },
         )
     }

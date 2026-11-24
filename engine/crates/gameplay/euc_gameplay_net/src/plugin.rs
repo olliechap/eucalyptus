@@ -163,6 +163,16 @@ impl GameplayNetPlugin {
         // projectile in its prediction's place (NETC-16) moves them over.
         prediction.carry::<euc_gameplay_weapons::ProjectileShot>();
         prediction.carry::<ExternalStep>();
+        // A pawn's collider is hit-relevant: it is drawn at the shooter's one view time, never a
+        // delay multiple behind. A remote projectile is drawn on to its impact at render time,
+        // and its impact cue comes from netcode's `RenderDespawn` (NETC-46). Neither type has
+        // options set, so neither call can be refused.
+        if let Err(e) = prediction.hit_relevant::<NetPawn>() {
+            tracing::warn!("gameplay_net: {e}");
+        }
+        if let Err(e) = prediction.linger::<crate::NetProjectile>() {
+            tracing::warn!("gameplay_net: {e}");
+        }
         let intent = Arc::new(self.intent.clone());
         let params = self.params.clone();
         let server = self.side == NetSide::Server;

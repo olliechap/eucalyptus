@@ -61,7 +61,7 @@ pub use ecs::{
 };
 pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
-    RayHit, SceneQuery, SweepHit,
+    RayHit, SceneQuery, SweepHit, SweepShape,
 };
 pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
 pub use rewind::{RewindBuffer, RewindStats, RewoundView};

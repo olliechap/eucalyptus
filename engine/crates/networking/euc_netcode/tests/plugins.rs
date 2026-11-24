@@ -2550,6 +2550,90 @@ fn grenade_run(loss: f32, lift: f32, throw: Throw) -> GrenadeRun {
     }
 }
 
+/// Review R2 (NETC-46): a client refuses a delay multiplier whose `delay_max × m` passes its
+/// history or, at the worst case of a state every tick, its buffer of 8 × ⌈m⌉ states; a live
+/// ceiling past either is held down to it, and each hold counted.
+#[test]
+fn a_multiplier_past_the_buffer_or_history_is_refused_and_a_live_ceiling_held() {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let net = LoopbackNet::new();
+    let mut port = 43_000u16;
+    let mut client = |m: f32, max_rewind_ms: u32, delay_max_ms: f32| {
+        port += 1;
+        let endpoint =
+            Endpoint::loopback(EndpointDesc::client(PROTOCOL, layout()), &net, addr(port)).unwrap();
+        let mut world = World::new(WorldDesc::default());
+        PhysicsPlugin::new(physics_desc(true))
+            .with_step_mode(StepMode::External)
+            .install(&mut world)
+            .unwrap();
+        let reg = registry(&mut world);
+        let host = ReplicationHost::new(
+            Arc::new(Mutex::new(world)),
+            Arc::new(Mutex::new(endpoint)),
+            Arc::default(),
+            reg,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::Client, host).unwrap();
+        let mut p = prediction();
+        p.interpolation_options::<Npc>(euc_netcode::InterpOptions {
+            delay_multiplier: m,
+            ..euc_netcode::InterpOptions::default()
+        })
+        .unwrap();
+        let mut config = NetcodeConfig::default();
+        config.prediction.max_rewind_ms = max_rewind_ms;
+        config.interpolation.delay_max_ms = delay_max_ms;
+        NetcodeClientPlugin::new(
+            &replication,
+            p,
+            schema(),
+            |_: &InputRequest, _: &mut InputFrame| false,
+            config,
+        )
+    };
+    // 3× at 60 Hz: a buffer of 24 states holds 23 ticks, 127.8 ms of delay; the history of
+    // 1000 ms holds 333 ms. 200 ms is refused by the buffer, 120 ms taken.
+    let buffer = client(3.0, 1000, 200.0).unwrap_err().to_string();
+    assert!(buffer.contains("than their buffer holds"), "{buffer}");
+    // 4× within its 32 states (129 ms) but past a 250 ms history (62.5 ms): refused by that.
+    let history = client(4.0, 250, 100.0).unwrap_err().to_string();
+    assert!(history.contains("netcode.max_rewind_ms"), "{history}");
+    let plugin = client(3.0, 1000, 120.0).unwrap();
+    // A live 200 ms ceiling is held at the buffer's, counted; 100 ms is taken as it is.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/networking/prediction-lag-compensation.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    let c = plugin.handle();
+    let live = |max: i64| {
+        let mut values = Values::new();
+        values.set("netcode.interp_delay_max_ms", SettingValue::Int(max));
+        c.apply_settings(&catalogue.resolve(&values, None));
+        c.inspect(|_, w, _| {
+            let clock = w.resource::<InterpolationClock>().unwrap();
+            (clock.config().delay_max_ms, clock.stats().delay_max_clamped)
+        })
+        .unwrap()
+    };
+    let (held, clamped) = live(200);
+    assert!((held - 23.0 * 1000.0 / 180.0).abs() < 1e-3, "{held}");
+    assert_eq!(clamped, 1);
+    assert_eq!(live(100), (100.0, 1));
+    // Its buffers are sized for it: 24 states.
+    assert_eq!(
+        c.inspect(|_, w, _| w
+            .resource::<InterpolationClock>()
+            .unwrap()
+            .buffer_states_of(<Npc as euc_replication::Replicated>::NAME))
+            .unwrap(),
+        24
+    );
+}
+
 /// Install refuses a client world whose physics steps itself, and rates that differ.
 #[test]
 fn install_refuses_full_physics_and_mismatched_rates() {
@@ -2877,6 +2961,12 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
     let mut path = Path::default();
     let mut last_phase: Option<u16> = None;
     let (mut checked, mut wrapped, mut stances) = (0u32, 0u32, std::collections::BTreeSet::new());
+    let mut blending = 0u32;
+    // Review R7: the current blend-out's frames and last offset, and the blend-outs counted when
+    // it was last seen, so a new one is told from the old one going on.
+    let (mut run, mut last_offset, mut blends_seen) = (0u32, f64::INFINITY, 0u64);
+    let (mut longest, mut blends) = (0u32, 0u32);
+    let max_run = (euc_netcode::EXTRAPOLATION_BLEND_S / DT).ceil() as u32 + 1;
     for _ in 0..1800 {
         s.frame(&mut |i, w| {
             if i != 0 {
@@ -2893,13 +2983,39 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
             let wt = *w.get::<WorldTransform>(npc).unwrap();
             assert_eq!((wt.position, wt.rotation), newest, "the newest server pose");
             let drawn = drawn_transform(w, npc).unwrap();
+            // After a run-on the error blends out over 150 ms (NETC-46): drawn off the sample
+            // by what is left of it, a few centimetres at most on this walk.
+            let (tol, yaw_tol) = if buffer.is_blending_out() {
+                blending += 1;
+                let offset = drawn.position.distance(sampled.0);
+                let began = clock.stats().blend_outs;
+                if began != blends_seen || run == 0 {
+                    // A new blend-out (of this or another type: counted together).
+                    blends_seen = began;
+                    blends += 1;
+                    run = 0;
+                } else {
+                    assert!(
+                        offset <= last_offset + 1e-6,
+                        "the blend-out grew from {last_offset} to {offset}"
+                    );
+                }
+                run += 1;
+                longest = longest.max(run);
+                assert!(run <= max_run, "a blend-out lasted {run} frames");
+                last_offset = offset;
+                (0.05, 0.05)
+            } else {
+                run = 0;
+                (1e-3, 1e-3)
+            };
             assert!(
-                drawn.position.distance(sampled.0) < 1e-3,
+                drawn.position.distance(sampled.0) < tol,
                 "drawn {:?} sampled {:?}",
                 drawn.position,
                 sampled.0
             );
-            assert!((yaw_of(drawn.rotation) - yaw_of(sampled.1)).abs() < 1e-3);
+            assert!((yaw_of(drawn.rotation) - yaw_of(sampled.1)).abs() < yaw_tol);
             // On the circle the server walks.
             let d = drawn.position.0;
             let r =
@@ -2942,6 +3058,15 @@ fn doors_and_npcs_nothing_predicts_are_drawn_on_the_servers_path() {
         });
     }
     assert!(checked > 1700, "{checked}");
+    // Blend-outs follow the rare starved frames on this profile: a small share of the run.
+    assert!(
+        blending < checked / 10,
+        "{blending} of {checked} frames blending out"
+    );
+    assert!(
+        blends > 0 && longest <= max_run,
+        "{blends} blend-outs, the longest {longest} frames"
+    );
     assert!(wrapped > 30, "the phase wrapped {wrapped} times");
     assert_eq!(stances.len(), 3, "{stances:?}");
     let (drawn, simulated) = (
@@ -3129,14 +3254,45 @@ fn giving_a_pawn_back_eases_its_drawn_pose() {
     }
     let mut path = Path::default();
     let mut predicted = Vec::new();
+    // NETC-46: the buffer the hand-back starts is seeded from server states only: at most 8,
+    // none newer than the newest server tick heard (a predicted state would be ahead of it).
+    let mut seeded: Option<(usize, u64, u64)> = None;
     for _ in 0..240 {
         s.frame(&mut |i, w| {
             if i == 0 {
                 path.push(w, own);
                 predicted.push(w.get::<Predicted>(own).is_some());
+                if seeded.is_none()
+                    && let Some(b) = w.get::<InterpolationBuffer<PawnState>>(own)
+                {
+                    let heard = w
+                        .resource::<InterpolationClock>()
+                        .unwrap()
+                        .newest_tick()
+                        .unwrap();
+                    seeded = Some((b.len(), b.newest_tick().unwrap(), heard));
+                }
             }
         });
     }
+    let stats = s.clients[0]
+        .netcode
+        .inspect(|_, w, _| w.resource::<InterpolationClock>().unwrap().stats())
+        .unwrap();
+    assert!(
+        (1..=8).contains(&stats.seeded_states),
+        "seeded {} states",
+        stats.seeded_states
+    );
+    let (len, newest, heard) = seeded.expect("a buffer after the hand-back");
+    assert!(
+        len >= 2,
+        "the first draw interpolates along the server's path: {len} states"
+    );
+    assert!(
+        newest <= heard,
+        "a state at {newest}, past the server's {heard}"
+    );
     let k = predicted
         .iter()
         .position(|p| !p)
@@ -3165,6 +3321,140 @@ fn giving_a_pawn_back_eases_its_drawn_pose() {
     // Settled on the interpolated pose: behind the newest by about the delay at 1 m/s.
     let settled = dist(*path.drawn.last().unwrap(), *path.simulated.last().unwrap());
     assert!(settled < 0.1, "{settled}");
+}
+
+// ---------- NETC-46: interpolation follow-ups ----------
+
+/// A remote proxy of an opted-in type that the server despawns, through either netcode sink
+/// (a predicted type's, and an interpolated-only one's), is drawn on as an afterimage that
+/// carries no gameplay component, ends when render time reaches the despawn, and yields one
+/// render-time cue.
+#[test]
+fn despawned_proxies_are_drawn_on_to_render_time_with_one_cue_each() {
+    let make = || {
+        let mut p = prediction();
+        p.linger::<PawnState>().unwrap();
+        p.linger::<Npc>().unwrap();
+        p
+    };
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &make);
+    let [_, npc, _] = s.spawn_props();
+    s.connect();
+    s.frames(120);
+    {
+        let mut w = s.server_world.lock().unwrap();
+        w.despawn(s.pawns[1]).unwrap();
+        w.despawn(npc).unwrap();
+    }
+    let mut lived = [0u32; 2];
+    for _ in 0..60 {
+        s.frame(&mut |i, w| {
+            let mut q = euc_ecs::QueryState::<Entity, With<euc_netcode::Lingering>>::new(w);
+            let images: Vec<Entity> = q.iter(w).collect();
+            lived[i] += images.len() as u32;
+            for e in images {
+                assert!(w.get::<PawnState>(e).is_none() && w.get::<Npc>(e).is_none());
+                assert!(w.get::<Collider>(e).is_none() && w.get::<RigidBody>(e).is_none());
+                assert!(w.get::<VisualOffset>(e).is_some());
+            }
+        });
+    }
+    for (i, c) in s.clients.iter().enumerate() {
+        let (stats, mut cues) = c
+            .netcode
+            .inspect(|_, w, _| {
+                let a = w.resource_mut::<euc_netcode::Afterimages>().unwrap();
+                let cues: Vec<_> = a.drain_despawns().map(|d| d.component).collect();
+                (a.stats(), cues)
+            })
+            .unwrap();
+        assert_eq!(
+            (stats.spawned, stats.ended),
+            (2, 2),
+            "client {i}: {stats:?}"
+        );
+        assert!(lived[i] >= 2, "client {i}: drawn {} frames", lived[i]);
+        cues.sort_unstable();
+        assert_eq!(cues.len(), 2, "client {i}: {cues:?}");
+        assert!(
+            cues[0].ends_with("Npc") && cues[1].ends_with("PawnState"),
+            "{cues:?}"
+        );
+        assert!(c
+            .netcode
+            .inspect(|_, w, _| w.resource::<euc_netcode::Afterimages>().unwrap().is_empty())
+            .unwrap());
+    }
+}
+
+/// The four interpolation settings are read live, within their ranges, a ceiling below the
+/// floor raised to it; a client's live delay ceiling is held where every type's
+/// `delay × multiplier` stays within its history.
+#[test]
+fn interpolation_settings_are_read_live() {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../docs/game-engine/modules/networking/prediction-lag-compensation.settings.ron"
+    );
+    let module = ModuleSettings::from_ron(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let catalogue = Catalogue::new(vec![module]);
+    let mut config = NetcodeConfig::default();
+    let mut values = Values::new();
+    for (key, v) in [
+        ("netcode.interp_delay_min_ms", 20),
+        ("netcode.interp_delay_max_ms", 200),
+        ("netcode.extrapolate_cap_ms.pawn", 150),
+        ("netcode.extrapolate_cap_ms.vehicle", 400),
+    ] {
+        values.set(key, SettingValue::Int(v));
+    }
+    let r = catalogue.resolve(&values, None);
+    config.apply_settings(&r);
+    let i = config.interpolation;
+    assert_eq!(
+        (
+            i.delay_min_ms,
+            i.delay_max_ms,
+            i.extrapolate_cap_ms,
+            i.extrapolate_cap_vehicle_ms
+        ),
+        (20.0, 200.0, 150.0, 400.0)
+    );
+
+    // NPCs drawn two delays behind: a 200 ms ceiling would put them 400 ms back, past the
+    // 250 ms history, so the client holds it at 125 ms.
+    let make = || {
+        let mut p = prediction();
+        p.interpolation_options::<Npc>(euc_netcode::InterpOptions {
+            delay_multiplier: 2.0,
+            ..euc_netcode::InterpOptions::default()
+        })
+        .unwrap();
+        p
+    };
+    let mut s = Scene::with_prediction(&|i| link(i as u64 + 7, 0.0), [None, None], true, &make);
+    s.connect();
+    s.frames(10);
+    let c = &s.clients[0].netcode;
+    c.apply_settings(&r);
+    let live = c
+        .inspect(|_, w, _| *w.resource::<InterpolationClock>().unwrap().config())
+        .unwrap();
+    assert_eq!(
+        (
+            live.delay_min_ms,
+            live.delay_max_ms,
+            live.extrapolate_cap_ms,
+            live.extrapolate_cap_vehicle_ms
+        ),
+        (20.0, 125.0, 150.0, 400.0)
+    );
+    let clamped = c
+        .inspect(|_, w, _| w.resource::<InterpolationClock>().unwrap().stats())
+        .unwrap()
+        .delay_max_clamped;
+    assert_eq!(clamped, 1);
 }
 
 // ---------- NETC-08: captures and the agent surface ----------
