@@ -82,7 +82,9 @@
     ),
     // Benchmarks are ignored tests named bench_* that record samples through
     // euc_verify_harness::bench; the runner judges them against verify/baselines/ (hard limit,
-    // then Mann-Whitney against main's samples). Optimised builds, so nightly only.
+    // then Mann-Whitney against main's samples). Optimised builds, so nightly only. One test at
+    // a time (VER-26, approved by qa-lead 2026-11-24): no bench shares its wall time with
+    // another, including one that times itself without the harness.
     (
         id: "gate.perf",
         kind: Perf,
@@ -91,7 +93,7 @@
         owner: "qa-lead",
         timeout_s: 3600,
         flake_policy: (retries: Some(0)),
-        run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "bench_"]),
+        run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "--test-threads=1", "bench_"]),
     ),
     // Added in BEH-21, approved by qa-lead (2026-11-24). The ten-minute combat bot soak: 36,000
     // ticks of the arena with its bots, judged by check_soak: no bot still for 600 ticks while
