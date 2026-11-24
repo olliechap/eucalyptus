@@ -26,6 +26,12 @@
 //! name, and a level or streamed cell loader calls [`apply_tombstones`] after spawning its
 //! authored content and before the content activates, so destroyed content does not come back.
 //! Runtime guids never go on the list: a load despawns those itself.
+//!
+//! In a streamed world the cells keep their own changes (GAME-45): a [`CellStore`] the game
+//! registers on [`Saves`] gives a save each cell's delta, and takes them back on a load before
+//! the cells stream in. A destroyed entity a cell's delta holds then leaves the global list,
+//! and a persistent entity a cell owns is saved in its cell, not as a pawn. The store over
+//! world partition is `euc_gameplay::save_world`, behind the `world` feature.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -43,8 +49,10 @@ pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
 /// Container format this build reads and writes.
 pub const SAVE_FORMAT: u16 = 1;
 /// Payload schema this build writes. Raise it, and add a [`Migration`] to [`engine_migrations`],
-/// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`.
-pub const SAVE_SCHEMA: u32 = 3;
+/// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`;
+/// schema 3 (GAME-43) adds tombstones; schema 4 (GAME-45) moves cell content's tombstones and
+/// pawns into the cells' deltas.
+pub const SAVE_SCHEMA: u32 = 4;
 /// The [`GuidMinter`] id the save owns: persistent entities spawned in play get their runtime
 /// guids from it.
 pub const SAVE_MINTER_ID: u32 = 0;
@@ -83,6 +91,10 @@ pub enum SaveError {
     /// The save's guid minter could not mint or resume.
     #[error("save guid minter: {0}")]
     Minter(String),
+    /// The [`CellStore`] could not save or load the cells: the partition is busy, has live
+    /// cells on a load, or keeps no deltas.
+    #[error("save cells: {0}")]
+    Cells(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,10 +239,32 @@ fn migrate_add_tombstones(value: &mut serde_json::Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Schema 3 to 4 (GAME-45): the payload is unchanged. Schema 4's `global.tombstones` leaves out
+/// the destroyed entities a cell's delta holds; a schema 3 list holds them all, and it loads as
+/// the tombstones no cell has taken yet, which each cell takes as it streams in. A schema 3
+/// save's `cells` were always empty. The bump makes a build that reads only schema 3 refuse a
+/// schema 4 file, which it would load with the cells' destroyed entities back.
+pub const MIGRATE_CELL_TOMBSTONES: Migration = Migration {
+    from: 3,
+    apply: migrate_cell_tombstones,
+};
+
+fn migrate_cell_tombstones(value: &mut serde_json::Value) -> Result<(), String> {
+    value
+        .pointer("/global/tombstones")
+        .and_then(serde_json::Value::as_array)
+        .map(|_| ())
+        .ok_or_else(|| "damaged: the save has no global tombstones list".into())
+}
+
 /// The engine's save migrations, oldest first. A game that builds its own [`SaveCodec`] passes
 /// these ahead of its own.
 pub fn engine_migrations() -> Vec<Migration> {
-    vec![MIGRATE_SAVE_IDS_TO_GUIDS, MIGRATE_ADD_TOMBSTONES]
+    vec![
+        MIGRATE_SAVE_IDS_TO_GUIDS,
+        MIGRATE_ADD_TOMBSTONES,
+        MIGRATE_CELL_TOMBSTONES,
+    ]
 }
 
 /// An opaque, versioned blob from a [`SaveParticipant`].
@@ -241,11 +275,45 @@ pub struct SubsystemBlob {
     pub data: Vec<u8>,
 }
 
-/// Changes to one streamed cell. Empty until world partition records them.
+/// Changes to one streamed cell: `cell` is the cell's id as bits, `data` the delta's own
+/// versioned bytes (world partition's `CellDelta::encode`). Written by a [`CellStore`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CellDelta {
     pub cell: u64,
     pub data: Vec<u8>,
+}
+
+/// What a [`CellStore`] gives a save.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedCells {
+    /// One per cell with changes, ascending by cell; none empty.
+    pub cells: Vec<CellDelta>,
+    /// The save's `global.tombstones`, sorted: the world's tombstones and those no cell has
+    /// taken yet, less every guid a cell's delta lists as removed.
+    pub tombstones: Vec<EntityGuid>,
+    /// Guids of the entities live cells own. Their state is in their cell's delta, so they are
+    /// not saved as pawns.
+    pub owned: BTreeSet<EntityGuid>,
+}
+
+/// Where a streamed world's cells keep their changes (GAME-45): registered on [`Saves::cells`]
+/// by a game that streams its world, as participants are. `euc_gameplay::save_world` (feature
+/// `world`) implements it over world partition.
+pub trait CellStore: Send + Sync + 'static {
+    /// Every cell's delta as of now. `tombstones` is the world's [`Tombstones`].
+    fn save_cells(
+        &self,
+        world: &World,
+        tombstones: &BTreeSet<EntityGuid>,
+    ) -> Result<SavedCells, SaveError>;
+    /// Hands a save's cells and its global tombstones back before the cells stream in. Called
+    /// before the load changes the world: a refusal leaves the world as it was.
+    fn load_cells(
+        &self,
+        world: &mut World,
+        cells: &[CellDelta],
+        tombstones: &[EntityGuid],
+    ) -> Result<(), SaveError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -601,17 +669,44 @@ pub fn persist_unidentified(world: &mut World) -> Result<(), SaveError> {
 
 /// Builds a [`SaveGame`] from every [`Persistent`] entity, the world's [`GuidMinter`] state and
 /// every participant. A persistent entity with no [`EntityGuid`] is refused with
-/// [`SaveError::NoGuid`]; one with no `WorldTransform` is not saved.
-// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
-#[allow(deprecated)]
+/// [`SaveError::NoGuid`]; one with no `WorldTransform` is not saved. [`capture_save_with`] with
+/// no [`CellStore`]: `cells` is empty.
 pub fn capture_save(
     world: &World,
     participants: &[Arc<dyn SaveParticipant>],
     header: SaveHeader,
 ) -> Result<SaveGame, SaveError> {
+    capture_save_with(world, participants, None, header)
+}
+
+/// [`capture_save`] with the cells of a streamed world: `cells` fills `SaveGame::cells` and the
+/// global tombstones, and the persistent entities it owns are left out of the pawns (their
+/// cells' deltas hold them).
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
+pub fn capture_save_with(
+    world: &World,
+    participants: &[Arc<dyn SaveParticipant>],
+    cells: Option<&dyn CellStore>,
+    header: SaveHeader,
+) -> Result<SaveGame, SaveError> {
+    let tombstones: BTreeSet<EntityGuid> = world
+        .resource::<Tombstones>()
+        .map(|t| t.guids.clone())
+        .unwrap_or_default();
+    let saved = match cells {
+        Some(store) => store.save_cells(world, &tombstones)?,
+        None => SavedCells {
+            tombstones: tombstones.iter().copied().collect(),
+            ..SavedCells::default()
+        },
+    };
     let mut pawns = Vec::new();
     for e in world.entities_with::<Persistent>() {
         let guid = *world.get::<EntityGuid>(e).ok_or(SaveError::NoGuid(e))?;
+        if saved.owned.contains(&guid) {
+            continue;
+        }
         let Some(&transform) = world.get::<WorldTransform>(e) else {
             continue;
         };
@@ -642,13 +737,10 @@ pub fn capture_save(
         global: GlobalSave {
             pawns,
             minter,
-            tombstones: world
-                .resource::<Tombstones>()
-                .map(|t| t.iter().collect())
-                .unwrap_or_default(),
+            tombstones: saved.tombstones,
         },
         subsystems,
-        cells: Vec::new(),
+        cells: saved.cells,
     })
 }
 
@@ -685,13 +777,37 @@ fn minted_by_save(guid: EntityGuid) -> bool {
 /// spawned after the save, and is despawned; authored and derived guids are left alone. The
 /// world's [`GuidMinter`] resumes from the saved state, or from the live one when that is
 /// further on, so it never mints a guid either has given out.
-// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
-#[allow(deprecated)]
+///
+/// [`restore_save_with`] with no [`CellStore`]: a save's cells are not applied, and a load that
+/// leaves any warns once.
 pub fn restore_save(
     world: &mut World,
     game: &SaveGame,
     participants: &[Arc<dyn SaveParticipant>],
 ) -> Result<Restored, SaveError> {
+    restore_save_with(world, game, participants, None)
+}
+
+/// [`restore_save`] that first hands the save's cells and global tombstones to `cells`, before
+/// anything in the world changes. A streamed world loads into a partition with no live cells (a
+/// fresh one beside a fresh world); the store refuses otherwise and the world is left as it was.
+// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+#[allow(deprecated)]
+pub fn restore_save_with(
+    world: &mut World,
+    game: &SaveGame,
+    participants: &[Arc<dyn SaveParticipant>],
+    cells: Option<&dyn CellStore>,
+) -> Result<Restored, SaveError> {
+    match cells {
+        Some(store) => store.load_cells(world, &game.cells, &game.global.tombstones)?,
+        None if !game.cells.is_empty() => tracing::warn!(
+            target: "euc.gameplay",
+            cells = game.cells.len(),
+            "the save holds cell deltas and no CellStore is registered: the cells come back as cooked"
+        ),
+        None => {}
+    }
     if let Some(saved) = game.global.minter {
         let state = match world.resource::<GuidMinter>().map(GuidMinter::state) {
             Some(live) if live.minter_id == saved.minter_id && live.next > saved.next => live,
@@ -793,6 +909,8 @@ pub struct Saves {
     pub storage: Box<dyn SaveStorage>,
     pub codec: SaveCodec,
     pub participants: Vec<Arc<dyn SaveParticipant>>,
+    /// A streamed world's cells (GAME-45); `None` for a world that does not stream.
+    pub cells: Option<Arc<dyn CellStore>>,
     pub game_version: String,
     /// Set by the game; written into headers.
     pub timestamp_unix_secs: u64,
@@ -817,6 +935,7 @@ impl Saves {
             storage: Box::new(storage),
             codec: SaveCodec::default(),
             participants: Vec::new(),
+            cells: None,
             game_version: String::new(),
             timestamp_unix_secs: 0,
             autosave_interval_secs: 300.0,
@@ -880,21 +999,25 @@ impl Saves {
             playtime_secs: saves.playtime_secs,
             kind,
         };
-        let game = capture_save(world, &saves.participants, header)?;
+        let game = capture_save_with(world, &saves.participants, saves.cells.as_deref(), header)?;
         let bytes = saves.codec.encode(&game)?;
         saves.storage.write(slot, &bytes)
     }
 
     /// Reads, checks and applies a save now.
     pub fn load_now(world: &mut World, slot: &str) -> Result<(), SaveError> {
-        let (game, participants) = {
+        let (game, participants, cells) = {
             let saves = world
                 .resource::<Saves>()
                 .ok_or_else(|| SaveError::Io("no Saves resource".into()))?;
             let bytes = saves.storage.read(slot)?;
-            (saves.codec.decode(&bytes)?, saves.participants.clone())
+            (
+                saves.codec.decode(&bytes)?,
+                saves.participants.clone(),
+                saves.cells.clone(),
+            )
         };
-        restore_save(world, &game, &participants)?;
+        restore_save_with(world, &game, &participants, cells.as_deref())?;
         if let Some(saves) = world.resource_mut::<Saves>() {
             saves.playtime_secs = game.header.playtime_secs;
         }
