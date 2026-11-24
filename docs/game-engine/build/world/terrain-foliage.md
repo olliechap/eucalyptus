@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review), source tiles on disk (TERR-20, review), the cook through the derived-data cache (TERR-23, review), erosion (TERR-25, review), debug views captured as images (TERR-24, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -33,7 +33,8 @@ the whole world; `forest_dense` is its test world. Editing (TERR-12, review): a
 `TerrainDocument` of authored sources, splines and foliage takes strokes, spline and foliage
 edits with undo and redo, saves them as the `MTED` edit log and cooks only the stale region
 again; debug views read the cooked ground as numbers and lines; the `terrain_*` agent surface
-drives it in a headless session. Nothing collides yet, and no plugin wires
+drives it in a headless session, and draws the level and weights views as pictures
+(TERR-24, review). Nothing collides yet, and no plugin wires
 the kinds or the render feature into a client. The other work packages are outlines; each is expanded into a
 full WP against the code as it stands when it starts.
 
@@ -2238,13 +2239,119 @@ points (asset pipeline).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-12 | todo |
+| P4 | S | TERR-12 | review |
 
-**Scope.** Split from TERR-20. `terrain_capture_debug_view`: an image of the drawn level view and
-the layer views of `euc_terrain_render`'s `TerrainDebugView` from a headless session, for an
-agent to look at beside the numbers `terrain_debug_view` gives.
+**Goal.** An agent can look at the terrain as the renderer draws it, beside the numbers
+`terrain_debug_view` gives: `terrain_capture_debug_view` draws a session's cooked terrain from a
+camera with one of `euc_terrain_render`'s `TerrainDebugView`s (the level view or the layer
+weights) and returns a PNG through `ToolOutput::with_image`, as POP-05's heatmaps do.
 
-**Spec.** Agent surface; What to build 19.
+Split from TERR-20. **The question this WP answers**: where the tool lives. It must be a
+`terrain_*` tool, and the `terrain` namespace is `euc_terrain_cook`'s surface, but the cook crate
+links no renderer, and drawing needs `euc_terrain_render`, the renderer and a device.
+
+**Read first.** Module spec: Agent surface (`terrain.capture_debug_view` needs `capture`),
+What to build 19 (the debug views). `euc_terrain_render`'s `TerrainDebugView`,
+`TerrainFeature` and `tests/gpu.rs` (the rig that grabs the G-buffer's albedo after the terrain
+pass). `euc_terrain_cook/src/agent_surface.rs` (`TerrainSurface`, `debug_view`). The POP-05
+heatmap and `euc_post`'s capture (`encode_png`, `with_image`). `layers.ron` (engine MCP is layer
+6; terrain render 3).
+
+**Change.**
+- `euc_terrain_render`: `src/capture.rs` (new: `capture_debug_view`, `DebugCapture`,
+  `CaptureError`, a copy feature that grabs the albedo after the terrain pass), `src/lib.rs`.
+- `euc_terrain_cook`: `src/agent_surface.rs` (`DebugViewCapture`, `CaptureRequest`,
+  `CaptureView`, `TerrainSurface::with_capture`, the tool), `src/lib.rs` (exports),
+  `tests/agent_surface.rs`.
+- `euc_engine_mcp`: `src/terrain_capture.rs` (new: `TerrainGpuCapture`), `src/lib.rs`
+  (registration), `Cargo.toml` (`euc_terrain`, `euc_terrain_render`: downward edges, no
+  `layers.ron` change), `tests/terrain.rs`.
+- `euc_engine_mcp_client/catalogue.json` regenerated. It also carries TERR-25's agent tools
+  (`terrain_stroke` op `erode`, `terrain_erode`), which waited for a regenerated catalogue.
+- Docs: this WP, TERR-25's Built paragraph, the module spec's Implementation status,
+  `docs/agents.md`, `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_render
+pub struct DebugCapture { pub view: TerrainDebugView, pub eye: WorldPos, pub target: WorldPos,
+    pub fov_y: f32, pub width: u32, pub height: u32, pub lod: LodConfig }
+pub fn capture_debug_view(device: &Device, terrain: &Terrain, capture: &DebugCapture)
+    -> Result<Vec<u8>, CaptureError>;            // opaque RGBA8 sRGB, black where no ground
+pub const CAPTURE_SIZE: RangeInclusive<u32>;      // 16..=2048 pixels a side
+pub const CAPTURE_POOL_SLOTS: u32;                // 1,024 tiles
+
+// euc_terrain_cook (tools)
+pub enum CaptureView { Lod, Weights }
+pub struct CaptureRequest { pub view: CaptureView, pub eye: WorldPos, pub target: WorldPos,
+    pub fov_y_deg: f32, pub width: u32, pub height: u32 }
+pub trait DebugViewCapture: Send + Sync {
+    fn capture(&self, terrain: &Terrain, request: &CaptureRequest) -> Result<Vec<u8>, String>;
+}
+impl TerrainSurface { pub fn with_capture(self, capture: Arc<dyn DebugViewCapture>) -> Self; }
+```
+
+`terrain_capture_debug_view {session, view: "lod" | "weights", eye, target, fov_deg?, width?,
+height?}` → `{view, eye, target, fov_deg, width, height}` and one PNG image. Permission
+`capture`. Defaults: 60°, 512 × 512; sides 16 to 1,024.
+
+**Steps.**
+1. `capture_debug_view`: a renderer on the device, the material feature, the terrain feature
+   synced to the terrain with the debug view, and a copy feature that copies `gbuffer.albedo`
+   at `PostOpaque`; one frame; read back; alpha forced to 255.
+2. The hook: the surface lists and serves the tool only when the host gave it a
+   `DebugViewCapture`; the request is parsed and checked before the session is touched.
+3. `TerrainGpuCapture` in the server: a headless device per capture, `capture_debug_view`,
+   `encode_png`. No adapter is an error naming it.
+4. Regenerate the client catalogue.
+
+**Tests.**
+- Cook surface, with a stub capture: the tool is listed only with a capture, meets the
+  contract, needs `capture`, refuses a session with no terrain, passes the camera and defaults
+  through and returns the host's bytes as an image.
+- Server, on the adapter present (skipped without one): the level view over the forest is
+  opaque, the size asked for, ground with no gaps below the horizon, more than one level's
+  colour, the same bytes twice; the weights view from above is all ground and differs; bad
+  view, point, size and field of view name their field; without a capture the tool is unknown.
+- TERR-25's tools: a region erosion and an erode stroke change the ground, undo restores it,
+  the history says `erode`, bad parameters are refused.
+
+**Settings.** None.
+
+**Done when.** The tool returns the pictures through the server; the tests pass; `xtask ci`
+passes.
+
+**Review.** The hook rather than a terrain → render edge or a second namespace; the views the
+render feature has (the module spec also names surface and density).
+
+**Built (review).** As above. Provisional on: TERR-12 (review), whose surface this extends, and
+TERR-25 (review), whose edits the new erosion tools drive.
+
+- **A hook, not an edge.** Tool names are `<namespace>_<verb>` and a namespace is registered
+  once, so the tool belongs to the cook crate's `terrain` surface. The cook crate links no
+  renderer (it runs in cook workers and the asset pipeline); a cook → render edge would pull the
+  GPU into every cook. So the surface takes a `DebugViewCapture` from its host and the engine's
+  MCP server, which already links renderers, gives it one that draws with
+  `euc_terrain_render`. A host without one, such as a cook worker, does not list the tool.
+- **The terrain alone, unlit.** The capture draws only the terrain feature and copies the
+  G-buffer's albedo after the terrain pass, so the debug colours reach the picture exactly, with
+  no sky, light, fog or tone mapping. Black where no ground was drawn, opaque.
+- **A device per capture.** Simple and stateless. A host that captures often can keep one in
+  its own `DebugViewCapture`.
+- **Two views.** `lod` and `weights` are what the render feature draws. Surface types and
+  foliage density are drawn by no shader yet; `terrain_debug_view` gives them as numbers.
+- **TERR-25's tools here**, since this PR regenerates the catalogue: `terrain_stroke` op
+  `erode` and `terrain_erode` (a rectangle), each with `erosion` (thermal by default),
+  `iterations` (32), `talus_slope` (1) and `rain_m_per_s` (0.01); the document checks ranges.
+
+Still open:
+- Surface-type and density views drawn on the GPU, so the picture covers every view the module
+  spec names.
+- Person check: the hook (`DebugViewCapture`) as the way a renderer reaches the cook crate's
+  surface.
+- Person check: open a capture on a real GPU; CI and this container have only lavapipe.
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
 ### TERR-25 Editor: erosion
 
@@ -2374,9 +2481,9 @@ extends.
   the format need not change to tune them.
 - **`MTED` version 2 only when needed.** A log without erosion is still written as version 1,
   so every existing log, stroke hash and TERR-23 cache key keeps its bytes.
-- Not built: an agent tool (`terrain_stroke` op `erode` and a region tool), which needs the
-  tool catalogue regenerated in `euc_engine_mcp_client`, outside the terrain crates; erosion of
-  layer weights (a sediment or flow mask painted as a layer).
+- Agent tools: `terrain_stroke` op `erode` and `terrain_erode` (a region), added with TERR-24,
+  which regenerated the tool catalogue.
+- Not built: erosion of layer weights (a sediment or flow mask painted as a layer).
 
 Still open:
 - Person check: terrain's own erosion rather than a terrain → procgen edge, and whether the

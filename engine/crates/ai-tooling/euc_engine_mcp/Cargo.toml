@@ -43,6 +43,9 @@ euc_population = { workspace = true, features = ["tools"] }
 euc_world_cook = { workspace = true, features = ["tools"] }
 # Terrain's cook hosts the terrain_* surface (TERR-12); this crate registers it.
 euc_terrain_cook = { workspace = true, features = ["tools"] }
+# terrain_capture_debug_view draws the session's terrain with the terrain feature (TERR-24).
+euc_terrain = { workspace = true }
+euc_terrain_render = { workspace = true }
 euc_animation = { workspace = true, features = ["tools"] }
 # Diagnostics hosts the mem_* surface (MEM-05); this crate registers it.
 euc_diagnostics = { workspace = true, features = ["tools"] }
