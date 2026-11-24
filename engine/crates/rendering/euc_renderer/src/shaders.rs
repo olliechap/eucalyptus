@@ -1378,6 +1378,109 @@ fn fwd_ambient_radiance(p: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The volume part of the forward contract (LGT-16), after [`FORWARD_LIGHT_WGSL`]: group 2
+/// bindings 13..=15 ([`crate::forward_light::forward_volume_layout_entries`]).
+/// `fwd_volume_irradiance` is the diffuse light for a normal at a point and
+/// `fwd_volume_isotropic` the mean radiance there, each from the directional lights and the
+/// volume's coefficients, four reads of the volume a block; without a published volume they
+/// are the directional lights unshadowed and the forward ambient.
+/// [`crate::forward_light::twin::volume_irradiance`] and its neighbours are the CPU copy.
+pub const FORWARD_VOLUME_WGSL: &str = r#"
+struct ForwardVolume {
+    // Cells x, y, z (0: no volume), 0.
+    grid: vec4<u32>,
+    // Near distance (m), slices per unit of ln(d / near) or per metre, cell size in render
+    // pixels, 0.
+    params: vec4<f32>,
+};
+@group(2) @binding(13) var<uniform> fwd_volume: ForwardVolume;
+@group(2) @binding(14) var fwd_volume_tex: texture_2d_array<f32>;
+@group(2) @binding(15) var fwd_volume_sampler: sampler;
+
+const FWD_SH_Y0: f32 = 0.282095;
+const FWD_SH_Y1: f32 = 0.488603;
+
+// Continuous cell coordinates of world point p (relative to the scene origin) at render pixel
+// px: cell (x, y, z) spans [x, x + 1) and so on.
+fn fwd_volume_coord(p: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    let near = max(fwd_volume.params.x, 1e-6);
+    let depth = fwd_view_distance(p);
+    var k = (depth - near) * fwd_volume.params.y;
+    if (u_view.camera_pos.w > 0.5) {
+        k = log(max(depth, 1e-6) / near) * fwd_volume.params.y;
+    }
+    return vec3<f32>(max(px, vec2<f32>(0.0)) / max(fwd_volume.params.z, 1e-6), k);
+}
+
+// Block b at coordinates c: bilinear within the block, held half a texel inside it, and
+// linear between the two nearest layers.
+fn fwd_volume_block(b: u32, c: vec3<f32>) -> vec4<f32> {
+    let dims = vec3<f32>(max(fwd_volume.grid.xyz, vec3<u32>(1u)));
+    let xy = clamp(c.xy, vec2<f32>(0.5), dims.xy - vec2<f32>(0.5));
+    let uv = vec2<f32>((xy.x + f32(b) * dims.x) / (4.0 * dims.x), xy.y / dims.y);
+    let z = clamp(c.z - 0.5, 0.0, dims.z - 1.0);
+    let z0 = floor(z);
+    let z1 = min(z0 + 1.0, dims.z - 1.0);
+    let a = textureSampleLevel(fwd_volume_tex, fwd_volume_sampler, uv, i32(z0), 0.0);
+    let n = textureSampleLevel(fwd_volume_tex, fwd_volume_sampler, uv, i32(z1), 0.0);
+    return mix(a, n, z - z0);
+}
+
+// The volume's coefficients at p: [0] L0 rgb and the visibility of directional light 0, [1],
+// [2], [3] the L1 coefficients of y, z and x.
+fn fwd_volume_at(p: vec3<f32>, px: vec2<f32>) -> array<vec4<f32>, 4> {
+    let c = fwd_volume_coord(p, px);
+    return array<vec4<f32>, 4>(
+        fwd_volume_block(0u, c), fwd_volume_block(1u, c),
+        fwd_volume_block(2u, c), fwd_volume_block(3u, c));
+}
+
+// The directional lights on normal n by max(n.l, 0), light 0 times `visibility`.
+fn fwd_volume_directional(n: vec3<f32>, visibility: f32) -> vec3<f32> {
+    var out = vec3<f32>(0.0);
+    let dirs = min(fwd_light.counts.x, 4u);
+    for (var i = 0u; i < dirs; i = i + 1u) {
+        let light = fwd_light.dirs[i];
+        let s = select(1.0, visibility, i == 0u);
+        out = out + light.color.rgb * (max(dot(n, -light.dir.xyz), 0.0) * s);
+    }
+    return out;
+}
+
+// Diffuse irradiance on normal n (unit) at p: the directional lights (light 0 shadowed by the
+// volume) and the volume's L0 and L1 convolved with the cosine lobe, clamped at 0.
+fn fwd_volume_irradiance(p: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    if (fwd_volume.grid.z == 0u) {
+        return fwd_volume_directional(n, 1.0) + fwd_ambient_irradiance(p, n);
+    }
+    let c = fwd_volume_at(p, px);
+    let l1 = 2.0 * FWD_PI / 3.0 * FWD_SH_Y1;
+    let sh = FWD_PI * FWD_SH_Y0 * c[0].rgb + l1 * (c[1].rgb * n.y + c[2].rgb * n.z + c[3].rgb * n.x);
+    return max(sh, vec3<f32>(0.0)) + fwd_volume_directional(n, c[0].w);
+}
+
+// The mean radiance over the sphere at p, for scatterers that send light every way alike.
+fn fwd_volume_isotropic(p: vec3<f32>, px: vec2<f32>) -> vec3<f32> {
+    var ambient = vec3<f32>(0.0);
+    var visibility = 1.0;
+    if (fwd_volume.grid.z == 0u) {
+        let sh = fwd_probe_sh(p);
+        ambient = select(0.5 * (fwd_light.sky_up.rgb + fwd_light.sky_down.rgb), max(FWD_SH_Y0 * sh[0].rgb, vec3<f32>(0.0)), sh[0].w > 0.0);
+    } else {
+        let c0 = fwd_volume_block(0u, fwd_volume_coord(p, px));
+        ambient = max(FWD_SH_Y0 * c0.rgb, vec3<f32>(0.0));
+        visibility = c0.w;
+    }
+    var out = ambient;
+    let dirs = min(fwd_light.counts.x, 4u);
+    for (var i = 0u; i < dirs; i = i + 1u) {
+        let s = select(1.0, visibility, i == 0u);
+        out = out + fwd_light.dirs[i].color.rgb * (s / (4.0 * FWD_PI));
+    }
+    return out;
+}
+"#;
+
 /// Forward shading of translucent surfaces (REND-07), after [`FORWARD_LIGHT_WGSL`]:
 /// `translucent_shade`, which the default translucent pipelines and materials' translucent
 /// modules share. [`crate::translucency::twin`] is its CPU copy.
