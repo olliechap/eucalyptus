@@ -1,5 +1,6 @@
 //! The compact layout of a static instance (REND-10): 32 bytes that place an instance inside a
-//! streaming cell, and the compute shader that expands them into the GPU scene's columns.
+//! streaming cell. Shaders read the record in place (REND-34): `SCENE_WGSL`'s accessors decode
+//! it from its cell's entry.
 //!
 //! A static instance never moves, so it needs no previous transform of its own, and inside one
 //! cell its position needs far fewer bits than three `f64`s. Its record holds the position as
@@ -20,8 +21,8 @@
 //!
 //! The cell's place is not in the record. The scene keeps one [`STATIC_CELL_STRIDE`]-byte entry
 //! per cell: the cell frame's origin relative to the scene origin, and the two step sizes. When
-//! the origin moves only those entries change; [`STATIC_EXPAND_WGSL`] then rebuilds every
-//! static instance's transform, previous transform, bounds, info and overrides on the GPU.
+//! the origin moves only those entries change: no static instance is touched, on the CPU or the
+//! GPU.
 
 use euc_math::{
     CellFrame, DVec3, QuantBits, QuantizedQuat, QuantizedWorldPos, Quat, QuatBits, Vec3, WorldPos,
@@ -64,9 +65,6 @@ pub struct StaticInstance(pub [u32; 8]);
 const _: () = assert!(std::mem::size_of::<StaticInstance>() as u64 == STATIC_INSTANCE_BYTES);
 
 impl StaticInstance {
-    /// The record of a slot that holds no compact instance: the expansion skips it.
-    pub(crate) const NONE: Self = Self([0, 0, 0, 0, 0, 0, NO_CELL, 0]);
-
     /// Packs `desc`, placed in `frame`, as an instance of cell `cell` (below
     /// [`MAX_STATIC_CELLS`]).
     pub fn encode(desc: &InstanceDesc, frame: &CellFrame, cell: u32) -> Result<Self, NotCompact> {
@@ -200,121 +198,6 @@ pub(crate) fn cell_entry(frame: &CellFrame, origin: WorldPos) -> [f32; 8] {
     ]
 }
 
-/// The compute shader that expands compact records into the scene's columns. Group 0:
-///
-/// | Binding | Content |
-/// |---|---|
-/// | 0 | `[count, all, row width, 0]`: slots to expand, and whether they are `0..count` or the list's |
-/// | 1 | compact records, 8 words per slot |
-/// | 2 | cell table, 2 `vec4<f32>` per cell |
-/// | 3 | geometry table |
-/// | 4 | the slots to expand, when not all |
-/// | 5 to 9 | transforms, previous transforms, bounds, info, overrides (written) |
-pub const STATIC_EXPAND_WGSL: &str = r#"
-struct ExpandParams {
-    count: u32,
-    all: u32,
-    row: u32,
-    pad: u32,
-};
-struct GeometryEntry {
-    header: vec4<u32>,
-    lods: array<vec4<u32>, 4>,
-    errors: vec4<f32>,
-    sphere: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> params: ExpandParams;
-@group(0) @binding(1) var<storage, read> records: array<u32>;
-@group(0) @binding(2) var<storage, read> cells: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> geometries: array<GeometryEntry>;
-@group(0) @binding(4) var<storage, read> dirty: array<u32>;
-@group(0) @binding(5) var<storage, read_write> transforms: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read_write> prev_transforms: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read_write> bounds: array<vec4<f32>>;
-@group(0) @binding(8) var<storage, read_write> instance_info: array<vec4<u32>>;
-@group(0) @binding(9) var<storage, read_write> instance_overrides: array<vec4<f32>>;
-
-const NO_CELL: u32 = 0xfffffu;
-const SMALLEST_MAX: f32 = 0.70710678;
-
-fn smallest(q: u32) -> f32 {
-    return (f32(q & 0x7fffu) / 32767.0) * (2.0 * SMALLEST_MAX) - SMALLEST_MAX;
-}
-
-@compute @workgroup_size(64)
-fn cs_expand(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * params.row;
-    if (i >= params.count) {
-        return;
-    }
-    var slot = i;
-    if (params.all == 0u) {
-        slot = dirty[i];
-    }
-    let b = slot * 8u;
-    let w6 = records[b + 6u];
-    let cell = w6 & NO_CELL;
-    if (cell == NO_CELL) {
-        return;
-    }
-    let w0 = records[b];
-    let w1 = records[b + 1u];
-    let w2 = records[b + 2u];
-    let w3 = records[b + 3u];
-    let frame = cells[cell * 2u];
-    let v_step = cells[cell * 2u + 1u].x;
-
-    // The middle of the position's steps, from the cell frame's origin. The vertical step
-    // number is centred on the frame's reference height first, so heights near it keep every
-    // bit.
-    let y = i32((w0 >> 24u) | ((w1 >> 24u) << 8u) | ((w3 >> 18u) << 16u)) - (1 << 29);
-    let local = vec3<f32>(
-        (f32(w0 & 0xffffffu) + 0.5) * frame.w,
-        (f32(y) + 0.5) * v_step,
-        (f32(w1 & 0xffffffu) + 0.5) * frame.w,
-    );
-    let t = frame.xyz + local;
-
-    // Smallest three: the dropped component is the largest and positive.
-    let largest = w2 & 3u;
-    let a = smallest(w2 >> 2u);
-    let bq = smallest(w2 >> 17u);
-    let c = smallest(w3);
-    let d = sqrt(max(1.0 - a * a - bq * bq - c * c, 0.0));
-    var q = vec4<f32>(d, a, bq, c);
-    if (largest == 1u) {
-        q = vec4<f32>(a, d, bq, c);
-    } else if (largest == 2u) {
-        q = vec4<f32>(a, bq, d, c);
-    } else if (largest == 3u) {
-        q = vec4<f32>(a, bq, c, d);
-    }
-    q = normalize(q);
-    let s = bitcast<f32>(records[b + 7u]);
-    let x2 = q.x + q.x;
-    let y2 = q.y + q.y;
-    let z2 = q.z + q.z;
-    let r0 = vec4<f32>(s * (1.0 - q.y * y2 - q.z * z2), s * (q.x * y2 - q.w * z2), s * (q.x * z2 + q.w * y2), t.x);
-    let r1 = vec4<f32>(s * (q.x * y2 + q.w * z2), s * (1.0 - q.x * x2 - q.z * z2), s * (q.y * z2 - q.w * x2), t.y);
-    let r2 = vec4<f32>(s * (q.x * z2 - q.w * y2), s * (q.y * z2 + q.w * x2), s * (1.0 - q.x * x2 - q.y * y2), t.z);
-
-    let row = slot * 3u;
-    transforms[row] = r0;
-    transforms[row + 1u] = r1;
-    transforms[row + 2u] = r2;
-    prev_transforms[row] = r0;
-    prev_transforms[row + 1u] = r1;
-    prev_transforms[row + 2u] = r2;
-    let geometry = records[b + 4u];
-    let sphere = geometries[geometry].sphere;
-    let centre = vec4<f32>(sphere.xyz, 1.0);
-    bounds[slot] = vec4<f32>(dot(r0, centre), dot(r1, centre), dot(r2, centre), sphere.w * s);
-    instance_info[slot] = vec4<u32>(geometry, records[b + 5u], w6 >> 20u, 0xffffffffu);
-    instance_overrides[slot * 2u] = vec4<f32>(1.0);
-    instance_overrides[slot * 2u + 1u] = vec4<f32>(0.0);
-}
-"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,7 +323,10 @@ mod tests {
 
     #[test]
     fn the_empty_record_is_no_cell_and_setters_keep_the_rest() {
-        assert_eq!(StaticInstance::NONE.cell(), NO_CELL);
+        assert_eq!(
+            StaticInstance([0, 0, 0, 0, 0, 0, NO_CELL, 0]).cell(),
+            NO_CELL
+        );
         let frame = frame(0.0, 0.0, 256.0);
         let desc = InstanceDesc::new(GeometryId(7), WorldPos(DVec3::new(200.0, -900.0, 17.0)));
         let mut record = StaticInstance::encode(&desc, &frame, 4_321).unwrap();

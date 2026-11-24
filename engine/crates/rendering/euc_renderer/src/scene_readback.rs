@@ -145,7 +145,9 @@ impl GpuScene {
             .collect();
         let f = |w: &[u32]| -> Vec<f32> { w.iter().map(|v| f32::from_bits(*v)).collect() };
         Ok(words
-            .chunks_exact(WORDS as usize)
+            .as_chunks::<{ WORDS as usize }>()
+            .0
+            .iter()
             .map(|w| GpuInstance {
                 transform: f(&w[0..12]).try_into().unwrap_or([0.0; 12]),
                 previous: f(&w[12..24]).try_into().unwrap_or([0.0; 12]),

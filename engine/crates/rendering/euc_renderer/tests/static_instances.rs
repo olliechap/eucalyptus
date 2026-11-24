@@ -7,15 +7,16 @@ use euc_math::{CellFrame, DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
     FrameInput, GeometryId, GpuScene, InstanceDesc, InstanceId, Mat4Ext, MaterialParams, MeshData,
     Renderer, RendererDesc, RendererSettings, StaticCellId, StaticInstance, View, ViewId,
-    FLAG_CAST_SHADOW, FLAG_HIDDEN, STATIC_CELL_STRIDE, STATIC_INSTANCE_BYTES,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, FULL_INSTANCE_BYTES, STATIC_CELL_STRIDE, STATIC_INSTANCE_BYTES,
 };
 use euc_rhi::Device;
 
 /// The corner of the test world: 100 km out on X and Z.
 const FAR: f64 = 100_000.0;
 const CELL_M: f64 = 128.0;
-/// Bytes of an instance in the full layout: two transforms, bounds, info, overrides.
-const FULL_BYTES: u64 = 160;
+/// Bytes of an instance in the full layout on the GPU: its slot's record, and two transforms,
+/// bounds and overrides (REND-34).
+const FULL_BYTES: u64 = STATIC_INSTANCE_BYTES + FULL_INSTANCE_BYTES;
 
 fn at(x: f64, y: f64, z: f64) -> WorldPos {
     WorldPos(DVec3::new(x, y, z))
@@ -226,8 +227,8 @@ fn compact_instances_are_exact_100_km_from_the_world_origin() {
     assert_matches_cpu(&device, &mut scene, 1.0e-4, "after the first upload");
 }
 
-/// 32 bytes go to the GPU for a static instance (and 4 to say which slot to expand), where the
-/// full layout sends 160; on the CPU a slot is at most 40 bytes.
+/// 32 bytes go to the GPU for a static instance, where the full layout sends 176; on the CPU a
+/// slot is at most 40 bytes.
 #[test]
 fn a_static_instance_uploads_32_bytes() {
     let Some((device, mut scene, geometry)) = scene(8192) else {
@@ -244,14 +245,11 @@ fn a_static_instance_uploads_32_bytes() {
             .unwrap();
     }
     let stats = scene.upload(&device).unwrap();
-    // The first static upload also fills the record buffer with empty records, once.
-    let first = u64::from(scene.capacity()) * STATIC_INSTANCE_BYTES;
     assert_eq!(
         stats.uploaded_bytes,
-        first + 1000 * (STATIC_INSTANCE_BYTES + 4) + STATIC_CELL_STRIDE
+        1000 * STATIC_INSTANCE_BYTES + STATIC_CELL_STRIDE
     );
     assert_eq!(stats.compact_instances, 1000);
-    assert_eq!(stats.expanded_slots, 1000);
     assert_eq!(stats.static_cells, 1);
 
     // Instances in the full layout (few enough that the buffers do not grow).
@@ -263,11 +261,49 @@ fn a_static_instance_uploads_32_bytes() {
     let stats = scene.upload(&device).unwrap();
     assert_eq!(stats.uploaded_bytes, 20 * FULL_BYTES);
     println!(
-        "per instance: {} bytes compact (+4 once to expand), {FULL_BYTES} full",
+        "per instance: {} bytes compact, {FULL_BYTES} full",
         STATIC_INSTANCE_BYTES
     );
     // Nothing changed: nothing is sent.
     assert_eq!(scene.upload(&device).unwrap().uploaded_bytes, 0);
+}
+
+/// What the GPU holds per instance (REND-34): a static instance is its 32-byte record and
+/// nothing else; a full instance its record and 144 bytes of data. Before REND-34 the GPU held a
+/// static instance's record and 160 expanded bytes (192 in all), and 160 for a full one.
+#[test]
+fn a_static_instance_holds_32_bytes_on_the_gpu() {
+    let Some((device, mut scene, geometry)) = scene(1 << 16) else {
+        return;
+    };
+    let mut next = stream(21);
+    for c in 0..8 {
+        let (id, frame) = cell(&mut scene, c, 0);
+        for _ in 0..4000 {
+            scene
+                .spawn_static(id, random_desc(&mut next, &frame, geometry))
+                .unwrap();
+        }
+    }
+    for _ in 0..100 {
+        let desc = InstanceDesc::new(geometry, at(FAR + 5.0, 40.0, FAR + 5.0));
+        scene.spawn(desc).unwrap();
+    }
+    scene.upload(&device).unwrap();
+    let [records, full, cells] = scene.instance_buffers();
+    let size = |b| device.buffer_desc(b).unwrap().size;
+    let slots = u64::from(scene.capacity());
+    assert_eq!(size(records), slots * STATIC_INSTANCE_BYTES);
+    let full_slots = size(full) / FULL_INSTANCE_BYTES;
+    assert!((100..=256).contains(&full_slots), "{full_slots}");
+    let resident = size(records) + size(full) + size(cells);
+    let per_static = (size(records) + size(cells)) as f64 / 32_000.0;
+    println!(
+        "GPU bytes: {STATIC_INSTANCE_BYTES} a static instance (192 before REND-34), {FULL_BYTES} a \
+         full one (160 before); 32,000 static and 100 full instances hold {resident} bytes \
+         ({per_static:.1} a static instance with buffer headroom and the cell table)"
+    );
+    assert!(per_static < 40.0, "{per_static}");
 }
 
 /// A move of the origin costs one table entry per cell and the full instances, never a static
@@ -308,7 +344,6 @@ fn an_origin_move_costs_per_cell_and_moves_nothing() {
         6 * STATIC_CELL_STRIDE + 40 * FULL_BYTES,
         "six cell entries and the forty full instances"
     );
-    assert_eq!(stats.expanded_slots, 3000);
     let after = Columns::read(&device, &mut scene);
 
     let mut worst = 0.0f64;
@@ -443,23 +478,21 @@ fn changes_a_record_cannot_hold_make_the_instance_full() {
 }
 
 /// Random spawns, despawns, moves, cell removals, growth past the first buffers and origin
-/// moves, with the GPU's columns checked against the CPU after every upload: on the GPU
-/// expansion, on the CPU expansion a device without compute uses, and with the setting off.
+/// moves, with what the GPU's accessors read checked against the CPU after every upload, with
+/// the setting on and off.
 #[test]
 fn the_gpu_follows_every_change() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Mode {
         Gpu,
-        Cpu,
         Off,
     }
-    for mode in [Mode::Gpu, Mode::Cpu, Mode::Off] {
+    for mode in [Mode::Gpu, Mode::Off] {
         let Some((device, mut scene, geometry)) = scene(6000) else {
             return;
         };
         match mode {
             Mode::Gpu => {}
-            Mode::Cpu => scene.expand_static_on_cpu(),
             Mode::Off => scene.set_compact_static(false),
         }
         scene.rebase(at(FAR + 100.0, 30.0, FAR + 100.0));
