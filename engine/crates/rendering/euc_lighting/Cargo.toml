@@ -21,6 +21,9 @@ reference = []
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 euc_ecs = { workspace = true }
+# Shadow maps switch casters to their impostors by geometry's rule and draw them with its
+# pipeline (LGT-19).
+euc_geometry = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_reflect = { workspace = true }
@@ -34,6 +37,9 @@ euc_lighting = { path = ".", features = ["reference"] }
 euc_verify_harness = { workspace = true }
 # FLIP for the screen-space goldens (LGT-04).
 euc_verify = { workspace = true }
+# Impostors baked in the impostor shadow tests (LGT-19).
+euc_geometry_build = { workspace = true }
+euc_geometry_format = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

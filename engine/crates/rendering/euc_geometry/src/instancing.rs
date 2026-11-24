@@ -509,8 +509,52 @@ impl InstanceCulling {
         self.len() == 0
     }
 
-    fn revision(&self) -> u64 {
+    pub(crate) fn revision(&self) -> u64 {
         self.lock().revision
+    }
+
+    /// The slots of `scene` whose instance switches to an impostor (GEOM-24): each with its
+    /// impostor distance and its geometry's impostor in `map`. Exactly the instances
+    /// [`Self::slot_bytes`] leaves a non-zero impostor distance, for the shadow maps lighting
+    /// culls on the CPU (LGT-19).
+    pub(crate) fn switching_slots(
+        &self,
+        scene: &GpuScene,
+        map: &BTreeMap<GeometryId, ImpostorId>,
+    ) -> Vec<(u32, f32, ImpostorId)> {
+        let table = self.lock();
+        if map.is_empty()
+            || !table
+                .by_instance
+                .values()
+                .any(|d| d.imposter_distance > 0.0)
+        {
+            return Vec::new();
+        }
+        let mut geometry_of = vec![None; scene.capacity() as usize];
+        for (slot, geometry, _) in scene.draw_items() {
+            if let Some(g) = geometry_of.get_mut(slot as usize) {
+                *g = Some(geometry);
+            }
+        }
+        let mut out = Vec::new();
+        for (id, data) in &table.by_instance {
+            if data.imposter_distance <= 0.0 {
+                continue;
+            }
+            let Some(slot) = scene.slot(*id) else {
+                continue;
+            };
+            let impostor = geometry_of
+                .get(slot as usize)
+                .copied()
+                .flatten()
+                .and_then(|g| map.get(&g));
+            if let Some(impostor) = impostor {
+                out.push((slot, data.imposter_distance, *impostor));
+            }
+        }
+        out
     }
 
     /// The bytes for `scene`: 16 per slot up to its capacity, zero where an instance has none;
