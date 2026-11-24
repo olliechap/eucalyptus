@@ -4,8 +4,8 @@
 |---|---|
 | Module spec | [rendering/voxel.md](../../modules/rendering/voxel.md) |
 | Crates | `euc_voxel` (L3) |
-| Level now | v1, with run-time edits and chunked rebuilds in review (VOX-05) |
-| Next level | v2: chunk LODs (VOX-07), texel edits (VOX-09), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
+| Level now | v1, with run-time edits and chunked rebuilds (VOX-05) and chunk LODs (VOX-07) in review |
+| Next level | v2: texel edits (VOX-09), replicated edits (VOX-08, P4m), the bake processor and agent surface (VOX-06) |
 | Checked against | `main` at `7054c5a` |
 
 ## Where the code stands
@@ -26,8 +26,12 @@
   number a frame, nearest first; `encode_edits` gives an edit list one byte encoding,
   `ChunkEdits` holds a chunk's edits for cell deltas and saves, and `ChunkGeometries` swaps
   rebuilt meshes in the renderer (VOX-05, review).
-- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, chunk
-  LODs and texel edits, replicated edits, a bake processor, the agent surface.
+  `VoxelChunks::with_lods` gives each chunk coarse levels that close on their own, so neighbours
+  at any two levels show no crack; `rebuild_lods` rebuilds every level of a chunk in one frame,
+  charged every level's columns, and writes the levels' texels into the atlas;
+  `ChunkGeometries::replace_lods` uploads them as one geometry (VOX-07, review).
+- **Missing:** a T-junction-free mesher whose rectangles share corners, other facades, texel
+  edits, replicated edits, a bake processor, the agent surface.
 
 v2 has no phase. VOX-05 to VOX-07 and VOX-09 sit under P4 and VOX-08 under P4m.
 
@@ -352,7 +356,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05 | doing |
+| P4 | M | VOX-05 | review |
 
 **Goal.** An edited chunked field keeps distance LODs. Each chunk is one renderer geometry with
 its own coarse levels (VOX-03's 2x2 and 4x4 blocks, made from the chunk's pixels), so far
@@ -507,6 +511,66 @@ against the shared ones, reported and bounded), the settings test. `tests/gpu.rs
 average in integers. No shader, material or PSO changes. The whole-field mesh and VOX-05's
 shared-wall chunks (zero levels) are unchanged, goldens included. `euc_voxel` gains no
 dependency.
+
+**Built (review).** As above, in `euc_voxel` only (`src/chunk_lod.rs`, LOD levels in
+`src/chunk.rs`, `Atlas::write_region`, the shared upload in `src/lod.rs`, `tests/chunk_lods.rs`,
+a LOD case in `tests/gpu.rs` and `tests/bench_rebuild.rs`). Every test named above passes, the
+GPU test on lavapipe. The golden hashes of `the_same_edits_give_the_same_lods_and_atlas` were
+taken on x86-64 Linux. On rough ground in 16-pixel chunks the closed fine level has 3,935 quads
+against 3,802 for shared walls (3.5% more). The bench, on a loaded four-core cloud container,
+several runs: a default frame with two levels (three 32 × 32 chunks, every level, texels
+written) 1.06 to 1.67 ms median, against 1.05 to 1.14 ms for VOX-05's frame of four chunks
+without levels in the same runs; one chunk without levels 0.19 to 0.28 ms.
+
+Provisional on: VOX-05 (review), and the reference machine's bench samples (the new budget row
+copies VOX-05's frame row, 1 ms target and 2 ms hard limit, because charging every level's
+columns is meant to keep a frame's time where VOX-05 put it).
+
+Choices, each made here:
+- **Seam method: every level closes on its own (skirts).** The renderer picks LODs per instance
+  on the GPU (`pick_lod`), so the CPU cannot know which level a neighbour draws; stitching
+  (transition strips, as Transvoxel or geomipmapping do) would need a CPU LOD pick that agrees
+  with the GPU's and a mesh per neighbour pair. A closed chunk needs neither, and its meshes read
+  only its own pixels, so an edit dirties one chunk instead of up to three and all its levels are
+  rebuilt together. The price is the walls hidden between level neighbours, 3.5% of the quads at
+  the fine level here; they are back to back on one plane, so neither shows from either side.
+- **Every level of a chunk is rebuilt in the frame that takes it.** A chunk is charged every
+  level's columns in `voxel.rebuild_columns` (1,344 for a 32-pixel chunk with two levels), so
+  no frame shows a new fine level beside a stale coarse one, and the budget still tracks
+  meshing time: the default budget now takes three chunks with levels, four without.
+- **Levels and VOX-05's shared walls side by side.** Zero levels keeps VOX-05's chunks exactly
+  (its goldens are unchanged): a game that never draws chunks from afar pays no hidden walls.
+  `ChunkParams::default` has two levels because `voxel.chunk_lods` defaults to 2;
+  `VoxelChunks::new` keeps zero, as before.
+- **One image per level for the whole field.** A chunk's level texels are its rectangle of the
+  level's image, so the atlas layout never changes as chunks rebuild, every level draws with
+  the field's one material, and only the rectangles written are uploaded, as VOX-04 does.
+  Colours average in integers over the fine texels under columns (VOX-03's rule).
+- **Ragged chunks keep fewer levels.** A border chunk whose sides do not divide by a level's
+  block stops before it, rather than meshing partial blocks that would overhang the field; its
+  geometry has fewer LODs and draws its finest available level far away. A level with no faces
+  ends the list the same way.
+- **`ChunkSwap::retired` is a `VoxelLodGeometry`** (it has VOX-05's `geometry` and `remove`),
+  because a chunk's geometry now holds several meshes. It is no longer `Copy`.
+- **Texel edits split out** as VOX-09: they change the edit encoding and what a chunk persists,
+  which deserves its own review, and they need only `Atlas::write_region` and the level
+  rebuild built here.
+
+Still open:
+- Texel edits (VOX-09, P4).
+- Rebuilds run on the calling thread; `chunk_lods` takes `&self`, so a game can build several
+  chunks on the job pool and write their texels after.
+- A field whose sides are not multiples of the chunk size loses levels on its east and south
+  border chunks; a game that wants them everywhere sizes its field to whole chunks.
+- Person check: the budget row (1 ms target, 2 ms hard limit) wants samples from the reference
+  machine; the container's medians are above the target.
+- Person check: the two new golden hashes (`GOLDEN_MESHES`, `GOLDEN_ATLAS`) were taken on
+  x86-64 Linux; another platform must match them.
+- Person check: the new setting and its range, `voxel.chunk_lods` (0 to 3, default 2).
+- Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
+  these containers.
+
+No shader, material, PSO or material hash changes. No dependency or `layers.ron` change.
 
 ### VOX-09 Texel edits
 

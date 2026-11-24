@@ -27,6 +27,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_voxel::bench_voxel_rebuild_frame_lods",
+      "metric": "Rebuilding one frame's default budget with two LOD levels per chunk (three 32 × 32 chunks of the same ground, every level, texels into the atlas)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/rendering/voxel.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }
