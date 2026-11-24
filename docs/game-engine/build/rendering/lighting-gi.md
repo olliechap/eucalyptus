@@ -1516,16 +1516,155 @@ surface `light.bake`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-21 | todo |
+| P4 | M | LGT-21 | in_progress |
 
-**Scope.** Under `r.shadow.method = baked` the maps of masked lights hold only dynamic casters,
-so surfaces without a lightmap (characters, dynamic props, translucent surfaces, LODs past the
-first) lose static shadows. Bake a visibility term of the mask's lights into the probe volume
-(LGT-07's tracer, one channel a light), read it in the resolve for pixels without a lightmap and
-in the forward-lighting contract for translucent surfaces, and draw receivers at the LOD
-geometry's cull chose (its uv1 survives simplification). Filed by LGT-21. Gate: a character-sized
-box under a baked roof is shadowed under `baked` as under `cascaded`, within the probes'
-resolution; goldens against the reference.
+**Goal.** Under `r.shadow.method = baked` every surface keeps its static shadows, not only the
+lightmapped ones. LGT-21 leaves baked casters out of the sun's cascades and the masked lamps'
+maps, so today a surface without a lightmap (a character, a dynamic prop, a caster-only
+instance, a translucent pane, a lightmapped mesh drawn at a coarser LOD) sees only dynamic
+casters: a character under a baked roof stands in sunlight. The probe bake now bakes, beside
+each probe's light, the visibility of the same static lights a lightmap's mask holds (the sun,
+then the first point lights; four channels), point-sampled at the probe by LGT-07's tracer. The
+resolve multiplies a light's shadow by the probes' visibility on pixels without a lightmap, the
+forward-lighting contract gives translucent surfaces the sun's, the lighting volume (LGT-16)
+gives its cells the same, and the lightmap pass draws a receiver at every LOD whose second UV
+set holds the atlas layout, keeping the fragments whose `gbuffer.ids` names that slot and LOD.
+Filed by LGT-21.
+
+**Read first.** Module spec: "Shadows", "Baked fallback", "Phase 2 path" (the resolve, light
+probes, the names it publishes), What to build 15 and 18, invariant 1. LGT-07's, LGT-20's and
+LGT-21's work packages and Built paragraphs in this spec (the probe step and its pinned bytes,
+the mask's channels: the sun, then the bake scene's first point lights; the lightmap pass, the
+channel table, baked casters leaving only the maps of the lights a lightmap holds). LGT-16's
+Built paragraph (the volume's sun share). `euc_lighting`: `src/probes.rs` (`ProbeVolume`,
+`MPRB`, `gpu_coefficients`, `sample`), `src/lightmap_pass.rs`, `src/lightmap.rs`,
+`src/feature.rs` (prepare, the uniform, the forward publication), `src/shaders.rs`
+(`COMMON_WGSL`'s `Lighting`, `AMBIENT_WGSL`'s `probe_sh`, `VOLUME_WGSL`, `RESOLVE_WGSL`,
+`LIGHTMAP_WGSL`). `euc_lighting_bake`: `src/lib.rs` (`bake_probe`, `assemble`),
+`src/lightmap.rs` (the mask's channels), `tests/cook.rs`, `tests/goldens.rs`,
+`tests/runtime.rs`. Renderer: `forward_light.rs` (`FORWARD_PROBES`' layout, `ForwardViewLight`,
+the flags, `twin`), `shaders.rs` (`fwd_direct`, `fwd_probe_sh`, `gbuffer_pixel`'s
+`ids = slot + 1 | lod << 28`), `mesh.rs` (`Geometry::lods`, `lod_range`). Asset pipeline:
+`simplify_mesh` (kept vertices keep every stream, so a LOD simplified from a lightmapped mesh
+keeps its `uv1`).
+
+**Change.** `euc_lighting`: `src/probes.rs` (the shadow channels on `ProbeVolume`, `MPRB`
+version 2, `sample_shadow`, the channels in the GPU coefficients' `w`); `src/lightmap.rs`
+(`LightmapReceiver::lods`, `with_lods`); `src/lightmap_pass.rs` (a draw per LOD, the frame's
+masked lights, the probe channel table); `src/feature.rs` (`set_baked_probes`, the uniform's
+`probe_lights`, `FLAG_PROBE_SHADOW`, the forward flag); `src/shaders.rs` (`probe_shadow`, the
+resolve and the volume read it, the lightmap pass tests the LOD). `euc_lighting_bake`:
+`src/lib.rs` (the channels baked per probe, `PROBE_BAKE_STEP_VERSION` 2), new
+`tests/baked_shadows.rs` (GPU), `tests/cook.rs` (repinned), `tests/goldens.rs` (visibility
+against the reference). `euc_renderer`: `forward_light.rs` (`ForwardViewLight::probe_sun_shadow`,
+`FORWARD_FLAG_PROBE_SUN_SHADOW`, `FORWARD_PROBES`' documented layout, `twin::probe_sun`),
+`shaders.rs` (`fwd_probe_sun`, read by `fwd_direct`). Docs: the module spec's Implementation
+status and "Phase 2 path", this build spec, `progress.md`. No new setting, crate or
+`layers.ron` edge.
+
+**PSO and format changes (loud).**
+- **Every forward pipeline's shader changes**: `FORWARD_LIGHT_WGSL` gains `fwd_probe_sun` and
+  `fwd_direct` calls it, so the PSO hash of every translucent material, particle and other
+  forward pass that includes it changes (one source rebuild each; no binding or layout change,
+  the probe buffer is the one already bound at group 2 binding 7).
+- **Every lighting PSO's shader changes**: the `Lighting` uniform grows by one `vec4<u32>`
+  (`probe_lights`, 848 to 864 bytes) and the resolve, the volume and the lightmap pass read new
+  code. No bind group layout changes.
+- **The probe bake's bytes change** for scenes with a sun or point lights: `MPRB` version 2
+  carries the channels, `PROBE_BAKE_STEP_VERSION` goes to 2 and every cooked probe volume
+  re-bakes once. A volume with no channels (no static lights, or `bake_probes`, the editor's
+  preview) still writes version 1, byte for byte as before; version 1 still loads.
+- The G-buffer, mesh and material formats, the material and G-buffer pipelines and the
+  lightmap format (`MLMP`) do not change.
+
+**API.**
+
+```rust
+// euc_lighting::probes
+pub const PROBE_VERSION: u32 = 2;           // written only when a volume has shadow channels
+pub const PROBE_SHADOW_LIGHTS: usize = 4;   // = lightmap::SHADOW_MASK_LIGHTS
+pub struct ProbeVolume {
+    /* origin, spacing_m, dims, probes, valid as before */
+    pub shadow_sun: bool,                   // channel 0 is the sun
+    pub shadow_points: u32,                 // point lights in the channels after the sun
+    pub shadow: Vec<[f32; 4]>,              // per probe, 0..=1; empty without channels
+}
+impl ProbeVolume {
+    pub fn shadow_channels(&self) -> usize;
+    pub fn sample_shadow(&self, p: WorldPos) -> Option<[f32; 4]>; // the twin of probe_shadow
+}
+// euc_lighting
+impl LightingHandle {
+    /// A volume and the lights its point channels hold; refused when `points` does not match.
+    pub fn set_baked_probes(&self, probes: ProbeVolume, points: &[LightKey])
+        -> Result<(), LightingError>;
+}
+pub struct LightmapReceiver { pub instance, pub lightmap, pub rect,
+    pub lods: u32 }                         // LODs, finest first, whose uv1 holds the layout
+impl LightmapReceiver { pub fn with_lods(self, lods: u32) -> Self; }  // new/caster: u32::MAX
+// euc_renderer::forward_light
+pub const FORWARD_FLAG_PROBE_SUN_SHADOW: u32 = 16;
+pub struct ForwardViewLight { /* ... */ pub probe_sun_shadow: bool }
+pub mod twin { pub fn probe_sun(view: &ForwardViewLight, probes: &[[f32; 4]], p: Vec3) -> f32; }
+```
+
+**Steps.**
+1. Format. `ProbeVolume` gains the channels, in the lightmap mask's order. `to_bytes` writes
+   version 1 when there are none, else version 2: version 1's bytes, then a byte for the sun
+   channel, a byte for the point channels and four unorm bytes a probe (round to nearest).
+   `from_bytes` reads both, refuses more than four channels, and never panics.
+2. GPU. `gpu_coefficients` puts channel `k` in the `w` of coefficient `k + 1` (coefficient 0's
+   `w` stays validity; with no channels every other `w` is still 0). `probe_shadow(p)` in
+   `AMBIENT_WGSL` blends those `w`s with `probe_sh`'s weights over the valid probes, and
+   `sample_shadow` is its CPU twin.
+3. Bake. `bake_probe` traces one shadow ray a channel from the probe's position (the sun, then
+   the first `4 − sun` point lights, as the lightmap bake picks them) through the same BVH; a
+   probe holds 0 or 1 a channel, and the trilinear blend gives the shadow's edge the probes'
+   resolution. Bytes stay strict; `PROBE_BAKE_STEP_VERSION` 2, repinned.
+4. Which lights. In prepare, the lights whose maps leave baked casters out this frame (the sun
+   when a receiver's lightmap holds it, the lamps likewise) are the masked lights. The probe
+   channel table (`Lighting.probe_lights`: 0, `LIGHTMAP_SUN` or `slot + 1`) names a channel's
+   light only when the volume holds it and it is masked, so a light whose maps keep every
+   caster is never shadowed twice, and with no receiver the frame is unchanged bit for bit.
+   `set_probes` keeps the sun channel; `set_baked_probes` also names the point channels.
+5. Resolve. With `FLAG_PROBE_SHADOW`, a pixel without a lightmap takes `probe_lights` and
+   `probe_shadow(p)` where LGT-21 takes its lightmap's table and mask; outside the volume the
+   probes give 1. The volume's cells multiply the sun's share and each lamp's shadow the same
+   way.
+6. Forward. While the probe table holds the sun in channel 0, lighting sets
+   `ForwardViewLight::probe_sun_shadow`, and `fwd_direct` multiplies light 0 by
+   `fwd_probe_sun(p)`, the blend of coefficient 1's `w` (1 outside the volume).
+7. LODs. Each receiver is drawn at every LOD of its geometry up to `lods` (static ones), with its
+   LOD in the receiver record; the fragment test compares the whole `gbuffer.ids` word
+   (`slot + 1 | lod << 28`), so exactly the pixels the G-buffer holds at that LOD are written,
+   whatever LOD the cull chose. A pixel at a LOD past `lods` takes the probes (step 5).
+
+**Tests.** `euc_lighting_bake/tests/baked_shadows.rs` (GPU, skipped without an adapter; a floor
+lightmapped and a roof baked as a caster only, the probes baked from the same scene):
+`a_box_under_a_baked_roof_is_shadowed_as_under_cascades` (the gate: a character-sized dynamic
+box under the roof; its sun visibility under `baked` with the probes against `cascaded`, pixels
+farther than the probe spacing from the shadow's edge; without probes the box is sunlit, which
+is the gap), `translucent_surfaces_take_the_probes_sun_shadow` (a translucent pane under the
+roof darkens under `baked` as under `cascaded`), `coarser_lods_keep_their_lightmap` (a receiver
+whose geometry is drawn at LOD 1 by geometry's cull with a LOD bias: its pixels carry the
+lightmap; with `with_lods(1)` they take the probes), `no_receivers_no_change` (with baked probes
+and no receiver, `cascaded` and `baked` give the same bytes). `tests/goldens.rs`:
+`probe_shadow_channels_match_the_reference` (every probe's channels against shadow rays through
+the reference's BVH). `tests/cook.rs`: the repinned bytes. `euc_lighting` unit tests: `MPRB` v2
+round trip and damage, v1 bytes unchanged for a volume without channels, `sample_shadow`
+against a hand blend, the probe table names only masked lights, a draw per LOD up to `lods`.
+`euc_renderer`: `twin::probe_sun`, and the flag packed.
+
+**Settings.** None: the probes' visibility follows `r.shadow.method` (live since LGT-21).
+
+**Done when.** `cargo test -p euc_lighting -p euc_lighting_bake -p euc_renderer`,
+`cargo run -p xtask -- check-deps`, `check-server`, `check-settings`, `check-plan` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The PSO and format changes above and no others; the G-buffer, mesh and material
+formats unchanged. With no receiver the frame is unchanged under either method. The probe bake
+stays strict (no transcendental functions, the bytes pinned). Tolerances are not tuned by
+fudge factors. Nothing a game links depends on `euc_lighting_bake`.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Shadows", "Baked fallback").
 
