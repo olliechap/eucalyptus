@@ -68,11 +68,15 @@ use crate::gpu::{
     draw_fullscreen, draw_fullscreen_targets, f32_bytes, fullscreen_pipeline,
     fullscreen_pipeline_targets, layout, resolve, sampled,
 };
+use crate::lightmap::{Lightmap, LightmapId, LightmapReceiver};
+use crate::lightmap_pass::{self, LightmapFrame, LightmapGpu, LightmapStore};
 use crate::lights::{GpuLight, LightKey, LightList, LIGHT_STRIDE};
 use crate::ltc::{LTC_SIZE, LTC_TABLE};
 use crate::probes::{ProbeVolume, ShL2};
 use crate::reflections::{add_ssr_pass, SsrPass};
-use crate::settings::{AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, KEYS};
+use crate::settings::{
+    AoMethod, AreaShading, GiMethod, LightingSettings, ReflectionMethod, ShadowMethod, KEYS,
+};
 use crate::shaders::{
     shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
     PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL,
@@ -87,8 +91,8 @@ use crate::timing::GpuTimer;
 use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
 use crate::{
     LightingError, AO, CASCADE_SHADOWS, DEPTH_HISTORY, DIFFUSE_INDIRECT, FROXEL_GRID,
-    FROXEL_LIGHTS, GI_SOURCE, HDR_HISTORY, LIGHT_BUFFER, LINEAR_DEPTH, LOCAL_SHADOWS, REFLECTIONS,
-    SSR_TRACE, SUN,
+    FROXEL_LIGHTS, GI_SOURCE, HDR_HISTORY, LIGHTMAP_TARGET, LIGHT_BUFFER, LINEAR_DEPTH,
+    LOCAL_SHADOWS, REFLECTIONS, SSR_TRACE, SUN,
 };
 
 /// A filterable float cube texture (the sky cubemap).
@@ -226,6 +230,14 @@ pub struct LightingStats {
     pub area_lights: u32,
     /// Emissive-mesh parts lit this frame.
     pub emitter_parts: u32,
+    /// Lightmapped instances the lightmap pass drew, summed over the frame's views (LGT-21).
+    pub lightmap_receivers: u32,
+    /// Receivers that could not be placed: no instance, lightmap or rect, a skinned mesh, or
+    /// an instance placed twice.
+    pub lightmap_skipped: u32,
+    /// Shadow casters left out of masked lights' maps under `r.shadow.method = baked`, summed
+    /// over every shadow map.
+    pub shadow_baked_out: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -245,6 +257,8 @@ pub struct LightingExtract {
     pub sky: Option<([f32; 3], [f32; 3])>,
     /// Each entity's bits and [`EmissiveMeshLight`].
     pub emissive: Vec<(u64, EmissiveMeshLight)>,
+    /// Each entity's bits and [`LightmapReceiver`] (LGT-21).
+    pub receivers: Vec<(u64, LightmapReceiver)>,
 }
 
 /// A registered emitter: its parts in model space and whether both faces emit.
@@ -289,6 +303,8 @@ struct Shared {
     timer: GpuTimer,
     /// Why the resolve for the scene's current shading models failed to build.
     model_error: Option<String>,
+    /// Lightmaps and their receivers (LGT-21).
+    lightmaps: LightmapStore,
 }
 
 impl Default for Shared {
@@ -321,6 +337,7 @@ impl Default for Shared {
             sun_occlusion: None,
             sky_sh: None,
             sky_cubemap: None,
+            lightmaps: LightmapStore::default(),
         }
     }
 }
@@ -504,6 +521,32 @@ impl LightingHandle {
 
     pub fn remove_emissive_mesh(&self, key: u64) {
         self.lock().user_emissive.remove(&key);
+    }
+
+    /// Adds a cooked lightmap atlas (LGT-21), uploaded at the next prepare. `points` names the
+    /// lights of the mask's point channels, in order (the bake scene's first point lights);
+    /// its sun channel, when it has one, is the shadowed directional light. Refused when the
+    /// atlas is unsound or `points` does not match its channels.
+    pub fn add_lightmap(
+        &self,
+        lightmap: Lightmap,
+        points: &[LightKey],
+    ) -> Result<LightmapId, LightingError> {
+        self.lock().lightmaps.add(lightmap, points)
+    }
+
+    /// Removes an atlas; its receivers fall back to probes until it or another is placed.
+    pub fn remove_lightmap(&self, id: LightmapId) {
+        self.lock().lightmaps.remove(id);
+    }
+
+    /// Adds or replaces a receiver under `key`. [`LightmapReceiver`] components are kept apart.
+    pub fn set_receiver(&self, key: u64, receiver: LightmapReceiver) {
+        self.lock().lightmaps.user.insert(key, receiver);
+    }
+
+    pub fn remove_receiver(&self, key: u64) {
+        self.lock().lightmaps.user.remove(&key);
     }
 
     /// The sky's two hemispheres. A [`SkyLight`] component overrides it; without either the
@@ -773,6 +816,10 @@ struct ViewState {
     slot_map: Option<Grown>,
     cascades: Option<ShadowArray>,
     local: Option<ShadowArray>,
+    /// The lightmap pass's receivers (LGT-21).
+    lightmap_receivers: Option<(Buffer, u64)>,
+    /// The resolve's lightmap mask channels (LGT-21).
+    lightmap_channels: Option<Grown>,
 }
 
 impl ViewState {
@@ -808,6 +855,8 @@ impl ViewState {
             slot_map: None,
             cascades: None,
             local: None,
+            lightmap_receivers: None,
+            lightmap_channels: None,
         })
     }
 
@@ -832,11 +881,15 @@ impl ViewState {
             self.feature_casters,
             self.layers,
             self.slot_map,
+            self.lightmap_channels,
         ]
         .into_iter()
         .flatten()
         {
             device.destroy_buffer(g.buffer);
+        }
+        if let Some((b, _)) = self.lightmap_receivers {
+            device.destroy_buffer(b);
         }
         for a in [self.cascades, self.local].into_iter().flatten() {
             device.destroy_texture_view(a.view);
@@ -906,7 +959,7 @@ struct Gpu {
     ssgi_layout: BindGroupLayout,
     ssr: PipelineHandle,
     resolve: PipelineHandle,
-    tex7_layout: BindGroupLayout,
+    resolve_tex_layout: BindGroupLayout,
     ltc: [Texture; 2],
     ltc_sampler: Sampler,
     data_layout: BindGroupLayout,
@@ -921,6 +974,8 @@ struct Gpu {
     occlusion_fallback: Texture,
     /// A black cube, bound in place of a sky cubemap.
     cube_fallback: Texture,
+    /// The lightmap pass (LGT-21).
+    lightmap: LightmapGpu,
 }
 
 /// One drawn instance range in a shadow layer.
@@ -1089,6 +1144,8 @@ pub struct LightingFeature {
     views: HashMap<ViewId, ViewState>,
     denoiser: TemporalAtrous,
     timer: GpuTimer,
+    /// This frame's lightmaps, receivers and baked casters (LGT-21).
+    lightmap_frame: LightmapFrame,
     /// The shading-model table the resolve was last asked to build for: its generation, and
     /// the graph names of the resources of the table the resolve was built with, in binding
     /// order.
@@ -1145,6 +1202,7 @@ impl LightingFeature {
             views: HashMap::new(),
             denoiser: TemporalAtrous::new(),
             timer: GpuTimer::default(),
+            lightmap_frame: LightmapFrame::default(),
             models: (0, Vec::new()),
         }
     }
@@ -1181,7 +1239,7 @@ impl LightingFeature {
         entries.extend(models.resources().map(|_| (f, model_array)));
         let shadow_layout = layout(device, "lighting.shadow_maps", &entries)?;
         let model_part = shading_models_wgsl(models);
-        let [view, tex7_layout, data_layout] = layouts;
+        let [view, resolve_tex_layout, data_layout] = layouts;
         let resolve = fullscreen_pipeline_targets(
             device,
             shaders,
@@ -1196,7 +1254,7 @@ impl LightingFeature {
                 RESOLVE_WGSL,
             ],
             "fs_resolve",
-            vec![view, tex7_layout, data_layout, shadow_layout],
+            vec![view, resolve_tex_layout, data_layout, shadow_layout],
             &[Format::Rgba16Float, Format::Rgba16Float],
         )?;
         Ok((resolve, shadow_layout))
@@ -1263,7 +1321,21 @@ impl RenderFeature for LightingFeature {
         )?;
         let tex2_layout = layout(device, "lighting.tex2", &[(f, tex); 2])?;
         let tex4_layout = layout(device, "lighting.tex4", &[(f, tex); 4])?;
-        let tex7_layout = layout(device, "lighting.tex7", &[(f, tex); 7])?;
+        // The resolve's G-buffer and screen-space inputs, then the lightmap pass's target (LGT-21).
+        let resolve_tex_layout = layout(
+            device,
+            "lighting.resolve_textures",
+            &[
+                (f, tex),
+                (f, tex),
+                (f, tex),
+                (f, tex),
+                (f, tex),
+                (f, tex),
+                (f, tex),
+                (f, BindingType::TEXTURE_2D_UINT),
+            ],
+        )?;
         let uniform_layout = layout(device, "lighting.uniform", &[(f, uniform)])?;
         let ssgi_layout = layout(
             device,
@@ -1276,11 +1348,13 @@ impl RenderFeature for LightingFeature {
                 (f, BindingType::Sampler(SamplerKind::Filtering)),
             ],
         )?;
+        // The last entry is the lightmaps' mask channels (LGT-21).
         let data_layout = layout(
             device,
             "lighting.data",
             &[
                 (f, uniform),
+                (f, read),
                 (f, read),
                 (f, read),
                 (f, read),
@@ -1389,7 +1463,7 @@ impl RenderFeature for LightingFeature {
         // The shadow maps, the LTC table for area lights, then the shading models' resources.
         // A table whose models do not build leaves the standard resolve.
         let models = ctx.scene.shading_models();
-        let layouts = [view, tex7_layout, data_layout];
+        let layouts = [view, resolve_tex_layout, data_layout];
         let (resolve, shadow_layout) =
             match Self::resolve_pipeline(device, ctx.shaders, layouts, models) {
                 Ok(built) => {
@@ -1485,6 +1559,7 @@ impl RenderFeature for LightingFeature {
         cube.dimension = TextureDimension::Cube;
         cube.array_layers = 6;
         let cube_fallback = device.create_texture(&cube)?;
+        let lightmap = LightmapGpu::new(device, ctx.shaders, view, ctx.scene.layout())?;
         self.denoiser.register(ctx)?;
         self.timer = GpuTimer::new(device);
         self.shared.lock().timer = self.timer.clone();
@@ -1505,7 +1580,7 @@ impl RenderFeature for LightingFeature {
             ssgi_layout,
             ssr,
             resolve,
-            tex7_layout,
+            resolve_tex_layout,
             ltc: [ltc_1, ltc_2],
             ltc_sampler,
             data_layout,
@@ -1517,6 +1592,7 @@ impl RenderFeature for LightingFeature {
             model_fallback,
             occlusion_fallback,
             cube_fallback,
+            lightmap,
         });
         Ok(())
     }
@@ -1580,10 +1656,16 @@ impl RenderFeature for LightingFeature {
             .into_iter()
             .filter_map(|e| world.get::<EmissiveMeshLight>(e).map(|l| (e.to_bits(), *l)))
             .collect();
+        let receivers = world
+            .entities_with::<LightmapReceiver>()
+            .into_iter()
+            .filter_map(|e| world.get::<LightmapReceiver>(e).map(|r| (e.to_bits(), *r)))
+            .collect();
         out.insert(LightingExtract {
             lights: ecs,
             sky,
             emissive,
+            receivers,
         });
     }
 
@@ -1601,6 +1683,7 @@ impl RenderFeature for LightingFeature {
             s.ecs = extracted.map(|x| x.lights.clone()).unwrap_or_default();
             s.ecs_sky = extracted.and_then(|x| x.sky);
             s.ecs_emissive = extracted.map(|x| x.emissive.clone()).unwrap_or_default();
+            s.lightmaps.ecs = extracted.map(|x| x.receivers.clone()).unwrap_or_default();
             let mut all: Vec<(LightKey, LightDesc)> = s
                 .user
                 .iter()
@@ -1716,6 +1799,20 @@ impl RenderFeature for LightingFeature {
         }
 
         self.casters = collect_casters(ctx.scene);
+        // Lightmaps (LGT-21): uploaded whenever they are added, drawn while a method is baked.
+        let lightmap_skipped = {
+            let mut s = self.shared.lock();
+            s.lightmaps.upload(device)?;
+            let settings = s.settings;
+            let baked_shadows = settings.shadow_method == ShadowMethod::Baked;
+            self.lightmap_frame = if baked_shadows || settings.gi_method == GiMethod::Baked {
+                let sun = self.directional.first().is_some_and(|d| d.casts_shadows);
+                LightmapFrame::new(&s.lightmaps, ctx.scene, &self.lights, sun, baked_shadows)
+            } else {
+                LightmapFrame::default()
+            };
+            self.lightmap_frame.skipped
+        };
         let keep_after = ctx.frame.saturating_sub(2);
         let stale: Vec<ViewId> = self
             .views
@@ -1753,6 +1850,7 @@ impl RenderFeature for LightingFeature {
             directional_lights: self.directional.len() as u32,
             area_lights,
             emitter_parts,
+            lightmap_skipped,
             ..LightingStats::default()
         };
         Ok(())
@@ -1818,7 +1916,7 @@ impl LightingFeature {
             match Self::resolve_pipeline(
                 device,
                 ctx.shaders,
-                [gpu.view_layout, gpu.tex7_layout, gpu.data_layout],
+                [gpu.view_layout, gpu.resolve_tex_layout, gpu.data_layout],
                 models,
             ) {
                 Ok((resolve, shadow_layout)) => {
@@ -1944,6 +2042,8 @@ impl LightingFeature {
             settings.max_local_lights,
         );
         let mut local: Vec<(ShadowMap, [f32; 4], [f32; 4])> = Vec::new();
+        // The light slot of each local map, for the baked casters each leaves out (LGT-21).
+        let mut local_lights: Vec<u32> = Vec::new();
         let mut slot_map = vec![0u32; self.lights.len().max(1) as usize];
         for (slot, d) in &picked {
             let first = local.len() as u32;
@@ -1973,6 +2073,7 @@ impl LightingFeature {
             for map in maps {
                 let params = [map.texel_m, bias.normal, bias.constant, 0.0];
                 local.push((map, params, [p.x, p.y, p.z, point]));
+                local_lights.push(*slot);
             }
             if let Some(entry) = slot_map.get_mut(*slot as usize) {
                 *entry = first + 1;
@@ -1986,6 +2087,7 @@ impl LightingFeature {
         let mut shadow_impostors = 0u32;
         let mut shadow_fading = 0u32;
         let mut shadow_feature_casters = 0u32;
+        let mut shadow_baked_out = 0u32;
         let mut cascade_job = None;
         let mut local_job = None;
         if !all_maps.is_empty() {
@@ -2026,22 +2128,27 @@ impl LightingFeature {
             };
             let (switched, impostor_casters) =
                 switch_groups(group_casters(&self.casters, &materials), &switch, eye);
+            // Each map's light: `None` for a cascade, the light's slot for a local map.
+            let map_lights: Vec<Option<u32>> = (0..cascades.len())
+                .map(|_| None)
+                .chain(local_lights.iter().map(|l| Some(*l)))
+                .collect();
+            let lightmaps = &self.lightmap_frame;
+            let build = |list: &[Caster], args: &mut Vec<u8>, visible: &mut Vec<u8>| {
+                caster_draws(list, &plane_sets, &map_lights, lightmaps, args, visible)
+            };
             let mut groups = Vec::new();
             for (group, (list, fading)) in switched.into_iter().enumerate() {
                 if group > 0 && list.is_empty() {
                     continue;
                 }
-                groups.push((
-                    group,
-                    false,
-                    build_caster_draws(&list, &plane_sets, &mut args, &mut visible),
-                ));
+                let (draws, out) = build(&list, &mut args, &mut visible);
+                shadow_baked_out += out;
+                groups.push((group, false, draws));
                 if !fading.is_empty() {
-                    groups.push((
-                        group,
-                        true,
-                        build_caster_draws(&fading, &plane_sets, &mut args, &mut visible),
-                    ));
+                    let (draws, out) = build(&fading, &mut args, &mut visible);
+                    shadow_baked_out += out;
+                    groups.push((group, true, draws));
                 }
             }
             let mut entries = Vec::new();
@@ -2231,6 +2338,33 @@ impl LightingFeature {
         )?;
         device.write_buffer(slot_buffer, 0, &slot_bytes)?;
 
+        // The lightmap pass (LGT-21), and the resolve's table of what each mask channel holds.
+        let lightmap_drawn = lightmap_pass::add_pass(
+            graph,
+            device,
+            view,
+            &planes,
+            &self.lightmap_frame,
+            gpu.lightmap,
+            gpu.view_layout,
+            &mut state.lightmap_receivers,
+            (
+                ctx.scene_group,
+                ctx.scene.meshes().static_vertices(),
+                ctx.scene.meshes().indices(),
+            ),
+            self.timer.clone(),
+        )?;
+        let channel_bytes = self.lightmap_frame.channel_bytes();
+        let (channels_buffer, _) = grow(
+            device,
+            &mut state.lightmap_channels,
+            "lighting.lightmap_channels",
+            channel_bytes.len() as u64,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        )?;
+        device.write_buffer(channels_buffer, 0, &channel_bytes)?;
+
         // The lighting uniform.
         let orthographic = matches!(view.projection, Projection::Orthographic { .. });
         let near = config.near_m.max(1e-4);
@@ -2280,6 +2414,12 @@ impl LightingFeature {
         }
         if sky_cubemap.is_some() {
             flags |= 4096;
+        }
+        if lightmap_drawn.is_some() && settings.gi_method == GiMethod::Baked {
+            flags |= 8192;
+        }
+        if lightmap_drawn.is_some() && settings.shadow_method == ShadowMethod::Baked {
+            flags |= 16384;
         }
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
@@ -2471,6 +2611,8 @@ impl LightingFeature {
             s.stats.shadow_impostors += shadow_impostors;
             s.stats.shadow_fading += shadow_fading;
             s.stats.shadow_feature_casters += shadow_feature_casters;
+            s.stats.shadow_baked_out += shadow_baked_out;
+            s.stats.lightmap_receivers += lightmap_drawn.unwrap_or(0) as u32;
             s.stats.froxels += grid.len();
         }
 
@@ -2808,6 +2950,11 @@ impl LightingFeature {
                 } else {
                     None
                 };
+                let lightmap_target = if lightmap_drawn.is_some() {
+                    sampled(pass, &[LIGHTMAP_TARGET])[0]
+                } else {
+                    None
+                };
                 for name in [CASCADE_SHADOWS, LOCAL_SHADOWS] {
                     if let Some(t) = pass.texture(name) {
                         pass.read_texture(t, TextureRead::Sampled);
@@ -2847,6 +2994,11 @@ impl LightingFeature {
                         };
                         textures.push(BindingResource::Texture(texture.unwrap_or(dummy)));
                     }
+                    textures.push(BindingResource::Texture(
+                        lightmap_target
+                            .and_then(|t| ctx.texture(t))
+                            .unwrap_or(gpu.lightmap.no_target),
+                    ));
                     let (Some(lights), Some(grid_b), Some(list_b)) = (
                         lights.and_then(|b| ctx.buffer(b)),
                         grid_b.and_then(|b| ctx.buffer(b)),
@@ -2876,7 +3028,7 @@ impl LightingFeature {
                         gpu.resolve,
                         view_layout,
                         &[
-                            (1, gpu.tex7_layout, textures),
+                            (1, gpu.resolve_tex_layout, textures),
                             (
                                 2,
                                 gpu.data_layout,
@@ -2888,6 +3040,7 @@ impl LightingFeature {
                                     BindingResource::buffer(layers_buffer),
                                     BindingResource::buffer(slot_buffer),
                                     BindingResource::buffer(probes_buffer),
+                                    BindingResource::buffer(channels_buffer),
                                 ],
                             ),
                             (3, gpu.shadow_layout, group3),
@@ -3166,6 +3319,40 @@ impl LightingFeature {
 }
 
 /// Declares `name` as the pass's cleared colour target.
+/// `casters`' draws in every map (`planes`, with each map's light in `lights`: `None` for a
+/// cascade). Under `r.shadow.method = baked` a map leaves out the casters a lightmap baked for
+/// its light (LGT-21); the second value counts those it left out that were in the map.
+fn caster_draws(
+    casters: &[Caster],
+    planes: &[[[f32; 4]; 6]],
+    lights: &[Option<u32>],
+    lightmaps: &LightmapFrame,
+    args: &mut Vec<u8>,
+    visible: &mut Vec<u8>,
+) -> (Vec<crate::shadow::LayerDraws>, u32) {
+    if lightmaps.baked.is_empty() {
+        return (build_caster_draws(casters, planes, args, visible), 0);
+    }
+    let mut out = 0;
+    let draws = planes
+        .iter()
+        .zip(lights)
+        .map(|(map, light)| {
+            let (kept, left): (Vec<Caster>, Vec<Caster>) = casters
+                .iter()
+                .partition(|c| lightmaps.casts(c.slot, *light));
+            out += left
+                .iter()
+                .filter(|c| crate::shadow::sphere_in_frustum(map, c.center, c.radius))
+                .count() as u32;
+            build_caster_draws(&kept, std::slice::from_ref(map), args, visible)
+                .pop()
+                .unwrap_or_default()
+        })
+        .collect();
+    (draws, out)
+}
+
 pub(crate) fn target(pass: &mut euc_renderer::PassBuilder<'_>, name: &str) -> Option<GraphTexture> {
     pass.texture(name)
         .map(|t| pass.color_target(0, t, LoadOp::Clear([0.0; 4]), StoreOp::Store))

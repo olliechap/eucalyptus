@@ -1299,7 +1299,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-20 | in_progress |
+| P4 | L | LGT-20 | doing |
 
 **Goal.** A static instance baked by LGT-20 is lit from its lightmap at run time: the resolve
 takes its indirect light from the atlas (irradiance turned by the directional term toward the

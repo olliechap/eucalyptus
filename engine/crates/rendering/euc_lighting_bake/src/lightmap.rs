@@ -31,8 +31,7 @@ pub const LIGHTMAP_UV_STEP_VERSION: u32 = 1;
 pub const LIGHTMAP_BAKE_STEP: &str = "euc.lighting.lightmap_bake";
 /// The bake step's version: bump it whenever the same inputs would bake different bytes.
 pub const LIGHTMAP_BAKE_STEP_VERSION: u32 = 1;
-/// Lights a shadow mask holds: the sun, then point lights.
-pub const SHADOW_MASK_LIGHTS: usize = 4;
+pub use euc_lighting::lightmap::{Lightmap, SHADOW_MASK_LIGHTS};
 /// Most meshes in one bake's receivers.
 pub const MAX_RECEIVER_MESHES: u32 = 1 << 16;
 /// Most instances in one bake's receivers.
@@ -47,7 +46,6 @@ const INSET: f32 = 1e-3;
 
 const RECEIVERS_MAGIC: [u8; 4] = *b"MLMR";
 const SETTINGS_MAGIC: [u8; 4] = *b"MLMS";
-const LIGHTMAP_MAGIC: [u8; 4] = *b"MLMP";
 const VERSION: u16 = 1;
 
 /// One lightmapped placement of a mesh.
@@ -389,23 +387,6 @@ pub struct BakedLightmap {
     pub state: Vec<TexelState>,
 }
 
-/// A cooked lightmap atlas: the bake step's output.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Lightmap {
-    pub width: u32,
-    pub height: u32,
-    /// Per instance, `[x, y, side]` in texels.
-    pub rects: Vec<[u32; 3]>,
-    pub shadow_sun: bool,
-    pub shadow_points: u32,
-    /// BC6H unsigned, one level: irradiance in lux.
-    pub irradiance: CookedTexture,
-    /// BC7 linear, one level: the directional term.
-    pub direction: CookedTexture,
-    /// BC7 linear, one level: the shadow mask.
-    pub shadow: CookedTexture,
-}
-
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -461,115 +442,6 @@ impl BakedLightmap {
     pub fn encode(&self) -> Vec<u8> {
         self.to_lightmap().encode()
     }
-}
-
-impl Lightmap {
-    /// `[scale_u, scale_v, offset_u, offset_v]`: an instance's lightmap UV `uv` is at
-    /// `uv × scale + offset` in the atlas.
-    pub fn scale_offset(&self, instance: usize) -> [f32; 4] {
-        scale_offset(self.rects[instance], self.width, self.height)
-    }
-
-    /// `magic "MLMP", version u16`, width u32, height u32, a sun flag byte, shadow points u32,
-    /// counted rects (x, y, side u32), then the irradiance, direction and shadow textures, each
-    /// a length u32 and its `MTEX` bytes.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer(Vec::new());
-        w.0.extend_from_slice(&LIGHTMAP_MAGIC);
-        w.0.extend_from_slice(&VERSION.to_le_bytes());
-        w.u32(self.width);
-        w.u32(self.height);
-        w.0.push(u8::from(self.shadow_sun));
-        w.u32(self.shadow_points);
-        w.u32(self.rects.len() as u32);
-        for r in &self.rects {
-            for v in r {
-                w.u32(*v);
-            }
-        }
-        for t in [&self.irradiance, &self.direction, &self.shadow] {
-            let bytes = t.encode();
-            w.u32(bytes.len() as u32);
-            w.0.extend_from_slice(&bytes);
-        }
-        w.0
-    }
-
-    /// Reads [`Self::encode`]; never panics.
-    pub fn decode(bytes: &[u8]) -> Result<Self, BakeError> {
-        let bad = |why: &str| BakeError::BadLightmap(why.to_string());
-        let mut r = Reader { bytes, at: 0 };
-        let lightmap = (|| {
-            if r.take(4)? != LIGHTMAP_MAGIC || u16::from_le_bytes(r.array()?) != VERSION {
-                return Err(bad("not a lightmap of this version"));
-            }
-            let (width, height) = (r.u32()?, r.u32()?);
-            let shadow_sun = match r.take(1)?[0] {
-                0 => false,
-                1 => true,
-                _ => return Err(bad("bad sun flag")),
-            };
-            let shadow_points = r.u32()?;
-            let count = r.count(MAX_RECEIVER_INSTANCES, 12)?;
-            let mut rects = Vec::with_capacity(count);
-            for _ in 0..count {
-                rects.push([r.u32()?, r.u32()?, r.u32()?]);
-            }
-            let mut texture = || -> Result<CookedTexture, BakeError> {
-                let len = r.u32()? as usize;
-                CookedTexture::decode(r.take(len)?)
-                    .map_err(|e| BakeError::BadLightmap(e.to_string()))
-            };
-            let (irradiance, direction, shadow) = (texture()?, texture()?, texture()?);
-            Ok(Self {
-                width,
-                height,
-                rects,
-                shadow_sun,
-                shadow_points,
-                irradiance,
-                direction,
-                shadow,
-            })
-        })()
-        .map_err(|e| match e {
-            BakeError::BadScene(why) => BakeError::BadLightmap(why),
-            e => e,
-        })?;
-        if r.at != bytes.len() {
-            return Err(bad("trailing bytes"));
-        }
-        let l = &lightmap;
-        let sized = |t: &CookedTexture, f| {
-            t.format == f && t.width == l.width && t.height == l.height && t.mips.len() == 1
-        };
-        if !sized(&l.irradiance, TextureFormat::Bc6h)
-            || !sized(&l.direction, TextureFormat::Bc7)
-            || !sized(&l.shadow, TextureFormat::Bc7)
-        {
-            return Err(bad("the textures do not match the atlas"));
-        }
-        if l.rects.iter().any(|[x, y, s]| {
-            u64::from(*x) + u64::from(*s) > u64::from(l.width)
-                || u64::from(*y) + u64::from(*s) > u64::from(l.height)
-        }) {
-            return Err(bad("a rect is outside the atlas"));
-        }
-        if usize::from(l.shadow_sun) + l.shadow_points as usize > SHADOW_MASK_LIGHTS {
-            return Err(bad("a shadow mask holds four lights"));
-        }
-        Ok(lightmap)
-    }
-}
-
-fn scale_offset(rect: [u32; 3], width: u32, height: u32) -> [f32; 4] {
-    let [x, y, side] = rect;
-    [
-        side as f32 / width as f32,
-        side as f32 / height as f32,
-        x as f32 / width as f32,
-        y as f32 / height as f32,
-    ]
 }
 
 /// A texel's surface: which instance and triangle cover it.

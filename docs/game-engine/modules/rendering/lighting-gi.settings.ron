@@ -170,6 +170,8 @@
             player: Machine,
             cost: [Gpu, Vram],
             phase: 2,
+            // Read since LGT-21: `cascaded` and `baked`; the later methods run as cascades.
+            live: true,
             spec: "Shadows",
         ),
         (
