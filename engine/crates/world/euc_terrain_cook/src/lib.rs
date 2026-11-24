@@ -13,8 +13,11 @@
 //! (TERR-12): a [`TerrainDocument`] takes [`TerrainEdit`]s (strokes, splines, foliage) with
 //! undo and redo, serialises its history ([`encode_edits`]; magic `MTED`) and cooks again
 //! only the region an edit made stale; with the `tools` feature the `terrain_*` agent surface
-//! ([`TerrainSurface`]) drives it in a headless session. The source files on disk and the
-//! asset-pipeline processors that wrap this are later work packages.
+//! ([`TerrainSurface`]) drives it in a headless session. Source tiles on disk (TERR-20):
+//! [`read_source_dir`], [`write_source_dir`] and the document's `open` and `save`. The cook
+//! through the derived-data cache (TERR-23): [`TerrainCooker`] cooks each cell's tile, far
+//! tile and foliage list as a cached step keyed by what it reads, from a [`TerrainSources`]
+//! (a [`SourceSet`] in memory or a [`SourceDir`] on disk).
 //!
 //! # Shared edges
 //!
@@ -40,6 +43,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod cache;
 mod debug;
 mod edit;
 mod edit_log;
@@ -62,6 +66,11 @@ use euc_world::{CellId, GridDesc};
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{install_document, SessionTerrain, TerrainSurface, TERRAIN_INVARIANTS};
+pub use cache::{
+    source_tile_hash, SourceDir, TerrainCook, TerrainCooker, TerrainSources, TerrainStep,
+    TERRAIN_FAR_SOURCE_STEP, TERRAIN_FAR_STEP, TERRAIN_FOLIAGE_STEP, TERRAIN_STEP_VERSION,
+    TERRAIN_TILE_STEP,
+};
 pub use debug::draw_splines;
 pub use edit::{
     BrushOp, BrushStroke, EditId, EditReceipt, FoliageInputs, RecookReport, StrokeSample,
@@ -163,6 +172,10 @@ pub enum TerrainCookError {
     /// A source tile file (TERR-20) that cannot be read or written, or does not decode.
     #[error("source tile file {path}: {reason}")]
     SourceFile { path: String, reason: String },
+    /// A cached cook step (TERR-23) that failed, was not deterministic or could not reach the
+    /// cache; the reason names the step.
+    #[error("cell {cell}: {reason}")]
+    Step { cell: CellId, reason: String },
     #[error("cooked tile for cell {cell} is not valid: {source}")]
     Tile { cell: CellId, source: TerrainError },
 }

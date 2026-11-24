@@ -122,8 +122,9 @@ pub use params::{
 };
 pub use particle::{
     particle_inputs_group, particle_inputs_layout_desc, particle_lit_inputs_group,
-    particle_lit_inputs_layout_desc, particle_module, ParticleDraw, ParticleInputs,
-    ParticleStageId, ParticleVertexStage,
+    particle_lit_inputs_layout_desc, particle_module, particle_volume_inputs_group,
+    particle_volume_inputs_layout_desc, ParticleDraw, ParticleInputs, ParticleStageId,
+    ParticleVertexStage, ParticleVolumeEntries,
 };
 pub use post::{
     post_frame_bytes, post_frame_layout_desc, post_inputs_layout_desc, PostDraw, POST_FORMAT,

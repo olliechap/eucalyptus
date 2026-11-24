@@ -18,17 +18,19 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
+use euc_ddc::StepRunner;
 use euc_math::{DAabb, DVec3, WorldPos};
 use euc_terrain::{
-    FoliageInstances, FoliagePlacement, FoliageType, HeightfieldTile, ScatterRule, SplineRoad,
-    Terrain, TerrainLayer, TerrainLayerId, MAX_FOLIAGE_SCALE, MAX_TILE_LAYERS, MIN_FOLIAGE_SCALE,
+    FoliageCellData, FoliageInstances, FoliagePlacement, FoliageType, HeightfieldTile, ScatterRule,
+    SplineRoad, Terrain, TerrainLayer, TerrainLayerId, MAX_FOLIAGE_SCALE, MAX_TILE_LAYERS,
+    MIN_FOLIAGE_SCALE,
 };
 use euc_world::{CellId, GridDesc};
 
 use crate::{
     encode_edits, read_source_dir, write_source_dir, FoliageScatter, RoadCurve, SaveReport,
-    ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCookError,
-    MAX_SOURCE_HEIGHT_M,
+    ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCook,
+    TerrainCookError, TerrainCooker, MAX_SOURCE_HEIGHT_M,
 };
 
 /// Most dabs a stroke may have.
@@ -792,6 +794,65 @@ impl TerrainDocument {
             tiles: cells,
             foliage: cooked,
         })
+    }
+
+    /// A cooker of the document's sources, splines and foliage through `runner` (TERR-23).
+    pub fn cooker<'a>(
+        &'a self,
+        runner: &'a StepRunner,
+    ) -> Result<TerrainCooker<'a>, TerrainCookError> {
+        let splines: Vec<SplineRoad> = self.splines.values().cloned().collect();
+        TerrainCooker::new(&self.sources, &splines, self.foliage.as_ref(), runner)
+    }
+
+    /// [`TerrainDocument::recook`] through the derived-data cache: cooks the stale tiles and
+    /// foliage lists as cached steps ([`TerrainCooker::cook`] of the stale region), puts them
+    /// into `terrain` and `foliage`, and clears what it cooked. A payload whose inputs are in
+    /// the cache is read from it; the bytes are the ones `recook` gives.
+    pub fn recook_cached(
+        &mut self,
+        runner: &StepRunner,
+        terrain: &mut Terrain,
+        foliage: &mut FoliageInstances,
+    ) -> Result<TerrainCook, TerrainCookError> {
+        if terrain.layers() != self.layers.as_slice() {
+            terrain
+                .set_layers(self.layers.clone())
+                .map_err(|err| TerrainCookError::BadEdit(layer_reason(&err)))?;
+        }
+        let region: Vec<CellId> = self
+            .stale_tiles
+            .union(&self.stale_foliage)
+            .copied()
+            .collect();
+        if region.is_empty() {
+            return Ok(TerrainCook::default());
+        }
+        let cook = self.cooker(runner)?.cook(Some(&region))?;
+        for (cell, bytes) in &cook.tiles {
+            if self.stale_tiles.contains(cell) {
+                let tile =
+                    HeightfieldTile::decode(bytes).map_err(|source| TerrainCookError::Tile {
+                        cell: *cell,
+                        source,
+                    })?;
+                terrain
+                    .insert_tile(tile)
+                    .map_err(|source| TerrainCookError::Tile {
+                        cell: *cell,
+                        source,
+                    })?;
+            }
+        }
+        for (cell, bytes) in &cook.foliage {
+            if self.stale_foliage.contains(cell) {
+                let data = FoliageCellData::decode(bytes).map_err(TerrainCookError::Foliage)?;
+                foliage.insert(data);
+            }
+        }
+        self.stale_tiles.clear();
+        self.stale_foliage.clear();
+        Ok(cook)
     }
 }
 

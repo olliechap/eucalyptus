@@ -282,6 +282,9 @@ impl RenderFeature for TestParticles {
                                     ForwardLightReads::default().entries(ctx, &bindings),
                                     fog,
                                 ),
+                                ParticleInputs::ForwardVolume => {
+                                    unreachable!("the test stage has no volume entries")
+                                }
                             };
                             ctx.encoder.bind_transient(2, &group2);
                             bound = Some(draw.inputs);

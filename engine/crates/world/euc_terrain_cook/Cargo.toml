@@ -27,6 +27,8 @@ blake3 = { workspace = true }
 euc_compress = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
+# Each cell's tile, far tile and foliage list is a cached cook step (TERR-23).
+euc_ddc = { workspace = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }
