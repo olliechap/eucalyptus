@@ -7,17 +7,23 @@
 //! | Field | Type |
 //! |---|---|
 //! | magic `MTED` | `[u8; 4]` |
-//! | version (1) | `u16` |
+//! | version (1, or 2 when an edit erodes) | `u16` |
 //! | edit count | `u32` |
 //! | edits | a tag `u8`, then its body |
 //!
 //! | Tag | Edit | Body |
 //! |---|---|---|
-//! | 0 | stroke | op `u8` (0 raise, 1 lower, 2 smooth, 3 flatten + height `f32`, 4 paint + layer `u16`, 5 hole + cut `u8`), radius, falloff, strength `f32`, sample count `u32`, samples (`x`, `z` `f64`, pressure `f32`) |
+//! | 0 | stroke | op `u8` (0 raise, 1 lower, 2 smooth, 3 flatten + height `f32`, 4 paint + layer `u16`, 5 hole + cut `u8`, 6 erode + erosion), radius, falloff, strength `f32`, sample count `u32`, samples (`x`, `z` `f64`, pressure `f32`) |
 //! | 1 | place spline | id `u32`, kind `u8`, point count `u32`, points (`x y z` `f64`, width, bank `f32`), profile point count `u32`, profile points (edge, offset, height, u `f32`), `v_length` `f32`, lane count `u32`, lanes (offset, width `f32`, direction `u8`, speed `f32`, kind `u8`), surface layer `u16`, shoulder flag `u8` + layer `u16`, falloff `f32`, priority `i16` |
 //! | 2 | remove spline | id `u32` |
 //! | 3 | place foliage | count `u32`, placements (type `u16`, `x y z` `f64`, rotation `x y z w` `f32`, scale `f32`) |
 //! | 4 | erase foliage | min `x z`, max `x z` `f64` |
+//! | 5 | erode a region (version 2) | min `x z`, max `x z` `f64`, erosion, strength `f32` |
+//!
+//! An erosion (version 2) is a kind `u8` (0 thermal, 1 hydraulic), iterations `u16`, then the
+//! talus slope or the rain `f32`. A log with no erosion is written as version 1, byte for byte
+//! what TERR-12 wrote, so its stroke hash and the cache keys that hold one do not move; the
+//! reader reads both versions and refuses erosion in a version-1 log.
 //!
 //! The reader refuses unknown tags, a count the bytes left cannot hold, a float that is not
 //! finite and trailing bytes. Whether an edit applies is the document's check.
@@ -28,17 +34,37 @@ use euc_terrain::{
     SplinePoint, SplineRoad, TerrainLayerId,
 };
 
-use crate::{BrushOp, BrushStroke, ScatterExclusion, StrokeSample, TerrainCookError, TerrainEdit};
+use crate::{
+    BrushOp, BrushStroke, ErodeRegion, Erosion, ScatterExclusion, StrokeSample, TerrainCookError,
+    TerrainEdit,
+};
 
 pub const EDIT_LOG_MAGIC: [u8; 4] = *b"MTED";
-pub const EDIT_LOG_VERSION: u16 = 1;
+/// The newest version: 2, with erosion (TERR-25).
+pub const EDIT_LOG_VERSION: u16 = 2;
+
+/// Whether the edit needs version 2.
+fn erodes(edit: &TerrainEdit) -> bool {
+    matches!(
+        edit,
+        TerrainEdit::Erode(_)
+            | TerrainEdit::Stroke(BrushStroke {
+                op: BrushOp::Erode(_),
+                ..
+            })
+    )
+}
 
 /// Writes edits as an edit log.
 pub fn encode_edits<'a>(edits: impl IntoIterator<Item = &'a TerrainEdit>) -> Vec<u8> {
     let edits: Vec<&TerrainEdit> = edits.into_iter().collect();
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(&EDIT_LOG_MAGIC);
-    w.u16(EDIT_LOG_VERSION);
+    w.u16(if edits.iter().any(|e| erodes(e)) {
+        EDIT_LOG_VERSION
+    } else {
+        1
+    });
     w.u32(edits.len() as u32);
     for edit in edits {
         match edit {
@@ -59,6 +85,10 @@ pub fn encode_edits<'a>(edits: impl IntoIterator<Item = &'a TerrainEdit>) -> Vec
                     BrushOp::Hole { cut } => {
                         w.u8(5);
                         w.u8(u8::from(cut));
+                    }
+                    BrushOp::Erode(erosion) => {
+                        w.u8(6);
+                        w.erosion(erosion);
                     }
                 }
                 w.f32(stroke.radius_m);
@@ -148,6 +178,15 @@ pub fn encode_edits<'a>(edits: impl IntoIterator<Item = &'a TerrainEdit>) -> Vec
                 w.f64(zone.max[0]);
                 w.f64(zone.max[1]);
             }
+            TerrainEdit::Erode(region) => {
+                w.u8(5);
+                w.f64(region.min[0]);
+                w.f64(region.min[1]);
+                w.f64(region.max[0]);
+                w.f64(region.max[1]);
+                w.erosion(region.erosion);
+                w.f32(region.strength);
+            }
         }
     }
     w.0
@@ -169,9 +208,16 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
     if r.take(4)? != EDIT_LOG_MAGIC {
         return Err(bad("wrong magic"));
     }
-    if r.u16()? != EDIT_LOG_VERSION {
+    let version = r.u16()?;
+    if !(1..=EDIT_LOG_VERSION).contains(&version) {
         return Err(bad("unknown version"));
     }
+    let v2 = |r: &mut Reader<'_>| -> Result<Erosion, TerrainCookError> {
+        if version < 2 {
+            return Err(bad("erosion in a version-1 log"));
+        }
+        r.erosion()
+    };
     let count = r.count(1)?;
     let mut edits = Vec::with_capacity(count);
     for _ in 0..count {
@@ -186,6 +232,7 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                         layer: TerrainLayerId(r.u16()?),
                     },
                     5 => BrushOp::Hole { cut: r.flag()? },
+                    6 => BrushOp::Erode(v2(&mut r)?),
                     _ => return Err(bad("unknown brush op")),
                 };
                 let radius_m = r.f32()?;
@@ -306,6 +353,20 @@ pub fn decode_edits(bytes: &[u8]) -> Result<Vec<TerrainEdit>, TerrainCookError> 
                 min: [r.f64()?, r.f64()?],
                 max: [r.f64()?, r.f64()?],
             }),
+            5 => {
+                if version < 2 {
+                    return Err(bad("erosion in a version-1 log"));
+                }
+                let min = [r.f64()?, r.f64()?];
+                let max = [r.f64()?, r.f64()?];
+                let erosion = r.erosion()?;
+                TerrainEdit::Erode(ErodeRegion {
+                    min,
+                    max,
+                    erosion,
+                    strength: r.f32()?,
+                })
+            }
             _ => return Err(bad("unknown edit tag")),
         };
         edits.push(edit);
@@ -323,6 +384,26 @@ fn bad(reason: &'static str) -> TerrainCookError {
 struct Writer(Vec<u8>);
 
 impl Writer {
+    fn erosion(&mut self, erosion: Erosion) {
+        match erosion {
+            Erosion::Thermal {
+                iterations,
+                talus_slope,
+            } => {
+                self.u8(0);
+                self.u16(iterations);
+                self.f32(talus_slope);
+            }
+            Erosion::Hydraulic {
+                iterations,
+                rain_m_per_s,
+            } => {
+                self.u8(1);
+                self.u16(iterations);
+                self.f32(rain_m_per_s);
+            }
+        }
+    }
     fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
@@ -346,6 +427,23 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    fn erosion(&mut self) -> Result<Erosion, TerrainCookError> {
+        let kind = self.u8()?;
+        let iterations = self.u16()?;
+        let value = self.f32()?;
+        match kind {
+            0 => Ok(Erosion::Thermal {
+                iterations,
+                talus_slope: value,
+            }),
+            1 => Ok(Erosion::Hydraulic {
+                iterations,
+                rain_m_per_s: value,
+            }),
+            _ => Err(bad("unknown erosion kind")),
+        }
+    }
+
     fn take(&mut self, n: usize) -> Result<&[u8], TerrainCookError> {
         let end = self
             .at

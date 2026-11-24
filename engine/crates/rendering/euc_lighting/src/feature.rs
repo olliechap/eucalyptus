@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::World;
+use euc_geometry::{ImpostorCasterKit, Impostors};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::drawn_transform;
 use euc_reflect::settings::SettingValue;
@@ -76,8 +77,9 @@ use crate::shaders::{
     VOLUME_WGSL,
 };
 use crate::shadow::{
-    build_caster_draws, cascade_splits, collect_casters, fit_cascades, group_casters,
-    pick_shadowed, point_shadow, split_near, spot_shadow, Caster, ShadowMap,
+    build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
+    group_casters, pick_shadowed, point_shadow, split_near, spot_shadow, switch_groups, Caster,
+    ImpostorRuns, ShadowMap,
 };
 use crate::timing::GpuTimer;
 use crate::volume::{VolumeData, VolumeGrid, VOLUME_PASS};
@@ -207,6 +209,13 @@ pub struct LightingStats {
     pub cascades: u32,
     pub local_shadow_layers: u32,
     pub shadow_draws: u32,
+    /// Casters drawn as their mesh, cross-fading ones included, summed over every shadow map.
+    pub shadow_meshes: u32,
+    /// Casters drawn as their impostor, summed over every shadow map (LGT-19).
+    pub shadow_impostors: u32,
+    /// Casters whose mesh was drawn cross-fading with their impostor, summed over every shadow
+    /// map (LGT-19). Each is counted in `shadow_impostors` too.
+    pub shadow_fading: u32,
     pub froxels: u32,
     /// Area lights (rectangles, discs, triangles), emissive-mesh parts included.
     pub area_lights: u32,
@@ -552,13 +561,26 @@ impl LightingHandle {
         view: ViewId,
         name: &str,
     ) -> Result<TextureData, LightingError> {
+        self.read_capture_layer(device, view, name, 0)
+    }
+
+    /// Layer `layer` of the captured copy of `name`: an array texture's, such as a cascade of
+    /// [`crate::CASCADE_SHADOWS`] or a local map of [`crate::LOCAL_SHADOWS`] (depth, reverse-Z, 0 where
+    /// nothing was drawn).
+    pub fn read_capture_layer(
+        &self,
+        device: &Device,
+        view: ViewId,
+        name: &str,
+        layer: u32,
+    ) -> Result<TextureData, LightingError> {
         let texture = self
             .lock()
             .captured
             .get(&(view, name.to_string()))
             .map(|(t, _)| *t)
             .ok_or_else(|| LightingError::Capture(format!("{name} was not captured")))?;
-        Ok(device.read_texture(texture, 0, 0)?)
+        Ok(device.read_texture(texture, 0, layer)?)
     }
 
     /// The lighting volume of `view` (LGT-16) as of its last frame, decoded: captured when
@@ -738,6 +760,8 @@ struct ViewState {
     indices: Option<Grown>,
     shadow_views: Option<Grown>,
     visible: Option<Grown>,
+    /// Impostor casters' draw entries, every map's runs (LGT-19).
+    impostor_entries: Option<Grown>,
     layers: Option<Grown>,
     slot_map: Option<Grown>,
     cascades: Option<ShadowArray>,
@@ -771,6 +795,7 @@ impl ViewState {
             indices: None,
             shadow_views: None,
             visible: None,
+            impostor_entries: None,
             layers: None,
             slot_map: None,
             cascades: None,
@@ -795,6 +820,7 @@ impl ViewState {
             self.indices,
             self.shadow_views,
             self.visible,
+            self.impostor_entries,
             self.layers,
             self.slot_map,
         ]
@@ -830,7 +856,8 @@ fn shadow_array(
             res,
             res,
             Format::Depth32Float,
-            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED,
+            // Copied out by captures (LGT-19's tests and tools).
+            TextureUsage::DEPTH_STENCIL | TextureUsage::SAMPLED | TextureUsage::COPY_SRC,
         )
         .with_layers(layers.max(1) as u16),
     )?;
@@ -893,6 +920,9 @@ struct ShadowDraw {
     /// 0 for solid casters; `k + 1` for the casters of masked draw `k`.
     group: usize,
     skinned: bool,
+    /// Solid casters cross-fading with their impostor (LGT-19), drawn with
+    /// `ScenePipelines::shadow_fade`.
+    fading: bool,
     index_count: u32,
     instances: u32,
     first_index: u32,
@@ -903,8 +933,10 @@ struct ShadowDraw {
 /// What a shadow pass records.
 struct ShadowJob {
     texture: Texture,
-    /// Per layer: its view uniform slot and draws.
-    layers: Vec<(u32, u32, Vec<ShadowDraw>)>,
+    /// Per layer: its view uniform slot, mesh draws and impostor runs.
+    layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>,
+    /// Geometry's impostor pipeline and the buffer of the runs' draw entries (LGT-19).
+    impostors: Option<(ImpostorCasterKit, Buffer)>,
     views: Buffer,
     visible: Buffer,
     pipelines: ScenePipelines,
@@ -920,7 +952,7 @@ impl ShadowJob {
     fn record(&self, ctx: &mut euc_renderer::PassContext<'_>) {
         let stamps = self.timer.pass(ctx.pass_name());
         let last = self.layers.len().saturating_sub(1);
-        for (i, (layer, slot, draws)) in self.layers.iter().enumerate() {
+        for (i, (layer, slot, draws, runs)) in self.layers.iter().enumerate() {
             let timestamps = stamps.map(|s| PassTimestamps {
                 begin: if i == 0 { s.begin } else { None },
                 end: if i == last { s.end } else { None },
@@ -938,33 +970,44 @@ impl ShadowJob {
                 )),
                 timestamps,
             });
-            for (group, skinned) in (0..=self.masked.len()).flat_map(|g| [(g, false), (g, true)]) {
+            let view_group = BindGroupDesc::sequential(
+                "lighting.shadow_view",
+                self.pipelines.view_layout,
+                vec![BindingResource::Buffer {
+                    buffer: self.views,
+                    offset: *slot as u64 * VIEW_SLOT,
+                    size: Some(ViewUniforms::SIZE),
+                }],
+            );
+            // Solid, then cross-fading (LGT-19), then each masked material's casters.
+            let order = [
+                (0, false, false),
+                (0, true, false),
+                (0, false, true),
+                (0, true, true),
+            ]
+            .into_iter()
+            .chain((1..=self.masked.len()).flat_map(|g| [(g, false, false), (g, true, false)]));
+            for (group, skinned, fading) in order {
                 let bin = skinned as usize;
                 let mut bound = false;
                 for d in draws
                     .iter()
-                    .filter(|d| d.group == group && d.skinned == skinned)
+                    .filter(|d| d.group == group && d.skinned == skinned && d.fading == fading)
                 {
                     if !bound {
                         let masked = group.checked_sub(1).map(|k| &self.masked[k]);
-                        ctx.encoder.set_pipeline(
-                            masked.map_or(self.pipelines.shadow[bin], |m| m.pipelines[bin]),
-                        );
+                        let solid = if fading {
+                            self.pipelines.shadow_fade[bin]
+                        } else {
+                            self.pipelines.shadow[bin]
+                        };
+                        ctx.encoder
+                            .set_pipeline(masked.map_or(solid, |m| m.pipelines[bin]));
                         if let Some(m) = masked {
                             ctx.encoder.set_bind_group(3, m.bind_group);
                         }
-                        ctx.encoder.bind_transient(
-                            0,
-                            &BindGroupDesc::sequential(
-                                "lighting.shadow_view",
-                                self.pipelines.view_layout,
-                                vec![BindingResource::Buffer {
-                                    buffer: self.views,
-                                    offset: *slot as u64 * VIEW_SLOT,
-                                    size: Some(ViewUniforms::SIZE),
-                                }],
-                            ),
-                        );
+                        ctx.encoder.bind_transient(0, &view_group);
                         ctx.encoder.set_bind_group(1, self.scene_group);
                         ctx.encoder.bind_transient(
                             2,
@@ -988,6 +1031,19 @@ impl ShadowJob {
                     );
                 }
             }
+            // Casters past their impostor distance, and the impostor half of those in the band:
+            // six vertices a caster from geometry's depth-only impostor pipeline (LGT-19).
+            if let Some((kit, entries)) = self.impostors.as_ref().filter(|_| !runs.is_empty()) {
+                ctx.encoder.set_pipeline(kit.pipeline());
+                ctx.encoder.bind_transient(0, &view_group);
+                ctx.encoder.set_bind_group(1, self.scene_group);
+                for (impostor, first, count) in runs {
+                    if let Some(group) = kit.bind_group(*impostor, *entries) {
+                        ctx.encoder.bind_transient(2, &group);
+                        ctx.encoder.draw(6 * count, 1, 6 * first, 0);
+                    }
+                }
+            }
             ctx.encoder.end_render_pass();
         }
     }
@@ -1003,6 +1059,8 @@ pub struct LightingFeature {
     directional: Vec<LightDesc>,
     shadow_candidates: Vec<(u32, LightDesc)>,
     casters: Vec<Caster>,
+    /// Geometry's impostors, whose switch the shadow maps follow (LGT-19).
+    impostors: Option<Impostors>,
     views: HashMap<ViewId, ViewState>,
     denoiser: TemporalAtrous,
     timer: GpuTimer,
@@ -1021,6 +1079,19 @@ impl Default for LightingFeature {
 impl LightingFeature {
     pub const NAME: &'static str = "lighting.clustered";
 
+    /// Shadow maps switch casters to their impostors as geometry's instance cull does (LGT-19):
+    /// in a view with a perspective projection, an instance at or past its impostor distance
+    /// from the view's camera ([`euc_geometry::InstanceCullData::imposter_distance`]) whose
+    /// geometry has an impostor in `impostors` casts its impostor, and inside the cross-fade
+    /// band (`geo.imposter_fade_m`) both. The switch is the one the [`euc_geometry::CullingFeature`]
+    /// with this table and its instance culling lays out, and the impostors are drawn with the
+    /// [`euc_geometry::ImpostorFeature`]'s pipeline while it draws impostor shadows; without
+    /// those, or with `geo.imposters` off, every caster is its mesh.
+    pub fn with_impostors(mut self, impostors: Impostors) -> Self {
+        self.impostors = Some(impostors);
+        self
+    }
+
     pub fn new() -> Self {
         Self {
             shared: LightingHandle::default(),
@@ -1031,6 +1102,7 @@ impl LightingFeature {
             directional: Vec::new(),
             shadow_candidates: Vec::new(),
             casters: Vec::new(),
+            impostors: None,
             views: HashMap::new(),
             denoiser: TemporalAtrous::new(),
             timer: GpuTimer::default(),
@@ -1678,6 +1750,9 @@ impl RenderFeature for LightingFeature {
             ("shadows.cascades", s.cascades as u64),
             ("shadows.local_layers", s.local_shadow_layers as u64),
             ("shadows.draws", s.shadow_draws as u64),
+            ("shadows.meshes", s.shadow_meshes as u64),
+            ("shadows.impostors", s.shadow_impostors as u64),
+            ("shadows.fading", s.shadow_fading as u64),
             ("froxels", s.froxels as u64),
             ("lights.area", s.area_lights as u64),
             ("lights.emitter_parts", s.emitter_parts as u64),
@@ -1867,6 +1942,9 @@ impl LightingFeature {
         // Shadow views, caster culling and draws.
         let all_maps: Vec<&ShadowMap> = cascades.iter().chain(local.iter().map(|l| &l.0)).collect();
         let mut shadow_draws = 0u32;
+        let mut shadow_meshes = 0u32;
+        let mut shadow_impostors = 0u32;
+        let mut shadow_fading = 0u32;
         let mut cascade_job = None;
         let mut local_job = None;
         if !all_maps.is_empty() {
@@ -1896,19 +1974,56 @@ impl LightingFeature {
             let masked: Vec<MaskedShadowDraw> = ctx.scene.masked_shadow_draws().to_vec();
             let materials: Vec<euc_renderer::MaterialId> =
                 masked.iter().map(|m| m.material).collect();
+            // The impostor switch (LGT-19), in a perspective view from its camera, as the
+            // instance cull measures it; orthographic views cast meshes, as its orthographic
+            // main views draw them.
+            let switch = match (&self.impostors, view.projection) {
+                (Some(impostors), Projection::Perspective { .. }) => {
+                    impostors.caster_switch(ctx.scene, ctx.frame)
+                }
+                _ => Default::default(),
+            };
+            let (switched, impostor_casters) =
+                switch_groups(group_casters(&self.casters, &materials), &switch, eye);
             let mut groups = Vec::new();
-            for (group, list) in group_casters(&self.casters, &materials)
-                .into_iter()
-                .enumerate()
-            {
+            for (group, (list, fading)) in switched.into_iter().enumerate() {
                 if group > 0 && list.is_empty() {
                     continue;
                 }
                 groups.push((
                     group,
+                    false,
                     build_caster_draws(&list, &plane_sets, &mut args, &mut visible),
                 ));
+                if !fading.is_empty() {
+                    groups.push((
+                        group,
+                        true,
+                        build_caster_draws(&fading, &plane_sets, &mut args, &mut visible),
+                    ));
+                }
             }
+            let mut entries = Vec::new();
+            let runs = build_impostor_draws(&impostor_casters, &plane_sets, &mut entries);
+            shadow_impostors = (entries.len() / 4) as u32;
+            let kit = self
+                .impostors
+                .as_ref()
+                .and_then(|i| i.caster_kit(ctx.frame));
+            let impostor_job = match kit {
+                Some(kit) if !entries.is_empty() => {
+                    let (buffer, _) = grow(
+                        device,
+                        &mut state.impostor_entries,
+                        "lighting.shadow_impostors",
+                        entries.len() as u64,
+                        BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                    )?;
+                    device.write_buffer(buffer, 0, &entries)?;
+                    Some((kit, buffer))
+                }
+                _ => None,
+            };
             if visible.is_empty() {
                 visible.extend(0u32.to_le_bytes());
             }
@@ -1925,13 +2040,14 @@ impl LightingFeature {
             let draws: Vec<Vec<ShadowDraw>> = (0..all_maps.len())
                 .map(|map| {
                     let mut out = Vec::new();
-                    for (group, per_map) in &groups {
+                    for (group, fading, per_map) in &groups {
                         for (bin, (offset, count)) in per_map[map].iter().enumerate() {
                             for k in 0..*count as usize {
                                 let base = *offset as usize + k * 20;
                                 out.push(ShadowDraw {
                                     group: *group,
                                     skinned: bin == 1,
+                                    fading: *fading,
                                     index_count: word(base),
                                     instances: word(base + 4),
                                     first_index: word(base + 8),
@@ -1945,21 +2061,40 @@ impl LightingFeature {
                 })
                 .collect();
             shadow_draws = draws.iter().map(|d| d.len() as u32).sum();
-            let template = |texture: Texture, layers: Vec<(u32, u32, Vec<ShadowDraw>)>| ShadowJob {
-                texture,
-                layers,
-                views: views_buffer,
-                visible: visible_buffer,
-                pipelines: gpu.scene,
-                masked: masked.clone(),
-                scene_group: ctx.scene_group,
-                vertices: [
-                    ctx.scene.meshes().static_vertices(),
-                    ctx.scene.meshes().skinned_vertices(),
-                ],
-                indices: ctx.scene.meshes().indices(),
-                timer: self.timer.clone(),
+            // Instances over every map: the second word of each draw.
+            let instances = |fading_only: bool| -> u32 {
+                groups
+                    .iter()
+                    .filter(|g| g.1 || !fading_only)
+                    .flat_map(|g| g.2.iter().flatten())
+                    .map(|(offset, count)| {
+                        (0..*count as usize)
+                            .map(|k| word(*offset as usize + k * 20 + 4))
+                            .sum::<u32>()
+                    })
+                    .sum()
             };
+            shadow_meshes = instances(false);
+            shadow_fading = instances(true);
+            let template =
+                |texture: Texture, layers: Vec<(u32, u32, Vec<ShadowDraw>, ImpostorRuns)>| {
+                    ShadowJob {
+                        texture,
+                        layers,
+                        impostors: impostor_job.clone(),
+                        views: views_buffer,
+                        visible: visible_buffer,
+                        pipelines: gpu.scene,
+                        masked: masked.clone(),
+                        scene_group: ctx.scene_group,
+                        vertices: [
+                            ctx.scene.meshes().static_vertices(),
+                            ctx.scene.meshes().skinned_vertices(),
+                        ],
+                        indices: ctx.scene.meshes().indices(),
+                        timer: self.timer.clone(),
+                    }
+                };
             if !cascades.is_empty() {
                 let array = shadow_array(
                     device,
@@ -1970,7 +2105,7 @@ impl LightingFeature {
                     cascades.len().max(2) as u32,
                 )?;
                 let layers = (0..cascades.len())
-                    .map(|i| (i as u32, i as u32, draws[i].clone()))
+                    .map(|i| (i as u32, i as u32, draws[i].clone(), runs[i].clone()))
                     .collect();
                 cascade_job = Some((array, template(array.texture, layers)));
             }
@@ -1984,7 +2119,10 @@ impl LightingFeature {
                 )?;
                 let base = cascades.len();
                 let layers = (0..local.len())
-                    .map(|i| (i as u32, (base + i) as u32, draws[base + i].clone()))
+                    .map(|i| {
+                        let at = base + i;
+                        (i as u32, at as u32, draws[at].clone(), runs[at].clone())
+                    })
                     .collect();
                 local_job = Some((array, template(array.texture, layers)));
             }
@@ -2249,6 +2387,9 @@ impl LightingFeature {
             s.stats.cascades = s.stats.cascades.max(cascades.len() as u32);
             s.stats.local_shadow_layers = s.stats.local_shadow_layers.max(local.len() as u32);
             s.stats.shadow_draws += shadow_draws;
+            s.stats.shadow_meshes += shadow_meshes;
+            s.stats.shadow_impostors += shadow_impostors;
+            s.stats.shadow_fading += shadow_fading;
             s.stats.froxels += grid.len();
         }
 
@@ -2356,6 +2497,7 @@ impl LightingFeature {
         }
         let cascade_view = state.cascades.filter(|_| !cascades.is_empty());
         let local_view = state.local.filter(|_| !local.is_empty());
+        let shadow_arrays = (cascade_view, local_view);
 
         // 3. Linear depth.
         graph.create_texture(LINEAR_DEPTH, view.render_desc(Format::R32Float));
@@ -2833,10 +2975,24 @@ impl LightingFeature {
             {
                 let mut s = self.shared.lock();
                 for name in &captures {
-                    let Some(desc) = graph.texture(name).and_then(|t| graph.texture_desc(t)) else {
+                    // The shadow maps are imported, so their description is the array's.
+                    let array = match name.as_str() {
+                        CASCADE_SHADOWS => shadow_arrays.0,
+                        LOCAL_SHADOWS => shadow_arrays.1,
+                        _ => None,
+                    };
+                    let imported = array.map(|a| GraphTextureDesc {
+                        layers: a.layers as u16,
+                        ..GraphTextureDesc::new(a.res, a.res, Format::Depth32Float)
+                    });
+                    let Some(desc) = graph
+                        .texture(name)
+                        .and_then(|t| graph.texture_desc(t).or(imported))
+                    else {
                         continue;
                     };
-                    if desc.format.is_depth() {
+                    // Depth with a stencil cannot be read back; plain depth (the shadow maps) can.
+                    if desc.format.is_depth() && desc.format != Format::Depth32Float {
                         continue;
                     }
                     // The rectangle drawn this frame, not the allocation (POST-18).

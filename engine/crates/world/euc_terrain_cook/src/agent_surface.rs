@@ -692,6 +692,10 @@ fn summary(edit: &TerrainEdit) -> String {
             "foliage erased from [{}, {}] to [{}, {}]",
             z.min[0], z.min[1], z.max[0], z.max[1]
         ),
+        TerrainEdit::Erode(e) => format!(
+            "{:?} erosion from [{}, {}] to [{}, {}] at strength {}",
+            e.erosion, e.min[0], e.min[1], e.max[0], e.max[1], e.strength
+        ),
     }
 }
 

@@ -140,6 +140,43 @@ fn bench_interp_450() {
     measure("euc_netcode::bench_interp_450", || f.frame());
 }
 
+#[test]
+fn interp_extrapolating_fixture_smoke() {
+    let mut f = interp_fixture::Fixture::extrapolating(450);
+    let before = f
+        .world
+        .resource::<euc_netcode::InterpolationClock>()
+        .unwrap()
+        .stats();
+    for _ in 0..10 {
+        f.frame();
+    }
+    let s = f
+        .world
+        .resource::<euc_netcode::InterpolationClock>()
+        .unwrap()
+        .stats();
+    // Every sample ran on; each frame swept its budget and held the rest.
+    assert_eq!(s.extrapolated - before.extrapolated, 450 * 10, "{s:?}");
+    let budget = u64::from(euc_netcode::MAX_EXTRAPOLATION_SWEEPS);
+    assert_eq!(s.sweeps - before.sweeps, budget * 10, "{s:?}");
+    assert_eq!(
+        s.sweeps_over_budget - before.sweeps_over_budget,
+        (450 - budget) * 10
+    );
+}
+
+/// NETC-46's worst case, reported beside the line above: all 450 entities extrapolating every
+/// frame, with colliders over a static floor, so each frame casts its full budget of
+/// [`euc_netcode::MAX_EXTRAPOLATION_SWEEPS`] sweeps and holds the rest. The 0.15 ms budget is
+/// for the steady line; this one is reported with its cost.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_interp_extrapolating_450() {
+    let mut f = interp_fixture::Fixture::extrapolating(450);
+    measure("euc_netcode::bench_interp_extrapolating_450", || f.frame());
+}
+
 /// NETC-17: the same 450 entities registered interpolated-only, as doors, props and NPCs that
 /// nothing predicts are; reported apart so the line above stays comparable with NETC-05's.
 #[test]

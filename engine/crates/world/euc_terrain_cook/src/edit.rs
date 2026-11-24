@@ -1,13 +1,13 @@
 //! The editor data model (TERR-12): a world's authored terrain as a [`TerrainDocument`] that
-//! takes [`TerrainEdit`]s, plain data commands (a brush stroke, a spline placed or removed,
-//! foliage placed or erased), keeps an undo and redo history of them, and knows which cooked
+//! takes [`TerrainEdit`]s, plain data commands (a brush stroke, an erosion, a spline placed or
+//! removed, foliage placed or erased), keeps an undo and redo history of them, and knows which cooked
 //! tiles and foliage lists an edit has made stale so a region can be cooked again.
 //!
 //! Edits change only the authored inputs: the float source tiles (module invariant 4), the
 //! splines, and the foliage placements and exclusions. Roads are applied to a copy of the
 //! sources when cooking (TERRAIN-D6), so removing a road gives the ground back as it was. An
-//! edit is a pure function of the document and the command, in `f64` add, multiply, divide,
-//! round and square root, so the same history gives the same sources on any machine, and undo
+//! edit is a pure function of the document and the command, in `f64` (and, for erosion, `f32`)
+//! add, multiply, divide, round and square root, so the same history gives the same sources on any machine, and undo
 //! puts back the exact prior values: a stroke keeps the prior source tile of every cell it
 //! changed.
 //!
@@ -28,10 +28,11 @@ use euc_terrain::{
 use euc_world::{CellId, GridDesc};
 
 use crate::{
-    encode_edits, read_source_dir, write_source_dir, FoliageScatter, RoadCurve, SaveReport,
-    ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCook,
+    encode_edits, erode_sources, read_source_dir, write_source_dir, FoliageScatter, RoadCurve,
+    SaveReport, ScatterExclusion, SourceLayer, SourceMeta, SourceSet, SourceTile, TerrainCook,
     TerrainCookError, TerrainCooker, MAX_SOURCE_HEIGHT_M,
 };
+use crate::{ErodeRegion, Erosion};
 
 /// Most dabs a stroke may have.
 pub const MAX_STROKE_SAMPLES: usize = 4096;
@@ -60,6 +61,9 @@ pub enum BrushOp {
     Paint { layer: TerrainLayerId },
     /// Cuts (`cut: true`) or fills the quads whose centre is under the brush.
     Hole { cut: bool },
+    /// Erodes the stroke's footprint once (TERR-25): each sample moves towards where the
+    /// erosion took it by the strongest dab's weight there, times `strength` (0 to 1).
+    Erode(Erosion),
 }
 
 /// One dab of a stroke: a centre on the ground plane and a pressure from 0 to 1.
@@ -97,11 +101,13 @@ pub enum TerrainEdit {
     PlaceFoliage(Vec<FoliagePlacement>),
     /// Removes the hand placements inside the rectangle and keeps scattered foliage out of it.
     EraseFoliage(ScatterExclusion),
+    /// Erodes the source tiles over a rectangle (TERR-25).
+    Erode(ErodeRegion),
 }
 
 impl TerrainEdit {
     /// A short name of the edit's kind: `stroke`, `place_spline`, `remove_spline`,
-    /// `place_foliage` or `erase_foliage`.
+    /// `place_foliage`, `erase_foliage` or `erode`.
     pub fn kind(&self) -> &'static str {
         match self {
             TerrainEdit::Stroke(_) => "stroke",
@@ -109,6 +115,7 @@ impl TerrainEdit {
             TerrainEdit::RemoveSpline { .. } => "remove_spline",
             TerrainEdit::PlaceFoliage(_) => "place_foliage",
             TerrainEdit::EraseFoliage(_) => "erase_foliage",
+            TerrainEdit::Erode(_) => "erode",
         }
     }
 }
@@ -405,8 +412,12 @@ impl TerrainDocument {
     fn apply_as(&mut self, id: EditId, edit: TerrainEdit) -> Result<EditReceipt, TerrainCookError> {
         let kind = edit.kind();
         let (undo, changed) = match &edit {
-            TerrainEdit::Stroke(stroke) => {
-                let tiles = self.stroke(stroke)?;
+            TerrainEdit::Stroke(_) | TerrainEdit::Erode(_) => {
+                let tiles = match &edit {
+                    TerrainEdit::Stroke(stroke) => self.stroke(stroke)?,
+                    TerrainEdit::Erode(region) => self.erode_region(region)?,
+                    _ => unreachable!(),
+                };
                 let mut prior = Vec::with_capacity(tiles.len());
                 let mut changed = Vec::with_capacity(tiles.len());
                 for tile in tiles {
@@ -567,6 +578,9 @@ impl TerrainDocument {
         let grid = *self.sources.grid();
         let radius = f64::from(stroke.radius_m);
         let inner = radius * (1.0 - f64::from(stroke.falloff));
+        if let BrushOp::Erode(erosion) = stroke.op {
+            return self.erode_stroke(stroke, erosion, radius, inner);
+        }
         let mut work: BTreeMap<CellId, SourceTile> = BTreeMap::new();
         for dab in &stroke.samples {
             let reach = DAabb {
@@ -591,6 +605,81 @@ impl TerrainDocument {
                 dab_tile(tile, stroke.op, &brush);
             }
         }
+        self.changed_tiles(work)
+    }
+
+    /// A stroke's erosion: once over its footprint, each lattice point weighed by the
+    /// strongest dab there.
+    fn erode_stroke(
+        &self,
+        stroke: &BrushStroke,
+        erosion: Erosion,
+        radius: f64,
+        inner: f64,
+    ) -> Result<Vec<SourceTile>, TerrainCookError> {
+        let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for s in &stroke.samples {
+            min = [min[0].min(s.x - radius), min[1].min(s.z - radius)];
+            max = [max[0].max(s.x + radius), max[1].max(s.z + radius)];
+        }
+        let strength = f64::from(stroke.strength);
+        let mut weigh = |area: &crate::erosion::Area, weight: &mut [f64]| {
+            for s in &stroke.samples {
+                let amount = strength * f64::from(s.pressure);
+                if amount <= 0.0 {
+                    continue;
+                }
+                let dab = Dab {
+                    x: s.x,
+                    z: s.z,
+                    radius,
+                    inner,
+                    amount,
+                    spacing: 1.0,
+                };
+                let (Some((i0, i1)), Some((j0, j1))) = (
+                    area.span(0, s.x - radius, s.x + radius),
+                    area.span(1, s.z - radius, s.z + radius),
+                ) else {
+                    continue;
+                };
+                for j in j0..=j1 {
+                    for i in i0..=i1 {
+                        let [x, z] = area.world(i, j);
+                        let w = (dab.weight(x, z) * amount).min(1.0);
+                        let slot = &mut weight[j * area.nx + i];
+                        if w > *slot {
+                            *slot = w;
+                        }
+                    }
+                }
+            }
+        };
+        let work = erode_sources(&self.sources, min, max, erosion, &mut weigh)?;
+        self.changed_tiles(work)
+    }
+
+    /// A region erosion's changed tiles.
+    fn erode_region(&self, region: &ErodeRegion) -> Result<Vec<SourceTile>, TerrainCookError> {
+        if !(0.0..=1.0).contains(&region.strength) {
+            return Err(TerrainCookError::BadEdit("the strength is not 0 to 1"));
+        }
+        let strength = f64::from(region.strength);
+        let work = erode_sources(
+            &self.sources,
+            region.min,
+            region.max,
+            region.erosion,
+            &mut |_, weight: &mut [f64]| weight.fill(strength),
+        )?;
+        self.changed_tiles(work)
+    }
+
+    /// The tiles of `work` that differ from the sources, refusing a ninth layer in any.
+    fn changed_tiles(
+        &self,
+        work: BTreeMap<CellId, SourceTile>,
+    ) -> Result<Vec<SourceTile>, TerrainCookError> {
         let mut out = Vec::new();
         for (cell, tile) in work {
             if self.sources.tiles.get(&cell) == Some(&tile) {
@@ -1028,7 +1117,7 @@ fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
                         layer.weights[at] = next.round().clamp(0.0, 255.0) as u8;
                     }
                 }
-                BrushOp::Hole { .. } => {}
+                BrushOp::Hole { .. } | BrushOp::Erode(_) => {}
             }
         }
     }
