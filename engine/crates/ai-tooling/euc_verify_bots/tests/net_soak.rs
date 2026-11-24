@@ -126,12 +126,20 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         message.contains("B/s down") && message.contains("seed 1"),
         "{message}"
     );
-    // A verdict a tick slower than the fence allows.
-    let message = fails_on(&first, "hit_verdicts", |r| {
-        r.budgets.verdict_max_ticks = r.verdict_ticks.max - 1;
-    });
-    assert!(message.contains("at most"), "{message}");
-    // The spec's row is reported and not judged (NETC-25).
+    // NETC-32's direct rows: every judged shot's confirm reached its client, none over the
+    // hard limit, none overflowed, and 99% within the limit.
+    let k = &first.confirm_ticks;
+    assert!(k.samples > 0, "{}", first.summary());
+    assert_eq!((k.missing, k.overflowed, k.over_hard), (0, 0, 0), "{k:?}");
+    assert!(k.in_limit as f64 >= k.samples as f64 * 0.99, "{k:?}");
+    // A confirm a tick over the hard limit fails, and so does a missing one.
+    let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.over_hard = 1);
+    assert!(message.contains("more than a tick"), "{message}");
+    let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.missing = 1);
+    assert!(message.contains("never confirmed"), "{message}");
+    let message = fails_on(&first, "hit_confirms", |r| r.confirm_ticks.overflowed = 1);
+    assert!(message.contains("overflowed"), "{message}");
+    // The old proxy is reported only (NETC-32 L5).
     assert!(!first.verdict_ticks.judged);
     // Every shot the server fired has a verdict its client heard.
     let unfired = &first.unfired_shots;
@@ -179,14 +187,11 @@ fn sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same() {
         message.contains("client 3") && message.contains("in one second"),
         "{message}"
     );
-    // Hit verdicts: the fence's p99 a tick stricter than the run's.
-    let message = fails_on(&first, "hit_verdicts", |r| {
-        r.budgets.verdict_p99_ticks = r.verdict_ticks.p99 - 1;
+    // Hit confirms: under 99% within the limit.
+    let message = fails_on(&first, "hit_confirms", |r| {
+        r.confirm_ticks.in_limit = r.confirm_ticks.samples as u64 * 98 / 100;
     });
-    assert!(message.contains("p99"), "{message}");
-    // Hit verdicts: a shot the server fired with no verdict its client heard.
-    let message = fails_on(&first, "hit_verdicts", |r| r.clients[5].shots += 1);
-    assert!(message.contains("verdicts were heard"), "{message}");
+    assert!(message.contains("within the limit"), "{message}");
     // Corrections: more than 1% of corrections seen to snap.
     let corrections: u64 = first.clients.iter().map(|c| c.corrections).sum();
     assert!(corrections > 0);

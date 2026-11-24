@@ -881,6 +881,9 @@ wire_struct! {
         /// The server fired it and sent a verdict, but the client had not heard that verdict's
         /// tick by the end, [`VERDICT_GIVE_UP`] ticks or more after firing (#465 F3).
         pub unheard: bool,
+        /// Its own ticks from firing until its fire event's hit confirm arrived (NETC-32);
+        /// `None` when none did by the end.
+        pub confirmed: Option<u64>,
     }
 }
 
@@ -990,6 +993,8 @@ pub struct ClientTrack {
     shot_seq: Option<u32>,
     /// Shots fired: sequence to (own tick fired, predicted tick).
     fired: BTreeMap<u32, (u64, u64)>,
+    /// Shots whose fire event's hit confirm arrived: sequence to its own tick then (NETC-32).
+    confirmed: BTreeMap<u32, u64>,
     /// The first server tick the window heard, and for each server tick from it the first of
     /// its own ticks on which it had heard it.
     heard_from: Option<u64>,
@@ -1018,6 +1023,7 @@ impl ClientTrack {
             },
             shot_seq: None,
             fired: BTreeMap::new(),
+            confirmed: BTreeMap::new(),
             heard_from: None,
             heard_first: Vec::new(),
             os_dropped0: None,
@@ -1131,6 +1137,7 @@ impl ClientTrack {
             }
         }
         self.hear(client);
+        self.confirm(client, frame);
         self.frame += 1;
         self.record.ticks = self.frame;
         if self.frame.is_multiple_of(WINDOW_TICKS) {
@@ -1142,6 +1149,34 @@ impl ClientTrack {
                 now.interp_starved.saturating_sub(self.edge.interp_starved);
             self.edge = now;
             push_capped(&mut self.record.seconds, std::mem::take(&mut self.second));
+        }
+    }
+
+    /// Notes the hit confirms that reached this client on its tick `frame` (NETC-32). A confirm
+    /// names its fire event's first shot (low 8 bits); it settles every shot of that event.
+    fn confirm(&mut self, client: &Client, frame: u64) {
+        // Drained from the client's inbox, as a hit marker would (review M8): an event would be
+        // gone by the end of a frame that ran two ticks.
+        let confirms: Vec<euc_netcode::HitConfirmed> = lock(&client.world)
+            .resource_mut::<euc_netcode::HitConfirmInbox>()
+            .map(|inbox| inbox.drain().collect())
+            .unwrap_or_default();
+        for c in confirms {
+            let first = self
+                .fired
+                .iter()
+                .find(|(s, _)| **s as u8 == c.shot && !self.confirmed.contains_key(s))
+                .map(|(_, &(_, tick))| tick);
+            let Some(shot_tick) = first else { continue };
+            let event: Vec<u32> = self
+                .fired
+                .iter()
+                .filter(|(s, (_, tick))| *tick == shot_tick && !self.confirmed.contains_key(s))
+                .map(|(s, _)| *s)
+                .collect();
+            for s in event {
+                self.confirmed.insert(s, frame);
+            }
         }
     }
 
@@ -1216,6 +1251,13 @@ impl ClientTrack {
             |tick| self.heard_at(tick),
             synthesized_at,
         );
+        for shot in &mut record.shots {
+            shot.confirmed = self
+                .confirmed
+                .get(&shot.seq)
+                .filter(|at| **at <= end)
+                .map(|at| at.saturating_sub(shot.fired));
+        }
         record
     }
 }
@@ -1250,6 +1292,7 @@ pub fn pair_shots(
                     took: Some(heard.saturating_sub(at)),
                     explained: false,
                     unheard: false,
+                    confirmed: None,
                 }),
                 _ if end - at >= VERDICT_GIVE_UP => out.push(ShotRow {
                     seq,
@@ -1258,6 +1301,7 @@ pub fn pair_shots(
                     took: None,
                     explained: false,
                     unheard: true,
+                    confirmed: None,
                 }),
                 _ => {}
             },
@@ -1271,6 +1315,7 @@ pub fn pair_shots(
                     .iter()
                     .any(|s| s.abs_diff(shot_tick) <= UNFIRED_EXPLAINED_TICKS),
                 unheard: false,
+                confirmed: None,
             }),
         }
     }
@@ -1531,6 +1576,7 @@ mod tests {
                 took: Some(10),
                 explained: false,
                 unheard: false,
+                confirmed: None,
             }]
         );
     }
@@ -1549,6 +1595,7 @@ mod tests {
                 took: None,
                 explained: false,
                 unheard: true,
+                confirmed: None,
             }]
         );
         // Heard only after the end, still long after firing: unheard too.
@@ -1606,6 +1653,7 @@ mod tests {
                     took: Some(10),
                     explained: false,
                     unheard: false,
+                    confirmed: None,
                 })
                 .collect(),
             corrected_m: vec![0.25; 777],
