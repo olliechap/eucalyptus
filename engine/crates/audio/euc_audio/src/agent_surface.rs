@@ -1,4 +1,5 @@
-//! `audio_*`: a headless audio engine agents load banks into, post events on, read and record.
+//! `audio_*`: a headless audio engine agents load banks into, post events on, stop, set
+//! parameters on, read, record and compare against golden WAVs.
 //!
 //! It lives here behind the `tools` feature (AUD-11); `euc_engine_mcp` registers it.
 //!
@@ -11,16 +12,20 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::{
-    capture, AudioConfig, AudioEngine, ParamId, SoundBank, SoundEventId, MAX_CAPTURE_FRAMES,
+    capture, compare_pcm, AudioConfig, AudioEngine, EventInstance, ParamId, Pcm, SoundBank,
+    SoundEventId, MAX_CAPTURE_FRAMES,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
-use euc_asset_pipeline::decode_wav;
+use euc_asset_pipeline::{decode_wav, PcmWav};
 use serde_json::{json, Value};
 
 /// Where captures go, relative to the project root.
 pub const AUDIO_CAPTURE_DIR: &str = ".eucalyptus/captures/audio";
+
+/// Largest WAV `audio_golden_compare` reads: a little over two minutes of 48 kHz stereo 16-bit.
+const MAX_COMPARE_BYTES: u64 = 24 << 20;
 
 /// Audio tools over a headless engine for the project at `root`.
 pub struct AudioSurface {
@@ -51,6 +56,16 @@ impl AudioSurface {
 
     /// A project-relative file's bytes; paths cannot leave the root.
     fn read(&self, relative: &str, pointer: &str) -> Result<Vec<u8>, ToolError> {
+        self.read_limited(relative, pointer, None)
+    }
+
+    /// [`Self::read`], refusing a file over `max` bytes before reading it.
+    fn read_limited(
+        &self,
+        relative: &str,
+        pointer: &str,
+        max: Option<u64>,
+    ) -> Result<Vec<u8>, ToolError> {
         let path = Path::new(relative);
         if !path
             .components()
@@ -72,6 +87,14 @@ impl AudioSurface {
             return Err(ToolError::invalid(
                 pointer,
                 "the path leaves the project root",
+            ));
+        }
+        if let Some(max) = max
+            && fs::metadata(&real).is_ok_and(|meta| meta.len() > max)
+        {
+            return Err(ToolError::invalid(
+                pointer,
+                format!("the file is over {} MiB", max >> 20),
             ));
         }
         fs::read(&full).map_err(|e| ToolError::failed(format!("{relative}: {e}")))
@@ -185,11 +208,108 @@ impl AudioSurface {
         }
     }
 
+    /// An instance argument that names a playing instance.
+    fn playing(&mut self, args: Args<'_>) -> Result<Option<EventInstance>, ToolError> {
+        let Some(id) = args.u64("instance") else {
+            return Ok(None);
+        };
+        let instance = EventInstance(id);
+        if instance.is_none() || !self.engine()?.is_playing(instance) {
+            return Err(ToolError::not_found(
+                format!("instance {id}"),
+                "It has ended or never played. Call audio_list to see the voices playing.",
+            ));
+        }
+        Ok(Some(instance))
+    }
+
+    fn stop(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        let instance = self
+            .playing(args)?
+            .ok_or_else(|| ToolError::invalid("/instance", "expected an integer"))?;
+        let fade_ms = fade(args, "fade_ms")?;
+        self.engine()?.stop(instance, fade_ms);
+        Ok(json!({ "instance": instance.0, "fade_ms": fade_ms, "stopping": true }))
+    }
+
+    fn set_param(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
+        let param = args.required_str("param")?.to_string();
+        let value = args
+            .f64("value")
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| ToolError::invalid("/value", "a parameter value is a finite number"))?;
+        let interp_ms = fade(args, "interp_ms")?;
+        let instance = self.playing(args)?;
+        let engine = self.engine()?;
+        let id = ParamId::from_name(&param);
+        match instance {
+            Some(instance) => engine.set_param(instance, id, value, interp_ms),
+            None => engine.set_global_param_over(id, value, interp_ms),
+        }
+        Ok(json!({
+            "param": param,
+            "value": value,
+            "interp_ms": interp_ms,
+            "instance": instance.map(|i| i.0),
+            "scope": if instance.is_some() { "instance" } else { "global" },
+        }))
+    }
+
+    fn golden_compare(&self, args: Args<'_>) -> Result<Value, ToolError> {
+        let wav_path = args.required_str("wav")?;
+        let golden_path = args.required_str("golden")?;
+        let tolerance_db = args.f64("tolerance_db");
+        let wav = self.read_wav(wav_path, "/wav")?;
+        let golden = self.read_wav(golden_path, "/golden")?;
+        fn pcm(w: &PcmWav) -> Pcm<'_> {
+            Pcm {
+                samples: &w.samples,
+                channels: usize::from(w.channels),
+                sample_rate: w.sample_rate,
+            }
+        }
+        let diff = compare_pcm(pcm(&wav), pcm(&golden));
+        let peak_db = diff.peak_error_db();
+        let within = tolerance_db
+            .map(|tol| diff.same_format && peak_db.is_none_or(|db| f64::from(db) <= tol));
+        let format = |w: &PcmWav| {
+            json!({
+                "sample_rate": w.sample_rate,
+                "channels": w.channels,
+                "frames": w.samples.len() / usize::from(w.channels.max(1)),
+            })
+        };
+        Ok(json!({
+            "match": diff.identical,
+            "within_tolerance": within,
+            "same_format": diff.same_format,
+            "wav": format(&wav),
+            "golden": format(&golden),
+            "frames_compared": diff.frames_compared,
+            "differing_samples": diff.differing_samples,
+            "first_difference_frame": diff.first_difference_frame,
+            "first_difference_ms": diff.first_difference_frame.map(|f| {
+                f as u64 * 1000 / u64::from(golden.sample_rate.max(1))
+            }),
+            "peak_db_error": peak_db,
+            "rms_db_error": diff.rms_error_db(),
+        }))
+    }
+
+    fn read_wav(&self, relative: &str, pointer: &str) -> Result<PcmWav, ToolError> {
+        decode_wav(&self.read_limited(relative, pointer, Some(MAX_COMPARE_BYTES))?)
+            .map_err(|e| ToolError::invalid(pointer, format!("{relative}: {e}")))
+    }
+
     fn mix(&mut self, args: Args<'_>) -> Result<Value, ToolError> {
         let ms = args.u64("ms").unwrap_or(100).min(60_000);
         let engine = self.engine()?;
         let frames = (ms * u64::from(engine.config().sample_rate) / 1000) as usize;
         let out = engine.mix(frames);
+        // Take in what the render reported (voices that ended), so the stats and a following
+        // audio_list or audio_stop see the mix as it now stands.
+        engine.update();
         let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         Ok(json!({ "ms": ms, "frames": frames, "peak": peak, "stats": stats_json(engine) }))
     }
@@ -230,6 +350,12 @@ impl AudioSurface {
     }
 }
 
+/// A millisecond argument that defaults to 0 and fits the engine's `u16` fades and ramps.
+fn fade(args: Args<'_>, key: &str) -> Result<u16, ToolError> {
+    let ms = args.u64(key).unwrap_or(0);
+    u16::try_from(ms).map_err(|_| ToolError::invalid(format!("/{key}"), "at most 65535 ms"))
+}
+
 fn stats_json(engine: &AudioEngine) -> Value {
     let s = engine.stats();
     json!({
@@ -252,7 +378,7 @@ impl AgentSurface for AudioSurface {
     }
 
     fn summary(&self) -> &'static str {
-        "A headless audio engine: load the project's sound banks, post events, list buses and voices, read voice stats, and record the mix to WAV."
+        "A headless audio engine: load the project's sound banks, post and stop events, set parameters, list buses and voices, read voice stats, record the mix to WAV and compare a recording against a golden WAV."
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
@@ -302,6 +428,58 @@ impl AgentSurface for AudioSurface {
                 "additionalProperties": false
             })),
             ToolDesc::new(
+                "audio_stop",
+                "Stop an instance",
+                "Stops a playing event instance (from audio_post or audio_list), fading over fade_ms (0 stops at once). Call audio_mix to let the fade run.",
+                Permission::WorldWrite,
+            )
+            .example("Stop with a short fade", serde_json::json!({"instance": 1, "fade_ms": 50}))
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "instance": { "type": "integer", "minimum": 1 },
+                    "fade_ms": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 }
+                },
+                "required": ["instance"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "audio_set_param",
+                "Set a parameter",
+                "Sets a parameter on one playing instance, or globally (read by every event and bus bound to it) when instance is left out, reaching value over interp_ms.",
+                Permission::WorldWrite,
+            )
+            .example("A global parameter", serde_json::json!({"param": "height", "value": 30.0}))
+            .example("Ramp an instance's parameter", serde_json::json!({"instance": 1, "param": "rpm", "value": 4000.0, "interp_ms": 200}))
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "param": { "type": "string", "minLength": 1 },
+                    "value": { "type": "number" },
+                    "instance": { "type": "integer", "minimum": 1, "description": "Leave out to set the global parameter." },
+                    "interp_ms": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 0 }
+                },
+                "required": ["param", "value"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
+                "audio_golden_compare",
+                "Compare a WAV with its golden",
+                "Compares two WAV files in the project sample by sample, such as an audio_capture recording against a checked-in golden. match is a bit-compare, meaningful on one platform; give tolerance_db (such as -60) to also accept a peak error at or below it. Returns the first differing frame and the peak and RMS errors in dB.",
+                Permission::AssetRead,
+            )
+            .example("A capture against its golden", serde_json::json!({"wav": ".eucalyptus/captures/audio/capture-1-1.wav", "golden": "content/sounds/goldens/click.wav"}))
+            .input(json!({
+                "type": "object",
+                "properties": {
+                    "wav": { "type": "string", "minLength": 1, "description": "Relative to the project root." },
+                    "golden": { "type": "string", "minLength": 1, "description": "Relative to the project root." },
+                    "tolerance_db": { "type": "number", "maximum": 0, "description": "Largest peak error accepted, in dB of full scale." }
+                },
+                "required": ["wav", "golden"],
+                "additionalProperties": false
+            })),
+            ToolDesc::new(
                 "audio_mix",
                 "Advance the mix",
                 "Renders some milliseconds of the mix and drops it, so voices advance and end. Returns the peak and the stats after.",
@@ -335,6 +513,9 @@ impl AgentSurface for AudioSurface {
             "audio_load_bank" => self.load_bank(args),
             "audio_list" => self.list(),
             "audio_post" => self.post(args),
+            "audio_stop" => self.stop(args),
+            "audio_set_param" => self.set_param(args),
+            "audio_golden_compare" => self.golden_compare(args),
             "audio_mix" => self.mix(args),
             "audio_stats" => self.stats(),
             "audio_capture" => self.capture(args),
@@ -348,12 +529,15 @@ impl AgentSurface for AudioSurface {
 mod tests {
     use super::*;
     use euc_agent_surface::{Grants, Registry};
-    use euc_asset_pipeline::{decode_wav, PcmWav};
 
     const BANK: &str = r#"(
         version: 1,
         name: "ui",
-        events: [(name: "click", root: Sample(media: "tick", volume_db: 0.0, pitch_semitones: 0.0, looping: true), bus: "ui")],
+        events: [
+            (name: "click", root: Sample(media: "tick", volume_db: 0.0, pitch_semitones: 0.0, looping: true), bus: "ui"),
+            (name: "hum", root: Sample(media: "tick", volume_db: 0.0, pitch_semitones: 0.0, looping: true), bus: "ui",
+             bindings: [(param: "gain", target: VolumeDb, curve: [(0.0, 0.0), (1.0, -60.0)])]),
+        ],
     )"#;
 
     fn wav() -> Vec<u8> {
@@ -388,7 +572,7 @@ mod tests {
             json!({ "bank": "content/sounds/bank.ron" }),
         )
         .unwrap();
-        assert_eq!(loaded["events"], json!(["click"]));
+        assert_eq!(loaded["events"], json!(["click", "hum"]));
         assert_eq!(loaded["media"], json!(["tick"]));
         let posted = call(&mut reg, "audio_post", json!({ "event": "click" })).unwrap();
         assert_eq!(posted["played"], true, "{posted}");
@@ -437,16 +621,207 @@ mod tests {
         for tool in [
             "audio_load_bank",
             "audio_post",
+            "audio_stop",
+            "audio_set_param",
             "audio_mix",
             "audio_capture",
+            "audio_golden_compare",
         ] {
             let args = match tool {
                 "audio_load_bank" => json!({ "bank": "content/sounds/bank.ron" }),
                 "audio_post" => json!({ "event": "click" }),
+                "audio_stop" => json!({ "instance": 1 }),
+                "audio_set_param" => json!({ "param": "gain", "value": 1.0 }),
+                "audio_golden_compare" => {
+                    json!({ "wav": "content/sounds/tick.wav", "golden": "content/sounds/tick.wav" })
+                }
                 _ => json!({}),
             };
-            assert!(call(&mut reg, tool, args).is_err(), "{tool}");
+            let err = call(&mut reg, tool, args).unwrap_err();
+            assert_eq!(err.code(), "permission_denied", "{tool}: {err:?}");
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn peak(reg: &mut Registry, ms: u64) -> f64 {
+        call(reg, "audio_mix", json!({ "ms": ms })).unwrap()["peak"]
+            .as_f64()
+            .unwrap()
+    }
+
+    #[test]
+    fn stop_and_set_param() {
+        let root = project("params");
+        let mut reg = Registry::new(Grants::all());
+        reg.register(AudioSurface::new(&root)).unwrap();
+        call(
+            &mut reg,
+            "audio_load_bank",
+            json!({ "bank": "content/sounds/bank.ron" }),
+        )
+        .unwrap();
+        let hum = call(&mut reg, "audio_post", json!({ "event": "hum" })).unwrap();
+        let hum = hum["instance"].as_u64().unwrap();
+        let loud = peak(&mut reg, 40);
+        assert!(loud > 0.1, "{loud}");
+
+        // An instance parameter bound to volume: -60 dB at once.
+        let set = call(
+            &mut reg,
+            "audio_set_param",
+            json!({ "instance": hum, "param": "gain", "value": 1.0 }),
+        )
+        .unwrap();
+        assert_eq!(set["scope"], "instance");
+        peak(&mut reg, 20);
+        let quiet = peak(&mut reg, 40);
+        assert!(quiet < loud * 0.01, "{quiet} against {loud}");
+
+        // Back to 0 over 100 ms: halfway there is louder than quiet, below loud.
+        call(
+            &mut reg,
+            "audio_set_param",
+            json!({ "instance": hum, "param": "gain", "value": 0.0, "interp_ms": 200 }),
+        )
+        .unwrap();
+        peak(&mut reg, 300);
+        assert!(peak(&mut reg, 40) > loud * 0.9);
+
+        // A global parameter reaches an instance that has not set its own.
+        let click = call(&mut reg, "audio_post", json!({ "event": "hum" })).unwrap();
+        let click = click["instance"].as_u64().unwrap();
+        call(&mut reg, "audio_stop", json!({ "instance": hum })).unwrap();
+        peak(&mut reg, 20);
+        let one = peak(&mut reg, 40);
+        let set = call(
+            &mut reg,
+            "audio_set_param",
+            json!({ "param": "gain", "value": 1.0 }),
+        )
+        .unwrap();
+        assert_eq!(set["scope"], "global");
+        peak(&mut reg, 20);
+        assert!(peak(&mut reg, 40) < one * 0.01);
+
+        // Stopping with a fade ends the instance once the fade has run.
+        let stopped = call(
+            &mut reg,
+            "audio_stop",
+            json!({ "instance": click, "fade_ms": 30 }),
+        )
+        .unwrap();
+        assert_eq!(stopped["stopping"], true);
+        peak(&mut reg, 100);
+        let list = call(&mut reg, "audio_list", json!({})).unwrap();
+        assert_eq!(list["voices"], json!([]), "{list}");
+
+        // An ended instance, a value out of range and an unknown instance are refused.
+        for args in [
+            json!({ "instance": click }),
+            json!({ "instance": 999 }),
+            json!({ "instance": hum, "fade_ms": 70000 }),
+        ] {
+            assert!(
+                call(&mut reg, "audio_stop", args.clone()).is_err(),
+                "{args}"
+            );
+        }
+        assert!(call(
+            &mut reg,
+            "audio_set_param",
+            json!({ "instance": click, "param": "gain", "value": 0.5 })
+        )
+        .is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn golden_compare_matches_a_capture() {
+        let root = project("golden");
+        let mut reg = Registry::new(Grants::all());
+        reg.register(AudioSurface::new(&root)).unwrap();
+        call(
+            &mut reg,
+            "audio_load_bank",
+            json!({ "bank": "content/sounds/bank.ron" }),
+        )
+        .unwrap();
+        call(&mut reg, "audio_post", json!({ "event": "click" })).unwrap();
+        let shot = call(&mut reg, "audio_capture", json!({ "ms": 50 })).unwrap();
+        let path = shot["path"].as_str().unwrap().to_string();
+
+        // The golden: the same capture, checked in beside the bank.
+        let golden = "content/sounds/click_golden.wav";
+        fs::copy(root.join(&path), root.join(golden)).unwrap();
+        let same = call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": path, "golden": golden }),
+        )
+        .unwrap();
+        assert_eq!(same["match"], true, "{same}");
+        assert_eq!(same["peak_db_error"], Value::Null);
+        assert_eq!(same["within_tolerance"], Value::Null);
+
+        // A golden 1/64 of full scale off in one sample: no match, -36 dB peak error.
+        let mut wav = decode_wav(&fs::read(root.join(golden)).unwrap()).unwrap();
+        let at = 100 * usize::from(wav.channels);
+        wav.samples[at] += 512.0 / 32767.0;
+        let changed = "content/sounds/click_changed.wav";
+        fs::write(
+            root.join(changed),
+            crate::encode_wav16(&wav.samples, usize::from(wav.channels), wav.sample_rate),
+        )
+        .unwrap();
+        let diff = call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": path, "golden": changed, "tolerance_db": -30.0 }),
+        )
+        .unwrap();
+        assert_eq!(diff["match"], false, "{diff}");
+        assert_eq!(diff["same_format"], true);
+        assert_eq!(diff["differing_samples"], 1);
+        assert_eq!(diff["first_difference_frame"], 100);
+        assert_eq!(diff["first_difference_ms"], 2);
+        let db = diff["peak_db_error"].as_f64().unwrap();
+        assert!((db + 36.1).abs() < 0.2, "{db}");
+        assert_eq!(diff["within_tolerance"], true);
+        let strict = call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": path, "golden": changed, "tolerance_db": -60.0 }),
+        )
+        .unwrap();
+        assert_eq!(strict["within_tolerance"], false);
+
+        // A different length never matches, and nothing outside the project is read.
+        let other = call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": "content/sounds/tick.wav", "golden": golden, "tolerance_db": 0.0 }),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                &other["match"],
+                &other["same_format"],
+                &other["within_tolerance"]
+            ),
+            (&json!(false), &json!(false), &json!(false))
+        );
+        assert!(call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": "../x.wav", "golden": golden })
+        )
+        .is_err());
+        assert!(call(
+            &mut reg,
+            "audio_golden_compare",
+            json!({ "wav": "content/sounds/bank.ron", "golden": golden })
+        )
+        .is_err());
         let _ = fs::remove_dir_all(&root);
     }
 }

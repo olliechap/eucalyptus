@@ -1184,7 +1184,7 @@
     },
     {
       "name": "audio",
-      "summary": "A headless audio engine: load the project's sound banks, post events, list buses and voices, read voice stats, and record the mix to WAV.",
+      "summary": "A headless audio engine: load the project's sound banks, post and stop events, set parameters, list buses and voices, read voice stats, record the mix to WAV and compare a recording against a golden WAV.",
       "tools": [
         {
           "examples": [
@@ -1209,6 +1209,47 @@
           "permission": "capture",
           "summary": "Renders the next milliseconds of the mix on the calling thread, off the real-time path, and writes it as 16-bit WAV under .eucalyptus/captures/audio/. Returns the file, the peak and the RMS level.",
           "title": "Record the mix",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "golden": "content/sounds/goldens/click.wav",
+                "wav": ".eucalyptus/captures/audio/capture-1-1.wav"
+              },
+              "title": "A capture against its golden"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "golden": {
+                "description": "Relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "tolerance_db": {
+                "description": "Largest peak error accepted, in dB of full scale.",
+                "maximum": 0,
+                "type": "number"
+              },
+              "wav": {
+                "description": "Relative to the project root.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "wav",
+              "golden"
+            ],
+            "type": "object"
+          },
+          "name": "audio_golden_compare",
+          "permission": "asset.read",
+          "summary": "Compares two WAV files in the project sample by sample, such as an audio_capture recording against a checked-in golden. match is a bit-compare, meaningful on one platform; give tolerance_db (such as -60) to also accept a peak error at or below it. Returns the first differing frame and the peak and RMS errors in dB.",
+          "title": "Compare a WAV with its golden",
           "version": 1
         },
         {
@@ -1320,6 +1361,59 @@
         {
           "examples": [
             {
+              "args": {
+                "param": "height",
+                "value": 30.0
+              },
+              "title": "A global parameter"
+            },
+            {
+              "args": {
+                "instance": 1,
+                "interp_ms": 200,
+                "param": "rpm",
+                "value": 4000.0
+              },
+              "title": "Ramp an instance's parameter"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "instance": {
+                "description": "Leave out to set the global parameter.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "interp_ms": {
+                "default": 0,
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "param": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "param",
+              "value"
+            ],
+            "type": "object"
+          },
+          "name": "audio_set_param",
+          "permission": "world.write",
+          "summary": "Sets a parameter on one playing instance, or globally (read by every event and bus bound to it) when instance is left out, reaching value over interp_ms.",
+          "title": "Set a parameter",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -1333,6 +1427,41 @@
           "permission": "world.read",
           "summary": "Real and virtual voices against their limits, instances, frames rendered, media memory, and refused, stolen and dropped voices.",
           "title": "Read voice stats",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "fade_ms": 50,
+                "instance": 1
+              },
+              "title": "Stop with a short fade"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "fade_ms": {
+                "default": 0,
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "instance": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "instance"
+            ],
+            "type": "object"
+          },
+          "name": "audio_stop",
+          "permission": "world.write",
+          "summary": "Stops a playing event instance (from audio_post or audio_list), fading over fade_ms (0 stops at once). Call audio_mix to let the fade run.",
+          "title": "Stop an instance",
           "version": 1
         }
       ]
