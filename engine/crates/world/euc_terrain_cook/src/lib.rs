@@ -52,6 +52,7 @@ mod far;
 mod foliage;
 pub mod forest;
 mod junctions;
+mod preview;
 mod road_mesh;
 mod roads;
 mod source_files;
@@ -87,6 +88,9 @@ pub use erosion::{
 pub use foliage::{FoliageScatter, ScatterExclusion, MAX_SCATTER_LATTICE_CELLS, SCATTER_ROUNDS};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
+};
+pub use preview::{
+    draw_rule_preview, PreviewChange, PreviewInstance, RuleChange, RulePreview, MAX_PREVIEW_CELLS,
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};

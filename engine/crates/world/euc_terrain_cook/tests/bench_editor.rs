@@ -68,12 +68,7 @@ fn apply(name: &str, op: BrushOp, strength: f32, count: u32) {
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_brush_stroke() {
-    apply(
-        "euc_terrain::bench_brush_stroke",
-        BrushOp::Raise,
-        0.5,
-        32,
-    );
+    apply("euc_terrain::bench_brush_stroke", BrushOp::Raise, 0.5, 32);
 }
 
 /// One dab: what each of a stroke's samples costs at radius 50 m.

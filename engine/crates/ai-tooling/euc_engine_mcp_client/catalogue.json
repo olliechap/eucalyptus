@@ -8280,6 +8280,196 @@
           "examples": [
             {
               "args": {
+                "change": "add",
+                "max": [
+                  192,
+                  192
+                ],
+                "min": [
+                  64,
+                  64
+                ],
+                "rule": {
+                  "density": 0.01,
+                  "seed": 7,
+                  "spline": {
+                    "curve": [
+                      [
+                        0,
+                        1
+                      ],
+                      [
+                        20,
+                        0
+                      ]
+                    ],
+                    "kind": "road"
+                  },
+                  "type": 1
+                },
+                "session": "s1"
+              },
+              "title": "Thin birches near the road"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "change": {
+                "enum": [
+                  "add",
+                  "replace",
+                  "remove"
+                ]
+              },
+              "index": {
+                "description": "The rule replaced or removed.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "lines": {
+                "description": "Return the debug lines too. Default false.",
+                "type": "boolean"
+              },
+              "max": {
+                "description": "The far corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "min": {
+                "description": "The near corner [x, z] on the ground, in world metres.",
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "rule": {
+                "additionalProperties": false,
+                "description": "The rule added or put in: a density times every curve's factor. A curve is [[x, y], ...] with x ascending and y 0 to 1, at most 16 points.",
+                "properties": {
+                  "altitude_m": {
+                    "description": "Factor by height in metres.",
+                    "type": "array"
+                  },
+                  "density": {
+                    "description": "Instances per m² where every factor is 1, before spacing thins them.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "layers": {
+                    "description": "Factor by layer weight: the greatest over the list.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "curve": {
+                          "type": "array"
+                        },
+                        "layer": {
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "layer",
+                        "curve"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "noise": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "curve": {
+                        "type": "array"
+                      },
+                      "scale_m": {
+                        "type": "number"
+                      },
+                      "seed": {
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "scale_m",
+                      "curve"
+                    ],
+                    "type": "object"
+                  },
+                  "seed": {
+                    "description": "The rule's own random stream; two rules of one type need different seeds.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "slope_deg": {
+                    "description": "Factor by slope in degrees.",
+                    "type": "array"
+                  },
+                  "spline": {
+                    "additionalProperties": false,
+                    "description": "Factor by distance in metres to the nearest spline edge of a kind.",
+                    "properties": {
+                      "curve": {
+                        "type": "array"
+                      },
+                      "kind": {
+                        "enum": [
+                          "road",
+                          "river",
+                          "path",
+                          "rail"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "curve"
+                    ],
+                    "type": "object"
+                  },
+                  "type": {
+                    "description": "A foliage type index.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "type",
+                  "density",
+                  "seed"
+                ],
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "min",
+              "max",
+              "change"
+            ],
+            "type": "object"
+          },
+          "name": "terrain_foliage_preview",
+          "permission": "world.read",
+          "summary": "Shows the persistent foliage a change to the scatter rules would give in a rectangle (at most 16 leaf cells), against what the rules give now, without changing anything: add a rule, replace rule index with a rule, or remove rule index. Both sides are the cook's own lists from the session's cooked ground, so other rules' instances that make or lose room show too. Returns the counts by type before and after, each instance in the rectangle (at most 4,096) as kept, added or removed, and with lines the debug lines: + added, x removed, a tick kept. Rule indices and fields are terrain_info's.",
+          "title": "Preview a scatter rule change",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
                 "session": "s1"
               },
               "title": "The history of s1"

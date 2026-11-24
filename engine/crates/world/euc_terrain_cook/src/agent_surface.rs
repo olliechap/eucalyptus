@@ -21,16 +21,17 @@ use euc_ecs::{Resource, World};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_terrain::{
     draw_tiles, DebugGrid, FoliageInstances, FoliagePlacement, LaneDesc, LaneDirection, LaneKind,
-    RoadProfile, SamplePrecision, SplineKind, SplinePoint, SplineRoad, Terrain, TerrainDataView,
-    TerrainLayerId,
+    RoadProfile, SamplePrecision, ScatterRule, SplineKind, SplinePoint, SplineRoad, Terrain,
+    TerrainDataView, TerrainLayerId,
 };
 use euc_world::CellId;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 use crate::{
-    draw_splines, encode_edits, forest::forest_document, BrushOp, BrushStroke, EditReceipt,
-    RecookReport, ScatterExclusion, StrokeSample, TerrainCookError, TerrainDocument, TerrainEdit,
+    draw_rule_preview, draw_splines, encode_edits, forest::forest_document, BrushOp, BrushStroke,
+    EditReceipt, PreviewChange, RecookReport, RuleChange, ScatterExclusion, StrokeSample,
+    TerrainCookError, TerrainDocument, TerrainEdit,
 };
 
 /// The invariants of this namespace (module spec, "Invariants to put in every prompt").
@@ -811,6 +812,160 @@ fn debug_lines(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolErr
     }))
 }
 
+/// Most instances `terrain_foliage_preview` returns.
+const MAX_PREVIEW_INSTANCES: usize = 4096;
+
+fn parse_curve(
+    value: Option<&Value>,
+    pointer: &str,
+) -> Result<euc_terrain::DensityCurve, ToolError> {
+    let Some(value) = value else {
+        return Ok(euc_terrain::DensityCurve::one());
+    };
+    let points = value
+        .as_array()
+        .ok_or_else(|| ToolError::invalid(pointer, "expected [[x, y], ...]"))?
+        .iter()
+        .map(|p| {
+            let n = numbers(Some(p), 2, pointer)?;
+            Ok([n[0] as f32, n[1] as f32])
+        })
+        .collect::<Result<Vec<_>, ToolError>>()?;
+    euc_terrain::DensityCurve::new(points).map_err(|e| ToolError::invalid(pointer, e.to_string()))
+}
+
+/// A scatter rule from a tool's JSON.
+fn parse_rule(value: Option<&Value>) -> Result<ScatterRule, ToolError> {
+    let at = |key: &str| format!("/rule/{key}");
+    let rule = value
+        .and_then(Value::as_object)
+        .ok_or_else(|| ToolError::invalid("/rule", "expected a rule object"))?;
+    let type_index = rule
+        .get("type")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .ok_or_else(|| ToolError::invalid(&at("type"), "expected a foliage type index"))?;
+    let density = rule
+        .get("density")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| ToolError::invalid(&at("density"), "expected instances per m²"))?;
+    let seed = rule
+        .get("seed")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ToolError::invalid(&at("seed"), "expected an integer seed"))?;
+    let mut out = ScatterRule::new(type_index, density as f32, seed);
+    out.slope_deg = parse_curve(rule.get("slope_deg"), &at("slope_deg"))?;
+    out.altitude_m = parse_curve(rule.get("altitude_m"), &at("altitude_m"))?;
+    if let Some(layers) = rule.get("layers") {
+        let layers = layers
+            .as_array()
+            .ok_or_else(|| ToolError::invalid(&at("layers"), "expected a list"))?;
+        for l in layers {
+            let id = l
+                .get("layer")
+                .and_then(Value::as_u64)
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| ToolError::invalid(&at("layers"), "expected a layer id"))?;
+            let curve = parse_curve(l.get("curve"), &at("layers"))?;
+            out.layer_weights.push((TerrainLayerId(id.into()), curve));
+        }
+    }
+    if let Some(spline) = rule.get("spline") {
+        let kind = match spline.get("kind").and_then(Value::as_str) {
+            Some("road") => SplineKind::Road,
+            Some("river") => SplineKind::River,
+            Some("path") => SplineKind::Path,
+            Some("rail") => SplineKind::Rail,
+            _ => {
+                return Err(ToolError::invalid(
+                    &at("spline/kind"),
+                    "expected road, river, path or rail",
+                ))
+            }
+        };
+        out.spline_distance = Some((kind, parse_curve(spline.get("curve"), &at("spline/curve"))?));
+    }
+    if let Some(noise) = rule.get("noise") {
+        out.noise = Some(euc_terrain::ScatterNoise {
+            seed: noise.get("seed").and_then(Value::as_u64).unwrap_or(0),
+            scale_m: noise
+                .get("scale_m")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| ToolError::invalid(&at("noise/scale_m"), "expected metres"))?
+                as f32,
+            curve: parse_curve(noise.get("curve"), &at("noise/curve"))?,
+        });
+    }
+    out.validate()
+        .map_err(|e| ToolError::invalid("/rule", e.to_string()))?;
+    Ok(out)
+}
+
+fn foliage_preview(world: &World, id: &str, args: Args<'_>) -> Result<Value, ToolError> {
+    let terrain = terrain_of(world, id)?;
+    let document = document_of(world, id)?;
+    let (min, max) = rect(args)?;
+    let index = |key: &str| {
+        args.u64(key)
+            .map(|v| v as usize)
+            .ok_or_else(|| ToolError::invalid(&format!("/{key}"), "expected a rule index"))
+    };
+    let change = match args.required_str("change")? {
+        "add" => RuleChange::Add(parse_rule(args.get("rule"))?),
+        "replace" => RuleChange::Replace {
+            index: index("index")?,
+            rule: parse_rule(args.get("rule"))?,
+        },
+        "remove" => RuleChange::Remove {
+            index: index("index")?,
+        },
+        _ => {
+            return Err(ToolError::invalid(
+                "/change",
+                "expected add, replace or remove",
+            ))
+        }
+    };
+    let preview = document
+        .preview_rule(terrain, &change, min, max)
+        .map_err(cook_error)?;
+    let r = |v: f64| (v * 1000.0).round() / 1000.0;
+    let name = |c: PreviewChange| match c {
+        PreviewChange::Kept => "kept",
+        PreviewChange::Added => "added",
+        PreviewChange::Removed => "removed",
+    };
+    let mut out = json!({
+        "cells": preview.cells.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
+        "by_type": preview.by_type.iter().map(|(t, (b, a))| json!({ "type": t, "before": b, "after": a })).collect::<Vec<_>>(),
+        "kept": preview.count(PreviewChange::Kept),
+        "added": preview.count(PreviewChange::Added),
+        "removed": preview.count(PreviewChange::Removed),
+        "truncated": preview.instances.len() > MAX_PREVIEW_INSTANCES,
+        "instances": preview.instances.iter().take(MAX_PREVIEW_INSTANCES).map(|i| json!({
+            "type": i.type_index,
+            "pos": [r(i.position.0.x), r(i.position.0.y), r(i.position.0.z)],
+            "scale": r(f64::from(i.scale)),
+            "change": name(i.change),
+        })).collect::<Vec<_>>(),
+    });
+    if args.bool("lines").unwrap_or(false) {
+        let origin = WorldPos(DVec3::new(min[0], 0.0, min[1]));
+        let mut draw = DebugDraw::new();
+        draw_rule_preview(&preview, origin, &mut draw);
+        let lines = draw.lines();
+        let r = |v: f32| f64::from((v * 1000.0).round()) / 1000.0;
+        out["origin"] = json!([origin.0.x, origin.0.y, origin.0.z]);
+        out["lines_truncated"] = json!(lines.len() > MAX_LINES as usize);
+        out["lines"] = json!(lines
+            .iter()
+            .take(MAX_LINES as usize)
+            .map(|l| json!([r(l.a.x), r(l.a.y), r(l.a.z), r(l.b.x), r(l.b.y), r(l.b.z)]))
+            .collect::<Vec<_>>());
+    }
+    Ok(out)
+}
+
 fn vec_schema(n: usize, description: &str) -> Value {
     json!({
         "type": "array", "items": { "type": "number" }, "minItems": n, "maxItems": n,
@@ -1019,6 +1174,39 @@ impl AgentSurface for TerrainSurface {
                 &["session", "min", "max"],
             )),
             ToolDesc::new(
+                "terrain_foliage_preview",
+                "Preview a scatter rule change",
+                "Shows the persistent foliage a change to the scatter rules would give in a rectangle (at most 16 leaf cells), against what the rules give now, without changing anything: add a rule, replace rule index with a rule, or remove rule index. Both sides are the cook's own lists from the session's cooked ground, so other rules' instances that make or lose room show too. Returns the counts by type before and after, each instance in the rectangle (at most 4,096) as kept, added or removed, and with lines the debug lines: + added, x removed, a tick kept. Rule indices and fields are terrain_info's.",
+                Permission::WorldRead,
+            )
+            .example("Thin birches near the road", json!({ "session": "s1", "min": [64, 64], "max": [192, 192], "change": "add", "rule": { "type": 1, "density": 0.01, "seed": 7, "spline": { "kind": "road", "curve": [[0, 1], [20, 0]] } } }))
+            .input(object(
+                with(json!({
+                    "min": min(),
+                    "max": max(),
+                    "change": { "enum": ["add", "replace", "remove"] },
+                    "index": { "type": "integer", "minimum": 0, "description": "The rule replaced or removed." },
+                    "rule": {
+                        "type": "object",
+                        "description": "The rule added or put in: a density times every curve's factor. A curve is [[x, y], ...] with x ascending and y 0 to 1, at most 16 points.",
+                        "properties": {
+                            "type": { "type": "integer", "minimum": 0, "description": "A foliage type index." },
+                            "density": { "type": "number", "minimum": 0, "description": "Instances per m² where every factor is 1, before spacing thins them." },
+                            "seed": { "type": "integer", "minimum": 0, "description": "The rule's own random stream; two rules of one type need different seeds." },
+                            "slope_deg": { "type": "array", "description": "Factor by slope in degrees." },
+                            "altitude_m": { "type": "array", "description": "Factor by height in metres." },
+                            "layers": { "type": "array", "items": { "type": "object", "properties": { "layer": { "type": "integer", "minimum": 0 }, "curve": { "type": "array" } }, "required": ["layer", "curve"], "additionalProperties": false }, "description": "Factor by layer weight: the greatest over the list." },
+                            "spline": { "type": "object", "properties": { "kind": { "enum": ["road", "river", "path", "rail"] }, "curve": { "type": "array" } }, "required": ["kind", "curve"], "additionalProperties": false, "description": "Factor by distance in metres to the nearest spline edge of a kind." },
+                            "noise": { "type": "object", "properties": { "seed": { "type": "integer", "minimum": 0 }, "scale_m": { "type": "number" }, "curve": { "type": "array" } }, "required": ["scale_m", "curve"], "additionalProperties": false }
+                        },
+                        "required": ["type", "density", "seed"],
+                        "additionalProperties": false
+                    },
+                    "lines": { "type": "boolean", "description": "Return the debug lines too. Default false." }
+                })),
+                &["session", "min", "max", "change"],
+            )),
+            ToolDesc::new(
                 "terrain_undo",
                 "Undo the newest edit",
                 "Undoes the newest edit, putting back exactly what it changed, and moves it to the redo list. Then cooks the stale region again unless recook is false. Fails when there is nothing to undo.",
@@ -1163,6 +1351,7 @@ impl AgentSurface for TerrainSurface {
                 }
                 "terrain_debug_view" => debug_view(world, &id, args),
                 "terrain_debug_lines" => debug_lines(world, &id, args),
+                "terrain_foliage_preview" => foliage_preview(world, &id, args),
                 _ => Err(ToolError::not_found(
                     format!("tool `{tool}`"),
                     "surface_describe lists the terrain_* tools.",
