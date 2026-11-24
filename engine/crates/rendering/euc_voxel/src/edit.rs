@@ -132,11 +132,11 @@ impl VoxelEdit {
         match self.shape {
             EditShape::Pixel { .. } | EditShape::Rect { .. } => true,
             EditShape::Disc { centre, radius } => {
-                let dx = i64::from(x) - i64::from(centre[0]);
-                let dy = i64::from(y) - i64::from(centre[1]);
-                let r = i64::from(radius);
-                // Fits in i128 for every u32 input.
-                i128::from(dx * dx) + i128::from(dy * dy) <= i128::from(r) * i128::from(r)
+                // In i128: a difference of two u32s squared does not fit in i64.
+                let dx = i128::from(x) - i128::from(centre[0]);
+                let dy = i128::from(y) - i128::from(centre[1]);
+                let r = i128::from(radius);
+                dx * dx + dy * dy <= r * r
             }
         }
     }

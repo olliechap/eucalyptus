@@ -553,6 +553,16 @@ fn edits_outside_the_field_change_nothing() {
         op: EditOp::Set(Some(4)),
     });
     assert_eq!(r.changed, 13);
+    // A disc as wide as u32 goes, centred far east on row 0, without overflowing: column 0 is
+    // exactly the radius away on row 0 and just past it below, so 64 - 7 pixels change.
+    let r = flat.apply(&VoxelEdit {
+        shape: EditShape::Disc {
+            centre: [u32::MAX, 0],
+            radius: u32::MAX,
+        },
+        op: EditOp::Set(Some(9)),
+    });
+    assert_eq!(r.changed, 57);
 }
 
 #[test]
