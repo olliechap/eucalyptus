@@ -2002,17 +2002,106 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-25 | todo |
+| P4 | M | GEOM-25 | doing |
 
-**Scope.** Split from GEOM-25. The mesh and impostor cross-fade where GEOM-25 keeps the hard
-switch: shadow views (a fragment stage with the screen door in the renderer's shadow pipelines,
-used only by the draw bins that hold fading entries so other casters keep early depth, and the
-materials' masked shadow stage) and the `visbuffer` pipeline (the fade in the cull's and the
-meshlet cull's records and a screen door in the id raster). Test: GEOM-25's coverage test in a
-shadow map and under `visbuffer`.
+**Goal.** The mesh and impostor cross-fade (GEOM-25) wherever GEOM-25 kept the hard switch: an
+instance in its fade band casts a shadow split between its mesh and its impostor by the same
+screen door, and under the `visbuffer` pipeline its mesh's records leave the impostor's pixels,
+so neither a shadow nor a `visbuffer` frame pops at the impostor distance. Casters outside the
+band keep their depth-only pipelines and the id raster its records, so they keep early depth.
+
+**Read first.** Module spec: Imposters. GEOM-24 and GEOM-25 above (Steps and Built paragraphs),
+GEOM-13 and GEOM-19 (records, the meshlet cull's hand-over). `euc_geometry/src/culling.rs`
+(`CULL_MAIN_WGSL`, `band_fade`, `write_clusters`, the bins and `DEBUG_DRAW_BINS`, `build`'s eye
+and band), `meshlet.rs` (`MESHLET_CULL_WGSL`, its `CullParams`), `visbuffer.rs`
+(`VIS_RASTER_WGSL`), `instancing.rs` (the batcher's bins and draw count), `impostor.rs`
+(`faded_out`); `euc_renderer/src/deferred.rs` (`ScenePipelines::shadow`, `SceneDraw`, the shadow
+branch of `build`), `shaders.rs` (`GBUFFER_WGSL`, `VIS_FETCH_WGSL`'s `vis_cluster`), `vis.rs`
+(`VisCluster`), `graph.rs`. REND-32 and REND-34 (`docs/game-engine/build/rendering/renderer-core.md`):
+`SCENE_WGSL`'s accessors and the scene's 7 storage buffers.
+
+**Change.**
+- `euc_renderer/src/shaders.rs`: `fs_shadow_fade` in `GBUFFER_WGSL`.
+- `euc_renderer/src/deferred.rs`: `ScenePipelines::shadow_fade`, `SHADOW_FADE_BINS`,
+  `SceneDraw::record_fading`; the shadow pass draws the fading bins after the rest.
+- `euc_renderer/src/graph.rs`: `RenderGraph::buffer_desc` and `PassBuilder::buffer_desc`, so a
+  pass sees how many bins culling made.
+- `euc_renderer/src/vis.rs`: `VisCluster::fade` in bits 12 to 15 of word 3.
+- `euc_geometry/src/culling.rs`: the band in shadow views and in the `visbuffer` variant, the
+  fading bins of shadow views, the share in the records.
+- `euc_geometry/src/meshlet.rs`: the band in the meshlet cull's parameters and records.
+- `euc_geometry/src/visbuffer.rs`: the id raster drops the impostor's pixels.
+- `euc_geometry/src/instancing.rs`: the batcher counts the draws of the bins it is told to.
+- `euc_geometry/tests/impostor.rs`, `tests/visbuffer.rs`: the tests below.
+
+**API.**
+
+```rust
+// euc_renderer::deferred
+/// Bins after `DRAW_BINS` that a shadow view's cull fills with the draws of instances in their
+/// cross-fade band: `DRAW_BINS` static, `DRAW_BINS + 1` skinned.
+pub const SHADOW_FADE_BINS: u32 = 2;
+pub struct ScenePipelines { /* + */ pub shadow_fade: BinPipelines }
+impl SceneDraw { pub fn record_fading(&self, ctx: &mut PassContext<'_>, pipelines: BinPipelines); }
+// euc_renderer::graph
+impl RenderGraph { pub fn buffer_desc(&self, buffer: GraphBuffer) -> Option<GraphBufferDesc>; }
+impl PassBuilder<'_> { pub fn buffer_desc(&self, buffer: GraphBuffer) -> Option<GraphBufferDesc>; }
+// euc_renderer::vis
+pub struct VisCluster { /* + */ pub fade: u32 } // word 3 bits 12..16; 0 outside a band
+```
+
+**Steps.**
+1. Shadow views measure the band from the frame's first main perspective view (GEOM-24's eye)
+   with `geo.imposter_fade_m`, so a shadow view gives an instance the share its main view gives.
+   A fading instance is handed over with its share (as in GEOM-25) and its mesh's draw goes to
+   bin `DRAW_BINS + skinned`, not its own bin: shadow pipelines neither cull nor read the
+   winding, so two bins hold every fading draw. A shadow view sizes its lists for
+   `DRAW_BINS + SHADOW_FADE_BINS` bins only when it hands over with a band above 0.
+2. `fs_shadow_fade` drops the impostor's texels (`mesh_faded_out`) and writes nothing else;
+   `ScenePipelines::shadow_fade` is the shadow pipelines (same bias) with it. The renderer's
+   shadow pass draws bins 0 to 7 with `shadow`, as before, then the fading bins with
+   `shadow_fade` when the lists hold them (`record_fading` reads the counts buffer's size
+   through `buffer_desc`). The impostor's shadow stage already drops by the share.
+3. `visbuffer`: the instance cull keeps GEOM-25's band in main views with records; a fading
+   instance's records carry its share in bits 12 to 15 of word 3 (`VisCluster::fade`), which
+   `vis_cluster` and `from_words` already mask out of the triangle count and source. The
+   meshlet cull gets the band in its parameters: a meshlet instance in the band writes its
+   records with the share, one past it none (GEOM-24). The late pass never sees a fading
+   instance (it is tested once, GEOM-25).
+4. The id raster reads the share from the record in its vertex stage and drops the impostor's
+   pixels in `fs_vis`.
+5. The batcher counts the draws of the bins it is given (`count_draws` becomes a bin count), so a
+   shadow view's draw count includes its fading draws and the debug view's culled bins stay out.
+6. No storage buffer is added: the visbuffer cull stays at 17, the plain cull at 14.
+
+**Tests** (lavapipe; numbers, no goldens).
+- `tests/impostor.rs` `shadows_cross_fade_over_the_band`: the row of slabs with an 8 m band in a
+  shadow view with the main view: meshes and impostors exactly as the main view's twin says,
+  the band's in both. Then GEOM-25's large slab 1, 4 and 7 m into the band, in a shadow view:
+  every texel both its mesh's shadow alone and its impostor's alone cover is covered, each
+  texel holds exactly one of the two depths, and the mesh's share of the texels where they
+  differ is `1 - fade / 16` within 0.08, falling across the band. Outside the band the depth
+  is bit for bit the mesh's alone (before it) or the impostor's alone (past it), and with the
+  band at 0 one metre past the distance it is bit for bit the impostor's alone.
+- `tests/impostor.rs` `the_visibility_buffer_cross_fades_over_the_band`: GEOM-25's slab test
+  under `visbuffer`: no gap, the mesh's share within 0.08, the slab's records carry the share;
+  with the band at 0 they carry none and the counts are GEOM-24's.
+- `tests/visbuffer.rs` `a_meshlet_instance_in_the_band_writes_records_with_its_share`: in the
+  band, records with the share and one impostor in the stats; past it, no records.
+- Unit: `VisCluster` words round-trip with a share; the storage buffer counts stay 14 and 17.
+- Every GEOM-22 to GEOM-25 test passes unchanged.
+
+**Settings.** None new. `geo.imposter_fade_m` now also sets the band of shadow views and of
+`visbuffer`.
+
+**Done when.** `cargo test -p euc_geometry -p euc_renderer -p euc_materials`,
+`cargo test -p euc_terrain_render -p euc_world_render`, `cargo run -p xtask -- ci`.
+
+**Review.** Casters outside the band draw with the depth-only pipelines as before; no texel or
+pixel of a fading instance is drawn by both paths or by neither; no storage buffer added; no
+material module's text changes.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Imposters).
-
 
 ### GEOM-27 A shadow view over the foliage block no longer crashes lavapipe
 
