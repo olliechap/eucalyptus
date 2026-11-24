@@ -1891,14 +1891,113 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-17 | todo |
+| P4 | S | REND-17 | review |
 
-**Scope.** 2D entities drawn on the pixel canvas move between their last two tick poses at `TickAlpha`, as 3D
-instances do: a 2D transform is tracked, recorded and blended by the same record and alpha, and
-snaps the same way. Test: a sprite at constant speed is drawn evenly spaced at 240 Hz on a 60 Hz
-tick, and alpha 1 draws today's pixels.
+**Goal.** A 2D game's sprites move every canvas frame instead of every tick: an entity's pose
+on the canvas's plane is kept at the start of the tick beside its current one, recorded as
+each tick begins, blended at the frame's alpha and snapped on a discontinuity, by the same
+rules as the 3D path's (REND-17). At alpha 1 the canvas draws exactly today's pixels.
+
+**Read first.** Renderer spec, Implementation status (REND-17) and Pixel canvas; physics spec,
+"Done (tick interpolation of the drawn pose, REND-17)"; `euc_physics/src/tick_interp.rs`
+(the 3D rules this copies); `euc_renderer/src/canvas/mod.rs` and `sheet.rs` (`CanvasQuad`
+takes whole pixels, `SpriteSheet::quad`, `rotated`, `direction_for`); `euc_kernel`'s
+`TickClock`; `euc_client`'s `Client::play_ticks`; `xtask/src/server.rs` `LEAN` (a 2D client
+links no `euc_physics`); `euc_gameplay_topdown` (`Walker::pos` in metres, `world_to_px`).
+
+**Where it lives.** `PreviousTransform` and `TickAlpha` are in `euc_physics` with the 3D
+`WorldTransform`, and the lean 2D client must not link physics (`LEAN`). 2D entities are a
+game's own: the engine's 2D movers (`Walker`, `ArcadeCar`) are plain structs, not
+components, and the canvas takes a frame of quads built each frame. So the 2D pose is a plain
+value type in the canvas module, `canvas/interp.rs`, that a game keeps per entity, and also a
+component so an ECS game records them all at once. Nothing below the renderer changes.
+
+**Change.** `euc_renderer`: new `src/canvas/interp.rs`; exports in `canvas/mod.rs` and
+`lib.rs`. No other crate.
+
+**API.**
+
+```rust
+pub struct Pose2d { pub position: Vec2, pub rotation: f32 }       // radians, +x toward +y
+impl Pose2d { pub fn new(position: Vec2, rotation: f32) -> Self; pub fn at(position: Vec2) -> Self; }
+
+pub struct TickPose2d { /* previous, current, teleport */ }
+impl Component for TickPose2d {}
+impl TickPose2d {
+    pub fn new(pose: Pose2d) -> Self;
+    pub fn record(&mut self);                 // as a tick begins
+    pub fn set(&mut self, pose: Pose2d);
+    pub fn set_position(&mut self, position: Vec2);
+    pub fn snap(&mut self);                   // after a teleport: current until the next record
+    pub fn snap_to(&mut self, pose: Pose2d);
+    pub fn shift(&mut self, by: Vec2);        // a correction: both poses move
+    pub fn current(&self) -> Pose2d;
+    pub fn previous(&self) -> Pose2d;
+    pub fn snapped(&self) -> bool;
+    pub fn drawn(&self, alpha: f32) -> Pose2d;
+}
+pub struct TickRecorder2d { /* its query */ }
+impl TickRecorder2d { pub fn new() -> Self; pub fn record(&mut self, world: &mut World); }
+pub struct TickAlphaHold { /* held */ }
+impl TickAlphaHold {
+    pub fn new() -> Self;
+    pub fn alpha(&mut self, clock_alpha: f32, ticks_ran: u32, ticks_due: u32) -> f32;
+    pub fn held(&self) -> bool;
+}
+```
+
+**Steps.** The types and their unit tests; the spec's Pixel canvas gets a paragraph on the
+loop a 2D game runs; progress and Implementation status.
+
+**Tests** (`canvas::interp::tests`).
+- `a_sprite_at_constant_speed_is_drawn_evenly_spaced`: a `TickClock` at 60 Hz and 240 frames
+  a second, four pixels a tick, gives one whole pixel every frame; the control without the
+  blend stands still three frames in four; at 30 frames a second it moves eight pixels a
+  frame.
+- `alpha_one_draws_todays_pixels`: a sprite sheet's turned quad at `drawn(1.0)` equals the one
+  at the current pose, and at `drawn(0.0)` the previous pose's.
+- `the_endpoints_are_exact`: 256 seeded pose pairs, bit for bit at alpha 1, above it,
+  infinity and NaN (current) and at 0, -0, below it (previous).
+- `rotation_turns_the_short_way`, `a_snap_draws_no_in_between_frame_and_a_shift_keeps_the_segment`,
+  `the_alpha_holds_while_paused`, `the_recorder_records_every_component`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_renderer canvas::interp`; `cargo run -p xtask -- ci`.
+
+**Review.** The blend happens before the game rounds to canvas pixels; the endpoints are exact;
+the hold matches `euc_physics::publish_tick_alpha`; the lean client's tree is unchanged.
 
 **Spec.** Renderer spec, Implementation status (REND-17); the 2D canvas sections.
+
+**Built (review).** As above, in `canvas/interp.rs`.
+
+Provisional on: nothing (REND-17 is `done`).
+
+Choices:
+- **In the canvas, not in physics.** The lean 2D client links no physics, and 2D movers are
+  plain structs, so the pose is a value type a game keeps beside its own entity data. It is
+  also a component, with `TickRecorder2d` recording every one through a query kept across
+  ticks, for a game that keeps its 2D entities in the ECS.
+- **The alpha.** `TickAlphaHold` repeats `publish_tick_alpha`'s hold (alpha 1 from a frame
+  that ran fewer ticks than were due until a tick runs) in ten lines, since the canvas cannot
+  call physics. A client that runs physics' `TickInterpolationPlugin` passes its `TickAlpha`
+  instead, so a canvas over a 3D world uses one alpha.
+- **Units are the game's.** `CanvasQuad::dst` is whole pixels, so the game converts the drawn
+  pose to pixels as it converts the current one; the blend comes first and the rounding once.
+  At four pixels a tick and four frames a tick that is one pixel a frame.
+- **f32 and a lerp, not a slerp.** A 2D heading is one angle: the turn is brought into
+  [-π, π] and scaled. Positions are `f32` as the 2D movers' are.
+- **No snap count.** The canvas keeps no motion history, so the flag is enough; REND-28's count
+  is for drawers with motion vectors.
+
+Still open:
+- Nothing calls it yet: a 2D game or starter adopts it in its own loop (record before each
+  tick, `drawn` with the frame's alpha). `euc_gameplay_topdown`'s movers do not carry one.
+- `FollowCamera2d` follows whatever target the game passes; a game that follows the drawn
+  pose gets a camera that moves every frame too.
+- No 2D kernel plugin: an ECS 2D game calls `TickRecorder2d::record` itself, as a world
+  stepped by hand calls the 3D record.
 
 ### REND-30 Frame arenas for render recording
 
