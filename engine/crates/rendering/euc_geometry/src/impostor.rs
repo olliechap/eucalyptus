@@ -720,9 +720,10 @@ fn fetch_placement(i: u32) -> Placement {
     let word = handover[i];
     let slot = draw_slot(word);
     let fade = draw_fade(word);
-    let r0 = transforms[slot * 3u];
-    let r1 = transforms[slot * 3u + 1u];
-    let r2 = transforms[slot * 3u + 2u];
+    let m = instance_transform(slot);
+    let r0 = m.r0;
+    let r1 = m.r1;
+    let r2 = m.r2;
     let c0 = vec3<f32>(r0.x, r1.x, r2.x);
     let c1 = vec3<f32>(r0.y, r1.y, r2.y);
     let c2 = vec3<f32>(r0.z, r1.z, r2.z);

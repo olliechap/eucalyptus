@@ -343,7 +343,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (slot >= params.instance_count) {
         return;
     }
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     if ((info.z & INSTANCE_HIDDEN) != 0u) {
         return;
     }
@@ -351,7 +351,7 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     atomicAdd(&stats[0], 1u);
-    let sphere = bounds[slot];
+    let sphere = instance_sphere(slot);
     let c = sphere.xyz;
     let r = sphere.w;
     for (var i = 0u; i < 6u; i = i + 1u) {
@@ -440,11 +440,11 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     let word = atomicLoad(&candidates[4u + gid.x]);
     let slot = word & 0x0fffffffu;
     let lod = word >> 28u;
-    let sphere = bounds[slot];
+    let sphere = instance_sphere(slot);
     if (occluded_in(sphere.xyz, sphere.w, u_view.view_proj)) {
         return;
     }
-    let info = instance_info[slot];
+    let info = instance_info(slot);
     atomicSub(&stats[2], 1u);
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);

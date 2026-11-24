@@ -227,7 +227,7 @@ fn skin(@builtin(global_invocation_id) gid: vec3<u32>) {
     let joints = vec4<u32>(packed.x & 0xffffu, packed.x >> 16u, packed.y & 0xffffu, packed.y >> 16u);
     var w = bitcast<vec4<f32>>(vec4<u32>(source[s + 10u], source[s + 11u], source[s + 12u], source[s + 13u]));
     let t = bitcast<vec4<f32>>(vec4<u32>(source[s + 16u], source[s + 17u], source[s + 18u], source[s + 19u]));
-    let base = instance_info[job.slot].w;
+    let base = instance_palette(job.slot);
     // Morph targets in bind space: this frame's weights move the point and the normal, last
     // frame's the previous point.
     var mp = p;
