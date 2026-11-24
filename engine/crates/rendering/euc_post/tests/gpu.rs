@@ -3030,7 +3030,11 @@ fn sweep(rig: &mut Rig) -> Vec<[u64; 4]> {
     for _ in 0..3 {
         for s in drs_steps() {
             let width = frame_at(rig, s);
-            assert_eq!(width, euc_renderer::scaled_size([SIZE, SIZE], s)[0], "at {s}");
+            assert_eq!(
+                width,
+                euc_renderer::scaled_size([SIZE, SIZE], s)[0],
+                "at {s}"
+            );
         }
         after.push(made(rig));
     }
