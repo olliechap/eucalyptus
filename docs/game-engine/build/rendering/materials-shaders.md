@@ -1103,15 +1103,39 @@ Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MAT-01 | todo |
+| P4 | XS | MAT-01 | review |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MAT-01 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C3).
-`euc_lighting/src/feature.rs`:1619 to :1640 groups casters in O(casters × masked²) every frame.
-Bucket casters by material in one pass (a `BTreeMap`), not `position()` per caster per group, with
-the same draws.
+`euc_lighting/src/feature.rs` (the shadow views' caster draws in `build_view`) groups casters in
+O(casters × masked²) every frame. Bucket casters by material in one pass (a `BTreeMap`), not
+`position()` per caster per group, with the same draws.
+
+**Read first.** MAT-01 above. `euc_lighting/src/shadow.rs` (`Caster`, `collect_casters`,
+`build_caster_draws`) and the caster grouping in `euc_lighting/src/feature.rs`.
+
+**Change.** `euc_lighting/src/shadow.rs`: `group_casters`, its unit test.
+`euc_lighting/src/feature.rs`: the shadow views' draws group through it.
+
+**API.** `euc_lighting::shadow::group_casters(casters: &[Caster], masked: &[MaterialId]) ->
+Vec<Vec<Caster>>`: group 0 draws solid, group `k + 1` with `masked[k]`'s pipeline, the first entry
+for a material listed twice, each group in the casters' order.
 
 **Tests.** `masked_surfaces_cast_cut_out_shadows` is unchanged; a test with many masked materials
-draws the same casters.
+draws the same casters (`casters_group_by_masked_material_in_one_pass`: 2,000 casters over 300
+materials, 120 masked and one listed twice, against the old search).
+
+**Done when.** `cargo test -p euc_lighting -p euc_materials`; `cargo run -p xtask -- ci`.
+
+**Review.** The same groups in the same order as before, so the same draws.
+
+**Built (review).** As above: one `BTreeMap` from material to group (the first entry wins, as
+`position()` did), then one pass over the casters, O(casters × log masked). The groups and their
+order are those of the old search, which the unit test keeps as its reference.
+- Provisional on: MAT-01 (done).
+- `group_casters` is public in `euc_lighting::shadow` beside `build_caster_draws`, so it is
+  tested without a device.
+- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Person check: none beyond the review.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
 

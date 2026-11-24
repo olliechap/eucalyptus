@@ -181,6 +181,13 @@ pub const DRAW_BINS: u32 = 8;
 /// mirrored. Bin `b + WINDING_BINS` is bin `b` for two-sided materials.
 pub const WINDING_BINS: u32 = 4;
 
+/// Bins after [`DRAW_BINS`] that a shadow view's cull fills with the draws of instances in their
+/// impostor cross-fade band (GEOM-26): bin `DRAW_BINS` static, `DRAW_BINS + 1` skinned. Shadow
+/// pipelines neither cull nor read the winding, so two bins hold every fading draw. They are
+/// drawn with [`ScenePipelines::shadow_fade`] ([`SceneDraw::record_fading`]); a shadow view's
+/// lists hold them only when it fades.
+pub const SHADOW_FADE_BINS: u32 = 2;
+
 /// One pipeline per draw bin, in bin order.
 pub type BinPipelines = [PipelineHandle; DRAW_BINS as usize];
 
@@ -544,6 +551,9 @@ pub struct ScenePipelines {
     pub depth: BinPipelines,
     /// Depth only with slope-scaled raster bias ([`SHADOW_SLOPE_BIAS`]), for shadow views.
     pub shadow: BinPipelines,
+    /// [`Self::shadow`] with a fragment stage that leaves an impostor's texels, for the
+    /// fading bins of shadow views ([`SHADOW_FADE_BINS`]).
+    pub shadow_fade: BinPipelines,
     /// Additive fragment counting into [`OVERDRAW`].
     pub overdraw: BinPipelines,
     /// Group 2: the visible list.
@@ -578,8 +588,8 @@ impl ScenePipelines {
             let path = if skinned { "skinned" } else { "static" };
             let vertex = match fragment {
                 Some("fs_gbuffer") => format!("vs_{path}_default"),
+                None | Some("fs_shadow_fade") => format!("vs_{path}_opaque"),
                 Some(_) => format!("vs_{path}"),
-                None => format!("vs_{path}_opaque"),
             };
             let mirrored = if bin_is_mirrored(bin) {
                 ".mirrored"
@@ -667,6 +677,24 @@ impl ScenePipelines {
                 CullMode::None,
             )?,
         ]);
+        let shadow_fade = any_winding([
+            make(
+                "renderer.shadow_fade",
+                0,
+                Some("fs_shadow_fade"),
+                Vec::new(),
+                shadow_depth,
+                CullMode::None,
+            )?,
+            make(
+                "renderer.shadow_fade",
+                1,
+                Some("fs_shadow_fade"),
+                Vec::new(),
+                shadow_depth,
+                CullMode::None,
+            )?,
+        ]);
         let additive = vec![ColorTarget::blended(
             Format::Rgba16Float,
             BlendMode::Additive,
@@ -693,6 +721,7 @@ impl ScenePipelines {
             gbuffer,
             depth: depth_only,
             shadow,
+            shadow_fade,
             overdraw,
             draw_layout,
             view_layout,
@@ -707,6 +736,9 @@ pub struct SceneDraw {
     counts: Option<GraphBuffer>,
     visible: Option<GraphBuffer>,
     capacity: u32,
+    /// Bins the lists hold: [`DRAW_BINS`], or more for a debug view's culled bins or a shadow
+    /// view's fading bins.
+    bins: u32,
     vertices: [Buffer; 2],
     indices: Buffer,
     scene_group: BindGroup,
@@ -718,6 +750,26 @@ impl SceneDraw {
     /// Records the scene's draws with `pipelines` (one per draw bin) inside the open render
     /// pass. Draws nothing when the draw buffers were not provided.
     pub fn record(&self, ctx: &mut PassContext<'_>, pipelines: BinPipelines) {
+        self.record_bins(ctx, 0..DRAW_BINS, |bin| pipelines[bin as usize]);
+    }
+
+    /// Records a shadow view's fading bins ([`SHADOW_FADE_BINS`]) with `pipelines`' static and
+    /// skinned entries ([`ScenePipelines::shadow_fade`]). Draws nothing when the lists do not
+    /// hold them.
+    pub fn record_fading(&self, ctx: &mut PassContext<'_>, pipelines: BinPipelines) {
+        if self.bins == DRAW_BINS + SHADOW_FADE_BINS {
+            self.record_bins(ctx, DRAW_BINS..self.bins, |bin| {
+                pipelines[(bin - DRAW_BINS) as usize]
+            });
+        }
+    }
+
+    fn record_bins(
+        &self,
+        ctx: &mut PassContext<'_>,
+        bins: std::ops::Range<u32>,
+        pipeline: impl Fn(u32) -> PipelineHandle,
+    ) {
         let (Some(args), Some(counts), Some(visible), Some(view)) = (
             self.args.and_then(|b| ctx.buffer(b)),
             self.counts.and_then(|b| ctx.buffer(b)),
@@ -726,8 +778,8 @@ impl SceneDraw {
         ) else {
             return;
         };
-        for bin in 0..DRAW_BINS {
-            ctx.encoder.set_pipeline(pipelines[bin as usize]);
+        for bin in bins {
+            ctx.encoder.set_pipeline(pipeline(bin));
             ctx.encoder.bind_transient(
                 0,
                 &BindGroupDesc::sequential(
@@ -1275,6 +1327,8 @@ impl RenderFeature for DeferredFeature {
                     Box::new(move |ctx| {
                         if ctx.begin_render_pass() {
                             draw.record(ctx, pipelines.shadow);
+                            // Instances in their impostor cross-fade band (GEOM-26).
+                            draw.record_fading(ctx, pipelines.shadow_fade);
                             ctx.end_render_pass();
                         }
                     })
@@ -1638,6 +1692,11 @@ impl DrawTemplate {
     }
 
     fn declare_lists(self, pass: &mut PassBuilder<'_>, names: [&str; 3]) -> SceneDraw {
+        // The counts buffer holds a word a bin (at least four words).
+        let bins = pass
+            .buffer(names[1])
+            .and_then(|b| pass.buffer_desc(b))
+            .map_or(DRAW_BINS, |d| (d.size / 4) as u32);
         let mut read =
             |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
         SceneDraw {
@@ -1645,6 +1704,7 @@ impl DrawTemplate {
             counts: read(names[1], BufferRead::Indirect),
             visible: read(names[2], BufferRead::Storage),
             capacity: self.capacity,
+            bins,
             vertices: self.vertices,
             indices: self.indices,
             scene_group: self.scene_group,
