@@ -1,6 +1,6 @@
 [package]
 name = "euc_lighting_bake"
-description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), and later lightmaps. Tools and the cook farm link it; a game never does."
+description = "The lighting module's bake side: a deterministic CPU path tracer that bakes L2 SH probe volumes as a cached cook step (LGT-07), and lightmap UVs and atlases (LGT-20). Tools and the cook farm link it; a game never does."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,10 @@ side = "tool"
 ships = false
 
 [dependencies]
+# Lightmap atlases are cooked textures (`MTEX`), BC6H and BC7, encoded by the texture cook's
+# block encoders (LGT-20); both crates are lower layers.
+euc_asset_format = { workspace = true }
+euc_asset_pipeline = { workspace = true }
 # Each bake is a cached, double-cook-checked cook step (asset pipeline's step harness, APIPE-09).
 euc_ddc = { workspace = true }
 # The probe volume format the runtime reads (`ProbeVolume`, `ShL2`); lighting spec, Crate(s).
