@@ -47,17 +47,36 @@ fn the_nightly_gates_run_the_bot_soak() {
         .gates
         .contains(&id));
 
-    // The test it names is there, and ignored, so only the gate runs it.
+    // The test it names is there once, at the top level of arena.rs, so `--exact` matches
+    // exactly it and can never match nothing and pass; and it carries its own #[test] and
+    // #[ignore], so only the gate runs it.
     let arena =
         fs::read_to_string(root.join("engine/crates/gameplay/euc_gameplay_weapons/tests/arena.rs"))
             .unwrap();
-    let at = arena
-        .find(&format!("fn {SOAK_TEST}()"))
-        .expect("the soak test is in arena.rs");
-    let attributes = &arena[arena[..at].rfind("///").unwrap_or(0)..at];
+    let decl = format!("fn {SOAK_TEST}()");
+    let lines: Vec<&str> = arena.lines().collect();
+    let found: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].trim_start().starts_with(&decl))
+        .collect();
+    assert_eq!(found.len(), 1, "{SOAK_TEST} is declared once in arena.rs");
+    let at = found[0];
     assert!(
-        attributes.contains("#[ignore"),
-        "{SOAK_TEST} must stay #[ignore]d"
+        lines[at].starts_with(&decl),
+        "{SOAK_TEST} is a top-level test, not inside a module, so --exact names it"
+    );
+    let attributes: Vec<&str> = lines[..at]
+        .iter()
+        .rev()
+        .take_while(|l| l.starts_with("#["))
+        .copied()
+        .collect();
+    assert!(
+        attributes.contains(&"#[test]"),
+        "{SOAK_TEST} carries its own #[test], got {attributes:?}"
+    );
+    assert!(
+        attributes.iter().any(|a| a.starts_with("#[ignore")),
+        "{SOAK_TEST} must stay #[ignore]d, got {attributes:?}"
     );
 }
 
