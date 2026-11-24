@@ -238,6 +238,13 @@ tools need `world.write` because they change the session's document, not project
 For erosion (TERR-25): terrain's own kernels, not procgen's nodes through a crate edge
 (procgen depends on terrain); a stroke erodes its footprint once, weighed by the strongest dab,
 rather than once a dab; the `terrain_*` agent surface has no erosion tool yet.
+For interaction and removal (TERR-10): the field is two `i16`s a texel in a storage buffer,
+not R8G8 (eight bits cannot decay over 20 s at 60 frames a second); stamps and the clock come
+from the game through the ground-cover handle, not from character and vehicle footprints the
+engine finds itself; a type's response is `GroundCoverTypeDraw::interaction`, not
+`FoliageType::interaction`; removal is `remove_foliage(world, activation, event)`, not
+`Terrain::remove_foliage_instance(id, cmds)`, and the event names the instance by a position key,
+not by `FoliageInstanceId`; it is not yet a replicated server event (P4m).
 For the cached cook (TERR-23): the steps live in `euc_terrain_cook` over `euc_ddc` and take the
 asset pipeline's `StepRunner`, not a `Processor` registered in the asset pipeline (no command
 cooks a world's terrain yet); far tiles are cooked from the sources as authored, without the
@@ -247,12 +254,26 @@ Editor benches and undo patches (TERR-26, review): undo of a stroke or an erosio
 
 Scatter rule preview (TERR-27, review): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
 
+Interaction and removal (TERR-10, review): characters and vehicles bend and flatten ground cover.
+A game gives each frame's `InteractionStamp`s (a foot, body or wheel swept from where it was) and
+its clock to `GroundCoverHandle::set_interactions`; a compute pass, `foliage.interaction`, steps a
+256² field of bend vectors over `foliage.interaction_window_m` around the main view (decaying over
+`foliage.interaction_decay_s`, both live), in integers with an exact CPU twin
+(`InteractionField`), and the tuft and mesh stages lay each plant over by the field at its root
+times its type's `GroundCoverTypeDraw::interaction`. Trees, bushes and rocks are removed by
+`remove_foliage` with a `FoliageRemoved` event (an 18-byte encoding and a reflected value) that
+names the instance by `FoliageKey` (type and the bits of its offset's x and z), so a re-cook that
+renumbers the list removes the same tree. `FoliageInstances` keeps removed instances' ids and
+leaves them out of `live`; `FoliageFeature` draws only live ones. A cell's removals are a
+`FoliageRemovals` component on an entity the cell adopts, so world partition's cell delta keeps
+them across unloads and saves, and the `"foliage"` kind applies them as the cell activates.
+
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
 feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, captured surface and density views (only the level and weights views are drawn), and brush kernels fast enough for the 8 ms stroke row (TERR-26 measured a 32-dab stroke at 18.5 ms). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, captured surface and density views (only the level and weights views are drawn), `FoliageRemoved` as a replicated server event (P4m), the `foliage.remove` tool, bending persistent foliage, and brush kernels fast enough for the 8 ms stroke row (TERR-26 measured a 32-dab stroke at 18.5 ms). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.

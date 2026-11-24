@@ -36,9 +36,10 @@ use euc_terrain::{
 };
 use euc_terrain_render::{
     GroundCoverFeature, GroundCoverHandle, GroundCoverMesh, GroundCoverShape, GroundCoverTypeDraw,
-    GroundCoverWind, GroundWindVolume, LodConfig, TerrainDebugView, TerrainFeature,
-    TerrainRenderConfig, GROUND_COVER_DENSITY, GROUND_COVER_DISTANCE, GROUND_COVER_PASS,
-    GROUND_COVER_SHADOW_DISTANCE, MAX_SCATTERS_PER_FRAME, SCATTER_PASS,
+    GroundCoverWind, GroundWindVolume, InteractionField, InteractionStamp, LodConfig,
+    TerrainDebugView, TerrainFeature, TerrainRenderConfig, GROUND_COVER_DENSITY,
+    GROUND_COVER_DISTANCE, GROUND_COVER_PASS, GROUND_COVER_SHADOW_DISTANCE, INTERACTION_DECAY,
+    MAX_SCATTERS_PER_FRAME, SCATTER_PASS,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -185,6 +186,7 @@ fn green_draw(height_m: f32) -> GroundCoverTypeDraw {
         cull_distance_m: 0.0,
         shadows: ShadowMode::All,
         shape: GroundCoverShape::Tuft,
+        interaction: 1.0,
     }
 }
 
@@ -682,6 +684,143 @@ fn ground_cover_leans_with_the_wind() {
     // Screen left and right halves both move toward the middle.
     assert!(split.0 - calm.0 > 0.5, "left half {split:?} {calm:?}");
     assert!(split.1 - calm.1 < -0.5, "right half {split:?} {calm:?}");
+}
+
+// ---------- TERR-10: the interaction field ----------
+
+#[test]
+fn the_gpu_interaction_field_equals_the_cpu_twin() {
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &[ScatterRule::new(0, 1.0, 12)],
+        vec![Some(green_draw(0.5))],
+        &[(GROUND_COVER_DISTANCE, 20.0)],
+        false,
+    ) else {
+        return;
+    };
+    let mut cpu = InteractionField::new();
+    // A walker crossing the window and a car driving through, while the camera moves east and
+    // north, over 12 frames of 1/30 s; the decay is short so it shows within them.
+    let decay = 2.0f32;
+    assert!(rig
+        .r
+        .apply_settings(&|key| (key == INTERACTION_DECAY).then_some(SettingValue::Float(2.0)))
+        .iter()
+        .any(|k| k == INTERACTION_DECAY));
+    let mut car = at(-12.0, 0.0, 4.0);
+    for frame in 0..12u32 {
+        let t = f64::from(frame) / 30.0;
+        let eye = at(f64::from(frame) * 0.7, 6.0, f64::from(frame) * 0.3);
+        let view = View::perspective(ViewId(0), eye, 1.2, SIZE, SIZE).looking_at(at(
+            eye.0.x,
+            0.0,
+            eye.0.z + 10.0,
+        ));
+        let walker = at(-3.0 + f64::from(frame) * 0.4, 0.0, -2.0);
+        let next_car = at(car.0.x + 1.1, 0.0, car.0.z + 0.2);
+        let stamps = [
+            InteractionStamp::at(walker, 0.4, 0.4),
+            InteractionStamp {
+                from: car,
+                to: next_car,
+                radius_m: 1.2,
+                strength: 1.0,
+            },
+        ];
+        car = next_car;
+        rig.handle.set_interactions(t, &stamps);
+        rig.frame(&view, t as f32);
+        let dt = if frame == 0 { 0.0 } else { 1.0 / 30.0 };
+        cpu.step(eye, 64.0, dt as f32, decay, &stamps);
+    }
+    let (origin, gpu) = rig
+        .handle
+        .read_interaction(rig.r.device())
+        .expect("read back");
+    assert_eq!(origin, cpu.origin());
+    let bent = cpu.texels().iter().filter(|&&t| t != 0).count();
+    assert!(bent > 300, "{bent} texels bent");
+    let differ = gpu.iter().zip(cpu.texels()).filter(|(a, b)| a != b).count();
+    assert_eq!(differ, 0, "{differ} texels differ from the CPU twin");
+    assert!(rig.counter("ground_cover.interaction_steps") >= 12);
+}
+
+#[test]
+fn ground_cover_flattens_where_a_stamp_passes() {
+    // A meadow of tall blades seen from above: a strong stamp along world x = -3 lays the
+    // blades near it over, so from above they cover more of the ground (a laid blade shows its
+    // length), on that side of the screen only.
+    let Some(mut rig) = Rig::new(
+        flat_terrain(),
+        &[ScatterRule::new(0, 1.0, 12)],
+        vec![Some(green_draw(1.2))],
+        &[(GROUND_COVER_DISTANCE, 20.0)],
+        true,
+    ) else {
+        return;
+    };
+    let view = top_view();
+    for _ in 0..8 {
+        rig.frame(&view, 0.0);
+    }
+    let count = |rig: &mut Rig| {
+        let albedo = rig.albedo();
+        let mut halves = [0usize; 2];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                if grassy(&albedo[(y * SIZE + x) as usize]) {
+                    halves[usize::from(x >= SIZE / 2)] += 1;
+                }
+            }
+        }
+        halves
+    };
+    let before = count(&mut rig);
+    let wheel = InteractionStamp {
+        from: at(-3.0, 0.0, -6.0),
+        to: at(-3.0, 0.0, 6.0),
+        radius_m: 2.5,
+        strength: 1.0,
+    };
+    rig.handle.set_interactions(0.0, &[wheel]);
+    rig.frame(&view, 0.0);
+    rig.handle.set_interactions(0.0, &[]);
+    rig.frame(&view, 0.0);
+    let after = count(&mut rig);
+    // Which half of the screen world x = -3 is in.
+    let origin = rig.r.scene_mut().origin();
+    let vp = view.view_proj(origin);
+    let ndc = vp.project_point(at(-3.0, 0.0, 0.0).relative_to(origin)).x;
+    let (hit, other) = if ndc < 0.0 { (0, 1) } else { (1, 0) };
+    assert!(
+        after[hit] * 100 > before[hit] * 115,
+        "{before:?} {after:?}: laid grass covers more"
+    );
+    assert!(
+        after[other].abs_diff(before[other]) * 100 < before[other] * 5,
+        "{before:?} {after:?}: the other side is as it was"
+    );
+    // A type that does not respond stays as it was.
+    let Some(mut still) = Rig::new(
+        flat_terrain(),
+        &[ScatterRule::new(0, 1.0, 12)],
+        vec![Some(GroundCoverTypeDraw {
+            interaction: 0.0,
+            ..green_draw(1.2)
+        })],
+        &[(GROUND_COVER_DISTANCE, 20.0)],
+        true,
+    ) else {
+        return;
+    };
+    for _ in 0..8 {
+        still.frame(&view, 0.0);
+    }
+    let calm = count(&mut still);
+    still.handle.set_interactions(0.0, &[wheel]);
+    still.frame(&view, 0.0);
+    assert_eq!(count(&mut still), calm);
 }
 
 // ---------- TERR-19: splines, the determinism gate and the budget ----------

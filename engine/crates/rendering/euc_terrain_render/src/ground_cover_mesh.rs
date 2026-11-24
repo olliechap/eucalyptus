@@ -353,6 +353,7 @@ const MESH_BINDINGS_WGSL: &str = r#"@group(1) @binding(0) var<storage, read> gc_
 @group(1) @binding(5) var<storage, read> gc_mesh_vertices: array<vec4<f32>>;
 @group(1) @binding(6) var<storage, read> gc_mesh_indices: array<u32>;
 @group(2) @binding(0) var gc_wind_tex: texture_3d<f32>;
+@group(2) @binding(1) var<storage, read> gc_push: array<u32>;
 
 "#;
 
@@ -410,10 +411,15 @@ fn gm_vertex(vertex: u32, instance: u32, shadow: bool) -> FoliageVarying {
     let top = t0.y * scale;
     let wind = gc_wind(g, wind_size, base + vec3<f32>(0.0, top * 0.5, 0.0));
     let phase = f32((p.w >> 16u) & 255u) / 256.0;
-    let sway = gc_sway(wind.xyz, wind.w, t0.z, time, phase);
+    // The interaction field lays the mesh over about its base, as it does a tuft (TERR-10).
+    let push = gc_push_at(g, base) * t3.y;
+    let pushed = min(length(push), 1.0);
+    let away = push / max(length(push), 1e-6);
+    let lay = pushed * 1.4;
+    let sway = gc_sway(wind.xyz, wind.w, t0.z, time, phase) * (1.0 - pushed);
     let h = clamp(turned.y / top, 0.0, 1.0);
-    let bend = sway * h * h * top;
-    let rise = turned.y / sqrt(1.0 + dot(sway, sway) * h * h);
+    let bend = sway * h * h * top + away * sin(lay) * turned.y;
+    let rise = turned.y / sqrt(1.0 + dot(sway, sway) * h * h) * cos(lay);
     let world = base + vec3<f32>(turned.x + bend.x, rise, turned.z + bend.y);
 
     var out: FoliageVarying;

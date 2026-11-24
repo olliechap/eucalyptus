@@ -24,6 +24,7 @@ mod feature;
 mod foliage;
 mod ground_cover;
 mod ground_cover_mesh;
+mod interaction;
 mod layers;
 mod maps;
 mod select;
@@ -52,6 +53,11 @@ pub use ground_cover_mesh::{
     compact_wgsl, ground_cover_mesh_stage, GroundCoverMesh, GroundCoverShape, COMPACT_WGSL,
     GROUND_COVER_COMPACT_PASS, GROUND_COVER_MESH_STAGE, MAX_GROUND_COVER_MESHES,
     MAX_GROUND_COVER_MESH_INDICES, MAX_GROUND_COVER_MESH_VERTICES,
+};
+pub use interaction::{
+    interaction_wgsl, InteractionField, InteractionStamp, DEFAULT_INTERACTION_DECAY_S,
+    DEFAULT_INTERACTION_WINDOW_M, INTERACTION_DECAY, INTERACTION_PASS, INTERACTION_TEXELS,
+    INTERACTION_WINDOW, MAX_INTERACTION_DT_S, MAX_INTERACTION_STAMPS,
 };
 pub use layers::{blend_layers, CONTRAST_POWER, UNPAINTED_COLOUR, UNPAINTED_ROUGHNESS};
 pub use maps::{TerrainLayerMaps, TerrainMapError};
