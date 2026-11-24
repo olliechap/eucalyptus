@@ -10,6 +10,9 @@
 //! Run them by hand optimised:
 //! `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture`.
 
+// A wall-clock benchmark of editor work, never sim code.
+#![allow(clippy::disallowed_methods)]
+
 use std::time::Instant;
 
 use euc_terrain::{FoliageInstances, Terrain};
