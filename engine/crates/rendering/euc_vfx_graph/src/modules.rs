@@ -239,6 +239,11 @@ impl ModuleRegistry {
                 ],
             ),
             module(
+                "FogMedium",
+                Render,
+                vec![float("density_per_m", 0.5), vec3("albedo", 0.5, 0.5, 0.5)],
+            ),
+            module(
                 "Flipbook",
                 Render,
                 vec![

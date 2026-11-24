@@ -546,7 +546,7 @@ pub(crate) fn emit_builtin(
     match name {
         // The CPU spawn schedule and the draw's parameter block hold these.
         "SpawnRate" | "SpawnBurst" | "SpawnDuration" | "ColorOverLife" | "SizeOverLife"
-        | "Sprite" | "Ribbon" | "Beam" | "Mesh" | "Flipbook" => Ok(()),
+        | "Sprite" | "Ribbon" | "Beam" | "Mesh" | "Flipbook" | "FogMedium" => Ok(()),
         "Lifetime" => {
             let (min, max) = (ctx.float_expr("min_s")?, ctx.float_expr("max_s")?);
             ctx.set_init(

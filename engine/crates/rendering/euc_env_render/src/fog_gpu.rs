@@ -24,6 +24,7 @@ use euc_renderer::deferred::ready_pipeline;
 use euc_renderer::shaders::{FORWARD_FOG_WGSL, FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_fog_layout_entries, forward_light_layout_entries, PrepareContext, RenderError,
+    MEDIA_FIXED_PER_M,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingType, BlendMode, Buffer,
@@ -79,7 +80,8 @@ struct FogUniform {
     // The direction it was made along, its fade height.
     occlusion_dir: vec4<f32>,
     // Volumes whose medium comes from the material accumulator (a bit each, volumes 0 to 31
-    // then 32 to 63); the accumulator on (1) or off; unused.
+    // then 32 to 63); the accumulator on (1) or off; the media target (smoke, ENV-18) on (1)
+    // or off.
     materials: vec4<u32>,
     // This frame's jitter in froxels (ENV-17; 0 with temporal fog off); unused.
     temporal: vec4<f32>,
@@ -202,6 +204,9 @@ const FOG_LIGHT_WGSL: &str = r#"
 // Last frame's lit volume and this frame's (ENV-17): a layer a slice.
 @group(1) @binding(5) var history_tex: texture_2d_array<f32>;
 @group(1) @binding(6) var history_out: texture_storage_2d_array<rgba16float, write>;
+// The media target (ENV-18, `fog.materials.w`): what writers such as VFX's smoke added this
+// frame, a froxel's extinction and scattering r, g, b per metre in fixed point.
+@group(1) @binding(7) var<storage, read> fog_smoke: array<vec4<u32>>;
 
 // Clip coordinates through last frame's camera to continuous froxel coordinates (centres on
 // whole numbers), with w 1 inside the grid and 0 outside or behind the eye: the
@@ -440,6 +445,16 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         m.emission = m.emission + e.rgb;
     }
+    // The media target's medium (ENV-18), added as `fog::add_smoke` adds it.
+    if (fog.materials.w != 0u) {
+        let w = fog_smoke[min(fog_froxel_index(id), arrayLength(&fog_smoke) - 1u)];
+        if (w.x != 0u) {
+            let s = vec4<f32>(w) * (1.0 / FOG_MEDIA_FIXED_PER_M);
+            let scatter = m.albedo * m.density + s.yzw;
+            m.density = m.density + s.x;
+            m.albedo = clamp(scatter / m.density, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+    }
     // The competitive cap scales the extinction; the albedo stays.
     m.density = min(m.density, fog.frame.z);
     let g = fog.layer.w;
@@ -650,7 +665,8 @@ pub(crate) struct FogGpu {
     pub inject_target_layout: BindGroupLayout,
     /// [`MAX_FOG_VOLUMES`] inject targets, [`INJECT_TARGET_STRIDE`] apart.
     pub inject_targets: Buffer,
-    /// Bound in place of a view's accumulator while no material volume draws.
+    /// Bound in place of a view's accumulator while no material volume draws, and of its
+    /// media target while it has none (ENV-18).
     pub no_media: Buffer,
     pub forward_layout: BindGroupLayout,
     pub integrate_pipeline: PipelineHandle,
@@ -684,7 +700,8 @@ impl FogGpu {
         let temporal_consts = format!(
             "const FOG_HISTORY_WEIGHT: f32 = {FOG_HISTORY_WEIGHT:?};\n\
              const FOG_REJECT_RATIO: f32 = {FOG_REJECT_RATIO:?};\n\
-             const FOG_REJECT_FLOOR: f32 = {FOG_REJECT_FLOOR:?};\n"
+             const FOG_REJECT_FLOOR: f32 = {FOG_REJECT_FLOOR:?};\n\
+             const FOG_MEDIA_FIXED_PER_M: f32 = {MEDIA_FIXED_PER_M:?};\n"
         );
         let history_read = BindingType::SampledTexture {
             sample: euc_rhi::SampleKind::Float { filterable: false },
@@ -707,6 +724,7 @@ impl FogGpu {
                 BindingType::STORAGE_READ,
                 history_read,
                 history_write,
+                BindingType::STORAGE_READ,
             ],
         )?;
         let stage = fog_inject_stage();
@@ -888,6 +906,7 @@ pub(crate) fn fog_uniform(
     occlusion: Option<&euc_lighting::SunOcclusion>,
     material_mask: Option<u64>,
     temporal: Option<[f32; 3]>,
+    smoke: bool,
 ) -> Vec<u8> {
     let m = media.cleaned();
     let base = (m.base_y_m - origin.0.y) as f32;
@@ -943,7 +962,7 @@ pub(crate) fn fog_uniform(
         mask as u32,
         (mask >> 32) as u32,
         u32::from(material_mask.is_some()),
-        0,
+        u32::from(smoke),
     ] {
         out.extend_from_slice(&u.to_le_bytes());
     }

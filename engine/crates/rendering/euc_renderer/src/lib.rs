@@ -15,6 +15,7 @@ pub mod feature;
 pub mod forward_light;
 pub mod graph;
 pub mod math;
+pub mod media;
 pub mod mesh;
 pub mod preview;
 pub mod render_world;
@@ -79,6 +80,10 @@ pub use graph::{
     PendingPassTimings, RenderGraph, ResourcePool, TextureRead, TextureWrite,
 };
 pub use math::{Mat4, Mat4Ext};
+pub use media::{
+    media_fixed, media_from_fixed, media_layout_entries, MediaGrid, MediaWrites, MEDIA_FIXED_PER_M,
+    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET,
+};
 pub use mesh::{GeometryId, MeshData, MeshHandle, MeshPool, MeshRange, MAX_LODS};
 pub use preview::{
     draw_mesh, fit_unit_box, layout_text, mesh_shade, Camera2d, MeshCamera, MeshFrame, MeshLight,

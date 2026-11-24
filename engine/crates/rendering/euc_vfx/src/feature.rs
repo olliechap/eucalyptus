@@ -45,13 +45,13 @@ use euc_materials::{
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::ready_pipeline;
-use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FORWARD_VOLUME_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    BuildContext, ForwardFogReads, ForwardLightReads, ForwardVolumeReads, GraphTextureDesc,
-    InsertionPoint, Mat4Ext, PassKind, PrepareContext, QualityTier, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, SortView, TextureRead, TranslucentItem, TranslucentLayer,
-    TranslucentOrdered, TranslucentSetup, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
-    GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
+    media_layout_entries, BuildContext, ForwardFogReads, ForwardLightReads, ForwardVolumeReads,
+    GraphTextureDesc, InsertionPoint, Mat4Ext, MediaWrites, PassKind, PrepareContext, QualityTier,
+    RenderError, RenderFeature, RenderGraph, ResourceUse, SortView, TextureRead, TranslucentItem,
+    TranslucentLayer, TranslucentOrdered, TranslucentSetup, UseKind, View, ViewId, ViewKind,
+    GBUFFER_DEPTH, GBUFFER_NORMAL, SCENE_HDR, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -71,6 +71,10 @@ use crate::draw::RIBBON_SLOT;
 use crate::draw::{
     plan_groups, plan_runs, runs_from_spans, DrawKey, QueueGroups, RunInput, SpanRuns,
     MAX_DRAW_RUNS, NO_SLOT,
+};
+use crate::fog_media::{
+    head_bytes, job_bytes, MediaRun, FOG_MEDIA_HEAD_BYTES, FOG_MEDIA_JOB_BYTES,
+    FOG_MEDIA_MAX_FROXELS, FOG_MEDIA_PASS, FOG_MEDIA_WGSL,
 };
 use crate::renderers::{
     default_instance_name, default_materials, mesh_tables_wgsl, renderer_stage, unlit_entry,
@@ -144,7 +148,7 @@ const WORKGROUP: u32 = 64;
 const USER_ENTRY_BYTES: u64 = crate::MAX_USER_PARAMS as u64 * 16;
 const MAX_GROUPS: u32 = 65_535;
 
-const COMMON_WGSL: &str = r#"
+pub(crate) const COMMON_WGSL: &str = r#"
 const PAGE: u32 = 4096u;
 struct Particle {
     p0: vec4<f32>,
@@ -945,6 +949,11 @@ struct Shared {
     /// Each view's smoke composite buffer, its size in bytes and the frame it last drew;
     /// freed a few frames after its view goes away (VFX-22).
     smoke_buffers: HashMap<ViewId, (Buffer, u64, u64)>,
+    /// Each view's smoke-in-the-fog jobs and head (ENV-18): the job buffer, its size in bytes,
+    /// the head uniform and the frame it last drew; freed as the smoke buffers are.
+    media_buffers: HashMap<ViewId, (Buffer, u64, Buffer, u64)>,
+    /// Each parameter row's `FogMedium` (ENV-18), as `emitter_local_bounds`.
+    emitter_media: Vec<Option<euc_vfx_graph::EmitterMedium>>,
     /// Occluding effects already warned that their lit paint falls back to unlit.
     smoke_lit_logged: std::collections::BTreeSet<u32>,
     /// What fills the scene field, and the field `CollideScene` collides with (VFX-20).
@@ -1338,6 +1347,10 @@ struct Gpu {
     debug_layout: BindGroupLayout,
     debug_lines: PipelineHandle,
     debug_quads: PipelineHandle,
+    /// The smoke-in-the-fog splat's groups 1 and 2 and pipeline (ENV-18).
+    media_layout: BindGroupLayout,
+    media_target_layout: BindGroupLayout,
+    media_splat: PipelineHandle,
     /// The smoke composite's group 1 and pipeline (VFX-11).
     smoke_layout: BindGroupLayout,
     smoke_composite: PipelineHandle,
@@ -1419,6 +1432,8 @@ impl VfxFeature {
                 queued: HashMap::new(),
                 view_draws: HashMap::new(),
                 smoke_buffers: HashMap::new(),
+                media_buffers: HashMap::new(),
+                emitter_media: Vec::new(),
                 smoke_lit_logged: Default::default(),
             })),
             runtime,
@@ -1667,13 +1682,15 @@ impl VfxFeature {
                 .into_iter()
                 .map(|(i, e)| {
                     let draw = (i, e.material.clone(), e.blend, e.renderer);
-                    (draw, e.local_bounds())
+                    (draw, (e.local_bounds(), e.medium))
                 })
                 .collect();
             let len = live.last().map_or(0, |((i, ..), _)| *i as usize + 1);
             state.emitter_local_bounds = vec![([0.0; 3], [0.0; 3]); len];
-            for ((i, ..), bounds) in &live {
+            state.emitter_media = vec![None; len];
+            for ((i, ..), (bounds, medium)) in &live {
                 state.emitter_local_bounds[*i as usize] = *bounds;
+                state.emitter_media[*i as usize] = *medium;
             }
             live.into_iter().map(|(draw, _)| draw).collect()
         };
@@ -2038,6 +2055,35 @@ impl RenderFeature for VfxFeature {
                 entry(2, fragment, BindingType::DEPTH_2D),
             ],
         ))?;
+        // Smoke in the fog (ENV-18): group 1 the parameter blocks, the particles, the jobs and
+        // the head; group 2 the renderer's media contract.
+        let media_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            FOG_MEDIA_PASS,
+            vec![
+                entry(0, compute, BindingType::STORAGE_READ),
+                entry(1, compute, BindingType::STORAGE_READ),
+                entry(2, compute, BindingType::STORAGE_READ),
+                entry(3, compute, BindingType::UniformBuffer),
+            ],
+        ))?;
+        let media_target_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "vfx.fog_media_target",
+            media_layout_entries(compute),
+        ))?;
+        let media_source = format!(
+            "{VIEW_WGSL}{COMMON_WGSL}{MEDIA_WGSL}\
+             const FOG_MEDIA_MAX_FROXELS: u32 = {FOG_MEDIA_MAX_FROXELS}u;\n{FOG_MEDIA_WGSL}"
+        );
+        let media_splat = ready_pipeline(
+            device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: FOG_MEDIA_PASS.into(),
+                shader: ctx.shaders.stage(&media_source, "cs_fog_media"),
+                layouts: vec![view_layout, media_layout, media_target_layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
         let smoke_source = format!("{VIEW_WGSL}{SMOKE_WGSL}");
         let smoke_composite = {
             let mut desc = GraphicsPipelineDesc::new(
@@ -2127,6 +2173,9 @@ impl RenderFeature for VfxFeature {
             debug_layout,
             debug_lines,
             debug_quads,
+            media_layout,
+            media_target_layout,
+            media_splat,
             smoke_layout,
             smoke_composite,
             jobs,
@@ -2171,6 +2220,14 @@ impl RenderFeature for VfxFeature {
             keep
         });
         state.smoke_draws.retain(|_, draw| draw.frame >= keep_after);
+        state.media_buffers.retain(|_, (jobs, _, head, last)| {
+            let keep = *last >= keep_after;
+            if !keep {
+                device.destroy_buffer(*jobs);
+                device.destroy_buffer(*head);
+            }
+            keep
+        });
         // The heap is made the first time an effect runs, so scenes without effects pay nothing.
         let generation = state.world.heap_generation();
         let stale = state
@@ -2363,6 +2420,105 @@ impl RenderFeature for VfxFeature {
         };
         let view_layout = gpu.view_layout;
         let timings = self.timings.clone();
+
+        // Smoke in the fog (ENV-18): the runs whose emitter has a `FogMedium`, added to the
+        // view's media target when the view publishes one.
+        let media = {
+            let mut state = self.lock();
+            let runs: Vec<MediaRun> = state
+                .world
+                .particle_runs()
+                .into_iter()
+                .filter_map(|(base, capacity, params)| {
+                    let medium = state
+                        .emitter_media
+                        .get(params as usize)
+                        .copied()
+                        .flatten()?;
+                    Some(MediaRun {
+                        base,
+                        capacity,
+                        params,
+                        medium,
+                    })
+                })
+                .collect();
+            let shift = state
+                .sim_origin
+                .map_or(Vec3::ZERO, |old| old.relative_to(origin));
+            if runs.is_empty() {
+                None
+            } else {
+                let (jobs, slots) = job_bytes(&runs);
+                let (head, groups) = head_bytes(runs.len() as u32, slots, MAX_GROUPS, shift);
+                media_buffers(
+                    ctx.device,
+                    &mut state.media_buffers,
+                    view.id,
+                    ctx.frame,
+                    jobs.len() as u64,
+                )
+                .map(|(jobs_buffer, head_buffer)| (jobs, head, groups, jobs_buffer, head_buffer))
+            }
+        };
+        if let Some((jobs, head, groups, jobs_buffer, head_buffer)) = media {
+            let (media_layout, media_target_layout, media_splat) =
+                (gpu.media_layout, gpu.media_target_layout, gpu.media_splat);
+            graph.add_pass(
+                FOG_MEDIA_PASS,
+                InsertionPoint::MaterialResolve,
+                PassKind::Compute { async_ok: false },
+                move |pass| {
+                    let writes = MediaWrites::declare(pass);
+                    Box::new(move |ctx| {
+                        let (Some((grid, target)), Some(view_uniforms)) =
+                            (writes.resolve(ctx), ctx.view_uniforms())
+                        else {
+                            return;
+                        };
+                        ctx.encoder.update_buffer(jobs_buffer, 0, &jobs);
+                        ctx.encoder.update_buffer(head_buffer, 0, &head);
+                        ctx.encoder
+                            .begin_compute_pass(&ComputePassDesc::new(FOG_MEDIA_PASS));
+                        ctx.encoder.set_pipeline(media_splat);
+                        ctx.encoder.bind_transient(
+                            0,
+                            &BindGroupDesc::sequential(
+                                "vfx.view",
+                                view_layout,
+                                vec![BindingResource::buffer(view_uniforms)],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            1,
+                            &BindGroupDesc::sequential(
+                                FOG_MEDIA_PASS,
+                                media_layout,
+                                vec![
+                                    BindingResource::buffer(params),
+                                    BindingResource::buffer(particles),
+                                    BindingResource::buffer(jobs_buffer),
+                                    BindingResource::buffer(head_buffer),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.bind_transient(
+                            2,
+                            &BindGroupDesc::sequential(
+                                "vfx.fog_media_target",
+                                media_target_layout,
+                                vec![
+                                    BindingResource::buffer(grid),
+                                    BindingResource::buffer(target),
+                                ],
+                            ),
+                        );
+                        ctx.encoder.dispatch(groups[0], groups[1], 1);
+                        ctx.encoder.end_compute_pass();
+                    })
+                },
+            );
+        }
 
         if self.simulated_frame != Some(ctx.frame) {
             self.simulated_frame = Some(ctx.frame);
@@ -3100,6 +3256,51 @@ fn emitter_box(state: &Shared, params: u32, position: WorldPos) -> (WorldPos, Wo
     let mid = |i: usize| (min[i] + max[i]) * 0.5;
     let centre = position.offset(Vec3::new(mid(0), mid(1), mid(2)));
     (offset(min), offset(max), centre.relative_to(state.origin))
+}
+
+/// The view's smoke-in-the-fog job buffer (grown to hold `bytes`) and head uniform (ENV-18).
+fn media_buffers(
+    device: &Device,
+    buffers: &mut HashMap<ViewId, (Buffer, u64, Buffer, u64)>,
+    view: ViewId,
+    frame: u64,
+    bytes: u64,
+) -> Option<(Buffer, Buffer)> {
+    let want = bytes.max(FOG_MEDIA_JOB_BYTES).next_power_of_two();
+    if let Some((jobs, size, head, last)) = buffers.get_mut(&view) {
+        *last = frame;
+        if *size >= want {
+            return Some((*jobs, *head));
+        }
+        let grown = device
+            .create_buffer(&BufferDesc::new(
+                "vfx.fog_media_jobs",
+                want,
+                BufferUsage::STORAGE | BufferUsage::COPY_DST,
+            ))
+            .ok()?;
+        device.destroy_buffer(*jobs);
+        *jobs = grown;
+        *size = want;
+        return Some((grown, *head));
+    }
+    let jobs = device
+        .create_buffer(&BufferDesc::new(
+            "vfx.fog_media_jobs",
+            want,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        ))
+        .ok()?;
+    let Ok(head) = device.create_buffer(&BufferDesc::new(
+        "vfx.fog_media_head",
+        FOG_MEDIA_HEAD_BYTES,
+        BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+    )) else {
+        device.destroy_buffer(jobs);
+        return None;
+    };
+    buffers.insert(view, (jobs, want, head, frame));
+    Some((jobs, head))
 }
 
 /// The view's queue inputs at build (VFX-26): every emitter the next step may draw that has a

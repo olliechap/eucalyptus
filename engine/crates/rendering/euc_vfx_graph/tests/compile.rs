@@ -117,6 +117,7 @@ fn every_builtin_module_compiles() {
         (r#"(module: "Ribbon", stage: Render)"#, ""),
         (r#"(module: "Beam", stage: Render)"#, ""),
         (r#"(module: "Mesh", stage: Render)"#, ""),
+        (r#"(module: "FogMedium", stage: Render)"#, ""),
         (
             r#"(module: "Flipbook", stage: Render, inputs: {"columns": Value(Int(2)), "rows": Value(Int(2))})"#,
             "",

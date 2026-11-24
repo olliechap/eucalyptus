@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use euc_env_render::{
-    integrate_column, lit_point, medium_at, medium_at_with, temporal_blend, AtmosphereSky,
-    EnvironmentFeature, EnvironmentHandle, FogMedia, FogPoint, FogSettings, FogShape, FogVolume,
-    FroxelGrid, Medium, SkyInputs, FOG_JITTER_FRAMES,
+    add_smoke, integrate_column, lit_point, medium_at, medium_at_with, temporal_blend,
+    AtmosphereSky, EnvironmentFeature, EnvironmentHandle, FogMedia, FogPoint, FogSettings,
+    FogShape, FogVolume, FroxelGrid, Medium, SkyInputs, FOG_JITTER_FRAMES, FOG_TILE_PX,
 };
 use euc_lighting::{LightDesc, LightingFeature, LightingHandle, ProbeVolume, SkyLight};
 use euc_materials::{
@@ -19,10 +19,12 @@ use euc_materials::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::shaders::{FORWARD_FOG_WGSL, VIEW_WGSL};
+use euc_renderer::deferred::ready_pipeline;
+use euc_renderer::shaders::{FORWARD_FOG_WGSL, MEDIA_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    forward_fog_layout_entries, ForwardFogReads, ResourceUse, TranslucentItem, TranslucentLayer,
-    UseKind, ViewKind, TRANSLUCENT_QUEUE,
+    forward_fog_layout_entries, media_fixed, media_layout_entries, ForwardFogReads, MediaGrid,
+    MediaWrites, ResourceUse, TranslucentItem, TranslucentLayer, UseKind, ViewKind,
+    TRANSLUCENT_QUEUE,
 };
 use euc_renderer::{
     BuildContext, ForwardDirectional, ForwardLight, FrameInput, GeometryId, InsertionPoint,
@@ -32,8 +34,8 @@ use euc_renderer::{
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, ColorTarget, DepthState, GraphicsPipelineDesc, PipelineDesc,
-    PipelineHandle, ShaderStages,
+    BindingType, BlendMode, ColorTarget, ComputePassDesc, ComputePipelineDesc, DepthState,
+    GraphicsPipelineDesc, PipelineDesc, PipelineHandle, ShaderStages,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
 
@@ -170,7 +172,21 @@ impl Rig {
         Self::build(false, false, true)
     }
 
+    /// A rig with `writer` registered after the environment (ENV-18).
+    fn with_writer(writer: Box<dyn RenderFeature>) -> Option<Self> {
+        Self::build_with(false, false, false, Some(writer))
+    }
+
     fn build(blackout: bool, lighting: bool, materials: bool) -> Option<Self> {
+        Self::build_with(blackout, lighting, materials, None)
+    }
+
+    fn build_with(
+        blackout: bool,
+        lighting: bool,
+        materials: bool,
+        writer: Option<Box<dyn RenderFeature>>,
+    ) -> Option<Self> {
         let device = Device::headless().ok()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let mut env = EnvironmentFeature::new();
@@ -205,6 +221,9 @@ impl Rig {
             r.add_feature(Box::new(Blackout(None))).expect("blackout");
         }
         r.add_feature(Box::new(env)).expect("environment");
+        if let Some(writer) = writer {
+            r.add_feature(writer).expect("media writer");
+        }
         let grab = Arc::default();
         r.add_feature(Box::new(Grab(Arc::clone(&grab))))
             .expect("grab");
@@ -1517,4 +1536,219 @@ fn no_fog_leaves_translucent_surfaces_untouched() {
     for (i, got) in rig.image().into_iter().enumerate() {
         assert_eq!(got[..3], color[..3], "pixel {i}");
     }
+}
+
+// ENV-18: the media target.
+
+/// A stand-in media writer: at `MaterialResolve`, a ball of smoke `SMOKE_RADIUS` across,
+/// `SMOKE_AT` from the eye, of extinction `SMOKE_DENSITY × (1 − (d/r)²)²` and albedo
+/// `SMOKE_ALBEDO`, added at every froxel's sample point with the renderer's `media_add`.
+struct SmokeWriter {
+    gpu: Option<(PipelineHandle, BindGroupLayout)>,
+}
+
+const SMOKE_AT: [f32; 3] = [1.0, -0.5, -30.0];
+const SMOKE_RADIUS: f32 = 12.0;
+const SMOKE_DENSITY: f32 = 0.3;
+const SMOKE_ALBEDO: [f32; 3] = [0.3, 0.35, 0.4];
+
+impl RenderFeature for SmokeWriter {
+    fn name(&self) -> &'static str {
+        "test.smoke_writer"
+    }
+
+    fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
+        let layout = ctx
+            .device
+            .create_bind_group_layout(&BindGroupLayoutDesc::new(
+                "test.smoke_writer",
+                media_layout_entries(ShaderStages::COMPUTE),
+            ))?;
+        let [cx, cy, cz] = SMOKE_AT;
+        let [ar, ag, ab] = SMOKE_ALBEDO;
+        let source = format!(
+            "{VIEW_WGSL}{MEDIA_WGSL}
+            @group(1) @binding(0) var<uniform> media_grid: MediaGrid;
+            @group(1) @binding(1) var<storage, read_write> media_target: array<atomic<u32>>;
+            @compute @workgroup_size(4, 4, 4)
+            fn cs(@builtin(global_invocation_id) id: vec3<u32>) {{
+                let f = media_frame();
+                if (any(id >= f.grid.grid.xyz)) {{ return; }}
+                let p = media_froxel_point(f, id) - f.eye;
+                let d = length(p - vec3<f32>({cx:?}, {cy:?}, {cz:?})) / {SMOKE_RADIUS:?};
+                if (d >= 1.0) {{ return; }}
+                let w = (1.0 - d * d) * (1.0 - d * d) * {SMOKE_DENSITY:?};
+                media_add(media_index(f, id), w, vec3<f32>({ar:?}, {ag:?}, {ab:?}) * w);
+            }}"
+        );
+        let pipeline = ready_pipeline(
+            ctx.device,
+            ctx.shaders,
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: "test.smoke_writer".into(),
+                shader: ctx.shaders.stage(&source, "cs"),
+                layouts: vec![ctx.view_layout, layout],
+                push_constant_bytes: 0,
+            }),
+        )?;
+        self.gpu = Some((pipeline, layout));
+        Ok(())
+    }
+
+    fn build(&mut self, _view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some((pipeline, layout)) = self.gpu else {
+            return;
+        };
+        let view_layout = ctx.view_layout;
+        graph.add_pass(
+            "test.smoke_writer",
+            InsertionPoint::MaterialResolve,
+            PassKind::Compute { async_ok: false },
+            move |pass| {
+                let writes = MediaWrites::declare(pass);
+                if !writes.published() {
+                    pass.side_effect();
+                }
+                Box::new(move |ctx| {
+                    let (Some((grid, target)), Some(view_uniforms)) =
+                        (writes.resolve(ctx), ctx.view_uniforms())
+                    else {
+                        return;
+                    };
+                    ctx.encoder
+                        .begin_compute_pass(&ComputePassDesc::new("test.smoke_writer"));
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.bind_transient(
+                        0,
+                        &BindGroupDesc::sequential(
+                            "test.view",
+                            view_layout,
+                            vec![BindingResource::buffer(view_uniforms)],
+                        ),
+                    );
+                    ctx.encoder.bind_transient(
+                        1,
+                        &BindGroupDesc::sequential(
+                            "test.smoke_writer",
+                            layout,
+                            vec![
+                                BindingResource::buffer(grid),
+                                BindingResource::buffer(target),
+                            ],
+                        ),
+                    );
+                    ctx.encoder.dispatch(16, 16, 16);
+                    ctx.encoder.end_compute_pass();
+                })
+            },
+        );
+    }
+}
+
+/// The stand-in writer's words at a froxel whose sample point is `offset` from the eye.
+fn smoke_words(offset: Vec3) -> [u32; 4] {
+    let at = Vec3::new(SMOKE_AT[0], SMOKE_AT[1], SMOKE_AT[2]);
+    let d = (offset - at).length() / SMOKE_RADIUS;
+    if d >= 1.0 {
+        return [0; 4];
+    }
+    let w = (1.0 - d * d) * (1.0 - d * d) * SMOKE_DENSITY;
+    [
+        media_fixed(w),
+        media_fixed(SMOKE_ALBEDO[0] * w),
+        media_fixed(SMOKE_ALBEDO[1] * w),
+        media_fixed(SMOKE_ALBEDO[2] * w),
+    ]
+}
+
+fn smoke_scene(rig: &mut Rig) -> (View, FroxelGrid) {
+    let grid = small_grid(rig);
+    *rig.light.lock().unwrap() = Some(test_light());
+    rig.env.set_fog_media(Some(test_media()));
+    rig.env.set_fog_volumes(vec![test_volume()]);
+    rig.env.set_fog(FogSettings {
+        enabled: false,
+        ..FogSettings::default()
+    });
+    (camera(at(0.0, 3.0, 0.0), at(0.2, 2.5, -1.0)), grid)
+}
+
+fn lit_volume(rig: &mut Rig, view: &View, frames: usize) -> Vec<Vec<[f32; 4]>> {
+    for _ in 0..frames {
+        rig.frame(std::slice::from_ref(view));
+    }
+    let out = rig.env.fog_outputs(view.id).expect("fog outputs");
+    rig.read_volume(out.lit_media, &out.grid)
+}
+
+/// Smoke a writer adds to the target is lit, shadowed and mixed with the fog as the twin's
+/// `add_smoke` says, at every froxel, whatever order the features registered in (the writer
+/// after the environment here), and the target is cleared each frame (three frames, no
+/// build-up).
+#[test]
+fn smoke_in_the_target_is_lit_like_fog() {
+    let Some(mut rig) = Rig::with_writer(Box::new(SmokeWriter { gpu: None })) else {
+        return;
+    };
+    let (view, grid) = smoke_scene(&mut rig);
+    let media = test_media();
+    let volumes = [test_volume()];
+    lit_volume(&mut rig, &view, 3);
+    assert!(rig.env.fog_outputs(view.id).expect("outputs").smoke);
+    let published = MediaGrid {
+        dims: grid.size,
+        tile_px: FOG_TILE_PX,
+        far_m: grid.far_m,
+        near_m: 0.1,
+        jitter: [0.0; 3],
+    };
+    let smoky = std::cell::Cell::new(0usize);
+    let checked = assert_lit_matches(
+        &rig,
+        &view,
+        &grid,
+        |p| {
+            let offset = p.relative_to(view.position);
+            let words = smoke_words(offset);
+            smoky.set(smoky.get() + usize::from(words[0] != 0));
+            add_smoke(medium_at(&media, &volumes, p), words)
+        },
+        media.anisotropy,
+    );
+    assert_eq!(checked as u64, grid.froxels());
+    let smoky = smoky.get();
+    assert!(smoky >= 8, "only {smoky} froxels hold smoke");
+    // The renderer's copy of the sample point is the fog's.
+    for id in froxels(&grid) {
+        let a = published.froxel_point(&view, id);
+        let b = grid.froxel_point(&view, 0.1, id, [0.0; 3]);
+        assert!(
+            (a - b).length() <= 1e-4 * b.length().max(1.0),
+            "{id:?}: {a:?} vs {b:?}"
+        );
+    }
+}
+
+/// With `r.env.fog_smoke` on and nothing written the lit volume is the one with it off, bit for
+/// bit, and with it off a writer adds nothing.
+#[test]
+fn fog_smoke_off_is_unchanged() {
+    let Some(mut plain) = Rig::new(false, false) else {
+        return;
+    };
+    let (view, _) = smoke_scene(&mut plain);
+    plain.set("r.env.fog_smoke", SettingValue::Bool(false));
+    let off = lit_volume(&mut plain, &view, 2);
+    assert!(!plain.env.fog_outputs(view.id).expect("outputs").smoke);
+    plain.set("r.env.fog_smoke", SettingValue::Bool(true));
+    assert_eq!(lit_volume(&mut plain, &view, 2), off);
+
+    let Some(mut rig) = Rig::with_writer(Box::new(SmokeWriter { gpu: None })) else {
+        return;
+    };
+    smoke_scene(&mut rig);
+    rig.set("r.env.fog_smoke", SettingValue::Bool(false));
+    assert_eq!(lit_volume(&mut rig, &view, 2), off);
+    rig.set("r.env.fog_smoke", SettingValue::Bool(true));
+    assert_ne!(lit_volume(&mut rig, &view, 2), off);
 }
