@@ -272,13 +272,121 @@ module's spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-17 | todo |
+| P4 | M | REND-17 | doing |
 
-**Scope.** A skinned character's pose is drawn between its last two tick poses at `TickAlpha`, so limbs
-move at the frame rate as the root already does (REND-17): the previous tick's pose rows are kept
-for drawn characters and blended in extraction, never in the simulation. A snap of the root snaps
-the pose. Tests: a walking character's hand moves every frame at 240 Hz on a 60 Hz tick; alpha 1
-draws today's pose bit for bit; no pose row is kept for a character that is not drawn.
+**Goal.** A skinned character's pose is drawn between its last two tick poses at the frame's
+`TickAlpha`, so its limbs move at the frame rate as its root already does (REND-17). The
+previous tick's local pose is kept only for characters that are drawn, and the blend happens in
+extraction (`anim.palette`), never in the simulation. A snap of the root (REND-28's count)
+snaps the pose too. At alpha 1, and in every world that does not draw, nothing changes.
+
+**Read first.** Module spec: "Tick order" (the `Extract` lines), `SkinningPalette` and
+Implementation status (ANIM-07's LOD blend). Renderer build spec REND-17 (`Built`), REND-28
+(the snap count) and REND-29 (the same rules for 2D). Physics spec, "Done (tick interpolation
+of the drawn pose, REND-17)". `euc_physics/src/tick_interp.rs` (`PreviousTransform`,
+`TickAlpha`, `NoTickInterpolation`, `drawn_snaps`, the record order) and `src/ecs.rs`
+(`drawn_transform`); `euc_animation/src/ecs.rs` (`evaluate_system`, `palette_system`,
+`placement_of`), `src/pose.rs` (`Pose::blend_toward`, `write_palette`, `SkinningPalette`) and
+`src/lod.rs` (`AnimLodState::shown`).
+
+**What is there.** `anim.evaluate` writes each character's local `Pose` once a tick.
+`anim.palette` runs in `Extract`, every frame, and writes the `SkinningPalette` (world times
+inverse bind, camera-relative, this frame's and the last's) from that tick's pose placed at the
+entity's `WorldTransform`. So a 60 Hz game drawn at 240 Hz draws the same palette for four
+frames: the limbs stand still three frames in four, and the palette's root sits at the tick's
+pose while `drawn_transform` (which the character feature draws its instance at) has moved on
+between ticks.
+
+**Change.** `euc_animation` only:
+- `src/tick_pose.rs` (new): `PreviousPose`, its sparse registration, `record_poses` and
+  `drawn_pose`.
+- `src/ecs.rs`: `anim.evaluate` calls `record_poses` first, before anything writes a pose this
+  tick. `anim.palette` writes from the drawn pose at the drawn placement (`drawn_transform`
+  turned by `ModelFacing`), and drops the palette's motion on a snap.
+- `src/pose.rs`: `SkinningPalette::snaps`.
+
+**Where the previous pose is recorded.** Physics records its previous transform in a frame-loop
+callback as a tick begins (`RECORD_PREVIOUS_ORDER`). A pose is written by `anim.evaluate`, a
+world system, so the record runs at the top of that system: just before the tick's pose is
+made, the pose of the tick before becomes the previous one. That needs no wiring for worlds
+stepped by hand, and it holds through a re-simulation that runs the schedule again (the
+previous pose is then the re-simulated tick before, as it should be). A game system that
+writes the pose after `anim.evaluate` (IK layers, a ragdoll's `write_pose`) is in the current
+pose and so in the next tick's previous one. A pose written outside a tick (netcode restoring a
+graph in `NetReceive`) is blended toward from the old previous pose, as a physics `shift` is.
+
+**Which characters keep one.** Those with a `Pose` and a `SkinningPalette` (only worlds that
+extract have palettes: servers, bots and determinism runs keep nothing) and no
+`NoTickInterpolation` (netcode's remote entities, drawn in the past by their own
+interpolation). A character that loses its palette or gains the opt-out loses its previous
+pose at the next record. The record is in no state hash: `PreviousPose` is not reflected.
+
+**Snaps.** `PreviousPose` keeps the `drawn_snaps` count each of its two poses was made at. If
+the count now differs from the previous pose's, the root snapped since that pose and the
+current pose is drawn with no blend, until a tick makes a new pair after the snap. A count, as
+REND-28 explains, still sees a snap that two ticks in one frame have recorded over. The
+palette keeps the count it was written with (`SkinningPalette::snaps`); on a change its
+`previous` is set to its `current`, so the joints' motion vectors are zero on the frame that
+draws the snap, as `GpuScene::teleport` does for the character feature.
+
+**The blend.** Per joint, translation and scale lerped and rotation nlerped the short way:
+`Pose::blend_toward`, the blend the graph and LOD already use. At a tick's rotation steps the
+difference from a slerp is far below a pixel, and it is about a fifth of the cost. Alpha at or
+above 1, no `TickAlpha`, a previous pose for another skeleton or joint count, or a snap draws
+the current pose itself, so the endpoint is the current pose bit for bit; alpha 0 or below
+draws the previous pose itself.
+
+**API.**
+
+```rust
+// euc_animation
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PreviousPose {
+    /// The local pose when the current tick began.
+    pub pose: Pose,
+    /// `euc_physics::drawn_snaps` when `pose` was made.
+    pub snaps: u32,
+    /// `drawn_snaps` when the current pose was made.
+    pub current_snaps: u32,
+}
+impl Component for PreviousPose {}
+pub fn register_previous_pose(world: &mut World);
+/// Call before a tick writes poses; `anim.evaluate` does.
+pub fn record_poses(world: &mut World);
+/// The pose `entity` is drawn with this frame, written into `out`; false with no `Pose`.
+pub fn drawn_pose(world: &World, entity: Entity, out: &mut Pose) -> bool;
+pub struct SkinningPalette { pub current: Vec<Mat3x4>, pub previous: Vec<Mat3x4>, pub snaps: u32 }
+```
+
+**Steps.** `tick_pose.rs` with its unit tests; the evaluate and palette changes; the ECS tests
+through physics' real `TickRecorder` and `publish_tick_alpha`; the module spec (Tick order,
+Implementation status), `progress.md` and this WP's `Built`.
+
+**Tests.** `tests/pose_rows.rs`, a world with `PhysicsPlugin` and `AnimationPlugin`, a walking
+biped on a tracked pawn, ticks at 60 Hz and frames at 240 Hz through `TickRecorder::record`,
+`publish_tick_alpha` and the `Extract` label:
+- `a_walking_limb_moves_every_frame`: the foot's palette translation changes on every frame,
+  and the steps between the four frames of a tick are within 25% of a quarter of the tick's
+  step; the control with the alpha held at 1 moves one frame in four.
+- `alpha_one_draws_todays_pose_bit_for_bit`: at alpha 1 the palette equals
+  `Pose::write_palette` of the current pose at `placement_of`; at alpha 0 it equals the previous
+  pose's at the previous root, both bit for bit.
+- `a_snap_draws_the_current_pose`: after `PreviousTransform::snap` the frames between ticks draw
+  the current pose and the palette's `previous` equals its `current` on the first of them; once
+  a tick after the snap has run a new pair, the blend is back.
+- `only_drawn_characters_keep_a_previous_pose`: before an extract, without a palette, with
+  `NoTickInterpolation` (it is removed), and in a world that never extracts, no `PreviousPose`.
+- `the_record_changes_no_simulation`: pose hashes over 120 ticks with and without extracts and
+  the blend are equal.
+
+**Settings.** None. Tick interpolation is on wherever physics' `TickAlpha` is published.
+
+**Done when.** `cargo test -p euc_animation`; `cargo test -p euc_gameplay --test animation`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The blend is in `Extract` only and reads nothing the tick reads; `PreviousPose` is
+sparse and unreflected; a world without `TickAlpha` writes the same palette bits as before for
+an entity with no `VisualOffset` or tracked ancestor; no shader, material or PSO change.
 
 **Spec.** This module's spec; renderer spec, Implementation status (REND-17).
 
