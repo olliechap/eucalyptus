@@ -139,6 +139,14 @@ foliage density, on a grid of points) and `draw_tiles` and `draw_splines` as `De
 The `terrain_*` agent surface (`TerrainSurface`, the `tools` feature, registered in
 `euc_engine_mcp`) gives a headless session the forest test world as a document and drives it.
 
+Source tiles on disk (TERR-20, review): a document opens from and saves to a folder of source
+tiles (`TerrainDocument::open` and `save`, `read_source_dir` and `write_source_dir`), one
+`<x>_<y>` folder per level-0 cell holding the four files Data formats lays out. The bytes are a
+function of the tile alone; a save leaves a file whose bytes are unchanged alone and writes the
+rest through a temporary file and a rename; the reader checks every size before it allocates.
+Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the BLAKE3 hash of the
+history's `MTED` edit log.
+
 Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast and the wetness
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
@@ -201,7 +209,7 @@ feature stops at its last range) and their baked thumbnails, colliders, the plug
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, source tiles on disk with the asset-pipeline cook of an edit, captured debug images, `erode`, and the brush and re-cook benches (TERR-20). For drawing: hero-detail tiles at their own density, the drawn debug
+per-quad physics materials, the asset-pipeline cook of an edit from the source tile files (TERR-23), captured debug images (TERR-24), `erode` (TERR-25), the brush and re-cook benches (TERR-26) and the scatter rule preview (TERR-27). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
@@ -561,7 +569,17 @@ pub enum TerrainError {
 - **Source tiles** (version control): per cell, `height.r32f.zst` (32-bit float heights, 129² or
   513²), `weights.layers.zst` (one `u8` plane per used layer plus layer ID list), `holes.bits`,
   and `meta.ron` (`{cell, layers, procgen_source?, last_stroke_hash}`). Float source avoids
-  re-quantisation drift across edits; quantisation happens only at cook.
+  re-quantisation drift across edits; quantisation happens only at cook. As built (TERR-20,
+  version 1, little-endian), each cell is a folder `<x>_<y>`. The two `.zst` files are a header
+  (magic `MTSH` or `MTSW`, version `u16`, resolution `u16`; the weights then the layer count
+  `u16` and ids `[u16]`), the raw length `u32`, a block count `u32`, each block's compressed size
+  `u32`, and the blocks: zstd frames (level 9) of 64 KiB of raw bytes each, so every frame's
+  window stays within what `euc_compress` decodes. The heights' raw bytes are the `f32` bits
+  split into four byte planes; the weights', the layer planes in order. `holes.bits` (magic
+  `MTSB`, version, resolution, the flags as bits, lowest first) is written only for a tile with
+  hole flags. `meta.ron` is `(version, cell: (x, y), resolution, layers, procgen_source,
+  last_stroke_hash)`, the hash being 64 hex digits of BLAKE3 over the history's `MTED` log.
+  Exact layout: `euc_terrain_cook/src/source_files.rs`.
 - **Brush stroke log**: RON list of `BrushStroke` per editing session, kept for collaboration
   replay and as the undo stack's persistent form; squashed into source tiles on save.
 - **Cooked tile payload** (`CellPayloadKind` name `"terrain"`): `{magic "MTRT", version u16,

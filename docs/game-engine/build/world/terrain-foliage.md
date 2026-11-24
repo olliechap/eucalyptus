@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/terrain-foliage.md](../../modules/world/terrain-foliage.md) |
 | Crates | `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` |
-| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), the editor data model, debug views and agent surface (TERR-12, review) |
+| Level now | cooked tiles and sampling (TERR-01, done), cell payloads (TERR-02, done), CDLOD drawing (TERR-04, done), layers drawn (TERR-05, done), roads (TERR-07, done), nav and surface exports (TERR-11, done), the persistent foliage cook (TERR-08, review), GPU ground cover (TERR-09, review), ground cover by splines and competitive clamps (TERR-19, review), ground cover shaded by a Foliage-domain material, with shadows (TERR-21, review), ground cover drawn as meshes (TERR-22, review), the editor data model, debug views and agent surface (TERR-12, review) |
 | Next level | v1 (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1903,21 +1903,199 @@ Still open:
   run short.
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
 
-### TERR-20 Editor: source tiles on disk, cook, images and benches
+### TERR-20 Editor: source tiles on disk
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-12 | review |
+
+**Goal.** A world's authored terrain lives in the project as files a person can keep in version
+control: per cell, the float heights, the layer weights, the holes and a small RON meta file,
+as the module spec's Data formats lay out. A `TerrainDocument` opens from those files and saves
+its edited sources back to them, writing only the cells whose bytes changed. The bytes are a
+function of the sources alone, so two machines that save the same document write the same
+files, and the reader refuses damaged or oversized files without panicking or allocating what
+they claim.
+
+This WP was the outline "Editor: source tiles on disk, cook, images and benches". It keeps the
+first reviewable piece, the files and the document's open and save. The rest is split out:
+TERR-23 (an edit's region cook through the asset pipeline), TERR-24
+(`terrain_capture_debug_view` as an image), TERR-25 (`erode`), TERR-26 (the brush and re-cook
+benches, and rectangle undo patches if whole-tile undo costs too much) and TERR-27 (scatter rule
+preview).
+
+**Read first.** Module spec: What to build items 16 and 19, "Data formats and schemas" (source
+tiles, brush stroke log), invariant 4 (float sources, quantised only at cook) and the Human
+review rule on format changes. `euc_terrain_cook`'s `SourceSet`, `SourceTile` and
+`check_source` (`src/lib.rs`), `TerrainDocument` (`src/edit.rs`) and the `MTED` edit log
+(`src/edit_log.rs`). `euc_compress`'s `compress_zstd`, `zstd_frame_content_size` and
+`BlockDecoder` (the only way to zstd, IO-05).
+
+**Change.**
+- `euc_terrain_cook`: `src/source_files.rs` (new: the four files, a tile's encode and decode,
+  the directory's read and write), `src/edit.rs` (`TerrainDocument::open`, `save`,
+  `source_meta`, `stroke_hash`), `src/lib.rs` (exports, `TerrainCookError::SourceFile`),
+  `Cargo.toml` (`euc_compress`, `serde`, `ron`, `blake3`, all in the workspace already),
+  `tests/source_files.rs` (new).
+- The module spec's Data formats (the exact layout) and Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+// euc_terrain_cook
+pub const SOURCE_FILE_VERSION: u16;           // 1
+pub const MAX_SOURCE_FILE_LAYERS: usize;      // 32 layers in one tile's weights file
+pub struct SourceMeta { pub procgen_source: Option<String>, pub last_stroke_hash: Option<String> }
+pub struct SourceTileFiles { pub height: Vec<u8>, pub weights: Vec<u8>,
+                             pub holes: Option<Vec<u8>>, pub meta: String }
+pub fn encode_source_tile(tile: &SourceTile, meta: &SourceMeta)
+    -> Result<SourceTileFiles, TerrainCookError>;
+pub fn decode_source_tile(files: &SourceTileFiles)
+    -> Result<(SourceTile, SourceMeta), TerrainCookError>;
+pub fn source_cell_dir(cell: CellId) -> String;                    // "<x>_<y>"
+pub fn read_source_dir(dir: &Path, grid: GridDesc)
+    -> Result<(SourceSet, BTreeMap<CellId, SourceMeta>), TerrainCookError>;
+pub fn write_source_dir(dir: &Path, sources: &SourceSet, meta: &BTreeMap<CellId, SourceMeta>)
+    -> Result<SaveReport, TerrainCookError>;
+pub struct SaveReport { pub written: Vec<CellId>, pub unchanged: usize }
+impl TerrainDocument {
+    pub fn open(dir: &Path, grid: GridDesc, layers: Vec<TerrainLayer>,
+                splines: Vec<SplineRoad>, foliage: Option<FoliageInputs>)
+        -> Result<TerrainDocument, TerrainCookError>;
+    pub fn save(&self, dir: &Path) -> Result<SaveReport, TerrainCookError>;
+    pub fn source_meta(&self, cell: CellId) -> Option<&SourceMeta>;
+    pub fn stroke_hash(&self) -> Option<String>;   // BLAKE3 of the history's MTED log
+}
+```
+
+**Steps.**
+1. The file layouts: `height.r32f.zst` and `weights.layers.zst` are one zstd frame each of a
+   small header (magic, version, resolution, layer ids) and the raw little-endian planes;
+   `holes.bits` is a header and a bitmask, written only for a tile with hole flags;
+   `meta.ron` is `(version, cell, resolution, layers, procgen_source, last_stroke_hash)`.
+2. The tile's encode and decode, with the reader's checks: magic, version, sizes from the frame
+   header before decoding, padding bits, and the meta agreeing with the other files.
+3. The directory: one `<x>_<y>` folder per level-0 cell; reading skips files and dot entries
+   and refuses other folders; writing goes through a temporary file and a rename and leaves a
+   file whose bytes are unchanged alone.
+4. The document's open and save, keeping each cell's meta; save stamps the stroke hash.
+
+**Tests.** `euc_terrain_cook/tests/source_files.rs`: a tile round-trips bit for bit (negative
+zero, tiny and extreme heights, layers, holes, no holes) and encodes to the same bytes twice;
+a document saved and opened has the same sources and cooks to the same tiles; after strokes a
+save writes only the cells they changed, a second save writes nothing, and the meta carries the
+stroke hash and keeps a procgen source; every truncation of each file, flipped bytes, a wrong
+magic or version, a frame that claims more than a tile holds, set padding bits and a meta that
+disagrees are refused without panicking; a stray folder and a missing file are refused, dot
+entries are skipped.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain_cook` and `cargo run -p xtask -- ci` pass.
+
+**Review.** The bytes are a function of the sources alone (no time, path or machine in them);
+the reader never panics or over-allocates; a save touches only the cells that changed; the
+format is versioned, and is a new format for a person to read (module spec, Human review).
+
+**Built (review).** As above. Provisional on: TERR-12 (review; the document and the `MTED`
+log the stroke hash is taken over). Choices made here:
+- **Blocks of 64 KiB, not one zstd frame a file.** `euc_compress` decodes a window of at most
+  128 KiB (IO-05), and a 513² tile's heights are 1 MB, so each file is a small header, a block
+  table and independent frames, as `.mpak` blocks are. Nothing in `euc_compress` changed. The
+  files are not a bare zstd stream: `zstd -d` does not read them.
+- **Heights split into byte planes.** The `f32` bits are stored as four planes (every height's
+  low byte, then the next), which zstd compresses far better than floats in order; smooth hero
+  ground comes to under 60% of the raw floats (a test holds it). Exact round trip: the bits are
+  kept, negative zero and subnormals included.
+- **`meta.ron` is written by hand and read with `ron`**, so its text does not move with `ron`'s
+  pretty printer; unknown fields are refused. The meta repeats the cell, resolution and layer
+  ids, and a file that disagrees with its folder or its other files is refused.
+- **`holes.bits` only for a tile with hole flags**, so a tile without holes keeps an empty
+  `holes`, as the cook's `SourceTile` has it; a save removes a stale one.
+- **A save writes only changed files**, each through a temporary file and a rename; a folder's
+  other entries are left alone. Reading skips files and dot entries (`.git`) and refuses any
+  other folder not named for a cell, and checks file sizes before reading them.
+- **The stroke hash is BLAKE3 over the history's `MTED` log**, stamped on every cell's meta at a
+  save with edits; a save with no edits keeps each cell's opened hash. The edit log itself is
+  not written: the spec's squash on save is the tiles.
+- At most 32 layers in one tile's file (8.4 MB of weights at 513²); the cook draws at most 8.
+- No new crates: `euc_compress`, `ron`, `serde` and `blake3` are in the workspace already; the
+  new `euc_terrain_cook` → `euc_compress` edge is to a lower layer, so `layers.ron` is unchanged.
+  zstd output is pinned by the exact libzstd version, so the bytes are stable on every machine
+  with it.
+
+Still open:
+- Person check: the source tile files are a new format (module spec, Human review: format
+  changes), version 1.
+- Person check: the folder layout (`<x>_<y>` per level-0 cell, the caller giving the grid) and
+  where a project keeps it are the studio's and the asset pipeline's to place (TERR-23).
+- The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
+
+**Spec.** What to build 16 and 19; Data formats (source tiles).
+
+### TERR-23 Editor: an edit's region cook through the asset pipeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-20 | todo |
+
+**Scope.** Split from TERR-20. The source tile files as asset-pipeline sources: a terrain
+processor that cooks a cell's `terrain`, `terrain_hlod` and `foliage` payloads from the files of
+the cells within two cells of it, keyed in the derived-data cache by those files' hashes, the
+splines and the layer table, so a save re-cooks only the stale region and a clean checkout cooks
+from the cache.
+
+**Spec.** What to build 16 and 19; Data formats (source tiles, cooked payloads); Integration
+points (asset pipeline).
+
+### TERR-24 Editor: debug views captured as images
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-12 | todo |
+
+**Scope.** Split from TERR-20. `terrain_capture_debug_view`: an image of the drawn level view and
+the layer views of `euc_terrain_render`'s `TerrainDebugView` from a headless session, for an
+agent to look at beside the numbers `terrain_debug_view` gives.
+
+**Spec.** Agent surface; What to build 19.
+
+### TERR-25 Editor: erosion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | TERR-12 | todo |
 
-**Scope.** Split from TERR-12. Source tiles on disk (`height.r32f.zst`, weights, holes,
-`meta.ron`) with a document loaded from and saved to them, and an edit's region cook through
-the asset pipeline's processors and cache; `terrain_capture_debug_view` as an image of the drawn
-level and layer views; `erode`; rectangle undo patches if whole-tile undo costs too much; the
-brush apply (radius 50 m on a 513² tile, 8 ms) and region re-cook (1 s) benches; scatter rule
-preview (`foliage.rule_preview`).
+**Scope.** Split from TERR-20. `erode` as a brush op and a whole-region edit: thermal and
+hydraulic erosion on the float sources, deterministic (fixed iteration count, no wall clock),
+undoable like any stroke, and recorded in the `MTED` edit log (a version bump).
 
-**Spec.** What to build 16 and 19; Data formats (source tiles); Performance budgets (editor
-rows); Agent surface.
+**Spec.** What to build 16; Data formats (brush stroke log).
+
+### TERR-26 Editor: brush and re-cook benches, undo patches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-12 | todo |
+
+**Scope.** Split from TERR-20. The brush apply bench (radius 50 m on a 513² tile, 8 ms) and the
+region re-cook bench (1 s) against the editor rows of Performance budgets; rectangle undo
+patches that keep only the touched samples, if the benches or memory show whole-tile undo costs
+too much.
+
+**Spec.** Performance budgets (editor rows); What to build 16.
+
+### TERR-27 Editor: scatter rule preview
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TERR-12 | todo |
+
+**Scope.** Split from TERR-20. `foliage.rule_preview`: the instances a scatter rule would place in
+a region, as data and debug lines, without changing the document, so a person or an agent can
+tune a rule before applying it.
+
+**Spec.** Agent surface; What to build 19.
 
 ### TERR-13 v2: mesh shaders, virtual foliage, deformation
 

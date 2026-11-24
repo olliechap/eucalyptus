@@ -21,6 +21,12 @@ euc_ecs = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 # `DebugDraw` for the spline debug lines (TERR-12).
 euc_diagnostics = { workspace = true }
+# Source tiles on disk (TERR-20): zstd only through euc_compress (IO-05), the RON meta file, and
+# the BLAKE3 stroke hash.
+blake3 = { workspace = true }
+euc_compress = { workspace = true }
+ron = { workspace = true }
+serde = { workspace = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }
